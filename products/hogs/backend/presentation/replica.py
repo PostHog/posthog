@@ -187,7 +187,9 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         required_scopes=["hogs:read", "task:read"],
     )
     def task_conversation(self, request: Request, topic_id: UUID, item_id: UUID, **kwargs: Any) -> Response:
-        return Response(api.task_conversation(self.team_id, request.user.pk, topic_id, item_id))
+        return Response(
+            api.task_conversation(self.team_id, request.user.pk, topic_id, item_id, include_scouts=show_scouts(self))
+        )
 
     @extend_schema(
         operation_id="hogs_v1_task_message",
@@ -214,6 +216,7 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             item_id,
             message.validated_data["text"],
             message.validated_data.get("model"),
+            message_id=message.validated_data.get("id"),
         )
         return HttpResponse("null", content_type="application/json")
 

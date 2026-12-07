@@ -221,7 +221,8 @@ def _start(topic: Topic, thread: dict) -> None:
     )
     if created.latest_run is None:
         raise ValidationError("This report review did not start.")
-    ChatTurn.objects.create(
+    ChatTurn.objects.for_team(topic.team_id).create(
+        team_id=topic.team_id,
         topic=topic,
         message_id=message_id,
         target_message_id=UUID(thread["id"]),
@@ -388,7 +389,7 @@ def finish(topic: Topic, turn: ChatTurn, thread: dict, *, status: str, output: d
     now = datetime.fromisoformat(at)
     if published:
         _daily_reactions(topic, now)["count"] += 1
-    ChatTurn.objects.filter(pk=turn.pk).update(finished_at=now)
+    ChatTurn.objects.for_team(topic.team_id).filter(pk=turn.pk).update(finished_at=now)
     topic.save_and_publish()
 
 

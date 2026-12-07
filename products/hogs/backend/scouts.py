@@ -70,7 +70,9 @@ def _announce(topic: Topic, rows: list[dict[str, Any]]) -> None:
     topic.scout_digest = digest
     topic.revision += 1
     topic.save(update_fields=["scout_digest", "revision"])
-    CommandReceipt.objects.create(topic=topic, revision=topic.revision, command_id=uuid4())
+    CommandReceipt.objects.for_team(topic.team_id).create(
+        team_id=topic.team_id, topic=topic, revision=topic.revision, command_id=uuid4()
+    )
 
 
 @transaction.atomic

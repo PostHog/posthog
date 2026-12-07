@@ -89,7 +89,7 @@ def _task_action(topic: Topic, key: UUID, need: dict, action: str, payload: dict
     review: dict[str, Any] = {"task": task_id, "expected_review": item["review_version"]}
     if action == "answer":
         answer = _text(payload)
-        send_task_message(topic.team_id, topic.owner_id, topic.pk, UUID(task_id), answer, None)
+        send_task_message(topic.team_id, topic.owner_id, topic.pk, UUID(task_id), answer, None, message_id=key)
         topic.refresh_from_db()
         if _task(topic.state, task_id).get("budget_blocked"):
             return "The answer is waiting for budget."
@@ -111,7 +111,13 @@ def _task_action(topic: Topic, key: UUID, need: dict, action: str, payload: dict
             },
         )
         send_task_message(
-            topic, topic.owner_id, topic.pk, UUID(task_id), "The person linked the repository. Continue the task.", None
+            topic.team_id,
+            topic.owner_id,
+            topic.pk,
+            UUID(task_id),
+            "The person linked the repository. Continue the task.",
+            None,
+            message_id=key,
         )
         topic.refresh_from_db()
         return "Linked the repository."
@@ -119,7 +125,13 @@ def _task_action(topic: Topic, key: UUID, need: dict, action: str, payload: dict
         confirm_connector(topic, item["connector_request"])
         topic.save_internal_state()
         send_task_message(
-            topic, topic.owner_id, topic.pk, UUID(task_id), "The person connected the service. Continue the task.", None
+            topic.team_id,
+            topic.owner_id,
+            topic.pk,
+            UUID(task_id),
+            "The person connected the service. Continue the task.",
+            None,
+            message_id=key,
         )
         topic.refresh_from_db()
         return "The connection is ready. Continued the task."
@@ -149,13 +161,17 @@ def _task_action(topic: Topic, key: UUID, need: dict, action: str, payload: dict
         _send(topic, key, {"kind": "MoveTask", "task": task_id, "column": "Done"})
         return "Closed the task."
     if action == "retry" and (answer := item.get("queued_answer")):
-        send_task_message(topic.team_id, topic.owner_id, topic.pk, UUID(task_id), answer, payload.get("model"))
+        send_task_message(
+            topic.team_id, topic.owner_id, topic.pk, UUID(task_id), answer, payload.get("model"), message_id=key
+        )
         topic.refresh_from_db()
         if _task(topic.state, task_id).get("budget_blocked"):
             return "The answer is waiting for budget."
         return "Passed your answer to the task."
     if action == "retry" and payload.get("model"):
-        send_task_message(topic.team_id, topic.owner_id, topic.pk, UUID(task_id), RETRY_MESSAGE, payload["model"])
+        send_task_message(
+            topic.team_id, topic.owner_id, topic.pk, UUID(task_id), RETRY_MESSAGE, payload["model"], message_id=key
+        )
         return "Retry requested."
     _send(topic, key, {"kind": "SendBack", **review, "note": payload.get("text") or ""})
     return "Sent the task back." if action == "send_back" else "Retry requested."
@@ -192,7 +208,7 @@ def _resume_budget_work(topic: Topic, blocked: dict, key: UUID) -> None:
         if task["review_before_start"]:
             task.pop("budget_blocked")
         elif answer := task.get("queued_answer"):
-            send_task_message(topic.team_id, topic.owner_id, topic.pk, UUID(task["id"]), answer, None)
+            send_task_message(topic.team_id, topic.owner_id, topic.pk, UUID(task["id"]), answer, None, message_id=key)
             topic.refresh_from_db()
         else:
             _task_action(topic, uuid5(key, "budget-retry"), {"source": task["id"], "kind": "retry"}, "retry", {})
@@ -324,7 +340,7 @@ def _goal_check(topic: Topic, source: str, action: str) -> str | None:
     return line
 
 
-def _implementation_action(topic: Topic, source: str, action: str) -> str | None:
+def _implementation_action(topic: Topic, key: UUID, source: str, action: str) -> str | None:
     proposal = topic.state["goal_proposals"][source]
     if action == "wait":
         return None
@@ -341,7 +357,9 @@ def _implementation_action(topic: Topic, source: str, action: str) -> str | None
             _send(topic, uuid4(), {"kind": "MoveTask", "task": item["id"], "column": "Done"})
         topic.state["goal_proposals"][source]["status"] = "closed"
         return "Closed the change."
-    send_task_message(topic.team_id, topic.owner_id, topic.pk, UUID(proposal["task_id"]), RETRY_MESSAGE, None)
+    send_task_message(
+        topic.team_id, topic.owner_id, topic.pk, UUID(proposal["task_id"]), RETRY_MESSAGE, None, message_id=key
+    )
     topic.refresh_from_db()
     if _task(topic.state, proposal["task_id"]).get("budget_blocked"):
         return "The task is waiting for budget."
@@ -399,7 +417,7 @@ def _perform(
             thread["report_reaction"].pop("report", None)
             return "Skipped the check."
         case "implementation":
-            return _implementation_action(topic, source, action)
+            return _implementation_action(topic, key, source, action)
         case "goal":
             goal = next(row for row in topic.state["topic"]["goals"] if row["id"] == source)
             command = (
@@ -593,7 +611,7 @@ def stop_work(topic: Topic, command_id: UUID, fingerprint: str, task_id: str | N
         )
         topic.save_and_publish(command_id=command_id, fingerprint=fingerprint)
     else:
-        CommandReceipt.objects.create(
-            topic=topic, command_id=command_id, revision=topic.revision, fingerprint=fingerprint
+        CommandReceipt.objects.for_team(topic.team_id).create(
+            team_id=topic.team_id, topic=topic, command_id=command_id, revision=topic.revision, fingerprint=fingerprint
         )
     return {"status": "applied", "id": command_id, "topic": topic.pk, "revision": topic.revision}

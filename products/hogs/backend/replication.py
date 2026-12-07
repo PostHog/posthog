@@ -102,7 +102,11 @@ def apply_command(
                 sort_keys=True,
             ).encode()
         ).hexdigest()
-    receipt = CommandReceipt.objects.filter(topic=topic, command_id=command_id).first() if topic else None
+    receipt = (
+        CommandReceipt.objects.for_team(topic.team_id).filter(topic=topic, command_id=command_id).first()
+        if topic
+        else None
+    )
     if receipt:
         if receipt.fingerprint not in (None, fingerprint):
             raise ValidationError("This request ID already names a different change. Use a new request ID.")
@@ -230,7 +234,9 @@ def apply_command(
             _reply_without_run(state, message_id, error_text(error))
         topic.state = state
         topic.save(update_fields=["state"])
-    CommandReceipt.objects.create(command_id=command_id, topic=topic, revision=topic.revision, fingerprint=fingerprint)
+    CommandReceipt.objects.for_team(topic.team_id).create(
+        team_id=topic.team_id, command_id=command_id, topic=topic, revision=topic.revision, fingerprint=fingerprint
+    )
     if command["kind"] == "SetBudget" and previous_limit is not None:
         limit = weekly_limit(topic)
         if limit is None or limit > previous_limit:

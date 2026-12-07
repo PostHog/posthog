@@ -49,16 +49,18 @@ def prepare_tool_call(team_id: int, workflow_id: UUID, key: str, server: UUID, t
         or inputs.get("tool", {}).get("value") != tool
     ):
         return StepCall(payload={"detail": "The active workflow does not declare this tool on this step."}, status=403)
-    receipt, created = WorkflowStepResult.objects.get_or_create(
-        workflow=flow, dispatch_key=key, defaults={"invocation_id": invocation_id, "step": step}
+    receipt, created = WorkflowStepResult.objects.for_team(team_id).get_or_create(
+        workflow=flow, dispatch_key=key, defaults={"team_id": team_id, "invocation_id": invocation_id, "step": step}
     )
     if not created:
         if receipt.status != "running":
             return replay(receipt)
         now = timezone.now()
-        reclaimed = WorkflowStepResult.objects.filter(
-            pk=receipt.pk, status="running", created_at__lt=now - ABANDONED_DISPATCH_AFTER
-        ).update(created_at=now)
+        reclaimed = (
+            WorkflowStepResult.objects.for_team(team_id)
+            .filter(pk=receipt.pk, status="running", created_at__lt=now - ABANDONED_DISPATCH_AFTER)
+            .update(created_at=now)
+        )
         if not reclaimed:
             return StepCall(payload={"detail": "This call was already dispatched. Its outcome is pending."}, status=409)
     return StepCall(payload={}, receipt_id=receipt.pk)
@@ -67,7 +69,9 @@ def prepare_tool_call(team_id: int, workflow_id: UUID, key: str, server: UUID, t
 def finish_tool_call(
     team_id: int, workflow_id: UUID, receipt_id: int, failed: bool, output: dict[str, JsonValue]
 ) -> StepCall:
-    receipt = WorkflowStepResult.objects.get(pk=receipt_id, workflow_id=workflow_id, workflow__team_id=team_id)
+    receipt = WorkflowStepResult.objects.for_team(team_id).get(
+        pk=receipt_id, workflow_id=workflow_id, workflow__team_id=team_id
+    )
     receipt.status = "failed" if failed else "succeeded"
     receipt.result = output
     receipt.save(update_fields=["status", "result"])

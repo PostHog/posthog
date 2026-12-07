@@ -2,7 +2,7 @@ import './hogWork.scss'
 import './chatResources.scss'
 
 import { useActions, useAsyncActions, useValues } from 'kea'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { IconMessage, IconStopFilled, IconTrash } from '@posthog/icons'
@@ -70,6 +70,7 @@ export function HogTaskDetail(props: HogSectionProps & { task: HogTaskApi }): JS
     const [always, setAlways] = useState(false)
     const [failure, setFailure] = useState('')
     const [sending, setSending] = useState(false)
+    const pendingFollowup = useRef<{ key: string; id: string } | null>(null)
     const [confirmingDelete, setConfirmingDelete] = useState(false)
     const footer = useHogComposerSlot()
     const runsLogic = hogRunsLogic({
@@ -144,7 +145,15 @@ export function HogTaskDetail(props: HogSectionProps & { task: HogTaskApi }): JS
                     return
                 }
             } else {
-                await hogsV1TaskMessage(String(props.project), props.hog, task.id, { text: text.trim() })
+                const key = JSON.stringify([props.project, props.hog, task.id, text.trim()])
+                if (pendingFollowup.current?.key !== key) {
+                    pendingFollowup.current = { key, id: crypto.randomUUID() }
+                }
+                await hogsV1TaskMessage(String(props.project), props.hog, task.id, {
+                    text: text.trim(),
+                    id: pendingFollowup.current.id,
+                })
+                pendingFollowup.current = null
             }
             setText('')
             loadHogRuns()

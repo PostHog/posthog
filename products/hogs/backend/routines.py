@@ -311,7 +311,7 @@ def _request_access(
         run_id = job.run_id
     key = uuid5(run_id, f"access:{kind}:{server_id or name.strip().casefold()}:{use}")
     response = {"kind": kind, "id": str(key), "text": "Access request saved for this turn."}
-    if CommandReceipt.objects.filter(topic=topic, command_id=key).exists():
+    if CommandReceipt.objects.for_team(topic.team_id).filter(topic=topic, command_id=key).exists():
         return response
     if kind == "connector":
         request = request_connection(topic, server_id, name.strip(), use)

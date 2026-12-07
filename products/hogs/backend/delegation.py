@@ -123,7 +123,7 @@ def respond_to_need(
     command = {"kind": "ResolveNeed", "need_id": str(need_id), "option": option}
     if option == "answer":
         command["text"] = turn.text
-    if CommandReceipt.objects.filter(topic=topic, command_id=key).exists():
+    if CommandReceipt.objects.for_team(topic.team_id).filter(topic=topic, command_id=key).exists():
         return CommandOutcome(**apply_command(team.pk, user, key, topic_id, command, agent_task_id=parent_task_id))
     if len(open_items) != 1 or open_items[0]["id"] != str(need_id):
         raise PermissionDenied(f"Exactly one item must be open. {BUTTONS}")
@@ -258,7 +258,7 @@ def start_child(
         return _budget_used(item_id)
     if held:
         return _held(item_id)
-    job = BoardRun.objects.filter(topic=topic, item_id=item_id, parent_turn=turn).first()
+    job = BoardRun.objects.for_team(topic.team_id).filter(topic=topic, item_id=item_id, parent_turn=turn).first()
     if job is None:
         raise ValidationError(TASK_START_NO_RUN)
     job.request_id = request_id
@@ -277,7 +277,7 @@ def wait_for_children(
     item_ids: list[UUID],
 ) -> dict[str, str | list[str]]:
     topic = _parent(team, user, parent_task_id, topic_id, parent_run_id)
-    existing = ChildWait.objects.filter(topic=topic, request_id=request_id).first()
+    existing = ChildWait.objects.for_team(topic.team_id).filter(topic=topic, request_id=request_id).first()
     requested = sorted({str(item) for item in item_ids})
     if not requested:
         raise ValidationError("Select at least one task.")
@@ -288,7 +288,11 @@ def wait_for_children(
     turn = topic.turns.filter(finished_at__isnull=True).last()
     if not turn:
         raise ValidationError("There is no active chat turn.")
-    if ChildWait.objects.filter(turn=turn, parent_run_id=turn.run_id, status="waiting").exists():
+    if (
+        ChildWait.objects.for_team(topic.team_id)
+        .filter(turn=turn, parent_run_id=turn.run_id, status="waiting")
+        .exists()
+    ):
         raise ValidationError("This conversation is already waiting for tasks.")
     held = [item for item in requested if (_task(topic, item) or {}).get("review_before_start")]
     if held:
@@ -299,8 +303,14 @@ def wait_for_children(
         if not job:
             raise ValidationError("A selected task has no run.")
         jobs.append(str(job.run_id))
-    ChildWait.objects.create(
-        topic=topic, turn=turn, request_id=request_id, parent_run_id=turn.run_id, item_ids=requested, child_run_ids=jobs
+    ChildWait.objects.for_team(topic.team_id).create(
+        team_id=topic.team_id,
+        topic=topic,
+        turn=turn,
+        request_id=request_id,
+        parent_run_id=turn.run_id,
+        item_ids=requested,
+        child_run_ids=jobs,
     )
     return {"status": "waiting", "item_ids": requested}
 
@@ -377,14 +387,16 @@ def _resume(topic: Topic, origin: ChatTurn, findings: str, reported: set[str]) -
 
 
 @transaction.atomic
-def reconcile_wait(wait_id: int) -> None:
-    wait = ChildWait.objects.select_related("topic", "turn").filter(pk=wait_id, status="waiting").first()
+def reconcile_wait(team_id: int, wait_id: int) -> None:
+    wait = (
+        ChildWait.objects.for_team(team_id).select_related("topic", "turn").filter(pk=wait_id, status="waiting").first()
+    )
     if wait is None:
         return
     lock_owner(wait.topic.owner_id)
     topic = Topic.objects.for_team(wait.topic.team_id).select_for_update().get(pk=wait.topic_id)
-    wait = ChildWait.objects.select_for_update().get(pk=wait_id)
-    turn = ChatTurn.objects.select_for_update().get(pk=wait.turn_id)
+    wait = ChildWait.objects.for_team(team_id).select_for_update().get(pk=wait_id)
+    turn = ChatTurn.objects.for_team(team_id).select_for_update().get(pk=wait.turn_id)
     if wait.status != "waiting":
         return
     if topic.archived or topic.deleted:
@@ -398,7 +410,10 @@ def reconcile_wait(wait_id: int) -> None:
         wait.status = "cancelled"
         wait.save(update_fields=["status"])
         return
-    jobs = {str(job.run_id): job for job in BoardRun.objects.filter(topic=topic, run_id__in=wait.child_run_ids)}
+    jobs = {
+        str(job.run_id): job
+        for job in BoardRun.objects.for_team(topic.team_id).filter(topic=topic, run_id__in=wait.child_run_ids)
+    }
     selected = []
     stopped = []
     pending = False
@@ -430,19 +445,26 @@ def reconcile_wait(wait_id: int) -> None:
         return
     if not _resume(topic, turn, "\n\n".join(row[2] for row in [*selected, *stopped]), set(wait.item_ids)):
         return
-    BoardRun.objects.filter(topic=topic, run_id__in=[row[1] for row in selected]).update(notified=True)
+    BoardRun.objects.for_team(topic.team_id).filter(topic=topic, run_id__in=[row[1] for row in selected]).update(
+        notified=True
+    )
     wait.status = "resumed"
     wait.save(update_fields=["status"])
 
 
 @transaction.atomic
-def reconcile_notification(job_id: int) -> None:
-    job = BoardRun.objects.select_related("topic", "parent_turn").filter(pk=job_id, notified=False).first()
+def reconcile_notification(team_id: int, job_id: int) -> None:
+    job = (
+        BoardRun.objects.for_team(team_id)
+        .select_related("topic", "parent_turn")
+        .filter(pk=job_id, notified=False)
+        .first()
+    )
     if not job or not job.finished or not job.parent_turn:
         return
     lock_owner(job.topic.owner_id)
     topic = Topic.objects.for_team(job.topic.team_id).select_for_update().get(pk=job.topic_id)
-    job = BoardRun.objects.select_for_update().get(pk=job_id)
+    job = BoardRun.objects.for_team(team_id).select_for_update().get(pk=job_id)
     if job.notified or topic.archived or topic.deleted:
         return
     if any(str(job.run_id) in wait.child_run_ids for wait in topic.child_waits.filter(status="waiting")):

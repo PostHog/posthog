@@ -27,7 +27,9 @@ class TestDelegation(APIBaseTest):
         self.topic = Topic.objects.for_team(self.team.pk).get(pk=self.topic_id)
         self.topic.conversation_id = uuid4()
         self.topic.save(update_fields=["conversation_id"])
-        self.turn = ChatTurn.objects.create(topic=self.topic, message_id=uuid4(), text="Investigate", run_id=uuid4())
+        self.turn = ChatTurn.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk, topic=self.topic, message_id=uuid4(), text="Investigate", run_id=uuid4()
+        )
 
     def test_spawn_is_idempotent_and_links_the_originating_thread(self) -> None:
         self.topic.chat_model = "zai-org/glm-5.3-flash"
@@ -67,7 +69,7 @@ class TestDelegation(APIBaseTest):
         assert create.call_args.kwargs["extra_run_state"]["agent_parent_run_id"] == str(self.turn.run_id)
         assert {"question", "details"} <= create.call_args.kwargs["options"].output_schema["properties"].keys()
         assert create.call_args.kwargs["options"].model == self.topic.chat_model
-        job = BoardRun.objects.get(run_id=run_id)
+        job = BoardRun.objects.for_team(self.team.pk).get(run_id=run_id)
         assert job.parent_turn == self.turn
         self.topic.refresh_from_db()
         assert self.topic.state["tasks"][0]["from_thread"] == str(self.turn.message_id)
@@ -125,8 +127,13 @@ class TestDelegation(APIBaseTest):
 
     def test_delegation_limits_running_children(self) -> None:
         for _ in range(3):
-            BoardRun.objects.create(
-                topic=self.topic, item_id=uuid4(), task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn
+            BoardRun.objects.for_team(self.team.pk).create(
+                team_id=self.team.pk,
+                topic=self.topic,
+                item_id=uuid4(),
+                task_id=uuid4(),
+                run_id=uuid4(),
+                parent_turn=self.turn,
             )
         with self.assertRaises(ValidationError):
             spawn_child(
@@ -141,11 +148,22 @@ class TestDelegation(APIBaseTest):
             )
 
     def test_wait_releases_on_failure_and_leaves_other_children_for_notification(self) -> None:
-        first = BoardRun.objects.create(
-            topic=self.topic, item_id=uuid4(), task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn, finished=True
+        first = BoardRun.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            topic=self.topic,
+            item_id=uuid4(),
+            task_id=uuid4(),
+            run_id=uuid4(),
+            parent_turn=self.turn,
+            finished=True,
         )
-        second = BoardRun.objects.create(
-            topic=self.topic, item_id=uuid4(), task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn
+        second = BoardRun.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            topic=self.topic,
+            item_id=uuid4(),
+            task_id=uuid4(),
+            run_id=uuid4(),
+            parent_turn=self.turn,
         )
         result = wait_for_children(
             self.team,
@@ -157,7 +175,7 @@ class TestDelegation(APIBaseTest):
             [first.item_id, second.item_id],
         )
         assert result["status"] == "waiting"
-        wait = ChildWait.objects.get(topic=self.topic)
+        wait = ChildWait.objects.for_team(self.team.pk).get(topic=self.topic)
         self.turn.finished_at = timezone.now()
         self.turn.save(update_fields=["finished_at"])
         runs = {
@@ -181,14 +199,14 @@ class TestDelegation(APIBaseTest):
             ),
         ):
             cursor = self.client.get(changes_url).json()["cursor"]
-            reconcile_wait(wait.pk)
+            reconcile_wait(self.team.pk, wait.pk)
             [changed] = self.client.get(changes_url, {"cursor": cursor}).json()["topics"]
         wait.refresh_from_db()
         first.refresh_from_db()
         second.refresh_from_db()
         assert wait.status == "resumed"
         assert first.notified and not second.notified
-        assert ChatTurn.objects.get(run_id=new_run).target_message_id == self.turn.message_id
+        assert ChatTurn.objects.for_team(self.team.pk).get(run_id=new_run).target_message_id == self.turn.message_id
         assert changed["live"]["threads"] == [str(self.turn.message_id)]
 
     def test_child_stopped_by_the_person_does_not_resume_the_parent(self) -> None:
@@ -207,13 +225,13 @@ class TestDelegation(APIBaseTest):
             self.topic_id,
             {"kind": "MoveTask", "task": str(item), "column": "InProgress"},
         )
-        job = BoardRun.objects.create(
-            topic=self.topic, item_id=item, task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn
+        job = BoardRun.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk, topic=self.topic, item_id=item, task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn
         )
         wait_for_children(
             self.team, self.user, self.topic.conversation_id, self.turn.run_id, self.topic_id, uuid4(), [item]
         )
-        wait = ChildWait.objects.get(topic=self.topic)
+        wait = ChildWait.objects.for_team(self.team.pk).get(topic=self.topic)
         self.turn.finished_at = timezone.now()
         self.turn.save(update_fields=["finished_at"])
         with (
@@ -236,14 +254,20 @@ class TestDelegation(APIBaseTest):
             patch("products.hogs.backend.delegation.api.run_task") as resume,
             patch("products.hogs.backend.chat.check_access"),
         ):
-            reconcile_wait(wait.pk)
-            reconcile_notification(job.pk)
+            reconcile_wait(self.team.pk, wait.pk)
+            reconcile_notification(self.team.pk, job.pk)
         wait.refresh_from_db()
         assert wait.status == "cancelled"
         assert not resume.called
-        assert ChatTurn.objects.filter(topic=self.topic).count() == 1
-        sibling = BoardRun.objects.create(
-            topic=self.topic, item_id=uuid4(), task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn, finished=True
+        assert ChatTurn.objects.for_team(self.team.pk).filter(topic=self.topic).count() == 1
+        sibling = BoardRun.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            topic=self.topic,
+            item_id=uuid4(),
+            task_id=uuid4(),
+            run_id=uuid4(),
+            parent_turn=self.turn,
+            finished=True,
         )
         runs[sibling.run_id] = SimpleNamespace(
             is_terminal=True, status="completed", output={}, error_message=None, id=sibling.run_id, state={}
@@ -257,7 +281,7 @@ class TestDelegation(APIBaseTest):
             ) as resume,
             patch("products.hogs.backend.chat.check_access"),
         ):
-            reconcile_notification(sibling.pk)
+            reconcile_notification(self.team.pk, sibling.pk)
         assert (
             "Task “Review”"
             in resume.call_args.kwargs["validated_data"]["pending_user_message"].split(
@@ -289,8 +313,14 @@ class TestDelegation(APIBaseTest):
         assert self.topic.turns.last().text == text
 
     def test_automatic_notification_waits_for_active_user_turn(self) -> None:
-        job = BoardRun.objects.create(
-            topic=self.topic, item_id=uuid4(), task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn, finished=True
+        job = BoardRun.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            topic=self.topic,
+            item_id=uuid4(),
+            task_id=uuid4(),
+            run_id=uuid4(),
+            parent_turn=self.turn,
+            finished=True,
         )
         run = SimpleNamespace(
             is_terminal=True,
@@ -306,21 +336,32 @@ class TestDelegation(APIBaseTest):
             ) as resume,
             patch("products.hogs.backend.chat.check_access"),
         ):
-            reconcile_notification(job.pk)
+            reconcile_notification(self.team.pk, job.pk)
             assert not resume.called
             self.turn.finished_at = timezone.now()
             self.turn.save(update_fields=["finished_at"])
-            reconcile_notification(job.pk)
+            reconcile_notification(self.team.pk, job.pk)
         job.refresh_from_db()
         assert job.notified
         assert resume.call_count == 1
 
     def test_question_wakes_parent_without_waiting_for_other_children(self) -> None:
-        question = BoardRun.objects.create(
-            topic=self.topic, item_id=uuid4(), task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn, finished=True
+        question = BoardRun.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            topic=self.topic,
+            item_id=uuid4(),
+            task_id=uuid4(),
+            run_id=uuid4(),
+            parent_turn=self.turn,
+            finished=True,
         )
-        pending = BoardRun.objects.create(
-            topic=self.topic, item_id=uuid4(), task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn
+        pending = BoardRun.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            topic=self.topic,
+            item_id=uuid4(),
+            task_id=uuid4(),
+            run_id=uuid4(),
+            parent_turn=self.turn,
         )
         wait_for_children(
             self.team,
@@ -331,7 +372,7 @@ class TestDelegation(APIBaseTest):
             uuid4(),
             [question.item_id, pending.item_id],
         )
-        wait = ChildWait.objects.get(topic=self.topic)
+        wait = ChildWait.objects.for_team(self.team.pk).get(topic=self.topic)
         self.turn.finished_at = timezone.now()
         self.turn.save(update_fields=["finished_at"])
         runs = {
@@ -354,7 +395,7 @@ class TestDelegation(APIBaseTest):
             ) as resume,
             patch("products.hogs.backend.chat.check_access"),
         ):
-            reconcile_wait(wait.pk)
+            reconcile_wait(self.team.pk, wait.pk)
         message = resume.call_args.kwargs["validated_data"]["pending_user_message"]
         assert str(question.item_id) in message
         assert str(question.run_id) in message

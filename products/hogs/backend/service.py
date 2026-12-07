@@ -16,6 +16,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from rest_framework.request import Request
 
 from posthog.models import Team, User
+from posthog.models.utils import uuid7
 
 from products.hogs.backend import replication, scouts
 from products.hogs.backend.board import finish_board, stop_jobs
@@ -31,6 +32,7 @@ from products.hogs.backend.goal_status import goal_status
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.model_selection import available_chat_models, resolve_run_model
 from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, FileRevision, Topic
+from products.hogs.backend.report_access import may_read_report
 from products.hogs.backend.routines import sync_routine_status
 from products.hogs.backend.scout_registry import scout_team_id
 from products.hogs.backend.source_links import normalize_reply_links
@@ -78,7 +80,7 @@ def read_topic(team_id: int, owner_id: int, topic_id: UUID, conversation: UUID |
 @transaction.atomic
 def create_topic(team_id: int, owner_id: int, title: str, mission: str) -> TopicDetails:
     owner = User.objects.get(pk=owner_id)
-    topic_id = uuid4()
+    topic_id = uuid7()
     replication.apply_command(
         team_id, owner, uuid4(), topic_id, {"kind": "CreateTopic", "name": title, "mission": mission}
     )
@@ -134,10 +136,12 @@ def changes(
         scouts.reconcile_scouts(team_id, owner_id)
     if cache.add(f"hogs:reconcile:{team_id}:{owner_id}", 1, timeout=60):
         jobs = _run_reconciliation_page(
-            BoardRun.objects.filter(topic__in=topics, finished=False), f"hogs:reconcile:board:{team_id}:{owner_id}"
+            BoardRun.objects.for_team(team_id).filter(topic__in=topics, finished=False),
+            f"hogs:reconcile:board:{team_id}:{owner_id}",
         )
         turns = _run_reconciliation_page(
-            ChatTurn.objects.filter(topic__in=topics, finished_at=None), f"hogs:reconcile:chat:{team_id}:{owner_id}"
+            ChatTurn.objects.for_team(team_id).filter(topic__in=topics, finished_at=None),
+            f"hogs:reconcile:chat:{team_id}:{owner_id}",
         )
         completed_at = get_task_run_completed_at([*jobs, *turns], team_id) if jobs or turns else {}
         for run_ids, finish in ((jobs, finish_board), (turns, finish_turn)):
@@ -153,12 +157,14 @@ def changes(
         live_scouts = _live_scout_runs(
             (key, canonical_id or team_id, registry) for key, canonical_id, registry in registries
         )
-    receipts = CommandReceipt.objects.filter(topic__in=topics, pk__gt=after)
+    receipts = CommandReceipt.objects.for_team(team_id).filter(topic__in=topics, pk__gt=after)
     if compact:
         latest = receipts.aggregate(latest=Max("id"))["latest"]
         changed = receipts.filter(pk__lte=latest).values("topic_id") if latest else []
         return ChangesPage(
-            topics=_snapshots(list(topics.filter(pk__in=changed).select_related("team")), include_scouts, live_scouts),
+            topics=_snapshots(
+                list(topics.filter(pk__in=changed).select_related("team", "owner")), include_scouts, live_scouts
+            ),
             cursor=latest or after,
             more=False,
             live_scouts=live_scouts,
@@ -167,7 +173,9 @@ def changes(
     page = entries[:64]
     return ChangesPage(
         topics=_snapshots(
-            list(topics.filter(pk__in=[i for _, i in page]).select_related("team")), include_scouts, live_scouts
+            list(topics.filter(pk__in=[i for _, i in page]).select_related("team", "owner")),
+            include_scouts,
+            live_scouts,
         ),
         cursor=page[-1][0] if page else after,
         more=len(entries) > 64,
@@ -188,18 +196,20 @@ def _run_reconciliation_page(rows: QuerySet, cache_key: str) -> list[UUID]:
     return run_ids
 
 
-def _live_runs(topic_ids: list[UUID]) -> dict[UUID, dict[str, list[str]]]:
+def _live_runs(team_id: int, topic_ids: list[UUID]) -> dict[UUID, dict[str, list[str]]]:
     thread_ids: dict[UUID, list[str]] = {topic_id: [] for topic_id in topic_ids}
     live: dict[UUID, dict[str, list[str]]] = {
         topic_id: {"threads": ids, "tasks": []} for topic_id, ids in thread_ids.items()
     }
-    turns = ChatTurn.objects.filter(topic_id__in=topic_ids, finished_at=None).order_by("id")
+    turns = ChatTurn.objects.for_team(team_id).filter(topic_id__in=topic_ids, finished_at=None).order_by("id")
     for topic_id, message_id, target_message_id in turns.values_list("topic_id", "message_id", "target_message_id"):
         thread = str(target_message_id or message_id)
         if thread not in thread_ids[topic_id]:
             thread_ids[topic_id].append(thread)
-    runs = BoardRun.objects.filter(topic_id__in=topic_ids, finished=False, cancel_requested_at__isnull=True).order_by(
-        "id"
+    runs = (
+        BoardRun.objects.for_team(team_id)
+        .filter(topic_id__in=topic_ids, finished=False, cancel_requested_at__isnull=True)
+        .order_by("id")
     )
     for topic_id, item_id in runs.values_list("topic_id", "item_id"):
         live[topic_id]["tasks"].append(str(item_id))
@@ -232,7 +242,9 @@ def _is_reply(outcome: object) -> bool:
 def _snapshots(
     topics: list[Topic], include_scouts: bool, live_scouts: dict[str, list[str]]
 ) -> list[dict[str, JsonValue]]:
-    live = _live_runs([topic.pk for topic in topics])
+    if not topics:
+        return []
+    live = _live_runs(topics[0].team_id, [topic.pk for topic in topics])
     for topic in topics:
         if scout_run_ids := live_scouts.get(str(topic.pk)):
             live[topic.pk]["scouts"] = scout_run_ids
@@ -309,12 +321,37 @@ def _research_copy(state: dict, threads: list[dict]) -> dict:
     proposals = {
         key: {
             **{
-                field: value
-                for field, value in row.items()
-                if field not in {"build_result", "result_run_id", "normal_range", "basis_id", "basis_kind"}
+                field: row[field]
+                for field in (
+                    "id",
+                    "trigger_id",
+                    "goal_id",
+                    "goal_revision",
+                    "comparison",
+                    "kind",
+                    "effect",
+                    "segment_key",
+                    "gap",
+                    "gap_unit",
+                    "where",
+                    "status",
+                    "task_id",
+                    "outcome_fact_id",
+                    "completed_at",
+                    "live_at",
+                    "result_thread",
+                    "measure_trigger",
+                )
+                if field in row
             },
             **(
-                {"build_result": {field: value for field, value in result.items() if field != "pending_pr_url"}}
+                {
+                    "build_result": {
+                        field: result[field]
+                        for field in ("outcome", "reason", "details", "pr_url", "pull_request_state")
+                        if field in result
+                    }
+                }
                 if (result := row.get("build_result"))
                 else {}
             ),
@@ -351,6 +388,8 @@ def _plain_state(state: dict) -> dict:
         if key
         not in {
             "pending_chat_stops",
+            "pending_board_followups",
+            "board_followup_receipts",
             "goal_scout_runs",
             "scout_registry",
             "scout_stop",
@@ -423,7 +462,7 @@ def _plain_state(state: dict) -> dict:
 def _snapshot(topic: Topic, include_scouts: bool) -> dict[str, JsonValue]:
     snapshot = replication.snapshot(topic)
     state = snapshot["state"]
-    snapshot["state"] = _plain_state(state if include_scouts else _without_scout_reports(state))
+    snapshot["state"] = _plain_state(_without_restricted_reports(topic, state, include_scouts))
     snapshot["first_unseen"] = first_unseen(
         snapshot["state"], state.get("last_visited_at", state["topic"]["created_at"])
     )
@@ -433,23 +472,59 @@ def _snapshot(topic: Topic, include_scouts: bool) -> dict[str, JsonValue]:
     return snapshot
 
 
-def _without_scout_reports(state: dict) -> dict:
+def _without_restricted_reports(topic: Topic, state: dict, include_scouts: bool) -> dict:
     report_ids = {
         thread["id"]
         for thread in all_threads(state, allow_missing=True)
-        if ((thread.get("report_sources") or {}).get("external") or {}).get("provider") == "posthog-scout"
+        if not include_scouts
+        and ((thread.get("report_sources") or {}).get("external") or {}).get("provider") == "posthog-scout"
     }
-    if not report_ids:
+    proposals = state.get("goal_proposals", {})
+    hidden = {
+        key: proposal
+        for key, proposal in proposals.items()
+        if proposal.get("basis_kind") == "report"
+        and not may_read_report(topic, proposal.get("basis_id"), include_scouts)
+    }
+    if not report_ids and not hidden:
         return state
+    report_ids.update(
+        value
+        for proposal in hidden.values()
+        for field in ("trigger_id", "result_thread")
+        if (value := proposal.get(field))
+    )
+    hidden_tasks = {
+        row["id"]
+        for row in state.get("tasks", [])
+        if row.get("proposal_id") in hidden or row.get("from_thread") in report_ids
+    }
+    hidden_facts = {
+        row["id"] for row in state["topic"]["facts"] if row.get("provenance", {}).get("thread") in report_ids
+    }
     return {
         **state,
+        "goal_proposals": {key: row for key, row in proposals.items() if key not in hidden},
+        "tasks": [row for row in state.get("tasks", []) if row["id"] not in hidden_tasks],
+        "topic": {**state["topic"], "facts": [row for row in state["topic"]["facts"] if row["id"] not in hidden_facts]},
+        "removed_facts": {
+            key: row
+            for key, row in state.get("removed_facts", {}).items()
+            if row.get("provenance", {}).get("thread") not in report_ids
+        },
         "threads": [thread for thread in all_threads(state) if thread["id"] not in report_ids],
         "archived_threads": [thread_id for thread_id in state["archived_threads"] if thread_id not in report_ids],
         "activity": [
             entry
             for entry in state["activity"]
             if not any(
-                isinstance(value, dict) and (value.get("Thread") in report_ids or value.get("Inbox") in report_ids)
+                isinstance(value, dict)
+                and (
+                    value.get("Thread") in report_ids
+                    or value.get("Inbox") in report_ids
+                    or value.get("Task") in hidden_tasks
+                    or value.get("Fact") in hidden_facts
+                )
                 for value in (entry["subject"], entry["actor"])
             )
         ],
@@ -465,7 +540,7 @@ def _without_scout_reports(state: dict) -> dict:
 
 
 def topic_snapshot(team_id: int, owner_id: int, topic_id: UUID, include_scouts: bool = False) -> dict[str, JsonValue]:
-    topic = get_object_or_404(_topics(team_id, owner_id).select_related("team"), pk=topic_id)
+    topic = get_object_or_404(_topics(team_id, owner_id).select_related("team", "owner"), pk=topic_id)
     live_scouts = (
         _live_scout_runs([(topic.pk, scout_team_id(topic), topic.state.get("scout_registry", {}))])
         if include_scouts and not topic.archived and not topic.deleted
@@ -523,8 +598,10 @@ def stop_chat(team_id: int, owner_id: int, topic_id: UUID, thread_id: UUID) -> d
         return {"status": "unavailable", "reason": "Could not record the stop request. Try again."}
     try:
         pending = (
-            ChatTurn.objects.filter(topic_id=topic_id, run_id__in=run_ids, finished_at=None).exists()
-            or BoardRun.objects.filter(topic_id=topic_id, run_id__in=children, finished=False).exists()
+            ChatTurn.objects.for_team(team_id).filter(topic_id=topic_id, run_id__in=run_ids, finished_at=None).exists()
+            or BoardRun.objects.for_team(team_id)
+            .filter(topic_id=topic_id, run_id__in=children, finished=False)
+            .exists()
         )
     except (OperationalError, InterfaceError):
         logger.exception("hogs_stop_request_read_failed", team_id=team_id, topic_id=str(topic_id))
@@ -644,7 +721,7 @@ def topic_context(
         {key: routine[key] for key in ("id", "name", "backend", "external_id", "trigger")}
         for routine in state["topic"].get("routines", [])
     ]
-    result_files = FileRevision.objects.filter(
+    result_files = FileRevision.objects.for_team(team_id).filter(
         topic_id=topic.id, path__startswith="Routine results/", competing_with=None
     )
     deleted = state.get("deleted_files", {})
@@ -652,7 +729,8 @@ def topic_context(
         result_files.exclude(path__in=deleted).order_by("-id").values_list("path", flat=True)[:64]
     )
     context["files"] = list(
-        FileRevision.objects.filter(topic_id=topic.id, competing_with=None)
+        FileRevision.objects.for_team(team_id)
+        .filter(topic_id=topic.id, competing_with=None)
         .exclude(path__startswith="Routine results/")
         .exclude(path__in=deleted)
         .order_by("path")

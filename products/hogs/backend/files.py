@@ -31,6 +31,7 @@ def write_file(topic: Topic, state: dict, path: str, data: bytes, operation: UUI
         raise ValidationError("Unknown file base revision.")
     competing = head_revision if head is not None and base is not None and base != head_revision else None
     file = versions.create(
+        team_id=topic.team_id,
         topic=topic,
         path=path,
         contents=data,
@@ -61,7 +62,12 @@ def choose_revision(topic: Topic, state: dict[str, Any], command: dict, operatio
         candidate = versions.get(revision=choice["candidate"])
         revision = (versions.order_by("-revision").values_list("revision", flat=True).first() or 0) + 1
         versions.create(
-            topic=topic, path=choice["path"], operation=operation, revision=revision, contents=candidate.contents
+            team_id=topic.team_id,
+            topic=topic,
+            path=choice["path"],
+            operation=operation,
+            revision=revision,
+            contents=candidate.contents,
         )
         state.update(
             transition("file", state, {"path": choice["path"], "current": revision, "candidate": None, "id": operation})

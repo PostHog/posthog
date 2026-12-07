@@ -80,12 +80,18 @@ class TestWorkflowToolStep(APIBaseTest):
             assert call.call_count == 1
 
         abandoned = {**self.body, "key": f"{uuid4()}:lookup:0"}
-        receipt = WorkflowStepResult.objects.create(
-            workflow=self.flow, invocation_id=UUID(abandoned["key"][:36]), dispatch_key=abandoned["key"], step="lookup"
+        receipt = WorkflowStepResult.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            workflow=self.flow,
+            invocation_id=UUID(abandoned["key"][:36]),
+            dispatch_key=abandoned["key"],
+            step="lookup",
         )
         with patch(tool, return_value={"content": [{"type": "text", "text": "blue"}]}) as call:
             assert self.post("workflow_mcp_calls", abandoned, *args).status_code == 409
-            WorkflowStepResult.objects.filter(pk=receipt.pk).update(created_at=timezone.now() - timedelta(minutes=10))
+            WorkflowStepResult.objects.for_team(self.team.pk).filter(pk=receipt.pk).update(
+                created_at=timezone.now() - timedelta(minutes=10)
+            )
             retried = self.post("workflow_mcp_calls", abandoned, *args)
             assert retried.status_code == 200, retried.content
             call.assert_called_once()

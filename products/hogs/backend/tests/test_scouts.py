@@ -62,8 +62,12 @@ class TestTopicScouts(APIBaseTest):
         )
         self.topic.state["chat_profile"] = HOGS_CHAT.key
         self.topic.save(update_fields=["state"])
-        ChatTurn.objects.create(
-            topic=self.topic, run_id=self.task_run.id, message_id=uuid4(), text="Keep watching activation"
+        ChatTurn.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk,
+            topic=self.topic,
+            run_id=self.task_run.id,
+            message_id=uuid4(),
+            text="Keep watching activation",
         )
         application, _ = OAuthApplication.objects.get_or_create(
             client_id=ARRAY_APP_CLIENT_ID_DEV,
@@ -230,17 +234,19 @@ class TestTopicScouts(APIBaseTest):
             response = self.agent.post(self.url + "tasks/start/", body, format="json")
             assert response.status_code == 200, response.content
             assert self.agent.post(self.url + "tasks/start/", body, format="json").json() == response.json()
-        job = BoardRun.objects.get(run_id=response.json()["run_id"])
+        job = BoardRun.objects.for_team(self.team.pk).get(run_id=response.json()["run_id"])
         child = api.get_task_run(job.run_id, self.team.pk)
         assert child is not None
         assert child.state["agent_parent_task_id"] == str(self.task_id)
         assert child.state["agent_parent_run_id"] == str(self.task_run.id)
         assert "hogs_task:write" not in create_child.call_args.kwargs["options"].mcp_scopes
 
-        old_turn = ChatTurn.objects.get(run_id=self.task_run.id)
+        old_turn = ChatTurn.objects.for_team(self.team.pk).get(run_id=self.task_run.id)
         old_turn.finished_at = timezone.now()
         old_turn.save(update_fields=["finished_at"])
-        ChatTurn.objects.create(topic=self.topic, run_id=uuid4(), message_id=uuid4(), text="A new turn")
+        ChatTurn.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk, topic=self.topic, run_id=uuid4(), message_id=uuid4(), text="A new turn"
+        )
         assert (
             self.agent.post(self.url + "tasks/start/", {**body, "request_id": str(uuid4())}, format="json").status_code
             == 403
@@ -304,7 +310,7 @@ class TestTopicScouts(APIBaseTest):
                 "status": "needs_approval",
                 "item_ids": [item_id],
             }
-            assert not ChildWait.objects.filter(topic=self.topic).exists()
+            assert not ChildWait.objects.for_team(self.team.pk).filter(topic=self.topic).exists()
             assert create_child.call_count == 0
             assert (task(item_id)["column"], task(item_id)["result"]) == (
                 "NeedsYou",
@@ -319,7 +325,7 @@ class TestTopicScouts(APIBaseTest):
             self.topic.chat_effort = "low"
             self.topic.save(update_fields=["chat_effort"])
             person({"kind": "ResolveNeed", "need_id": card["id"], "option": "always"})
-            job = BoardRun.objects.get(topic=self.topic, item_id=item_id)
+            job = BoardRun.objects.for_team(self.team.pk).get(topic=self.topic, item_id=item_id)
             assert (job.parent_turn.run_id, str(job.request_id)) == (self.task_run.id, body["request_id"])
             child = api.get_task_run(job.run_id, self.team.pk)
             assert child is not None
@@ -362,7 +368,7 @@ class TestTopicScouts(APIBaseTest):
             patch("products.hogs.backend.chat.check_access"),
             patch.object(api, "run_task", return_value=SimpleNamespace(run_id=uuid4())) as resume,
         ):
-            reconcile_notification(job.pk)
+            reconcile_notification(self.team.pk, job.pk)
             resume.assert_not_called()
             person({"kind": "Chat", "message_id": str(uuid4()), "task_id": str(uuid4()), "text": "Also track uploads."})
         message = resume.call_args.kwargs["validated_data"]["pending_user_message"]
@@ -565,7 +571,9 @@ class TestTopicScouts(APIBaseTest):
     def test_topic_lists_and_reads_files_its_board_tasks_saved(self):
         item_id, run_id = uuid4(), uuid4()
         task_id = uuid4()
-        BoardRun.objects.create(topic=self.topic, item_id=item_id, task_id=task_id, run_id=run_id, finished=True)
+        BoardRun.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk, topic=self.topic, item_id=item_id, task_id=task_id, run_id=run_id, finished=True
+        )
         entry = {
             "id": "ab12",
             "name": "rows.csv",

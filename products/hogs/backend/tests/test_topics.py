@@ -43,7 +43,7 @@ from products.signals.backend.facade.testing import create_source_scout, file_sc
 from products.tasks.backend.facade import access, api
 from products.tasks.backend.facade.ai_run_defaults import update_user_ai_run_preferences
 from products.tasks.backend.facade.contracts import TaskRunDTO
-from products.tasks.backend.facade.testing import complete_task_run
+from products.tasks.backend.facade.testing import complete_task_run, mock_gateway_model_listing
 
 
 class TestTopics(APIBaseTest):
@@ -93,7 +93,7 @@ class TestTopics(APIBaseTest):
         message_id = uuid4()
 
         with (
-            patch("products.tasks.backend.logic.services.model_catalogue.list_gateway_models", return_value=()),
+            mock_gateway_model_listing(()),
             patch("products.tasks.backend.facade.usage.task_run_usage_limited", return_value=False),
             patch.object(access, "get_desktop_access_decision", return_value=access.DesktopAccessDecision.ALLOWED),
         ):
@@ -104,7 +104,7 @@ class TestTopics(APIBaseTest):
             )
 
         assert result["reason"] == "No models are available to start this run."
-        assert not ChatTurn.objects.filter(topic_id=topic, message_id=message_id).exists()
+        assert not ChatTurn.objects.for_team(self.team.pk).filter(topic_id=topic, message_id=message_id).exists()
 
     def test_connections_require_a_person_and_are_snapshotted_only_for_person_started_work(self) -> None:
         topic_id, server, installation, other_server, other_installation = (str(uuid4()) for _ in range(5))
@@ -141,7 +141,7 @@ class TestTopics(APIBaseTest):
         def ask(text: str) -> ChatTurn:
             message_id = str(uuid4())
             send({"kind": "Chat", "text": text, "message_id": message_id, "task_id": str(uuid4())})
-            return ChatTurn.objects.get(topic_id=topic_id, message_id=message_id)
+            return ChatTurn.objects.for_team(self.team.pk).get(topic_id=topic_id, message_id=message_id)
 
         def checkpoint(turn: ChatTurn, expected: list[str], text: str) -> None:
             run = self.run_details(turn.run_id)
@@ -193,7 +193,7 @@ class TestTopics(APIBaseTest):
             assert continuation is not None
             checkpoint(continuation, [installation], "Feedback is connected.")
             send({"kind": "AddConfiguredTask", "id": str(uuid4()), "title": "Check Feedback"})
-            board = BoardRun.objects.get(topic_id=topic_id)
+            board = BoardRun.objects.for_team(self.team.pk).get(topic_id=topic_id)
             assert self.run_details(board.run_id).state["config_snapshot"]["connectors"]["mcp_installation_ids"] == [
                 installation
             ]
@@ -212,7 +212,7 @@ class TestTopics(APIBaseTest):
         def ask(question: str) -> ChatTurn:
             message_id = uuid4()
             send({"kind": "Chat", "text": question, "message_id": str(message_id), "task_id": str(uuid4())})
-            return ChatTurn.objects.get(topic_id=topic_id, message_id=message_id)
+            return ChatTurn.objects.for_team(self.team.pk).get(topic_id=topic_id, message_id=message_id)
 
         def finish(turn: ChatTurn, output: dict) -> str:
             complete_task_run(team_id=team_id, run_id=turn.run_id, output=output)
@@ -401,6 +401,7 @@ class TestTopics(APIBaseTest):
         assert proposal["step"] == step["product_change"]["text"]
         assert proposal["goal_id"] is None and proposal["comparison"] is None
         assert proposal["gap_label"] == "Based on the report."
+        assert "brief" not in proposal
         thread = next(row for row in state["threads"] if row["id"] == str(turn.target_message_id))
         assert thread["messages"][0]["producer"] == "System"
         assert (
@@ -452,6 +453,15 @@ class TestTopics(APIBaseTest):
         assert not state["pending_goal_research"]
         receipt = next(row["need"]["resolution"] for row in state["threads"] if row["id"] == result["result_thread"])
         assert receipt["message"] == "I’ll keep an eye on it."
+
+        build_conversation = root + f"topics/{topic_id}/tasks/{proposal['id']}/conversation/"
+        assert self.client.get(build_conversation).status_code == 200
+        with patch("products.hogs.backend.presentation.scout_access.may_read_reports", return_value=False):
+            hidden = self.client.get(snapshot).json()["state"]
+            assert proposal["id"] not in hidden["goal_proposals"]
+            assert not any(task["id"] == proposal["id"] for task in hidden["tasks"])
+            assert step["product_change"]["text"] not in str(hidden)
+            assert self.client.get(build_conversation).status_code == 404
 
         rejected_report = file_report("Report without a usable follow-up")
         with (
@@ -659,7 +669,7 @@ class TestTopics(APIBaseTest):
                 (row["value"], row["before"], row["after"], row["contribution"]) for row in trigger["segments"]
             ] == [("Safari", 100, 50, 1)]
             assert state["tasks"] == []
-            assert not BoardRun.objects.filter(topic_id=topic).exists()
+            assert not BoardRun.objects.for_team(self.team.pk).filter(topic_id=topic).exists()
             if sustained:
                 later = now + timedelta(days=15)
                 check_goals(self.team.pk, self.user.pk, topic, now=later)
@@ -1283,7 +1293,9 @@ class TestTopics(APIBaseTest):
                     "task_id": finding["research_task_id"],
                     "task_column": "InProgress",
                 }
-                job = BoardRun.objects.get(topic_id=topic_id, item_id=finding["research_task_id"])
+                job = BoardRun.objects.for_team(self.team.pk).get(
+                    topic_id=topic_id, item_id=finding["research_task_id"]
+                )
                 item = next(row for row in state["tasks"] if row["id"] == finding["research_task_id"])
                 assert "PostHog check" in item["instructions"]
                 assert '"country": "country"' in item["instructions"]
@@ -1594,7 +1606,7 @@ class TestTopics(APIBaseTest):
                 assert brief_series(task_description)[0]["properties"] == [event_filter]
                 assert '"before": 100' in task_description and '"after": 50' in task_description
                 assert "hogs_scout:write" not in create_task.call_args.kwargs["options"].mcp_scopes
-            job = BoardRun.objects.get(topic_id=topic_id)
+            job = BoardRun.objects.for_team(self.team.pk).get(topic_id=topic_id)
             complete_task_run(
                 team_id=self.team.pk,
                 run_id=job.run_id,
@@ -1622,7 +1634,7 @@ class TestTopics(APIBaseTest):
                 patch.object(api, "personal_repository_available", return_value=True),
             ):
                 send(retry)
-            job = BoardRun.objects.filter(topic_id=topic_id).latest("id")
+            job = BoardRun.objects.for_team(self.team.pk).filter(topic_id=topic_id).latest("id")
             complete_task_run(
                 team_id=self.team.pk,
                 run_id=job.run_id,
@@ -2215,7 +2227,7 @@ class TestTopics(APIBaseTest):
                 assert start.call_args.kwargs["options"].model == model
             start.assert_called_once()
             assert FIRST_TURN_PROMPT in start.call_args.kwargs["description"]
-        turn = ChatTurn.objects.get(topic_id=topic_id)
+        turn = ChatTurn.objects.for_team(self.team.pk).get(topic_id=topic_id)
         if not pick_model:
             choices = self.client.get(snapshot_url + "models/").json()
             assert (choices["selected"], choices["default_model"], choices["default_effort"]) == (
@@ -2386,7 +2398,7 @@ class TestTopics(APIBaseTest):
             assert result.status_code == 200, result.content
             assert [r["status"] for r in result.json()["results"]] == ["applied", "applied"], result.content
             assert self.client.post(url + "commands/", {"commands": commands}, format="json").json() == result.json()
-        turn = ChatTurn.objects.get(topic_id=topic)
+        turn = ChatTurn.objects.for_team(self.team.pk).get(topic_id=topic)
         steer_message = str(uuid4())
 
         def follow_up(steer: bool) -> dict:
@@ -2454,7 +2466,7 @@ class TestTopics(APIBaseTest):
                 }
             ]
         )
-        assert not ChatTurn.objects.filter(topic_id=topic, finished_at=None).exists()
+        assert not ChatTurn.objects.for_team(self.team.pk).filter(topic_id=topic, finished_at=None).exists()
 
     @parameterized.expand([("accepted",), ("unavailable",)])
     def test_stop_records_the_request_before_cancelling_a_queued_run(self, outcome: str) -> None:
@@ -2563,7 +2575,7 @@ class TestTopics(APIBaseTest):
 
         send({"kind": "CreateTopicWithoutSort", "name": "Board", "mission": "Investigate trends"})
         send({"kind": "AddConfiguredTask", "id": item, "title": "Explain activation", "start": False})
-        assert not BoardRun.objects.filter(topic_id=topic).exists()
+        assert not BoardRun.objects.for_team(self.team.pk).filter(topic_id=topic).exists()
         create = api.create_and_run_task
         with (
             patch("products.hogs.backend.board.check_access"),
@@ -2573,7 +2585,20 @@ class TestTopics(APIBaseTest):
             ),
         ):
             send({"kind": "StartTask", "task": item})
-        job = BoardRun.objects.get(topic_id=topic, item_id=item)
+        job = BoardRun.objects.for_team(self.team.pk).get(topic_id=topic, item_id=item)
+        followup_url = url + f"topics/{topic}/tasks/{item}/messages/"
+        message = {"text": "Please include signups.", "id": str(uuid4())}
+        with (
+            patch("products.hogs.backend.board.check_access"),
+            patch.object(api, "signal_task_run_user_message", return_value=True) as deliver,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            assert self.client.post(followup_url, message).status_code == 200
+            assert self.client.post(followup_url, message).status_code == 200
+            deliver.assert_not_called()
+        assert deliver.call_args_list
+        assert {call.kwargs["message_id"] for call in deliver.call_args_list} == {message["id"]}
+        assert len(deliver.call_args_list) == 1
         complete_task_run(team_id=self.team.pk, run_id=job.run_id, output={"reply": "Signup volume rose."})
         finish_board(job.run_id, self.team.pk)
         row = self.client.get(url + f"topics/{topic}/").json()["state"]["tasks"][0]
@@ -2588,7 +2613,7 @@ class TestTopics(APIBaseTest):
         ):
             message = self.client.post(url + f"topics/{topic}/tasks/{item}/messages/", {"text": "Which week?"})
         assert message.status_code == 200, message.content
-        followup = BoardRun.objects.exclude(pk=job.pk).get(topic_id=topic, item_id=item)
+        followup = BoardRun.objects.for_team(self.team.pk).exclude(pk=job.pk).get(topic_id=topic, item_id=item)
         assert followup.task_id == job.task_id
         assert self.run_details(followup.run_id).state["pending_user_message"] == "Which week?"
         with (
@@ -2606,7 +2631,7 @@ class TestTopics(APIBaseTest):
         assert (stopped["status"], stopped["reply"]) == ("cancelled", None)
         with patch("products.hogs.backend.board.check_access"):
             send({"kind": "SendBack", "task": item, "expected_review": row["review_version"], "note": "Use May."})
-        retry = BoardRun.objects.filter(topic_id=topic, item_id=item).latest("id")
+        retry = BoardRun.objects.for_team(self.team.pk).filter(topic_id=topic, item_id=item).latest("id")
         assert retry.pk != followup.pk
         retry_state = self.run_details(retry.run_id).state
         assert retry_state["pending_user_message"] == "Use May."
@@ -2668,7 +2693,7 @@ class TestTopics(APIBaseTest):
             assert (
                 send({"kind": "AddConfiguredTask", "id": str(task_id), "title": "Check dates"})["status"] == "applied"
             )
-            original = BoardRun.objects.get(topic_id=topic_id, item_id=task_id)
+            original = BoardRun.objects.for_team(self.team.pk).get(topic_id=topic_id, item_id=task_id)
             details = "I checked the saved insight.\n\n- It uses the project time zone."
             output = {"question": "Which dates?", "details": details} if typed else {"reply": f"Which dates? {details}"}
             complete_task_run(team_id=self.team.pk, run_id=original.run_id, output={**output, "needs_input": True})
@@ -2684,15 +2709,15 @@ class TestTopics(APIBaseTest):
                 "text": "November",
             }
             assert send({**message, "need_id": str(uuid4())})["status"] == "rejected"
-            assert BoardRun.objects.filter(topic_id=topic_id, item_id=task_id).count() == 1
+            assert BoardRun.objects.for_team(self.team.pk).filter(topic_id=topic_id, item_id=task_id).count() == 1
             key = uuid4()
             assert send(message, key=key)["status"] == "applied"
             assert send(message, key=key)["status"] == "applied"
             assert send({**message, "message_id": str(uuid4())})["status"] == "rejected"
-            assert BoardRun.objects.filter(topic_id=topic_id, item_id=task_id).count() == 2
-            assert not ChatTurn.objects.filter(topic_id=topic_id).exists()
+            assert BoardRun.objects.for_team(self.team.pk).filter(topic_id=topic_id, item_id=task_id).count() == 2
+            assert not ChatTurn.objects.for_team(self.team.pk).filter(topic_id=topic_id).exists()
 
-        resumed = BoardRun.objects.filter(topic_id=topic_id, item_id=task_id).latest("id")
+        resumed = BoardRun.objects.for_team(self.team.pk).filter(topic_id=topic_id, item_id=task_id).latest("id")
         assert "November" in self.run_details(resumed.run_id).state["pending_user_message"]
         closed = next(row for row in state()["threads"] if row["id"] == card["id"])
         assert closed["need"]["status"] == "resolved"
@@ -2733,7 +2758,7 @@ class TestTopics(APIBaseTest):
                 topic_id,
                 {"kind": "Chat", "message_id": str(uuid4()), "task_id": str(uuid4()), "text": "Review the chart"},
             )
-            setup_turn = ChatTurn.objects.get(topic_id=topic_id)
+            setup_turn = ChatTurn.objects.for_team(self.team.pk).get(topic_id=topic_id)
             complete_task_run(team_id=self.team.pk, run_id=setup_turn.run_id, output={"reply": "Ready to investigate."})
             finish_turn(setup_turn.run_id, self.team.pk)
             apply_command(

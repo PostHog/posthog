@@ -65,13 +65,13 @@ def repository_suggestion(candidate: object, state: dict) -> str | dict:
 def linked_repositories(task_id: UUID) -> list[str]:
     topic = Topic.objects.unscoped().filter(conversation_id=task_id, deleted=False).first()
     if topic is None:
-        run = BoardRun.objects.select_related("topic").filter(task_id=task_id).order_by("-id").first()
+        run = BoardRun.objects.unscoped().select_related("topic").filter(task_id=task_id).order_by("-id").first()
         topic = run.topic if run is not None and not run.topic.deleted else None
     return selected_repositories(topic.state) if topic is not None else []
 
 
 def proposal_repository(task_id: UUID) -> list[str]:
-    run = BoardRun.objects.select_related("topic").filter(task_id=task_id).order_by("-id").first()
+    run = BoardRun.objects.unscoped().select_related("topic").filter(task_id=task_id).order_by("-id").first()
     if run is None or run.topic.deleted or run.topic.archived:
         return []
     proposal = run.topic.state.get("goal_proposals", {}).get(str(run.item_id), {})

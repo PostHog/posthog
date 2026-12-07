@@ -1,7 +1,10 @@
 from django.db import models
 
+from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 
-class WorkflowStepResult(models.Model):
+
+class WorkflowStepResult(TeamScopedRootMixin):
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
     workflow = models.ForeignKey("workflows.HogFlow", on_delete=models.CASCADE)
     invocation_id = models.UUIDField()
     dispatch_key = models.CharField(max_length=256)

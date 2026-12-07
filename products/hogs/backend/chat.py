@@ -389,7 +389,8 @@ def start_turn(
             topic.save_internal_state()
     if state is not None and change and (thread := find_thread(state, str(message_id))) is not None:
         thread["product_change_trigger"] = change.trigger["id"]
-    ChatTurn.objects.create(
+    ChatTurn.objects.for_team(topic.team_id).create(
+        team_id=topic.team_id,
         topic=topic,
         message_id=message_id,
         target_message_id=target_message_id,
@@ -593,13 +594,16 @@ def steer_turn(topic: Topic, owner: User, current: ChatTurn, message_id: UUID, t
         return False
     if not delivered:
         return False
-    ChatTurn.objects.create(topic=topic, message_id=message_id, text=text, run_id=current.run_id)
+    ChatTurn.objects.for_team(topic.team_id).create(
+        team_id=topic.team_id, topic=topic, message_id=message_id, text=text, run_id=current.run_id
+    )
     return True
 
 
 def _open_turns(run_id: UUID, team_id: int) -> list[ChatTurn]:
     return list(
-        ChatTurn.objects.select_related("topic")
+        ChatTurn.objects.for_team(team_id)
+        .select_related("topic")
         .filter(run_id=run_id, topic__team_id=team_id, finished_at=None)
         .order_by("id")
     )
@@ -867,10 +871,10 @@ def _close_turns(
                 reply, has_reply = "Sent the access request.", True
             elif not reply:
                 reply, has_reply = "The run finished without a reply. Send the message again.", False
-        if ChatTurn.objects.filter(pk=turn.pk, finished_at=None).update(finished_at=now):
-            ChatTurn.objects.filter(pk__in=[earlier.pk for earlier in steered], finished_at=None).update(
-                finished_at=now
-            )
+        if ChatTurn.objects.for_team(team_id).filter(pk=turn.pk, finished_at=None).update(finished_at=now):
+            ChatTurn.objects.for_team(team_id).filter(
+                pk__in=[earlier.pk for earlier in steered], finished_at=None
+            ).update(finished_at=now)
             answered_elsewhere = {str(earlier.message_id) for earlier in steered}
             for thread in all_threads(topic.state, allow_missing=True):
                 if thread["id"] in answered_elsewhere and not isinstance(thread.get("state"), dict):

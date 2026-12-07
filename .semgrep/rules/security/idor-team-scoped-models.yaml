@@ -279,6 +279,13 @@ rules:
                               |GitHubSyncedModel
                               |HealthIssue
                               |HogFlow
+                              |BoardRun
+                              |ChatTurn
+                              |ChildWait
+                              |CommandReceipt
+                              |FileRevision
+                              |Topic
+                              |WorkflowStepResult
                               |HogFlowBatchJob
                               |HogFlowBatchJobAudienceMember
                               |HogFlowConversionGoal
@@ -857,6 +864,13 @@ rules:
                         |GitHubSyncedModel
                         |HealthIssue
                         |HogFlow
+                        |BoardRun
+                        |ChatTurn
+                        |ChildWait
+                        |CommandReceipt
+                        |FileRevision
+                        |Topic
+                        |WorkflowStepResult
                         |HogFlowBatchJob
                         |HogFlowBatchJobAudienceMember
                         |HogFlowConversionGoal

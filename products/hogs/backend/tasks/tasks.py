@@ -33,10 +33,10 @@ def schedule_topic_reconciliation(team_id: int, topic_id: UUID) -> None:
 def schedule_delegated_task_recovery() -> None:
     from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, Topic  # noqa: PLC0415
 
-    pending = BoardRun.objects.filter(
+    pending = BoardRun.objects.unscoped().filter(
         Q(finished=False) | Q(notified=False), parent_turn__isnull=False, topic__deleted=False, topic__archived=False
     )
-    stopping = BoardRun.objects.filter(finished=False, cancel_requested_at__isnull=False)
+    stopping = BoardRun.objects.unscoped().filter(finished=False, cancel_requested_at__isnull=False)
     stopping_chats = Topic.objects.unscoped().filter(state__has_key="pending_chat_stops").order_by()
     stopping_scouts = Topic.objects.unscoped().filter(state__has_key="scout_stop").order_by()
     submitted_goal_research = (
@@ -59,11 +59,16 @@ def schedule_delegated_task_recovery() -> None:
         .exclude(state__budget_wait__week=week(timezone.now()))
         .order_by()
     )
-    waiting = ChildWait.objects.filter(status="waiting")
-    delivering = ChatTurn.objects.filter(
+    waiting = ChildWait.objects.unscoped().filter(status="waiting")
+    delivering = ChatTurn.objects.unscoped().filter(
         target_message_id__isnull=False, finished_at=None, topic__deleted=False, topic__archived=False
     )
-    fields = ("topic__team_id", "topic_id")
+    pending_followups = (
+        Topic.objects.unscoped()
+        .filter(deleted=False, archived=False, state__has_key="pending_board_followups")
+        .order_by()
+    )
+    fields = ("team_id", "topic_id")
     topics = pending.values_list(*fields).union(
         waiting.values_list(*fields),
         delivering.order_by().values_list(*fields),
@@ -72,6 +77,7 @@ def schedule_delegated_task_recovery() -> None:
         stopping_scouts.values_list("team_id", "pk"),
         submitted_goal_research.values_list("team_id", "pk"),
         waiting_for_budget.values_list("team_id", "pk"),
+        pending_followups.values_list("team_id", "pk"),
     )
     for team_id, topic_id in topics.iterator():
         schedule_topic_reconciliation(team_id, topic_id)
@@ -154,13 +160,15 @@ def reconcile_goal_scouts(team_id: int, topic_id: str, trigger_id: str) -> None:
 
 @shared_task(ignore_result=True)
 def reconcile_topic_tasks(team_id: int, topic_id: str) -> None:
-    from products.hogs.backend.board import dispatch_board_stop, finish_board  # noqa: PLC0415
+    from products.hogs.backend.board import deliver_board_followups, dispatch_board_stop, finish_board  # noqa: PLC0415
     from products.hogs.backend.chat import finish_turn, stop_turn  # noqa: PLC0415
     from products.hogs.backend.delegation import reconcile_notification, reconcile_wait  # noqa: PLC0415
 
     topic = Topic.objects.for_team(team_id).filter(pk=topic_id).first()
     if topic is None:
         return
+    if topic.state.get("pending_board_followups"):
+        deliver_board_followups(team_id, topic.pk)
     if topic.state.get("scout_stop"):
         try:
             import_module("products.hogs.backend.need_actions").deliver_scout_stops(topic)
@@ -194,6 +202,6 @@ def reconcile_topic_tasks(team_id: int, topic_id: str) -> None:
     for run_id in topic.turns.filter(finished_at=None).values_list("run_id", flat=True):
         finish_turn(run_id, team_id)
     for wait_id in topic.child_waits.filter(status="waiting").values_list("pk", flat=True):
-        reconcile_wait(wait_id)
+        reconcile_wait(team_id, wait_id)
     for job_id in children.filter(finished=True, notified=False).values_list("pk", flat=True):
-        reconcile_notification(job_id)
+        reconcile_notification(team_id, job_id)

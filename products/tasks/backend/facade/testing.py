@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 from uuid import UUID
+
+from unittest.mock import patch
 
 from django.core.cache import BaseCache
 from django.utils import timezone
@@ -10,6 +14,7 @@ from django.utils import timezone
 from posthog.models import Team, User
 
 from products.tasks.backend import push_dispatcher
+from products.tasks.backend.logic.services import model_catalogue
 from products.tasks.backend.models import SandboxSession, TaskArtifact, TaskPresence, TaskRun
 from products.tasks.backend.push_dispatcher import notify_task_pull_request_outcome
 from products.tasks.backend.redis import get_tasks_cache
@@ -19,6 +24,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "complete_task_run",
+    "mock_gateway_model_listing",
     "create_completed_task_sandbox_session",
     "create_task_artifact",
     "create_task_presence",
@@ -32,6 +38,12 @@ __all__ = [
     "tasks_cache",
     "run_task_tool",
 ]
+
+
+@contextmanager
+def mock_gateway_model_listing(models: tuple[model_catalogue.GatewayModel, ...]) -> Iterator[None]:
+    with patch.object(model_catalogue, "list_gateway_models", return_value=models):
+        yield
 
 
 def complete_task_run(*, team_id: int, run_id: UUID | str, output: dict) -> None:

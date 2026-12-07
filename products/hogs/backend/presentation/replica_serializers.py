@@ -983,6 +983,7 @@ class HogCommandsResponseSerializer(serializers.Serializer):
 
 
 class HogTaskMessageSerializer(serializers.Serializer):
+    id = serializers.UUIDField(required=False, help_text="Message ID for safely retrying a follow-up.")
     text = serializers.CharField(max_length=32000, help_text="Follow-up message for the task.")
     model = serializers.CharField(
         max_length=255, required=False, allow_null=True, help_text="Model for a new run of the task."

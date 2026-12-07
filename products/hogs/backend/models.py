@@ -5,12 +5,13 @@ from django.db import models
 from django.utils import timezone
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
+from posthog.models.utils import uuid7
 
 from products.hogs.backend.topic_domain.needs import sync_needs
 
 
 class Topic(TeamScopedRootMixin):
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+", db_constraint=False)
     title = models.CharField(max_length=255)
@@ -41,25 +42,34 @@ class Topic(TeamScopedRootMixin):
     ) -> None:
         self.revision += 1
         self.save(update_fields=["state", "revision"] if state_changed else ["revision"])
-        CommandReceipt.objects.create(
-            topic=self, command_id=command_id or uuid.uuid4(), revision=self.revision, fingerprint=fingerprint
+        CommandReceipt.objects.for_team(self.team_id).create(
+            team_id=self.team_id,
+            topic=self,
+            command_id=command_id or uuid.uuid4(),
+            revision=self.revision,
+            fingerprint=fingerprint,
         )
 
     def save_internal_state(self) -> None:
         self.save(update_fields=["state"])
 
 
-class CommandReceipt(models.Model):
+class CommandReceipt(TeamScopedRootMixin):
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    all_teams = models.Manager()
     topic = models.ForeignKey(Topic, on_delete=models.CASCADE, related_name="receipts")
     command_id = models.UUIDField()
     revision = models.PositiveBigIntegerField()
     fingerprint = models.CharField(max_length=64, null=True)
 
     class Meta:
+        default_manager_name = "all_teams"
         constraints = [models.UniqueConstraint(fields=["topic", "command_id"], name="hogs_unique_topic_command")]
 
 
-class ChatTurn(models.Model):
+class ChatTurn(TeamScopedRootMixin):
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    all_teams = models.Manager()
     topic = models.ForeignKey(Topic, on_delete=models.CASCADE, related_name="turns")
     message_id = models.UUIDField()
     text = models.TextField()
@@ -69,11 +79,14 @@ class ChatTurn(models.Model):
     target_message_id = models.UUIDField(null=True)
 
     class Meta:
+        default_manager_name = "all_teams"
         ordering = ["id"]
         constraints = [models.UniqueConstraint(fields=["topic", "message_id"], name="hogs_unique_topic_message")]
 
 
-class FileRevision(models.Model):
+class FileRevision(TeamScopedRootMixin):
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    all_teams = models.Manager()
     topic = models.ForeignKey(Topic, on_delete=models.CASCADE, related_name="files")
     path = models.TextField()
     revision = models.PositiveBigIntegerField()
@@ -83,13 +96,16 @@ class FileRevision(models.Model):
     contents = models.BinaryField()
 
     class Meta:
+        default_manager_name = "all_teams"
         constraints = [
             models.UniqueConstraint(fields=["topic", "path", "revision"], name="hogs_unique_file_revision"),
             models.UniqueConstraint(fields=["topic", "path", "operation"], name="hogs_unique_file_operation"),
         ]
 
 
-class BoardRun(models.Model):
+class BoardRun(TeamScopedRootMixin):
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    all_teams = models.Manager()
     topic = models.ForeignKey(Topic, on_delete=models.CASCADE, related_name="board_runs")
     item_id = models.UUIDField()
     task_id = models.UUIDField()
@@ -101,6 +117,7 @@ class BoardRun(models.Model):
     notified = models.BooleanField(default=False, db_default=False)
 
     class Meta:
+        default_manager_name = "all_teams"
         constraints = [
             models.UniqueConstraint(fields=["topic", "request_id"], name="hogs_unique_child_request"),
             models.UniqueConstraint(
@@ -109,7 +126,9 @@ class BoardRun(models.Model):
         ]
 
 
-class ChildWait(models.Model):
+class ChildWait(TeamScopedRootMixin):
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    all_teams = models.Manager()
     topic = models.ForeignKey(Topic, on_delete=models.CASCADE, related_name="child_waits")
     turn = models.ForeignKey(ChatTurn, on_delete=models.CASCADE, related_name="child_waits")
     request_id = models.UUIDField()
@@ -119,4 +138,5 @@ class ChildWait(models.Model):
     status = models.CharField(max_length=16, default="waiting")
 
     class Meta:
+        default_manager_name = "all_teams"
         constraints = [models.UniqueConstraint(fields=["topic", "request_id"], name="hogs_unique_child_wait")]

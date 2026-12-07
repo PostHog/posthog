@@ -28,7 +28,7 @@ describe('workflowStepCatalog', () => {
     it('lists every step a workflow can always add, in the order the step picker shows them', () => {
         expect(listed({})).toEqual({
             Dispatch: ['Email', 'SMS', 'Slack', 'Webhook'],
-            AI: ['Create AI task', 'Run scout', 'Replay Vision'],
+            AI: ['Create AI task', 'Call MCP tool', 'Run scout', 'Replay Vision'],
             Delays: ['Delay', 'Time window', 'Wait until'],
             'Audience split': ['Conditional branch', 'Cohort branch'],
             'PostHog actions': [
@@ -47,7 +47,7 @@ describe('workflowStepCatalog', () => {
         {
             name: 'adds the classify step behind its flag',
             context: { featureFlags: { [FEATURE_FLAGS.WORKFLOW_CLASSIFY_ACTION]: true } },
-            ai: ['Create AI task', 'Run scout', 'Classify with AI', 'Replay Vision'],
+            ai: ['Create AI task', 'Call MCP tool', 'Run scout', 'Classify with AI', 'Replay Vision'],
         },
         {
             name: 'leaves the main-environment steps out of another environment',
