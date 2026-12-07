@@ -6,6 +6,7 @@ import type { TimeRange } from '../../filters/time/timeRangeSchema'
 import { BUILT_IN_VIZ_SPECS, type ChartConfig, type ChartTarget } from '../../panels/chart/chartSpec'
 import type { ContentPanel, SavedPanel } from '../../panels/core/panelSchema'
 import { markdownSize } from '../../panels/markdown/markdownSpec'
+import { withOwnTime } from '../../query/panelFilters'
 import type { PanelQuery } from '../../query/querySchema'
 
 export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic' | 'posthog' | 'dashboards-v2'
@@ -190,7 +191,7 @@ export function chartPanel(
         type: 'chart',
         ...(title ? { title } : {}),
         ...(description ? { description } : {}),
-        config: time ? { ...config, time } : config,
+        config: time ? { ...config, filterOverrides: withOwnTime(config.filterOverrides, time) } : config,
     }
 }
 

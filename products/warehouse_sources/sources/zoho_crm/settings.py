@@ -13,6 +13,7 @@ AUDITED_TIME_FIELD = "audited_time"
 
 TERRITORIES_ENDPOINT = "Territories"
 PIPELINES_ENDPOINT = "Pipelines"
+CURRENCIES_ENDPOINT = "Currencies"
 DEAL_TIMELINE_ENDPOINT = "Deal_Timeline"
 DEAL_CONTACT_ROLES_ENDPOINT = "Deal_Contact_Roles"
 DEALS_MODULE = "Deals"
@@ -46,6 +47,8 @@ class ZohoCRMEndpointConfig:
     # Modules that only exist on some Zoho CRM editions start unticked so a first sync doesn't
     # fail with INVALID_MODULE on an org that never enabled them.
     should_sync_default: bool = True
+    # Endpoints that return their whole list in one response and document no paging params.
+    paginated: bool = True
     # Extra query params Zoho requires on this endpoint.
     extra_params: Optional[dict[str, str]] = None
     incremental_field_name: str = MODIFIED_TIME_FIELD
@@ -118,6 +121,17 @@ ZOHO_CRM_ENDPOINTS: dict[str, ZohoCRMEndpointConfig] = {
         partition_key=None,
         should_sync_default=False,
         primary_keys=(PIPELINE_LAYOUT_ID_FIELD, "id"),
+    ),
+    # Multi-currency is an Enterprise edition feature and needs its own settings scope.
+    CURRENCIES_ENDPOINT: ZohoCRMEndpointConfig(
+        name=CURRENCIES_ENDPOINT,
+        path="org/currencies",
+        is_module=False,
+        data_key="currencies",
+        incremental=False,
+        partition_key=None,
+        should_sync_default=False,
+        paginated=False,
     ),
     # One request per deal, so it is opt-in. Rows arrive per deal, not in one ordered series.
     DEAL_TIMELINE_ENDPOINT: ZohoCRMEndpointConfig(

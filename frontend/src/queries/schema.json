@@ -31717,6 +31717,7 @@
                 "sql_editor",
                 "business_intelligence",
                 "web_analytics",
+                "ai_visibility",
                 "error_tracking",
                 "heatmap",
                 "session_replay",
@@ -41091,7 +41092,8 @@
                 "spend_without_conversions",
                 "striking_distance",
                 "keyword_tracking",
-                "conversion_mismatch"
+                "conversion_mismatch",
+                "search_settings"
             ],
             "type": "string"
         },

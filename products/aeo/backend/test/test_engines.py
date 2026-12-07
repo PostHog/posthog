@@ -373,16 +373,6 @@ OPENAI_SEARCH_TOOLS = [{"type": "web_search"}]
             None,
         ),
         (
-            "claude_no_search",
-            ClaudeWebSearchEngine,
-            False,
-            ANTHROPIC_BODY,
-            "/messages",
-            None,
-            "claude-no-search",
-            None,
-        ),
-        (
             "openai_web_search",
             OpenAIWebSearchEngine,
             True,
@@ -427,7 +417,7 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
         ),
         patch("products.aeo.backend.engines.gateway_post_json", side_effect=fake_post),
     ):
-        engine = engine_class(search=search)
+        engine = engine_class() if search else engine_class(search=False)
         check = engine.run("best session replay tool", trace_id="t1", custom_properties={})
         web_search_model = engine_class().model
 
@@ -454,7 +444,7 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
 
 @parameterized.expand(
     [
-        ("gateway", True, ["claude-web-search", "openai-web-search", "claude-no-search", "openai-no-search"]),
+        ("gateway", True, ["claude-web-search", "openai-web-search", "openai-no-search"]),
         ("no_gateway", False, []),
     ]
 )
