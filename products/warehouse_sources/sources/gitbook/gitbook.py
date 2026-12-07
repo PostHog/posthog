@@ -4,7 +4,7 @@ import dataclasses
 from collections.abc import Callable
 from typing import Any, Optional
 
-from requests import Response
+from requests import Request, Response
 
 from products.warehouse_sources.sources.gitbook.settings import GITBOOK_ENDPOINTS, GitBookEndpointConfig
 from products.warehouse_sources.sources.sdk import (
@@ -137,16 +137,50 @@ def _lift_site_space_space_id(row: dict[str, Any]) -> dict[str, Any]:
 
 class _CompleteChangesPaginator(SinglePagePaginator):
     # The changes endpoint has no paging and reports the changes past `limit` only as a `more`
-    # count, so a truncated diff fails the sync instead of loading as if it were complete.
+    # count. A truncated response is dropped and requested once more with a limit that covers every
+    # change. When GitBook still truncates, the rows load with `omitted_changes` set, so the gap is
+    # visible in the data and one oversized change request does not fail the whole table.
+    def __init__(self) -> None:
+        super().__init__()
+        self._retry_limit: Optional[int] = None
+
     def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
-        super().update_state(response, data)
         body = response.json()
-        omitted = body.get("more") if isinstance(body, dict) else None
-        if isinstance(omitted, int | float) and omitted > 0:
-            raise ValueError(
-                f"GitBook omitted {int(omitted)} changes from the change request diff at {response.url}; "
-                "the diff is larger than the endpoint returns in one response"
-            )
+        more = body.get("more") if isinstance(body, dict) else None
+        omitted = int(more) if isinstance(more, int | float) and more > 0 else 0
+        rows = data if data is not None else []
+        if omitted and self._retry_limit is None:
+            self._retry_limit = len(rows) + omitted
+            rows.clear()
+            self._has_next_page = True
+            return
+        self._has_next_page = False
+        for row in rows:
+            if isinstance(row, dict):
+                row["omitted_changes"] = omitted
+
+    def update_request(self, request: Request) -> None:
+        if self._has_next_page and self._retry_limit is not None:
+            request.params["limit"] = self._retry_limit
+
+
+def _strip_content_tokens(value: Any) -> None:
+    # Structured GitBook documents can carry `meta.token`, a content token that fetches the
+    # referenced content from the API.
+    if isinstance(value, dict):
+        meta = value.get("meta")
+        if isinstance(meta, dict):
+            meta.pop("token", None)
+        for child in value.values():
+            _strip_content_tokens(child)
+    elif isinstance(value, list):
+        for child in value:
+            _strip_content_tokens(child)
+
+
+def _shape_review(row: dict[str, Any]) -> dict[str, Any]:
+    _strip_content_tokens(row.get("comment"))
+    return row
 
 
 def _drop_download_url(row: dict[str, Any]) -> dict[str, Any]:
@@ -175,13 +209,14 @@ def _shape_change(row: dict[str, Any]) -> dict[str, Any]:
         if isinstance(subject, dict) and subject.get(id_field) is not None:
             row["subject_id"] = subject[id_field]
             return row
-    payload = json.dumps(row, sort_keys=True, default=str)
+    payload = json.dumps({k: v for k, v in row.items() if k != "omitted_changes"}, sort_keys=True, default=str)
     row["subject_id"] = "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
     return row
 
 
 _ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = {
     "change_request_changes": _shape_change,
+    "change_request_reviews": _shape_review,
     "files": _drop_download_url,
     "pages": _flatten_pages,
     "site_spaces": _lift_site_space_space_id,

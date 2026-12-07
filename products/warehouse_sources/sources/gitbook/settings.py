@@ -160,7 +160,8 @@ GITBOOK_ENDPOINTS: dict[str, GitBookEndpointConfig] = {
         primary_keys=["space_id", "id"],
     ),
     # Change request children fan out over every change request in every status, so they cost one
-    # request per change request each sync and are off by default.
+    # request per change request each sync and are off by default. Review comments are requested as
+    # markdown, which carries no content tokens.
     "change_request_reviews": GitBookEndpointConfig(
         name="change_request_reviews",
         path="/spaces/{space_id}/change-requests/{parent_id}/reviews",
@@ -168,12 +169,14 @@ GITBOOK_ENDPOINTS: dict[str, GitBookEndpointConfig] = {
         parent_id_key="change_request_id",
         primary_keys=["space_id", "change_request_id", "id"],
         partition_key="createdAt",
+        params={"format": "markdown"},
         should_sync_default=False,
     ),
     # The semantic diff of each change request against its base, one row per changed page, file,
     # reusable content, tag or variable set. Changes have no id, so `subject_id` is lifted from the
     # changed object. The endpoint is not paginated and returns 10 changes unless `limit` is raised;
-    # it documents no maximum, and a diff it truncates fails the sync.
+    # it documents no maximum. A truncated diff is requested again with a larger limit, and
+    # `omitted_changes` counts what GitBook still left out.
     "change_request_changes": GitBookEndpointConfig(
         name="change_request_changes",
         path="/spaces/{space_id}/change-requests/{parent_id}/changes",

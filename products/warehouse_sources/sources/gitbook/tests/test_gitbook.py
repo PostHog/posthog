@@ -245,9 +245,17 @@ class TestFanOut:
             (
                 "change_request_reviews",
                 "reviews",
-                _page([{"id": "r1", "status": "approved"}]),
-                [{"id": "r1", "status": "approved"}],
-                str(PAGE_SIZE),
+                _page(
+                    [
+                        {
+                            "id": "r1",
+                            "status": "approved",
+                            "comment": {"body": {"document": {"meta": {"token": "content-token"}, "nodes": []}}},
+                        }
+                    ]
+                ),
+                [{"id": "r1", "status": "approved", "comment": {"body": {"document": {"meta": {}, "nodes": []}}}}],
+                {"limit": str(PAGE_SIZE), "format": "markdown"},
             ),
             (
                 "change_request_changes",
@@ -273,14 +281,25 @@ class TestFanOut:
                     }
                 ),
                 [
-                    {"type": "page_edited", "page": {"id": "p1"}, "subject_id": "p1"},
-                    {"type": "file_edited", "file": {"id": "f1"}, "attributes": {}, "subject_id": "f1"},
-                    {"type": "reusable_content_deleted", "reusableContent": {"id": "rc1"}, "subject_id": "rc1"},
-                    {"type": "tag_created", "tag": {"slug": "beta"}, "subject_id": "beta"},
-                    {"type": "variables_edited", "variables": {}, "subject_id": "variables"},
+                    {"type": "page_edited", "page": {"id": "p1"}, "subject_id": "p1", "omitted_changes": 0},
+                    {
+                        "type": "file_edited",
+                        "file": {"id": "f1"},
+                        "attributes": {},
+                        "subject_id": "f1",
+                        "omitted_changes": 0,
+                    },
+                    {
+                        "type": "reusable_content_deleted",
+                        "reusableContent": {"id": "rc1"},
+                        "subject_id": "rc1",
+                        "omitted_changes": 0,
+                    },
+                    {"type": "tag_created", "tag": {"slug": "beta"}, "subject_id": "beta", "omitted_changes": 0},
+                    {"type": "variables_edited", "variables": {}, "subject_id": "variables", "omitted_changes": 0},
                 ],
                 # The changes endpoint returns 10 changes unless a larger limit is sent.
-                "1000",
+                {"limit": "1000", "format": None},
             ),
         ]
     )
@@ -290,7 +309,7 @@ class TestFanOut:
         segment: str,
         child_response: ScriptedResponse,
         expected_rows: list[dict[str, Any]],
-        expected_limit: str,
+        expected_params: dict[str, Optional[str]],
     ) -> None:
         result = _driver().run(
             endpoint,
@@ -315,24 +334,46 @@ class TestFanOut:
         assert list_request.param("finding") == "all"
         child_request = result.requests[-1]
         assert child_request.path == f"/v1/spaces/sp1/change-requests/cr1/{segment}"
-        assert child_request.param("limit") == expected_limit
+        assert {name: child_request.param(name) for name in expected_params} == expected_params
 
-    def test_truncated_change_request_diff_fails_the_sync(self) -> None:
+    @parameterized.expand(
+        [
+            ("retry_returns_every_change", 0, ["p1", "p2", "p3", "p4"]),
+            ("still_truncated_after_retry", 2, ["p1", "p2"]),
+        ]
+    )
+    def test_truncated_change_request_diff_is_retried_then_flagged(
+        self, _name: str, still_omitted: int, retry_page_ids: list[str]
+    ) -> None:
+        def changes(page_ids: list[str], more: int) -> ScriptedResponse:
+            return ScriptedResponse(
+                json={"changes": [{"type": "page_created", "page": {"id": pid}} for pid in page_ids], "more": more}
+            )
+
         result = _driver().run(
             "change_request_changes",
             route(
                 {
                     "/orgs": [_page([{"id": "org1"}])],
-                    "/orgs/org1/change-requests": [_page([{"id": "cr1", "space": "sp1"}])],
-                    "/spaces/sp1/change-requests/cr1/changes": [
-                        ScriptedResponse(json={"changes": [{"type": "page_created", "page": {"id": "p1"}}], "more": 3})
+                    "/orgs/org1/change-requests": [
+                        _page([{"id": "cr1", "space": "sp1"}, {"id": "cr2", "space": "sp1"}])
                     ],
+                    "/spaces/sp1/change-requests/cr1/changes": [
+                        changes(["p1", "p2"], 2),
+                        changes(retry_page_ids, still_omitted),
+                    ],
+                    "/spaces/sp1/change-requests/cr2/changes": [changes(["q1"], 0)],
                 }
             ),
         )
-        assert isinstance(result.raised, ValueError)
-        assert "omitted 3 changes" in str(result.raised)
-        assert result.rows == []
+        assert result.raised is None
+        # The truncated first response loads nothing; the retry asks for every change.
+        assert [(row["change_request_id"], row["subject_id"], row["omitted_changes"]) for row in result.rows] == [
+            *[("cr1", pid, still_omitted) for pid in retry_page_ids],
+            ("cr2", "q1", 0),
+        ]
+        cr1_requests = [r for r in result.requests if r.path == "/v1/spaces/sp1/change-requests/cr1/changes"]
+        assert [r.param("limit") for r in cr1_requests] == ["1000", "4"]
 
     def test_files_rows_drop_download_url(self) -> None:
         result = _driver().run(

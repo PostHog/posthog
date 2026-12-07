@@ -306,7 +306,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "requestedBy": "The user who requested the review, absent when the review was left without a request.",
             "status": "The status of the review: changes-requested or approved.",
             "outdated": "Whether this review has been superseded by a newer review request or submission.",
-            "comment": "The comment left with the review.",
+            "comment": "The comment left with the review, with its body as markdown.",
             "createdAt": "Timestamp of when the review was created.",
             "updatedAt": "Timestamp of when the review was last updated.",
             "urls": "URLs associated with the review.",
@@ -327,6 +327,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "variables": "The changed variables.",
             "parent": "For a moved page, its parent before and after the move.",
             "attributes": "For an edit, the attributes that changed and their values before and after.",
+            "omitted_changes": "Number of changes in this change request that GitBook left out of the diff because of its response size limit; 0 when the diff is complete (added by PostHog during sync).",
         },
     },
     "team_members": {
