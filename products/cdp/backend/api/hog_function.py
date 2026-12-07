@@ -1098,8 +1098,8 @@ def _require_testable_function_type(function_type: str | None) -> None:
         )
     else:
         message = (
-            f"A {(function_type or 'function').replace('_', ' ')} can't be test-invoked. Only destinations and "
-            "transformations can."
+            f"A {(function_type or 'function').replace('_', ' ')} can't be test-invoked. Only server-side "
+            "destinations and transformations can."
         )
     raise exceptions.ValidationError({"configuration": message})
 

@@ -3749,7 +3749,7 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
                 True,
                 "site_app",
                 "export function onLoad() {}",
-                "Only destinations and transformations",
+                "Only server-side destinations and transformations",
             ),
         ]
     )
