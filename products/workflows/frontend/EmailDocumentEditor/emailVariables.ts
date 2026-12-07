@@ -120,19 +120,24 @@ export function withHogVariables(doc: JSONContent): JSONContent {
 }
 
 // Html blocks keep their markup as written, so a url can sit in double quotes, single quotes or no quotes at all.
-const URL_STARTING_WITH_TEMPLATE = /\b(href|src|background)\s*=\s*(?:"(\s*\{[^"]*)"|'(\s*\{[^']*)'|(\{[^\s>]*))/gi
-const HOG_EXPRESSION = /(\{[^{}]*\})/
+const URL_WITH_VARIABLE = /\b(href|src|background)\s*=\s*(?:"([^"]*\{[^"]*)"|'([^']*\{[^']*)'|([^\s"'>]*\{[^\s>]*))/gi
+// Hog reads `\{` as a brace, not the start of a variable.
+const HOG_EXPRESSION = /((?<!\\)\{[^{}]*\})/
+// A browser reads these as the space before a url, so they don't count as its start.
+const LEADING_BLANKS = /^(?:\s|&(?:#\d+|#x[0-9a-f]+|[a-z]+);)+/i
 const CHECKED_URL = "{if(match(lower(trim(f'"
+// A value that ends the attribute, or starts a tag, could add its own attributes to the link or image.
+const ATTRIBUTE_SAFE_REST = '[^\\x22\\x3c\\x3e]*$'
 
 /**
- * A url that starts with a variable takes its scheme from whatever the variable holds, so the send checks it the way
- * the editor checks a typed url, and leaves the attribute empty when the scheme isn't allowed.
+ * A url with a variable in it takes whatever the variable holds, so the send checks the filled-in url the way the
+ * editor checks a typed one, and leaves the attribute empty when it isn't safe.
  */
 export function withCheckedHogUrls(html: string): string {
     return html.replace(
-        URL_STARTING_WITH_TEMPLATE,
+        URL_WITH_VARIABLE,
         (match, name: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
-            const url = (doubleQuoted ?? singleQuoted ?? unquoted ?? '').trim()
+            const url = (doubleQuoted ?? singleQuoted ?? unquoted ?? '').replace(LEADING_BLANKS, '').trim()
             const attribute = name.toLowerCase()
             if (url.startsWith(CHECKED_URL)) {
                 return match
@@ -143,10 +148,10 @@ export function withCheckedHogUrls(html: string): string {
             }
             const template = url
                 .split(HOG_EXPRESSION)
-                .map((part, index) => (index % 2 === 1 ? part : part.replace(/\\/g, '\\\\').replace(/'/g, "\\'")))
+                .map((part, index) => (index % 2 === 1 ? part : part.replace(/\\(?!\{)/g, '\\\\').replace(/'/g, "\\'")))
                 .join('')
-            const allowed = attribute === 'href' ? '^(https?:|mailto:|tel:|#|/)' : '^(https?:|/)'
-            return `${attribute}="${CHECKED_URL}${template}')), '${allowed}'), f'${template}', '')}"`
+            const scheme = attribute === 'href' ? '^(https?:|mailto:|tel:|#|/)' : '^(https?:|/)'
+            return `${attribute}="${CHECKED_URL}${template}')), '${scheme}${ATTRIBUTE_SAFE_REST}'), f'${template}', '')}"`
         }
     )
 }

@@ -499,7 +499,10 @@ describe('emailTemplaterLogic', () => {
                     {
                         type: 'emailHtml',
                         attrs: {
-                            html: '<a href=\'{person.properties.url}\'>Profile</a><img src={person.properties.avatar} alt="">',
+                            html:
+                                '<a href=\'{person.properties.url}\'>Profile</a><img src={person.properties.avatar} alt="">' +
+                                '<a href="&#32;{person.properties.url}">Padded</a>' +
+                                '<a href="https://example.com/{person.properties.slug}/\\{id}">Path</a>',
                         },
                     },
                 ],
@@ -508,15 +511,15 @@ describe('emailTemplaterLogic', () => {
 
             const saved = onChange.mock.lastCall[0]
             expect(saved.html).toContain("Plan: {person.properties.plan ?? 'it\\'s free'}")
-            expect(saved.html).toContain(
-                `href="{if(match(lower(trim(f'{person.properties.url}')), '^(https?:|mailto:|tel:|#|/)'), f'{person.properties.url}', '')}"`
-            )
+            const checked = (url: string, scheme = '^(https?:|mailto:|tel:|#|/)'): string =>
+                `{if(match(lower(trim(f'${url}')), '${scheme}[^\\x22\\x3c\\x3e]*$'), f'${url}', '')}`
+            expect(saved.html).toContain(`href="${checked('{person.properties.url}')}"`)
             expect(saved.html).toContain('href="https://example.com"')
+            expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Profile</a>`)
+            expect(saved.html).toContain(`<img src="${checked('{person.properties.avatar}', '^(https?:|/)')}"`)
+            expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Padded</a>`)
             expect(saved.html).toContain(
-                `<a href="{if(match(lower(trim(f'{person.properties.url}')), '^(https?:|mailto:|tel:|#|/)'), f'{person.properties.url}', '')}">Profile</a>`
-            )
-            expect(saved.html).toContain(
-                `<img src="{if(match(lower(trim(f'{person.properties.avatar}')), '^(https?:|/)'), f'{person.properties.avatar}', '')}"`
+                `<a href="${checked('https://example.com/{person.properties.slug}/\\{id}')}">Path</a>`
             )
             expect(withCheckedHogUrls(saved.html)).toEqual(saved.html)
             expect(saved.html).not.toContain('{{')
