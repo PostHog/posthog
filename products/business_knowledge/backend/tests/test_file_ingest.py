@@ -341,6 +341,13 @@ class TestParseFileSecurity:
             with pytest.raises(FileTooLargeError, match="text is over"):
                 parse_file(_make_minimal_pdf(), "long.pdf")
 
+    def test_csv_whose_rendered_text_passes_the_cap_rejected(self) -> None:
+        header = ",".join(f"column_{i}" for i in range(50))
+        data = "\n".join([header, *[",".join("x" * 50)] * 100]).encode()
+        with patch("products.business_knowledge.backend.file_parse.MAX_PARSED_FILE_TEXT_BYTES", 2 * len(data)):
+            with pytest.raises(FileTooLargeError, match="CSV"):
+                parse_file(data, "wide.csv")
+
     def test_zip_bomb_docx_rejected(self) -> None:
         content_types_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>'

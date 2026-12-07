@@ -1323,8 +1323,7 @@ def delete_source(source_id: UUID, team_id: int) -> bool:
 
 # A crashed request cannot release its lock, so the lock expires just after the longest PDF parse can end.
 _PDF_PARSE_LOCK_SECONDS = int(file_parse.PDF_EXTRACT_TIMEOUT_SECONDS) + 10
-# The other parsers have no deadline. A lock that expired during one of those parses would admit a second parse
-# for the team while the first still held a web worker.
+# The other parsers have no deadline, and a lock that expired mid-parse would admit a second parse for the team.
 _UNBOUNDED_PARSE_LOCK_SECONDS = 15 * 60
 
 

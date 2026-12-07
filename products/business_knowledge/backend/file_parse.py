@@ -338,13 +338,22 @@ def _parse_csv(data: bytes, filename: str) -> ParsedFile:
 
         rows: list[str] = []
         data_row_count = 0
+        rendered_bytes = 0
         for i, row in enumerate(reader):
             if i >= MAX_CSV_ROWS:
                 rows.append(f"[Truncated at {MAX_CSV_ROWS:,} rows]")
                 break
             line_parts = [f"{k}: {v}" for k, v in row.items() if v]
             if line_parts:
-                rows.append("\n".join(line_parts))
+                rendered = "\n".join(line_parts)
+                # Every row repeats the column names, so the rendered text can be far larger than the file.
+                rendered_bytes += len(rendered.encode("utf-8", errors="replace"))
+                if rendered_bytes > MAX_PARSED_FILE_TEXT_BYTES:
+                    raise FileTooLargeError(
+                        f"This CSV's text is over the {MAX_PARSED_FILE_TEXT_BYTES // (1024 * 1024)} MB cap. "
+                        "Split it into smaller files."
+                    )
+                rows.append(rendered)
                 data_row_count += 1
     except csv.Error as exc:
         logger.warning("csv_parse_error", error=str(exc), exc_info=True)
