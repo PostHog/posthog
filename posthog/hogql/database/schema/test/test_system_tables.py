@@ -202,6 +202,7 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
         "system___platform_insight_alerts.team_id",
     ),
     "ingestion_warnings": "ingestion_warnings.team_id",  # ClickHouse-native table, no system__ prefix
+    "metalytics": "app_metrics2.team_id",  # A select over the ClickHouse app_metrics2 table
     # Usage rows read from ClickHouse's app_metrics2, which carries the guard
     "event_definition_usage": "app_metrics2.team_id",
     "property_definition_usage": "app_metrics2.team_id",
@@ -298,6 +299,8 @@ class TestSystemTablesTeamScoping(BaseTest):
             # ClickHouse-backed check history of the platform's insight alerts; covered by TestSystemAlertTablesReadPlatform.
             "alert_checks",
             "_platform_insight_alert_events",
+            # ClickHouse-backed views of objects; another team's rows are covered by TestMetalytics.
+            "metalytics",
             # ClickHouse-backed usage rows of the definitions; covered by test_definition_usage.py.
             "event_definition_usage",
             "property_definition_usage",

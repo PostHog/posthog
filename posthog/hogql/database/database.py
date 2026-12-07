@@ -880,7 +880,8 @@ def _system_table_required_features() -> Mapping[str, str]:
         {
             name: table_node.table.required_feature_on_cloud
             for name, table_node in SystemTables().children.items()
-            if isinstance(table_node.table, PostgresTable) and table_node.table.required_feature_on_cloud is not None
+            if isinstance(table_node.table, PostgresTable | ScopedLazyTable)
+            and table_node.table.required_feature_on_cloud is not None
         }
     )
 

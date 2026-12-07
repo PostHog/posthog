@@ -12,6 +12,7 @@ from posthog.schema import (
     DateRange,
     ExecutionTarget,
     HogQLFilters,
+    HogQLPropertyFilter,
     HogQLQuery,
     HogQLQueryModifiers,
     HogQLQueryResponse,
@@ -21,6 +22,7 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.database.schema.activity_log_visibility import activity_log_visibility_policy_version
+from posthog.hogql.database.schema.app_metrics2 import APP_METRICS_HIDDEN_SOURCES
 from posthog.hogql.direct_connection import (
     INVALID_CONNECTION_ID_ERROR,
     get_direct_connection_source,
@@ -42,7 +44,13 @@ from posthog.hogql.visitor import clone_expr
 from posthog import settings as app_settings
 from posthog.caching.utils import ThresholdMode, staleness_threshold_map
 from posthog.clickhouse.query_tagging import get_query_tag_value, is_api_key_access_method, tag_contains_user_hogql
+from posthog.constants import AvailableFeature
 from posthog.event_usage import AnalyticsProps
+from posthog.hogql_queries.access_controlled_resources import (
+    table_names_in,
+    table_names_reached,
+    warehouse_lookups_shared_with_caller,
+)
 from posthog.hogql_queries.paginators import OFFSET_NEEDS_DEFAULT_ROW_LIMIT_MESSAGE, HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import CACHE_ENTRY_FRESHNESS_KEY, AnalyticsQueryRunner, ExecutionMode
 from posthog.hogql_queries.sql_freshness.classifier import (
@@ -66,6 +74,7 @@ from products.warehouse_sources.backend.facade.types import ManagedWarehouseSQLM
 
 _INFORMATION_SCHEMA_PREFIX = "system.information_schema."
 _ACTIVITY_LOGS_TABLE = "system.activity_logs"
+_APP_METRICS_TABLES = frozenset({"app_metrics", "posthog.app_metrics"})
 API_SQL_WINDOW_CACHE_AGE_FLAG = "api-sql-window-cache-age"
 
 _range_freshness: ContextVar[bool] = ContextVar("hogql_range_freshness", default=False)
@@ -275,7 +284,10 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
 
     def get_cache_payload(self) -> dict:
         self._validate_direct_connection()
-        payload = super().get_cache_payload()
+        # The permission fingerprint and the saved-view walk below read the same view definitions.
+        with warehouse_lookups_shared_with_caller():
+            payload = super().get_cache_payload()
+            _ = self._table_names_reached
         if self._managed_warehouse_sql_mode == ManagedWarehouseSQLMode.BUILT_IN:
             payload["managed_warehouse_sql_mode"] = self._managed_warehouse_sql_mode.value
             if self._direct_engine == "trino":
@@ -301,6 +313,15 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
             floor = get_activity_log_lookback_restriction(self.team.organization)
             if floor is not None:
                 payload["activity_log_retention_floor_hour"] = floor.strftime("%Y-%m-%dT%H")
+
+        # A result stored before `app_metrics` hid a source still holds that source's rows, and a cache hit returns
+        # before the table's predicate prints.
+        if self._reaches("app_metrics"):
+            payload["app_metrics_hidden_sources"] = list(APP_METRICS_HIDDEN_SOURCES)
+
+        # The plan decides whether `system.metalytics` is readable at all, and a cache hit returns before that check.
+        if self._reaches("metalytics"):
+            payload["audit_logs_available"] = self.team.organization.is_feature_available(AvailableFeature.AUDIT_LOGS)
 
         return payload
 
@@ -355,9 +376,47 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
         # clock, so a stored row outlives the entitlement that let it be read. Recompute rather than
         # serve one back.
         table_names = self._queried_table_names
-        return any(name.lower().startswith(_INFORMATION_SCHEMA_PREFIX) for name in table_names) or (
-            _ACTIVITY_LOGS_TABLE in table_names
+        # system.metalytics hides canvases by their space, which no cache key tracks, so it is recomputed as well.
+        return (
+            any(name.lower().startswith(_INFORMATION_SCHEMA_PREFIX) for name in table_names)
+            or _ACTIVITY_LOGS_TABLE in table_names
+            or self._reaches("metalytics")
         )
+
+    def blocks_cache_only_reads(self) -> bool:
+        # A canvas that moves into a private space hides its metalytics rows, and no cache key tracks
+        # spaces, so a stored result would still show them.
+        return self._reaches("metalytics")
+
+    @cached_property
+    def _table_names_reached(self) -> set[str] | None:
+        """Every table the query reads, directly or through saved views and warehouse joins, or None when a saved
+        view's definition cannot be read.
+
+        A saved view, a join and a HogQL property filter enter the query after the cache lookup, so a check that must
+        hold before the lookup reads them too. Names come from the parsed query, so an escaped name counts as the
+        table it reads, and a word inside a string or a comment does not count.
+        """
+        if self.query.connectionId:
+            return set()
+        filter_expressions = [
+            prop.key
+            for prop in (self.query.filters.properties or [] if self.query.filters else [])
+            if isinstance(prop, HogQLPropertyFilter)
+        ]
+        try:
+            names = table_names_in(self.query.query or "")
+            for filter_expression in filter_expressions:
+                names |= table_names_in(filter_expression, expression=True)
+        # Broad on purpose: the parser can raise ValueError or RecursionError. A query that does not parse has never
+        # produced a result to store.
+        except Exception:
+            return set()
+        return table_names_reached(self.team.pk, names)
+
+    def _reaches(self, table_name: str) -> bool:
+        names = self._table_names_reached
+        return names is None or any(name.lower().rsplit(".", 1)[-1] == table_name for name in names)
 
     @cached_property
     def _queried_table_names(self) -> set[str]:

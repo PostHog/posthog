@@ -118,6 +118,7 @@ class _WarehouseCatalog:
     view_queries: dict[str, object] = field(default_factory=dict)
     looked_up_names: set[str] = field(default_factory=set)
     walked_views: set[str] = field(default_factory=set)
+    joined_table_names: dict[str, set[str]] | None = None
 
     def for_next_fingerprint(self) -> "_WarehouseCatalog":
         """A catalog that reuses these name lookups but walks views afresh. Walked views must not carry
@@ -129,6 +130,7 @@ class _WarehouseCatalog:
             looked_up_table_names=self.looked_up_table_names,
             view_queries=self.view_queries,
             looked_up_names=self.looked_up_names,
+            joined_table_names=self.joined_table_names,
         )
 
     def has_table(self, names: set[str]) -> bool:
@@ -201,6 +203,32 @@ class _WarehouseCatalog:
             self.looked_up_names |= unknown_names
         return [(name, self.view_queries[name]) for name in sorted(names) if name in self.view_queries]
 
+    def get_joined_table_names(self, names: set[str]) -> set[str]:
+        """The tables that the team's warehouse joins attach to any of `names`, read as a field of that table."""
+        # Deferred to break the query_runner -> this module -> hogql import cycle.
+        from posthog.hogql.database.database import ROOT_TABLES__DO_NOT_ADD_ANY_MORE  # noqa: PLC0415
+
+        from products.data_tools.backend.facade.models import DataWarehouseJoin  # noqa: PLC0415
+
+        if self.joined_table_names is None:
+            self.joined_table_names = {}
+            for source_table_name, joining_table_name in (
+                DataWarehouseJoin.objects.filter(team_id=self.team_id)
+                .exclude(deleted=True)
+                .values_list("source_table_name", "joining_table_name")
+            ):
+                prefix, _, root = source_table_name.partition(".")
+                if prefix != "posthog" or root not in ROOT_TABLES__DO_NOT_ADD_ANY_MORE:
+                    root = source_table_name
+                # These are the names the schema build reads the join from: a root table is also `posthog.<name>`,
+                # and a join from `persons` is mirrored onto `events`.
+                sources = {source_table_name, root, f"posthog.{root}"}
+                if root == "persons":
+                    sources |= {"events", "posthog.events"}
+                for source in sources:
+                    self.joined_table_names.setdefault(source, set()).add(joining_table_name)
+        return set().union(*(self.joined_table_names.get(name, set()) for name in names))
+
 
 # Catalogs per team for the queries fingerprinted inside `shared_warehouse_lookups`. None outside it,
 # so nothing outside an explicit scope, such as a long-lived worker, reuses a lookup.
@@ -272,6 +300,55 @@ def _catalog_for_fingerprint(team_id: int) -> _WarehouseCatalog:
     return shared[team_id].for_next_fingerprint()
 
 
+@contextmanager
+def warehouse_lookups_shared_with_caller() -> Iterator[None]:
+    """Share warehouse name lookups between the checks in the block, joining a sharing block already open."""
+    if _shared_catalogs.get() is not None:
+        yield
+        return
+    with shared_warehouse_lookups():
+        yield
+
+
+def table_names_in(sql: str, *, expression: bool = False) -> set[str]:
+    """Every table name the select, or with `expression` the expression, in `sql` reads, with escapes decoded.
+
+    Names that only refer to a CTE stay in: a CTE's name can match a real table that another scope of the query
+    reads, and a caller that keys or recomputes on a table would then miss that read.
+    """
+    # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
+    from posthog.hogql.parser import parse_expr, parse_select  # noqa: PLC0415
+
+    collector = TableCollector()
+    collector.visit(parse_expr(sql) if expression else parse_select(sql))
+    return collector.table_names
+
+
+def table_names_reached(team_id: int, names: set[str]) -> set[str] | None:
+    """`names`, and every table the saved views and warehouse joins among them read, in turn.
+
+    None when a saved view's HogQL cannot be read or parsed, so a caller deciding on the tables can fail closed.
+    """
+    catalog = _catalog_for_fingerprint(team_id)
+    reached: set[str] = set()
+    pending = set(names)
+    while pending:
+        reached |= pending
+        found = catalog.get_joined_table_names(pending)
+        for _, query in catalog.get_views(pending):
+            sql = query.get("query") if isinstance(query, dict) else None
+            if not isinstance(sql, str):
+                return None
+            try:
+                found |= table_names_in(sql)
+            # Broad on purpose: the parser can raise ValueError or RecursionError.
+            except Exception:
+                return None
+        pending = found - reached
+    return reached
+
+
 def queried_access_controlled_resources(
     query: BaseModel,
     team: "Team",
@@ -298,6 +375,7 @@ def queried_access_controlled_resources(
     later path to it adds nothing, and views that reference each other end."""
 
     # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.database.schema.metalytics import metalytics_access_scopes  # noqa: PLC0415
     from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
     from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
     from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
@@ -360,6 +438,13 @@ def queried_access_controlled_resources(
 
         for name in table_names:
             scopes |= _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
+
+        # A view is readable only with the object it is about, so the reader's rules on every such resource decide
+        # the rows of `system.metalytics`.
+        # Matched on the text, so a table name hidden by a CTE of the same name still counts.
+        if "system.metalytics" in table_names or "metalytics" in sql.lower():
+            scopes |= metalytics_access_scopes()
+            scopes_from_system_tables |= metalytics_access_scopes()
 
         # The catalog-enriched information_schema tables aren't PostgresTables, so they're absent from
         # `access_controlled_system_tables()`; gate them explicitly on `data_catalog` read access.

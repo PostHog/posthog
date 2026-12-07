@@ -28,6 +28,8 @@ class ScopedLazyTable(LazyTable):
     """
 
     access_scope: APIScopeObject
+    # Billing entitlement required to query this table on Cloud, as `PostgresTable.required_feature_on_cloud`.
+    required_feature_on_cloud: Optional[str] = None
 
     @property
     def access_control_id(self) -> Optional[str]:
