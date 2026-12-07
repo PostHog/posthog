@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
-from posthog.schema import CacheMissResponse, HogQLQuery
+from posthog.schema import CacheMissResponse, HogQLFilters, HogQLPropertyFilter, HogQLQuery
 
 from posthog.hogql import ast
 from posthog.hogql.database.schema.app_metrics2 import METALYTICS_APP_SOURCE
@@ -267,9 +267,17 @@ class TestMetalytics(NonAtomicBaseTest):
             ),
             ("reads another table", "SELECT count() FROM events", False),
             ("names metalytics in a string", "SELECT count() FROM events WHERE event = 'system.metalytics'", False),
+            (
+                "filters on a subquery of system.metalytics",
+                "SELECT count() FROM events WHERE {filters}",
+                True,
+                "(SELECT count() FROM system.metalytics) > 0",
+            ),
         ]
     )
-    def test_metalytics_results_are_recomputed_and_keyed_on_the_plan(self, _name: str, query: str, expected: bool):
+    def test_metalytics_results_are_recomputed_and_keyed_on_the_plan(
+        self, _name: str, query: str, expected: bool, filter_expression: str | None = None
+    ):
         for name, definition in [
             ("views_view", "SELECT instance_id FROM system.metalytics"),
             ("joined_view", "SELECT event FROM events"),
@@ -285,7 +293,8 @@ class TestMetalytics(NonAtomicBaseTest):
             joining_table_key="instance_id",
             field_name="views",
         )
-        runner = get_query_runner(HogQLQuery(query=query), team=self.team, user=self.user)
+        filters = HogQLFilters(properties=[HogQLPropertyFilter(key=filter_expression)]) if filter_expression else None
+        runner = get_query_runner(HogQLQuery(query=query, filters=filters), team=self.team, user=self.user)
 
         assert runner.requires_fresh_calculation() == expected
         assert ("audit_logs_available" in runner.get_cache_payload()) == expected

@@ -310,18 +310,18 @@ def warehouse_lookups_shared_with_caller() -> Iterator[None]:
         yield
 
 
-def table_names_in(sql: str) -> set[str]:
-    """Every table name `sql` reads, with escapes decoded.
+def table_names_in(sql: str, *, expression: bool = False) -> set[str]:
+    """Every table name the select, or with `expression` the expression, in `sql` reads, with escapes decoded.
 
     Names that only refer to a CTE stay in: a CTE's name can match a real table that another scope of the query
     reads, and a caller that keys or recomputes on a table would then miss that read.
     """
     # Deferred to break the query_runner -> this module -> hogql import cycle.
     from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
-    from posthog.hogql.parser import parse_select  # noqa: PLC0415
+    from posthog.hogql.parser import parse_expr, parse_select  # noqa: PLC0415
 
     collector = TableCollector()
-    collector.visit(parse_select(sql))
+    collector.visit(parse_expr(sql) if expression else parse_select(sql))
     return collector.table_names
 
 

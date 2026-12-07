@@ -12,6 +12,7 @@ from posthog.schema import (
     DateRange,
     ExecutionTarget,
     HogQLFilters,
+    HogQLPropertyFilter,
     HogQLQuery,
     HogQLQueryModifiers,
     HogQLQueryResponse,
@@ -392,14 +393,21 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
         """Every table the query reads, directly or through saved views and warehouse joins, or None when a saved
         view's definition cannot be read.
 
-        A saved view and a join inline their definitions after the cache lookup, so a check that must hold before
-        the lookup reads the definitions too. Names come from the parsed query, so an escaped name counts as the
+        A saved view, a join and a HogQL property filter enter the query after the cache lookup, so a check that must
+        hold before the lookup reads them too. Names come from the parsed query, so an escaped name counts as the
         table it reads, and a word inside a string or a comment does not count.
         """
         if self.query.connectionId:
             return set()
+        filter_expressions = [
+            prop.key
+            for prop in (self.query.filters.properties or [] if self.query.filters else [])
+            if isinstance(prop, HogQLPropertyFilter)
+        ]
         try:
             names = table_names_in(self.query.query or "")
+            for filter_expression in filter_expressions:
+                names |= table_names_in(filter_expression, expression=True)
         # Broad on purpose: the parser can raise ValueError or RecursionError. A query that does not parse has never
         # produced a result to store.
         except Exception:

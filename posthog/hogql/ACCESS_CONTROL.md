@@ -102,7 +102,7 @@ Canvas views always go through `system.canvases`, because a canvas's space decid
 A reader without user rules, such as a project secret API key, keeps only the views of object types whose system table its scopes can read.
 Views of an object type the table does not know are dropped.
 `app_metrics` stores these rows and does not return them, and the query cache keys `app_metrics` results on the sources it hides.
-The query cache never serves a stored result of a query that reads `system.metalytics`, directly, through a saved view, or through a warehouse join onto a saved view.
+The query cache never serves a stored result of a query that reads `system.metalytics`, directly, through a saved view, through a warehouse join onto a saved view, or in a HogQL property filter.
 A cache-only read of one returns a cache miss.
 
 When rows are filtered, the response carries a warning: "Results may exclude {resources} you don't have access to".
