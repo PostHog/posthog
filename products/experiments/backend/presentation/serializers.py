@@ -1882,7 +1882,9 @@ class RecalculateMetricsRequestSerializer(serializers.Serializer):
         default="manual",
         help_text=(
             "What triggered this recalculation (manual is the default for user-initiated runs). Only client "
-            "triggers are accepted; agent_mcp, timeseries_sync and scheduled are set by the server."
+            "triggers are accepted; agent_mcp, api, api_retry, timeseries_sync and scheduled are set by the "
+            "server. A request authenticated with an API key or OAuth token is recorded as api_retry when it sends "
+            "manual_retry, metric_config_change or heal_latest_run, and as api otherwise."
         ),
     )
 

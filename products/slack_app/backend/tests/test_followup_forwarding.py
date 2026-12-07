@@ -263,17 +263,16 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
 
     @parameterized.expand(
         [
-            ("setting_unavailable", False, None, None, None, False),
-            ("never_picked", True, None, None, True, False),
-            ("off", True, "off", None, True, False),
-            ("until_someone_joins", True, "until_join", None, None, False),
+            ("never_picked", None, None, True, False),
+            ("off", "off", None, True, False),
+            ("until_someone_joins", "until_join", None, None, False),
             # Replies already in the thread reach the task's context, so their authors have joined.
-            ("until_someone_joins_in_a_thread_others_wrote_in", True, "until_join", "U_CAROL", True, False),
+            ("until_someone_joins_in_a_thread_others_wrote_in", "until_join", "U_CAROL", True, False),
             # Another app's post has no Slack user, and someone may have written its text.
-            ("until_someone_joins_in_a_thread_an_app_wrote_in", True, "until_join", "", True, False),
+            ("until_someone_joins_in_a_thread_an_app_wrote_in", "until_join", "", True, False),
             # Channel instructions are another member's text in the prompt.
-            ("until_someone_joins_in_a_channel_with_instructions", True, "until_join", None, True, True),
-            ("always", True, "always", "U_CAROL", None, False),
+            ("until_someone_joins_in_a_channel_with_instructions", "until_join", None, True, True),
+            ("always", "always", "U_CAROL", None, False),
         ]
     )
     @patch("products.tasks.backend.facade.temporal.dispatch_task_processing_workflow")
@@ -281,7 +280,6 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
     def test_a_codex_model_from_the_saved_default_bills_the_mentioners_plan(
         self,
         _name,
-        setting_flag,
         apps_mode,
         others_wrote,
         apps_disabled,
@@ -324,10 +322,6 @@ class TestCreatePostHogCodeTaskForRepoActivity(TestCase):
                 ),
             ),
             patch("products.slack_app.backend.feature_flags.is_slack_app_byos_enabled", return_value=True),
-            patch(
-                "products.slack_app.backend.feature_flags.is_slack_app_chatgpt_apps_setting_enabled",
-                return_value=setting_flag,
-            ),
             patch(
                 "products.slack_app.backend.services.channel_settings.is_slack_app_web_settings_enabled",
                 return_value=True,
@@ -1894,9 +1888,6 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
                 ),
             ),
             patch("products.slack_app.backend.feature_flags.is_slack_app_byos_enabled", return_value=True),
-            patch(
-                "products.slack_app.backend.feature_flags.is_slack_app_chatgpt_apps_setting_enabled", return_value=True
-            ),
         ):
             forward_posthog_code_followup_activity(
                 inputs=_make_inputs(self.integration.id, self.user.id),
@@ -2077,11 +2068,6 @@ class TestForwardPostHogCodeFollowupActivity(TestCase):
         )
         stack.enter_context(
             patch("products.slack_app.backend.feature_flags.is_slack_app_byos_enabled", return_value=True)
-        )
-        stack.enter_context(
-            patch(
-                "products.slack_app.backend.feature_flags.is_slack_app_chatgpt_apps_setting_enabled", return_value=True
-            )
         )
         return stack
 

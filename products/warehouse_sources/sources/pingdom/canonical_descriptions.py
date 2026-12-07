@@ -124,4 +124,39 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "unmonitored": "Total unmonitored time during the hour, in seconds.",
         },
     },
+    "analysis": {
+        "description": "A root cause analysis that Pingdom ran when an uptime check failed and a confirmation test was performed.",
+        "docs_url": "https://docs.pingdom.com/api/#tag/Analysis",
+        "columns": {
+            "checkid": "ID of the check the analysis belongs to.",
+            "id": "Unique identifier for the analysis.",
+            "timefirsttest": "Time of the test that started the confirmation test, as a Unix timestamp.",
+            "timeconfirmtest": "Time of the confirmation test that performed the error analysis, as a Unix timestamp.",
+        },
+    },
+    "transaction_check_states": {
+        "description": "A period during which a transaction check stayed in one status. Consecutive rows form the check's up/down history; the first row of each check starts at the start of the synced window.",
+        "docs_url": "https://docs.pingdom.com/api/#tag/TMS-Checks",
+        "columns": {
+            "check_id": "ID of the transaction check the status period belongs to.",
+            "status": "Status of the check during the period (up, down, unknown).",
+            "from": "Start of the period, in RFC 3339 format.",
+            "to": "End of the period, in RFC 3339 format.",
+            "error_in_step": "Number of the step that failed. Only set when the status is down.",
+            "message": "Error message of the failing step. Only set when the status is down.",
+        },
+    },
+    "transaction_check_performance": {
+        "description": "Hourly response-time and uptime summary for a transaction check, with the measurements of each step.",
+        "docs_url": "https://docs.pingdom.com/api/#tag/TMS-Checks",
+        "columns": {
+            "check_id": "ID of the transaction check the summary belongs to.",
+            "from": "Start of the hour, in RFC 3339 format.",
+            "average_response": "Average response time during the hour, in milliseconds.",
+            "uptime": "Total uptime during the hour, in seconds.",
+            "downtime": "Total downtime during the hour, in seconds.",
+            "unmonitored": "Total time without status data during the hour, in seconds.",
+            "steps": "Per-step measurements of the check during the hour.",
+        },
+    },
 }

@@ -791,7 +791,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         *,
         initiating_user_id: Optional[int] = None,
         will_retry: Optional[Callable[[Exception], bool]] = None,
-    ):
+    ) -> None:
         """
         Args:
             will_retry: Told the exception that just failed the recalculation, answers whether the
@@ -857,15 +857,13 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             raise
         finally:
             # Save fields modified during calculation, but exclude is_calculating to prevent race
-            # condition. `groups` is included because accessing self.properties during calculation
-            # normalizes deprecated inline group properties in place, and that normalization must be
-            # persisted. Persist resiliently: a Postgres connection dropped mid-recalculation would
+            # condition. Persist resiliently: a Postgres connection dropped mid-recalculation would
             # otherwise make this save fail with "connection is closed", masking the real error and
             # leaving the cohort stuck calculating (the reconnect also lets the is_calculating reset
             # below succeed).
             save_recovery_bookkeeping(
                 lambda: self.save(
-                    update_fields=["last_calculation", "errors_calculating", "last_error_at", "cohort_type", "groups"]
+                    update_fields=["last_calculation", "errors_calculating", "last_error_at", "cohort_type"]
                 ),
                 cohort_id=self.pk,
                 team_id=self.team_id,

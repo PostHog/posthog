@@ -16,7 +16,7 @@ from posthog.test.base import (
 from parameterized import parameterized
 from pydantic import TypeAdapter
 
-from posthog.schema import AnyPropertyFilterDiscriminated
+from posthog.schema import AnyPropertyFilterDiscriminated, PersonsOnEventsMode
 
 from posthog.hogql.parser import parse_select
 
@@ -24,6 +24,7 @@ from posthog.models import Organization, Team
 from posthog.models.ai_events.test_util import bulk_create_ai_events
 from posthog.models.event.util import bulk_create_events
 from posthog.models.group.util import create_group
+from posthog.test.persons import create_person
 
 from products.ai_observability.backend.logic.traces.trace_expression_queries import EVENTS_COLUMNS, event_errored
 from products.ai_observability.backend.logic.traces.trace_metrics import previous_window
@@ -53,6 +54,7 @@ from products.ai_observability.backend.logic.traces.trace_selection_queries impo
     load_rows_before,
     period_membership,
 )
+from products.cohorts.backend.facade.api import add_person_to_static_cohort, create_empty_static_cohort
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.event_definitions.backend.models.property_definition import PropertyDefinition
 
@@ -77,11 +79,11 @@ def load_cases() -> list[dict[str, Any]]:
       added to that offset, `properties`, `distinct_id` and `person_id`. Every event is written to both the shared
       events table and ai_events.
     - `selection`: `date_from` and `date_to` in minutes, and optionally `properties` (property filter objects),
-      `filter_test_accounts`, `include_support_traces`, `search`, `quick_filter` (`errors`, `feedback`, `slow` or
+      `filter_test_accounts`, `include_support_traces`, `search`, `quick_filter` (`errors`, `feedback` or
       `needs_review`), `person_id`, `error`, `tool`, `failed_tool`, `group` as `{"key", "type_index"}`, `order`
       (`newest_first` or `oldest_first`) and `session_id`.
     - `expected_trace_ids`: the first page, in the selection's order.
-    - `expected_counts`: `total`, `errors`, `feedback`, `slow` and `needs_review` for the selection without its quick
+    - `expected_counts`: `total`, `errors`, `feedback` and `needs_review` for the selection without its quick
       filter, or null for a session scope, which reads no counts.
     """
     return json.loads(CASES_PATH.read_text())
@@ -274,8 +276,7 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
         [
             ("errors", ["failed-late", "failed-early"]),
             ("feedback", []),
-            ("slow", ["slow-mid"]),
-            ("needs_review", ["failed-late", "slow-mid", "failed-early"]),
+            ("needs_review", ["failed-late", "failed-early"]),
         ]
     )
     def test_paging_a_quick_filter_returns_only_its_traces(self, quick_filter: str, expected: list[str]) -> None:
@@ -291,7 +292,7 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
                 },
                 {
                     "event": "$ai_generation",
-                    "trace_id": "slow-mid",
+                    "trace_id": "long-mid",
                     "minutes": 2,
                     "properties": {"$ai_latency": 10},
                 },
@@ -308,7 +309,7 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
 
         assert [position.trace_id for position in self._page_through(limit=1, selection=selection)] == expected
         first = load_rows_after(self.team, self.user, selection, after=None, take=1)
-        assert first.counts == SelectionCounts(total=5, errors=2, feedback=0, slow=1, needs_review=3)
+        assert first.counts == SelectionCounts(total=5, errors=2, feedback=0, needs_review=2)
 
     def test_window_bounds_keep_their_microseconds(self) -> None:
         buffer_minutes = CAPTURE_BUFFER // timedelta(minutes=1)
@@ -343,7 +344,7 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
             "error-past-read-end",
             "error-at-read-end",
         ]
-        assert page.counts == SelectionCounts(total=3, errors=1, feedback=0, slow=0, needs_review=1)
+        assert page.counts == SelectionCounts(total=3, errors=1, feedback=0, needs_review=1)
 
     def test_counts_ignore_the_cursor(self) -> None:
         seed(
@@ -361,7 +362,7 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
         second = load_rows_after(self.team, self.user, selection, after=first.rows.positions[-1], take=1)
 
         assert [position.trace_id for position in second.rows.positions] == ["second"]
-        assert first.counts == second.counts == SelectionCounts(total=3, errors=1, feedback=1, slow=0, needs_review=1)
+        assert first.counts == second.counts == SelectionCounts(total=3, errors=1, feedback=1, needs_review=1)
 
     def test_a_trace_id_with_awkward_characters_selects(self) -> None:
         # No quote or backslash: those depend on production's materialized trace id column, which tests do not have.
@@ -412,7 +413,7 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
         page = load_rows_after(self.team, self.user, self._selection(**scope), after=None, take=10)
 
         assert page.rows.positions == ()
-        assert page.counts in (None, SelectionCounts(total=0, errors=0, feedback=0, slow=0, needs_review=0))
+        assert page.counts in (None, SelectionCounts(total=0, errors=0, feedback=0, needs_review=0))
 
     def test_a_search_combines_with_a_filter_only_the_events_table_resolves(self) -> None:
         create_group(team_id=self.team.pk, group_type_index=0, group_key="org-a", properties={"plan": "enterprise"})
@@ -450,6 +451,99 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
         page = load_rows_after(self.team, self.user, selection, after=None, take=10)
 
         assert [position.trace_id for position in page.rows.positions] == ["term-in-enterprise"]
+
+    @parameterized.expand(
+        [
+            (
+                "a group key",
+                {"type": "group", "key": "$group_key", "value": "org-a", "operator": "is_not", "group_type_index": 0},
+                PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
+                ["cohort-member", "merged-into-member", "no-group", "other-group", "unknown-group"],
+            ),
+            (
+                "the key of a group the groups table lacks",
+                {"type": "group", "key": "$group_key", "value": "org-c", "operator": "exact", "group_type_index": 0},
+                PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
+                [],
+            ),
+            (
+                "a cohort, through person overrides",
+                {"type": "cohort", "key": "id", "operator": "not_in"},
+                PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
+                ["known-group", "no-group", "other-group", "unknown-group"],
+            ),
+            (
+                "a cohort, by the person each event stored",
+                {"type": "cohort", "key": "id", "operator": "not_in"},
+                PersonsOnEventsMode.PERSON_ID_NO_OVERRIDE_PROPERTIES_ON_EVENTS,
+                ["known-group", "merged-into-member", "no-group", "other-group", "unknown-group"],
+            ),
+        ]
+    )
+    def test_a_test_account_filter_on_a_group_key_or_a_cohort_keeps_the_traces_its_join_keeps(
+        self,
+        _name: str,
+        test_account_filter: dict[str, Any],
+        mode: PersonsOnEventsMode,
+        expected_trace_ids: list[str],
+    ) -> None:
+        create_group(team_id=self.team.pk, group_type_index=0, group_key="org-a", properties={})
+        create_group(team_id=self.team.pk, group_type_index=0, group_key="org-b", properties={})
+        member = create_person(team=self.team, distinct_ids=["member"])
+        cohort = create_empty_static_cohort(
+            team_id=self.team.pk, name="Members", description="", created_by_id=self.user.pk
+        )
+        add_person_to_static_cohort(team_id=self.team.pk, cohort_id=cohort.id, person_uuid=str(member.uuid))
+        seed(
+            self.team,
+            [
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "known-group",
+                    "minutes": 0,
+                    "properties": {"$group_0": "org-a"},
+                },
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "other-group",
+                    "minutes": 1,
+                    "properties": {"$group_0": "org-b"},
+                },
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "unknown-group",
+                    "minutes": 2,
+                    "properties": {"$group_0": "org-c"},
+                },
+                {"event": "$ai_generation", "trace_id": "no-group", "minutes": 3},
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "cohort-member",
+                    "minutes": 4,
+                    "distinct_id": "member",
+                    "person_id": str(member.uuid),
+                },
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "merged-into-member",
+                    "minutes": 5,
+                    "distinct_id": "before-merge",
+                    "person_id": OTHER_PERSON,
+                },
+            ],
+        )
+        create_person_id_override_by_distinct_id("before-merge", "member", self.team.pk)
+        self.team.modifiers = {"personsOnEventsMode": mode}
+        self.team.test_account_filters = [
+            {**test_account_filter, "value": cohort.id}
+            if test_account_filter["type"] == "cohort"
+            else test_account_filter
+        ]
+        self.team.save()
+
+        page = load_rows_after(self.team, self.user, self._selection(filter_test_accounts=True), after=None, take=10)
+
+        assert sorted(position.trace_id for position in page.rows.positions) == expected_trace_ids
 
     def test_a_person_scoped_search_keeps_traces_stored_under_a_merged_person(self) -> None:
         identified, anonymous, other = (

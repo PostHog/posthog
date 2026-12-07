@@ -97,7 +97,7 @@ class AgentEgressRegistry:
     def latest(self, *, team_id: int, run_id: UUID) -> AgentEgressRegistration | None:
         return (
             AgentEgressRegistration.objects.for_team(team_id)
-            .defer("git_read_grant")
+            .defer("git_read_grant", "github_api_read_grant")
             .filter(task_run_id=run_id, task_run__team_id=team_id, region=self.region)
             .order_by("-id")
             .first()
@@ -107,7 +107,11 @@ class AgentEgressRegistry:
         registration = (
             AgentEgressRegistration.objects.for_team(team_id)
             .select_related("task_run__task__created_by", "task_run__task__team")
-            .defer("git_read_grant", *(f"task_run__task__team__{field}" for field in DEPRECATED_ATTRS))
+            .defer(
+                "git_read_grant",
+                "github_api_read_grant",
+                *(f"task_run__task__team__{field}" for field in DEPRECATED_ATTRS),
+            )
             .filter(
                 task_run_id=run_id,
                 task_run__team_id=team_id,
@@ -151,7 +155,9 @@ class AgentEgressRegistry:
             if not _run_sandbox_matches(run, sandbox_id, execution_id):
                 raise ValueError("The egress sandbox does not belong to this execution")
             registrations = (
-                AgentEgressRegistration.objects.for_team(team_id).filter(task_run_id=run.id).defer("git_read_grant")
+                AgentEgressRegistration.objects.for_team(team_id)
+                .filter(task_run_id=run.id)
+                .defer("git_read_grant", "github_api_read_grant")
             )
             existing = registrations.filter(execution_id=execution_id).first()
             now = timezone.now()
@@ -180,6 +186,7 @@ class AgentEgressRegistry:
                     revoked_by="tasks-worker",
                     revocation_reason="replaced",
                     git_read_grant=None,
+                    github_api_read_grant=None,
                 )
             return registrations.create(
                 team_id=team_id,
@@ -252,5 +259,6 @@ class AgentEgressRegistry:
                     revoked_by=revoked_by,
                     revocation_reason=reason,
                     git_read_grant=None,
+                    github_api_read_grant=None,
                 )
             )

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
+import { HogError } from '@/core/errors'
 import { fakeRuntime } from '@/testing'
 
 import { withFileLock } from './file-lock'
@@ -21,5 +22,26 @@ describe('withFileLock', () => {
 
         expect(finished).toEqual(['first', 'second'])
         expect(runtime.files['/home/test/.config/hog/test.lock']).toBeUndefined()
+    })
+
+    test("a lock file hog cannot write fails with lock_unwritable, naming hog's folder", async () => {
+        const runtime = fakeRuntime()
+        runtime.createFile = async (path) => {
+            throw Object.assign(new Error(`EROFS: read-only file system, open '${path}'`), { code: 'EROFS' })
+        }
+        let worked = false
+
+        const error = await withFileLock(runtime, 'test.lock', async () => {
+            worked = true
+        }).catch((caught: unknown) => caught)
+
+        expect(error).toBeInstanceOf(HogError)
+        expect(error).toMatchObject({
+            code: 'lock_unwritable',
+            message: expect.stringContaining('EROFS: read-only file system'),
+            hint: expect.stringContaining('/home/test/.config/hog'),
+            details: { errno: 'EROFS' },
+        })
+        expect(worked).toBe(false)
     })
 })

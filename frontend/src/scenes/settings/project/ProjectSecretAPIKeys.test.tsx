@@ -2,17 +2,22 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { router } from 'kea-router'
 
 import { LemonDialog } from '@posthog/lemon-ui'
 
 import api from 'lib/api'
 import { ApiError } from 'lib/api-error'
-import { OrganizationMembershipLevel } from 'lib/constants'
+import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION } from 'lib/scopes'
 import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { ProjectSecretAPIKeyApi } from '~/generated/core/api.schemas'
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { ProjectSecretAPIKeys } from './ProjectSecretAPIKeys'
@@ -43,8 +48,37 @@ const createKeys = (count: number): ProjectSecretAPIKeyApi[] =>
         ai_credential: null,
     }))
 
+// An HTTP fake of the key endpoint for the default project. Like the API, it refuses a blank, long or taken label and scopes
+// outside the project secret key allowlist, and keeps only the label and scopes of a new key. The key list answers once `keysLoad` settles.
+const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[], keysLoad: Promise<void> = Promise.resolve()): void => {
+    const keysPath = `/api/projects/${MOCK_DEFAULT_TEAM.project_id}/project_secret_api_keys`
+    useMocks({
+        get: {
+            [keysPath]: async () => {
+                await keysLoad
+                return { results: keys }
+            },
+        },
+        post: {
+            [keysPath]: async ({ request }) => {
+                const { label, scopes } = (await request.json()) as Pick<ProjectSecretAPIKeyApi, 'label' | 'scopes'>
+                const allowed: readonly string[] = PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION
+                if (!label?.trim() || label.length > 40 || keys.some((key) => key.label === label)) {
+                    return [400, { attr: 'label', detail: 'Invalid label.' }]
+                }
+                if (scopes.length === 0 || !scopes.every((scope) => allowed.includes(scope))) {
+                    return [400, { attr: 'scopes', detail: 'Invalid scope.' }]
+                }
+                const key = { ...createKeys(1)[0], id: 'created', label, scopes }
+                keys.push(key)
+                return [201, key]
+            },
+        },
+    })
+}
+
 describe('<ProjectSecretAPIKeys />', () => {
-    const logic = projectSecretAPIKeysLogic()
+    let logic: ReturnType<typeof projectSecretAPIKeysLogic.build>
 
     beforeEach(() => {
         initKeaTests()
@@ -53,6 +87,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             ...MOCK_DEFAULT_TEAM,
             effective_membership_level: OrganizationMembershipLevel.Admin,
         })
+        logic = projectSecretAPIKeysLogic()
         logic.mount()
     })
 
@@ -60,6 +95,18 @@ describe('<ProjectSecretAPIKeys />', () => {
         cleanup()
         logic.unmount()
         jest.restoreAllMocks()
+    })
+
+    it.each([
+        { flagOn: false, offered: false },
+        { flagOn: true, offered: true },
+    ])('offers the push notification preset only with the push flag on: $flagOn', ({ flagOn, offered }) => {
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_PUSH_API]: flagOn })
+
+        const presets = logic.values.availablePresets.map(({ value }) => value)
+
+        expect(presets.includes('push_notifications')).toBe(offered)
+        expect(presets).toContain('transactional_email')
     })
 
     it.each([
@@ -183,4 +230,152 @@ describe('<ProjectSecretAPIKeys />', () => {
             expect(button).not.toHaveAttribute('aria-disabled', 'true')
         }
     })
+
+    const keysUrl = urls.settings('project-secret-api-keys')
+
+    it.each([
+        {
+            description: 'opens the create dialog on a known preset for an admin',
+            path: keysUrl,
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            environment: 'primary',
+            expectsDialog: true,
+        },
+        {
+            description: 'ignores an unknown preset',
+            path: keysUrl,
+            preset: 'not_a_preset',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            environment: 'primary',
+            expectsDialog: false,
+        },
+        {
+            description: 'leaves the page as it is for a member',
+            path: keysUrl,
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Member,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            environment: 'primary',
+            expectsDialog: false,
+        },
+        {
+            description: 'leaves the page as it is at the key limit',
+            path: keysUrl,
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: MAX_PROJECT_API_KEYS_PER_PROJECT,
+            visitBeforeKeysLoad: null,
+            environment: 'primary',
+            expectsDialog: false,
+        },
+        {
+            description: 'stays closed once the admin left the link before the keys loaded',
+            path: keysUrl,
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: urls.settings('project'),
+            environment: 'primary',
+            expectsDialog: false,
+        },
+        {
+            description: 'opens the create dialog on a percent-encoded path for an admin',
+            path: keysUrl.replace('keys', '%6Beys'),
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            environment: 'primary',
+            expectsDialog: true,
+        },
+        {
+            description: 'ignores an empty preset',
+            path: keysUrl,
+            preset: '',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            environment: 'primary',
+            expectsDialog: false,
+        },
+        {
+            description: 'ignores a preset that is not a string',
+            path: keysUrl,
+            preset: ['transactional_email'],
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            environment: 'primary',
+            expectsDialog: false,
+        },
+        {
+            description: 'leaves the page as it is in a legacy child environment',
+            path: keysUrl,
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            environment: 'legacy child',
+            expectsDialog: false,
+        },
+        {
+            description: 'leaves the page as it is in a legacy child environment after a team reload',
+            path: keysUrl,
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            // A team reload there fetches the parent project, so the team in kea is the parent's.
+            environment: 'legacy child after a team reload',
+            expectsDialog: false,
+        },
+    ])(
+        '$description from a ?preset= link',
+        async ({ path, preset, level, keyCount, visitBeforeKeysLoad, environment, expectsDialog }) => {
+            logic.unmount()
+            const environmentId = MOCK_DEFAULT_TEAM.id + (environment === 'primary' ? 0 : 1)
+            window.POSTHOG_APP_CONTEXT!.current_team = { ...MOCK_DEFAULT_TEAM, id: environmentId }
+            teamLogic.actions.loadCurrentTeamSuccess({
+                ...MOCK_DEFAULT_TEAM,
+                id: environment === 'legacy child after a team reload' ? MOCK_DEFAULT_TEAM.id : environmentId,
+                effective_membership_level: level,
+            })
+            let releaseKeys = (): void => {}
+            const keysLoad = new Promise<void>((resolve) => (releaseKeys = resolve))
+            useKeyEndpoint(createKeys(keyCount), keysLoad)
+            router.actions.push(path, { preset })
+            logic.mount()
+            if (visitBeforeKeysLoad) {
+                // Settings menu clicks carry the current query along.
+                router.actions.push(visitBeforeKeysLoad, router.values.searchParams)
+                router.actions.push(path, router.values.searchParams)
+            }
+            releaseKeys()
+            render(<ProjectSecretAPIKeys />)
+            await screen.findByText(keyCount ? 'Key 0' : 'No project secret API keys')
+
+            expect(router.values.searchParams).not.toHaveProperty('preset')
+            if (expectsDialog) {
+                expect(screen.getByText('Create project secret API key', { selector: 'h3' })).toBeInTheDocument()
+                expect(screen.getByDisplayValue('Send transactional email')).toBeInTheDocument()
+                expect(screen.getByText('Send transactional email')).toBeInTheDocument()
+                fireEvent.click(screen.getByText('Create key'))
+                const createdRow = (await screen.findByText('transactional_email:write')).closest('tr')!
+                expect(within(createdRow).getByText('Send transactional email')).toBeInTheDocument()
+                expect(
+                    within(createdRow)
+                        .getAllByText(/^[a-z_]+:(read|write)$/)
+                        .map((tag) => tag.textContent)
+                ).toEqual(['transactional_email:write'])
+            } else {
+                expect(screen.queryByText('Create project secret API key', { selector: 'h3' })).not.toBeInTheDocument()
+            }
+        }
+    )
 })

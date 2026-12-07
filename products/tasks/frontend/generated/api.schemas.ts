@@ -4247,6 +4247,17 @@ export interface ConnectionTokenResponseApi {
     token: string
 }
 
+export type TaskRunLogPageResponseApiEntriesItem = { [key: string]: unknown }
+
+export interface TaskRunLogPageResponseApi {
+    /** The log entries of the page, oldest first. An entry that is not valid JSON is unparseable_line. */
+    entries: TaskRunLogPageResponseApiEntriesItem[]
+    /** The index of the first returned entry. */
+    offset: number
+    /** The number of entries in the log, counting only the matching entries when a filter is given. */
+    count: number
+}
+
 export interface TaskRunRelayMessageRequestApi {
     /**
      * Joined message body. Used when text_parts is absent.
@@ -4883,7 +4894,7 @@ export interface ModelChoiceApi {
 }
 
 export interface ModelCatalogueResponseApi {
-    /** Every model a PostHog Code run may use, read from the PostHog model catalog. */
+    /** Every model a run may use, newest catalogue from the LLM gateway. Empty when the gateway is unreachable. */
     models: ModelChoiceApi[]
 }
 
@@ -6237,11 +6248,16 @@ export type TasksRunsArtifactsPreviewRetrieveParams = {
     version?: number
 }
 
-export type TasksRunsSessionLogsRetrieveParams = {
+export type TasksRunsLogEntriesRetrieveParams = {
     /**
      * Only return events after this ISO8601 timestamp
      */
     after?: string
+    /**
+     * With tail_bytes, end the window before this entry index, so a client can page back through older turns: pass the X-Log-Offset of the oldest page it holds.
+     * @minimum 0
+     */
+    before?: number
     /**
      * Comma-separated list of event types to include
      * @minLength 1
@@ -6253,17 +6269,70 @@ export type TasksRunsSessionLogsRetrieveParams = {
      */
     exclude_types?: string
     /**
-     * Maximum number of entries to return (default 1000, max 5000)
+     * Return at most this many entries from start, which defaults to 0. A page also stops before it passes 16 MiB, so it can hold fewer entries. X-Log-Offset is the index of the first entry, and X-Log-Count is the number of entries, counting only the matching entries when a filter is given. More entries remain while X-Log-Offset plus the number of returned entries is below X-Log-Count. Cannot be combined with tail_bytes or before.
      * @minimum 1
      * @maximum 5000
      */
     limit?: number
     /**
-     * Zero-based offset into the filtered log entries
+     * 'jsonl' returns the entries as JSONL text. 'json' returns a page read as a JSON object with entries, offset and count, for clients that read only JSON. Without limit, a JSON page holds at most 1000 entries. An entry that is not valid JSON comes back as an object with its text in unparseable_line. Cannot be combined with tail_bytes or before.
+     *
+     * * `jsonl` - jsonl
+     * * `json` - json
+     * @minLength 1
+     */
+    output?: TasksRunsLogEntriesRetrieveOutput
+    /**
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.
+     *
+     * * `chain` - chain
+     * * `run` - run
+     * @minLength 1
+     */
+    scope?: TasksRunsLogEntriesRetrieveScope
+    /**
+     * Return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. With tail_bytes, when those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start. With after, event_types or exclude_types, the index counts only the matching entries.
      * @minimum 0
      */
-    offset?: number
+    start?: number
+    /**
+     * Return only the latest turns of the log: the shortest suffix that starts at a user turn and holds at least this many bytes. The X-Log-Offset and X-Log-Count headers give the index of the first tail entry and the size of the full log. The slice starts with X-Log-Preamble earlier entries that still set run state, such as the run start, usage, mode, commands and open permission requests. X-Log-Turns-Before counts the user turns before the slice, so a client numbers turns the way the full log does.
+     * @minimum 1
+     */
+    tail_bytes?: number
+    /**
+     * 'full' returns every entry as stored. 'thread' drops the duplicate tool response copy in _meta.claudeCode.toolResponse and keeps only its decisionReason and message, for clients that render the conversation. It applies to the full log and to every slice.
+     *
+     * * `full` - full
+     * * `thread` - thread
+     * @minLength 1
+     */
+    view?: TasksRunsLogEntriesRetrieveView
 }
+
+export type TasksRunsLogEntriesRetrieveOutput =
+    (typeof TasksRunsLogEntriesRetrieveOutput)[keyof typeof TasksRunsLogEntriesRetrieveOutput]
+
+export const TasksRunsLogEntriesRetrieveOutput = {
+    Jsonl: 'jsonl',
+    Json: 'json',
+} as const
+
+export type TasksRunsLogEntriesRetrieveScope =
+    (typeof TasksRunsLogEntriesRetrieveScope)[keyof typeof TasksRunsLogEntriesRetrieveScope]
+
+export const TasksRunsLogEntriesRetrieveScope = {
+    Chain: 'chain',
+    Run: 'run',
+} as const
+
+export type TasksRunsLogEntriesRetrieveView =
+    (typeof TasksRunsLogEntriesRetrieveView)[keyof typeof TasksRunsLogEntriesRetrieveView]
+
+export const TasksRunsLogEntriesRetrieveView = {
+    Full: 'full',
+    Thread: 'thread',
+} as const
 
 export type TasksRunsStreamRetrieveParams = {
     /**

@@ -211,6 +211,22 @@ describe('eventDefinitionsTableLogic', () => {
         })
 
         it.each([
+            [false, {}],
+            [true, { [FEATURE_FLAGS.DEFINITION_USAGE_SECTION]: true }],
+        ])('sorts by query usage and keeps only stale events only behind its flag (%s)', (expected, flags) => {
+            featureFlagLogic.actions.setFeatureFlags(Object.keys(flags), flags)
+            router.actions.push(urls.eventDefinitions(), { ordering: '-query_usage', only_stale: 'true' })
+            logic = eventDefinitionsTableLogic({ key: '1', syncWithUrl: true })
+            logic.mount()
+
+            const [url] = listRequests().map(([requestUrl]) => String(requestUrl))
+            expect([url.includes('ordering=-query_usage'), url.includes('only_stale=true')]).toEqual([
+                expected,
+                expected,
+            ])
+        })
+
+        it.each([
             ['the list has results', false],
             ['the list is empty', true],
         ])('waits for typing in the search box to pause, then sends one request when %s', async (_, emptyList) => {

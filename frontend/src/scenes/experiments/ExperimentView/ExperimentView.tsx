@@ -234,8 +234,10 @@ export function ExperimentView(): JSX.Element {
                         // Fall back to the default tab if the active one is conditionally hidden
                         activeKey={tabs.some((tab) => tab.key === activeTabKey) ? activeTabKey : DEFAULT_EXPERIMENT_TAB}
                         onChange={(key) => {
+                            // LemonTabs also calls onChange for a click on the active tab, which opens nothing.
+                            const opensHealth = key === 'health' && activeTabKey !== 'health'
                             setActiveTabKey(key)
-                            if (key === 'health') {
+                            if (opensHealth) {
                                 reportHealthChecksOpened('tab')
                             }
                         }}

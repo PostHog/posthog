@@ -13,6 +13,8 @@ from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action
 from products.data_warehouse.backend.facade.models import ExternalDataSourceRevenueAnalyticsConfig
 from products.warehouse_sources.backend.facade import api, contracts, hogql, hooks, sources, temporal
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
@@ -398,8 +400,14 @@ class TestWarehouseSourcesFacade(BaseTest):
             )
 
         access = UserAccessControl(member, team=self.team)
+        subject = Subject(user_id=member.id)
+        action = Action.VIEW if required_level == "viewer" else Action.EDIT
         expected = frozenset({granted.id, owned.id} | ({self.table.id} if required_level == "viewer" else set()))
         assert api.allowed_table_ids(self.team.id, access, required_level=required_level) == expected
+        assert api.allowed_table_ids_for(self.team.id, subject, action=action) == expected
+        assert api.allowed_table_ids_for(
+            self.team.id, subject, action=action, ids=[granted.id, ungranted.id]
+        ) == frozenset({granted.id})
         with self.assertNumQueries(0):
             assert api.allowed_table_ids(self.team.id, access, required_level=required_level) == expected
 
@@ -416,9 +424,9 @@ class TestWarehouseSourcesFacade(BaseTest):
         membership.level = OrganizationMembership.Level.ADMIN
         membership.save(update_fields=["level"])
         admin = UserAccessControl(member, team=self.team)
-        assert api.allowed_table_ids(self.team.id, admin, required_level=required_level) == frozenset(
-            {self.table.id, granted.id, overridden.id, ungranted.id, owned.id}
-        )
+        everything = frozenset({self.table.id, granted.id, overridden.id, ungranted.id, owned.id})
+        assert api.allowed_table_ids(self.team.id, admin, required_level=required_level) == everything
+        assert api.allowed_table_ids_for(self.team.id, subject, action=action) == everything
 
     @parameterized.expand([("legacy", False), ("most_specific", True)])
     def test_denied_table_ids_resolves_rule_named_tables_through_their_source(

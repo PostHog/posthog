@@ -4,6 +4,7 @@ import { useMemo } from 'react'
 import { type Series, TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/quill-charts'
 
 import { useChartConfig, useChartTheme } from 'lib/charts/hooks'
+import { useChartLegendSeriesMenu } from 'lib/components/ChartLegendSeriesMenu/useChartLegendSeriesMenu'
 
 import { AppMetricsTimeSeriesResponse } from './appMetricsLogic'
 
@@ -17,6 +18,8 @@ export interface AppMetricsTimeSeriesChartProps {
     className?: string
     /** Display label and color per series name. Unset colors fall back to the theme palette. */
     seriesOverrides?: Record<string, AppMetricsSeriesOverride>
+    /** What each series counts, keyed by series name. Shown when its legend row is hovered. */
+    seriesDescriptions?: Record<string, string>
     showLegend?: boolean
     /** Hide axes, ticks and grid lines for compact summary tiles. */
     minimal?: boolean
@@ -26,6 +29,7 @@ export function AppMetricsTimeSeriesChart({
     timeSeries,
     className,
     seriesOverrides,
+    seriesDescriptions,
     showLegend = false,
     minimal = false,
 }: AppMetricsTimeSeriesChartProps): JSX.Element {
@@ -45,6 +49,12 @@ export function AppMetricsTimeSeriesChart({
         [timeSeries.series, seriesOverrides]
     )
 
+    const renderLegendItem = useChartLegendSeriesMenu({
+        surface: 'app_metrics',
+        seriesCount: series.length,
+        seriesDescriptions,
+    })
+
     const labels = timeSeries.labels
     const config = useChartConfig<TimeSeriesLineChartConfig>(
         () => ({
@@ -56,14 +66,14 @@ export function AppMetricsTimeSeriesChart({
             },
             yAxis: { hide: minimal, showGrid: !minimal },
             ...(minimal ? { showAxisLines: { x: false, y: false } as const } : {}),
-            legend: { show: showLegend, position: 'top', interactive: true },
+            legend: { show: showLegend, position: 'top', interactive: true, renderItem: renderLegendItem },
             tooltip: {
                 placement: 'cursor',
                 pinnable: true,
                 sortedByValue: true,
             },
         }),
-        [labels, minimal, showLegend, timeSeries.interval, timeSeries.timezone]
+        [labels, minimal, renderLegendItem, showLegend, timeSeries.interval, timeSeries.timezone]
     )
 
     return (

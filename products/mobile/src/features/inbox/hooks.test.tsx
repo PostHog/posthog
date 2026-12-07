@@ -552,6 +552,7 @@ describe('inbox hooks', () => {
 
     test('loads every page by itself for a sort and orders the items across pages', async () => {
         const offsets: string[] = []
+        const rankingIds: (string | null)[] = []
         const firstPage = Array.from({ length: INBOX_PAGE_SIZE }, (_, index) =>
             reportFixture({ id: `r${index}`, created_at: new Date(Date.UTC(2026, 9, 1, index)).toISOString() })
         )
@@ -562,13 +563,20 @@ describe('inbox hooks', () => {
             }
             const offset = searchParams.get('offset') ?? ''
             offsets.push(offset)
+            rankingIds.push(searchParams.get('ranking_id'))
             return jsonResponse(
                 offset === '0'
-                    ? { count: INBOX_PAGE_SIZE + 1, next: 'https://app.example.com/next', results: firstPage }
+                    ? {
+                          count: INBOX_PAGE_SIZE + 1,
+                          next: 'https://app.example.com/next',
+                          results: firstPage,
+                          ranking_id: 'first-ranking',
+                      }
                     : {
                           count: INBOX_PAGE_SIZE + 1,
                           next: null,
                           results: [reportFixture({ id: 'last', created_at: '2026-10-02T00:00:00Z' })],
+                          ranking_id: 'rebuilt-ranking',
                       }
             )
         }) as unknown as typeof fetch
@@ -583,6 +591,7 @@ describe('inbox hooks', () => {
 
         await waitFor(() => expect(result.current.data).toHaveLength(INBOX_PAGE_SIZE + 1))
         expect(offsets).toEqual(['0', String(INBOX_PAGE_SIZE)])
+        expect(rankingIds).toEqual([null, 'first-ranking'])
         expect(result.current.isLoadingMore).toBe(false)
         expect(result.current.data?.map((item) => item.id).slice(0, 3)).toEqual(['last', 'r19', 'r18'])
         expect(result.current.data?.at(-1)?.id).toBe('r0')

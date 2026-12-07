@@ -172,6 +172,58 @@ class TestCloudinaryLastAccessReports:
         assert [(row["report_id"], row["asset_id"]) for row in result.rows] == [("r1", "b"), ("r3", "a")]
 
 
+class TestCloudinaryTags:
+    @staticmethod
+    def _answer(request: RecordedRequest) -> ScriptedResponse:
+        pages: dict[tuple[str, str | None], dict[str, Any]] = {
+            ("image", None): {"tags": ["logo", "sale"], "next_cursor": "i2"},
+            ("image", "i2"): {"tags": ["hero"]},
+            ("video", None): {"tags": [], "next_cursor": "v2"},
+            ("video", "v2"): {"tags": ["intro"]},
+            ("raw", None): {"tags": ["logo"]},
+        }
+        resource_type = request.path.rsplit("/", 1)[-1]
+        return ScriptedResponse(json=pages[(resource_type, request.param("next_cursor"))])
+
+    def test_every_resource_type_is_read_and_each_tag_becomes_a_row(self) -> None:
+        result = _driver().run("tags", self._answer)
+
+        assert result.raised is None
+        assert result.paths == [
+            "/v1_1/my-cloud/tags/image",
+            "/v1_1/my-cloud/tags/image",
+            "/v1_1/my-cloud/tags/video",
+            "/v1_1/my-cloud/tags/video",
+            "/v1_1/my-cloud/tags/raw",
+        ]
+        assert result.params("max_results") == ["500"] * 5
+        assert [(row["resource_type"], row["tag"]) for row in result.rows] == [
+            ("image", "logo"),
+            ("image", "sale"),
+            ("image", "hero"),
+            ("video", "intro"),
+            ("raw", "logo"),
+        ]
+        assert result.saved_states == [
+            CloudinaryResumeConfig(cursor="i2", resource_type="image"),
+            CloudinaryResumeConfig(cursor="", resource_type="video"),
+            CloudinaryResumeConfig(cursor="v2", resource_type="video"),
+            CloudinaryResumeConfig(cursor="", resource_type="raw"),
+        ]
+
+    def test_a_resume_continues_inside_the_saved_resource_type(self) -> None:
+        result = _driver().run(
+            "tags",
+            self._answer,
+            resume_state=CloudinaryResumeConfig(cursor="v2", resource_type="video"),
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/v1_1/my-cloud/tags/video", "/v1_1/my-cloud/tags/raw"]
+        assert result.params("next_cursor") == ["v2", None]
+        assert [(row["resource_type"], row["tag"]) for row in result.rows] == [("video", "intro"), ("raw", "logo")]
+
+
 class TestCloudinaryUsage:
     @pytest.mark.parametrize(
         "incremental,watermark,expected",

@@ -16,6 +16,7 @@ import { useContainerWidth } from 'react-grid-layout'
 
 import * as ideaPng from '@posthog/brand/hoggies/png/idea'
 import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
+import { ChartHoverSync } from '@posthog/quill-charts'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { getJSHeapMemory } from 'lib/utils/dom'
@@ -31,15 +32,18 @@ import {
     withDefaultValues,
     withLockedValues,
 } from '../../filters/filtersContext'
+import { presetFilters } from '../../filters/presets/filterPresets'
 import { TIME_FILTER_TYPE, defaultTime, parseTimeRange, pickableTimeFilterId } from '../../filters/time/timeFilterSpec'
 import type { DropTarget } from '../../grid/drag/dropTargets'
 import { GridDragContext, type GridDragState } from '../../grid/drag/gridDrag'
 import { stackTiles } from '../../grid/layout/gridTiles'
 import { CapturingTileContext, TileMountContext, createTileMountScheduler } from '../../grid/tileMounting'
+import { AppearanceScope } from '../../panels/core/appearance'
 import { ErrorBoundary } from '../../panels/core/ErrorBoundary'
 import { PanelHostContext } from '../../panels/core/panelHostContext'
 import { sizeOfPanels } from '../../panels/core/panelSpec'
 import { AddTileMenu } from '../../tiles/menu/AddTileMenu'
+import { TileEditor } from '../../tiles/TileEditor'
 import { TileSlideshow } from '../../tiles/TileSlideshow'
 import { LockFiltersDialog } from '../actions/LockFiltersDialog'
 import { useDashboardImage } from '../actions/useDashboardImage'
@@ -187,7 +191,9 @@ export function DashboardView(props: DashboardViewProps): JSX.Element {
             tag="dashboards-v2-dashboard"
             fallback={<DashboardFailed history={props.history} />}
         >
-            <DashboardViewContent {...props} />
+            <AppearanceScope themeId={props.dashboard.colorTheme}>
+                <DashboardViewContent {...props} />
+            </AppearanceScope>
         </ErrorBoundary>
     )
 }
@@ -251,6 +257,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     }, [controller.dashboard])
     const rootRef = useRef<HTMLDivElement>(null)
     const [slideshowTileId, showSlideshow] = useState<string | null>(null)
+    const [editingTileId, showEditor] = useState<string | null>(null)
     const [lockingFilters, showLockFilters] = useState(false)
     const refresh = useDashboardRefresh(controller.refresh)
     const { capturing, downloadImage, downloadAllTabsImage, copyImage } = useDashboardImage(
@@ -283,6 +290,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
             downloadingImage,
             slideshowTileId,
             showSlideshow,
+            showEditor,
             lockingFilters,
             showLockFilters,
             refresh: refresh.button,
@@ -333,27 +341,41 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         })
     )
     useEffect(() => () => timing.dispose(), [timing])
-    const savedFilters = controller.dashboard.filters
     const rawFilters = controller.filters
+    const boardFilters = controller.dashboard.filters
+    const presets = rawFilters?.presets
+    // A preset can set a field the board has no filter on, so the bar adds one for this viewer without saving it.
+    const savedFilters = useMemo(
+        () =>
+            presets?.length && rawFilters && boardFilters
+                ? [...boardFilters, ...presetFilters(presets, boardFilters, rawFilters.kinds)]
+                : boardFilters,
+        [presets, rawFilters, boardFilters]
+    )
     const canLockFilters = state.isAbleTo('setFilterLocked')
     // A shared URL can carry any value, so one that doesn't fit its filter's type never reaches a control or panel.
     const filters = useMemo(() => {
         if (!rawFilters) {
             return undefined
         }
+        // Only the board's own filters get defaults: a preset's filter stays unset until the viewer picks the preset.
         const picked = withDefaultValues(
-            withLockedValues(rawFilters.values, savedFilters ?? [], canLockFilters),
-            savedFilters ?? [],
+            withLockedValues(rawFilters.values, boardFilters ?? [], canLockFilters),
+            boardFilters ?? [],
             rawFilters.kinds
         )
         return { ...rawFilters, values: validFilterValues(picked, savedFilters ?? [], rawFilters.kinds) }
     }, [rawFilters, savedFilters, canLockFilters])
-    const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
+    const syncTooltips = props.dashboard.hoverTooltips === 'all'
+    const panelHost = useMemo(
+        () => ({ refresh: refresh.count, timing, timezone, syncTooltips }),
+        [refresh.count, timing, timezone, syncTooltips]
+    )
 
     const { activeTab, isAbleTo, history } = state
     const filterValues = filters?.values
     const filtersOn = !!filters && filters.kinds.length > 0 && !!controller.dashboard.showFilterBar
-    const savedDefaultTime = useMemo(() => defaultTime(savedFilters), [savedFilters])
+    const savedDefaultTime = useMemo(() => defaultTime(boardFilters), [boardFilters])
     const applied = useMemo(
         () =>
             filtersOn && filterValues
@@ -436,6 +458,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                             kinds={filters.kinds}
                                                             values={filters.values}
                                                             onValueChange={filters.onValueChange}
+                                                            presets={presets}
                                                             onAdd={
                                                                 isAbleTo('addFilter')
                                                                     ? (filter) =>
@@ -492,14 +515,16 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                 fallback={<DashboardFailed history={history} />}
                                             >
                                                 {mounted && width > 0 && (
-                                                    <DashboardTileGrid
-                                                        key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
-                                                        gridId={activeTab.id}
-                                                        tiles={tiles}
-                                                        cols={GRID.columns}
-                                                        width={width}
-                                                        editable={isAbleTo('placeTiles')}
-                                                    />
+                                                    <ChartHoverSync enabled={syncTooltips}>
+                                                        <DashboardTileGrid
+                                                            key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
+                                                            gridId={activeTab.id}
+                                                            tiles={tiles}
+                                                            cols={GRID.columns}
+                                                            width={width}
+                                                            editable={isAbleTo('placeTiles')}
+                                                        />
+                                                    </ChartHoverSync>
                                                 )}
                                                 {activeTab.tiles.length === 0 && (
                                                     <EmptyTab gridId={activeTab.id} canAdd={isAbleTo('addTile')} />
@@ -508,6 +533,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                         </div>
                                     </div>
                                     <TileSlideshow />
+                                    <TileEditor editingTileId={editingTileId} dashboardRef={rootRef} />
                                     <LockFiltersDialog />
                                 </CapturingTileContext.Provider>
                             </TileMountContext.Provider>

@@ -305,4 +305,5 @@ class MCPGatewayAgentViewSet(viewsets.ViewSet):
             actor_label=account.handle,
             credential_owner_id=access.user_id,
             grant_scope=access.scope,
+            may_run_write_tools=principal.may_run_write_tools,
         )

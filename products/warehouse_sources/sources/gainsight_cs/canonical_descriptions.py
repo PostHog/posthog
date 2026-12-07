@@ -10,6 +10,9 @@ _CTA_DOCS_URL = (
     "Call_To_Action_(CTA)_API_Documentation"
 )
 _TASK_DOCS_URL = "https://support.gainsight.com/gainsight_nxt/API_and_Developer_Docs/Cockpit_API/Task_APIs"
+_GOALS_DOCS_URL = (
+    "https://support.gainsight.com/gainsight_nxt/API_and_Developer_Docs/Customer_Goals_API/Customer_Goals_APIs"
+)
 _TIMELINE_DOCS_URL = "https://support.gainsight.com/gainsight_nxt/API_and_Developer_Docs/Timeline_API/Timeline_APIs"
 
 # Curated from the Gainsight NXT API docs. Each tenant adds its own custom fields on top of these,
@@ -122,6 +125,23 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "PriorityId__gr.Name": "Task priority.",
             "StatusId__gr.Name": "Task status.",
             "TypeId__gr.Name": "Task type.",
+        },
+    },
+    "customer_goal": {
+        "description": "Customer Goals set for a company or relationship, with their status, due date, and the CTAs and Success Plans linked to them.",
+        "docs_url": _GOALS_DOCS_URL,
+        "columns": {
+            "gsid": "Unique Gainsight identifier for the goal.",
+            "name": "Goal name.",
+            "description": "Description entered for the goal.",
+            "due_date": "Date by which the goal is expected to be achieved.",
+            "company_id": "Gainsight identifier of the company the goal was created for.",
+            "relationship_id": "Gainsight identifier of the relationship the goal was created for, when set on one.",
+            "opportunity_id": "Gainsight identifier of the opportunity the goal was created for, when set on one.",
+            "status_id": "Gainsight identifier of the goal's status.",
+            "goal_type_id": "Gainsight identifier of the goal's type.",
+            "associated_ctas": "Calls to Action linked to the goal.",
+            "associated_success_plans": "Success Plans linked to the goal, with their owner, status, and due date.",
         },
     },
 }

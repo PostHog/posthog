@@ -51,18 +51,20 @@ import botocore.exceptions
 
 from posthog.models.integration import AWSS3RoleBasedIntegration, S3CompatibleIntegration
 from posthog.models.team import Team
+from posthog.storage.customer_s3 import (
+    AWSCredentials,
+    InvalidCredentialsError,
+    PolicyStatement,
+    get_credentials_using_user_aws_role,
+    s3_client,
+)
 
-from products.batch_exports.backend.facade.contracts import AWSCredentials
 from products.batch_exports.backend.facade.destinations.s3 import (
     S3_SUPPORTED_COMPRESSIONS,
     ConcurrentS3Consumer,
     IntermittentUploadPartTimeoutError,
-    InvalidCredentialsError,
-    PolicyStatement,
     S3IntegrationNotFoundError,
-    get_credentials_using_user_aws_role,
     get_s3_integration,
-    s3_client,
 )
 from products.batch_exports.backend.facade.pipeline import ParquetStreamTransformer
 from products.warehouse_sources.backend.temporal.data_imports.destinations.contracts import (

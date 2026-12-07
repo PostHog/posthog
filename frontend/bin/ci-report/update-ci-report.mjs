@@ -16,6 +16,7 @@ export const MARKER = '<!-- posthog-ci-report -->'
 export const SECTIONS = [
     { id: 'trunk-lane', title: 'Trunk lane' },
     { id: 'required-reviewers', title: 'Required reviewers' },
+    { id: 'pr-description', title: 'PR description' },
     { id: 'complexity-python', title: 'Complexity (Python)' },
     { id: 'complexity-ts', title: 'Complexity (TypeScript)' },
     { id: 'duplication-python', title: 'Duplication (Python)' },
@@ -37,6 +38,7 @@ export const SECTIONS = [
     { id: 'playwright-snapshots', title: 'Playwright snapshots' },
     { id: 'backend-snapshots', title: 'Backend snapshots' },
     { id: 'backend-coverage', title: 'Backend coverage' },
+    { id: 'test-time', title: 'Test time' },
     { id: 'quarantined-failures', title: 'Quarantined failures' },
     { id: 'mcp-snapshots', title: 'MCP snapshots' },
     { id: 'django-migration-sql', title: 'Django migration SQL' },

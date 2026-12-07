@@ -1850,15 +1850,15 @@ class TestSurvey(APIBaseTest):
             (
                 "realtime_off",
                 None,
-                "Realtime is off for cohort 'Weekly visitors', so surveys can't target it. Open the cohort's page to "
-                "turn realtime on, or to see why it can't be turned on.",
+                "Real-time is off for cohort 'Weekly visitors', so surveys can't target it. Open the cohort's page to "
+                "turn real-time on, or to see why it can't be turned on.",
             ),
             (
                 "realtime_not_ready",
                 datetime(2026, 1, 1, tzinfo=UTC),
                 "Cohort 'Weekly visitors' isn't ready for surveys yet. Preparing a cohort usually takes under 30 "
                 "minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows "
-                "as realtime.",
+                "as real-time.",
             ),
         ]
     )
@@ -2749,6 +2749,63 @@ class TestSurvey(APIBaseTest):
         )
         assert FeatureFlag.objects.get(id=targeting_flag_id).active is False
         assert FeatureFlag.objects.get(id=internal_flag_id).active is False
+
+    @parameterized.expand([("patch_start_date", False), ("launch_action", True)])
+    def test_starting_a_survey_checks_the_runtime_of_its_targeting_flag_dependencies(self, _name, use_launch):
+        survey = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "survey with targeting",
+                "type": "popover",
+                "targeting_flag_filters": {
+                    "groups": [
+                        {
+                            "variant": None,
+                            "rollout_percentage": None,
+                            "properties": [
+                                {"key": "billing_plan", "value": ["cloud"], "operator": "exact", "type": "person"}
+                            ],
+                        }
+                    ],
+                },
+            },
+            format="json",
+        ).json()
+        targeting_flag = FeatureFlag.objects.get(id=survey["targeting_flag"]["id"])
+        dependency = FeatureFlag.objects.create(
+            team=self.team, key="client-only", evaluation_runtime="client", filters={"groups": []}
+        )
+        FeatureFlag.objects.filter(pk=targeting_flag.pk).update(
+            filters={
+                "groups": [
+                    {
+                        "properties": [
+                            {
+                                "key": str(dependency.id),
+                                "type": "flag",
+                                "value": "true",
+                                "operator": "flag_evaluates_to",
+                            }
+                        ],
+                        "rollout_percentage": 100,
+                    }
+                ]
+            },
+            evaluation_runtime="server",
+        )
+
+        if use_launch:
+            response = self.client.post(f"/api/projects/{self.team.id}/surveys/{survey['id']}/launch/")
+        else:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/surveys/{survey['id']}/",
+                data={"start_date": datetime.now() - timedelta(days=1)},
+            )
+
+        assert response.status_code == 400, response.json()
+        assert "client-side only" in str(response.json())
+        assert FeatureFlag.objects.get(pk=targeting_flag.pk).active is False
+        assert Survey.objects.get(id=survey["id"]).start_date is None
 
     def test_unrelated_patch_to_stopped_survey_keeps_flags_inactive(self):
         survey_with_targeting = self.client.post(

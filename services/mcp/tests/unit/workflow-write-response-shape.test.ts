@@ -75,8 +75,13 @@ describe('workflow write response shape', () => {
         'the CLI',
         'the CLI with a catalog cached before workflows-enable joined it',
     ] as const
+    let builtCatalog: ReturnType<typeof buildCliCatalog> | undefined
+    // Building the catalog walks every tool, so build it once.
+    // Each caller gets a copy, so the edits one test makes do not reach other tests.
+    const cliCatalog = (): ReturnType<typeof buildCliCatalog> =>
+        structuredClone((builtCatalog ??= buildCliCatalog(null)))
     const withoutEnableEntry = (): ReturnType<typeof buildCliCatalog> => {
-        const catalog = buildCliCatalog(null)
+        const catalog = cliCatalog()
         return { ...catalog, tools: catalog.tools.filter((tool) => tool.name !== 'workflows-enable') }
     }
 
@@ -107,7 +112,7 @@ describe('workflow write response shape', () => {
         try {
             if (route !== 'the MCP server') {
                 const library = await createApiToolLibrary({
-                    catalog: route === 'the CLI' ? buildCliCatalog(null) : withoutEnableEntry(),
+                    catalog: route === 'the CLI' ? cliCatalog() : withoutEnableEntry(),
                 })
                 const catalog = library.catalog()
                 expect(catalog.source).toBe('downloaded')

@@ -45,6 +45,8 @@ The match runs in SQL with the expressions the report ran at read time, so the r
 
 Every catalog brand is found by the same identifiers, whatever its kind: its name, its aliases, the label of its domain (`example` for `example.co.uk`; a site on a subdomain such as `news.ycombinator.com` has none), the domain written in the text, and a URL on it.
 A name matches as a whole phrase, case ignored, so `Yahoo!` matches in "Yahoo! Mail" and `acme` does not match in "acmes".
+A name of one word of letters, such as `Plain`, matches only where the text writes it with a capital, so "plain text" does not name it.
+A brand whose name or alias writes that word in lowercase, such as `fal.ai`, matches it in any case.
 A cited or retrieved URL counts for the brand whose domain is its host or one the host sits under.
 
 The runner writes the rows with the check, against the catalog of that moment.
@@ -156,7 +158,8 @@ Each row copies `team_id` and `created_at` from its check, so a read finds the r
 A read that narrows by engine, topic or the branded split joins them to `aeo_check_window_cover_idx`, which holds those columns.
 
 The cited URL, search, brand and keyword rows are built.
-The overview and the rankings read the cited URL and search rows; the rankings, the competitor suggestions and the keyword report read the brand rows; the keyword report reads the keyword rows.
+The overview and the rankings read the cited URL and search rows; the rankings, their head-to-head, the competitor suggestions and the keyword report read the brand rows; the keyword report reads the keyword rows.
+The head-to-head pairs an own brand row with a competitor row of the same check and compares their `first_position`, so it never loads the answer text.
 The reconcile after a run writes the fact rows once for checks recorded before the rows existed, and `backfill_aeo_check_facts` does the same on demand.
 Until then such a check counts no citations and no searches.
 

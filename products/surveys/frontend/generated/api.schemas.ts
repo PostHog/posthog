@@ -2504,6 +2504,24 @@ export const SnapshotStatusEnumApi = {
     Ready: 'ready',
 } as const
 
+/**
+ * * `replay_off` - replay_off
+ * * `page_urls_restricted` - page_urls_restricted
+ * * `rate_limited` - rate_limited
+ * * `no_recording` - no_recording
+ * * `render_failed` - render_failed
+ */
+export type SnapshotUnavailableReasonEnumApi =
+    (typeof SnapshotUnavailableReasonEnumApi)[keyof typeof SnapshotUnavailableReasonEnumApi]
+
+export const SnapshotUnavailableReasonEnumApi = {
+    ReplayOff: 'replay_off',
+    PageUrlsRestricted: 'page_urls_restricted',
+    RateLimited: 'rate_limited',
+    NoRecording: 'no_recording',
+    RenderFailed: 'render_failed',
+} as const
+
 export interface SiteStyleApi {
     /** Hex color of the page surface behind its main content. */
     background_color: string
@@ -2527,12 +2545,20 @@ export interface SiteStyleApi {
 }
 
 export interface SiteSnapshotApi {
-    /** `ready` when the snapshot image can be loaded, `rendering` while it is being created, `unavailable` when no recent session recording matches the survey or the user cannot view recordings.
+    /** `ready` when the snapshot image can be loaded, `rendering` while it is being created, `unavailable` when no snapshot can be shown. `unavailable_reason` says why.
      *
      * * `unavailable` - unavailable
      * * `rendering` - rendering
      * * `ready` - ready */
     status: SnapshotStatusEnumApi
+    /** Why the status is `unavailable`, null otherwise. `replay_off`: the project does not record sessions. `page_urls_restricted`: the user cannot see page URLs. `rate_limited`: the project started too many snapshots this hour. `no_recording`: no desktop visit with a recording, on any page, in the last 4 weeks, or the user cannot view the newest matching recording. `render_failed`: the snapshot image could not be created.
+     *
+     * * `replay_off` - replay_off
+     * * `page_urls_restricted` - page_urls_restricted
+     * * `rate_limited` - rate_limited
+     * * `no_recording` - no_recording
+     * * `render_failed` - render_failed */
+    unavailable_reason: SnapshotUnavailableReasonEnumApi | null
     /**
      * ID of the exported image. Load it from the exports content endpoint once the status is `ready`.
      * @nullable

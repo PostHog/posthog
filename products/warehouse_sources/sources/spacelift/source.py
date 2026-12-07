@@ -125,6 +125,8 @@ Your account name is the subdomain you use to access Spacelift (e.g. `my-company
             )
         if endpoint == "managed_entities":
             return "Terraform/OpenTofu resources managed across your stacks, including drift status"
+        if endpoint == "workers":
+            return "Workers connected to each private worker pool when the sync runs"
         return None
 
     def get_schemas(

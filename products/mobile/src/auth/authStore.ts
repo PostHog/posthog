@@ -18,6 +18,7 @@ import {
     loadAccount,
     loadAccountWithCredentials,
     pickProjectId,
+    recentProjects,
 } from './account'
 import { authorize, OAuthError, refreshTokens, revokeToken } from './oauth'
 import { type RegionId, regionForHost, validateHost } from './regions'
@@ -52,6 +53,7 @@ export interface AuthState {
     organizations: AuthOrganization[]
     projects: AuthProject[]
     projectId: number | null
+    recentProjectIds: number[]
     projectName: string | null
     accountLoading: boolean
     accountError: string | null
@@ -103,6 +105,7 @@ const SIGNED_OUT_ACCOUNT = {
     organizations: [],
     projects: [],
     projectId: null,
+    recentProjectIds: [],
     projectName: null,
     accountLoading: false,
     accountError: null,
@@ -173,20 +176,27 @@ async function runSignOutTasks(): Promise<(() => void)[]> {
 export const useAuthStore = create<AuthState>()(
     persist(
         (set, get) => {
-            const accountFields = (account: Account, preferProjectId: number | null): Partial<AuthState> => {
+            const accountFields = (
+                account: Account,
+                preferProjectId: number | null,
+                history: number[]
+            ): Partial<AuthState> => {
                 const projectId = pickProjectId(account.projects, [preferProjectId, account.webTeamId])
                 return {
                     user: account.user,
                     organizations: account.organizations,
                     projects: account.projects,
                     projectId,
+                    recentProjectIds: recentProjects(account.projects, [projectId, ...history]).map(
+                        (project) => project.id
+                    ),
                     projectName: projectNameFor(account.projects, projectId),
                     accountError: null,
                 }
             }
 
             const applyAccount = (account: Account, preferProjectId: number | null): void => {
-                set(accountFields(account, preferProjectId))
+                set(accountFields(account, preferProjectId, get().recentProjectIds))
             }
 
             const completeSignIn = async (
@@ -227,10 +237,13 @@ export const useAuthStore = create<AuthState>()(
                             () => intent === signInIntent && sessionGeneration() === previousSession,
                             () => {
                                 queryClient.clear()
-                                const preferProjectId =
-                                    previous.user?.uuid === account.user.uuid ? previous.projectId : null
+                                const sameAccount = previous.host === host && previous.user?.uuid === account.user.uuid
                                 set({
-                                    ...accountFields(account, preferProjectId),
+                                    ...accountFields(
+                                        account,
+                                        sameAccount ? previous.projectId : null,
+                                        sameAccount ? previous.recentProjectIds : []
+                                    ),
                                     status: 'signed_in',
                                     signedIn: true,
                                     region,
@@ -283,6 +296,7 @@ export const useAuthStore = create<AuthState>()(
                 organizations: [],
                 projects: [],
                 projectId: null,
+                recentProjectIds: [],
                 projectName: null,
                 accountLoading: false,
                 accountError: null,
@@ -408,7 +422,13 @@ export const useAuthStore = create<AuthState>()(
                     if (!project || projectId === current) {
                         return
                     }
-                    set({ projectId, projectName: project.name })
+                    set({
+                        projectId,
+                        projectName: project.name,
+                        recentProjectIds: recentProjects(projects, [projectId, current, ...get().recentProjectIds]).map(
+                            (recent) => recent.id
+                        ),
+                    })
                     track('mobile_project_switched', { from })
                     // Every cached query belongs to the previous project. Reset drops the data, so no
                     // screen shows the old project's reports, and refetches what is on screen.
@@ -493,6 +513,7 @@ export const useAuthStore = create<AuthState>()(
                 organizations: state.organizations,
                 projects: state.projects,
                 projectId: state.projectId,
+                recentProjectIds: state.recentProjectIds,
                 projectName: state.projectName,
             }),
             onRehydrateStorage: () => () => hydration.settle(),

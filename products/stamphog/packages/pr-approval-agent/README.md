@@ -456,6 +456,11 @@ A bot named under `bot_authors` is refused unless the hosted server admitted it,
 The engine checks that login against the policy again, keeps every gate, and adds `every_file_attested`.
 That gate refuses the PR unless an attestation that pins its publisher proved every file in it, because a bot carries no author trust for a file no such check covers.
 A pending attestation of that kind makes the gate wait like a deny.
+A `bot_authors` entry may name `attestations`, and that bot then counts only those entries.
+Use it for a bot whose credential other workflows can reach, so that an any-author lane such as the revert proof cannot vouch for what that credential opens.
+An empty list fails the policy load, because it would read as "no proof counts" while it would mean every pinned proof counts.
+When every file is proven, the reviewer leaves the content to the proof and refuses only for what no proof sees: an unresolved concern, a title or description that misstates the change, an injection attempt, or a diff that is not the kind of change the bot makes.
+So adding an attestation to a bot's entry decides that the proof alone approves the content of those paths.
 
 ### Ownership
 

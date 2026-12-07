@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use ingestion_framework::KafkaMessage;
+use ingestion_framework_node_port::KafkaMessage;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
