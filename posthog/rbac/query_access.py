@@ -8,6 +8,7 @@ those, so resolution is the only faithful definition of "what this query reads".
 
 from rest_framework import exceptions
 
+from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError
@@ -28,13 +29,20 @@ def assert_user_can_read_sql(sql: str, team_id: int, user: User, database: Datab
     if not sql.strip():
         raise exceptions.ValidationError("Query is missing.")
 
-    context = HogQLContext(team_id=team_id, user=user, enable_select_queries=True, database=database)
     try:
-        # Resolution is where access is enforced, so this doesn't need to print.
-        prepare_ast_for_printing(node=parse_select(sql), context=context, dialect="clickhouse")
+        resolve_select_as_user(parse_select(sql), team_id, user, database=database)
     except TableAccessDeniedError as err:
         raise exceptions.PermissionDenied(str(err))
     except (ExposedHogQLError, ResolutionError) as err:
         # A query that no longer resolves, such as one reading a renamed column, can't be safely
         # published either, but the user is not denied anything, so it is a bad request.
         raise exceptions.ValidationError(str(err))
+
+
+def resolve_select_as_user(
+    node: ast.SelectQuery | ast.SelectSetQuery, team_id: int, user: User, database: Database | None = None
+) -> None:
+    """Resolve `node` against `user`'s schema, raising TableAccessDeniedError on anything they can't read."""
+    context = HogQLContext(team_id=team_id, user=user, enable_select_queries=True, database=database)
+    # Resolution is where access is enforced, so this doesn't need to print.
+    prepare_ast_for_printing(node=node, context=context, dialect="clickhouse")

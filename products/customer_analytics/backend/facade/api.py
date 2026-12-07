@@ -1940,10 +1940,33 @@ def _profile_binding(source: CustomPropertySource) -> "WarehouseBinding | None":
     return None
 
 
-def _account_binding(source: CustomPropertySource) -> "WarehouseBinding | None":
-    if source.definition.target_type in _WAREHOUSE_PROFILE_TARGETS or source.saved_query_id is None:
-        return None
-    return saved_query_binding(source.saved_query_id)
+def _assert_can_read_account_view_columns(
+    team_id: int, saved_query_id: Any, columns: list[str], access: contracts.CustomPropertyAccess | None
+) -> None:
+    if access is None:
+        return
+    saved_query_model = apps.get_model("data_modeling", "DataWarehouseSavedQuery")
+    saved_query = saved_query_model.objects.filter(id=saved_query_id, team_id=team_id).exclude(deleted=True).first()
+    if saved_query is None:
+        return
+    if not _can_access(_warehouse_resource(ResourceType.WAREHOUSE_VIEW, saved_query), access, Action.VIEW):
+        raise ResourceForbiddenError()
+    from posthog.hogql import ast  # noqa: PLC0415
+    from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError  # noqa: PLC0415
+
+    from posthog.models import User  # noqa: PLC0415
+    from posthog.rbac.query_access import resolve_select_as_user  # noqa: PLC0415
+
+    view_read = ast.SelectQuery(
+        select=[ast.Field(chain=[column]) for column in columns],
+        select_from=ast.JoinExpr(table=ast.Field(chain=[saved_query.name])),
+    )
+    try:
+        resolve_select_as_user(view_read, team_id, User.objects.get(pk=access.subject.user_id))
+    except TableAccessDeniedError:
+        raise ResourceForbiddenError()
+    except (ExposedHogQLError, ResolutionError) as err:
+        raise CustomPropertySourceValidationError(f"Saved query can't be read: {err}")
 
 
 def _warehouse_resource(resource_type: ResourceType, obj: Any) -> Resource:
@@ -2200,13 +2223,6 @@ def _batched_meta(
     ):
         return None
     return _schema_meta(schema)
-
-
-def _saved_query_belongs_to_team(team_id: int, saved_query_id) -> bool:
-    """Whether the saved query exists for this team and isn't soft-deleted. Uses ``apps.get_model`` so
-    customer_analytics never imports data_modeling (which isn't a dependency)."""
-    saved_query_model = apps.get_model("data_modeling", "DataWarehouseSavedQuery")
-    return saved_query_model.objects.filter(id=saved_query_id, team_id=team_id).exclude(deleted=True).exists()
 
 
 def _materialized_saved_query_belongs_to_team(team_id: int, saved_query_id) -> bool:
@@ -2695,9 +2711,9 @@ def create_custom_property_source(
             raise CustomPropertySourceValidationError(
                 "An account property source uses saved_query + source_column, not external_data_schema."
             )
-        if not _saved_query_belongs_to_team(team_id, saved_query_id):
+        if _resolve_saved_query(team_id, saved_query_id, access) is None:
             raise CustomPropertySourceValidationError("Saved query not found for this team.")
-        _assert_warehouse_access(team_id, saved_query_binding(saved_query_id), access, Action.VIEW)
+        _assert_can_read_account_view_columns(team_id, saved_query_id, [key_column, source_column], access)
         create_kwargs["saved_query_id"] = saved_query_id
         create_kwargs["source_column"] = source_column
 
@@ -2719,14 +2735,18 @@ def _assert_source_update_access(
     source: CustomPropertySource,
     profile_binding: "WarehouseBinding | None",
     access: contracts.CustomPropertyAccess | None,
+    fields: dict[str, Any],
     *,
     edits_profile_mapping: bool,
     will_sync: bool,
+    retargets: bool,
 ) -> None:
     if profile_binding is not None and (edits_profile_mapping or will_sync):
         _assert_warehouse_access(team_id, profile_binding, access, Action.EDIT)
-    if will_sync:
-        _assert_warehouse_access(team_id, _account_binding(source), access, Action.VIEW)
+    if not retargets or source.definition.target_type in _WAREHOUSE_PROFILE_TARGETS:
+        return
+    columns = [fields.get("key_column", source.key_column), fields.get("source_column", source.source_column)]
+    _assert_can_read_account_view_columns(team_id, source.saved_query_id, columns, access)
 
 
 @transaction.atomic
@@ -2797,8 +2817,10 @@ def update_custom_property_source(
         source,
         binding,
         access,
+        fields,
         edits_profile_mapping=bool(profile_mapping_fields),
         will_sync=will_be_enabled and (reenabling or columns_changed),
+        retargets=reenabling or columns_changed,
     )
     for attr, value in fields.items():
         setattr(source, attr, value)

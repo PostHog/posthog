@@ -18,6 +18,7 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.tag import Tag
 from posthog.models.tagged_item import TaggedItem
 from posthog.paging import PageRequest
+from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
@@ -39,7 +40,7 @@ from products.customer_analytics.backend.models import (
 )
 from products.customer_analytics.backend.models.account import AccountProperties
 from products.customer_analytics.backend.models.team_scoped_test_base import TeamScopedTestMixin
-from products.customer_analytics.backend.test.factories import create_account
+from products.customer_analytics.backend.test.factories import create_account, saved_query_columns
 from products.notebooks.backend.models import Notebook, ResourceNotebook
 from products.product_analytics.backend.facade.models import Insight
 
@@ -763,7 +764,10 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
         super().setUp()
         saved_query_model = apps.get_model("data_modeling", "DataWarehouseSavedQuery")
         self.view = saved_query_model.objects.create(
-            team=self.team, name="billing_view", columns={"org_id": {}, "mrr": {}}
+            team=self.team,
+            name="billing_view",
+            query={"kind": "HogQLQuery", "query": "select 'acme' as org_id, '10' as mrr"},
+            columns=saved_query_columns(["org_id", "mrr"]),
         )
         self.definition = CustomPropertyDefinition.objects.create(team=self.team, name="MRR")
 
@@ -881,25 +885,58 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
         else:
             mock_app.send_task.assert_not_called()
 
-    def _access_without_warehouse_view(self) -> contracts.CustomPropertyAccess:
+    def _access_without_warehouse_view(
+        self, resource: str = "warehouse_objects", resource_id: str | None = None
+    ) -> contracts.CustomPropertyAccess:
         self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
         self.organization.save(update_fields=["available_product_features"])
         user = User.objects.create_and_join(self.organization, "no-warehouse@example.com", "testtest")
         membership = OrganizationMembership.objects.get(organization=self.organization, user=user)
         AccessControl.objects.create(
-            team=self.team, organization_member=membership, resource="warehouse_objects", access_level="none"
+            team=self.team,
+            organization_member=membership,
+            resource=resource,
+            resource_id=resource_id,
+            access_level="none",
         )
         return contracts.CustomPropertyAccess(subject=Subject(user_id=user.pk))
 
-    def test_create_account_source_requires_view_access(self):
-        with pytest.raises(facade.ResourceForbiddenError):
+    def test_create_account_source_on_a_view_the_caller_cannot_see_reads_as_not_found(self):
+        with pytest.raises(facade.CustomPropertySourceValidationError, match="not found"):
             self._create(access=self._access_without_warehouse_view())
+
+        assert not CustomPropertySource.objects.for_team(self.team.id).exists()
+
+    def test_create_account_source_requires_access_to_the_tables_the_view_reads(self):
+        credential = apps.get_model("warehouse_sources", "DataWarehouseCredential").objects.create(
+            access_key="key", access_secret="secret", team=self.team
+        )
+        table = apps.get_model("warehouse_sources", "DataWarehouseTable").objects.create(
+            name="restricted_billing",
+            format="Parquet",
+            team=self.team,
+            credential=credential,
+            url_pattern="s3://bucket/restricted/*",
+            columns={"org_id": "String", "mrr": "String"},
+        )
+        view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
+            team=self.team,
+            name="view_over_restricted",
+            query={"kind": "HogQLQuery", "query": "select org_id, mrr from restricted_billing"},
+            columns=saved_query_columns(["org_id", "mrr"]),
+        )
+        access = self._access_without_warehouse_view(resource="warehouse_table", resource_id=str(table.id))
+
+        with patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True), pytest.raises(facade.ResourceForbiddenError):
+            self._create(saved_query_id=view.id, access=access)
 
         assert not CustomPropertySource.objects.for_team(self.team.id).exists()
 
     @parameterized.expand(
         [
             ("column_change", True, {"source_column": "org_id"}, True),
+            ("column_change_while_disabled", False, {"source_column": "org_id"}, True),
+            ("disable_and_column_change", True, {"is_enabled": False, "source_column": "org_id"}, True),
             ("reenable", False, {"is_enabled": True}, True),
             ("disable", True, {"is_enabled": False}, False),
         ]
