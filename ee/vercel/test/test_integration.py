@@ -365,12 +365,13 @@ class TestVercelIntegration(TestCase):
 
     @parameterized.expand(
         [
-            ("installer_is_the_contact", EXISTING_USER_EMAIL, ["exclusive_membership"]),
-            ("installer_is_someone_else", "installer@example.com", {"validation_error": "unique"}),
+            ("installer_is_the_contact", EXISTING_USER_EMAIL, True, ["exclusive_membership"]),
+            ("installer_email_unverified", EXISTING_USER_EMAIL, False, {"validation_error": "unique"}),
+            ("installer_is_someone_else", "installer@example.com", True, {"validation_error": "unique"}),
         ]
     )
     def test_upsert_installation_refuses_a_member_of_an_exclusive_organization_without_naming_it(
-        self, _name, token_email, expected_codes
+        self, _name, token_email, token_email_verified, expected_codes
     ):
         exclusive_organization = Organization.objects.create(name="Exclusive Org")
         exclusive_organization.available_product_features = [
@@ -383,6 +384,7 @@ class TestVercelIntegration(TestCase):
         claims = self._create_user_claims("existing_user_789")
         claims.installation_id = self.NEW_INSTALLATION_ID
         claims.user_email = token_email
+        claims.user_email_verified = token_email_verified
 
         with self.assertRaises(exceptions.ValidationError) as ctx:
             VercelIntegration.upsert_installation(self.NEW_INSTALLATION_ID, self.payload, claims)

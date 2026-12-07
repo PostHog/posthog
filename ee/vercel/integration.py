@@ -381,12 +381,12 @@ class VercelIntegration:
                         reason=error.reason,
                         contact_email_matches_token=contact_email_matches_token,
                     )
-                    if not contact_email_matches_token:
+                    if not (contact_email_matches_token and user_claims.user_email_verified):
                         # The contact can be someone other than the installer. A specific error would tell the
                         # installer that this address has an account governed by another organization, so return
                         # the same error as any other failed install.
                         raise exceptions.ValidationError({"validation_error": "Something went wrong."}, code="unique")
-                    # The installer proved this address, so explain the refusal without naming their organization.
+                    # The token proves the installer owns this address, so explain the refusal without naming their organization.
                     raise exceptions.ValidationError(
                         "The contact email belongs to a PostHog user whose organization doesn't let its members join other organizations.",
                         code="exclusive_membership",

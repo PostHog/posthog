@@ -868,6 +868,8 @@ def exclusive_membership_conflict(user_id: int, organization: Organization | Non
     if organization is not None:
         other_memberships = other_memberships.exclude(organization_id=organization.id)
         restricted_organizations = restricted_organizations.exclude(id=organization.id)
+        # The caller's instance can predate an admin turning the setting on, so read the stored policy.
+        organization = Organization.objects.filter(pk=organization.pk).first() or organization
         if organization.has_exclusive_membership and other_memberships.exists():
             return ExclusiveMembershipError(ExclusiveMembershipReason.TARGET_RESTRICTED, organization.name)
     for restricted in restricted_organizations.order_by("name"):
@@ -942,6 +944,10 @@ class OrganizationMembership(ModelActivityMixin, UUIDTModel):
                 {"level": "Service accounts can only have the member level."}, code="service_account_level"
             )
         if not self._state.adding:
+            # Without force_update, Django inserts the row again when it was deleted after this instance
+            # loaded, and that insert would skip the exclusive membership check below.
+            if not kwargs.get("force_insert"):
+                kwargs["force_update"] = True
             super().save(*args, **kwargs)
             return
         with transaction.atomic():

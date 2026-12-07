@@ -7,7 +7,7 @@ from unittest import mock
 from unittest.mock import patch
 
 from django.core.cache import cache
-from django.db import connection, transaction
+from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -799,11 +799,13 @@ class TestExclusiveMembership(BaseTest):
         self.other_organization = Organization.objects.create(name="Other org")
 
     def _restrict(self, organization: Organization, *, entitled: bool = True) -> None:
-        organization.enforce_exclusive_membership = True
-        organization.available_product_features = (
-            [{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}] if entitled else []
+        # Writes through the queryset, so the in-memory instance stays stale like one loaded before the change.
+        Organization.objects.filter(pk=organization.pk).update(
+            enforce_exclusive_membership=True,
+            available_product_features=(
+                [{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}] if entitled else []
+            ),
         )
-        organization.save()
 
     @parameterized.expand(
         [
@@ -832,6 +834,16 @@ class TestExclusiveMembership(BaseTest):
         self.assertEqual(context.exception.reason, expected_reason)
         self.assertEqual(context.exception.organization_name, restricted.name)
         self.assertFalse(self.user.organizations.filter(pk=self.other_organization.pk).exists())
+
+    def test_saving_a_deleted_membership_does_not_recreate_it(self):
+        membership = OrganizationMembership.objects.get(user=self.user, organization=self.organization)
+        OrganizationMembership.objects.filter(pk=membership.pk).delete()
+        membership.level = OrganizationMembership.Level.ADMIN
+
+        with self.assertRaises(DatabaseError), transaction.atomic():
+            membership.save()
+
+        self.assertFalse(OrganizationMembership.objects.filter(pk=membership.pk).exists())
 
     def test_first_membership_in_restricted_organization_is_allowed(self):
         self._restrict(self.other_organization)
