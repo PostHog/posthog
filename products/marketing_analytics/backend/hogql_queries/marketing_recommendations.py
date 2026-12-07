@@ -169,6 +169,7 @@ GOOGLE_ADS_ACCOUNT_LABEL = "Google Ads account"
 MIN_NETWORK_SPEND_SHARE = 0.05
 NETWORK_CPA_MULTIPLE = 1.5
 AD_STRENGTH_ORDER = {"POOR": 0, "AVERAGE": 1, "GOOD": 2, "EXCELLENT": 3}
+RATED_AD_STRENGTHS = tuple(sorted(AD_STRENGTH_ORDER, key=AD_STRENGTH_ORDER.__getitem__))
 RESPONSIVE_SEARCH_ADS_TO_TEST = 2
 MIN_AD_TEST_MONTHLY_IMPRESSIONS = 1000
 CAMPAIGN_PARAMETERS = frozenset(CAMPAIGN_PROPERTIES)
@@ -304,8 +305,9 @@ class AdGroupAds:
     name: str
     cost: float
     impressions: float
-    # Ad strength of each enabled responsive search ad. PENDING while Google has not rated an ad yet.
-    ad_strengths: tuple[str, ...]
+    responsive_search_ads: int
+    # None when Google has not rated any of them yet.
+    best_ad_strength: str | None
 
 
 @frozen
@@ -790,11 +792,8 @@ class _Recommender:
         campaign = self.campaigns.get(ad_group.campaign_id)
         if not campaign or campaign.channel_type != "SEARCH" or campaign.primary_status in INACTIVE_STATUSES:
             return None
-        strong = sum(
-            AD_STRENGTH_ORDER.get(strength, -1) >= AD_STRENGTH_ORDER["GOOD"] for strength in ad_group.ad_strengths
-        )
-        rated = [strength for strength in ad_group.ad_strengths if strength in AD_STRENGTH_ORDER]
-        best = max(rated, key=AD_STRENGTH_ORDER.__getitem__, default=None)
+        best = ad_group.best_ad_strength
+        strong = best is not None and AD_STRENGTH_ORDER[best] >= AD_STRENGTH_ORDER["GOOD"]
         steps = [
             Step(
                 text="Open Ads in Google Ads and filter by Ad group for this ad group.",
@@ -805,7 +804,7 @@ class _Recommender:
         ]
         actions: list[str] = []
         findings: list[str] = []
-        if not ad_group.ad_strengths:
+        if not ad_group.responsive_search_ads:
             actions.append("add a responsive search ad")
             findings.append("It has no enabled responsive search ad.")
             steps.append(Step(text="Add a responsive search ad and save."))
@@ -813,7 +812,7 @@ class _Recommender:
         elif ad_group.impressions * self.per_month < MIN_AD_TEST_MONTHLY_IMPRESSIONS:
             return None
         else:
-            if len(ad_group.ad_strengths) < RESPONSIVE_SEARCH_ADS_TO_TEST:
+            if ad_group.responsive_search_ads < RESPONSIVE_SEARCH_ADS_TO_TEST:
                 actions.append("add a second responsive search ad")
                 findings.append(
                     "It has 1 enabled responsive search ad. A second one with a different angle, such as price, speed "

@@ -57,6 +57,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     DISAPPROVED,
     GOOGLE_ADS_ACCOUNT_LABEL,
     LIMITED_APPROVALS,
+    RATED_AD_STRENGTHS,
     RECOMMENDATION_SOURCE_TYPES,
     Ad,
     AdGroupAds,
@@ -1041,7 +1042,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         # One query, so the row limit drops the smallest spenders instead of leaving an ad group without its ads.
         rows = self._select(
             f"""
-            SELECT ad_group.campaign_id, ad_group.id, ad_group.name, spend.cost, spend.impressions, ads.strengths
+            SELECT ad_group.campaign_id, ad_group.id, ad_group.name, spend.cost, spend.impressions, ads.count,
+                ads.best_rank
             FROM (
                 SELECT toString(campaign_id) AS campaign_id, toString(ad_group_id) AS id, any(ad_group_name) AS name
                 FROM {{table}}
@@ -1057,7 +1059,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 HAVING cost > 0
             ) AS spend ON spend.id = ad_group.id
             LEFT JOIN (
-                SELECT toString(ad_group_id) AS id, groupArray(toString(ad_group_ad_ad_strength)) AS strengths
+                SELECT toString(ad_group_id) AS id, count() AS count,
+                    max(indexOf({{strengths}}, toString(ad_group_ad_ad_strength))) AS best_rank
                 FROM {{ads}}
                 WHERE ad_group_ad_status = 'ENABLED' AND toString(ad_group_ad_ad_type) = 'RESPONSIVE_SEARCH_AD'
                 GROUP BY ad_group_id
@@ -1068,6 +1071,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             ad_group_table,
             stats=ast.Field(chain=list[str | int](stats_table.split("."))),
             ads=ast.Field(chain=list[str | int](ad_table.split("."))),
+            strengths=ast.Array(exprs=[ast.Constant(value=strength) for strength in RATED_AD_STRENGTHS]),
         )
         return [
             AdGroupAds(
@@ -1076,7 +1080,9 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 name=row[2] or row[1],
                 cost=float(row[3]),
                 impressions=float(row[4] or 0),
-                ad_strengths=tuple(row[5] or ()),
+                responsive_search_ads=int(row[5] or 0),
+                # indexOf is 1-based and 0 for a strength Google has not rated, such as PENDING.
+                best_ad_strength=RATED_AD_STRENGTHS[row[6] - 1] if row[6] else None,
             )
             for row in rows
         ]
