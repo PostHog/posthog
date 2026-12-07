@@ -54,7 +54,13 @@ from products.dashboards.backend.v2 import (
     query_batch as query_batch_module,
 )
 from products.dashboards.backend.v2.frames import MAX_PROMETHEUS_SERIES, frames_for
-from products.dashboards.backend.v2.query_batch import InvalidTarget, QueryBatch, resolve_query, to_posthog_date
+from products.dashboards.backend.v2.query_batch import (
+    InvalidTarget,
+    QueryBatch,
+    _typed_pick,
+    resolve_query,
+    to_posthog_date,
+)
 from products.dashboards.backend.v2.telemetry import Step, pick_step, returns_log_lines, time_range
 from products.event_definitions.backend.models import PropertyDefinition
 from products.product_analytics.backend.facade.api import create_insight_variable
@@ -597,35 +603,32 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
     @parameterized.expand(
         [
-            ("whole_number", "Number", "10", 11),
-            ("negative_decimal", "Number", "-1.5", -0.5),
-            ("exponent", "Number", "1e-1", 1.1),
-            ("true", "Boolean", "true", 2),
-            ("false_capitalised", "Boolean", "False", 1),
-            ("leading_zero_stays_text", "Number", "007", "007!"),
-            ("underscored_stays_text", "Number", "1_000", "1_000!"),
-            ("other_text_of_a_boolean_stays_text", "Boolean", "yes", "yes!"),
-            ("string_variable_stays_text", "String", "10", "10!"),
+            ("number", "Number", "select {variables.typed} + 1", {"typed": {"values": ["10"]}}, 11),
+            ("boolean", "Boolean", "select {variables.typed} + 1", {"typed": {"values": ["true"]}}, 2),
+            ("several_numbers", "Number", "select arraySum({variables.typed})", {"typed": {"values": ["1", "2"]}}, 3),
+            (
+                "string_stays_text",
+                "String",
+                "select concat({variables.typed}, '!')",
+                {"typed": {"values": ["10"]}},
+                "10!",
+            ),
+            ("override_keyed_by_id_stays_text", "Number", "select concat({variables.typed}, '!')", None, "10!"),
         ]
     )
     def test_a_pick_for_a_number_or_boolean_sql_variable_is_bound_as_its_type(
-        self, _name: str, variable_type: str, picked: str, expected: object
+        self, _name: str, variable_type: str, sql: str, picked: dict | None, expected: object
     ) -> None:
         variable = create_insight_variable(team_id=self.team.pk, name="Typed", type=variable_type, code_name="typed")
-        declared = {str(variable.id): {"variableId": str(variable.id), "code_name": "typed"}}
-        # Addition works on a number or a boolean and fails on text, and `concat` shows which values stayed text.
-        sql = (
-            "select {variables.typed} + 1"
-            if isinstance(expected, (int, float))
-            else "select concat({variables.typed}, '!')"
-        )
+        variable_id = str(variable.id)
+        declared = {variable_id: {"variableId": variable_id, "code_name": "typed"}}
         query = {
             "target": {
                 "refId": "a",
                 "language": "query",
                 "query": json.dumps({"kind": "HogQLQuery", "query": sql, "variables": declared}),
             },
-            "variables": {"typed": {"values": [picked]}},
+            "variables": picked or {variable_id: {**declared[variable_id], "value": "10"}},
         }
 
         [line] = self._lines([query])
@@ -1500,6 +1503,29 @@ class TestQueryBatchTelemetryTargets(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
 
 class TestResolveQuery(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("whole_number", "Number", "10", 10),
+            ("negative_decimal", "Number", "-1.5", -1.5),
+            ("exponent", "Number", "1e-7", 1e-07),
+            ("leading_zero", "Number", "007", "007"),
+            ("underscored", "Number", "1_000", "1_000"),
+            ("not_a_number", "Number", "nan", "nan"),
+            ("padded", "Number", " 10", " 10"),
+            ("past_int64", "Number", "9999999999999999999", "9999999999999999999"),
+            ("true", "Boolean", "true", True),
+            ("false_capitalised", "Boolean", "False", False),
+            ("other_boolean_text", "Boolean", "yes", "yes"),
+            ("no_stored_variable", None, "10", "10"),
+        ]
+    )
+    def test_a_text_pick_becomes_its_variable_type_only_when_it_reads_as_one(
+        self, _name: str, variable_type: str | None, text: str, expected: object
+    ) -> None:
+        typed = _typed_pick(text, variable_type)
+
+        self.assertEqual((typed, type(typed)), (expected, type(expected)))
+
     @parameterized.expand(
         [
             ("now", "now", None),
