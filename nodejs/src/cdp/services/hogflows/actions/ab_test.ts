@@ -28,6 +28,9 @@ export class ABTestHandler implements ActionHandler {
         // A broadcast step holds a `mode`, and its batch run ranks every member into an arm. A member without
         // one would otherwise be bucketed by the flags service, outside the planned split.
         if (!preset && invocation.parentRunId && 'mode' in action.config) {
+            if (invocation.state.currentAction) {
+                invocation.state.currentAction.abTestAssignmentFailed = true
+            }
             throw new Error('This A/B test send has no A/B test arm for this person, so nothing was sent to them.')
         }
         const experimentId = 'experiment_id' in action.config ? action.config.experiment_id : null

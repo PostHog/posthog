@@ -183,6 +183,8 @@ describe('ABTestHandler', () => {
 
         await expect(run(assignments)).rejects.toThrow('no A/B test arm')
         expect(assignments.calls).toEqual([])
+        // Without the flag, the executor would follow a continue edge and send to the person anyway.
+        expect(invocation.state.currentAction?.abTestAssignmentFailed).toBe(true)
     })
 
     it('retries a failed call after 10s and 60s, then fails the step', async () => {
