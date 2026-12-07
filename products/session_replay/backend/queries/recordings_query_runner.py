@@ -38,7 +38,11 @@ MAX_COLLECTION_SESSION_IDS = 1000
 
 # Two lookups on the sort keys; joining persons onto person_distinct_ids reads all of the team's persons.
 PERSON_IDS_QUERY = "SELECT distinct_id, person_id FROM person_distinct_ids WHERE distinct_id IN {distinct_ids}"
-PERSON_EMAILS_QUERY = "SELECT id, if(JSONType(properties, 'email') = 'String', properties.email, NULL) FROM persons WHERE id IN {person_ids}"
+# A client can send any string as `email`, and one person's value repeats on every row of a page, so cap it.
+PERSON_EMAILS_QUERY = (
+    "SELECT id, if(JSONType(properties, 'email') = 'String' AND length(properties.email) <= 254, "
+    "properties.email, NULL) FROM persons WHERE id IN {person_ids}"
+)
 
 
 class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
