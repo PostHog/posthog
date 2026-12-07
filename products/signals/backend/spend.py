@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import F, Func, JSONField, Value
+from django.db.models import Exists, F, Func, JSONField, OuterRef, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -19,6 +19,7 @@ from asgiref.sync import async_to_sync
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.dataclasses import frozen
 
+from products.signals.backend.github_recovery import GITHUB_RECOVERY_WINDOW
 from products.signals.backend.models import SignalReport, SignalScoutRun, SignalSpend
 from products.signals.backend.pricing import cost_to_spend
 from products.signals.backend.spend_billing import (
@@ -30,6 +31,9 @@ from products.signals.backend.spend_billing import (
 from products.signals.backend.trial.funding import TrialFunding
 
 logger = structlog.get_logger(__name__)
+
+EXPIRED_RECOVERY_SETTLEMENT_LOOKBACK = timedelta(days=7)
+EXPIRED_RECOVERY_SETTLEMENT_BATCH = 100
 
 
 @frozen
@@ -478,6 +482,46 @@ def finish_report_spend(*, team_id: int, report_id: str, signal_id: str) -> None
         if report and report.status == SignalReport.Status.CANDIDATE and report.triggering_signal_id == UUID(signal_id):
             report.triggering_signal_id = None
             report.save(update_fields=["triggering_signal_id"])
+
+
+def close_expired_recovery_spend() -> None:
+    expired_before = timezone.now() - GITHUB_RECOVERY_WINDOW
+    open_owner = SignalSpend.objects.unscoped().filter(
+        team_id=OuterRef("team_id"),
+        signal_id=OuterRef("triggering_signal_id"),
+        kind=SignalSpend.Kind.AD_HOC,
+        finalized_at__isnull=True,
+    )
+    owners = list(
+        SignalReport.objects.filter(
+            Exists(open_owner),
+            status=SignalReport.Status.CANDIDATE,
+            research_blocked_reason__isnull=False,
+            research_blocked_at__lte=expired_before,
+            research_blocked_at__gt=expired_before - EXPIRED_RECOVERY_SETTLEMENT_LOOKBACK,
+        )
+        .order_by("research_blocked_at")
+        .values_list("team_id", "id", "triggering_signal_id")[:EXPIRED_RECOVERY_SETTLEMENT_BATCH]
+    )
+    for team_id, report_id, signal_id in owners:
+        with transaction.atomic():
+            report = (
+                SignalReport.objects.select_for_update()
+                .filter(
+                    team_id=team_id,
+                    id=report_id,
+                    status=SignalReport.Status.CANDIDATE,
+                    triggering_signal_id=signal_id,
+                    research_blocked_at__lte=expired_before,
+                )
+                .first()
+            )
+            if report is None:
+                continue
+            spend = _locked_ad_hoc_spend(team_id=team_id, signal_id=str(signal_id))
+            spend.billing_exempt = True
+            spend.trial_grant_id = None
+            _save_ad_hoc_spend(spend, finalize=True)
 
 
 def complete_task_spend(

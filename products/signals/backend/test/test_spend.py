@@ -42,6 +42,7 @@ from products.ml_inference.backend.facade.contracts import DecisionResult, NoulA
 from products.signals.backend.emission.pipeline import check_actionability
 from products.signals.backend.emission.registry import SignalEmitterOutput
 from products.signals.backend.facade.api import emit_signal
+from products.signals.backend.github_recovery import GITHUB_RECOVERY_WINDOW
 from products.signals.backend.llm_spend import generate_with_spend
 from products.signals.backend.models import SignalReport, SignalReportTask, SignalScoutRun, SignalSpend
 from products.signals.backend.pricing import cost_to_spend
@@ -51,6 +52,7 @@ from products.signals.backend.signal_metadata import fetch_signals_for_report_sy
 from products.signals.backend.spend import (
     SignalSpendUpdate,
     begin_report_spend,
+    close_expired_recovery_spend,
     complete_signal_pipeline,
     complete_task_spend,
     finish_report_spend,
@@ -798,6 +800,32 @@ class TestSignalSpend(BaseTest):
         report.refresh_from_db()
         assert SignalSpend.objects.for_team(self.team.id).get(signal_id=driver).finalized_at is not None
         assert str(report.triggering_signal_id) == newer
+
+    def test_suspended_research_that_never_resumes_is_closed_without_billing(self) -> None:
+        expired, recent = str(uuid4()), str(uuid4())
+        for driver, blocked_for in [
+            (expired, GITHUB_RECOVERY_WINDOW + timedelta(hours=1)),
+            (recent, timedelta(hours=1)),
+        ]:
+            report = SignalReport.objects.create(
+                team=self.team,
+                triggering_signal_id=driver,
+                status=SignalReport.Status.CANDIDATE,
+                research_blocked_reason="not_connected",
+                research_blocked_at=timezone.now() - blocked_for,
+            )
+            begin_report_spend(team_id=self.team.id, report_id=str(report.id), signal_id=driver)
+            finish_report_spend(team_id=self.team.id, report_id=str(report.id), signal_id=driver)
+
+        close_expired_recovery_spend()
+
+        closed = {
+            driver: SignalSpend.objects.for_team(self.team.id)
+            .filter(signal_id=driver, finalized_at__isnull=False, billing_exempt=True)
+            .exists()
+            for driver in (expired, recent)
+        }
+        assert closed == {expired: True, recent: False}
 
     def test_task_cost_updates_spend_synchronously_without_publishing(self) -> None:
         driver = str(uuid4())
