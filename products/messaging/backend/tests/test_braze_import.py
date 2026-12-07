@@ -22,7 +22,11 @@ from products.messaging.backend.models.message_suppression import MessageSuppres
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
 from products.messaging.backend.provider_imports import runs
-from products.messaging.backend.provider_imports.base import ImportCredentialsInvalid, ImportStepError
+from products.messaging.backend.provider_imports.base import (
+    ImportCredentialsInvalid,
+    ImportStepBlocked,
+    ImportStepError,
+)
 from products.messaging.backend.provider_imports.braze_templates import LiquidConverter
 from products.messaging.backend.provider_imports.runs import InvalidImportSettings
 from products.messaging.backend.tests.braze_fake_server import APNS_TOKEN, FCM_TOKEN, KEY, LIMITED_KEY, FakeBraze
@@ -156,7 +160,9 @@ class TestBrazeContacts(ClickhouseTestMixin, _BrazeTestCase):
     def test_segments_become_cohorts_and_left_groups_become_opt_outs(self) -> None:
         self.fake.export_polls = 2
 
-        run = self._run(CONTACT_RUN, finish=False)
+        # Braze pages subscription statuses by user, and Ada has two profiles, so Grace's status is on a later page.
+        with patch("products.messaging.backend.provider_imports.braze.SUBSCRIPTION_PAGE_SIZE", 1):
+            run = self._run(CONTACT_RUN, finish=False)
 
         progress = run.progress["contacts"]
         assert progress["status"] == "completed", progress.get("last_error")
@@ -185,13 +191,28 @@ class TestBrazeContacts(ClickhouseTestMixin, _BrazeTestCase):
         # Ada and Grace are in two segments, which isn't two contacts sharing an address.
         assert progress["counts"]["repeats_merged"] == 0
 
-    def test_a_workspace_that_exports_to_its_own_storage_fails_contacts_with_the_reason(self) -> None:
-        self.fake.cloud_storage = True
+    @parameterized.expand(
+        [
+            ("own_storage", {"cloud_storage": True}, "own cloud storage"),
+            ("link_to_another_host", {"export_url": "http://169.254.169.254/latest/"}, "won't follow"),
+        ]
+    )
+    def test_an_export_braze_cant_hand_over_fails_contacts_without_a_retry(
+        self, _name: str, fake_settings: dict[str, Any], reason: str
+    ) -> None:
+        for name, value in fake_settings.items():
+            setattr(self.fake, name, value)
+        run = self._start(CONTACT_RUN)
 
-        run = self._run(CONTACT_RUN)
+        with self.captureOnCommitCallbacks(execute=True):
+            for step in ("suppressions", "opt_outs"):
+                runs.run_step(self.team.id, run.id, step, attempt=1)
+            # Another try would start the same exports and get the same answer.
+            with self.assertRaises(ImportStepBlocked):
+                runs.run_step(self.team.id, run.id, "contacts", attempt=1)
 
-        assert run.progress["contacts"]["status"] == "failed"
-        assert "own cloud storage" in run.progress["contacts"]["last_error"]
+        run.refresh_from_db()
+        assert reason in run.progress["contacts"]["last_error"]
         assert not self.people.stored
 
     def test_devices_of_imported_people_reach_the_channel_of_their_app(self) -> None:
@@ -313,6 +334,21 @@ class TestBrazeLiquid(SimpleTestCase):
                 '{{ "{{" }}${most_recently_used_device}}}',
             ),
             ("braze_tag_shows_as_text", "{% abort_message('no') %}", "{{ \"{%\" }} abort_message('no') %}"),
+            (
+                "output_nested_in_a_tag",
+                "{% if {{custom_attribute.${games}}} == 1 %}One{% else %}More{% endif %}",
+                "{% if person.properties.games == 1 %}One{% else %}More{% endif %}",
+            ),
+            (
+                "condition_shown_as_text_takes_its_block_along",
+                "{% if ${phone_number} %}Call{% else %}Write{% endif %}",
+                '{{ "{%" }} if ${phone_number} %}Call{{ "{%" }} else %}Write{{ "{%" }} endif %}',
+            ),
+            (
+                "unlisted_braze_tag_shows_as_text",
+                "{% translation hi %}Hi{% endtranslation %}",
+                '{{ "{%" }} translation hi %}Hi{{ "{%" }} endtranslation %}',
+            ),
             ("plain_liquid_untouched", "{{ 'now' | date: '%Y' }}", "{{ 'now' | date: '%Y' }}"),
             ("block_including_itself", "{{content_blocks.${loop}}}", '{{ "{{" }}content_blocks.${loop}}}'),
             ("unclosed_run_of_values", "{{" + "${a}" * 60, '{{ "{{" }}' + "${a}" * 60),

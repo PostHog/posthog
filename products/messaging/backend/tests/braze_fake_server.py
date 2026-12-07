@@ -1,7 +1,8 @@
 """A local HTTP server that answers the way Braze's REST API documents, from an invented workspace.
 
-The shapes follow Braze's OpenAPI specs at https://www.braze.com/docs/assets/api/openapi/. No real Braze workspace was
-recorded, so where the docs are silent, such as the answer to an ID that doesn't exist, the fake answers a 400.
+Bodies, status codes and error messages follow the examples in Braze's OpenAPI specs at
+https://www.braze.com/docs/assets/api/openapi/, such as `email_get_list_hard_bounces.yaml`. No real Braze workspace was
+recorded, so where the docs are silent, such as what a drag-and-drop template answers, the fake answers a 400.
 
 Tests start it in a thread. To drive the import by hand, run it on its own:
 
@@ -43,7 +44,7 @@ PERMISSIONS = {
 }
 
 
-@dataclass
+@dataclass(frozen=True)
 class Workspace:
     users: list[dict[str, Any]] = field(default_factory=list)
     segments: list[dict[str, Any]] = field(default_factory=list)
@@ -78,8 +79,16 @@ def user(
     }
 
 
-def push_token(token: str, platform: str = "ios", app: str = "com.example.app", **fields: Any) -> dict[str, Any]:
-    return {"app": app, "platform": platform, "token": token, "device_id": f"device-{token[:6]}", **fields}
+def push_token(token: str, platform: str = "iOS", app: str = "com.example.app", **fields: Any) -> dict[str, Any]:
+    # Braze's example writes the platform capitalized, as in "Android".
+    return {
+        "app": app,
+        "platform": platform,
+        "token": token,
+        "device_id": f"device-{token[:6]}",
+        "provisionally_opted_in": None,
+        **fields,
+    }
 
 
 def example_workspace(users: int = 12) -> Workspace:
@@ -94,43 +103,45 @@ def example_workspace(users: int = 12) -> Workspace:
             custom_attributes={"plan": "pro", "favourite emoji": "🦔", "tags": ["a", "b"], "nested": {"x": 1}},
             push_tokens=[
                 push_token(APNS_TOKEN, notifications_enabled=True),
-                push_token(FCM_TOKEN, "android", "Example Android", notifications_enabled=True),
+                push_token(FCM_TOKEN, "Android", "Example Android", notifications_enabled=True),
                 push_token(OTHER_APP_TOKEN, app="com.other.app"),
-                push_token('{"endpoint":"https://push.example.com/x"}', "web", "Example Web"),
+                push_token('{"endpoint":"https://push.example.com/x"}', "Web", "Example Web"),
             ],
         ),
         user(
             2,
             "grace@example.com",
             first_name="Grace",
-            push_tokens=[push_token(FCM_TOKEN + "-2", "android", "x", notifications_enabled=False)],
+            push_tokens=[push_token(FCM_TOKEN + "-2", "Android", "x", notifications_enabled=False)],
         ),
         user(
             3,
             "left@example.com",
             email_subscribe="unsubscribed",
             push_subscribe="unsubscribed",
-            push_tokens=[push_token(FCM_TOKEN + "-3", "android", "x")],
+            push_tokens=[push_token(FCM_TOKEN + "-3", "Android", "x")],
         ),
-        user(4, "", external_id="no-email-user", push_tokens=[push_token(FCM_TOKEN + "-4", "android", "x")]),
-        user(5, "noid@example.com", external_id=None, push_tokens=[push_token(FCM_TOKEN + "-5", "android", "x")]),
+        user(4, "", external_id="no-email-user", push_tokens=[push_token(FCM_TOKEN + "-4", "Android", "x")]),
+        user(5, "noid@example.com", external_id=None, push_tokens=[push_token(FCM_TOKEN + "-5", "Android", "x")]),
         user(6, "not-an-email"),
         # Unsubscribed from push only. PostHog knows the first by an app ID, and the second only by their email.
         user(
             7,
             "pushoff@example.com",
             push_subscribe="unsubscribed",
-            push_tokens=[push_token(FCM_TOKEN + "-7", "android", "x")],
+            push_tokens=[push_token(FCM_TOKEN + "-7", "Android", "x")],
         ),
         user(
             8,
             "pushoff-new@example.com",
             push_subscribe="unsubscribed",
-            push_tokens=[push_token(FCM_TOKEN + "-8", "android", "x")],
+            push_tokens=[push_token(FCM_TOKEN + "-8", "Android", "x")],
         ),
         *(user(number) for number in range(9, users + 1)),
     ]
     everyone = [person["braze_id"] for person in people]
+    # A second profile with Ada's address, in no segment, which Braze still lists with her subscription groups.
+    people.append(user(900, "ada@example.com", external_id="ada-second-profile"))
     return Workspace(
         users=people,
         segments=[
@@ -209,6 +220,8 @@ class FakeBraze:
         self.export_polls = 0
         # The workspace sends exports to its own cloud storage, so Braze returns no download link.
         self.cloud_storage = False
+        # A download link to send instead of the fake's own.
+        self.export_url: str | None = None
         self._exports: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._server: ThreadingHTTPServer | None = None
@@ -260,8 +273,10 @@ class FakeBraze:
             reset = str(int(time.time()) + 1)
             return (
                 429,
-                {"X-RateLimit-Reset": reset, "X-RateLimit-Remaining": "0"},
-                json.dumps({"message": "You have exceeded your limit of 250000 requests per hour."}).encode(),
+                {"X-RateLimit-Limit": "250000", "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset},
+                json.dumps(
+                    {"message": "You have exceeded your limit of 250000 requests per hour. Please try again later."}
+                ).encode(),
             )
         handler = getattr(self, "_" + path.strip("/").replace("/", "_"))
         return handler(query, body)
@@ -274,12 +289,18 @@ class FakeBraze:
 
     def _email_page(self, rows: list[dict[str, str]], query: dict[str, list[str]]) -> tuple[int, dict[str, str], bytes]:
         if "start_date" not in query or "end_date" not in query:
-            return _json(400, {"message": "start_date and end_date are required"})
+            return _json(400, {"message": "You must provide either an email or a start_date and end_date"})
+        start, end = query["start_date"][0], query["end_date"][0]
+        if not all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) for value in (start, end)):
+            return _json(400, {"message": "Start date and end date must be in the format YYYY-MM-DD"})
+        if start >= end:
+            return _json(400, {"message": "The start date must be before the end date"})
         limit = int(_one(query, "limit", "100"))
         if limit > 500:
-            return _json(400, {"message": "limit must be 500 or less"})
+            return _json(400, {"message": "You cannot set a limit to over 500"})
         offset = int(_one(query, "offset", "0"))
-        end = query["end_date"][0]
+        if offset < 0:
+            return _json(400, {"message": "Offset must be >= 0"})
         inside = [row for row in rows if str(row.get("unsubscribed_at") or row.get("hard_bounced_at"))[:10] < end]
         return _json(200, {"emails": inside[offset : offset + limit], "message": "success"})
 
@@ -289,10 +310,14 @@ class FakeBraze:
 
     def _users_export_segment(self, _query: Any, body: dict[str, Any]) -> tuple[int, dict[str, str], bytes]:
         segment_id = body.get("segment_id")
+        if not segment_id:
+            return _json(400, {"message": "nothing-to-export"})
         if segment_id not in self.workspace.members:
-            return _json(400, {"message": "Invalid segment_id"})
+            return _json(400, {"message": "invalid-segment-id"})
         if not isinstance(body.get("fields_to_export"), list):
             return _json(400, {"message": "Invalid format of fields to export. Needs to be an array."})
+        if body.get("output_format", "zip") not in ("zip", "gzip"):
+            return _json(400, {"message": "Invalid file output_format"})
         export_id = f"export-{len(self._exports) + 1}"
         wanted = set(body["fields_to_export"])
         members = set(self.workspace.members[segment_id])
@@ -302,12 +327,16 @@ class FakeBraze:
             if person["braze_id"] in members
         ]
         self._exports[export_id] = {"rows": rows, "polls_left": self.export_polls}
+        prefix = f"bb8e2a91-c4aa-478b-b3f2-{len(self._exports):012d}-1464728599"
+        # With its own cloud storage, the workspace gets no link, as in Braze's `cloud_storage` example.
+        if self.cloud_storage:
+            return _json(201, {"message": "success", "object_prefix": prefix})
         return _json(
             201,
             {
-                "object_prefix": f"segment-export/{segment_id}",
-                "url": None if self.cloud_storage else f"{self.url}/_exports/{export_id}",
                 "message": "success",
+                "object_prefix": prefix,
+                "url": self.export_url or f"{self.url}/_exports/{export_id}",
             },
         )
 
@@ -334,7 +363,7 @@ class FakeBraze:
             return _json(400, {"message": "the max number of external_ids and aliases per request was exceeded"})
         braze_id = body.get("braze_id")
         if not external_ids and not braze_id:
-            return _json(400, {"message": "an identifier is required"})
+            return _json(400, {"message": "'external_ids' or 'aliases' or 'device_id' is required"})
         wanted = set(body["fields_to_export"])
         found = [
             {name: value for name, value in person.items() if name in wanted}
@@ -355,32 +384,61 @@ class FakeBraze:
         emails = query.get("email[]", [])
         if len(emails) > 50:
             return _json(400, {"message": "Up to 50 emails"})
+        # Each user with the address is listed, and the limit counts users.
         users = [
-            {"email": email, "phone": None, "external_id": None, "subscription_groups": self.workspace.groups[email]}
+            {
+                "email": email,
+                "phone": None,
+                "external_id": person.get("external_id"),
+                "subscription_groups": self.workspace.groups[email],
+            }
             for email in emails
             if email in self.workspace.groups
+            for person in self.workspace.users
+            if person.get("email") == email
         ]
-        return _json(200, {"users": users, "total_count": len(users), "message": "success"})
+        limit = min(int(_one(query, "limit", "100")), 100)
+        offset = int(_one(query, "offset", "0"))
+        return _json(200, {"users": users[offset : offset + limit], "total_count": len(users), "message": "success"})
 
     def _templates_email_list(self, query: dict[str, list[str]], _body: Any) -> tuple[int, dict[str, str], bytes]:
         rows = [
             {
                 "email_template_id": template["email_template_id"],
                 "template_name": template["template_name"],
-                "created_at": "2025-01-01T00:00:00Z",
-                "updated_at": "2025-02-01T00:00:00Z",
+                "created_at": "2025-01-15T01:01:01.000Z",
+                "updated_at": "2025-01-20T01:01:01.000Z",
                 "tags": [],
             }
             for template in self.workspace.templates
         ]
-        return self._offset_list(rows, query, "templates")
+        return self._offset_list(rows, query, "templates", "Template number limit exceeds maximum of 1000.")
 
     def _templates_email_info(self, query: dict[str, list[str]], _body: Any) -> tuple[int, dict[str, str], bytes]:
         template_id = _one(query, "email_template_id", "")
         template = next((t for t in self.workspace.templates if t["email_template_id"] == template_id), None)
-        if template is None or template.get("drag_and_drop"):
-            return _json(400, {"message": "Invalid email_template_id"})
-        return _json(200, {**template, "tags": [], "should_inline_css": False, "message": "success"})
+        if template is None:
+            return _json(400, {"message": "Email template ID is invalid for this App Group."})
+        if template.get("drag_and_drop"):
+            return _json(400, {"message": "Templates built using the drag-and-drop editor for email are not accepted."})
+        return _json(
+            200,
+            {
+                "email_template_id": template["email_template_id"],
+                "template_name": template["template_name"],
+                "description": template.get("description", ""),
+                "subject": template.get("subject", ""),
+                # Braze marks these two nullable.
+                "preheader": template.get("preheader"),
+                "body": template.get("body", ""),
+                "plaintext_body": template.get("plaintext_body"),
+                "should_inline_css": False,
+                "tags": [],
+                "created_at": "2025-01-15T01:01:01.000Z",
+                "updated_at": "2025-01-20T01:01:01.000Z",
+                "message": "success",
+            },
+        )
 
     def _content_blocks_list(self, query: dict[str, list[str]], _body: Any) -> tuple[int, dict[str, str], bytes]:
         rows = [
@@ -390,28 +448,48 @@ class FakeBraze:
                 "content_type": block["content_type"],
                 "liquid_tag": "{{content_blocks.${" + block["name"] + "}}}",
                 "inclusion_count": 1,
+                "created_at": "2025-01-15T01:01:01.000Z",
+                "last_edited": "2025-01-20T01:01:01.000Z",
                 "tags": [],
             }
             for block in self.workspace.blocks
         ]
-        return self._offset_list(rows, query, "content_blocks")
+        return self._offset_list(rows, query, "content_blocks", "Content Block number limit exceeds maximum of 1000.")
 
     def _content_blocks_info(self, query: dict[str, list[str]], _body: Any) -> tuple[int, dict[str, str], bytes]:
         block_id = _one(query, "content_block_id", "")
         block = next((b for b in self.workspace.blocks if b["content_block_id"] == block_id), None)
         if block is None:
-            return _json(400, {"message": "Invalid content_block_id"})
-        return _json(200, {**block, "tags": [], "inclusion_count": 1, "message": "success"})
+            return _json(400, {"message": "Content Block ID is invalid for this workspace"})
+        return _json(
+            200,
+            {
+                "content_block_id": block["content_block_id"],
+                "name": block["name"],
+                "content": block["content"],
+                "description": "",
+                "content_type": block["content_type"],
+                "tags": [],
+                "created_at": "2025-01-15T01:01:01.000Z",
+                "last_edited": "2025-01-20T01:01:01.000Z",
+                "inclusion_count": 1,
+                "inclusion_data": [],
+                "message": "success",
+            },
+        )
 
     def _offset_list(
-        self, rows: list[dict[str, Any]], query: dict[str, list[str]], key: str
+        self, rows: list[dict[str, Any]], query: dict[str, list[str]], key: str, too_many: str
     ) -> tuple[int, dict[str, str], bytes]:
         limit = int(_one(query, "limit", "100"))
+        if limit > 1000:
+            return _json(400, {"message": too_many})
         offset = _one(query, "offset", "")
         if offset and int(offset) < 1:
-            return _json(400, {"message": "offset must be a positive number"})
-        start = int(offset or 0)
-        return _json(200, {"count": len(rows), key: rows[start : start + limit], "message": "success"})
+            return _json(400, {"message": "Offset must be greater than 0."})
+        page = rows[int(offset or 0) :][:limit]
+        # `count` is the number of rows on this page, not in the whole list.
+        return _json(200, {"count": len(page), key: page, "message": "success"})
 
 
 def _one(query: dict[str, list[str]], name: str, default: str) -> str:

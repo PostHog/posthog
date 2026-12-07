@@ -25,20 +25,56 @@ MAX_BLOCK_DEPTH = 3
 _SPAN_PART = r"(?:\$\{[^{}]{0,200}\}|[^$]|\$(?!\{))"
 _SPAN = re.compile(rf"\{{\{{{_SPAN_PART}{{0,2000}}?\}}\}}|\{{%{_SPAN_PART}{{0,2000}}?%\}}", re.DOTALL)
 _TAG_NAME = re.compile(r"\{%-?\s*(\w+)")
+# Braze reads `{{...}}` inside a tag the same as the bare value, as in `{% if {{${first_name}}} == 'Ada' %}`.
+_NESTED_OUTPUT = re.compile(r"\{\{-?((?:\$\{[^{}]{0,200}\}|[^{}]){0,2000}?)-?\}\}")
+# A tag that runs, not one `literal_liquid` turned into text as `{{ "{%" }}`.
+_LIVE_TAG = re.compile(r"\{%(?!\")-?\s*(\w+)")
+_BLOCK_ENDS = {
+    "if": "endif",
+    "unless": "endunless",
+    "for": "endfor",
+    "case": "endcase",
+    "capture": "endcapture",
+    "tablerow": "endtablerow",
+    "comment": "endcomment",
+    "raw": "endraw",
+}
+_INNER_TAGS = {"else": ("if", "unless", "for", "case"), "elsif": ("if", "unless"), "when": ("case",)}
 _BLOCK_INCLUDE = re.compile(r"\{\{-?\s*content_blocks\.\$\{([^}]{1,200})\}\s*-?\}\}")
 _PREFIXED = re.compile(r"(\b[a-z_]+)\.\$\{([^}]{1,200})\}")
 _ATTRIBUTE = re.compile(r"\$\{([^}]{1,200})\}")
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# Braze tags that fetch data, stop a send or read Braze's own stores, which PostHog's Liquid doesn't have.
-_BRAZE_TAGS = frozenset(
+# The tags of standard Liquid that PostHog's Liquid runs. Every other tag is Braze's own, such as Connected Content or
+# a catalog lookup, or reads a file PostHog doesn't have, such as `include`.
+_LIQUID_TAGS = frozenset(
     {
-        "connected_content",
-        "abort_message",
-        "catalog_items",
-        "catalog_selection_items",
-        "promotion",
-        "content_blocks",
-        "message_extras",
+        "assign",
+        "break",
+        "capture",
+        "case",
+        "comment",
+        "continue",
+        "cycle",
+        "decrement",
+        "echo",
+        "else",
+        "elsif",
+        "endcapture",
+        "endcase",
+        "endcomment",
+        "endfor",
+        "endif",
+        "endraw",
+        "endtablerow",
+        "endunless",
+        "for",
+        "if",
+        "increment",
+        "liquid",
+        "raw",
+        "tablerow",
+        "unless",
+        "when",
     }
 )
 _DEFAULT_ATTRIBUTES = {
@@ -52,6 +88,7 @@ _DEFAULT_ATTRIBUTES = {
     "language": "person.properties.language",
     "time_zone": "person.properties.time_zone",
     "set_user_to_unsubscribed_url": "unsubscribe_url",
+    "unsubscribe_url": "unsubscribe_url",
 }
 _PREFIXES: dict[str, Callable[[str], str]] = {
     "custom_attribute": lambda name: _path("person.properties", name),
@@ -69,6 +106,8 @@ class ConvertedText:
     missing_blocks: tuple[str, ...] = ()
     app_values: tuple[str, ...] = ()
     too_large: bool = False
+    # A tag shown as text left its block without a start or an end, so every tag shows as text.
+    blocks_shown: bool = False
 
 
 @frozen
@@ -112,8 +151,10 @@ class LiquidConverter:
             text = None
         if text is None or len(text) > _MAX_OUTPUT_CHARS:
             return ConvertedText(text=literal_liquid(source[: _MAX_OUTPUT_CHARS // 2]), too_large=True)
+        blocks_shown = not _blocks_balanced(text)
         return ConvertedText(
-            text=text,
+            text=_LIVE_TAG_OPENING.sub('{{ "{%" }}', text) if blocks_shown else text,
+            blocks_shown=blocks_shown,
             unsupported=tuple(dict.fromkeys(conversion.unsupported)),
             missing_blocks=tuple(dict.fromkeys(conversion.missing)),
             app_values=tuple(dict.fromkeys(conversion.app_values)),
@@ -122,13 +163,15 @@ class LiquidConverter:
     def _convert(self, source: str, conversion: _Conversion, including: tuple[str, ...]) -> str:
         def replace(match: re.Match[str]) -> str:
             span = match.group(0)
+            if span.startswith("{%"):
+                span = _NESTED_OUTPUT.sub(lambda nested: nested.group(1).strip(), span)
             # A second opening inside the span means the first never closed.
             if "{{" in span[2:] or "{%" in span[2:]:
                 conversion.unsupported.append("a {{ or {% that never closes")
                 return literal_liquid(span)
             if include := _BLOCK_INCLUDE.fullmatch(span):
                 return self._include(include.group(1).strip(), span, conversion, including)
-            if (tag := _TAG_NAME.match(span)) and tag.group(1) in _BRAZE_TAGS:
+            if (tag := _TAG_NAME.match(span)) and tag.group(1) not in _LIQUID_TAGS:
                 conversion.unsupported.append(f"{{% {tag.group(1)} %}}")
                 return literal_liquid(span)
             converted = _convert_references(span, conversion.app_values)
@@ -167,6 +210,26 @@ class LiquidConverter:
         if conversion.included_chars > _MAX_OUTPUT_CHARS:
             raise _TooLarge
         return converted
+
+
+_LIVE_TAG_OPENING = re.compile(r"\{%(?!\")")
+
+
+def _blocks_balanced(text: str) -> bool:
+    """Whether every block that runs has its start, end and inner tags, so PostHog's Liquid can parse it."""
+    open_blocks: list[str] = []
+    for tag in _LIVE_TAG.finditer(text):
+        name = tag.group(1)
+        if open_blocks and open_blocks[-1] in ("raw", "comment") and name != _BLOCK_ENDS[open_blocks[-1]]:
+            continue
+        if name in _BLOCK_ENDS:
+            open_blocks.append(name)
+        elif name.startswith("end") and name[3:] in _BLOCK_ENDS:
+            if not open_blocks or open_blocks.pop() != name[3:]:
+                return False
+        elif name in _INNER_TAGS and (not open_blocks or open_blocks[-1] not in _INNER_TAGS[name]):
+            return False
+    return not open_blocks
 
 
 def _convert_references(span: str, app_values: list[str]) -> str | None:
@@ -227,6 +290,11 @@ def convert_template(
         notes.append(
             f"This template includes Content Blocks Braze didn't share: {_listed(missing)}. The email shows the include "
             "as written. Paste the block's content in its place."
+        )
+    if any(part.blocks_shown for part in parts):
+        notes.append(
+            "PostHog couldn't convert a condition or loop in this template, so the email shows its {% %} tags as "
+            "written. Rewrite them in Liquid."
         )
     if any(part.too_large for part in parts):
         notes.append("This template is too large to convert, so it appears as plain text. Rewrite it in Liquid.")

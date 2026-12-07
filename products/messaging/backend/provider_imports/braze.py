@@ -69,6 +69,7 @@ from products.messaging.backend.services.braze_client import (
     BrazeExportNotReady,
     BrazeExportTooLarge,
     BrazeKeyRejected,
+    BrazeLinkRefused,
     BrazeRateLimited,
 )
 from products.messaging.backend.services.imported_data import (
@@ -120,6 +121,7 @@ FIRST_DATE = "2011-01-01"
 EMAIL_PAGE_SIZE = 500
 TEMPLATE_PAGE_SIZE = 100
 CONTENT_BLOCK_PAGE_SIZE = 1000
+SUBSCRIPTION_PAGE_SIZE = 100
 CONTACT_OPT_OUT_STEPS = ("suppressions", "opt_outs")
 _EXPORT_FIELDS = (
     "external_id",
@@ -423,6 +425,8 @@ def _translated_errors(instance: str) -> Iterator[None]:
         raise ImportProviderUnavailable(EXPORT_NOT_READY_MESSAGE) from e
     except BrazeExportTooLarge as e:
         raise ImportTooLarge(EXPORT_TOO_LARGE_MESSAGE) from e
+    except BrazeLinkRefused as e:
+        raise ImportStepBlocked(str(e)) from e
     except BrazeAPIError as e:
         raise ImportProviderUnavailable(str(e)) from e
 
@@ -646,9 +650,8 @@ def _subscription_groups(client: BrazeClient, addresses: list[str]) -> _Groups:
     left: dict[str, set[str]] = {}
     by_lowered = {address.lower(): address for address in addresses}
     for start in range(0, len(addresses), MAX_IDS_PER_REQUEST):
-        params: dict[str, Any] = {"email[]": addresses[start : start + MAX_IDS_PER_REQUEST], "limit": 100}
-        body = client.get("/subscription/user/status", params)
-        for user in body.get("users") or []:
+        params = {"email[]": addresses[start : start + MAX_IDS_PER_REQUEST]}
+        for user in _subscription_users(client, params):
             if not isinstance(user, dict):
                 continue
             address = by_lowered.get(str(user.get("email") or "").strip().lower())
@@ -662,6 +665,20 @@ def _subscription_groups(client: BrazeClient, addresses: list[str]) -> _Groups:
                 if address and str(group.get("status") or "").lower() == "unsubscribed":
                     left.setdefault(address, set()).add(group_id)
     return _Groups(names=names, left={address: frozenset(groups) for address, groups in left.items()})
+
+
+def _subscription_users(client: BrazeClient, params: Mapping[str, Any]) -> Iterator[Any]:
+    # The limit counts users, and every user that shares an address comes back, so 50 addresses can take several pages.
+    offset = 0
+    while True:
+        query = {**params, "limit": SUBSCRIPTION_PAGE_SIZE, **({"offset": offset} if offset else {})}
+        users = client.get("/subscription/user/status", query).get("users")
+        if not isinstance(users, list):
+            return
+        yield from users
+        offset += len(users)
+        if len(users) < SUBSCRIPTION_PAGE_SIZE:
+            return
 
 
 def _save_contacts(
