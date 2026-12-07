@@ -536,6 +536,17 @@ def live_tile_insight_ids(dashboard_id: int) -> list[int]:
     )
 
 
+def tile_queries_as_rendered(
+    *, team_id: int, dashboard_id: int, insight_ids: Collection[int]
+) -> list[dict[str, JsonValue]]:
+    """The queries these insights' tiles on the dashboard run, with the dashboard's filters and
+    variables and each tile's overrides applied as rendering applies them. A removed tile counts,
+    because a restore brings it back without another check by the caller."""
+    return insight_membership_logic.tile_queries_as_rendered(
+        team_id=team_id, dashboard_id=dashboard_id, insight_ids=insight_ids
+    )
+
+
 def live_tile_insight_ids_on_dashboards(dashboard_ids: Collection[int], *, team_id: int) -> set[int]:
     """Ids of the insights on the live tiles of these dashboards of this team, leaving out deleted insights, in one query."""
     if not dashboard_ids:
@@ -812,6 +823,20 @@ def restore_tiles_for_insights(
         insight_membership_logic.restore_tiles(restorable_tile_ids)
 
 
+def lock_dashboards_for_tile_add(dashboard_ids: Collection[int]) -> None:
+    """Lock these dashboards' rows in id order, before a tile add reads their share state.
+
+    Enabling sharing locks the dashboard row and then its insights, so the share state read under
+    this lock can't change before commit. Take it before locking any insight, to keep that order.
+    """
+    insight_membership_logic.lock_dashboards(dashboard_ids)
+
+
+def lock_dashboards_with_hidden_tiles_of(insight_ids: Collection[int]) -> None:
+    """Lock the live dashboards holding removed tiles of these insights, which a restore of the insights brings back."""
+    insight_membership_logic.lock_dashboards_with_hidden_tiles_of(insight_ids)
+
+
 def restore_tiles_for_insights_without_access_check(insight_ids: Collection[int]) -> None:
     """Re-activate every soft-deleted tile of these insights that sits on a live dashboard.
 
@@ -926,6 +951,7 @@ def add_insight_to_dashboard(
 
     Run inside the caller's transaction.
     """
+    lock_dashboards_for_tile_add([dashboard_id])
     dashboard = Dashboard.objects.filter(team_id=insight_team_id, pk=dashboard_id).first()
     if dashboard is None:
         raise DashboardNotFound(str(dashboard_id))
@@ -1381,6 +1407,9 @@ def dashboard_template_non_portable_references(
 
 
 __all__ = [
+    "lock_dashboards_for_tile_add",
+    "lock_dashboards_with_hidden_tiles_of",
+    "tile_queries_as_rendered",
     "CannotAddToDashboard",
     "CannotRemoveFromDashboard",
     "DashboardInsightTile",

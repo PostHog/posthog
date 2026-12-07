@@ -2433,6 +2433,9 @@ class TestSharingPublishGate(APIBaseTest):
         elif kind == "dashboard":
             dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
             DashboardTile.objects.create(dashboard=dashboard, insight=self.insight)
+            # Two text tiles: each has no insight id, and the share check sorts the dashboard's insight ids.
+            for body in ("one", "two"):
+                DashboardTile.objects.create(dashboard=dashboard, text=Text.objects.create(team=self.team, body=body))
             url = f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/sharing"
         else:
             notebook = Notebook.objects.create(
@@ -2487,6 +2490,34 @@ class TestSharingPublishGate(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.content
         assert response.json()["enabled"] is True
+
+    def test_dashboard_filter_bound_into_a_denied_subquery_is_refused(self):
+        # With no filter set the placeholder compiles to `true`, so only the query as the dashboard
+        # renders it reads the denied view.
+        self._deny_warehouse()
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        DashboardTile.objects.create(
+            dashboard=dashboard,
+            insight=Insight.objects.create(
+                team=self.team,
+                created_by=self.user,
+                query={
+                    "kind": "HogQLQuery",
+                    "query": "SELECT count() FROM events WHERE {filters((SELECT count() FROM governed_view) AS 'plan')}",
+                },
+            ),
+        )
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/dashboards/{dashboard.id}",
+            {"filters": {"properties": [{"type": "event", "key": "plan", "operator": "exact", "value": 1}]}},
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "governed_view" in str(response.json())
+        dashboard.refresh_from_db()
+        assert dashboard.filters == {}
 
     @parameterized.expand(
         [
@@ -2856,13 +2887,21 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         assert dashboard.deleted is True
         assert not DashboardTile.objects.filter(dashboard=dashboard, insight=self.insight).exists()
 
-    @parameterized.expand([("stored_query",), ("query_in_same_patch",), ("dashboard_add_insight",)])
+    @parameterized.expand(
+        [("stored_query",), ("query_in_same_patch",), ("dashboard_add_insight",), ("dashboard_filter_in_query",)]
+    )
     def test_adding_insight_to_shared_dashboard_blocked(self, coverage: str):
         self._deny_editor()
         dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
         SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
         payload: dict = {"dashboards": [dashboard.id]}
-        if coverage == "query_in_same_patch":
+        if coverage == "dashboard_filter_in_query":
+            # The insight reads no restricted table, but the dashboard filter it renders with does.
+            dashboard.filters = {"properties": [{"type": "hogql", "key": "(SELECT count() FROM governed_view) > 0"}]}
+            dashboard.save()
+            self.insight.query = {"kind": "HogQLQuery", "query": "SELECT count() FROM events WHERE {filters}"}
+            self.insight.save()
+        elif coverage == "query_in_same_patch":
             # The insight isn't shared yet, so only the dashboard gate runs. It must see the
             # incoming query, not the stored one that is about to be overwritten.
             payload["query"] = self._DENIED_QUERY
@@ -2870,7 +2909,7 @@ class TestSaveTimeAccessBlock(APIBaseTest):
             self.insight.query = self._DENIED_QUERY
             self.insight.save()
 
-        if coverage == "dashboard_add_insight":
+        if coverage in ("dashboard_add_insight", "dashboard_filter_in_query"):
             response = self.client.post(
                 f"/api/projects/{self.team.id}/dashboards/{dashboard.id}/add_insight/", {"insight_id": self.insight.id}
             )

@@ -190,6 +190,8 @@ from products.dashboards.backend.facade.api import (
     insight_has_listed_tile,
     insight_ids_on_dashboards,
     insights_with_dashboard_edit_access,
+    lock_dashboards_for_tile_add,
+    lock_dashboards_with_hidden_tiles_of,
     plan_insight_tile_placement,
     restore_tiles_for_insights,
     tile_for_insight_on_dashboard,
@@ -916,41 +918,47 @@ class InsightSerializer(InsightBasicSerializer):
         created_by = validated_data.pop("created_by", request.user)
         dashboard_ids = validated_data.pop("dashboards", None)
 
-        # Validate dashboard access before creating anything: create() runs in autocommit,
-        # so raising mid-way would otherwise leave an orphaned insight (and emit user actions
-        # for tiles that never persist on multi-dashboard requests).
-        placement: InsightTilePlacement | None = None
-        if dashboard_ids is not None:
-            # Per-dashboard limit (analytics.max_insights_per_dashboard) is enforced
-            # in validate(); see InsightSerializer.validate above.
-            try:
-                placement = plan_insight_tile_placement(
-                    dashboard_ids=dashboard_ids,
-                    team_id=team_id,
-                    query=validated_data.get("query"),
-                    user=request.user,
-                    user_access_control=self.user_access_control,
-                )
-            except CannotAddToDashboard as error:
-                raise PermissionDenied(f"You don't have permission to add insights to dashboard: {error.dashboard_id}")
-            except DashboardNotFound:
-                raise serializers.ValidationError("Dashboard not found")
+        # One transaction, so a refused dashboard leaves no orphaned insight, and the dashboard locks
+        # hold the share state checked below until the tiles exist.
+        with transaction.atomic():
+            if dashboard_ids:
+                lock_dashboards_for_tile_add(dashboard_ids)
+            placement: InsightTilePlacement | None = None
+            if dashboard_ids is not None:
+                # Per-dashboard limit (analytics.max_insights_per_dashboard) is enforced
+                # in validate(); see InsightSerializer.validate above.
+                try:
+                    placement = plan_insight_tile_placement(
+                        dashboard_ids=dashboard_ids,
+                        team_id=team_id,
+                        query=validated_data.get("query"),
+                        user=request.user,
+                        user_access_control=self.user_access_control,
+                    )
+                except CannotAddToDashboard as error:
+                    raise PermissionDenied(
+                        f"You don't have permission to add insights to dashboard: {error.dashboard_id}"
+                    )
+                except DashboardNotFound:
+                    raise serializers.ValidationError("Dashboard not found")
 
-            # Counts the field being accepted as write input (even an empty list), after
-            # permission checks so rejected requests don't inflate the metric.
-            _record_deprecated_dashboards_field_used(self.context, usage="write")
+                # Counts the field being accepted as write input (even an empty list), after
+                # permission checks so rejected requests don't inflate the metric.
+                _record_deprecated_dashboards_field_used(self.context, usage="write")
 
-        insight = Insight.objects.create(
-            team_id=team_id,
-            created_by=created_by,
-            last_modified_by=request.user,
-            **validated_data,
-        )
+            insight = Insight.objects.create(
+                team_id=team_id,
+                created_by=created_by,
+                last_modified_by=request.user,
+                **validated_data,
+            )
+
+            if placement is not None:
+                create_planned_insight_tiles(placement, insight_id=insight.id)
 
         record_insight_view(insight_id=insight.pk, team_id=team_id, user_id=request.user.pk)
 
         if placement is not None:
-            create_planned_insight_tiles(placement, insight_id=insight.id)
             for dashboard in placement.dashboards:
                 report_user_action(
                     self.context["request"].user,
@@ -987,6 +995,10 @@ class InsightSerializer(InsightBasicSerializer):
         # `instance` was read before this transaction and save() writes every field, so a PATCH applied
         # to it would write back stale values of fields it did not send. A no-key lock serializes writers
         # without blocking inserts of rows that reference the insight.
+        if not validated_data.get("deleted") and validated_data.get("dashboards"):
+            # A tile add reads the dashboard's share state, which share enable changes under the dashboard
+            # lock, and share enable locks the dashboard before the insight.
+            lock_dashboards_for_tile_add(validated_data["dashboards"])
         try:
             instance.refresh_from_db(
                 from_queryset=Insight.objects_including_soft_deleted.select_related(
@@ -3161,6 +3173,8 @@ When set, the specified dashboard's filters and date range override will be appl
             insight_ids = [insight.id for insight in insights]
 
             with transaction.atomic():
+                # Before the insight row locks, in the order share enable takes them.
+                lock_dashboards_with_hidden_tiles_of(insight_ids)
                 Insight.objects_including_soft_deleted.filter(
                     id__in=insight_ids, team__project_id=self.team.project_id
                 ).update(deleted=False, last_modified_at=now(), last_modified_by=current_user)

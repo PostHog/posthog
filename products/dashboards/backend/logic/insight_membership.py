@@ -1,8 +1,10 @@
 from collections.abc import Collection, Sequence
-from typing import Any
+from typing import Any, cast
 
 from django.db import router
 from django.utils.timezone import now
+
+from pydantic import JsonValue
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
@@ -81,3 +83,47 @@ def restore_tiles_on_live_dashboards(insight_ids: Collection[int]) -> None:
     DashboardTile.objects_including_soft_deleted.filter(
         insight_id__in=insight_ids, deleted=True, dashboard__deleted=False
     ).update(deleted=False)
+
+
+def lock_dashboards(dashboard_ids: Collection[int]) -> None:
+    # The caller scopes the ids to its team before it writes any tile.
+    # nosemgrep: idor-lookup-without-team
+    list(
+        Dashboard.objects_including_soft_deleted.select_for_update(no_key=True)
+        .filter(pk__in=list(dashboard_ids))
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    )
+
+
+def lock_dashboards_with_hidden_tiles_of(insight_ids: Collection[int]) -> None:
+    lock_dashboards(
+        DashboardTile.objects_including_soft_deleted.filter(
+            insight_id__in=insight_ids, deleted=True, dashboard__deleted=False
+        )
+        .values_list("dashboard_id", flat=True)
+        .distinct()
+    )
+
+
+def tile_queries_as_rendered(
+    *, team_id: int, dashboard_id: int, insight_ids: Collection[int]
+) -> list[dict[str, JsonValue]]:
+    from posthog.api.query_access_check import dashboard_tile_query
+
+    dashboard = (
+        Dashboard.objects_including_soft_deleted.select_related("team").filter(team_id=team_id, pk=dashboard_id).first()
+    )
+    if dashboard is None:
+        return []
+    rows = DashboardTile.objects_including_soft_deleted.filter(
+        dashboard=dashboard, insight_id__in=list(insight_ids), insight__deleted=False
+    ).values_list("insight__query", "filters_overrides")
+    return [
+        cast(
+            dict[str, JsonValue],
+            dashboard_tile_query(dashboard.team, query, dashboard.filters, overrides, dashboard.variables),
+        )
+        for query, overrides in rows
+        if isinstance(query, dict)
+    ]

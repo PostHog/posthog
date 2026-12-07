@@ -16,7 +16,7 @@ from rest_framework import serializers
 from posthog.hogql.escape_sql import backquote_escape_chars_map
 
 from posthog.api.property_filter_access_gate import table_blocking_property_filters
-from posthog.api.query_access_check import denied_query_resources
+from posthog.api.query_access_check import dashboard_tile_query, denied_query_resources
 from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 from posthog.models.sharing_configuration import SharingConfiguration
@@ -39,6 +39,12 @@ class GatedDashboard(Protocol):
 
     @property
     def team_id(self) -> int: ...
+
+    @property
+    def filters(self) -> Any: ...
+
+    @property
+    def variables(self) -> Any: ...
 
 
 def dashboard_shared_or_subscribed(dashboard: GatedDashboard) -> str | None:
@@ -128,7 +134,12 @@ def check_can_add_insight_to_dashboard(
     exposure = dashboard_shared_or_subscribed(dashboard)
     if exposure is None:
         return
-    denied_resources = denied_query_resources(user, team, [query]) if isinstance(query, dict) else []
+    tile_query = (
+        dashboard_tile_query(team, query, dashboard.filters, tile_overrides, dashboard.variables)
+        if isinstance(query, dict)
+        else None
+    )
+    denied_resources = denied_query_resources(user, team, [tile_query]) if tile_query is not None else []
     if table := table_blocking_property_filters(user, team, dashboard_filter_leaves(tile_overrides)):
         denied_resources = sorted({*denied_resources, table})
     if denied_resources:
@@ -145,15 +156,28 @@ def denied_resources_in_share(user: User, team: Team, config: SharingConfigurati
     the same resolution the read path uses. Non-access compile errors don't gate.
     Empty list = safe to publish.
     """
-    denied_resources = denied_query_resources(user, team, _queries_exposed_by(config))
-    # A dashboard's own filters and tile overrides run inside every tile, and they could have
-    # been saved before the dashboard was shared, when the save-time check did not apply.
     if config.dashboard is not None:
-        leaves = dashboard_filter_leaves(config.dashboard.filters)
-        for overrides in config.dashboard.tiles.values_list("filters_overrides", flat=True):
-            leaves += dashboard_filter_leaves(overrides)
-        if (table := table_blocking_property_filters(user, team, leaves)) and table not in denied_resources:
-            denied_resources = sorted([*denied_resources, table])
+        return denied_resources_in_dashboard(user, team, config.dashboard)
+    return denied_query_resources(user, team, _queries_exposed_by(config))
+
+
+def denied_resources_in_dashboard(user: User, team: Team, dashboard: Any) -> list[str]:
+    """Tables the user can't read among what the dashboard's live tiles run. Each tile's query is
+    compiled with the dashboard's filters and variables and the tile's overrides applied, as it
+    renders. The filters could have been saved before the dashboard was shared, when the save-time
+    check did not apply."""
+    tiles = list(dashboard.tiles.exclude(insight__deleted=True).values_list("insight__query", "filters_overrides"))
+    queries = [
+        dashboard_tile_query(team, query, dashboard.filters, overrides, dashboard.variables)
+        for query, overrides in tiles
+        if isinstance(query, dict)
+    ]
+    denied_resources = denied_query_resources(user, team, queries)
+    leaves = dashboard_filter_leaves(dashboard.filters)
+    for _query, overrides in tiles:
+        leaves += dashboard_filter_leaves(overrides)
+    if (table := table_blocking_property_filters(user, team, leaves)) and table not in denied_resources:
+        denied_resources = sorted([*denied_resources, table])
     return denied_resources
 
 

@@ -73,6 +73,7 @@ from posthog.api.sharing_publish_gate import (
     check_can_add_insight_to_dashboard,
     dashboard_filter_leaves,
     dashboard_shared_or_subscribed,
+    denied_resources_in_dashboard,
     is_publicly_shared,
 )
 from posthog.api.streaming import sse_streaming_response
@@ -2448,9 +2449,6 @@ class DashboardSerializer(DashboardMetadataSerializer):
         previous_group_display = instance.group_display
         # A restore updates a soft-deleted dashboard, which the default manager hides.
         _lock_dashboard_row(instance, include_deleted=True)
-        # The request loaded the dashboard before the lock. Saving that copy would write back
-        # filters that another request changed in between, without the check they got.
-        instance.refresh_from_db(fields=["filters"])
         # The whole request is checked once, before any write, so a rejected request changes nothing.
         request_tiles = self.initial_data.get("tiles")
         self._check_delivered_dashboard_filters_access(
@@ -2543,6 +2541,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         group_keys_before = instance.tile_group_keys if tracks_groups else set()
         with transaction.atomic():
             tile_ids = [tile["id"] for tile in tiles if tile.get("id") is not None]
+            _lock_insights_of(DashboardTile.objects_including_soft_deleted.filter(dashboard=instance, id__in=tile_ids))
             list(
                 DashboardTile.objects_including_soft_deleted.select_for_update(of=("self",))
                 .filter(dashboard=instance, id__in=tile_ids)
@@ -2551,6 +2550,15 @@ class DashboardSerializer(DashboardMetadataSerializer):
             )
             for tile_data in tiles:
                 tile_results.append(self._update_tiles(instance, tile_data, user, request=self.context.get("request")))
+
+        changes_tile_queries = (
+            being_undeleted
+            or request_filters is not None
+            or request_variables is not None
+            or any(isinstance(tile, dict) and "filters_overrides" in tile for tile in tiles)
+        )
+        if changes_tile_queries and not instance.deleted:
+            self._check_live_tiles_deliverable(instance, user, self.context["view"].user_access_control)
 
         # Text and button tiles are always added via PATCH (never during initial dashboard
         # creation), so this update() method is the right place to fire the "tile added"
@@ -2685,6 +2693,24 @@ class DashboardSerializer(DashboardMetadataSerializer):
         if table := table_blocking_property_filters(user, dashboard.team, properties):
             raise serializers.ValidationError(
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
+            )
+
+    @staticmethod
+    def _check_live_tiles_deliverable(dashboard: Dashboard, user: User, user_access_control: UserAccessControl) -> None:
+        """Dashboard filters, variables and tile overrides run inside each tile's query, and can change
+        what it reads, so each live tile is compiled as it now renders. Run after the write, inside its
+        transaction, so a rejection rolls the write back."""
+        if not dashboard.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+            return
+        if user_access_control.is_organization_admin:
+            return
+        exposure = DashboardSerializer._delivery_exposure(dashboard)
+        if exposure is None:
+            return
+        if denied_resources := denied_resources_in_dashboard(user, dashboard.team, dashboard):
+            denied_names = ", ".join(f"`{name}`" for name in denied_resources)
+            raise serializers.ValidationError(
+                f"Can't save these filters: you don't have access to {denied_names}, and this dashboard is {exposure}."
             )
 
     @staticmethod
@@ -2868,7 +2894,12 @@ class DashboardSerializer(DashboardMetadataSerializer):
         insight = existing.insight
         if became_live and insight is not None:
             _lock_insight_query(insight)
-            check_can_add_insight_to_dashboard(user, instance, insight.query)
+            check_can_add_insight_to_dashboard(
+                user,
+                instance,
+                insight.query,
+                tile_overrides=tile_data.get("filters_overrides", existing.filters_overrides),
+            )
         # The stored overrides come back with the tile, and they were not checked while it was hidden.
         if became_live and "filters_overrides" not in tile_data:
             DashboardSerializer._check_delivered_dashboard_filters_access(user, instance, [existing.filters_overrides])
@@ -3355,7 +3386,9 @@ def _check_tile_deliverable(
     DashboardSerializer._check_delivered_dashboard_filters_access(user, destination, [tile.filters_overrides])
     if tile.insight is not None:
         _lock_insight_query(tile.insight)
-        check_can_add_insight_to_dashboard(user, destination, tile.insight.query, user_access_control)
+        check_can_add_insight_to_dashboard(
+            user, destination, tile.insight.query, user_access_control, tile_overrides=tile.filters_overrides
+        )
 
 
 def _lock_insight_query(insight: Insight) -> None:
@@ -3379,6 +3412,9 @@ def _lock_dashboard_row(dashboard: Dashboard, *, include_deleted: bool = False) 
     manager = Dashboard.objects_including_soft_deleted if include_deleted else Dashboard.objects
     if not manager.select_for_update(no_key=True).filter(pk=dashboard.pk).exists():
         raise exceptions.NotFound()
+    # The caller loaded the dashboard before the lock. A tile check compiles each tile with these
+    # filters, and saving a stale copy would write back filters another request changed meanwhile.
+    dashboard.refresh_from_db(fields=["filters", "variables"])
 
 
 @extend_schema_view(
@@ -4113,7 +4149,8 @@ class DashboardsViewSet(
                 # Without this lock, two copies into the same dashboard would overwrite each other's groups.
                 try:
                     destination.refresh_from_db(
-                        fields=["customization"], from_queryset=Dashboard.objects.select_for_update(no_key=True)
+                        fields=["customization", "filters", "variables"],
+                        from_queryset=Dashboard.objects.select_for_update(no_key=True),
                     )
                 except Dashboard.DoesNotExist:
                     raise exceptions.NotFound()

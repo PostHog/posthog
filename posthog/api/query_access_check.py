@@ -4,6 +4,7 @@ The compile core behind every save-time access gate: publishing a public link, e
 artifact, and saving a subscription all ask this one question about the acting person.
 """
 
+import copy
 from typing import Any
 
 from django.db import DatabaseError
@@ -13,8 +14,14 @@ from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.modifiers import create_default_modifiers_for_user
 from posthog.hogql.printer import prepare_ast_for_printing
 
+from posthog.hogql_queries.apply_dashboard_filters import (
+    apply_dashboard_filters_to_dict,
+    apply_dashboard_variables_to_dict,
+    resolve_effective_dashboard_filters,
+)
 from posthog.hogql_queries.query_runner import get_query_runner_or_none
 from posthog.models import Team, User
+from posthog.schema_migrations.upgrade import upgrade
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 
@@ -62,3 +69,27 @@ def denied_query_resources(
             # Only access denials gate publishing; anything else is the query's own problem.
             continue
     return sorted(denied_resources)
+
+
+def dashboard_tile_query(
+    team: Team, query: dict[str, Any], dashboard_filters: Any, tile_overrides: Any, dashboard_variables: Any
+) -> dict[str, Any]:
+    """The query a dashboard tile runs: the insight's query with the dashboard's filters, the tile's
+    overrides and the dashboard's variables applied as rendering applies them. A filter can change
+    what a query reads, such as a HogQL `{filters}` placeholder that binds to a subquery, so an
+    access check must compile this query rather than the insight's own."""
+    try:
+        # Copied, because applying variables writes into the query, and callers pass the insight's own.
+        query = upgrade(copy.deepcopy(query))
+        effective = resolve_effective_dashboard_filters(
+            query,
+            dashboard_filters if isinstance(dashboard_filters, dict) else None,
+            tile_overrides if isinstance(tile_overrides, dict) else None,
+        )
+        tile_query = apply_dashboard_filters_to_dict(effective.query, effective.filters, team)
+        if isinstance(dashboard_variables, dict) and dashboard_variables:
+            tile_query = apply_dashboard_variables_to_dict(tile_query, dashboard_variables, team)
+    except Exception:
+        # Filters that don't apply fail the render too; the filter-leaf check still covers them.
+        return query
+    return tile_query

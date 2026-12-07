@@ -317,7 +317,11 @@ class SharingConfiguration(models.Model):
             if self.dashboard.deleted:
                 return []
             # Check whether this sharing configuration's dashboard contains this insight
-            return list(self.dashboard.tiles.exclude(insight__deleted=True).values_list("insight__id", flat=True))
+            return list(
+                self.dashboard.tiles.filter(insight__isnull=False)
+                .exclude(insight__deleted=True)
+                .values_list("insight__id", flat=True)
+            )
         elif self.notebook:
             # Recompute on every call so that edits to the notebook automatically grant/revoke access
             # to the insights it embeds. Mirrors dashboard semantics.

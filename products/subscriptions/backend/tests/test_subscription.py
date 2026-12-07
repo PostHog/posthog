@@ -5309,7 +5309,23 @@ class TestSubscriptionObjectAccessControl(APILicensedTest):
     def _dashboard_target(self, insight: Insight) -> dict:
         return {"dashboard": self._dashboard_with_tiles(insight).id, "dashboard_export_insights": [insight.id]}
 
-    @parameterized.expand([("an insight", "_insight_target"), ("a dashboard tile", "_dashboard_target")])
+    def _filtered_dashboard_target(self, _insight: Insight) -> dict:
+        # The insight reads no restricted table, but the dashboard filter it renders with does.
+        filtered = Insight.objects.create(
+            team=self.team, query={"kind": "HogQLQuery", "query": "SELECT count() FROM events WHERE {filters}"}
+        )
+        dashboard = self._dashboard_with_tiles(filtered)
+        dashboard.filters = {"properties": [{"type": "hogql", "key": "(SELECT count() FROM governed_view) > 0"}]}
+        dashboard.save()
+        return {"dashboard": dashboard.id, "dashboard_export_insights": [filtered.id]}
+
+    @parameterized.expand(
+        [
+            ("an insight", "_insight_target"),
+            ("a dashboard tile", "_dashboard_target"),
+            ("a dashboard filter", "_filtered_dashboard_target"),
+        ]
+    )
     def test_create_is_rejected_when_the_caller_cannot_read_a_delivered_table(self, _name, target_builder):
         insight = self._insight_over_a_governed_view()
         self._deny_warehouse_tables()

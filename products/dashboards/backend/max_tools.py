@@ -25,6 +25,7 @@ from posthog.event_usage import EventSource, report_user_action
 from posthog.sync import database_sync_to_async
 from posthog.utils import pluralize
 
+from products.dashboards.backend.facade.api import lock_dashboards_for_tile_add
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.dashboards.backend.presentation.views.dashboard import DashboardSerializer
@@ -495,6 +496,8 @@ class UpsertDashboardTool(MaxTool):
         self, dashboard: Dashboard, insight_ids: list[str], artifacts: list[VisualizationWithSourceResult]
     ) -> list[tuple[VisualizationWithSourceResult, Insight]]:
         """Add or restore insight tiles without changing any other dashboard tiles."""
+        lock_dashboards_for_tile_add([dashboard.id])
+        dashboard.refresh_from_db(fields=["filters", "variables"])
         created_insights: list[tuple[VisualizationWithSourceResult, Insight]] = []
         for artifact_id, artifact, resolved in zip(insight_ids, artifacts, self._resolve_insights(artifacts)):
             if isinstance(resolved, _NewInsight):
@@ -558,6 +561,8 @@ class UpsertDashboardTool(MaxTool):
             Tuple of (dashboard, resolved_insights) where resolved_insights
             corresponds 1:1 with artifacts in the same order.
         """
+        lock_dashboards_for_tile_add([dashboard.id])
+        dashboard.refresh_from_db(fields=["filters", "variables"])
         if name is not None:
             dashboard.name = name
         if description is not None:
