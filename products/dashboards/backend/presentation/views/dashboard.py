@@ -2283,9 +2283,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         self, dashboard: Dashboard, existing_tile: DashboardTile, user_access_control: UserAccessControl
     ) -> None:
         DashboardSerializer._check_delivered_dashboard_filters_access(
-            cast(User, self.context["request"].user),
-            dashboard,
-            {"tiles": [{"filters_overrides": existing_tile.filters_overrides}]},
+            cast(User, self.context["request"].user), dashboard, [existing_tile.filters_overrides]
         )
         if existing_tile.insight:
             # Deep duplication serializes and recreates the source insight, so the caller must have viewer
@@ -2399,7 +2397,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
             raise serializers.ValidationError("Tile is not a widget tile.")
 
         DashboardSerializer._check_delivered_dashboard_filters_access(
-            user, destination, {"tiles": [{"filters_overrides": source_tile.filters_overrides}]}
+            user, destination, [source_tile.filters_overrides]
         )
         _check_dashboard_widget_count_limit(dashboard=destination, user=user)
 
@@ -2453,8 +2451,19 @@ class DashboardSerializer(DashboardMetadataSerializer):
         # The request loaded the dashboard before the lock. Saving that copy would write back
         # filters that another request changed in between, without the check they got.
         instance.refresh_from_db(fields=["filters"])
+        # The whole request is checked once, before any write, so a rejected request changes nothing.
+        request_tiles = self.initial_data.get("tiles")
         self._check_delivered_dashboard_filters_access(
-            cast(User, self.context["request"].user), instance, self.initial_data
+            cast(User, self.context["request"].user),
+            instance,
+            [
+                self.initial_data.get("filters"),
+                *(
+                    tile.get("filters_overrides")
+                    for tile in (request_tiles if isinstance(request_tiles, list) else [])
+                    if isinstance(tile, dict)
+                ),
+            ],
         )
 
         validated_data.pop("use_template", None)  # Remove attribute if present
@@ -2652,15 +2661,10 @@ class DashboardSerializer(DashboardMetadataSerializer):
     }
 
     @staticmethod
-    def _check_delivered_dashboard_filters_access(user: User, dashboard: Dashboard, request_data: Any) -> None:
+    def _check_delivered_dashboard_filters_access(user: User, dashboard: Dashboard, filter_sets: list[Any]) -> None:
         """Dashboard filters and tile overrides apply to every tile at render time, on the public
         link and in a subscription delivery, so a filter the editor cannot run must not reach a
-        dashboard delivered either way. The check reads the whole request once, before any write,
-        so a rejected request changes nothing."""
-        filter_sets = [request_data.get("filters")]
-        tiles = request_data.get("tiles")
-        if isinstance(tiles, list):
-            filter_sets += [tile.get("filters_overrides") for tile in tiles if isinstance(tile, dict)]
+        dashboard delivered either way."""
         # Normalized as the save normalizes them, so a filter nested in a property group is checked
         # as the leaf that gets stored.
         try:
@@ -2867,9 +2871,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
             check_can_add_insight_to_dashboard(user, instance, insight.query)
         # The stored overrides come back with the tile, and they were not checked while it was hidden.
         if became_live and "filters_overrides" not in tile_data:
-            DashboardSerializer._check_delivered_dashboard_filters_access(
-                user, instance, {"tiles": [{"filters_overrides": existing.filters_overrides}]}
-            )
+            DashboardSerializer._check_delivered_dashboard_filters_access(user, instance, [existing.filters_overrides])
 
         marking_changed = any(
             getattr(existing, field) != tile_defaults[field]
@@ -3344,6 +3346,16 @@ def _can_view_insight(insight: Insight) -> bool:
         created_by_id=insight.created_by_id,
     )
     return authorization.check(resource=resource, action=Action.VIEW)
+
+
+def _check_tile_deliverable(
+    user: User, destination: Dashboard, tile: DashboardTile, user_access_control: UserAccessControl | None
+) -> None:
+    """Raise if the tile, once live on `destination`, would deliver a filter or query the editor can't run."""
+    DashboardSerializer._check_delivered_dashboard_filters_access(user, destination, [tile.filters_overrides])
+    if tile.insight is not None:
+        _lock_insight_query(tile.insight)
+        check_can_add_insight_to_dashboard(user, destination, tile.insight.query, user_access_control)
 
 
 def _lock_insight_query(insight: Insight) -> None:
@@ -3975,21 +3987,13 @@ class DashboardsViewSet(
                     id=tile_id,
                     dashboard__team__project_id=self.team.project_id,
                 )
-                DashboardSerializer._check_delivered_dashboard_filters_access(
-                    request_user, to_dashboard_obj, {"tiles": [{"filters_overrides": tile.filters_overrides}]}
-                )
                 if tile.widget_id is not None:
                     if tile.widget is None:
                         raise exceptions.ValidationError("Widget tile is missing its widget.")
                     DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
-                if tile.insight is not None:
-                    if not _can_view_insight(tile.insight):
-                        raise exceptions.PermissionDenied("You don't have permission to view this insight.")
-                    _lock_insight_query(tile.insight)
-                    # The destination's public link must not expose a query the editor can't run.
-                    check_can_add_insight_to_dashboard(
-                        request_user, to_dashboard_obj, tile.insight.query, user_access_control
-                    )
+                if tile.insight is not None and not _can_view_insight(tile.insight):
+                    raise exceptions.PermissionDenied("You don't have permission to view this insight.")
+                _check_tile_deliverable(request_user, to_dashboard_obj, tile, user_access_control)
                 tile.prepare_move_to_dashboard(to_dashboard)
                 tile.dashboard_id = to_dashboard
                 # Destination is scoped to the current project; align team_id when moving within it.
@@ -4073,13 +4077,11 @@ class DashboardsViewSet(
             raise exceptions.ValidationError(
                 "The tile is no longer on the source dashboard. Refresh the dashboard and try again."
             )
-        DashboardSerializer._check_delivered_dashboard_filters_access(
-            user, destination, {"tiles": [{"filters_overrides": tile.filters_overrides}]}
-        )
         if tile.widget_id is not None:
             if tile.widget is None:
                 raise exceptions.ValidationError("Widget tile is missing its widget.")
             DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
+            # The widget clone checks the overrides it copies.
             DashboardSerializer._clone_widget_tile_to_dashboard(tile, destination, user, keep_group_key=False)
             return
 
@@ -4088,14 +4090,12 @@ class DashboardsViewSet(
                 raise exceptions.PermissionDenied("You don't have permission to view this insight.")
             if DashboardTile.objects.filter(dashboard=destination, insight=tile.insight).exists():
                 raise exceptions.ValidationError("This insight is already on the destination dashboard.")
-            _lock_insight_query(tile.insight)
-            # The destination's public link must not expose a query the editor can't run.
-            check_can_add_insight_to_dashboard(user, destination, tile.insight.query, user_access_control)
         elif tile.text is not None:
             if DashboardTile.objects.filter(dashboard=destination, text=tile.text).exists():
                 raise exceptions.ValidationError("This text card is already on the destination dashboard.")
         else:
             raise exceptions.ValidationError("Only insight, text, and widget tiles can be copied between dashboards.")
+        _check_tile_deliverable(user, destination, tile, user_access_control)
 
         tile.copy_to_dashboard(destination, keep_group_key=False)
 
@@ -4132,12 +4132,6 @@ class DashboardsViewSet(
                     for size in ("sm", "xs")
                     if any(size in tile.layouts for tile in tiles)
                 }
-                DashboardSerializer._check_delivered_dashboard_filters_access(
-                    cast(User, request.user),
-                    destination,
-                    {"tiles": [{"filters_overrides": tile.filters_overrides} for tile in tiles]},
-                )
-
                 for tile in tiles:
                     if tile.widget_id:
                         if tile.widget is None:
@@ -4155,8 +4149,6 @@ class DashboardsViewSet(
                             raise exceptions.ValidationError(
                                 "An insight in this group is already on the destination dashboard."
                             )
-                        _lock_insight_query(insight)
-                        check_can_add_insight_to_dashboard(cast(User, request.user), destination, insight.query, access)
                     elif tile.text_id:
                         if DashboardTile.objects.filter(dashboard=destination, text_id=tile.text_id).exists():
                             raise exceptions.ValidationError(
@@ -4171,6 +4163,7 @@ class DashboardsViewSet(
                             )
                     else:
                         raise exceptions.ValidationError("This group contains an empty tile.")
+                    _check_tile_deliverable(cast(User, request.user), destination, tile, access)
                 groups = stored_groups(destination.customization)
                 if len(groups) >= MAX_GROUPS:
                     raise exceptions.ValidationError({"groups": f"A dashboard can have at most {MAX_GROUPS} groups."})
