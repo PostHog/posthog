@@ -28,6 +28,7 @@ import { HogFunctionMonitoringService } from './monitoring/hog-function-monitori
 import { HogMaskerService } from './monitoring/hog-masker.service'
 import { HogWatcherService, HogWatcherState, sameWatcherStates } from './monitoring/hog-watcher.service'
 import { WorkflowsActivationReporter } from './monitoring/workflows-activation-reporter'
+import { OrganizationAdmission } from './organization-admission'
 
 export interface HogFlowInvocationPipelineConfig {
     CDP_RATE_LIMITER_BUCKET_SIZE: number
@@ -62,6 +63,7 @@ export interface HogFlowInvocationPipelineDeps {
     valkeyShadow: CdpValkeyShadowPools
     /** Absent for consumers that have no dead-letter topic; their build failures stay metrics-only. */
     deadLetterService?: InvocationFailureSink
+    organizationAdmission: OrganizationAdmission
 }
 
 /**
@@ -145,6 +147,7 @@ export class HogFlowInvocationPipeline {
         invocations: CyclotronJobInvocation[]
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
+        this.deps.organizationAdmission.count(invocationGlobals, (globals) => globals.project.id, 'hog_flow_trigger')
         const teamsToLoad = [...new Set(invocationGlobals.map((x) => x.project.id))]
         const hogFlowsByTeam = await this.loadHogFlowsForTeams(teamsToLoad, options.triggerTypes)
         const eligibilityFn = options.eligibilityFn

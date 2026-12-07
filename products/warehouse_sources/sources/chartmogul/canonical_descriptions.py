@@ -100,6 +100,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "updated_at": "Time at which the task was last updated.",
         },
     },
+    "customer_notes": {
+        "description": "A note or a logged call attached to a ChartMogul customer.",
+        "docs_url": "https://dev.chartmogul.com/reference/notes-and-call-logs/list/",
+        "columns": {
+            "uuid": "Unique identifier for the note or call log in ChartMogul.",
+            "customer_uuid": "UUID of the customer the note or call log belongs to.",
+            "type": "Kind of record: note or call.",
+            "text": "Content of the note or call log.",
+            "call_duration": "Duration of the call in seconds. 0 for notes.",
+            "author": "Team member who wrote the note or logged the call.",
+            "created_at": "Time at which the note or call log was created.",
+            "updated_at": "Time at which the note or call log was last updated.",
+        },
+    },
     "invoices": {
         "description": "An invoice imported into ChartMogul, with its line items and transactions.",
         "docs_url": "https://dev.chartmogul.com/reference/list-invoices",
