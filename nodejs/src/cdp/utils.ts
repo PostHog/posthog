@@ -56,19 +56,28 @@ export function isConvertibleClickHouseEvent(event: unknown): event is RawClickH
     )
 }
 
+// ClickHouse stores these columns as JSON strings. A test invocation's sample event is written by a person
+// or an agent, who often sends them as objects instead.
+function parseJsonColumn(value: unknown): Record<string, any> {
+    if (!value) {
+        return {}
+    }
+    return typeof value === 'string' ? parseJSON(value) : (value as Record<string, any>)
+}
+
 // that we can keep to as a contract
 export function convertToHogFunctionInvocationGlobals(
     event: RawClickHouseEvent,
     team: Team,
     siteUrl: string
 ): HogFunctionInvocationGlobals {
-    const properties = event.properties ? parseJSON(event.properties) : {}
+    const properties = parseJsonColumn(event.properties)
     const projectUrl = `${siteUrl}/project/${team.id}`
 
     let person: HogFunctionInvocationGlobals['person']
 
     if (event.person_id) {
-        const personProperties = event.person_properties ? parseJSON(event.person_properties) : {}
+        const personProperties = parseJsonColumn(event.person_properties)
         const personDisplayName = getPersonDisplayName(team, event.distinct_id, personProperties)
 
         person = {

@@ -128,9 +128,7 @@ pub struct Config {
     /// Entries may be namespace-qualified (`namespace/key=value`) since each
     /// ingestion lane runs in its own namespace; bare `key=value` entries use
     /// `K8S_NAMESPACE`.
-    #[envconfig(
-        default = "ingestion-analytics-main/app=ingestion-analytics-main,ingestion-analytics-async/app=ingestion-analytics-async"
-    )]
+    #[envconfig(default = "ingestion-analytics-main/app=ingestion-analytics-main-consumer")]
     pub pod_label_selectors: String,
 
     /// Port the ingestion-consumer serves its debug API on.

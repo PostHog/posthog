@@ -56,7 +56,7 @@ export function LemonCollapse<K extends React.Key>({
     if (props.multiple) {
         const defaultActiveKeys = props.defaultActiveKeys ?? []
         const defaultActiveKeysString = defaultActiveKeys.join(',')
-        // eslint-disable-next-line react-hooks/rules-of-hooks
+        // eslint-disable-next-line react-hooks/rules-of-hooks, react-doctor/no-eager-new-in-use-state-initializer
         const [localActiveKeys, setLocalActiveKeys] = useState<Set<K>>(new Set(defaultActiveKeys))
         // eslint-disable-next-line react-hooks/rules-of-hooks
         useEffect(() => {

@@ -664,7 +664,7 @@ The main boundary rules:
 - `presentation-uses-facade`: `routes.py` and `presentation/` reach product code only through a facade, their own product's presentation, or an adapter that another product exports. Any new internal module (cache, helpers, etc.) is blocked automatically.
 - `facade-no-drf` and `contracts-no-django`: a facade, its `testing.py` included, imports no DRF, `django.http` or presentation, and importing a contracts module (`contracts.py`, `enums.py`, `types.py`) runs no Django.
 - `model-crossings`, `get-model` and `reverse-accessor`: see [Wiring couplings](#wiring-couplings) and [Cross-product foreign keys](#cross-product-foreign-keys).
-- `no-new-package-cycles` and `foundation-direction`: no new dependency closes a cycle between products, and a foundation product never depends on a feature product. See [Shared code as its own product](#shared-code-as-its-own-product) before moving code into a new product to break a cycle.
+- `no-new-package-cycles`, `foundation-direction` and `top-direction`: no new dependency closes a cycle between products, a foundation product never depends on a feature product, and no product or core code imports a top product. These rules read Python only, so no tool checks frontend imports into a top product yet. See [Shared code as its own product](#shared-code-as-its-own-product) before moving code into a new product to break a cycle.
 
 `hoglint explain <rule>` prints the page of a rule.
 `public-surface` only reports: a new import past another product's export often needs that team's facade work, so CI lists it for the team and does not block it, and the ledger keeps no line for it.

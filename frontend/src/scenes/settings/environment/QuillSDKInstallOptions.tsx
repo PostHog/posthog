@@ -11,7 +11,7 @@ import {
     CollapsibleTrigger,
 } from '@posthog/quill'
 
-import { WizardCommandBlock } from 'scenes/onboarding/shared/wizard-command/WizardCommandBlock'
+import { WizardCommandBlock } from 'lib/onboarding/wizard-command/WizardCommandBlock'
 
 import { SDKSetupInstructions } from './SDKSetupInstructions'
 

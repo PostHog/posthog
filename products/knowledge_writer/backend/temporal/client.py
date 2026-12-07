@@ -19,6 +19,7 @@ from ..facade.contracts import DocsCommandRequest
 from ..facade.enums import DocsRequestSource
 from ..logic.intake import task_ids_stacked_on
 from ..settings import configured_writer_team_id, configured_writer_user_id
+from .docs_feedback_workflow import DocsFeedbackInputs, DocsFeedbackWorkflow
 from .docs_queue_workflow import RUN_ENDED_SIGNAL, signal_docs_queue, try_enqueue_reruns
 from .merge_workflow import ADD_DOCS_CHECK_WAITER_SIGNAL, MergeCheckInputs, MergeCheckWorkflow
 from .publish_workflow import PublishInputs, PublishWorkflow
@@ -146,6 +147,27 @@ async def start_command_check_workflow(command: DocsCommandRequest, *, team_id: 
         pull_request_number=command.pull_request_number,
         team_id=team_id,
     )
+
+
+def start_docs_feedback_intake(run_id: str, *, team_id: int) -> None:
+    run_with_start_timeout(start_docs_feedback_intake_workflow(run_id, team_id=team_id))
+
+
+async def start_docs_feedback_intake_workflow(run_id: str, *, team_id: int) -> None:
+    temporal = await async_connect()
+    try:
+        await temporal.start_workflow(
+            DocsFeedbackWorkflow.run,
+            DocsFeedbackInputs(run_id=run_id, team_id=team_id),
+            id=f"knowledge-writer-docs-feedback:{run_id}",
+            task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
+            id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+            id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+        )
+    except WorkflowAlreadyStartedError:
+        logger.info("knowledge_writer_docs_feedback_intake_already_ran", run_id=run_id, team_id=team_id)
+        return
+    logger.info("knowledge_writer_docs_feedback_intake_requested", run_id=run_id, team_id=team_id)
 
 
 def signal_pull_request_closed(repository: str, pull_request_number: int) -> None:

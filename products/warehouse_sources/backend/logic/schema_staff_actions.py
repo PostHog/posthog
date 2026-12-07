@@ -37,6 +37,11 @@ from products.warehouse_sources.backend.facade.contracts import (
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import (
+    SOURCE_TYPE_PAUSED_MESSAGE,
+    SourceTypePausedError,
+    is_source_type_paused,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import (
     PartitionFormat,
     PartitionMode,
@@ -306,6 +311,11 @@ class SchemaStaffActions:
         # Pause first so the scheduled workflow doesn't race with the staff one (Temporal's "OnlyOne" overlap
         # policy is per-schedule, not across schedule + ad-hoc workflow). If the schedule was already paused by
         # hand, skip auto-unpause so this does not undo that.
+        #
+        # A paused source type stands the run down before it creates the job that unpauses the schedule.
+        if is_source_type_paused(schema.team_id, schema.source.source_type):
+            return _failed(SOURCE_TYPE_PAUSED_MESSAGE)
+
         try:
             client = sync_connect()
         except Exception as e:
@@ -407,6 +417,8 @@ class SchemaStaffActions:
         except WorkflowStartError as e:
             return _failed(f"Failed to trigger sync: {e}")
         except SyncStillRunningError as e:
+            return _failed(str(e))
+        except SourceTypePausedError as e:
             return _failed(str(e))
 
         billable_label = "billable" if billable else "non-billable"
