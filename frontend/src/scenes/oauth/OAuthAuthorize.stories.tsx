@@ -3,7 +3,6 @@ import { MOCK_DEFAULT_USER, MOCK_ORGANIZATION_ID, MOCK_TEAM_ID } from 'lib/api.m
 import { Decorator, Meta, StoryObj } from '@storybook/react'
 import { waitFor } from '@testing-library/dom'
 import userEvent from '@testing-library/user-event'
-import { useEffect, useRef } from 'react'
 
 import { timeSensitiveAuthenticationLogic } from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
 import { App } from 'scenes/App'
@@ -12,23 +11,7 @@ import { urls } from 'scenes/urls'
 import { mswDecorator } from '~/mocks/browser'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
 
-// Every story shares one server-injected app context, so a key a story writes outlives it.
-// Snapshot the listed keys synchronously before the story (and its consent logic) mounts, apply
-// any override, and put the previous values back on unmount so story order can't leak.
-function useAppContextOverride(keys: readonly string[], apply?: (appContext: any) => void): void {
-    const appContext = (window as any).POSTHOG_APP_CONTEXT
-    const original = useRef<Record<string, unknown>>()
-    if (!original.current) {
-        original.current = Object.fromEntries(keys.map((key) => [key, appContext[key]]))
-        apply?.(appContext)
-    }
-    useEffect(
-        () => () => {
-            Object.assign(appContext, original.current)
-        },
-        [appContext]
-    )
-}
+import { useAppContextOverride } from './useAppContextOverride'
 
 function withOAuthApplication(overrides: Record<string, unknown>): Decorator {
     return function OAuthApplicationDecorator(Story): JSX.Element {

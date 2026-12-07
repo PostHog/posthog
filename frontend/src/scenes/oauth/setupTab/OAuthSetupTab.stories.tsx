@@ -1,7 +1,6 @@
 import { MOCK_TEAM_ID } from 'lib/api.mock'
 
 import { Decorator, Meta, StoryObj } from '@storybook/react'
-import { useEffect, useRef } from 'react'
 
 import { App } from 'scenes/App'
 import { AuthSceneBackdrop } from 'scenes/authentication/shared/authScene/AuthSceneBackdrop'
@@ -10,32 +9,20 @@ import { urls } from 'scenes/urls'
 import { mswDecorator } from '~/mocks/browser'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
 
+import { useAppContextOverride } from '../useAppContextOverride'
 import { OAuthSetupTab } from './OAuthSetupTab'
 
 const SETUP_PROJECT = { id: MOCK_TEAM_ID, name: 'Default project', organizationName: 'MockHog' }
 
-// Every story shares one server-injected app context, so the keys this story writes go back when it unmounts.
 const withSetupTabContext: Decorator = function SetupTabContextDecorator(Story): JSX.Element {
-    const appContext = (window as any).POSTHOG_APP_CONTEXT
-    const original = useRef<Record<string, unknown>>()
-    if (!original.current) {
-        original.current = {
-            oauth_setup_tab_application: appContext.oauth_setup_tab_application,
-            oauth_setup_tab_project: appContext.oauth_setup_tab_project,
-        }
+    useAppContextOverride(['oauth_setup_tab_application', 'oauth_setup_tab_project'], (appContext) => {
         appContext.oauth_setup_tab_application = { name: 'Claude', client_id: 'example-client', logo_uri: null }
         appContext.oauth_setup_tab_project = {
             id: SETUP_PROJECT.id,
             name: SETUP_PROJECT.name,
             organization_name: SETUP_PROJECT.organizationName,
         }
-    }
-    useEffect(
-        () => () => {
-            Object.assign(appContext, original.current)
-        },
-        [appContext]
-    )
+    })
     return <Story />
 }
 
