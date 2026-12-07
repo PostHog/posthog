@@ -210,8 +210,10 @@ export namespace Schemas {
         debug: boolean | null;
         forceClickhouseDataSkippingIndexes: Array<string> | null;
         formatCsvAllowDoubleQuotes: boolean | null;
+        ignoreUnreadColumnSkipIndexes: boolean | null;
         inCohortVia: InCohortVia | null;
         inlineCohortCalculation: InlineCohortCalculation | null;
+        keepBotClassificationOutOfPrewhere: boolean | null;
         materializationMode: MaterializationMode | null;
         materializeRepeatedCTEs: boolean | null;
         materializedColumnsOptimizationMode: MaterializedColumnsOptimizationMode | null;
@@ -9710,6 +9712,7 @@ export namespace Schemas {
      * * `turn_ended_without_response` - turn_ended_without_response
      * * `subscription_usage_limit` - subscription_usage_limit
      * * `task_spend_limit` - task_spend_limit
+     * * `gateway_usage_limit` - gateway_usage_limit
      * * `agent_error` - agent_error
      * * `ActiveSessionCapError` - ActiveSessionCapError
      */
@@ -9730,6 +9733,7 @@ export namespace Schemas {
         | "turn_ended_without_response"
         | "subscription_usage_limit"
         | "task_spend_limit"
+        | "gateway_usage_limit"
         | "agent_error"
         | "ActiveSessionCapError";
     /**
@@ -17537,6 +17541,7 @@ export namespace Schemas {
         surveyPopupDelaySeconds: number | null;
         allowGoBack: boolean;
         backButtonText: string;
+        skipButtonText: string;
         widgetType: WidgetTypeEnum;
         widgetSelector: string;
         widgetLabel: string;

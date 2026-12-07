@@ -235,7 +235,7 @@ An edit that clears a stamp makes the cohort report again once it is rebuilt, an
 
 In the same pass, the finalizer sends an in-app notification, of type `cohort_realtime_ready`, to the user who turned realtime on for a cohort.
 The turn-on records that user in `realtime_ready_notify_user_id` (see [turning realtime on and off](backfill-coordination.md#turning-realtime-on-and-off)).
-For each team with a cohort that became ready in the pass, the finalizer reads the cohorts of the team that still have a recipient.
+For each team with a cohort that became ready in the pass, the finalizer reads the cohorts of the team that still have a recipient and are not static.
 It notifies for a cohort only when the flag API's readiness check passes for it: every cohort that has event criteria and is not static, whether the cohort itself or one it includes, is flag-compatible, and the check does not follow a static cohort to the cohorts it includes.
 It does not check the realtime cohorts gate described below, which the request that turned the cohort on had passed.
 So the notification can come in a later pass than the cohort's own `cohort realtime ready` event, when a cohort it includes becomes ready after it.
@@ -257,6 +257,7 @@ A recipient stays set, and nothing sends until another cohort of the team become
 - The process stops between the stamp's commit and this step.
 - The cohort's stamps land while its team is at `processing`, so they do not count, and the team is promoted to `serving` later.
 - The cohort is deleted. A delete leaves the recipient in place, so a restored cohort can still send the notification.
+- The cohort is made static. The switch and the recipient stay in place, but a static cohort holds no slot and the flag API's check skips it, so the finalizer skips it until it is dynamic again.
 
 The realtime cohorts gate (`is_realtime_cohort_flag_targeting_enabled`) is open for a team whose access row is `serving`, and for a team on `REALTIME_COHORT_TEAM_ALLOWLIST` when the realtime targeting rollout flag is on for the user.
 That list also holds load-test teams, which is why the flag still decides there.

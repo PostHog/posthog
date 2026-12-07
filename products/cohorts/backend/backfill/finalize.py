@@ -289,13 +289,15 @@ def _notify_people_waiting_for_cohorts(team_ids: set[int]) -> None:
     too. A failed evaluation of that flag drops the email with the notification.
     A notification that `create_notification` drops clears the recipient too, because keeping it would evaluate
     the notifications flag again for that cohort in every later pass that readies a cohort of the team.
+    A cohort made static keeps its switch and its recipient, and it is skipped. It holds no slot of the plan's limit,
+    so nothing bounds how many there are, and the flag API's check skips a static cohort, so each would read as ready.
     """
     if not team_ids:
         return
     try:
         waiting = list(
             Cohort.objects.select_related("team").filter(
-                team_id__in=team_ids, realtime_ready_notify_user_id__isnull=False, deleted=False
+                team_id__in=team_ids, realtime_ready_notify_user_id__isnull=False, deleted=False, is_static=False
             )
         )
     except Exception:
