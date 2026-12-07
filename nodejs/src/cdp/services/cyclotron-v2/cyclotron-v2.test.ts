@@ -1266,6 +1266,21 @@ describe('Cyclotron V2', () => {
                 }
             })
 
+            it.each([
+                ['createJob', (job: CyclotronV2JobInit) => manager.createJob(job)],
+                ['bulkCreateJobs', (job: CyclotronV2JobInit) => manager.bulkCreateJobs([job])],
+            ])(
+                '%s with overwriteExisting moves a finished row to the queue the rerun asks for',
+                async (_method, rerun) => {
+                    const [id] = await manager.bulkCreateJobs([{ teamId: 1, queueName: 'email', priority: 0 }])
+                    await assertPool.query(`UPDATE cyclotron_jobs SET status = 'completed' WHERE id = $1`, [id])
+
+                    await rerun({ id, teamId: 1, queueName: QUEUE, priority: 2, overwriteExisting: true })
+
+                    expect(await queryJob(id)).toMatchObject({ status: 'available', queue_name: QUEUE, priority: 2 })
+                }
+            )
+
             it('without overwriteExisting, re-creating with the same id throws on the PK conflict', async () => {
                 const id = uuidv7()
                 await manager.createJob({ id, teamId: 1, queueName: QUEUE })
