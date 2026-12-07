@@ -178,7 +178,7 @@ def test_estimate_falls_back_to_sampling_only_when_the_exact_count_times_out(
 ) -> None:
     scanner = make_scanner()
     with patch(
-        "products.replay_vision.backend.queries.scanner_volume_estimate.execute_hogql_query",
+        "products.replay_vision.backend.queries.execution.execute_hogql_query",
         side_effect=execute_outcomes,
     ) as mock_execute:
         estimate = estimate_scanner_session_volume(team=scanner.team, query=_EVENT_FILTERED_AND_QUERY, budget=budget)
@@ -209,7 +209,7 @@ def test_a_failed_exact_count_is_skipped_next_time_and_previews_reuse_their_resu
 ) -> None:
     scanner = make_scanner()
     with patch(
-        "products.replay_vision.backend.queries.scanner_volume_estimate.execute_hogql_query",
+        "products.replay_vision.backend.queries.execution.execute_hogql_query",
         side_effect=[
             exact_error,
             MagicMock(results=[[5, None]]),
@@ -259,7 +259,7 @@ def test_estimate_propagates_errors_when_a_retry_would_not_help(
 ) -> None:
     scanner = make_scanner()
     with patch(
-        "products.replay_vision.backend.queries.scanner_volume_estimate.execute_hogql_query",
+        "products.replay_vision.backend.queries.execution.execute_hogql_query",
         side_effect=error,
     ) as mock_execute:
         with pytest.raises(type(error)):

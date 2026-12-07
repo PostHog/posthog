@@ -9,10 +9,10 @@ from posthog.schema import FilterLogicalOperator, RecordingsQuery
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
-from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.clickhouse.workload import Workload
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import (
     ClickHouseEstimatedQueryExecutionTimeTooLong,
@@ -23,6 +23,7 @@ from posthog.models import Team, User
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.replay_vision.backend.billing import ESTIMATE_MONTH_DAYS
+from products.replay_vision.backend.queries.execution import run_query
 from products.replay_vision.backend.queries.scanner_candidate_query import eligibility_predicates
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
@@ -44,6 +45,8 @@ class EstimateBudget:
 
     # A pathological filter must not be able to hang the caller.
     max_execution_seconds: int
+    # ONLINE when a person waits on the answer, OFFLINE for the background refresher.
+    workload: Workload
     # Scanning a slice and extrapolating: a 30-day scan of event-filtered queries reads billions of rows.
     scan_window_days: int
     # Used when the operand rules out sampling, which makes the scan full price. None keeps one window
@@ -62,14 +65,20 @@ class EstimateBudget:
 
 
 # The refresher recomputes at most daily per scanner, so it can afford the full window.
-BATCH_ESTIMATE_BUDGET = EstimateBudget(max_execution_seconds=30, scan_window_days=7)
+BATCH_ESTIMATE_BUDGET = EstimateBudget(max_execution_seconds=30, workload=Workload.OFFLINE, scan_window_days=7)
 # A save blocks the request, so it gets a tighter clock and fails soft. It still writes the persisted
 # number, so the window stays a whole week.
-SAVE_ESTIMATE_BUDGET = EstimateBudget(max_execution_seconds=10, scan_window_days=7, sampled_only=True)
+SAVE_ESTIMATE_BUDGET = EstimateBudget(
+    max_execution_seconds=10, workload=Workload.ONLINE, scan_window_days=7, sampled_only=True
+)
 # The editor's cost preview and Max both re-estimate freely and neither result is persisted, so where
 # sampling is unavailable they take an order-of-magnitude answer from a shorter window.
 PREVIEW_ESTIMATE_BUDGET = EstimateBudget(
-    max_execution_seconds=10, scan_window_days=7, unsampled_scan_window_days=2, result_cache_seconds=300
+    max_execution_seconds=10,
+    workload=Workload.ONLINE,
+    scan_window_days=7,
+    unsampled_scan_window_days=2,
+    result_cache_seconds=300,
 )
 
 # The exact count is the expensive half of the exact-then-sampled pair, and on a large team it reads terabytes in
@@ -155,7 +164,6 @@ def has_recent_matching_recording(
     windowed.offset = None
     windowed.after = None
     extra_having = eligibility_predicates()
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
     listing = SessionRecordingListFromQuery(
         team=team,
         query=windowed,
@@ -166,18 +174,21 @@ def has_recent_matching_recording(
         throw_on_timeout=True,
         resolve_group_properties=ClickHouseUser.APP,
     )
-    page = listing.run()
+    with tags_context(product=Product.REPLAY_VISION, feature=Feature.QUERY):
+        page = listing.run()
     session_ids = [row["session_id"] for row in page.results]
     excluded: set[str] = set()
     for exclusion in listing.excluded_sessions_queries(session_ids) if session_ids else []:
-        response = execute_hogql_query(
-            query=exclusion,
+        rows = run_query(
+            exclusion,
             team=team,
             user=user,
             query_type="ScannerMatchCheckExcludedSessions",
+            workload=budget.workload,
+            ch_user=ClickHouseUser.DEFAULT,
             settings=HogQLGlobalSettings(max_execution_time=seconds_left(), timeout_overflow_mode="throw"),
         )
-        excluded.update(row[0] for row in response.results or [])
+        excluded.update(row[0] for row in rows)
     if any(session_id not in excluded for session_id in session_ids):
         return True
     if page.has_more_recording:
@@ -266,7 +277,6 @@ def _estimate_scanner_session_volume(
         ch_user=ch_user,
     )
 
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
     if (
         not sampled_plan.sampled
         or budget.sampled_only
@@ -285,6 +295,7 @@ def _estimate_scanner_session_volume(
             max_execution_seconds=budget.max_execution_seconds,
             scan_window_days=scan_window_days,
             ch_user=ch_user,
+            workload=budget.workload,
         )
 
     exact_plan = _plan_estimate_query(
@@ -305,6 +316,7 @@ def _estimate_scanner_session_volume(
             max_execution_seconds=exact_budget,
             scan_window_days=scan_window_days,
             ch_user=ch_user,
+            workload=budget.workload,
             max_bytes_to_read=EXACT_ESTIMATE_MAX_BYTES,
         )
     except (
@@ -324,6 +336,7 @@ def _estimate_scanner_session_volume(
             max_execution_seconds=budget.max_execution_seconds,
             scan_window_days=scan_window_days,
             ch_user=ch_user,
+            workload=budget.workload,
         )
 
 
@@ -406,12 +419,14 @@ def _execute_estimate_query(
     max_execution_seconds: int,
     scan_window_days: int,
     ch_user: ClickHouseUser,
+    workload: Workload,
     max_bytes_to_read: int | None = None,
 ) -> ScannerVolumeEstimate:
-    response = execute_hogql_query(
-        query=plan.combined_query,
+    results = run_query(
+        plan.combined_query,
         team=team,
         query_type=query_type,
+        workload=workload,
         # "throw" so a timeout or the byte cap raises instead of returning a partial count as exact.
         settings=HogQLGlobalSettings(
             max_execution_time=max_execution_seconds,
@@ -421,7 +436,6 @@ def _execute_estimate_query(
         ),
         ch_user=ch_user,
     )
-    results = response.results or []
     matched = int(results[0][0]) if results else 0
     if plan.sampled:
         matched = round(matched / _ESTIMATE_EVENTS_SAMPLE_FACTOR)
