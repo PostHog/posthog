@@ -19,6 +19,7 @@ from playwright.sync_api import (
     TimeoutError as PlaywrightTimeoutError,
 )
 from prometheus_client import REGISTRY
+from structlog.testing import capture_logs
 
 from posthog.hogql.errors import QueryError
 
@@ -42,6 +43,8 @@ from products.exports.backend.tasks import image_exporter
 from products.exports.backend.tasks.failure_handler import BrowserlessUnavailable, InvalidExportContext
 from products.product_analytics.backend.facade.api import map_stale_to_latest
 from products.product_analytics.backend.facade.models import Insight, InsightVariable
+
+RENDER_URL = "https://app.example.com/exporter?token=abc.def&legend=true"
 
 
 def make_insight_result(cache_key: str) -> InsightResult:
@@ -1167,11 +1170,27 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
         assert ctx.exception.__cause__ is None
         assert ctx.exception.__suppress_context__ is True
 
-    def test_goto_timeout_is_captured_and_reraised(self) -> None:
-        # Connect succeeds, but navigation times out — the debug-capture path must run
-        # for a goto (navigation) timeout, not just a selector timeout.
+    @parameterized.expand(
+        [
+            (
+                "timeout",
+                PlaywrightTimeoutError(f'Page.goto: Timeout 30000ms exceeded. navigating to "{RENDER_URL}"'),
+                lambda raised: raised.__cause__,
+                'Page.goto: Timeout 30000ms exceeded. navigating to "https://app.example.com/exporter?token=***&legend=true"',
+            ),
+            (
+                "navigation_error",
+                PlaywrightError(f"Page.goto: net::ERR_ABORTED at {RENDER_URL}"),
+                lambda raised: raised,
+                "Page.goto: net::ERR_ABORTED at https://app.example.com/exporter?token=***&legend=true",
+            ),
+        ]
+    )
+    def test_goto_error_is_captured_and_raised_without_the_render_token(
+        self, _name: str, goto_error: PlaywrightError, reported: Any, expected_message: str
+    ) -> None:
         page = MagicMock()
-        page.goto.side_effect = PlaywrightTimeoutError("Timeout 30000ms exceeded")
+        page.goto.side_effect = goto_error
         context = MagicMock()
         context.new_page.return_value = page
         browser = MagicMock()
@@ -1188,14 +1207,15 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
             ),
             patch.object(settings, "BROWSERLESS_CDP_URL", "wss://chrome.browserless.io"),
             patch("products.exports.backend.tasks.image_exporter.capture_exception") as mock_capture,
+            patch("products.exports.backend.tasks.image_exporter.posthoganalytics.tag") as mock_tag,
         ):
-            with self.assertRaises(PlaywrightTimeoutError) as ctx:
-                image_exporter._screenshot_asset_browserless("p", "u", 800, ".ExportedInsight")
+            with self.assertRaises(type(goto_error)) as ctx:
+                image_exporter._screenshot_asset_browserless("p", RENDER_URL, 800, ".ExportedInsight")
 
         mock_capture.assert_called_once()
-        # The re-raise preserves the original timeout as its cause (the message carries no secret, so chaining is safe).
-        assert isinstance(ctx.exception.__cause__, PlaywrightTimeoutError)
-        assert "Timeout 30000ms exceeded" in str(ctx.exception.__cause__)
+        assert str(mock_capture.call_args.args[0]) == expected_message
+        assert str(reported(ctx.exception)) == expected_message
+        assert "abc.def" not in str(mock_tag.call_args_list)
 
     def test_a_session_reuses_one_connection_and_reconnects_after_a_disconnect(self) -> None:
         page = MagicMock()
@@ -1440,6 +1460,19 @@ class TestImageExportRenderMetrics(APIBaseTest):
     def _sample(name: str, labels: dict[str, str]) -> float:
         # REGISTRY is global; treat a not-yet-emitted series (None) as 0 so assertions are deltas.
         return REGISTRY.get_sample_value(name, labels) or 0.0
+
+    @patch("products.exports.backend.tasks.image_exporter.open", new_callable=mock_open, read_data=b"image_data")
+    @patch("os.remove")
+    @patch("products.exports.backend.tasks.image_exporter._screenshot_asset_browserless")
+    @patch("products.exports.backend.tasks.image_exporter.get_render_access_token", return_value="abc.def.render-token")
+    def test_render_logs_leave_out_the_render_token(self, *args: Any) -> None:
+        with self.settings(OBJECT_STORAGE_ENABLED=False), capture_logs() as logs:
+            image_exporter.export_image(self.exported_asset)
+
+        render_urls = [log["render_url"] for log in logs if log["event"] == "exporting_asset"]
+        assert len(render_urls) == 1
+        assert "token=***" in render_urls[0]
+        assert "abc.def.render-token" not in str(logs)
 
     @patch("products.exports.backend.tasks.image_exporter.open", new_callable=mock_open, read_data=b"image_data")
     @patch("os.remove")

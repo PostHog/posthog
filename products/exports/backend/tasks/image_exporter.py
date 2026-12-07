@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import uuid
@@ -417,7 +418,7 @@ def _export_rendered_asset(
                 "exporting_replay",
                 session_recording_id=exported_asset.export_context.get("session_recording_id"),
                 timestamp=exported_asset.export_context.get("timestamp"),
-                url_to_render=url_to_render,
+                url_to_render=_redact_render_token(url_to_render),
                 css_selector=wait_for_css_selector,
                 token_preview=access_token[:10],
             )
@@ -445,7 +446,7 @@ def _export_rendered_asset(
             logger.info(
                 "exporting_heatmap",
                 heatmap_url=exported_asset.export_context.get("heatmap_url"),
-                url_to_render=url_to_render,
+                url_to_render=_redact_render_token(url_to_render),
                 css_selector=wait_for_css_selector,
                 token_preview=access_token[:10],
             )
@@ -473,7 +474,7 @@ def _export_rendered_asset(
         screenshot_width = image_size.get("width") or screenshot_width
         screenshot_height = image_size.get("height") or screenshot_height
 
-        logger.info("exporting_asset", asset_id=exported_asset.id, render_url=url_to_render)
+        logger.info("exporting_asset", asset_id=exported_asset.id, render_url=_redact_render_token(url_to_render))
 
         render_start = time.perf_counter()
         read_site_style = bool((exported_asset.export_context or {}).get("read_site_style"))
@@ -542,6 +543,19 @@ def _redact_browserless_token(message: str) -> str:
     if not token:
         return message
     return message.replace(token, "***").replace(quote_plus(token), "***")
+
+
+_RENDER_TOKEN = re.compile(r"(token=)[^&\s\"']+")
+
+
+def _redact_render_token(text: str) -> str:
+    return _RENDER_TOKEN.sub(r"\1***", text)
+
+
+def _without_render_token[E: PlaywrightError](error: E) -> E:
+    # A navigation error quotes the address it loaded, and that address carries the render token.
+    clean = type(error)(_redact_render_token(error.message))
+    return clean.with_traceback(error.__traceback__)
 
 
 def _effective_max_height(max_height_pixels: Optional[int]) -> int:
@@ -812,7 +826,8 @@ class BrowserlessRenderSession:
             blocked_redirects = _guard_render_requests(context)
             page = context.new_page()
             failed_stylesheets = _watch_failed_stylesheets(page) if read_site_style else []
-            posthoganalytics.tag("url_to_render", url_to_render)
+            loggable_url = _redact_render_token(url_to_render)
+            posthoganalytics.tag("url_to_render", loggable_url)
 
             try:
                 page.goto(url_to_render, wait_until="domcontentloaded", timeout=page_load_timeout * 1000)
@@ -826,9 +841,9 @@ class BrowserlessRenderSession:
                 with posthoganalytics.new_context():
                     posthoganalytics.tag("stage", "image_exporter.page_load_timeout")
                     _save_debug_screenshot(lambda p: page.screenshot(path=p), image_path)
-                    capture_exception(e)
+                    capture_exception(_without_render_token(e))
 
-                raise PlaywrightTimeoutError("Timeout while waiting for the page to load") from e
+                raise PlaywrightTimeoutError("Timeout while waiting for the page to load") from _without_render_token(e)
             stages.done("page_load")
 
             try:
@@ -837,7 +852,7 @@ class BrowserlessRenderSession:
                 with posthoganalytics.new_context():
                     posthoganalytics.tag("stage", "image_exporter.wait_for_spinner_timeout")
                     _save_debug_screenshot(lambda p: page.screenshot(path=p), image_path)
-                    capture_exception(e)
+                    capture_exception(_without_render_token(e))
             stages.done("content")
 
             if export_pdf:
@@ -849,12 +864,12 @@ class BrowserlessRenderSession:
 
             effective_max = _effective_max_height(max_height_pixels)
             height = _cap_height(
-                int(page.evaluate(f"() => {{ {MEASURE_CONTENT_HEIGHT_JS} }}")), effective_max, url_to_render
+                int(page.evaluate(f"() => {{ {MEASURE_CONTENT_HEIGHT_JS} }}")), effective_max, loggable_url
             )
             width = max(
                 fixed_width or 0,
                 _resolve_width(
-                    page.evaluate(f"() => {{ {MEASURE_CONTENT_WIDTH_JS} }}"), screenshot_width, url_to_render
+                    page.evaluate(f"() => {{ {MEASURE_CONTENT_WIDTH_JS} }}"), screenshot_width, loggable_url
                 ),
             )
 
@@ -863,7 +878,7 @@ class BrowserlessRenderSession:
             page.wait_for_timeout(500)
 
             final_height = _cap_height(
-                int(page.evaluate(f"() => {{ {MEASURE_CONTENT_HEIGHT_JS} }}")), effective_max, url_to_render, final=True
+                int(page.evaluate(f"() => {{ {MEASURE_CONTENT_HEIGHT_JS} }}")), effective_max, loggable_url, final=True
             )
 
             if final_height != height:
@@ -888,15 +903,16 @@ class BrowserlessRenderSession:
         except PlaywrightError as e:
             if not browser.is_connected() or _is_browserless_connection_error(e):
                 self._drop_after_connection_error()
-                raise BrowserlessUnavailable(_redact_browserless_token(str(e))) from None
+                raise BrowserlessUnavailable(_redact_render_token(_redact_browserless_token(str(e)))) from None
 
+            clean = _without_render_token(e)
             with posthoganalytics.new_context():
-                posthoganalytics.tag("url_to_render", url_to_render)
+                posthoganalytics.tag("url_to_render", _redact_render_token(url_to_render))
                 if page:
                     _save_debug_screenshot(lambda p: page.screenshot(path=p), image_path)
-            capture_exception(e)
+            capture_exception(clean)
 
-            raise
+            raise clean from None
         finally:
             if context is not None:
                 try:
