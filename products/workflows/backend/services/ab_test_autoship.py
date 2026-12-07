@@ -204,20 +204,24 @@ def _autoship(
         )
     else:
         logger.info("workflow_ab_test_shipped", team_id=flow.team_id, experiment_id=experiment_id, variant=variant)
-    report_user_or_team_action(
-        "workflow ab test shipped",
-        {
-            "workflow_id": str(flow.id),
-            "experiment_id": experiment_id,
-            "variant": variant,
-            "holdout": holdout,
-            "refused": refused,
-            "days_running": age.days,
-        },
-        user=creator,
-        team=flow.team,
-        organization=flow.team.organization,
-    )
+    # The ship already happened, so a failed analytics event must not cost the creator their notice.
+    try:
+        report_user_or_team_action(
+            "workflow ab test shipped",
+            {
+                "workflow_id": str(flow.id),
+                "experiment_id": experiment_id,
+                "variant": variant,
+                "holdout": holdout,
+                "refused": refused,
+                "days_running": age.days,
+            },
+            user=creator,
+            team=flow.team,
+            organization=flow.team.organization,
+        )
+    except Exception as error:
+        capture_exception(error)
     return ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant, holdout=holdout, refused=refused)
 
 
