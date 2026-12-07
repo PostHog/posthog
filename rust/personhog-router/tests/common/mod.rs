@@ -27,18 +27,17 @@ use personhog_proto::personhog::replica::v1::person_hog_replica_server::{
 };
 use personhog_proto::personhog::service::v1::person_hog_service_client::PersonHogServiceClient;
 use personhog_proto::personhog::types::v1::{
-    AckPersonTombstonesRequest, AckPersonTombstonesResponse, CheckCohortMembershipRequest,
-    CohortMembershipResponse, CountCohortMembersRequest, CountCohortMembersResponse,
-    CountGroupTypeMappingsRequest, CountGroupTypeMappingsResponse, CreateGroupRequest,
-    CreateGroupResponse, DeleteCohortMemberRequest, DeleteCohortMemberResponse,
+    CheckCohortMembershipRequest, CohortMembershipResponse, CountCohortMembersRequest,
+    CountCohortMembersResponse, CountGroupTypeMappingsRequest, CountGroupTypeMappingsResponse,
+    CreateGroupRequest, CreateGroupResponse, DeleteCohortMemberRequest, DeleteCohortMemberResponse,
     DeleteCohortMembersBulkRequest, DeleteCohortMembersBulkResponse,
     DeleteCohortMembersByPersonIdsRequest, DeleteCohortMembersByPersonIdsResponse,
     DeleteGroupTypeMappingRequest, DeleteGroupTypeMappingResponse,
     DeleteGroupTypeMappingsBatchForTeamRequest, DeleteGroupTypeMappingsBatchForTeamResponse,
     DeleteGroupsBatchForTeamRequest, DeleteGroupsBatchForTeamResponse,
     DeleteHashKeyOverridesByTeamsRequest, DeleteHashKeyOverridesByTeamsResponse,
-    DeletePersonsBatchForTeamRequest, DeletePersonsBatchForTeamResponse, DeletePersonsRequest,
-    DeletePersonsResponse, DeleteTombstonedPersonsRequest, DeleteTombstonedPersonsResponse,
+    DeletePersonsBatchForTeamRequest, DeletePersonsBatchForTeamResponse,
+    DeleteTombstonedPersonsRequest, DeleteTombstonedPersonsResponse,
     EnsurePersonVersionFloorsRequest, EnsurePersonVersionFloorsResponse, GetDistinctIdRowsRequest,
     GetDistinctIdRowsResponse, GetDistinctIdsForPersonRequest, GetDistinctIdsForPersonResponse,
     GetDistinctIdsForPersonsRequest, GetDistinctIdsForPersonsResponse, GetGroupRequest,
@@ -52,17 +51,15 @@ use personhog_proto::personhog::types::v1::{
     GetPersonsByDistinctIdsRequest, GetPersonsByUuidsRequest, GetPersonsRequest,
     GroupTypeMappingsBatchResponse, GroupTypeMappingsResponse, GroupsResponse,
     InsertCohortMembersRequest, InsertCohortMembersResponse, ListCohortMemberIdsRequest,
-    ListCohortMemberIdsResponse, ListGroupsRequest, ListGroupsResponse,
-    ListPersonTombstoneQueueRequest, ListPersonTombstoneQueueResponse, ListPersonsForTeamRequest,
+    ListCohortMemberIdsResponse, ListGroupsRequest, ListGroupsResponse, ListPersonsForTeamRequest,
     ListPersonsForTeamResponse, Person, PersonsByDistinctIdsInTeamResponse,
-    PersonsByDistinctIdsResponse, PersonsResponse, RaisePersonVersionFloorsRequest,
-    RaisePersonVersionFloorsResponse, ResolvePersonIdsRequest, ResolvePersonIdsResponse,
-    RestorePersonsRequest, RestorePersonsResponse, SetPersonDistinctIdVersionFloorRequest,
-    SetPersonDistinctIdVersionFloorResponse, SplitPersonRequest, SplitPersonResponse,
-    UpdateGroupRequest, UpdateGroupResponse, UpdateGroupTypeMappingRequest,
-    UpdateGroupTypeMappingResponse, UpdatePersonPropertiesRequest, UpdatePersonPropertiesResponse,
-    UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse, WriteDistinctIdsRequest,
-    WriteDistinctIdsResponse,
+    PersonsByDistinctIdsResponse, PersonsResponse, ResolvePersonIdsRequest,
+    ResolvePersonIdsResponse, RestorePersonsRequest, RestorePersonsResponse,
+    SetPersonDistinctIdVersionFloorRequest, SetPersonDistinctIdVersionFloorResponse,
+    SplitPersonRequest, SplitPersonResponse, UpdateGroupRequest, UpdateGroupResponse,
+    UpdateGroupTypeMappingRequest, UpdateGroupTypeMappingResponse, UpdatePersonPropertiesRequest,
+    UpdatePersonPropertiesResponse, UpsertHashKeyOverridesRequest, UpsertHashKeyOverridesResponse,
+    WriteDistinctIdsRequest, WriteDistinctIdsResponse,
 };
 use personhog_router::backend::{
     ChannelBackend, DnsBackendConfig, LeaderBackend, LeaderBackendConfig, StashTable,
@@ -515,17 +512,6 @@ impl PersonHogReplica for TestReplicaService {
         }))
     }
 
-    async fn delete_persons(
-        &self,
-        _request: Request<DeletePersonsRequest>,
-    ) -> Result<Response<DeletePersonsResponse>, Status> {
-        Ok(Response::new(DeletePersonsResponse {
-            deleted_count: 0,
-            tombstoned: false,
-            tombstones: vec![],
-        }))
-    }
-
     async fn delete_persons_batch_for_team(
         &self,
         _request: Request<DeletePersonsBatchForTeamRequest>,
@@ -547,20 +533,6 @@ impl PersonHogReplica for TestReplicaService {
         _request: Request<GetPersonTombstonesRequest>,
     ) -> Result<Response<GetPersonTombstonesResponse>, Status> {
         Ok(Response::new(GetPersonTombstonesResponse::default()))
-    }
-
-    async fn ack_person_tombstones(
-        &self,
-        _request: Request<AckPersonTombstonesRequest>,
-    ) -> Result<Response<AckPersonTombstonesResponse>, Status> {
-        Ok(Response::new(AckPersonTombstonesResponse::default()))
-    }
-
-    async fn list_person_tombstone_queue(
-        &self,
-        _request: Request<ListPersonTombstoneQueueRequest>,
-    ) -> Result<Response<ListPersonTombstoneQueueResponse>, Status> {
-        Ok(Response::new(ListPersonTombstoneQueueResponse::default()))
     }
 
     async fn split_person(
@@ -605,13 +577,6 @@ impl PersonHogReplica for TestReplicaService {
         _request: Request<ListPersonsForTeamRequest>,
     ) -> Result<Response<ListPersonsForTeamResponse>, Status> {
         Ok(Response::new(ListPersonsForTeamResponse::default()))
-    }
-
-    async fn raise_person_version_floors(
-        &self,
-        _request: Request<RaisePersonVersionFloorsRequest>,
-    ) -> Result<Response<RaisePersonVersionFloorsResponse>, Status> {
-        Ok(Response::new(RaisePersonVersionFloorsResponse::default()))
     }
 
     async fn restore_persons(

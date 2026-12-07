@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import datetime
-from typing import Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 from uuid import UUID
 
 from django.db import transaction
@@ -86,6 +86,7 @@ from products.signals.backend.report_steering import NO_STEERING, ReportSteering
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
 from products.signals.backend.reviewer_rules import ReviewerRules, contains_reviewer
 from products.signals.backend.scout_authorship import report_is_from_background_scout, resolve_touching_scout_skills
+from products.signals.backend.scout_experiments import ScoutPromptSection, experiment_prompt_text
 from products.signals.backend.scout_harness.skill_loader import resolve_skill_owner_user_uuids
 from products.signals.backend.signal_metadata import (
     SignalSourceReference,
@@ -117,6 +118,9 @@ from products.signals.backend.typed_report_links import (
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import SourceKind, TaskRunOptions, TaskSource
 from products.tasks.backend.facade.usage import task_run_usage_limited
+
+if TYPE_CHECKING:
+    from products.signals.backend.scout_experiments import ScoutExperimentResolution
 
 logger = structlog.get_logger(__name__)
 
@@ -374,6 +378,13 @@ def _superseded_pr_instruction(supersede: SupersedeDecision) -> str:
     )
 
 
+_IMPLEMENTATION_WRITING_STYLE = (
+    "Write everything you produce in Simplified Technical English, following the "
+    "`writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, "
+    "one idea per sentence.\n\n"
+)
+
+
 def _build_autostart_task_description(
     *,
     report_id: str,
@@ -384,6 +395,7 @@ def _build_autostart_task_description(
     source_references: list[SignalSourceReference] | None = None,
     steering: ReportSteering = NO_STEERING,
     supersede: SupersedeDecision = NO_SUPERSEDE,
+    scout_experiments: ScoutExperimentResolution | None = None,
 ) -> str:
     priority_line = f"Priority: {priority.priority.value}\nReason: {priority.explanation}\n\n" if priority else ""
     report_link = build_report_url(team_id, report_id, ReportLinkSource.TASK)
@@ -401,6 +413,13 @@ def _build_autostart_task_description(
     )
     footer_source_refs = f", addressing {source_links}" if source_links else ""
     steering_section = f"{steering.section}\n\n" if steering.section else ""
+    writing_style = experiment_prompt_text(
+        scout_experiments,
+        ScoutPromptSection.IMPLEMENTATION_WRITING_STYLE,
+        default=_IMPLEMENTATION_WRITING_STYLE.rstrip("\n"),
+    )
+    default_style = _IMPLEMENTATION_WRITING_STYLE if writing_style is None else ""
+    variant_style_block = f"\n\n{writing_style}" if writing_style else ""
     return (
         f"{summary}\n\n"
         f"{priority_line}"
@@ -444,9 +463,7 @@ def _build_autostart_task_description(
         "the scaffolding a first draft accumulates, and any comment that only narrates the code. Only "
         "remove, never widen the change, and rerun the tests if you removed anything. If you are told "
         "the run is short on budget or time, skip this polish pass: the pushed branch is what matters.\n\n"
-        "Write everything you produce in Simplified Technical English, following the "
-        "`writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, "
-        "one idea per sentence.\n\n"
+        f"{default_style}"
         f"{_PR_DESCRIPTION_FORM_RULES}"
         f"{source_reference_instruction}"
         "When opening the PR, include this report link in the description footer, "
@@ -454,6 +471,7 @@ def _build_autostart_task_description(
         f"from [this inbox report]({report_link}){footer_source_refs}.' - "
         "so the human reviewer can jump straight to it."
         f"{_superseded_pr_instruction(supersede)}"
+        f"{variant_style_block}"
     )
 
 

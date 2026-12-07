@@ -41,6 +41,7 @@ export function PluginImage({
         } else if (url?.includes('github.com')) {
             const { user, repo, path } = parseGithubRepoURL(url)
 
+            // oxlint-disable-next-line react-doctor/rerender-functional-setstate
             setState({
                 ...state,
                 image: `https://raw.githubusercontent.com/${user}/${repo}/${path || 'main'}/logo.png`,

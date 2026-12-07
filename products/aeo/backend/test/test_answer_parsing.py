@@ -1,17 +1,24 @@
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 from unittest.mock import MagicMock, patch
 
-import requests
+from django.test import override_settings
 
+import requests
+import responses
+
+from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL
 from posthog.llm.gateway_client import AIGatewayConfig
 
 from products.aeo.backend.check_brands import BrandMatcher, brand_identity
+from products.aeo.backend.dataforseo import ENDPOINTS, build_engine
 from products.aeo.backend.engines import (
     CitationEngine,
     ClaudeWebSearchEngine,
@@ -34,6 +41,7 @@ BRAND_IDS = {name: uuid.uuid5(uuid.NAMESPACE_DNS, domain) for name, (domain, _) 
 ENGINES: dict[str, Callable[[], CitationEngine]] = {
     "claude-web-search": ClaudeWebSearchEngine,
     "openai-web-search": OpenAIWebSearchEngine,
+    **{engine: partial(build_engine, engine) for engine in ENDPOINTS},
 }
 
 
@@ -48,6 +56,31 @@ def _answering(body: dict[str, Any]):
         return response
 
     return post
+
+
+@contextmanager
+def _answering_from_dataforseo(engine: str, body: dict[str, Any]) -> Iterator[None]:
+    with (
+        override_settings(
+            DATAFORSEO_LOGIN="login",
+            DATAFORSEO_PASSWORD="password",
+            DATAFORSEO_EGRESS_PER_MINUTE_BUDGET=1_000_000,
+            DATAFORSEO_EGRESS_HOURLY_BUDGET=1_000_000,
+        ),
+        responses.RequestsMock() as dataforseo,
+    ):
+        dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[engine].path}", json=body)
+        yield
+
+
+@contextmanager
+def _answering_from_the_gateway(body: dict[str, Any]) -> Iterator[None]:
+    with (
+        patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY),
+        patch("products.aeo.backend.engines.GATEWAY_BACKOFF", MagicMock()),
+        patch("products.aeo.backend.engines.requests.Session.post", _answering(body)),
+    ):
+        yield
 
 
 def _brand_rows(fields: dict[str, Any]) -> list[dict[str, Any]]:
@@ -75,12 +108,16 @@ def _brand_rows(fields: dict[str, Any]) -> list[dict[str, Any]]:
 def test_recorded_answers_parse_into_the_stored_check_and_brand_rows(fixture: Path) -> None:
     case = json.loads(fixture.read_text())
     expected = case["expected"]
-    with (
-        patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY),
-        patch("products.aeo.backend.engines.GATEWAY_BACKOFF", MagicMock()),
-        patch("products.aeo.backend.engines.requests.Session.post", _answering(case["body"])),
-    ):
-        check = ENGINES[case["engine"]]().run(case["prompt"], trace_id="trace-fixture", custom_properties={})
+    engine = case["engine"]
+    answering = (
+        _answering_from_dataforseo(engine, case["body"])
+        if engine in ENDPOINTS
+        else _answering_from_the_gateway(case["body"])
+    )
+    with answering:
+        check = ENGINES[engine]().run(
+            case["prompt"], trace_id="trace-fixture", custom_properties={"team_id": str(uuid.uuid4())}
+        )
 
     fields = build_check_fields(
         check=check,

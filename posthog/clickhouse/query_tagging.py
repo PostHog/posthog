@@ -119,6 +119,7 @@ class Feature(StrEnum):
     DATA_DELETION = "data_deletion"
     DATA_QUALITY_CHECK = "data_quality_check"  # one data quality check assertion against its subject
     BATCH_RUN_OUTCOME = "batch_run_outcome"  # a workflow batch run checks whether its sends errored
+    AB_TEST_AUTOSHIP = "ab_test_autoship"  # the hourly job that judges workflow A/B tests and ships their winners
     MESSAGING_FAILURE_NOTICES = "messaging_failure_notices"  # the sweep for workflows whose runs keep failing
     ENRICHMENT = "enrichment"  # background tasks that derive/sync data (not customer-facing)
     EVENT_FILTERS = "event_filters"
@@ -429,6 +430,9 @@ class QueryTags(BaseModel):
     api_key_label: Optional[str] = None
     org_id: Optional[uuid.UUID] = None
     product: Optional[Product | ProductKey] = None
+    # True when `product` came from client input: a query's productKey or its scene. Such a product
+    # is attribution only, so sync_execute must not route a ClickHouse user from it.
+    product_from_client: Optional[bool] = None
 
     # at this moment: request for HTTP request, celery, dagster and temporal are used, please don't use others.
     kind: Optional[str] = None
@@ -680,7 +684,9 @@ class QueryTags(BaseModel):
 
         return None if value is None else ClickHouseUser(value).value
 
-    def update(self, **kwargs):
+    def update(self, **kwargs) -> None:
+        if "product" in kwargs and "product_from_client" not in kwargs:
+            kwargs["product_from_client"] = None
         for field, value in kwargs.items():
             setattr(self, field, value)
 
@@ -828,9 +834,10 @@ def reset_query_tags():
     query_tags.set(create_base_tags())
 
 
-def _apply_fallback_tags(tags: QueryTags, mapped: FallbackTags) -> None:
+def _apply_fallback_tags(tags: QueryTags, mapped: FallbackTags, *, from_client: bool) -> None:
     if tags.product is None and "product" in mapped:
         tags.product = mapped["product"]
+        tags.product_from_client = True if from_client else None
     if tags.feature is None and "feature" in mapped:
         tags.feature = mapped["feature"]
 
@@ -895,7 +902,7 @@ def _query_structure_fallback_tags(query: object, max_depth: int = 16) -> Fallba
 def add_fallback_query_tags(tags: QueryTags) -> None:
     """Order: scene → kind → query structure → hogql features (HogQLQuery only) → mcp source. Never overrides set values."""
     if tags.scene and (scene_mapped := SCENE_TO_TAGS.get(tags.scene)) is not None:
-        _apply_fallback_tags(tags, scene_mapped)
+        _apply_fallback_tags(tags, scene_mapped, from_client=True)
 
     if tags.product is None and tags.query_type:
         try:
@@ -903,11 +910,11 @@ def add_fallback_query_tags(tags: QueryTags) -> None:
         except ValueError:
             kind = None
         if kind is not None and (kind_mapped := kind_fallback_tags(kind)) is not None:
-            _apply_fallback_tags(tags, kind_mapped)
+            _apply_fallback_tags(tags, kind_mapped, from_client=False)
 
     if tags.product is None and tags.query is not None:
         if (query_mapped := _query_structure_fallback_tags(tags.query)) is not None:
-            _apply_fallback_tags(tags, query_mapped)
+            _apply_fallback_tags(tags, query_mapped, from_client=False)
 
     if (
         tags.product is None
@@ -923,7 +930,9 @@ def add_fallback_query_tags(tags: QueryTags) -> None:
             None,
         )
         if features_mapped is not None:
-            _apply_fallback_tags(tags, features_mapped)
+            # Not marked as client input: in a Temporal job the HogQL is server code, and the
+            # LLM analytics user route depends on this fallback there.
+            _apply_fallback_tags(tags, features_mapped, from_client=False)
 
     from posthog.event_usage import EventSource
 

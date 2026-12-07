@@ -954,6 +954,41 @@ class TestSignalReportListAPI(APIBaseTest):
         row = next(r for r in self.client.get(self._list_url()).json()["results"] if r["id"] == str(step.id))
         assert row["plan"] is None
 
+    def test_open_checks_show_on_the_detail_and_not_in_the_list(self):
+        report = self._create_report()
+        other_report = self._create_report()
+        checks = {}
+        for title, status_, target in [
+            ("Pending check", SignalReportCheck.Status.PENDING, report),
+            ("Active check", SignalReportCheck.Status.ACTIVE, report),
+            ("Passed check", SignalReportCheck.Status.PASSED, report),
+            ("Other report's check", SignalReportCheck.Status.ACTIVE, other_report),
+        ]:
+            checks[title] = SignalReportCheck.objects.for_team(self.team.id).create(
+                team_id=self.team.id,
+                report=target,
+                title=title,
+                kind=SignalReportCheck.Kind.METRIC_THRESHOLD,
+                config={"metric_id": "errors", "comparison": {"operator": "lte", "value": 70}},
+                soak_minutes=1440,
+                status=status_,
+                next_run_at=timezone.now() + timedelta(hours=6),
+                expires_at=timezone.now() + timedelta(days=30),
+            )
+
+        detail = self.client.get(f"/api/projects/{self.team.id}/signals/reports/{report.id}/").json()
+        assert detail["open_checks"] == [
+            {
+                "id": str(checks[title].id),
+                "title": title,
+                "kind": "metric_threshold",
+                "status": status_,
+            }
+            for title, status_ in [("Active check", "active"), ("Pending check", "pending")]
+        ]
+        row = next(r for r in self.client.get(self._list_url()).json()["results"] if r["id"] == str(report.id))
+        assert row["open_checks"] is None
+
     def _link(self, source: SignalReport, target: SignalReport, kind: ReportLinkKind) -> None:
         SignalReportArtefact.add_log(
             team_id=self.team.id,

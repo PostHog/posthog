@@ -22,11 +22,12 @@ from products.replay_vision.backend.embeddings import (
     EMBEDDING_PRODUCT,
     OBSERVATION_EMBEDDING_MODEL,
 )
-from products.replay_vision.backend.highlight_rank import RankRequest
+from products.replay_vision.backend.highlight_rank.rank_store import RankRequest
 from products.replay_vision.backend.highlight_rank_consumer import HighlightRankConsumer, parse_rank_request
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_rank import RankCategory, ReplayObservationRank
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.models.replay_scanner_semantics import ReplayScannerSemanticCenter
 from products.replay_vision.backend.tests.helpers import axis_anchors, set_rank, snapshot_for
 
 _HIGHLIGHT_RANK = "products.replay_vision.backend.highlight_rank"
@@ -98,16 +99,26 @@ class TestHighlightRankConsumer(BaseTest):
 
     @parameterized.expand(
         [
-            ("issue_row_gets_a_rank_and_a_feed_group", None, None, "ranked", RankCategory.FAILURE),
-            ("ranking_failure_leaves_no_rank", None, RuntimeError("cache down"), "failed", None),
-            ("redelivery_keeps_the_current_rank", "struggle", None, "already_ranked", RankCategory.STRUGGLE),
-            ("deleted_observation_is_skipped", None, None, "missing", None),
+            ("issue_row_gets_a_rank_and_a_feed_group", None, False, None, "ranked", RankCategory.FAILURE),
+            ("ranking_failure_leaves_no_rank", None, False, RuntimeError("cache down"), "failed", None),
+            # The rank and its group are both in place, so the redelivery never takes the scanner's centre lock.
+            ("redelivery_keeps_the_current_rank", "struggle", True, None, "already_ranked", RankCategory.STRUGGLE),
+            (
+                "redelivery_groups_a_rank_still_without_one",
+                "struggle",
+                False,
+                None,
+                "already_ranked",
+                RankCategory.STRUGGLE,
+            ),
+            ("deleted_observation_is_skipped", None, False, None, "missing", None),
         ]
     )
     def test_ranks_the_observation_in_a_result(
         self,
         _name: str,
         existing_category: str | None,
+        existing_group: bool,
         anchor_error: Exception | None,
         outcome: str,
         expected_category: int | None,
@@ -120,7 +131,7 @@ class TestHighlightRankConsumer(BaseTest):
             model=ScannerModel.GEMINI_3_8_FLASH,
         )
         observation = self._observation(scanner, "sess-new")
-        kept_group = uuid.uuid4()
+        kept_group = uuid.uuid4() if existing_group else None
         if existing_category:
             set_rank(observation, category=existing_category, contrast=0.2, group=kept_group)
         message = _result_message(team_id=self.team.id, observation_id=str(observation.id), scanner_id=str(scanner.id))
@@ -128,7 +139,10 @@ class TestHighlightRankConsumer(BaseTest):
             observation.delete()
 
         with (
-            patch(f"{_HIGHLIGHT_RANK}.anchor_vectors", AsyncMock(side_effect=anchor_error, return_value=self._ANCHORS)),
+            patch(
+                f"{_HIGHLIGHT_RANK}.classification.anchor_vectors",
+                AsyncMock(side_effect=anchor_error, return_value=self._ANCHORS),
+            ),
             patch(f"{_CONSUMER}._RETRY_WINDOW_S", 0),
             patch(f"{_CONSUMER}._ERROR_RETRY_WINDOW_S", 0),
             # It would close the connection that holds the test transaction.
@@ -144,7 +158,9 @@ class TestHighlightRankConsumer(BaseTest):
             return
         assert rank is not None
         assert rank.category == expected_category
-        assert rank.feed_group_id is not None and (rank.feed_group_id == kept_group) == bool(existing_category)
+        assert rank.feed_group_id is not None and (rank.feed_group_id == kept_group) == existing_group
+        took_centre = ReplayScannerSemanticCenter.objects.for_team(self.team.id).filter(scanner_id=scanner.id).exists()
+        assert took_centre is not existing_group
 
     @parameterized.expand(
         [
