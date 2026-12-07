@@ -43,7 +43,8 @@ const dashboard = {
 }
 
 describe('importPostHog', () => {
-    const { dashboard: board, report } = importPostHog(dashboard, [])
+    const convert = (input: unknown): ReturnType<typeof importPostHog> => importPostHog(input, [])
+    const { dashboard: board, report } = convert(dashboard)
     const tiles = board.tabs.flatMap((tab) => ('tiles' in tab ? tab.tiles : []))
     const byTitle = Object.fromEntries(
         tiles.map((tile) => [
@@ -87,17 +88,14 @@ describe('importPostHog', () => {
     })
 
     const grouped = (display: string): any =>
-        importPostHog(
-            {
-                name: 'Grouped',
-                customization: { group_display: display, groups: { main: { title: 'Main' } } },
-                tiles: [
-                    insightTile('Loose tile', trends(), { x: 0, y: 0, w: 6, h: 4 }),
-                    insightTile('Grouped tile', trends(), { x: 0, y: 4, w: 6, h: 5 }, { group_key: 'main' }),
-                ],
-            },
-            []
-        ).dashboard
+        convert({
+            name: 'Grouped',
+            customization: { group_display: display, groups: { main: { title: 'Main' } } },
+            tiles: [
+                insightTile('Loose tile', trends(), { x: 0, y: 0, w: 6, h: 4 }),
+                insightTile('Grouped tile', trends(), { x: 0, y: 4, w: 6, h: 5 }, { group_key: 'main' }),
+            ],
+        }).dashboard
 
     it('turns tile groups into tabs, each starting at the top', () => {
         const board = grouped('tabs')
@@ -120,12 +118,9 @@ describe('importPostHog', () => {
         ['data:text/html,x', null],
         ['java\tscript:alert(1)', null],
     ])('converts button %s to %s', (url, markdown) => {
-        const { dashboard: board } = importPostHog(
-            {
-                tiles: [{ button_tile: { url, text: 'Go <x> [y]' }, layouts: {} }],
-            },
-            []
-        )
+        const { dashboard: board } = convert({
+            tiles: [{ button_tile: { url, text: 'Go <x> [y]' }, layouts: {} }],
+        })
         const panel = (board.tabs[0] as any).tiles[0].panel
         if (markdown) {
             expect(panel.config.text).toBe(markdown)
@@ -135,12 +130,9 @@ describe('importPostHog', () => {
     })
 
     it('leaves out deleted tiles', () => {
-        const { report } = importPostHog(
-            {
-                tiles: [insightTile('Kept', trends()), insightTile('Gone', trends(), undefined, { deleted: true })],
-            },
-            []
-        )
+        const { report } = convert({
+            tiles: [insightTile('Kept', trends()), insightTile('Gone', trends(), undefined, { deleted: true })],
+        })
         expect(report.tiles.map((tile) => tile.title)).toEqual(['Kept'])
     })
 
@@ -156,18 +148,15 @@ describe('importPostHog', () => {
         ['a trends scatter plot', trends('ScatterPlot'), null],
         ['a direct warehouse query', { kind: 'DataVisualizationNode', source: { ...hogql, connectionId: 'c' } }, null],
     ])('draws %s as a chart that can show it, or keeps it as a note', (_name, query, viz) => {
-        const { dashboard: board } = importPostHog({ tiles: [insightTile('Tile', query)] }, [])
+        const { dashboard: board } = convert({ tiles: [insightTile('Tile', query)] })
         const panel = (board.tabs[0] as any).tiles[0].panel
         expect(viz ? panel.config.viz : panel.type).toEqual(viz ?? 'markdown')
     })
 
     it('grows a tile to its chart type minimum size', () => {
-        const { dashboard: board } = importPostHog(
-            {
-                tiles: [insightTile('Small table', trends('ActionsTable'), { x: 0, y: 0, w: 2, h: 2 })],
-            },
-            []
-        )
+        const { dashboard: board } = convert({
+            tiles: [insightTile('Small table', trends('ActionsTable'), { x: 0, y: 0, w: 2, h: 2 })],
+        })
         expect((board.tabs[0] as any).tiles[0].place).toMatchObject({ w: 6, h: 10 })
     })
 
@@ -282,17 +271,30 @@ describe('importPostHog', () => {
         expect(board.filters?.slice(1)).toEqual([{ id: 'variable-v', type: 'variable', label: 'My variable', config }])
     })
 
+    it('finds a definition by code name when the dashboard saved another ID for it', () => {
+        const { dashboard: board } = importPostHog({ variables: set(true), tiles: [] }, [
+            definition({ id: 'recreated', type: 'Boolean' }),
+        ])
+        expect(board.filters?.[1].config).toMatchObject({ source: 'custom', options: ['true', 'false'] })
+    })
+
+    it('makes one filter for two SQL variables that share a code name, and says so', () => {
+        const { dashboard: board, report } = convert({
+            variables: { ...set('a'), other: { variableId: 'other', code_name: 'v', value: 'b' } },
+            tiles: [],
+        })
+        expect(board.filters?.slice(1).map((filter) => filter.id)).toEqual(['variable-v'])
+        expect(report.notes.join(' ')).toContain("couldn't become a filter")
+    })
+
     it.each([
         ['a heading and body', '# Dashboards\r\n\r\nSome body', 6, '# Dashboards\n\nSome body', 5, 'Dashboards'],
         ['only a heading', '## Section', 6, '## Section', 3, 'Section'],
         ['more text than its v1 card showed', 'line\n'.repeat(40), 2, 'line\n'.repeat(40), 9, ''],
     ])('keeps a text card with %s as its text, sized to it', (_name, body, v1Rows, text, rows, title) => {
-        const { dashboard: board, report } = importPostHog(
-            {
-                tiles: [{ text: { body }, layouts: { sm: { x: 0, y: 0, w: 12, h: v1Rows } } }],
-            },
-            []
-        )
+        const { dashboard: board, report } = convert({
+            tiles: [{ text: { body }, layouts: { sm: { x: 0, y: 0, w: 12, h: v1Rows } } }],
+        })
         const tile = (board.tabs[0] as any).tiles[0]
         expect(tile.panel.title).toBeUndefined()
         expect(tile.panel.config.text).toBe(text)

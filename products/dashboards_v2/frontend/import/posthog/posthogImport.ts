@@ -242,70 +242,70 @@ export interface SqlVariableDefinition {
     values_query_connection_id?: string | null
 }
 
+/** A variable as a v1 dashboard or a tile's query saves it. `isNull` binds no value. */
+type SavedVariable = { variableId?: unknown; code_name?: unknown; value?: unknown; isNull?: unknown }
+
 /** `set` is the dashboard's own entry for the variable, and `saved` the entries of the tiles that name it. */
-type UsedVariable = { id: string; name: string; set?: Json; saved: Json[] }
+type UsedVariable = { id: string; name: string; set?: SavedVariable; saved: SavedVariable[] }
+
+function savedVariables(variables: unknown): { id: string; name: string; variable: SavedVariable }[] {
+    if (!variables || typeof variables !== 'object') {
+        return []
+    }
+    return Object.entries<SavedVariable | null>(variables as Record<string, SavedVariable | null>)
+        .map(([key, variable]) => ({
+            id: String(variable?.variableId ?? key),
+            name: String(variable?.code_name ?? ''),
+            variable: variable ?? {},
+        }))
+        .filter(({ name }) => name)
+}
 
 /** The SQL variables the dashboard sets or a tile's query names, as v1 lists them above the dashboard. */
 function usedVariables(root: Json): UsedVariable[] {
     const used = new Map<string, UsedVariable>()
-    const add = (id: string, variable: Json): UsedVariable | undefined => {
-        const name = String(variable?.code_name ?? '')
-        if (!name) {
-            return undefined
-        }
-        const entry = used.get(id) ?? { id, name, saved: [] }
-        used.set(id, entry)
-        return entry
+    const entry = (id: string, name: string): UsedVariable => {
+        const found = used.get(id) ?? { id, name, saved: [] }
+        used.set(id, found)
+        return found
     }
-    const set = root.variables && typeof root.variables === 'object' ? root.variables : {}
-    for (const [id, variable] of Object.entries<Json>(set)) {
-        const entry = add(String(variable?.variableId ?? id), variable)
-        if (entry) {
-            entry.set = variable
-        }
+    for (const { id, name, variable } of savedVariables(root.variables)) {
+        entry(id, name).set = variable
     }
     for (const tile of root.tiles) {
         const node = insightSource(tile?.insight?.query)
-        if (typeof node?.query !== 'string' || !node.variables || typeof node.variables !== 'object') {
+        if (typeof node?.query !== 'string') {
             continue
         }
-        for (const [id, variable] of Object.entries<Json>(node.variables)) {
-            if (refersTo(node.query, String(variable?.code_name ?? ''))) {
-                add(String(variable?.variableId ?? id), variable)?.saved.push(variable)
+        for (const { id, name, variable } of savedVariables(node.variables)) {
+            if (refersTo(node.query, name)) {
+                entry(id, name).saved.push(variable)
             }
         }
     }
     return [...used.values()]
 }
 
-/** A saved value as the text a board filter holds. A list option can be saved as `{ value, label }`. */
-function asText(raw: Json): string {
-    return String(raw && typeof raw === 'object' ? (raw.value ?? raw.label) : raw)
-}
-
-/** A definition's options or default as text, where an empty string means none. */
-function variableValues(raw: unknown): string[] {
-    if (Array.isArray(raw)) {
-        return raw.map(asText)
+/** Saved values as the text a board filter holds, or undefined for none. A list option can be `{ value, label }`. */
+function texts(raw: unknown): string[] | undefined {
+    if (raw === undefined || raw === null) {
+        return undefined
     }
-    return raw === undefined || raw === null || raw === '' ? [] : [asText(raw)]
+    return (Array.isArray(raw) ? raw : [raw]).map((item: Json) =>
+        String(item && typeof item === 'object' ? (item.value ?? item.label) : item)
+    )
 }
 
 /** What a dashboard's or a tile's entry binds, or undefined when it leaves the variable to its default. */
-function savedValues(entry: Json): string[] | undefined {
-    if (entry.isNull) {
-        return []
-    }
-    if (entry.value === undefined || entry.value === null) {
-        return undefined
-    }
-    return Array.isArray(entry.value) ? entry.value.map(asText) : [asText(entry.value)]
+function savedValues(entry: SavedVariable): string[] | undefined {
+    return entry.isNull ? [] : texts(entry.value)
 }
 
 /** The value a variable starts with: the dashboard's, or else the one its tiles were saved with, or else its default. */
 function startingValues({ set, saved }: UsedVariable, definition: SqlVariableDefinition | undefined): string[] {
-    const defaults = variableValues(definition?.default_value)
-    if (set && typeof set === 'object' && ('value' in set || set.isNull)) {
+    // An empty default means none, where an empty text a dashboard or a tile saved is a value.
+    const defaults = (texts(definition?.default_value) ?? []).filter(Boolean)
+    if (set && ('value' in set || set.isNull)) {
         return savedValues(set) ?? defaults
     }
     const perTile = saved.map((entry) => savedValues(entry) ?? defaults)
@@ -327,14 +327,13 @@ function variableSource(
     if (definition?.type !== 'List') {
         return {}
     }
-    const multi = definition.is_multi ? { multi: true } : {}
     // The board runs an options query against PostHog, so one on a warehouse connection keeps its fixed list.
     if (definition.values_query && !definition.values_query_connection_id) {
-        return { source: 'query', query: definition.values_query, ...multi }
+        return { source: 'query', query: definition.values_query }
     }
     // A value saved before the list was edited stays an option, so a viewer can pick it again.
-    const options = [...new Set([...variableValues(definition.values), ...values])].filter(Boolean)
-    return options.length > 0 ? { source: 'custom', options, ...multi } : multi
+    const options = [...new Set([...(texts(definition.values) ?? []), ...values])].filter(Boolean)
+    return options.length > 0 ? { source: 'custom', options } : {}
 }
 
 // TODO(2026-12-07): a converted SQL tile still declares its variables by ID, so it needs the project's stored SQL
@@ -362,11 +361,12 @@ function variableFilters(
         if (problem) {
             report.note(`The SQL variable ${inline(name)} couldn't become a filter, so queries use its saved value.`)
         } else {
+            const multi = values.length > 1 || (definition?.type === 'List' && definition.is_multi)
             const config: VariableFilterConfig = {
                 name,
                 source: 'textbox',
-                ...(values.length > 1 ? { multi: true } : {}),
                 ...variableSource(definition, values),
+                ...(multi ? { multi: true } : {}),
                 ...(values.length > 0 ? { default: { values } } : {}),
             }
             filters.push({
