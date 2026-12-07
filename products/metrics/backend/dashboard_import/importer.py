@@ -303,6 +303,8 @@ class DashboardImporter:
         self._check_allowed()
         source: ImportSource = "grafana" if request.source == DashboardImportSource.GRAFANA else "screenshot"
         spec = self._parse_grafana(request.grafana_json) if source == "grafana" else None
+        if source == "screenshot":
+            self._check_import_limit()
         image = self._prepare_image(request.image) if source == "screenshot" else None
         promql = promql_available(self._team, self._user)
         catalog = MetricCatalog.load(self._team)
@@ -344,6 +346,7 @@ class DashboardImporter:
             self.capture_finished(state, result, path="direct", background=False)
             return _status_from_result(import_id=None, state=state, result=result)
 
+        self._check_import_limit()
         files = self._upload_inputs(
             source=source,
             brief=build_brief(
@@ -663,17 +666,7 @@ class DashboardImporter:
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                 [f"metrics_dashboard_import:{self._team.id}"],
             )
-        if not self._has_unlimited_imports():
-            used = tasks_facade.origin_task_count_since(
-                team_id=self._team.id,
-                origin_product=tasks_facade.TaskOriginProduct.METRICS_IMPORT,
-                since=timezone.now() - FREE_AGENT_IMPORTS_WINDOW,
-            )
-            if used >= FREE_AGENT_IMPORTS_PER_DAY:
-                raise DashboardImportLimitReached(
-                    f"This project used its {FREE_AGENT_IMPORTS_PER_DAY} free dashboard imports for the last 24 hours. "
-                    "Try again later. Organizations on the Teams or Enterprise plan have no limit."
-                )
+        self._check_import_limit()
         running = tasks_facade.owner_origin_open_task_ids(
             team_id=self._team.id,
             created_by_id=self._user.id,
@@ -682,6 +675,20 @@ class DashboardImporter:
         if len(running) >= MAX_RUNNING_IMPORTS:
             raise DashboardImportInProgress(
                 f"You have {MAX_RUNNING_IMPORTS} imports that are running. Wait for one of them to finish."
+            )
+
+    def _check_import_limit(self) -> None:
+        if self._has_unlimited_imports():
+            return
+        used = tasks_facade.origin_task_count_since(
+            team_id=self._team.id,
+            origin_product=tasks_facade.TaskOriginProduct.METRICS_IMPORT,
+            since=timezone.now() - FREE_AGENT_IMPORTS_WINDOW,
+        )
+        if used >= FREE_AGENT_IMPORTS_PER_DAY:
+            raise DashboardImportLimitReached(
+                f"This project used its {FREE_AGENT_IMPORTS_PER_DAY} free dashboard imports for the last 24 hours. "
+                "Try again later. Organizations on the Teams or Enterprise plan have no limit."
             )
 
     def _has_unlimited_imports(self) -> bool:
