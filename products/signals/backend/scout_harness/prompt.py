@@ -25,6 +25,7 @@ from products.signals.backend.report_metrics import (
     MAX_REPORT_METRICS,
 )
 from products.signals.backend.report_prompts import suggested_prompts_guidance
+from products.signals.backend.scout_experiments import SCOUT_EXPERIMENTS, ScoutPromptSection, experiment_prompt_text
 from products.signals.backend.scout_harness.limits import (
     MAX_PRECHECK_ROWS_BYTES,
     QUEUED_TRIGGER_NO_NOTE_LINE,
@@ -54,6 +55,7 @@ SUGGESTED_SOURCE_PRODUCTS = ", ".join(f"`{product.value}`" for product in Sugges
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from products.signals.backend.scout_experiments import ScoutExperimentResolution
     from products.signals.backend.scout_harness.tools.scratchpad import ScratchpadCounts
 
 
@@ -97,6 +99,11 @@ _RENDERED_IMPORTS: dict[str, object] = {
     "MAX_LIVE_METRIC_QUERY_SERIES": MAX_LIVE_METRIC_QUERY_SERIES,
     "MAX_LIVE_METRIC_WINDOW_DAYS": MAX_LIVE_METRIC_WINDOW_DAYS,
     "MAX_METRIC_SERIES_POINTS": MAX_METRIC_SERIES_POINTS,
+    "REPORT_WRITING_STYLE_VARIANTS": [
+        (experiment.flag_key, sorted(experiment.prompt_sections[ScoutPromptSection.REPORT_WRITING_STYLE].items()))
+        for experiment in SCOUT_EXPERIMENTS
+        if ScoutPromptSection.REPORT_WRITING_STYLE in experiment.prompt_sections
+    ],
     "SANDBOX_REPOSITORIES_ROOT": SANDBOX_REPOSITORIES_ROOT,
     "MAX_REPORT_CHARTS": MAX_REPORT_CHARTS,
     "MAX_REPORT_METRICS": MAX_REPORT_METRICS,
@@ -840,14 +847,18 @@ def _github_evidence_section(*, can_emit: bool, strict_reviewer_selection: bool 
     return f"{_GITHUB_EVIDENCE_HEAD}{intro}{_GITHUB_IN_FLIGHT}{clause}{roster}{_GITHUB_EVIDENCE_TAIL}"
 
 
+_REPORT_WRITING_STYLE = (
+    "- **Style:** write the title and summary in Simplified Technical English, following the "
+    "`writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, one idea per sentence.\n"
+)
+
 _WRITING_REPORT = f"""# Writing the report
 
 A report you author renders in the inbox like any pipeline report: `title` is the headline, `summary` is the body, and each `evidence` item becomes a bound signal backing the report.
 
 - **Title:** one tight headline naming the issue and the entity it affects.
 - **Summary:** front-load the verdict and structure the body per *Writing the summary* below.
-- **Style:** write the title and summary in Simplified Technical English, following the `writing-simplified-technical-english` skill: one meaning per word, active voice, simple tenses, one idea per sentence.
-- **Evidence:** concrete observations (`description` + a stable `source_id`). These are the report's backbone and what the safety judge, and any later research, reasons over. At least one is required.
+{_REPORT_WRITING_STYLE}- **Evidence:** concrete observations (`description` + a stable `source_id`). These are the report's backbone and what the safety judge, and any later research, reasons over. At least one is required.
 - **Charts:** when the finding rests on data moving, attach the chart that shows it and place it from the summary, per *Attaching charts* below.
 - **Actionability:** set `actionability` honestly, against the criteria below. `immediately_actionable` surfaces as READY, `requires_human_input` as PENDING_INPUT, `not_actionable` is suppressed. The safety judge can suppress regardless, so don't inflate it.
 - **Already addressed:** set `already_addressed` when the fix has landed *or* is already in flight: an open pull request, a recently active branch, or an assigned / in-progress issue or agent task covering the same problem. An immediately-actionable report can open a draft PR on its own, so leaving this `false` on work someone already has going produces a competing PR the team has to throw away. Say what you found in `actionability_explanation` and keep filing the report: a team wants to know the issue is real and being handled, it just must not be worked twice.
@@ -1409,6 +1420,7 @@ def _report_tail_sections(
     can_emit: bool,
     can_edit: bool,
     followup_section: str,
+    writing_report: str,
     github_read_access: bool = False,
     business_knowledge_maintained: bool = False,
     strict_reviewer_selection: bool = False,
@@ -1442,7 +1454,7 @@ def _report_tail_sections(
             _REPORT_SCRATCHPAD_POINTER,
             reviewers_section,
             *github_sections,
-            _WRITING_REPORT,
+            writing_report,
             _REPORT_METRICS,
             _REPORT_CHARTS,
             _REPORT_SUGGESTED_PROMPTS,
@@ -1456,7 +1468,7 @@ def _report_tail_sections(
             _REPORT_SCRATCHPAD_POINTER,
             reviewers_section,
             *github_sections,
-            _WRITING_REPORT,
+            writing_report,
             _REPORT_METRICS,
             _REPORT_CHARTS,
             _REPORT_SUGGESTED_PROMPTS,
@@ -1914,6 +1926,7 @@ def build_run_prompt(
     report_tags_in_use: Sequence[str] | None = None,
     strict_reviewer_selection: bool = False,
     inbox_reports_search_available: bool = False,
+    scout_experiments: ScoutExperimentResolution | None = None,
 ) -> str:
     """Render the opening prompt for one scout run.
 
@@ -2051,12 +2064,22 @@ def build_run_prompt(
     structured_output_section = _structured_output_section(structured_output_schema)
     write_access_section = _write_access_section(write_scopes or [])
     checkout_section = _checkout_section(repositories or [])
+    writing_style = (
+        experiment_prompt_text(
+            scout_experiments, ScoutPromptSection.REPORT_WRITING_STYLE, default=_REPORT_WRITING_STYLE.rstrip("\n")
+        )
+        if can_emit_report and not is_private_trial
+        else None
+    )
     if report_channel:
         intro = _report_intro(can_emit=can_emit_report, can_edit=can_edit_report)
         sections = _report_tail_sections(
             can_emit=can_emit_report,
             can_edit=can_edit_report,
             followup_section=followup_section,
+            writing_report=_WRITING_REPORT
+            if writing_style is None
+            else _WRITING_REPORT.replace(_REPORT_WRITING_STYLE, ""),
             github_read_access=github_read_access,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
@@ -2125,6 +2148,7 @@ def build_run_prompt(
             run_identity,
             _own_scratchpad_section(own_scratchpad, is_private_trial=is_private_trial),
             _precheck_result_section(precheck_rows),
+            writing_style,
             # Last, because it is the most per-run value in the prompt.
             run_note_section,
         )
