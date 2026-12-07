@@ -5787,7 +5787,7 @@ Note: Finnworlds publishes no machine-readable spec; the resource list was read 
 
 ## Fintoc — gaps
 
-Today (16): `accounts`, `business_account_movements`, `business_accounts`, `charges`, `checkout_sessions`, `customers`, `disputes`, `invoices`, `links`, `movements`, `payment_intents`, `payment_methods`, `refunds`, `subscriptions`, `transfer_batches`, `transfers`
+Today (22): `accounts`, `business_account_movements`, `business_accounts`, `charges`, `checkout_sessions`, `customers`, `disputes`, `entities`, `events`, `fiscal_invoices`, `invoices`, `links`, `movements`, `payment_intents`, `payment_links`, `payment_methods`, `refunds`, `subscriptions`, `tax_returns`, `tax_statements`, `transfer_batches`, `transfers`
 
 Diffed against: <https://docs.fintoc.com/_llms/v2026-02-01/en/api-reference.txt>
 
@@ -5795,12 +5795,12 @@ Diffed against: <https://docs.fintoc.com/_llms/v2026-02-01/en/api-reference.txt>
 - [x] `Payment methods (GET /v2/payment_methods)` — resolve payment_method IDs on subscriptions and compare recurring payment instruments and mandate status (high)
 - [x] `Business account movements (GET /v2/accounts/{account_id}/movements)` — reconcile transfer activity and business account balances with the complete account ledger (high)
 - [x] `Disputes (GET /v1/disputes)` — measure disputed payment amounts, outcomes, and revenue losses (high)
-- [ ] `Events (GET /v2/events)` — analyze payment, subscription, invoice, and transfer state changes over time (medium)
+- [x] `Events (GET /v2/events)` — analyze payment, subscription, invoice, and transfer state changes over time (medium)
 - [ ] `Account numbers (GET /v2/account_numbers)` — analyze virtual collection accounts, including accounts without transfers and their recent activity (medium)
 - [ ] `Payout resources (GET /v1/payouts/{id}/resources)` — connect settlement payouts to the payments, charges, and refunds they include (medium)
-- [ ] `Entities (GET /v2/entities)` — group business accounts and transfer activity by legal account holder (medium)
-- [ ] `Fiscal invoices and tax filings (GET /v1/invoices; GET /v1/tax_returns; GET /v1/tax_statements)` — analyze fiscal sales records and tax filings separately from recurring payment invoices (medium)
-- [ ] `Payment links (GET /v1/payment_links)` — track requested payment amounts, link status, and collection activity across payment links (medium)
+- [x] `Entities (GET /v2/entities)` — group business accounts and transfer activity by legal account holder (medium)
+- [x] `Fiscal invoices and tax filings (GET /v1/invoices; GET /v1/tax_returns; GET /v1/tax_statements)` — analyze fiscal sales records and tax filings separately from recurring payment invoices (medium)
+- [x] `Payment links (GET /v1/payment_links)` — track requested payment amounts, link status, and collection activity across payment links (medium)
 - [x] `Transfer batches (GET /v2/transfer_batches)` — group outbound transfers by the Dashboard approval batch and track batch status and settled amounts (medium)
 
 Note: The versioned vendor index and linked pages supplied embedded OpenAPI operations and object fields. Current accounts and movements use v1 open banking routes; business accounts and fiscal invoices are separate resources. Movement and payout reads require parent IDs; fiscal records require suitable link tokens and represent three grouped operations. Webhook configuration, token refresh, and uploads are excluded; source webhook updates do not create an event history table.
