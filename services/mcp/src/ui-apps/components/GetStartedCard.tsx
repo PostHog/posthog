@@ -238,8 +238,8 @@ export function GetStartedCard({
     }
 
     const captions: Partial<Record<CardAction, string>> = {
-        copy_hog_prompt: "Paste it into a coding agent, like Claude Code, in your app's folder.",
-        copy_snippet: "Paste it into your website's <head>.",
+        copy_hog_prompt: "Paste the setup prompt into a coding agent, like Claude Code, in your app's folder.",
+        copy_snippet: "Paste the snippet into your website's <head>.",
     }
 
     const actionButton = (action: CardAction, emphasis: Emphasis): ReactNode => {
@@ -377,15 +377,19 @@ export function GetStartedCard({
                         Other ways to install
                     </CollapsibleTrigger>
                     <CollapsibleContent>
-                        <div className="grid grid-cols-[auto_auto] items-center gap-x-3 gap-y-2 pt-2 text-left">
-                            {others.map((action) => (
-                                <Fragment key={action}>
-                                    <div className="justify-self-end">{actionButton(action, 'other')}</div>
-                                    <Text size="xs" variant="muted" render={<span />}>
+                        <div className="flex flex-col items-center gap-1.5 pt-2">
+                            <div className="flex flex-wrap items-center justify-center gap-2">
+                                {others.map((action) => (
+                                    <Fragment key={action}>{actionButton(action, 'other')}</Fragment>
+                                ))}
+                            </div>
+                            {others.map((action) =>
+                                captions[action] ? (
+                                    <Text key={action} size="xs" variant="muted" render={<span />}>
                                         {captions[action]}
                                     </Text>
-                                </Fragment>
-                            ))}
+                                ) : null
+                            )}
                         </div>
                     </CollapsibleContent>
                 </Collapsible>
