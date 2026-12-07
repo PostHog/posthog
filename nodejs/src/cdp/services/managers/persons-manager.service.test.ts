@@ -57,7 +57,11 @@ function createTestPersonHogPersonReadRepository(
     const shedIfAtCapacity = (): void => {
         if (shed < shedCalls) {
             shed++
-            throw new ConnectError('Server at capacity', Code.Unavailable)
+            throw new ConnectError(
+                'Server at capacity',
+                Code.Unavailable,
+                new Headers({ 'x-not-applied': 'load_shed' })
+            )
         }
     }
     const transport = createRouterTransport(({ service }) => {
