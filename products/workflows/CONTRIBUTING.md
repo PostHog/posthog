@@ -3,7 +3,7 @@
 This product is designed so other teams can add their own workflow trigger types, action nodes, and any backend functionality that those nodes need.
 
 Before you open a PR, read [REVIEW.md](REVIEW.md). It lists the problems that reviewers catch most often in this code.
-To prove a change on a running local stack, follow the [`verifying-workflows`](../../.agents/skills/verifying-workflows/SKILL.md) skill. Its feature map lists each Workflows feature and how to drive it.
+To see which Workflows features a change reaches, read the [`verifying-workflows`](../../.agents/skills/verifying-workflows/SKILL.md) skill. Its feature map lists each feature with its surfaces, code paths and known traps.
 
 At a high level:
 
