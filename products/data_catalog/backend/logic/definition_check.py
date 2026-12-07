@@ -264,8 +264,11 @@ def check_definition(
         # A metric is plain SQL, so a definition that would run a query runner during resolution fails unresolved.
         if _expands_a_query_tag(query, database, tag_sources or QueryTagSources()):
             return DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryTag")
-        # The run applies the team's modifiers, which can inline a cohort, so the resolution applies them too.
-        modifiers = create_default_modifiers_for_team(team)
+        # The run applies the team's modifiers, which can inline a cohort, so the resolution applies them too. On-demand
+        # preaggregation is off, because it writes intermediate results with its own settings, outside the check's limits.
+        modifiers = create_default_modifiers_for_team(team).model_copy(
+            update={"usePreaggregatedIntermediateResults": False}
+        )
         # The resolution that saving a metric uses. It raises for an unknown table or column. It also expands the saved
         # views and the saved expressions that the definition reads, and their bodies can hold a call to a model.
         resolved = prepare_ast_for_printing(

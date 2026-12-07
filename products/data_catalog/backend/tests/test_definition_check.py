@@ -205,12 +205,18 @@ class TestCheckDefinitions(BaseTest):
 
     def test_the_check_runs_offline_with_the_time_limit_of_a_person_and_a_byte_limit(self) -> None:
         definitions = {"pro": "SELECT count() FROM events WHERE event = 'a'", "team": "SELECT count() FROM events"}
+        self.team.modifiers = {"usePreaggregatedIntermediateResults": True}
+        self.team.save(update_fields=["modifiers"])
 
         checks, runs, heartbeats = self._check(definitions)
 
         assert checks == {name: DefinitionCheck(outcome=CheckOutcome.PASSED) for name in definitions}
         run = runs[0]
-        assert (run["workload"], run["team"]) == (Workload.OFFLINE, self.team)
+        assert (run["workload"], run["team"], run["modifiers"].usePreaggregatedIntermediateResults) == (
+            Workload.OFFLINE,
+            self.team,
+            False,
+        )
         assert (
             run["settings"].max_execution_time,
             run["settings"].timeout_overflow_mode,
