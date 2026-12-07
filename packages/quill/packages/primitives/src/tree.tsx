@@ -68,7 +68,6 @@ interface FlatRow<T extends TreeNode> {
 
 const TYPEAHEAD_TIMEOUT_MS = 500
 
-/** Whether the row a part renders in holds the tree's tab stop. */
 const TreeRowFocusedContext = React.createContext(true)
 
 function isBranchNode(node: TreeNode): boolean {
@@ -171,7 +170,6 @@ function TreeInner<T extends TreeNode>(
               : (rows[0]?.node.id ?? null)
     const focusedIndex = focusedId !== null ? (indexById.get(focusedId) ?? -1) : -1
 
-    // Each row's parent as last rendered, so a row that disappears can hand focus to its nearest visible ancestor.
     const parentById = React.useRef(new Map<string, string | null>())
     const focusWithin = React.useRef(false)
 
@@ -678,7 +676,6 @@ const stopPropagation = (event: React.SyntheticEvent): void => event.stopPropaga
 
 const TABBABLE = 'a[href], button, input, select, textarea, [tabindex]'
 
-/** Takes an action out of the tab order, keeping its own tabindex to restore later. */
 function removeTabStop(element: HTMLElement): void {
     if (element.dataset.treeActionTabindex === undefined) {
         element.dataset.treeActionTabindex = element.getAttribute('tabindex') ?? ''

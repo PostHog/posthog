@@ -110,7 +110,6 @@ function VariableValueRow({
     return (
         <div className="group/variable flex items-center gap-1 rounded-sm pe-1 hover:bg-fill-hover has-[[data-popup-open]]:bg-fill-hover">
             {variable.type === 'List' ? (
-                // The list picker brings its own trigger, so the row shows it under the heading instead of a popover.
                 <div className="flex min-w-0 flex-1 flex-col items-start gap-1 px-2 py-1.5">
                     <VariableRowHeading variable={variable} />
                     <QuillListVariableSelect variable={variable} onChange={onChange} />

@@ -148,8 +148,6 @@ export const sqlEditorLayoutLogic = kea<sqlEditorLayoutLogicType>([
                 resetLayout: () => null,
             },
         ],
-        // Whether the workspace is wide enough to dock the side panel. The workspace measures itself
-        // and reports it, so the actions below can tell which panel a request means.
         inspectorDocked: [
             true,
             {
