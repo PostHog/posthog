@@ -1,6 +1,7 @@
 package core
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/posthog/posthog-go/v2"
@@ -10,6 +11,9 @@ const posthogAPIKey = "sTMFPsFhdP1Ssg"
 const endpoint = "https://us.i.posthog.com"
 
 var client posthog.Client
+
+// An image built without COMMIT_HASH holds a placeholder such as unknown instead of a commit.
+var commitHash = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func init() {
 	var err error
@@ -52,7 +56,11 @@ func readImageCommit() string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(out)
+	commit := strings.TrimSpace(out)
+	if !commitHash.MatchString(commit) {
+		return ""
+	}
+	return commit
 }
 
 // The web container keeps the image it was created from, so it shows the code that runs even when a

@@ -93,8 +93,9 @@ send_event() {
     }" https://us.i.posthog.com/batch/ &> /dev/null || true
 }
 
+# Pass a value on only when it is a full commit hash, so a placeholder such as unknown is left out.
 hex_only() {
-    tr -cd '0-9a-f'
+    grep -xE '[0-9a-f]{40}' || true
 }
 
 # The app image records the commit it was built from. A tag such as latest can point at a newer
