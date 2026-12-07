@@ -2,14 +2,17 @@
 
 from rest_framework import exceptions
 
+from posthog.schema import HogQLQueryModifiers
+
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.functions.prompt_jev import is_decision_call
+from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.property_access_types import RestrictedProperty
-from posthog.hogql.visitor import CloningVisitor
+from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.models import User
 from posthog.rbac.query_access import assert_user_can_read_sql
@@ -40,9 +43,11 @@ def assert_user_can_read_saved_query(
     if denied_properties and database is None:
         database = Database.create_for(team_id=team_id, user=user)
     assert_user_can_read_sql(sql, team_id, user, database=database)
-    if denied_properties and _clickhouse_sql(sql, team_id, user, database, denied_properties) != _clickhouse_sql(
-        sql, team_id, user, database, set()
-    ):
+    if not denied_properties:
+        return
+    modifiers = create_default_modifiers_for_team(saved_query.team)
+    masked_sql = _clickhouse_sql(sql, _print_context(team_id, user, database, modifiers, denied_properties))
+    if masked_sql != _clickhouse_sql(sql, _print_context(team_id, user, database, modifiers, set())):
         raise exceptions.PermissionDenied(PROPERTY_DENIED)
 
 
@@ -59,31 +64,38 @@ def _properties_denied_only_to(user: User, team_id: int) -> set[RestrictedProper
     ) - get_restricted_properties_with_group_type_index_for_team(user=None, team_id=team_id)
 
 
-def _clickhouse_sql(
-    sql: str,
+def _print_context(
     team_id: int,
     user: User,
     database: Database | None,
+    modifiers: HogQLQueryModifiers,
     masked_properties: set[RestrictedProperty],
-) -> str:
-    context = HogQLContext(
+) -> HogQLContext:
+    return HogQLContext(
         team_id=team_id,
         user=user,
         enable_select_queries=True,
         database=database,
+        modifiers=modifiers,
         restricted_properties=masked_properties,
     )
-    query = _DecisionCallsAsTuples().visit(parse_select(sql))
-    clickhouse_sql, _ = prepare_and_print_ast(query, context=context, dialect="clickhouse")
+
+
+def _clickhouse_sql(sql: str, context: HogQLContext) -> str:
+    clickhouse_sql, _ = prepare_and_print_ast(
+        parse_select(sql), context=context, dialect="clickhouse", prepared_ast_transform=_decision_inputs_as_tuples
+    )
     return clickhouse_sql
 
 
-class _DecisionCallsAsTuples(CloningVisitor):
-    def visit_call(self, node: ast.Call) -> ast.Call:
-        call = super().visit_call(node)
-        if not is_decision_call(call.name):
-            return call
-        return ast.Call(
-            name="tuple",
-            args=[arg.value if isinstance(arg, ast.NamedArgument) else arg for arg in call.args],
-        )
+def _decision_inputs_as_tuples(node: ast.SelectQuery | ast.SelectSetQuery) -> ast.SelectQuery | ast.SelectSetQuery:
+    _DecisionInputsAsTuples().visit(node)
+    return node
+
+
+class _DecisionInputsAsTuples(TraversingVisitor):
+    def visit_call(self, node: ast.Call) -> None:
+        super().visit_call(node)
+        if is_decision_call(node.name):
+            node.name = "tuple"
+            node.args = node.args[:1]

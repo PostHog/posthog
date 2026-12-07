@@ -613,11 +613,13 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         Scheduled runs skip a suspended model and everything downstream of it, so it cannot succeed
         its way back on its own.
         """
-        from products.data_modeling.backend.facade.api import unsuspend_saved_query
+        from products.data_modeling.backend.facade.api import assert_user_can_read_saved_query, unsuspend_saved_query
 
         body = SavedQueryResumeRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
-        resumed = unsuspend_saved_query(self.get_object(), engine=body.validated_data.get("engine"))
+        saved_query = self.get_object()
+        assert_user_can_read_saved_query(saved_query, cast(User, request.user))
+        resumed = unsuspend_saved_query(saved_query, engine=body.validated_data.get("engine"))
 
         return response.Response({"resumed": bool(resumed)}, status=status.HTTP_200_OK)
 
@@ -700,7 +702,7 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         Accepts a list of view IDs in the request body: {"view_ids": ["id1", "id2", ...]}
         This endpoint is idempotent - calling it on models that are already running is safe.
         """
-        from products.data_modeling.backend.facade.api import unsuspend_saved_query
+        from products.data_modeling.backend.facade.api import assert_user_can_read_saved_query, unsuspend_saved_query
 
         serializer = SavedQueryResumeSchedulesRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -715,8 +717,13 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         )
         self.user_access_control.preload_object_access_controls(cast(list[Model], candidates))
         for saved_query in candidates:
-            if self.user_access_control.check_access_level_for_object(saved_query, "editor"):
-                unsuspend_saved_query(saved_query)
+            if not self.user_access_control.check_access_level_for_object(saved_query, "editor"):
+                continue
+            try:
+                assert_user_can_read_saved_query(saved_query, cast(User, request.user))
+            except (exceptions.PermissionDenied, exceptions.ValidationError):
+                continue
+            unsuspend_saved_query(saved_query)
         return response.Response(status=status.HTTP_202_ACCEPTED)
 
     @extend_schema(

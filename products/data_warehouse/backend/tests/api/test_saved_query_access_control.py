@@ -17,6 +17,7 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.testing import create_property_access_control
 from products.access_control.backend.models.access_control import AccessControl
+from products.data_modeling.backend.facade import api as modeling_api
 from products.data_modeling.backend.facade.api import (
     assert_user_can_read_saved_query,
     mark_node_suspended,
@@ -676,25 +677,98 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
 
         self.assertEqual(response.status_code == status.HTTP_403_FORBIDDEN, denied, response.content)
 
-    @parameterized.expand([("materialized_view", True), ("view_another_materialization_reads", False)])
-    def test_editing_a_view_to_read_a_denied_property_is_denied(self, _name, is_materialized):
+    @parameterized.expand(
+        [
+            ("materialized_view", True, "select event from events", "query"),
+            ("view_another_materialization_reads", False, "select event from events", "query"),
+            ("rename_onto_a_name_others_read", False, "select properties.secret_field from events", "name"),
+        ]
+    )
+    def test_editing_a_view_to_read_a_denied_property_is_denied(self, _name, is_materialized, stored_sql, edited):
         self._deny_event_property_to_editor("secret_field")
-        self.view.query = {"kind": "HogQLQuery", "query": "select event from events"}
+        self.view.query = {"kind": "HogQLQuery", "query": stored_sql}
         self.view.is_materialized = is_materialized
         self.view.save()
-
-        response = self.client.patch(
-            f"{self._base()}/",
-            {
+        edit = {
+            "query": {
                 "query": {"kind": "HogQLQuery", "query": "select properties.secret_field from events"},
                 "edited_history_id": str(self.view.query_revision),
+            },
+            "name": {"name": "renamed_view"},
+        }[edited]
+
+        response = self.client.patch(f"{self._base()}/", edit, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
+        self.view.refresh_from_db()
+        self.assertEqual((self.view.name, self.view.query["query"]), ("view_over_restricted", stored_sql))
+
+    def test_creating_a_view_that_reads_a_denied_property_is_denied(self):
+        self._deny_event_property_to_editor("secret_field")
+
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/warehouse_saved_queries/",
+            {
+                "name": "new_view",
+                "query": {"kind": "HogQLQuery", "query": "select properties.secret_field from events"},
             },
             format="json",
         )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.content)
-        self.view.refresh_from_db()
-        self.assertEqual(self.view.query["query"], "select event from events")
+        self.assertFalse(DataWarehouseSavedQuery.objects.filter(team=self.team, name="new_view").exists())
+
+    @parameterized.expand(
+        [
+            ("view_resume", lambda base, team_id, view, node: (f"{base}/resume/", {})),
+            (
+                "resume_schedules",
+                lambda base, team_id, view, node: (
+                    f"/api/environments/{team_id}/warehouse_saved_queries/resume_schedules/",
+                    {"view_ids": [str(view.id)]},
+                ),
+            ),
+            (
+                "node_resume",
+                lambda base, team_id, view, node: (
+                    f"/api/environments/{team_id}/data_modeling_nodes/{node.id}/resume/",
+                    {},
+                ),
+            ),
+        ]
+    )
+    def test_resuming_a_view_that_reads_a_denied_table_leaves_it_suspended(self, _name, resume_request):
+        node = Node.objects.create(
+            team=self.team,
+            dag=DAG.objects.create(team=self.team, name="dag"),
+            name=self.view.name,
+            saved_query=self.view,
+            type=NodeType.MAT_VIEW,
+        )
+        mark_node_suspended(node, engine="clickhouse", reason="boom", job_id=str(uuid.uuid4()))
+        node.save()
+        path, body = resume_request(self._base(), self.team.pk, self.view, node)
+
+        self.client.post(path, body, format="json")
+
+        node.refresh_from_db()
+        self.assertNotEqual(suspension_state(node), {})
+
+    def test_scheduling_is_refused_when_the_query_changes_during_the_check(self):
+        self.view.query = {"kind": "HogQLQuery", "query": "select event from events"}
+        self.view.save()
+        dag = DAG.objects.create(team=self.team, name="dag")
+        Node.objects.create(team=self.team, dag=dag, name=self.view.name, saved_query=self.view, type=NodeType.VIEW)
+
+        def edit_the_query_concurrently(*_args, **_kwargs) -> None:
+            DataWarehouseSavedQuery.objects.filter(pk=self.view.pk).update(
+                query={"kind": "HogQLQuery", "query": "select id from restricted_table"}
+            )
+
+        with patch.object(modeling_api, "assert_user_can_read_saved_query", side_effect=edit_the_query_concurrently):
+            response = self.client.patch(f"{self._base()}/", {"sync_frequency": "24hour"}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
 
     @parameterized.expand(
         [
@@ -704,17 +778,38 @@ class TestMaterializationRequiresUnderlyingAccess(WarehouseAccessControlTestMixi
                 "select jev(properties.secret_field, 'Is this a purchase?') from events",
                 True,
             ),
+            (
+                "named_decision_output_skips_the_property",
+                "select result.choice from (select jev(event, 'Route?', choice := ['a', 'b']) as result from events)",
+                False,
+            ),
+            (
+                "named_decision_output_reads_the_property",
+                "select result.choice from (select jev(properties.secret_field, 'Route?', choice := ['a', 'b']) as result from events)",
+                True,
+            ),
+            (
+                "encoded_key_in_a_project_opted_in_to_the_new_events_table",
+                "select properties['private%2Evalue'] from events",
+                True,
+                True,
+            ),
         ]
     )
-    def test_read_check_looks_inside_decision_calls(self, _name, sql, denied):
+    def test_read_check_finds_denied_properties(self, _name, sql, denied, opted_in_to_new_events_table=False):
         self._deny_event_property_to_editor("secret_field")
+        self._deny_event_property_to_editor("private.value")
         self.view.query = {"kind": "HogQLQuery", "query": sql}
 
-        if denied:
-            with self.assertRaises(PermissionDenied):
+        with patch(
+            "posthog.models.event.new_events_schema.project_opted_in_to_new_events_table",
+            return_value=opted_in_to_new_events_table,
+        ):
+            if denied:
+                with self.assertRaises(PermissionDenied):
+                    assert_user_can_read_saved_query(self.view, self.editor_user)
+            else:
                 assert_user_can_read_saved_query(self.view, self.editor_user)
-        else:
-            assert_user_can_read_saved_query(self.view, self.editor_user)
 
     def _view_node(self, dag: DAG, name: str, sql: str, *, reads: Node | None = None) -> Node:
         saved_query = DataWarehouseSavedQuery.objects.create(

@@ -229,6 +229,7 @@ RENAME_NEEDS_PLAN_DETAIL = (
     "so their SQL is updated in the same change."
 )
 RENAMED_BY_SOMEONE_ELSE_DETAIL = "Someone else renamed this view. Reload it and try again."
+QUERY_CHANGED_BY_SOMEONE_ELSE_DETAIL = "The query was modified by someone else."
 
 
 class DataWarehouseSavedQuerySerializer(
@@ -642,6 +643,10 @@ class DataWarehouseSavedQuerySerializer(
             view.set_columns(self._columns_from_request_types())
         if engine.has_lineage.available:
             self._validate_view_dependencies(self.context["get_team"](), view.name, validated_data["query"]["query"])
+        if engine.can_materialize.available:
+            modeling_api.assert_user_can_read_saved_query(
+                view, cast(User, self.context["request"].user), database=self.context.get("database")
+            )
 
         if not soft_update and engine.column_source == ViewColumnSource.CLICKHOUSE_PROBE:
             try:
@@ -701,10 +706,6 @@ class DataWarehouseSavedQuerySerializer(
                     modeling_api.adopt_saved_query_without_edges(view.team_id, view.id, _lineage_sync_error_detail(e))
             # The frequency writes through to the DAG node's freshness target, which only a view with lineage has.
             if sync_frequency is not None and engine.has_lineage.available:
-                if sync_frequency != "never":
-                    modeling_api.assert_user_can_read_saved_query(
-                        view, cast(User, self.context["request"].user), database=self.context.get("database")
-                    )
                 _apply_frequency_target(view, sync_frequency, self.user_access_control)
 
         if _cadence_asks_to_materialize(view, sync_frequency):
@@ -727,8 +728,9 @@ class DataWarehouseSavedQuerySerializer(
         engine: ViewEngine,
     ) -> None:
         schedules = bool(sync_frequency) and sync_frequency != "never"
-        edits_a_materializable_query = "query" in validated_data and engine.can_materialize.available
-        if not (schedules or edits_a_materializable_query):
+        renames = validated_data.get("name", instance.name) != instance.name
+        changes_what_its_name_reads = ("query" in validated_data or renames) and engine.can_materialize.available
+        if not (schedules or changes_what_its_name_reads):
             return
         # Scheduling a view is the same grant as materializing it directly.
         modeling_api.assert_user_can_read_saved_query(
@@ -762,8 +764,6 @@ class DataWarehouseSavedQuerySerializer(
         if sync_frequency not in (None, "never") and not engine.can_materialize.available:
             raise serializers.ValidationError(engine.can_materialize.reason)
 
-        self._assert_can_read_what_materializes(instance, validated_data, sync_frequency, engine)
-
         # Setting a cadence needs the view's DAG node. Clearing one does not, because a direct-connection view
         # saved before those views lost lineage can still hold a node target that a pause must remove.
         frequency_changed = frequency_given and (engine.has_lineage.available or sync_frequency in (None, "never"))
@@ -781,7 +781,7 @@ class DataWarehouseSavedQuerySerializer(
         if check_conflict and _as_uuid(edited_history_id) != instance.query_revision:
             # Advisory only: rejects a stale edit before it pays for inference. The check under the
             # row lock below is the one that prevents a lost update.
-            raise serializers.ValidationError("The query was modified by someone else.")
+            raise serializers.ValidationError(QUERY_CHANGED_BY_SOMEONE_ELSE_DETAIL)
 
         inferred_columns: dict[str, dict[str, Any]] | None = None
         inferred_external_tables: list[str] | None = None
@@ -799,6 +799,7 @@ class DataWarehouseSavedQuerySerializer(
                 validated_data.get("name", instance.name),
                 validated_data.get("query", instance.query)["query"],
             )
+        self._assert_can_read_what_materializes(instance, validated_data, sync_frequency, engine)
         if "query" in validated_data and not soft_update and engine.column_source == ViewColumnSource.CLICKHOUSE_PROBE:
             # Inference runs the query on ClickHouse, so it happens before the row lock, on a probe
             # carrying the pending query and name rather than the stored ones, as create() does.
@@ -866,7 +867,12 @@ class DataWarehouseSavedQuerySerializer(
 
             if query_changed and not soft_update and locked_instance.query_revision is not None:
                 if _as_uuid(edited_history_id) != locked_instance.query_revision:
-                    raise serializers.ValidationError("The query was modified by someone else.")
+                    raise serializers.ValidationError(QUERY_CHANGED_BY_SOMEONE_ELSE_DETAIL)
+            authorized_the_stored_query = "query" not in validated_data and (
+                frequency_given or "name" in validated_data
+            )
+            if authorized_the_stored_query and locked_instance.query != instance.query:
+                raise serializers.ValidationError(QUERY_CHANGED_BY_SOMEONE_ELSE_DETAIL)
 
             if (
                 query_changed
