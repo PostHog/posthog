@@ -166,6 +166,23 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
         dashboard.refresh_from_db()
         self.assertEqual(dashboard.filters, {})
 
+    def test_rename_racing_a_filter_change_keeps_the_changed_filters(self) -> None:
+        stale_filters = {"properties": [{"type": "event", "key": "plan", "value": "free", "operator": "exact"}]}
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user, name="Before", filters=stale_filters)
+        backend: Queue[int] = Queue()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                Dashboard.objects.select_for_update().get(pk=dashboard.pk)
+                Dashboard.objects.filter(pk=dashboard.pk).update(filters={})
+                pending = executor.submit(self._request, dashboard, {"name": "After"}, backend)
+                self._wait_for_blocked_request(backend.get(timeout=10))
+            self.assertEqual(pending.result(timeout=15), status.HTTP_200_OK)
+
+        dashboard.refresh_from_db()
+        self.assertEqual(dashboard.name, "After")
+        self.assertEqual(dashboard.filters, {})
+
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
     def test_tile_copy_racing_an_insight_edit_checks_the_edited_query(self, _flag: Mock) -> None:
         deny_warehouse_table_to_member(self.organization, self.team, self.user)

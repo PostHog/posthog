@@ -2450,6 +2450,9 @@ class DashboardSerializer(DashboardMetadataSerializer):
         previous_group_display = instance.group_display
         # A restore updates a soft-deleted dashboard, which the default manager hides.
         _lock_dashboard_row(instance, include_deleted=True)
+        # The request loaded the dashboard before the lock. Saving that copy would write back
+        # filters that another request changed in between, without the check they got.
+        instance.refresh_from_db(fields=["filters"])
         self._check_delivered_dashboard_filters_access(
             cast(User, self.context["request"].user), instance, self.initial_data
         )
@@ -2863,6 +2866,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         # Un-deleting a tile re-exposes its insight on the dashboard's public link.
         insight = existing.insight
         if became_live and insight is not None:
+            _lock_insight_query(insight)
             check_can_add_insight_to_dashboard(user, instance, insight.query)
 
         marking_changed = any(
@@ -3103,6 +3107,7 @@ class DashboardSerializer(DashboardMetadataSerializer):
         exposure = dashboard_shared_or_subscribed(instance)
         if exposure is None:
             return
+        _lock_insights_of(DashboardTile.objects_including_soft_deleted.filter(dashboard_id=instance.id, deleted=True))
         queries = [
             query
             for query in Insight.objects_including_soft_deleted.filter(
@@ -3327,6 +3332,14 @@ def _lock_insight_query(insight: Insight) -> None:
     if not lock_insight_for_evaluation(team_id=insight.team_id, insight_id=insight.id):
         raise exceptions.NotFound()
     insight.refresh_from_db(fields=["query"])
+
+
+def _lock_insights_of(tiles: QuerySet[DashboardTile]) -> None:
+    # An insight delete locks the insight before it updates its tiles. Taking the insight locks
+    # before the tile locks, in id order, keeps one lock order across requests, so they cannot deadlock.
+    insights = tiles.filter(insight_id__isnull=False).values_list("insight_id", "insight__team_id")
+    for insight_id, team_id in sorted(set(insights)):
+        lock_insight_for_evaluation(team_id=team_id, insight_id=insight_id)
 
 
 def _lock_dashboard_row(dashboard: Dashboard, *, include_deleted: bool = False) -> None:
@@ -3934,6 +3947,7 @@ class DashboardsViewSet(
         try:
             with transaction.atomic():
                 _lock_dashboard_row(to_dashboard_obj)
+                _lock_insights_of(DashboardTile.objects.filter(dashboard_id=from_dashboard.pk, id=tile_id))
                 # Locked so a concurrent PATCH can't change the overrides between the check and the move.
                 tile = get_object_or_404(
                     DashboardTile.objects.select_for_update(of=("self",)).select_related("widget", "insight"),
@@ -4033,6 +4047,7 @@ class DashboardsViewSet(
         request: Request, tile: DashboardTile, destination: Dashboard, user_access_control: UserAccessControl
     ) -> None:
         user = cast(User, request.user)
+        _lock_insights_of(DashboardTile.objects.filter(pk=tile.pk))
         # Locked and read again, so that the overrides checked here are the overrides the copy writes.
         try:
             tile.refresh_from_db(
@@ -4088,6 +4103,7 @@ class DashboardsViewSet(
                     )
                 except Dashboard.DoesNotExist:
                     raise exceptions.NotFound()
+                _lock_insights_of(DashboardTile.objects.filter(dashboard=source, group_key=group_key))
                 # Locked, so that the overrides checked here are the overrides the copy writes.
                 tiles = list(
                     DashboardTile.objects.select_for_update(of=("self",))
