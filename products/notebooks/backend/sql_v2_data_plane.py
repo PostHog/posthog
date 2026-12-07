@@ -31,6 +31,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from posthog.hogql.database.database import (
     READ_SCOPES_RECORDED_QUERY_STATUS_LABEL,
+    SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL,
     access_controlled_posthog_tables,
     credential_denied_scopes,
 )
@@ -56,6 +57,7 @@ from products.notebooks.backend.sql_v2_direct import apply_page_bounds
 from products.notebooks.backend.sql_v2_runs import (
     record_kernel_read_scopes,
     run_credential_denied_scopes,
+    system_table_reads_open_to,
     touch_run_progress,
 )
 from products.notebooks.backend.sql_v2_serializers import NotebookSQLV2DataPlaneRequestSerializer
@@ -298,6 +300,10 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
         if READ_SCOPES_RECORDED_QUERY_STATUS_LABEL in labels
         else set[str](access_controlled_posthog_tables().values())
     )
+    if SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL not in labels:
+        # A worker from before system reads were recorded labels product reads only. It ran as the token's
+        # user just now, so its rows may hold any system table that user can read.
+        read_scopes |= system_table_reads_open_to(claims.team_id, claims.user_id)
     if read_scopes:
         user = User.objects.filter(id=claims.user_id).first() if claims.user_id else None
         try:

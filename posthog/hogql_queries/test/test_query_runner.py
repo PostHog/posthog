@@ -2258,6 +2258,26 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
                     ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
                 )
 
+    def test_entry_under_the_old_key_keeps_the_product_scopes_it_recorded(self) -> None:
+        query = HogQLQuery(query="select event from events")
+        # The old entry recorded `tracing` for a read the query text doesn't name, such as a warehouse lazy join.
+        before_system_reads = staticmethod(lambda response, _scopes: {**response, "_read_scopes": ["tracing"]})
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="no tracing", secure_value="sha256$" + "e" * 64, scopes=["query:read"]
+        )
+        with (
+            mock.patch("posthog.hogql.query.sync_execute", return_value=([], [("event", "String")])),
+            mock.patch("posthog.hogql_queries.query_runner.queried_access_controlled_resources", return_value=set()),
+        ):
+            with mock.patch.object(QueryRunner, "_with_read_scopes", before_system_reads):
+                warm = get_query_runner(query, self.team, user=self.user)
+                warm.run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+            runner = get_query_runner(query, self.team, user=ProjectSecretAPIKeyUser(key))
+            assert runner.get_cache_key() == warm.get_cache_key()
+            response = runner.run(ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE)
+
+        assert not getattr(response, "is_cached", False)
+
     @parameterized.expand(
         [("tracing_none_member",), ("secret_key_without_tracing",), ("share_link",), ("tracing_viewer",)]
     )

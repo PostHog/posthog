@@ -106,7 +106,7 @@ _TRACE_STATUS = SimpleNamespace(
     complete=True,
     error=False,
     error_message=None,
-    labels=["read-scopes-recorded", "read-scope:tracing"],
+    labels=["read-scopes-recorded", "system-reads-recorded", "read-scope:tracing"],
     results={"columns": ["name"], "types": [["name", "String"]], "results": [["GET /api"]]},
 )
 
@@ -1793,6 +1793,49 @@ class TestSQLV2RunResult(APIBaseTest):
             )
             self.assertEqual(callback.status_code, 200)
             self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
+
+    @parameterized.expand(
+        [
+            ("old_worker_status", ["read-scopes-recorded"], 403),
+            ("system_reads_recorded_status", ["read-scopes-recorded", "system-reads-recorded"], 200),
+        ]
+    )
+    @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status")
+    def test_kernel_output_from_an_old_workers_status_holds_its_users_system_reads(
+        self, _name, labels, expected, mock_status
+    ):
+        _set_tracing_access(self, "viewer")
+        AccessControl.objects.create(team=self.team, resource="feature_flag", access_level="none")
+        producer = User.objects.create_and_join(
+            self.organization, "producer@posthog.com", None, level=OrganizationMembership.Level.ADMIN
+        )
+        runtime = KernelRuntime.objects.create(
+            team=self.team,
+            notebook=self.notebook,
+            notebook_short_id=self.notebook.short_id,
+            user=producer,
+            read_scopes=[KERNEL_SYSTEM_READS_MARKER],
+        )
+        run = self._create_run(NotebookNodeRun.Status.RUNNING, node_type=NotebookNodeRun.NodeType.PYTHON)
+        with team_scope(self.team.id):
+            run.kernel_runtime_id = runtime.id
+            run.save(update_fields=["kernel_runtime_id"])
+        # A status labelled only with product reads may still hold `system.feature_flags` rows.
+        mock_status.return_value = SimpleNamespace(
+            complete=True, error=False, error_message=None, labels=labels, results=_TRACE_STATUS.results
+        )
+        token = mint_data_plane_token(self.notebook.short_id, self.team.id, producer.id, str(run.id))
+        response = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.assertEqual(response.status_code, 200)
+
+        callback = self.client.post(
+            f"/internal/notebooks/runs/{run.id}/result/",
+            data=json.dumps({"envelope": {"status": "ok", "first_page": [["on"]]}}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id)}",
+        )
+        self.assertEqual(callback.status_code, 200)
+        self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
     @parameterized.expand(
         [

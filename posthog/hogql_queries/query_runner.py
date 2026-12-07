@@ -350,6 +350,8 @@ CACHE_ENTRY_FRESHNESS_KEY = "_freshness"
 # never in its key. Versioned: an entry under the old `_read_scopes` key recorded no system reads, so it is judged
 # from its query like one that recorded nothing.
 CACHE_ENTRY_READ_SCOPES_KEY = "_read_scopes_v2"
+# The pre-system-read key. Its product scopes still bind an entry stored under it.
+LEGACY_CACHE_ENTRY_READ_SCOPES_KEY = "_read_scopes"
 CACHE_ENTRY_COMPUTED_RUN_KEY = "_computed_run"
 
 FOLLOWER_RAN_ALONE_ACTIONS: dict[FlightOutcome, str] = {
@@ -2507,8 +2509,13 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             computed_run = cached_response_candidate.pop(CACHE_ENTRY_COMPUTED_RUN_KEY, None)
             self._cached_computed_run = computed_run if isinstance(computed_run, dict) else None
             stored_scopes = cached_response_candidate.pop(CACHE_ENTRY_READ_SCOPES_KEY, None)
+            legacy_scopes = cached_response_candidate.pop(LEGACY_CACHE_ENTRY_READ_SCOPES_KEY, None)
             legacy_entry = stored_scopes is None
-            read_scopes = self._legacy_cache_entry_read_scopes() if legacy_entry else stored_scopes
+            read_scopes = (
+                self._legacy_cache_entry_read_scopes(legacy_scopes if isinstance(legacy_scopes, list) else ())
+                if legacy_entry
+                else stored_scopes
+            )
             if read_scopes and self._denies_cached_read_scopes(read_scopes):
                 # Recomputing raises the access error a fresh run of this query gets.
                 self._cached_read_denied_scopes = self._denied_cached_read_scopes(read_scopes)
@@ -3844,13 +3851,15 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     def _with_read_scopes(response: dict[str, Any], read_scopes: Collection[str]) -> dict[str, Any]:
         return {**response, CACHE_ENTRY_READ_SCOPES_KEY: sorted(read_scopes)}
 
-    def _legacy_cache_entry_read_scopes(self) -> list[str]:
-        """What an entry stored before read scopes were recorded was computed from, judged from this query.
+    def _legacy_cache_entry_read_scopes(self, recorded: Collection[str] = ()) -> list[str]:
+        """What an entry stored before system reads were recorded was computed from, judged from this query.
 
         Labelling it as reading nothing would let whoever publishes it, such as a notebook run, stamp
         it ungated for good. An unparseable query could read anything, so it is held to every gated resource.
+        `recorded` holds the product scopes an entry under the old key stored. They cover reads the query
+        text can't show, such as a warehouse lazy join to span data, so they stay on the entry.
         """
-        return legacy_result_read_scopes(self.query, self.team)
+        return sorted(set(legacy_result_read_scopes(self.query, self.team)) | set(recorded))
 
     def _denies_cached_read_scopes(self, read_scopes: Collection[str]) -> bool:
         """True when this run's principal may not read a `posthog.*` table the cached result was computed from."""

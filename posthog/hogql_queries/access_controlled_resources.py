@@ -82,6 +82,11 @@ _TRANSITIVE_SYSTEM_TABLE_SCOPES: dict[str, frozenset[str]] = {
     # Thread rows are kept only when a link reaches an account the reader can see.
     "system._account_email_threads": frozenset({"account"}),
     "system._account_email_thread_links": frozenset({"account"}),
+    # Feature requests and their dependent rows are kept only when the reader can see a linked account.
+    "system.feature_requests": frozenset({"account"}),
+    "system.feature_request_evidence": frozenset({"account"}),
+    "system.feature_request_product_area_links": frozenset({"account"}),
+    "system.feature_request_history": frozenset({"account"}),
     "system._ticket_tagged_items": frozenset({"ticket"}),
     "system._ticket_assignments": frozenset({"ticket"}),
     "system._ticket_assignee_roles": frozenset({"ticket"}),

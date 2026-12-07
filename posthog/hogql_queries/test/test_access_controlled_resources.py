@@ -134,6 +134,12 @@ class TestQueriedAccessControlledResources(BaseTest):
             ("task_public_channels", "select * from system._task_public_channels", {"task"}),
             ("task_public_slack_tasks", "select * from system._task_public_slack_tasks", {"task"}),
             ("customer_tasks", "select * from system.customer_tasks", {"customer_task", "account"}),
+            ("feature_requests", "select * from system.feature_requests", {"customer_analytics", "account"}),
+            (
+                "feature_request_history",
+                "select * from system.feature_request_history",
+                {"customer_analytics", "account"},
+            ),
             ("no_access_controlled_table", "select 1", set()),
             ("events_table", "select * from events", set()),
             # Catalog-enriched information_schema tables partition the cache by data_catalog access AND
