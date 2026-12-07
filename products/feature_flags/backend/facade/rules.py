@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from products.feature_flags.backend.facade.config import ConfigFormatError, detect_config_format
+from products.feature_flags.backend.facade.config import ConfigFormatError, detect_config_format, experiment_rule_paused
 
 EXPERIMENT_RULE_TYPE = "experiment"
 
@@ -47,6 +47,7 @@ class ExperimentRuleConfig:
     rule_id: str | None = None
     # The flag's key when the rule was read, which a snapshot keeps after a rename. None for a v1 flag.
     flag_key: str | None = None
+    paused: bool = False
 
 
 class ExperimentRuleError(ValueError):
@@ -193,6 +194,7 @@ def experiment_rule_from_snapshot(snapshot: object) -> ExperimentRuleConfig:
         holdout=_rule_local_holdout(rule.get("holdout"), rule_id),
         rule_id=rule_id,
         flag_key=flag_key,
+        paused=experiment_rule_paused(rule),
     )
 
 

@@ -276,8 +276,7 @@ def _rule_cause_without_calls(ctx: HealthContext, evidence: dict[str, int | str]
     changed = _rule_changed(ctx, rule, evidence, unit)
     if changed is not None:
         return changed
-    # A flag that no code called since launch exposes nobody after it is turned on either, so the missing calls are the
-    # cause.
+    # A flag that no code called exposes nobody once turned on or resumed, so the missing calls are the cause.
     if ctx.is_paused and ctx.flag_called_during_run is not False:
         return _finding(
             subcode=FLAG_OFF,
@@ -290,6 +289,10 @@ def _rule_cause_without_calls(ctx: HealthContext, evidence: dict[str, int | str]
             evidence=evidence,
             actions=(ExperimentHealthFindingActionKind.OPEN_FEATURE_FLAG,),
         )
+    # After the end the flag often holds the shipped decision, so only the calls of the run can tell a pause.
+    rule_paused_now = rule.now is not None and rule.now.paused
+    if rule_paused_now and not ctx.has_ended and ctx.flag_called_during_run is not False:
+        return _rule_paused(rule.flag_key, unit, ended=False, evidence=evidence)
     limited = _billing_limited(ctx)
     if limited is not None:
         return limited
@@ -347,7 +350,12 @@ def _rule_cause_from_calls(
     if not rule_calls:
         return _rule_not_matched(flag_key, unit, ended=ended, evidence=evidence)
     if rule_paused_calls == rule_calls:
-        return _rule_paused(flag_key, unit, ended=ended, evidence=evidence)
+        # A running experiment whose rule isn't paused now was resumed after these calls.
+        return (
+            _rule_paused(flag_key, unit, ended=True, evidence=evidence)
+            if ended
+            else _cause_unknown(evidence, unit, ended=False)
+        )
     # An SDK that sends no reason code leaves these counts short, so the rule then reads as assigning variants.
     if sum(library.rule_calls_without_variant for library in calls) == rule_calls:
         return _rule_assigns_no_variant(flag_key, unit, ended=ended, evidence=evidence)

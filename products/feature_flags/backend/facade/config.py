@@ -184,6 +184,11 @@ def _rule_v2(rule: Mapping[str, Any]) -> RuleV2:
     )
 
 
+def experiment_rule_paused(rule: Mapping[str, Any]) -> bool:
+    """Whether an experiment rule of a v2 document is paused, so that it serves the flag's default and no variant."""
+    return rule.get("paused", False) is True
+
+
 def served_string_values(filters: object) -> list[str]:
     config = decode_config(filters)
     if isinstance(config, ConfigV1):

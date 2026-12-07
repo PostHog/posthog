@@ -94,6 +94,7 @@ RULE = ExperimentRuleConfig(
     rule_id="11111111-1111-4111-8111-111111111111",
     flag_key="checkout-test",
 )
+PAUSED_RULE = replace(RULE, paused=True)
 OLD_SDK_CALLS = LibraryFlagCalls(
     library="posthog-ios",
     version="3.2.0",
@@ -266,7 +267,16 @@ class TestZeroExposures(TestCase):
                 RULE_NOT_MATCHED,
                 True,
             ),
-            ("rule_paused", {"calls": (PAUSED_RULE_CALLS,)}, RULE_PAUSED, True),
+            ("rule_paused", {"rule_now": PAUSED_RULE}, RULE_PAUSED, False),
+            (
+                "rule_paused_and_not_called",
+                {"rule_now": PAUSED_RULE, "flag_called_during_run": False},
+                FLAG_NOT_CALLED,
+                False,
+            ),
+            ("rule_resumed_after_paused_calls", {"calls": (PAUSED_RULE_CALLS,)}, None, True),
+            ("rule_paused_until_the_end", {**ENDED, "calls": (PAUSED_RULE_CALLS,)}, RULE_PAUSED, True),
+            ("rule_paused_after_the_end", {**ENDED, "rule_now": PAUSED_RULE}, SDK_WITHOUT_RULE_SUPPORT, True),
             ("rule_holds_everyone_out", {"calls": (HELD_OUT_CALLS,)}, RULE_ASSIGNS_NO_VARIANT, True),
             ("rule_answers_calls", {"calls": (RULE_SDK_CALLS,)}, CALLS_NOT_COUNTED, True),
             (

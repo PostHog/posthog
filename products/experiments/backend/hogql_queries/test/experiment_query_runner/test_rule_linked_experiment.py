@@ -1,8 +1,8 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import time_machine
-from posthog.test.base import _create_event, _create_person, flush_persons_and_events
+from posthog.test.base import _create_event, _create_flag_evaluations, _create_person, flush_persons_and_events
 
 from django.test import override_settings
 from django.utils import timezone
@@ -28,7 +28,9 @@ from products.experiments.backend.hogql_queries.experiment_exposures_query_runne
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.hogql_queries.test.experiment_query_runner.base import ExperimentQueryRunnerBaseTest
 from products.experiments.backend.models.experiment import Experiment, build_rule_snapshot
+from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 
 LINKED_RULE = "11111111-1111-4111-8111-111111111111"
 OTHER_RULE = "22222222-2222-4222-8222-222222222222"
@@ -300,36 +302,69 @@ class TestRuleLinkedExperiment(ExperimentQueryRunnerBaseTest):
 
     @parameterized.expand(
         [
-            ("old_sdk_only", None, {}, "sdk_without_rule_support"),
-            ("no_rule_answers", None, {"$feature_flag_config_version": 2}, "rule_not_matched"),
+            ("old_sdk_only", None, {}, False, "events", "sdk_without_rule_support"),
+            ("no_rule_answers", None, {"$feature_flag_config_version": 2}, False, "events", "rule_not_matched"),
             (
-                "rule_paused",
+                "rule_paused_until_the_end",
                 LINKED_RULE,
                 {"$feature_flag_config_version": 2, "$feature_flag_reason_code": "experiment_paused"},
+                True,
+                "events",
                 "rule_paused",
             ),
             (
                 "rule_answers_calls",
                 LINKED_RULE,
                 {"$feature_flag_config_version": 2, "$feature_flag_reason_code": "experiment_split"},
+                False,
+                "events",
+                "calls_not_counted",
+            ),
+            (
+                "rule_answers_calls_in_flag_evaluations",
+                LINKED_RULE,
+                {"$feature_flag_config_version": 2, "$feature_flag_reason_code": "experiment_split"},
+                False,
+                "flag_evaluations",
                 "calls_not_counted",
             ),
         ]
     )
     @time_machine.travel("2020-01-03T12:00:00Z", tick=False)
     def test_exposures_runner_names_why_flag_calls_count_no_exposure(
-        self, _name: str, rule_id: str | None, rule_properties: dict[str, Any], subcode: str
+        self,
+        _name: str,
+        rule_id: str | None,
+        rule_properties: dict[str, Any],
+        ended: bool,
+        store: str,
+        subcode: str,
     ) -> None:
         experiment = self._create_rule_linked_experiment(start_date=timezone.now() - timedelta(days=2))
-        experiment.end_date = None
+        experiment.end_date = timezone.now() - timedelta(minutes=30) if ended else None
         experiment.save()
         self.flag.last_called_at = timezone.now() - timedelta(hours=1)
         self.flag.save()
         library = {"$lib": "posthog-ios", "$lib_version": "3.2.0", **rule_properties}
-        for index in range(3):
-            self._expose(
-                f"caller_{index}", "test", rule_id=rule_id, event="$feature_flag_called", other_properties=library
+        if store == "flag_evaluations":
+            OrganizationFeatureFlagsConfig.objects.update_or_create(
+                organization=self.organization,
+                defaults={"flag_evaluations_mode": FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY},
             )
+        for index in range(3):
+            if store == "flag_evaluations":
+                _create_flag_evaluations(
+                    self.team.pk,
+                    self.flag.key,
+                    timestamp=datetime(2020, 1, 2, 12, tzinfo=UTC),
+                    distinct_id=f"caller_{index}",
+                    response="test",
+                    properties={"$feature_flag_rule_id": rule_id, "$feature_flag_variant_key": "test", **library},
+                )
+            else:
+                self._expose(
+                    f"caller_{index}", "test", rule_id=rule_id, event="$feature_flag_called", other_properties=library
+                )
         flush_persons_and_events()
 
         response = cast(
