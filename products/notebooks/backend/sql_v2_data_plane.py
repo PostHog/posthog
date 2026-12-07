@@ -358,6 +358,8 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
     try:
         # Before the status is read, so a revoked run learns nothing, not even whether its query is still running.
         denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
+        if claims.run_id:
+            _assert_kernel_data_still_readable(claims.team_id, claims.run_id, claims.runtime_id, denied_scopes)
     except PermissionDenied as error:
         return JsonResponse({"error": str(error.detail)}, status=403)
 

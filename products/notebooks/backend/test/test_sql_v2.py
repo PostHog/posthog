@@ -1061,6 +1061,12 @@ class TestSQLV2Run(APIBaseTest):
                 )
             self.assertEqual(ungated.status_code, 403 if key_change == "narrow_cached" else 202)
             self.assertEqual(enqueue_ungated.call_count, 0 if key_change == "narrow_cached" else 1)
+            ungated_status = SimpleNamespace(**{**vars(_TRACE_STATUS), "labels": ["read-scopes-recorded"]})
+            with patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=ungated_status):
+                queued_before = self.client.get(
+                    "/internal/notebooks/data_plane/query/q0/", HTTP_AUTHORIZATION=f"Bearer {token}"
+                )
+            self.assertEqual(queued_before.status_code, 403 if key_change == "narrow_cached" else 200)
 
     @patch("products.notebooks.backend.sql_v2_dispatch.start_sql_v2_run_workflow")
     def test_python_node_referencing_a_never_run_node_is_rejected(self, mock_start):
