@@ -23,7 +23,7 @@ from products.notebooks.backend.temporal.notebook_run import (
     read_notebook_run_status_activity,
 )
 from products.notebooks.backend.temporal.sql_v2 import SQLV2RunInput, dispatch_sql_v2_run_activity
-from products.notebooks.backend.test.test_sql_v2 import _set_tracing_access
+from products.notebooks.backend.test.access_helpers import set_tracing_access
 from products.warehouse_sources.backend.facade.models import MANAGED_WAREHOUSE_SOURCE_PREFIX, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
@@ -372,7 +372,7 @@ class TestNotebookRunEndpoints(APIBaseTest):
     @parameterized.expand([("none", None), ("viewer", "KeyError: 'GET /api'")])
     def test_a_cell_error_from_a_gated_read_follows_the_readers_access(self, _start, access_level, expected) -> None:
         run_id = self.client.post(self.runs_url, data={}, format="json").json()["run_id"]
-        _set_tracing_access(self, access_level)
+        set_tracing_access(self, access_level)
         with team_scope(self.team.id):
             NotebookNodeRun.objects.create(
                 team=self.team,

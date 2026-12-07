@@ -50,6 +50,21 @@ def credential_denied_read_scopes(held_scopes: Optional[Iterable[str]]) -> set[s
     }
 
 
+def unreadable_read_scopes(
+    team: "Team",
+    principal: "Optional[User | SyntheticUser | SharedLinkUser]",
+    request: Optional[Request] = None,
+) -> set[str]:
+    """The gated resources this caller may not read: what its credential lacks, plus what its user is denied.
+
+    For checking many stored results in one request: compute this once, then compare each result's read scopes.
+    """
+    if principal is None:
+        return set(access_controlled_posthog_tables().values())
+    credential_denied = request_credential_denied_scopes(request) if request is not None else set()
+    return credential_denied | denied_posthog_table_scopes(team, principal)
+
+
 def read_scopes_from_labels(labels: Optional[Iterable[str]]) -> set[str]:
     return {
         label.removeprefix(READ_SCOPE_QUERY_STATUS_LABEL_PREFIX)

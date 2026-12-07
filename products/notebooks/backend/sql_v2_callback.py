@@ -6,8 +6,10 @@ posthog/urls.py at internal/notebooks/runs/<run_id>/result/.
 """
 
 import json
+from uuid import UUID
 
 from django.core import signing
+from django.db import transaction
 from django.db.models import Q
 from django.http import HttpRequest, JsonResponse
 from django.utils import timezone
@@ -58,11 +60,12 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
         return JsonResponse({"error": "Missing authorization bearer token"}, status=401)
 
     try:
-        token_run_id, team_id = verify_callback_token(token)
+        claims = verify_callback_token(token)
+        team_id = claims.team_id
     except signing.BadSignature:
         return JsonResponse({"error": "Invalid callback token"}, status=401)
 
-    if token_run_id != run_id:
+    if claims.run_id != run_id:
         return JsonResponse({"error": "Token does not match run"}, status=403)
 
     if len(request.body) > MAX_ENVELOPE_BYTES:
@@ -95,35 +98,53 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
         return JsonResponse({"error": "Run not found"}, status=404)
 
     # Set by the server, never taken from the sandbox: readers of this run are checked against it.
-    envelope["read_scopes"] = kernel_read_scopes(team_id, run.kernel_runtime_id)
+    # A retried dispatch can move the run to another kernel while the first one still reports, so
+    # the result is gated on the kernel the token was minted for: the one that produced it.
+    signed_runtime_id = UUID(claims.runtime_id) if claims.runtime_id else None
+    producing_runtime_id = signed_runtime_id or run.kernel_runtime_id
+    produced_scopes = set(kernel_read_scopes(team_id, producing_runtime_id))
 
     status_by_envelope = {
         "ok": NotebookNodeRun.Status.DONE,
         "interrupted": NotebookNodeRun.Status.INTERRUPTED,
     }
     run.status = status_by_envelope.get(envelope.get("status"), NotebookNodeRun.Status.FAILED)
-    run.envelope = envelope
     run.result_id = envelope.get("result_id")
     run.error = envelope.get("error")
-    # Claim the RUNNING -> terminal transition with a status-guarded UPDATE so exactly one
-    # delivery wins it — concurrent re-deliveries must not each report the run's metrics.
-    # A loser still writes the row (the deliberate upsert: a late real result may overwrite
-    # an interrupt placeholder), it just doesn't report.
-    won_transition = bool(
-        NotebookNodeRun.objects.for_team(team_id)
-        .filter(id=run.id, status=NotebookNodeRun.Status.RUNNING)
-        .update(
-            status=run.status,
-            envelope=run.envelope,
-            result_id=run.result_id,
-            error=run.error,
-            updated_at=timezone.now(),
+    with transaction.atomic():
+        # A later callback for the same run overwrites its envelope, while rows copied from the earlier
+        # one (widget snapshots) are still checked against it, so the stamped set only grows. The row
+        # lock keeps two concurrent callbacks from each adding to the same old set.
+        stored_envelope = (
+            NotebookNodeRun.objects.for_team(team_id)
+            .select_for_update()
+            .filter(id=run.id)
+            .values_list("envelope", flat=True)
+            .first()
         )
-    )
-    if not won_transition:
-        run.save(update_fields=["status", "envelope", "result_id", "error", "updated_at"])
+        previous_scopes = (stored_envelope or {}).get("read_scopes") or []
+        envelope["read_scopes"] = sorted(produced_scopes | set(previous_scopes))
+        run.envelope = envelope
+        # Claim the RUNNING -> terminal transition with a status-guarded UPDATE so exactly one
+        # delivery wins it — concurrent re-deliveries must not each report the run's metrics.
+        # A loser still writes the row (the deliberate upsert: a late real result may overwrite
+        # an interrupt placeholder), it just doesn't report.
+        won_transition = bool(
+            NotebookNodeRun.objects.for_team(team_id)
+            .filter(id=run.id, status=NotebookNodeRun.Status.RUNNING)
+            .update(
+                status=run.status,
+                envelope=run.envelope,
+                result_id=run.result_id,
+                error=run.error,
+                updated_at=timezone.now(),
+            )
+        )
+        if not won_transition:
+            run.save(update_fields=["status", "envelope", "result_id", "error", "updated_at"])
 
-    _store_frame_snapshot(run, frames, team_id)
+    # Only a signed kernel id says which kernel's catalog this is; the next run repopulates it otherwise.
+    _store_frame_snapshot(run, frames, team_id, signed_runtime_id)
 
     # The kernel lane's release site. This callback claims its own transition rather than going
     # through finish_node_run, so it has to hand the slot back itself or the notebook stays
@@ -136,7 +157,7 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
     return JsonResponse({"ok": True})
 
 
-def _store_frame_snapshot(run: NotebookNodeRun, frames: list | None, team_id: int) -> None:
+def _store_frame_snapshot(run: NotebookNodeRun, frames: list | None, team_id: int, runtime_id: UUID | None) -> None:
     """File the run's DuckDB catalog snapshot against the kernel that produced it (Journey 7).
 
     `frames` is absent for a hogql run (it never enters the kernel) and for a kernel whose
@@ -144,7 +165,7 @@ def _store_frame_snapshot(run: NotebookNodeRun, frames: list | None, team_id: in
     local state, and a failed read knows nothing. Only an actual empty list means "the kernel
     has nothing", so absent must never be coerced to empty here.
     """
-    if frames is None or not run.kernel_runtime_id:
+    if frames is None or not runtime_id:
         return
     # Scoped to the dispatch-time kernel rather than "the notebook's current kernel": if the
     # kernel was replaced mid-run, this snapshot describes the dead one and must not overwrite
@@ -158,7 +179,7 @@ def _store_frame_snapshot(run: NotebookNodeRun, frames: list | None, team_id: in
     # a newer catalog and leave deleted frames on show until the next run. Done as a
     # conditional UPDATE rather than read-then-write so concurrent callbacks can't interleave.
     (
-        KernelRuntime.objects.filter(id=run.kernel_runtime_id, team_id=team_id, user=run.user)
+        KernelRuntime.objects.filter(id=runtime_id, team_id=team_id, user=run.user)
         .filter(Q(frames_run_created_at__isnull=True) | Q(frames_run_created_at__lt=run.created_at))
         .update(frames=frames, frames_run_created_at=run.created_at)
     )
