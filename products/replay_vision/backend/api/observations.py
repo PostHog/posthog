@@ -44,7 +44,7 @@ from posthog.renderers import ServerSentEventRenderer
 from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.replay_vision.backend.api.access import require_recording_access
+from products.replay_vision.backend.api.access import require_recording_access, scanner_for_recording_derived_read
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.api.filters import (
@@ -90,13 +90,13 @@ from products.replay_vision.backend.models.replay_scanner import (
 from products.replay_vision.backend.observation_formatting import summarize_observation
 from products.replay_vision.backend.observation_labels import RATED_EVENT, rate_observation
 from products.replay_vision.backend.observation_ranks import CATEGORY_CODES
+from products.replay_vision.backend.observation_selection import carries_any_tag_q, fixed_tag_vocabulary
 from products.replay_vision.backend.observation_stats import compute_observation_stats
 from products.replay_vision.backend.prompt_questions import question_for_snapshot, valence_for_snapshot
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
     readable_observation_scanner_ids,
     readable_scanner_ids_in_scope,
-    scanner_for_recording_derived_read,
 )
 from products.replay_vision.backend.scanning import RetryOutcome, retry_observation
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
@@ -722,10 +722,14 @@ def _refuse_retired_filters(request: Request) -> None:
 
 
 class _TeamAwareFilterBackend(DjangoFilterBackend):
-    """Passes the viewset's team into the filterset so date bounds can use the project timezone."""
+    """Passes the viewset's team and URL scanner into the filterset, for the project timezone and tag spellings."""
 
     def get_filterset_kwargs(self, request: Request, queryset: QuerySet, view: Any) -> dict[str, Any]:
-        return {**super().get_filterset_kwargs(request, queryset, view), "team": getattr(view, "team", None)}
+        return {
+            **super().get_filterset_kwargs(request, queryset, view),
+            "team": getattr(view, "team", None),
+            "scanner": view._scanner_for_url(),
+        }
 
 
 class ReplayObservationFilter(django_filters.FilterSet):
@@ -853,8 +857,11 @@ class ReplayObservationFilter(django_filters.FilterSet):
         model = ReplayObservation
         fields = ["status", "triggered_by", "session_id"]
 
-    def __init__(self, *args: Any, team: Team | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self, *args: Any, team: Team | None = None, scanner: ReplayScanner | None = None, **kwargs: Any
+    ) -> None:
         self._team = team
+        self._scanner = scanner
         super().__init__(*args, **kwargs)
 
     @property
@@ -930,12 +937,9 @@ class ReplayObservationFilter(django_filters.FilterSet):
         tags = [t for t in (t.strip() for t in value.split(",")) if t]
         if not tags:
             return queryset
-        # `__contains` on a JSONB array uses the `@>` operator: matches when the stored array contains the given element.
-        q = Q()
-        for tag in tags:
-            q |= Q(scanner_result__model_output__tags__contains=[tag])
-            q |= Q(scanner_result__model_output__tags_freeform__contains=[tag])
-        return queryset.filter(q)
+        # Only the scanner the caller already reached, so a filter result says nothing about other scanners' configs.
+        vocabulary = fixed_tag_vocabulary([self._scanner]) if self._scanner is not None else []
+        return queryset.filter(carries_any_tag_q(tags, vocabulary))
 
     def _filter_theme(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
@@ -1169,7 +1173,11 @@ class ReplayObservationViewSet(
         if not any(self.request.query_params.get(key) for key in ReplayObservationFilter.base_filters):
             return self._unfiltered_neighbors(observation, siblings)
         filterset = ReplayObservationFilter(
-            self.request.query_params, queryset=siblings, request=self.request, team=self.team
+            self.request.query_params,
+            queryset=siblings,
+            request=self.request,
+            team=self.team,
+            scanner=observation.scanner,
         )
         if not filterset.is_valid():
             # Same 400 the list endpoint gives for the identical bad query string.
