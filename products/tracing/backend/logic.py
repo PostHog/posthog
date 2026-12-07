@@ -13,6 +13,8 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
+from rest_framework.exceptions import ValidationError
+
 from posthog.schema import (
     CachedTraceSpansAggregationQueryResponse,
     CachedTraceSpansQueryResponse,
@@ -169,6 +171,37 @@ def _normalise_status_code_values(values: list) -> list[str]:
     return normalised
 
 
+_SPAN_DATETIME_COLUMNS = frozenset({"timestamp", "end_time", "observed_timestamp"})
+_ORDERED_OPERATORS = frozenset({PropertyOperator.GT, PropertyOperator.GTE, PropertyOperator.LT, PropertyOperator.LTE})
+
+
+def _is_datetime_bound(value: object) -> bool:
+    if _is_numeric(value):
+        return True
+    if not isinstance(value, str):
+        return False
+    try:
+        dt.datetime.fromisoformat(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _validate_datetime_bound(span_filter: SpanPropertyFilter) -> None:
+    # `property_to_expr` resolves relative dates only for the is_date_* operators. For gt/lt it
+    # passes the string through, and ClickHouse fails to parse a word like 'now' as a DateTime64.
+    if span_filter.key not in _SPAN_DATETIME_COLUMNS or span_filter.operator not in _ORDERED_OPERATORS:
+        return
+    values = span_filter.value if isinstance(span_filter.value, list) else [span_filter.value]
+    for value in values:
+        if not _is_datetime_bound(value):
+            raise ValidationError(
+                f"The span `{span_filter.key}` filter with `{span_filter.operator.value}` needs an ISO 8601 "
+                f"datetime such as 2026-01-31T12:00:00Z, not {value!r}. For a relative time, use dateRange "
+                "or the is_date_after or is_date_before operator."
+            )
+
+
 def translate_span_filter(span_filter: SpanPropertyFilter) -> None:
     """Translate UI/API filter values into ClickHouse column representations, in place.
 
@@ -182,7 +215,12 @@ def translate_span_filter(span_filter: SpanPropertyFilter) -> None:
     `_where_without_date_range()` once per window on the same `SpanPropertyFilter`
     instances, so `kind`/`status_code` normalisation must accept its own already-translated
     output (ints / digit strings) and not collapse it to `[]` on the second pass.
+
+    Raises a DRF `ValidationError` for an ordered comparison on a time column whose bound is not
+    a datetime, which ClickHouse would otherwise fail on.
     """
+    _validate_datetime_bound(span_filter)
+
     if span_filter.key in ("trace_id", "span_id"):
         # `_normalise_to_base64` is a no-op on already-base64 values (16/8-byte ids
         # always encode to padding-suffixed strings that fail `int(_, 16)`).

@@ -5,6 +5,7 @@ from pathlib import Path
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
+from rest_framework.exceptions import ValidationError
 
 from posthog.schema import PropertyOperator, SpanPropertyFilter, SpanPropertyFilterType
 
@@ -13,10 +14,10 @@ from products.tracing.backend.logic import translate_span_filter
 PRODUCT_DIR = Path(__file__).parents[2]
 
 
-def _span_filter(key: str, value: object) -> SpanPropertyFilter:
+def _span_filter(key: str, value: object, operator: PropertyOperator = PropertyOperator.EXACT) -> SpanPropertyFilter:
     return SpanPropertyFilter(
         key=key,
-        operator=PropertyOperator.EXACT,
+        operator=operator,
         type=SpanPropertyFilterType.SPAN,
         value=value,
     )
@@ -84,6 +85,32 @@ class TestTranslateSpanFilter(SimpleTestCase):
         translate_span_filter(span_filter)
         self.assertEqual(span_filter.key, "duration_nano")
         self.assertEqual(span_filter.value, ["1000000", "2000000000000000"])
+
+    @parameterized.expand(
+        [
+            # A relative word reaches ClickHouse as a string compared with a DateTime64 column, which
+            # fails to parse there and used to surface as a 500.
+            ("gt_now", "timestamp", PropertyOperator.GT, "now"),
+            ("lte_relative", "end_time", PropertyOperator.LTE, "-7d"),
+            ("lt_in_list", "observed_timestamp", PropertyOperator.LT, ["now"]),
+        ]
+    )
+    def test_rejects_non_datetime_ordered_bound_on_time_column(self, _name, key, operator, value):
+        with self.assertRaises(ValidationError):
+            translate_span_filter(_span_filter(key, value, operator))
+
+    @parameterized.expand(
+        [
+            ("iso_utc", "timestamp", PropertyOperator.GT, "2026-01-31T12:00:00Z"),
+            ("iso_space", "end_time", PropertyOperator.LT, "2026-01-31 12:00:00"),
+            ("epoch_seconds", "timestamp", PropertyOperator.GTE, 1769860800),
+            ("not_ordered", "timestamp", PropertyOperator.EXACT, "now"),
+        ]
+    )
+    def test_accepts_datetime_bound_on_time_column(self, _name, key, operator, value):
+        span_filter = _span_filter(key, value, operator)
+        translate_span_filter(span_filter)
+        self.assertEqual(span_filter.value, value)
 
     @parameterized.expand(
         [
