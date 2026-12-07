@@ -123,6 +123,24 @@ class GoogleSearchConsoleServerError(Exception):
     """
 
 
+class GoogleSearchConsoleNetworkError(Exception):
+    """Raised when a network failure outlasts `_query_search_analytics`'s inline retry budget.
+
+    Covers dropped connections, read timeouts, truncated bodies and token-refresh transport
+    failures. Re-raising the original error would reach error tracking as an unmarked exception,
+    even though Temporal retries the activity and the resumable source picks up from the last
+    saved date. The message keeps the original error text and carries the `(retryable)` marker
+    that `get_retryable_errors` matches.
+    """
+
+
+def _network_retries_exhausted(site_url: str, error: Exception) -> GoogleSearchConsoleNetworkError:
+    return GoogleSearchConsoleNetworkError(
+        f"Google Search Console network error querying Search Analytics for '{site_url}' after "
+        f"{QUOTA_MAX_RETRIES} retries ({type(error).__name__}: {error}); retrying (retryable)"
+    )
+
+
 @dataclasses.dataclass
 class GoogleSearchConsoleResumeConfig:
     current_date: str  # ISO date currently being fetched
@@ -426,15 +444,15 @@ def _query_search_analytics(
         _throttle(site_url)
         try:
             response = session.post(url, json=body)
-        except (requests.ConnectionError, requests.Timeout):
+        except (requests.ConnectionError, requests.Timeout) as e:
             # A dropped connection (RemoteDisconnected / connection reset) or a read timeout is
             # raised before any response, so the quota/5xx handling below never sees it, and the
             # tracked adapter's retry skips it because searchAnalytics.query is a POST. `Timeout`
             # covers `ReadTimeout`, which isn't a `ConnectionError` subclass. Both are transient,
-            # so retry inline like a 5xx; once the inline budget is spent, let it bubble so
+            # so retry inline like a 5xx; once the inline budget is spent, raise it marked so
             # Temporal retries the activity (resuming from the last saved date).
             if attempt == QUOTA_MAX_RETRIES:
-                raise
+                raise _network_retries_exhausted(site_url, e) from e
             wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
             logger.warning(
                 "GSC request connection/timeout error, backing off",
@@ -449,8 +467,10 @@ def _query_search_analytics(
             # doesn't count as retryable) is raised here while AuthorizedSession refreshes the access
             # token. It clears on its own, so retry inline like a 5xx; permanent failures
             # (invalid_grant / invalid_scope) bubble up so get_non_retryable_errors can stop the sync.
-            if not _is_transient_refresh_error(e) or attempt == QUOTA_MAX_RETRIES:
+            if not _is_transient_refresh_error(e):
                 raise
+            if attempt == QUOTA_MAX_RETRIES:
+                raise _network_retries_exhausted(site_url, e) from e
             wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
             logger.warning(
                 "GSC token refresh transient error, backing off",
@@ -460,7 +480,7 @@ def _query_search_analytics(
             )
             time.sleep(wait)
             continue
-        except TransportError:
+        except TransportError as e:
             # Raised by AuthorizedSession's internal token-refresh request when the underlying
             # HTTP call itself fails (connection reset, proxy error, DNS failure, timeout) before
             # any response exists — google-auth wraps `requests.RequestException` in this class
@@ -468,7 +488,7 @@ def _query_search_analytics(
             # handling above. Always a network-layer failure, same transient class, so retry
             # inline like a 5xx rather than crashing the activity on the first blip.
             if attempt == QUOTA_MAX_RETRIES:
-                raise
+                raise _network_retries_exhausted(site_url, e) from e
             wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
             logger.warning(
                 "GSC token refresh transport error, backing off",
@@ -482,14 +502,14 @@ def _query_search_analytics(
         if response.ok:
             try:
                 return response.json().get("rows", [])
-            except requests.exceptions.ChunkedEncodingError:
+            except requests.exceptions.ChunkedEncodingError as e:
                 # The body streams via chunked transfer-encoding and can still be cut off
                 # mid-read after a 200 with a good `response` object — a dropped connection
                 # after headers rather than before, so it lands here instead of the
                 # ConnectionError/Timeout handling above. Same transient class; retry inline,
                 # then let Temporal retry the activity once the inline budget is spent.
                 if attempt == QUOTA_MAX_RETRIES:
-                    raise
+                    raise _network_retries_exhausted(site_url, e) from e
                 wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
                 logger.warning(
                     "GSC response body truncated, backing off",

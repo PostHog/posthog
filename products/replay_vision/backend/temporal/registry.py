@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING
 
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import bump_stuck_counter_activity
+from django.conf import settings
 
 from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import (
     advance_scanner_watermark_activity,
@@ -21,6 +21,10 @@ from products.replay_vision.backend.temporal.activities.benchmark import (
     record_benchmark_case_activity,
     snapshot_benchmark_labels_activity,
     write_benchmark_manifest_activity,
+)
+from products.replay_vision.backend.temporal.activities.bump_stuck_counter import (
+    bump_stuck_counter_activity,
+    legacy_bump_stuck_counter_activity,
 )
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
@@ -109,6 +113,12 @@ WORKFLOWS = [
 ACTIVITIES: list[ActivityDefinition] = [
     # ApplyScannerWorkflow bumps the rasterizer's stuck counter on this queue when a render times out.
     bump_stuck_counter_activity,
+    # On a shared queue (DEBUG, single-queue mode) session_replay already serves this name for old histories.
+    *(
+        [legacy_bump_stuck_counter_activity]
+        if settings.REPLAY_VISION_TASK_QUEUE != settings.SESSION_REPLAY_TASK_QUEUE
+        else []
+    ),
     discover_due_vision_alerts_activity,
     evaluate_vision_alert_batch_activity,
     drain_vision_alert_matches_activity,

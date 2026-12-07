@@ -51,6 +51,7 @@ export type CyclotronV2JobInit = z.infer<typeof CyclotronV2JobInitSchema>
 export type CyclotronV2IdempotentJobInit = {
     job: CyclotronV2JobInit & { id: string }
     fingerprint: string
+    alsoMatches?: string[]
     reply?: Record<string, unknown>
 }
 
@@ -304,6 +305,8 @@ export type CyclotronV2JanitorConfig = {
     // just recovered. `stallBackoffBaseMs = 0` disables it (immediate retry).
     stallBackoffBaseMs?: number
     stallBackoffMaxMs?: number
+    futureScheduledTimeoutMs?: number
+    futureScheduledCap?: number
 }
 
 export type CyclotronV2CleanupResult = {

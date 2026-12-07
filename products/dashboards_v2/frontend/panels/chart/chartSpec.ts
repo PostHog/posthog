@@ -9,6 +9,7 @@ import { UNKNOWN_PANEL_SIZE, type PanelSpec } from '../core/panelSpec'
 import { areaSpec } from './viz/area/areaSpec'
 import { barSpec } from './viz/bar/barSpec'
 import { barListSpec } from './viz/barList/barListSpec'
+import { bigNumberSpec } from './viz/bigNumber/bigNumberSpec'
 import { boxPlotSpec } from './viz/boxPlot/boxPlotSpec'
 import { comboSpec } from './viz/combo/comboSpec'
 import { flameGraphSpec } from './viz/flameGraph/flameGraphSpec'
@@ -19,6 +20,7 @@ import { lineSpec } from './viz/line/lineSpec'
 import { metricSpec } from './viz/metric/metricSpec'
 import { pieSpec } from './viz/pie/pieSpec'
 import { proportionSpec } from './viz/proportion/proportionSpec'
+import { retentionSpec } from './viz/retention/retentionSpec'
 import { sankeySpec } from './viz/sankey/sankeySpec'
 import { scatterSpec } from './viz/scatter/scatterSpec'
 import { slopeSpec } from './viz/slope/slopeSpec'
@@ -193,6 +195,7 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
 /** Every built-in kind of chart, without components, so code outside the browser can validate a document. */
 export const BUILT_IN_VIZ_SPECS = [
     metricSpec,
+    bigNumberSpec,
     lineSpec,
     barSpec,
     areaSpec,
@@ -209,4 +212,5 @@ export const BUILT_IN_VIZ_SPECS = [
     slopeSpec,
     sankeySpec,
     flameGraphSpec,
+    retentionSpec,
 ] as VizSpec[]

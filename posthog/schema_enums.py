@@ -1522,6 +1522,7 @@ class ExperimentExposureHealthFindingActionKind(StrEnum):
     ADJUST_DISTRIBUTION = "adjust_distribution"
     USE_FIRST_SEEN_VARIANT = "use_first_seen_variant"
     MOVE_START_DATE = "move_start_date"
+    SHOW_SETUP_CODE = "show_setup_code"
 
 
 class ExperimentExposureHealthFindingCode(StrEnum):
@@ -1656,6 +1657,7 @@ class FileSystemIconType(StrEnum):
     SQL_EDITOR = "sql_editor"
     BUSINESS_INTELLIGENCE = "business_intelligence"
     WEB_ANALYTICS = "web_analytics"
+    AI_VISIBILITY = "ai_visibility"
     ERROR_TRACKING = "error_tracking"
     HEATMAP = "heatmap"
     SESSION_REPLAY = "session_replay"
@@ -2062,6 +2064,7 @@ class IntegrationKind(StrEnum):
     S3_COMPATIBLE = "s3-compatible"
     SNOWFLAKE = "snowflake"
     MOTHERDUCK = "motherduck"
+    NOTION = "notion"
     YOUTUBE_ANALYTICS = "youtube-analytics"
     TWITTER_ADS = "twitter-ads"
 
@@ -2303,6 +2306,7 @@ class MarketingAnalyticsRecommendationRule(StrEnum):
     SPEND_WITHOUT_CONVERSIONS = "spend_without_conversions"
     STRIKING_DISTANCE = "striking_distance"
     KEYWORD_TRACKING = "keyword_tracking"
+    CONVERSION_MISMATCH = "conversion_mismatch"
 
 
 class MarketingAnalyticsRecommendationsConversionSourceKind(StrEnum):
@@ -3464,6 +3468,12 @@ class TraceSpanBreakdownType(StrEnum):
     SPAN = "span"
     SPAN_ATTRIBUTE = "span_attribute"
     SPAN_RESOURCE_ATTRIBUTE = "span_resource_attribute"
+
+
+class AnnotationsStyle(StrEnum):
+    MARKERS = "markers"
+    LINES = "lines"
+    HOVER = "hover"
 
 
 class DetailedResultsAggregationType(StrEnum):

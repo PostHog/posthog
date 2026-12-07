@@ -35,6 +35,13 @@
             <s3_allow_server_credentials_in_user_queries>1</s3_allow_server_credentials_in_user_queries>
             <!-- Preserve skip indexes in distributed queries with transform_null_in=1. -->
             <optimize_rewrite_has_to_in>0</optimize_rewrite_has_to_in>
+            <!-- A Distributed query replaces every constant longer than this with `__getScalar`, also inside
+                 a non-GLOBAL `IN (subquery)`. That renames the subquery's set, so an `IN` inside an aggregate,
+                 such as `countIf(x IN (SELECT id FROM s3(...)))`, fails with code 8
+                 `Cannot find column ... __set_...`. The default of 256 trips on the structure argument of
+                 data warehouse `s3()` reads. Matches the production default profile.
+                 Related: https://github.com/ClickHouse/ClickHouse/issues/135588 -->
+            <optimize_const_name_size>65536</optimize_const_name_size>
             <!-- The funnel correlation query intentionally uses a materialized CTE
                  to avoid re-running the actor subquery across UNION branches. -->
             <enable_materialized_cte>1</enable_materialized_cte>

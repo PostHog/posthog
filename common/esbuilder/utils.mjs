@@ -3,13 +3,14 @@ import autoprefixer from 'autoprefixer'
 import chokidar from 'chokidar'
 import cors from 'cors'
 import cssnano from 'cssnano'
-import { analyzeMetafile, context } from 'esbuild'
+import { analyzeMetafile, build, context } from 'esbuild'
 import { lessLoader } from 'esbuild-plugin-less'
 import { polyfillNode } from 'esbuild-plugin-polyfill-node'
 import { sassPlugin } from 'esbuild-sass-plugin'
 import express from 'express'
 import fse from 'fs-extra'
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import postcss from 'postcss'
@@ -18,6 +19,12 @@ import ts from 'typescript'
 
 import { chunkLoaderScript, chunkMapFileContents, chunkMapFileName } from './chunkLoader.mjs'
 import { cssLoaderScript, stableCssLoaderScript } from './cssLoader.mjs'
+import {
+    entryStylesheetsBuild,
+    mergeEntryStylesheets,
+    planEntryStylesheets,
+    stubStylesheetsPlugin,
+} from './entryStylesheets.mjs'
 
 // Re-exported for one-shot builds outside buildInParallel (e.g. the toolbar loader, which is
 // built after the toolbar app build so it can embed the hashed entry filename). Consumers
@@ -29,6 +36,14 @@ const defaultHost = process.argv.includes('--host') && process.argv.includes('0.
 const defaultPort = 8234
 
 export const isDev = process.argv.includes('--dev')
+
+// Go lets esbuild's heap grow to twice its live data. A soft limit makes a build on a small machine
+// collect harder instead of being killed, and has no effect when memory is plentiful. Node keeps a third.
+if (!process.env.GOMEMLIMIT) {
+    const constrained = process.constrainedMemory?.() || Infinity
+    const memory = Math.min(constrained, os.totalmem())
+    process.env.GOMEMLIMIT = `${Math.floor((memory * 2) / 3 / 1024 ** 2)}MiB`
+}
 
 export function copyPublicFolder(srcDir, destDir) {
     fse.copySync(srcDir, destDir, { overwrite: true }, function (err) {
@@ -194,6 +209,55 @@ export function createHashlessEntrypoints(absWorkingDir, entrypoints) {
     }
 }
 
+async function transformStylesheet(source, filePath) {
+    const plugins = [tailwindcss, autoprefixer, postcssPresetEnv({ stage: 0 })]
+    if (!isDev) {
+        plugins.push(cssnano({ preset: 'default' }))
+    }
+    const result = await postcss(plugins).process(source, { from: filePath })
+    if (!isDev) {
+        // Without a .gitignore, as in the Docker build, Tailwind scans frontend/dist and reports
+        // files there that another bundle's cleanup deletes. The sass plugin stats every watch
+        // file, so a deleted one fails the build. Only watch mode needs the list.
+        return { contents: result.css, loader: 'css' }
+    }
+    // Tailwind reports each scanned source file as a PostCSS `dependency` message.
+    // Surface them as esbuild watchFiles so editing a TSX file re-runs this
+    // transform on tailwind.css in watch mode.
+    const watchFiles = result.messages
+        .filter((message) => message.type === 'dependency' && message.file)
+        .map((message) => message.file)
+    return { contents: result.css, loader: 'css', watchFiles }
+}
+
+async function buildEntryStylesheets({ absWorkingDir, buildOptions, plugins, metafile }) {
+    const plan = planEntryStylesheets({
+        metafile,
+        entryPoints: buildOptions.entryPoints,
+        outdir: buildOptions.outdir,
+        absWorkingDir,
+    })
+    for (const file of plan.stubFiles) {
+        await fs.rm(path.resolve(absWorkingDir, file), { force: true })
+    }
+    if (plan.stylesheets.size === 0) {
+        mergeEntryStylesheets(metafile, plan, { inputs: {}, outputs: {} })
+        return
+    }
+    const { entryPoints, plugin } = entryStylesheetsBuild(plan, absWorkingDir)
+    const { splitting, format, globalName, outfile, ...cssBuildOptions } = buildOptions
+    const result = await build({
+        ...cssBuildOptions,
+        absWorkingDir,
+        entryPoints,
+        entryNames: isDev ? '[name]' : '[name]-[hash]',
+        metafile: true,
+        write: true,
+        plugins: [plugin, ...plugins],
+    })
+    mergeEntryStylesheets(metafile, plan, result.metafile)
+}
+
 const tsconfigPath = isDev ? 'tsconfig.dev.json' : 'tsconfig.json'
 
 const { config: tsconfig } = ts.readConfigFile(
@@ -273,19 +337,10 @@ export const commonConfig = {
             },
         },
         sassPlugin({
-            async transform(source, resolveDir, filePath) {
-                const plugins = [tailwindcss, autoprefixer, postcssPresetEnv({ stage: 0 })]
-                if (!isDev) {
-                    plugins.push(cssnano({ preset: 'default' }))
-                }
-                const result = await postcss(plugins).process(source, { from: filePath })
-                // Tailwind reports each scanned source file as a PostCSS `dependency` message.
-                // Surface them as esbuild watchFiles so editing a TSX file re-runs this
-                // transform on tailwind.css in watch mode.
-                const watchFiles = result.messages
-                    .filter((message) => message.type === 'dependency' && message.file)
-                    .map((message) => message.file)
-                return { contents: result.css, loader: 'css', watchFiles }
+            // One cache for every production bundle instead of one per build. Watch mode keeps the default.
+            cache: isDev ? true : new Map(),
+            transform(source, resolveDir, filePath) {
+                return transformStylesheet(source, filePath)
             },
         }),
         lessLoader({ javascriptEnabled: true }),
@@ -513,8 +568,8 @@ let buildsInProgress = 0
 // disposes its context before releasing the lock (see runBuild), so the next heavy build reuses
 // the freed memory instead of stacking on top of it. Dev is unaffected: it keeps contexts alive
 // for incremental watch rebuilds and isn't memory-constrained.
-// onBuildComplete runs after the lock is released, so heavy post-build work there must take the
-// lock too. The lock is not reentrant: fn must never call runExclusiveHeavy, or it waits forever.
+// onBuildComplete runs after the lock is released. Post-build work that holds a whole build graph
+// should take the lock too. The lock is not reentrant: fn must never call runExclusiveHeavy, or it waits forever.
 let heavyBuildChain = Promise.resolve()
 export function runExclusiveHeavy(fn) {
     const result = heavyBuildChain.then(fn)
@@ -526,8 +581,19 @@ export function runExclusiveHeavy(fn) {
 }
 
 export async function buildOrWatch(config) {
-    const { absWorkingDir, name, heavy, onBuildStart, onBuildComplete, writeMetaFile, extraPlugins, ..._config } =
-        config
+    const {
+        absWorkingDir,
+        name,
+        heavy,
+        onBuildStart,
+        onBuildComplete,
+        writeMetaFile,
+        extraPlugins,
+        entryStylesheetsOnly,
+        ..._config
+    } = config
+    // Watch mode keeps the context for incremental rebuilds, and the stylesheet build would have to follow it.
+    const stubStylesheets = entryStylesheetsOnly && !isDev
 
     let buildPromise = null
     let buildAgain = false
@@ -592,7 +658,11 @@ export async function buildOrWatch(config) {
     async function runBuild() {
         if (!esbuildContext) {
             const combinedConfig = { ...commonConfig, ..._config }
-            combinedConfig.plugins = [...commonConfig.plugins, ...(extraPlugins || [])]
+            combinedConfig.plugins = [
+                ...(stubStylesheets ? [stubStylesheetsPlugin()] : []),
+                ...commonConfig.plugins,
+                ...(extraPlugins || []),
+            ]
             esbuildContext = await context(combinedConfig)
         }
 
@@ -615,6 +685,14 @@ export async function buildOrWatch(config) {
 
         try {
             const buildResult = heavy && !isDev ? await runExclusiveHeavy(rebuildAndRelease) : await rebuildAndRelease()
+            if (stubStylesheets) {
+                await buildEntryStylesheets({
+                    absWorkingDir,
+                    buildOptions: { ...commonConfig, ..._config },
+                    plugins: [...commonConfig.plugins, ...(extraPlugins || [])],
+                    metafile: buildResult.metafile,
+                })
+            }
 
             if (writeMetaFile) {
                 await fs.writeFile(

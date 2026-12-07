@@ -118,7 +118,7 @@ class QualtricsExportFailedError(Exception):
 class QualtricsResumeConfig:
     # Full URL of the next collection page to fetch (top-level list endpoints).
     next_page: str | None = None
-    # Number of parents (surveys or directories) already walked to completion (fan-out
+    # Number of parents (surveys, directories or groups) already walked to completion (fan-out
     # endpoints). Restarting the in-flight parent is intentional — merge dedupes its rows on the
     # primary key.
     parent_index: int = 0
@@ -484,7 +484,7 @@ def _path_safe_id(raw: Any) -> str | None:
 
 
 def _parent_ids(client: QualtricsClient, path: str, id_field: str, params: dict[str, Any] | None = None) -> list[str]:
-    """Collect the parent ids (`SV_...` surveys or `POOL_...` directories) a fan-out iterates.
+    """Collect the parent ids (`SV_...` surveys, `POOL_...` directories, `GR_...` groups) a fan-out iterates.
 
     The list is fully materialized — resuming the fan-out addresses parents by index — so an
     id-length cap and a total-count cap keep a host that streams endless over-long ids from
@@ -765,10 +765,7 @@ def get_rows(
         )
         return
 
-    if config.fetch_mode == "directory_path":
-        parent_ids = _parent_ids(client, "/directories", "directoryId")
-    else:
-        parent_ids = _parent_ids(client, "/surveys", "id")
+    parent_ids = _parent_ids(client, config.parent.path, config.parent.id_field)
     start_index = resume.parent_index if resume else 0
     if start_index:
         logger.debug(f"Qualtrics: resuming {endpoint} from parent {start_index} of {len(parent_ids)}")
@@ -804,16 +801,16 @@ def _rows_for_parent(
     resumable_source_manager: ResumableSourceManager[QualtricsResumeConfig],
     child_resume: QualtricsResumeConfig | None,
 ) -> Iterator[list[dict[str, Any]]]:
-    if config.fetch_mode == "directory_path":
-        url = client.url(config.path.format(directory_id=parent_id), config.params)
+    if config.fetch_mode in ("directory_path", "group_path"):
+        url = client.url(config.path.format(**{config.parent.placeholder: parent_id}), config.params)
         checkpoint = QualtricsResumeConfig(parent_index=parent_index, parent_id=parent_id)
         start_url = child_resume.child_next_page if child_resume else None
         for page in _iter_child_pages(client, url, resumable_source_manager, checkpoint, start_url):
-            yield [{**row, "directoryId": parent_id} for row in page]
+            yield [{**row, config.parent.column: parent_id} for row in page]
         return
 
-    if config.fetch_mode == "distribution_path":
-        yield from _distribution_rows(client, config, parent_index, parent_id, resumable_source_manager, child_resume)
+    if config.fetch_mode in ("distribution_path", "mailing_list_path"):
+        yield from _nested_rows(client, config, parent_index, parent_id, resumable_source_manager, child_resume)
         return
 
     survey_id = parent_id
@@ -833,31 +830,41 @@ def _rows_for_parent(
         yield [{**row, "surveyId": survey_id} for row in elements]
 
 
-def _distribution_rows(
+def _nested_rows(
     client: QualtricsClient,
     config: QualtricsEndpointConfig,
     parent_index: int,
-    survey_id: str,
+    parent_id: str,
     resumable_source_manager: ResumableSourceManager[QualtricsResumeConfig],
     child_resume: QualtricsResumeConfig | None,
 ) -> Iterator[list[dict[str, Any]]]:
-    """Walk each distribution of one survey, then that distribution's paginated rows."""
-    distribution_ids = _parent_ids(client, "/distributions", "id", {"surveyId": survey_id})
+    """Walk each child of one parent, then that child's paginated rows.
+
+    The children are a survey's distributions or a directory's mailing lists.
+    """
+    if config.fetch_mode == "mailing_list_path":
+        child_ids = _parent_ids(client, f"/directories/{parent_id}/mailinglists", "mailingListId")
+        child_column, child_placeholder = "mailingListId", "mailing_list_id"
+    else:
+        child_ids = _parent_ids(client, "/distributions", "id", {"surveyId": parent_id})
+        child_column, child_placeholder = "distributionId", "distribution_id"
+
     start, start_url = 0, None
-    if child_resume and child_resume.child_id in distribution_ids:
-        start = distribution_ids.index(child_resume.child_id)
+    if child_resume and child_resume.child_id in child_ids:
+        start = child_ids.index(child_resume.child_id)
         start_url = child_resume.child_next_page
         if start_url is None:
             start += 1
 
-    for position in range(start, len(distribution_ids)):
+    for position in range(start, len(child_ids)):
         resumable_source_manager.safe_point()
-        distribution_id = distribution_ids[position]
-        url = client.url(config.path.format(distribution_id=distribution_id), config.params)
-        checkpoint = QualtricsResumeConfig(parent_index=parent_index, parent_id=survey_id, child_id=distribution_id)
+        child_id = child_ids[position]
+        path = config.path.format(**{config.parent.placeholder: parent_id, child_placeholder: child_id})
+        url = client.url(path, config.params)
+        checkpoint = QualtricsResumeConfig(parent_index=parent_index, parent_id=parent_id, child_id=child_id)
         page_start = start_url if position == start else None
         for page in _iter_child_pages(client, url, resumable_source_manager, checkpoint, page_start):
-            yield [{**row, "surveyId": survey_id, "distributionId": distribution_id} for row in page]
+            yield [{**row, config.parent.column: parent_id, child_column: child_id} for row in page]
 
 
 def validate_credentials(

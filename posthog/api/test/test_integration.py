@@ -19,7 +19,7 @@ from unittest.mock import ANY, MagicMock, patch
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.test.client import Client as HttpClient
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -478,6 +478,31 @@ class TestSlackIntegration:
         slack = SlackIntegration(self.integration)
 
         assert slack.get_user_by_id("U123") is None
+
+    # Linking a Slack thread reads it with the bot's access, so only someone who could read every
+    # public channel in Slack themselves counts.
+    @parameterized.expand(
+        [
+            ("workspace_member", {"user": {"id": "U1", "team_id": "T_HOME"}}, True),
+            ("guest", {"user": {"id": "U2", "team_id": "T_HOME", "is_restricted": True}}, False),
+            ("single_channel_guest", {"user": {"id": "U3", "team_id": "T_HOME", "is_ultra_restricted": True}}, False),
+            ("other_workspace", {"user": {"id": "U4", "team_id": "T_OTHER"}}, False),
+            ("no_one_with_that_email", SlackApiError("lookup failed", {"error": "users_not_found"}), False),
+        ]
+    )
+    @patch("posthog.models.integration.slack.WebClient")
+    def test_get_member_by_email_finds_only_full_members(self, _name, lookup, expected_found, mock_webclient_class):
+        mock_client = MagicMock()
+        mock_webclient_class.return_value = mock_client
+        if isinstance(lookup, Exception):
+            mock_client.users_lookupByEmail.side_effect = lookup
+        else:
+            mock_client.users_lookupByEmail.return_value = lookup
+        self.integration.integration_id = "T_HOME"
+
+        member = SlackIntegration(self.integration).get_member_by_email("member@example.com")
+
+        assert (member is not None) is expected_found
 
     @patch("posthog.models.integration.slack.WebClient")
     def test_list_channels_without_access(self, mock_webclient_class):
@@ -7565,6 +7590,57 @@ class TestSlackPostHogCodeKindDeprecated:
         assert "kind" in serializer.errors
 
 
+class TestIntegrationSerializerConfigValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("list", []),
+            ("string", "not-an-object"),
+            ("number", 123),
+        ]
+    )
+    def test_rejects_non_object_config(self, _name: str, invalid_config: Any) -> None:
+        serializer = IntegrationSerializer(data={"kind": "slack", "config": invalid_config})
+
+        assert not serializer.is_valid()
+        assert "config" in serializer.errors
+
+
+class TestOauthIntegrationCreateConfigValidation(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("slack_missing_config", {"kind": "slack"}, "Config must be provided."),
+            ("slack_empty_config", {"kind": "slack", "config": {}}, "Config must be provided."),
+            (
+                "slack_missing_code",
+                {"kind": "slack", "config": {"state": "state"}},
+                "OAuth authorization code must be provided.",
+            ),
+            ("stripe_missing_config", {"kind": "stripe"}, "Config must be provided."),
+            ("stripe_empty_config", {"kind": "stripe", "config": {}}, "Config must be provided."),
+            (
+                "stripe_missing_code",
+                {"kind": "stripe", "config": {"stripe_user_id": "acct_123"}},
+                "OAuth authorization code must be provided.",
+            ),
+            ("salesforce_missing_config", {"kind": "salesforce"}, "Config must be provided."),
+            ("slack_non_object_config", {"kind": "slack", "config": ["bad"]}, "Config must be a JSON object."),
+        ]
+    )
+    def test_create_oauth_integration_rejects_invalid_config(
+        self, _name: str, payload: dict[str, Any], expected_detail: str
+    ) -> None:
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/integrations/",
+            payload,
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "config"
+        assert expected_detail in response.json()["detail"]
+        assert not Integration.objects.filter(team=self.team, kind=payload["kind"]).exists()
+
+
 class TestLinearWebhookReconnectField:
     @pytest.fixture(autouse=True)
     def setup_integration(self, db):
@@ -7792,24 +7868,34 @@ class TestGitHubIntegrationUninstall:
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not Integration.objects.filter(id=integration.id).exists()
 
+    @pytest.mark.parametrize(
+        "task_title,expected_runs",
+        [
+            ("Fix the login redirect", 'the in-progress background agent task "Fix the login redirect"'),
+            (
+                "[sandbox_prompt:signals_scout:signals-scout-first-report] Find a first report",
+                "an in-progress signals scout run",
+            ),
+            ("[sandbox_prompt:repo_selection] Select the repository", "an in-progress background agent task"),
+            (None, "an in-progress background agent task"),
+        ],
+    )
     @patch("posthog.api.integration.GitHubIntegration.uninstall_app_installation_status")
     @patch("posthog.api.integration.get_in_progress_runs_for_github_integration")
     def test_destroy_github_blocked_while_background_agent_runs_in_progress(
-        self, mock_count, _mock_uninstall, client: HttpClient
+        self, mock_count, _mock_uninstall, client: HttpClient, task_title: str | None, expected_runs: str
     ):
         integration = self._create_github_integration("12345")
         _mock_uninstall.return_value = "uninstalled"
         task_id = uuid4()
-        mock_count.return_value = InProgressGithubRunsDTO(
-            count=3, oldest_task_id=task_id, oldest_task_title="Fix the login redirect"
-        )
+        mock_count.return_value = InProgressGithubRunsDTO(count=3, oldest_task_id=task_id, oldest_task_title=task_title)
 
         client.force_login(self.user)
         response = client.delete(f"/api/environments/{self.team.pk}/integrations/{integration.id}/")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["detail"] == (
-            'This GitHub integration is being used by the in-progress background agent task "Fix the login redirect" '
+            f"This GitHub integration is being used by {expected_runs} "
             f"({settings.SITE_URL}/project/{self.team.pk}/ai?task={task_id}) and 2 other runs. "
             "Wait for them to finish or cancel them before disconnecting it."
         )
@@ -8555,7 +8641,25 @@ class TestPosthogConnectAuthorize:
         response = self._authorize(client, region="EU", scopes="task:read,task:write")
         assert response.status_code == status.HTTP_302_FOUND
         assert response.headers["Location"].startswith("https://eu.posthog.com/oauth/authorize?")
-        assert client.cookies.get("ph_oauth_state") is not None
+        assert any(name.startswith("ph_oauth_state_") for name in client.cookies)
+
+    @override_settings(
+        POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",
+        POSTHOG_CONNECT_OAUTH_CLIENT_ID_EU="eu-client-id",
+        POSTHOG_CONNECT_OAUTH_CLIENT_SECRET_EU="eu-secret",
+    )
+    def test_parallel_flows_keep_their_own_state_cookie(self, client: HttpClient):
+        client.force_login(self.user)
+        tokens = []
+        for _ in range(2):
+            response = self._authorize(client, region="EU", scopes="task:read")
+            assert response.status_code == status.HTTP_302_FOUND
+            state = parse_qs(urlparse(response.headers["Location"]).query)["state"][0]
+            tokens.append(parse_qs(state)["token"][0])
+
+        assert tokens[0] != tokens[1]
+        for token in tokens:
+            assert client.cookies[f"ph_oauth_state_{token[:16]}"].value == token
 
     @override_settings(
         POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",
