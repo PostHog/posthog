@@ -1081,10 +1081,15 @@ class TurnLogState:
     refusal_category: str | None = None
 
 
+_ERROR_CATEGORY_PATTERN = re.compile(r"[a-z_]{1,64}")
+
+
 def _meta_error_category(result: object) -> str | None:
     meta = result.get("_meta") if isinstance(result, dict) else None
     category = meta.get("errorCategory") if isinstance(meta, dict) else None
-    return category if isinstance(category, str) else None
+    if isinstance(category, str) and _ERROR_CATEGORY_PATTERN.fullmatch(category):
+        return category
+    return None
 
 
 def _refused_turn_error(
