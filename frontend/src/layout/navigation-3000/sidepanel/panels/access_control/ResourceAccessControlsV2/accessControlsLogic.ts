@@ -42,7 +42,6 @@ import {
     organizationsProjectsAccessControlDefaultsRetrieve,
     organizationsProjectsAccessControlMembersRetrieve,
     organizationsProjectsAccessControlRolesRetrieve,
-    organizationsProjectsAccessControlServiceAccountsRetrieve,
 } from 'products/access_control/frontend/generated/api'
 import type { ScopeObjectEnumApi } from 'products/access_control/frontend/generated/api.schemas'
 
@@ -657,7 +656,8 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
                 loadMembers: async () =>
                     (await organizationsProjectsAccessControlMembersRetrieve(
                         values.currentOrganizationId,
-                        Number(props.projectId)
+                        Number(props.projectId),
+                        { user_type: 'human' }
                     )) as AccessControlMembersResponse,
             },
         ],
@@ -665,9 +665,10 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
             null as AccessControlMembersResponse | null,
             {
                 loadServiceAccounts: async () =>
-                    (await organizationsProjectsAccessControlServiceAccountsRetrieve(
+                    (await organizationsProjectsAccessControlMembersRetrieve(
                         values.currentOrganizationId,
-                        Number(props.projectId)
+                        Number(props.projectId),
+                        { user_type: 'service_account' }
                     )) as AccessControlMembersResponse,
             },
         ],
@@ -684,17 +685,11 @@ export const accessControlsLogic = kea<accessControlsLogicType>([
                                       Number(props.projectId),
                                       { role_id: subject.subjectId }
                                   )
-                                : subject.scopeType === 'service_account'
-                                  ? await organizationsProjectsAccessControlServiceAccountsRetrieve(
-                                        values.currentOrganizationId,
-                                        Number(props.projectId),
-                                        { member_id: subject.subjectId }
-                                    )
-                                  : await organizationsProjectsAccessControlMembersRetrieve(
-                                        values.currentOrganizationId,
-                                        Number(props.projectId),
-                                        { member_id: subject.subjectId }
-                                    )
+                                : await organizationsProjectsAccessControlMembersRetrieve(
+                                      values.currentOrganizationId,
+                                      Number(props.projectId),
+                                      { member_id: subject.subjectId }
+                                  )
                         return (response.results[0] as AccessControlSettingsEntry) ?? null
                     } catch {
                         // 404 (deleted subject, bad deep link) renders as "not found" rather than an error state

@@ -263,8 +263,9 @@ describe('accessControlsLogic', () => {
         beforeEach(() => {
             useMocks({
                 get: {
-                    '/api/organizations/:organization_id/projects/:id/access_control_members/': {
-                        results: [
+                    '/api/organizations/:organization_id/projects/:id/access_control_members/': ({ request }) => {
+                        const params = new URL(request.url).searchParams
+                        const results = [
                             {
                                 organization_membership_id: 'member-1',
                                 user: { uuid: 'u1', first_name: 'John', email: 'john@example.com', type: 'human' },
@@ -272,10 +273,6 @@ describe('accessControlsLogic', () => {
                                 project: makeEffectiveEntry(AccessControlLevel.Member),
                                 resources: {},
                             },
-                        ],
-                    },
-                    '/api/organizations/:organization_id/projects/:id/access_control_service_accounts/': {
-                        results: [
                             {
                                 organization_membership_id: 'service-1',
                                 user: {
@@ -288,7 +285,15 @@ describe('accessControlsLogic', () => {
                                 project: makeEffectiveEntry(AccessControlLevel.Member),
                                 resources: {},
                             },
-                        ],
+                        ]
+                        return {
+                            results: results.filter(
+                                (entry) =>
+                                    (!params.has('user_type') || entry.user.type === params.get('user_type')) &&
+                                    (!params.has('member_id') ||
+                                        entry.organization_membership_id === params.get('member_id'))
+                            ),
+                        }
                     },
                 },
             })
@@ -331,7 +336,7 @@ describe('accessControlsLogic', () => {
                 let level = AccessControlLevel.Member
                 useMocks({
                     get: {
-                        '/api/organizations/:organization_id/projects/:id/access_control_service_accounts/': () => ({
+                        '/api/organizations/:organization_id/projects/:id/access_control_members/': () => ({
                             results: [
                                 {
                                     organization_membership_id: 'service-1',
@@ -421,9 +426,6 @@ describe('accessControlsLogic', () => {
                 get: {
                     '/api/organizations/:organization_id/projects/:id/access_control_members/': { results: [] },
                     '/api/organizations/:organization_id/projects/:id/access_control_roles/': { results: [] },
-                    '/api/organizations/:organization_id/projects/:id/access_control_service_accounts/': {
-                        results: [],
-                    },
                 },
             })
             initKeaTests()
