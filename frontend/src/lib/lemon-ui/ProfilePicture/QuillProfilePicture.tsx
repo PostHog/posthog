@@ -19,8 +19,8 @@ const AVATAR_SIZES: Record<ProfilePictureSize, { size: 'xs' | 'sm' | 'default' |
 export interface QuillProfilePictureProps {
     nameAndEmail: string | undefined
     gravatarUrl: string | undefined
-    /** The user's hedgehog avatar, rendered in place of their initial or gravatar. */
-    hedgehogAvatar: React.ReactNode
+    /** A hedgehog or logo, rendered in place of the initial or gravatar. */
+    customAvatar: React.ReactNode
     size: ProfilePictureSize
     type: 'person' | 'bot' | 'system'
     title?: string
@@ -31,7 +31,7 @@ export interface QuillProfilePictureProps {
 
 export const QuillProfilePicture = React.forwardRef<HTMLSpanElement, QuillProfilePictureProps>(
     function QuillProfilePicture(
-        { nameAndEmail, gravatarUrl, hedgehogAvatar, size, type, title, className, displayName },
+        { nameAndEmail, gravatarUrl, customAvatar, size, type, title, className, displayName },
         ref
     ) {
         const avatarSize = AVATAR_SIZES[size]
@@ -39,8 +39,8 @@ export const QuillProfilePicture = React.forwardRef<HTMLSpanElement, QuillProfil
 
         const avatar = (
             <Avatar ref={ref} size={avatarSize.size} className={cn('ph-no-capture', avatarSize.className, className)}>
-                {hedgehogAvatar ? (
-                    hedgehogAvatar
+                {customAvatar ? (
+                    customAvatar
                 ) : (
                     <>
                         {gravatarUrl && (

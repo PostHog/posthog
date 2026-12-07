@@ -4,6 +4,7 @@ from parameterized import parameterized
 
 from products.customer_analytics.backend.logic.custom_property_definitions import (
     InvalidCustomPropertyOptions,
+    create_custom_property_key,
     normalize_options,
 )
 from products.customer_analytics.backend.models import DisplayType
@@ -69,3 +70,16 @@ def test_select_rejects_the_same_existing_id_sent_twice():
         normalize_options(DisplayType.SELECT, options, existing_ids=frozenset({"opt-1"}))
 
     assert str(err.value) == "Duplicate option id: 'opt-1'."
+
+
+@parameterized.expand(
+    [
+        ("spaces_and_case", "Renewal Date", "renewal_date"),
+        ("punctuation_runs", "  ARR (USD) -- 2025!", "arr_usd_2025"),
+        ("accents", "Último contacto", "ultimo_contacto"),
+        ("leading_digit", "2025 ARR", "_2025_arr"),
+        ("no_ascii_characters", "💰", "property"),
+    ]
+)
+def test_create_custom_property_key(_name, name, expected_key):
+    assert create_custom_property_key(name) == expected_key

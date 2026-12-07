@@ -94,6 +94,10 @@ pub static DEFAULT_CONFIG: Lazy<Config> = Lazy::new(|| Config {
     event_restrictions_redis_url: None,
     event_restrictions_refresh_interval_secs: 30,
     event_restrictions_fail_open_after_secs: 300,
+    quota_limiting_redis_url: None,
+    quota_limiting_redis_read_mode: "disabled".to_string(),
+    quota_limiting_redis_response_timeout_ms: None,
+    quota_limiting_redis_connection_timeout_ms: None,
     overflow_enabled: false,
     ai_events_overflow_enabled: false,
     overflow_preserve_partition_locality: false,
@@ -148,7 +152,6 @@ pub static DEFAULT_CONFIG: Lazy<Config> = Lazy::new(|| Config {
     ai_max_event_bytes: AI_MAX_EVENT_BYTES_DEFAULT,
     ai_max_event_bytes_overrides_csv: None,
     ai_gateway_signing_secret: None,
-    capture_v1_gateway_provenance_in_options: false,
     http1_header_read_timeout_ms: Some(5000), // 5 seconds default
     body_chunk_read_timeout_ms: None,         // disabled by default in tests
     body_read_chunk_size_kb: 256,             // 256KB default
@@ -285,16 +288,6 @@ impl ServerHandle {
         config.ai_gateway_signing_secret = Some(secret.to_string());
         // The gateway tests send AI events, which route to the AI topic;
         // point it at the same ephemeral topic so the consumer sees them.
-        config.outputs.ai_main_topic = topic.topic_name().to_string();
-        Self::for_config(config).await
-    }
-
-    /// Like `for_v1_topic_with_signing_secret`, publishing the provenance result as options.
-    pub async fn for_v1_topic_with_gateway_options(topic: &EphemeralTopic, secret: &str) -> Self {
-        let mut config = DEFAULT_CONFIG.clone();
-        point_outputs_at(&mut config, topic.topic_name());
-        config.ai_gateway_signing_secret = Some(secret.to_string());
-        config.capture_v1_gateway_provenance_in_options = true;
         config.outputs.ai_main_topic = topic.topic_name().to_string();
         Self::for_config(config).await
     }

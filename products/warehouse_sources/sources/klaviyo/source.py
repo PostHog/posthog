@@ -44,6 +44,7 @@ KLAVIYO_NEWER_VERSION_REQUIRED = (
 KLAVIYO_TRANSIENT_CONNECTION_MARKERS = (
     "HTTPSConnectionPool(host='a.klaviyo.com'",
     "Connection broken:",
+    "Response ended prematurely",
 )
 
 KLAVIYO_TRANSIENT_CONNECTION_MESSAGE = (

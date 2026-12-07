@@ -41,6 +41,7 @@ from products.data_modeling.backend.logic.schedule_reconcile import (
     delete_team_data_modeling_schedules,
     maybe_reconcile_dag,
     reconcile_dag_schedules,
+    tier_run_timeout,
 )
 from products.data_modeling.backend.models.dag import DAG
 from products.data_modeling.backend.models.datawarehouse_managed_viewset import DataWarehouseManagedViewSet
@@ -114,6 +115,7 @@ class TestReconcileDagSchedules(BaseTest):
         self.assertEqual(create.call_args.kwargs["id"], tier_schedule_id(dag_id, M15))
         created_inputs = create.call_args.kwargs["schedule"].action.args[0]
         self.assertEqual(sorted(created_inputs["node_ids"]), sorted([str(matview.id), str(endpoint.id)]))
+        self.assertEqual(create.call_args.kwargs["schedule"].action.execution_timeout, tier_run_timeout(M15))
 
         # tagged with the schedule type: get_v2_scheduled_dag_ids' unscoped sweep filters on it,
         # so an untagged tier schedule would make its DAG look un-migrated
@@ -845,6 +847,19 @@ class TestPromoteViewNodesToMatview(BaseTest):
         has_run.refresh_from_db()
         assert never_ran.type == NodeType.VIEW
         assert has_run.type == NodeType.MAT_VIEW
+
+
+class TestTierRunTimeout(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("short_tier_gets_the_floor", M15, timedelta(hours=6)),
+            ("mid_tier_gets_three_intervals", H6, timedelta(hours=18)),
+            ("daily_tier_is_capped", DAY, timedelta(hours=24)),
+            ("weekly_tier_is_capped", timedelta(days=7), timedelta(hours=24)),
+        ]
+    )
+    def test_timeout_scales_with_the_tier_interval(self, _name, interval, expected):
+        self.assertEqual(tier_run_timeout(interval), expected)
 
 
 class TestDeleteDagSchedules(SimpleTestCase):

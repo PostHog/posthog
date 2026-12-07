@@ -16,7 +16,9 @@ import { makeToolExecutorState } from '../shared/test-utils'
 import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
 import { inboxStatusReads, stubSelfDrivingRequests } from './helpers/self-driving-api-stubs'
 
-const rule: GuidanceRule = {
+type FlaggedRule = GuidanceRule & { flag: string }
+
+const rule: FlaggedRule = {
     id: 'test-rule',
     flag: 'mcp-guidance-test',
     trigger: {
@@ -243,7 +245,7 @@ describe('GuidanceEngine', () => {
     })
 
     it('reports a suppressed outcome on a later call when another rule wins the threshold call', async () => {
-        const second: GuidanceRule = {
+        const second: FlaggedRule = {
             ...rule,
             id: 'second-rule',
             flag: 'mcp-guidance-second',
@@ -269,7 +271,7 @@ describe('GuidanceEngine', () => {
     })
 
     it('lets a later rule keep its allowance when an earlier rule fires on the same call', async () => {
-        const second: GuidanceRule = { ...rule, id: 'second-rule', flag: 'mcp-guidance-second' }
+        const second: FlaggedRule = { ...rule, id: 'second-rule', flag: 'mcp-guidance-second' }
         const redis = makeGuidanceRedis()
         const engine = new GuidanceEngine(redis, [rule, second])
         const state = makeState({ toolFeatureFlags: { [rule.flag]: true, [second.flag]: true } })
@@ -581,6 +583,153 @@ describe('GuidanceEngine', () => {
         })
     })
 
+    describe('the cohorts-create messaging experiment', () => {
+        const messagingRule = GUIDANCE_RULES.find((r) => r.id === 'cohorts-create-messaging')!
+        const staticQuery = { kind: 'HogQLQuery', query: 'select person_id from events limit 10' }
+        const personFilters = {
+            properties: {
+                type: 'OR',
+                values: [
+                    { type: 'AND', values: [{ key: 'plan', type: 'person', operator: 'exact', value: ['free'] }] },
+                ],
+            },
+        }
+        const cohortsCreate: GuidanceCall = {
+            toolName: 'cohorts-create',
+            args: { name: 'Churned', is_static: true, query: staticQuery },
+            isError: false,
+        }
+        let exposures: string[] = []
+        const messagingState = (
+            flagValue: boolean | string | undefined,
+            overrides: Partial<ResolvedState> = {}
+        ): ResolvedState =>
+            makeToolExecutorState([{ name: 'cohorts-create' }, { name: 'broadcasts-create' }], {
+                toolFeatureFlags: { 'xpm-mcp-placement': flagValue },
+                suppressAnalytics: false,
+                reportFlagExposure: (flag) => exposures.push(flag),
+                ...overrides,
+            })
+
+        beforeEach(() => {
+            exposures = []
+        })
+
+        it('offers the broadcast with a fresh attempt id in the treated arm', async () => {
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [messagingRule]).evaluate(
+                messagingState('after_cohorts_create'),
+                cohortsCreate
+            )
+
+            expect(notice?.attemptId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+            expect(notice?.text).toBe(
+                'This static cohort can be the audience of a broadcast in broadcasts-create, ' +
+                    'through a batch trigger on the cohort. ' +
+                    `A broadcast for this cohort takes entry_attempt_id: "${notice?.attemptId}". ` +
+                    'The user reviews and launches a broadcast in the broadcast editor.'
+            )
+            expect(guidanceAnalyticsProperties(notice)).toEqual({
+                mcp_guidance_rule: 'cohorts-create-messaging',
+                mcp_guidance_outcome: 'shown',
+                mcp_guidance_attempt_id: notice?.attemptId,
+            })
+        })
+
+        it('offers the broadcast once per user across sessions for 30 days', async () => {
+            const redis = makeGuidanceRedis()
+            const engine = new GuidanceEngine(redis, [messagingRule])
+            const onSession = (
+                distinctId: string,
+                sessionId: string,
+                region = 'https://us.example.com'
+            ): ResolvedState => {
+                const state = messagingState('after_cohorts_create', { distinctId })
+                state.context.api = new ApiClient({
+                    apiToken: 'synthetic-credential',
+                    baseUrl: region,
+                    publicBaseUrl: region,
+                })
+                return { ...state, requestContext: { ...state.requestContext, mcpSessionId: sessionId } }
+            }
+
+            const outcomes = await run(engine, onSession('user-1', 'sess-1'), [cohortsCreate])
+            redis.advance(60 * 60)
+            outcomes.push(...(await run(engine, onSession('user-1', 'sess-2'), [cohortsCreate])))
+            outcomes.push(...(await run(engine, onSession('user-2', 'sess-3'), [cohortsCreate])))
+            redis.advance(60 * 60)
+            outcomes.push(
+                ...(await run(engine, onSession('user-1', 'sess-eu', 'https://eu.example.com'), [cohortsCreate]))
+            )
+            redis.advance(30 * 24 * 60 * 60 - 3 * 60 * 60)
+            outcomes.push(...(await run(engine, onSession('user-1', 'sess-4'), [cohortsCreate])))
+            redis.advance(2 * 60 * 60)
+            outcomes.push(...(await run(engine, onSession('user-1', 'sess-5'), [cohortsCreate])))
+
+            expect(outcomes).toEqual([
+                'cohorts-create-messaging:shown',
+                'cohorts-create-messaging:already_shown',
+                'cohorts-create-messaging:shown',
+                'cohorts-create-messaging:shown',
+                'cohorts-create-messaging:already_shown',
+                'cohorts-create-messaging:shown',
+            ])
+        })
+
+        it('shows no hint when the per-user write fails, and offers it in a later conversation', async () => {
+            const redis = makeGuidanceRedis()
+            const engine = new GuidanceEngine(redis, [messagingRule])
+            const inConversation = (conversationId: string): ResolvedState => {
+                const state = messagingState('after_cohorts_create', { carriedContextHandle: true })
+                state.context.api = new ApiClient({
+                    apiToken: 'synthetic-credential',
+                    baseUrl: 'https://us.example.com',
+                    publicBaseUrl: 'https://us.example.com',
+                })
+                return { ...state, requestContext: { ...state.requestContext, mcpConversationId: conversationId } }
+            }
+            vi.spyOn(redis, 'set').mockRejectedValueOnce(new Error('Redis is unavailable'))
+
+            const failed = await engine.evaluate(inConversation('conv-1'), cohortsCreate)
+            const later = await engine.evaluate(inConversation('conv-2'), cohortsCreate)
+
+            expect(failed).toBeUndefined()
+            expect(guidanceAnalyticsProperties(later)).toMatchObject({ mcp_guidance_outcome: 'shown' })
+        })
+
+        it.each([
+            ['a roster without broadcasts-create', [{ name: 'cohorts-create' }], cohortsCreate],
+            [
+                'a failed cohorts-create',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, isError: true },
+            ],
+            [
+                'a dynamic cohort on person properties',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, args: { name: 'Free plan', filters: personFilters } },
+            ],
+            [
+                'a cohort whose canonical static flag is false',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                {
+                    ...cohortsCreate,
+                    args: { name: 'Free plan', is_static: false, isStatic: true, filters: personFilters },
+                },
+            ],
+            [
+                'a call whose arguments did not parse',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, args: undefined },
+            ],
+        ])('stays silent and reports no exposure for %s', async (_label, tools, call) => {
+            const state = messagingState('after_cohorts_create', { allTools: tools as ResolvedState['allTools'] })
+            await expect(
+                new GuidanceEngine(makeGuidanceRedis(), [messagingRule]).evaluate(state, call)
+            ).resolves.toBeUndefined()
+            expect(exposures).toEqual([])
+        })
+    })
+
     it('shows nothing and logs when Redis fails', async () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
         const engine = new GuidanceEngine(makeGuidanceRedis(true), [{ ...rule, threshold: 1 }])
@@ -803,7 +952,7 @@ describe('Self-driving activation guidance', () => {
     ])(
         'lets an empty-result hint fire when the activation flag is %s only if activation sends no text',
         async (enabled, expected) => {
-            const emptyHint: GuidanceRule = {
+            const emptyHint: FlaggedRule = {
                 id: 'empty-hint',
                 flag: 'mcp-guidance-empty-hint',
                 trigger: { tool: listCall.toolName, resultEmpty: true, outcome: 'success', presets: ['user'] },

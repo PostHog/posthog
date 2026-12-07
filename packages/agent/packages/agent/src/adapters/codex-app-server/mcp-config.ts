@@ -1,5 +1,8 @@
 import type { McpServer } from "@agentclientprotocol/sdk";
-import { isPostHogExecDescriptor } from "@posthog/harness/extensions/posthog-mcp-policy";
+import {
+  isPostHogExecDescriptor,
+  POSTHOG_GATED_EXEC_TOOLS,
+} from "@posthog/harness/extensions/posthog-mcp-policy";
 import { sanitizeMcpServerName } from "../claude/mcp/tool-metadata";
 
 interface CodexMcpServerToolConfig {
@@ -8,9 +11,13 @@ interface CodexMcpServerToolConfig {
 
 interface CodexMcpServerPolicyConfig {
   tools?: Record<string, CodexMcpServerToolConfig>;
+  default_tools_approval_mode?: "approve";
   required?: boolean;
   startup_timeout_sec?: number;
 }
+
+// Reserved by the backend: imported and relayed servers with this name are dropped before launch.
+const POSTHOG_MCP_SERVER_NAME = "posthog";
 
 // Codex drops a server that does not finish its handshake in 10s by default.
 const REQUIRED_POSTHOG_MCP_STARTUP_TIMEOUT_SEC = 30;
@@ -83,7 +90,12 @@ export function codexKeyMatchesMcpServerName(
  */
 export function toCodexMcpServers(
   servers: McpServer[] | undefined,
-  options?: { gatePosthogExec?: boolean; requirePosthogMcp?: boolean },
+  options?: {
+    gatePosthogExec?: boolean;
+    requirePosthogMcp?: boolean;
+    toolOnly?: boolean;
+    localTools?: McpServer | null;
+  },
 ): Record<string, CodexMcpServerConfig> | undefined {
   if (!servers || servers.length === 0) {
     return undefined;
@@ -92,6 +104,14 @@ export function toCodexMcpServers(
   const out: Record<string, CodexMcpServerConfig> = {};
   const taken = new Set<string>();
   for (const server of servers) {
+    // Tool-only calls are pre-approved, so only servers no Store or relayed name can impersonate are mounted.
+    if (
+      options?.toolOnly &&
+      server.name !== POSTHOG_MCP_SERVER_NAME &&
+      server !== options.localTools
+    ) {
+      continue;
+    }
     // `approval_mode: "prompt"` makes codex ask before every exec call; the
     // per-sub-tool regex filtering happens in the adapter's approval handlers,
     // which auto-accept calls the session's permission policy does not gate.
@@ -100,9 +120,19 @@ export function toCodexMcpServers(
       tool: "exec",
     });
     const policy: CodexMcpServerPolicyConfig = {
-      ...(options?.gatePosthogExec && isPosthog
-        ? { tools: { exec: { approval_mode: "prompt" as const } } }
-        : {}),
+      // Under "never" codex denies any call needing approval; the run token's scopes bound these instead.
+      ...(options?.toolOnly
+        ? { default_tools_approval_mode: "approve" as const }
+        : options?.gatePosthogExec && isPosthog
+          ? {
+              tools: Object.fromEntries(
+                POSTHOG_GATED_EXEC_TOOLS.map((tool) => [
+                  tool,
+                  { approval_mode: "prompt" as const },
+                ]),
+              ),
+            }
+          : {}),
       // A required server that fails to start fails `thread/start`. Without it,
       // codex starts the thread anyway and the run has no `exec` tool.
       ...(options?.requirePosthogMcp && isPosthog

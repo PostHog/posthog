@@ -269,6 +269,18 @@ pub struct Config {
     #[envconfig(default = "300")]
     pub event_restrictions_fail_open_after_secs: u64,
 
+    pub quota_limiting_redis_url: Option<String>,
+
+    /// `disabled`: the quota limiters read `redis_url`. `shadow`: they still do, and capture also
+    /// reads each quota set from the copy cache for metrics only. `live`: they read the copy
+    /// cache. Any other value acts as `disabled`, so a typo never stops capture from starting.
+    #[envconfig(default = "disabled")]
+    pub quota_limiting_redis_read_mode: String,
+
+    pub quota_limiting_redis_response_timeout_ms: Option<u64>,
+
+    pub quota_limiting_redis_connection_timeout_ms: Option<u64>,
+
     pub otel_url: Option<String>,
 
     #[envconfig(default = "false")]
@@ -400,11 +412,6 @@ pub struct Config {
     // exempted from the llm_events quota limiter. Unset disables verification
     // (all $ai_gateway* props are stripped as untrusted).
     pub ai_gateway_signing_secret: Option<String>,
-
-    /// Publish the AI gateway signature result as Kafka `options` instead of editing
-    /// `$ai_gateway*` properties. Enable only after ingestion applies these options.
-    #[envconfig(default = "false")]
-    pub capture_v1_gateway_provenance_in_options: bool,
 
     // HTTP/1 header read timeout in milliseconds - closes connections that don't
     // send complete headers within this duration (slow loris protection).

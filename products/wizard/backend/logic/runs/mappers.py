@@ -20,6 +20,7 @@ from products.wizard.backend.facade.validation import (
     validate_workspace_metadata_value,
 )
 from products.wizard.backend.logic.programs import program_from_mapping
+from products.wizard.backend.logic.runs.app_selection import selection_from_record
 from products.wizard.backend.models import WizardRun
 
 
@@ -85,4 +86,5 @@ def record_to_run(run: WizardRun) -> WizardRunDTO:
             )
             for task in run.tasks_snapshot or []
         ),
+        app_selection=(selection_from_record(run.app_selection) if run.app_selection is not None else None),
     )

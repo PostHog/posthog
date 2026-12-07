@@ -43,6 +43,7 @@ from products.warehouse_sources.backend.models.table import (
     run_chdb_query,
 )
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+    CDC_CHANGE_SEQ_COLUMN,
     CDC_OP_COLUMN,
     CDC_SEQ_COLUMN,
     CDC_TIMESTAMP_COLUMN,
@@ -861,6 +862,7 @@ class TestHistoryHiddenColumns(SimpleTestCase):
         assert HISTORY_HIDDEN_COLUMNS == {
             CDC_OP_COLUMN,
             CDC_SEQ_COLUMN,
+            CDC_CHANGE_SEQ_COLUMN,
             CDC_TIMESTAMP_COLUMN,
             DELETED_AT_COLUMN,
             HISTORY_NAMING.partition_column,

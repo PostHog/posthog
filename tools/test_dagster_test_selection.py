@@ -78,6 +78,7 @@ class TestDagsterTestSelection(unittest.TestCase):
             "hogli.yaml",
             "manage.py",
             "posthog/conftest.py",
+            "products/conftest.py",
             "conftest.py",
             "posthog/test/base.py",
         ):

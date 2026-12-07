@@ -56,14 +56,13 @@ function fillStorage(): void {
 }
 
 interface PageLoadOptions {
-    sendsFromCode?: boolean
     payload?: unknown
     flagsRequest?: Promise<Record<string, string | boolean>>
 }
 
 function openFreshPageLoad(
     replayArm: string | boolean | undefined,
-    { sendsFromCode = true, payload, flagsRequest }: PageLoadOptions = {}
+    { payload, flagsRequest }: PageLoadOptions = {}
 ): Page {
     let page: Page | undefined
     jest.isolateModules(() => {
@@ -94,7 +93,6 @@ function openFreshPageLoad(
                       bootstrap: {
                           featureFlags: {
                               [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: replayArm as string,
-                              [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: sendsFromCode,
                           },
                           featureFlagPayloads:
                               payload === undefined ? {} : { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: payload as any },
@@ -114,10 +112,10 @@ function openFreshPageLoad(
                 },
             })
         } else {
-            featureFlagLogic.actions.setFeatureFlags([], {
-                [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: sendsFromCode,
-                ...(replayArm === undefined ? {} : { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: replayArm }),
-            })
+            featureFlagLogic.actions.setFeatureFlags(
+                [],
+                replayArm === undefined ? {} : { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: replayArm }
+            )
         }
         const chip = (): HTMLElement | null => document.querySelector(`[data-attr="${CHIP}"]`)
 
@@ -193,32 +191,11 @@ describe('MessagingCtaChip', () => {
         { name: 'an unset flag', arm: undefined, access: AccessControlLevel.Editor, exposed: false },
         { name: 'a false flag', arm: false, access: AccessControlLevel.Editor, exposed: false },
         { name: 'a viewer without edit access', arm: 'player_chip', access: AccessControlLevel.Viewer, exposed: false },
-        {
-            name: 'a team that cannot send email from code, in the chip arm',
-            arm: 'player_chip',
-            access: AccessControlLevel.Editor,
-            exposed: false,
-            sendsFromCode: false,
-        },
-        {
-            name: 'a team that cannot send email from code, in the control arm',
-            arm: 'control',
-            access: AccessControlLevel.Editor,
-            exposed: false,
-            sendsFromCode: false,
-        },
-        {
-            name: 'a team that cannot send email from code, in the holdout',
-            arm: 'holdout-1',
-            access: AccessControlLevel.Editor,
-            exposed: false,
-            sendsFromCode: false,
-        },
     ])(
         'renders nothing for $name, and reports the arm only where the viewer is in one',
-        async ({ arm, access, exposed, sendsFromCode }) => {
+        async ({ arm, access, exposed }) => {
             setWorkflowAccess(access)
-            const { renderChip, chip, sent } = open(arm, { sendsFromCode })
+            const { renderChip, chip, sent } = open(arm)
             renderChip()
 
             expect(chip()).toBeNull()
@@ -299,7 +276,6 @@ describe('MessagingCtaChip', () => {
 
             answerFlags({
                 [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: 'player_chip',
-                [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: true,
             })
             await waitFor(async () =>
                 expect(await sent('$feature_flag_called')).toEqual([

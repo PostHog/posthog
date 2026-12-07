@@ -134,6 +134,11 @@ pub async fn export_prometheus_remote_write_http(
     detector.note_new_series(token, &rows, new_rows, &source);
     gate.strip_repeats(&mut rows, &labelled);
     let row_count = rows.len();
+    let flags = if rows.is_empty() {
+        None
+    } else {
+        detector.take_flags(token)
+    };
 
     if let Err(e) = service
         .sink
@@ -143,9 +148,13 @@ pub async fn export_prometheus_remote_write_http(
             uncompressed_bytes,
             Some(records_bytes),
             timestamps_overridden,
+            flags.as_ref().map(|flags| flags.header()),
         )
         .await
     {
+        if let Some(flags) = flags {
+            detector.restore_flags(flags);
+        }
         error!("Failed to send remote-write metrics to Kafka: {e}");
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,

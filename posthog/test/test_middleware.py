@@ -2201,17 +2201,23 @@ class TestImpersonationBlockedPathsMiddleware(APIBaseTest):
         assert response_data["type"] == "authentication_error"
         assert response_data["code"] == "impersonation_path_blocked"
 
-    def test_impersonation_blocks_post_to_personal_api_keys_without_trailing_slash(self):
-        """The DefaultRouterPlusPlus router accepts paths with or without a trailing slash
-        (trailing_slash = r"/?"), so /api/personal_api_keys reaches the same viewset as
-        /api/personal_api_keys/. The middleware must block both forms — a startswith
-        check against "/api/personal_api_keys/" alone is bypassed by the slashless variant."""
+    @parameterized.expand(
+        [
+            ("no_trailing_slash", "/api/personal_api_keys"),
+            ("format_suffix", "/api/personal_api_keys.json"),
+            ("format_suffix_with_slash", "/api/personal_api_keys.json/"),
+        ]
+    )
+    def test_impersonation_blocks_post_to_personal_api_keys_path_variants(self, _name: str, path: str):
+        """The DefaultRouterPlusPlus router accepts an optional trailing slash and a DRF format
+        suffix, so each of these paths reaches the same viewset as /api/personal_api_keys/.
+        A startswith check against "/api/personal_api_keys/" alone is bypassed by all of them."""
         self.login_as_other_user()
 
         assert self.client.get("/api/users/@me/").json()["email"] == "other-user@posthog.com"
 
         response = self.client.post(
-            "/api/personal_api_keys",
+            path,
             data={"label": "Test Key"},
             content_type="application/json",
         )
@@ -2805,7 +2811,7 @@ class TestActivityLoggingMiddleware(APIBaseTest):
                 "request_finished",
                 "exit",
             ),
-            ("another_user_session", "posthog.urls", "post", "/api/login", _LOGIN_DATA, "request_finished", None),
+            ("another_user_session", "posthog.urls", "post", "/api/login", _LOGIN_DATA, "request_finished", "exit"),
         ]
     )
     def test_request_log_names_the_credential(

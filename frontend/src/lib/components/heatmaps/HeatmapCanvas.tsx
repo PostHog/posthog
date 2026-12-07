@@ -266,6 +266,7 @@ export function HeatmapCanvas({
                 <div
                     ref={innerRef}
                     className={cn('absolute top-0 left-0 w-full', loadingClass)}
+                    // oxlint-disable-next-line react-doctor/no-permanent-will-change
                     style={{ height: heightOverride, willChange: 'transform' }}
                 >
                     <div

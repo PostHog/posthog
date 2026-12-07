@@ -274,6 +274,7 @@ export const dashboardMetricVariablesLogic = kea<dashboardMetricVariablesLogicTy
                 }
             }
             for (const name of orderVariables(start).order) {
+                // oxlint-disable-next-line react-doctor/js-index-maps
                 const loading = load(start.find((variable) => variable.name === name)!)
                 // A newer load can cancel this listener before it waits for every load.
                 void loading.catch(() => undefined)

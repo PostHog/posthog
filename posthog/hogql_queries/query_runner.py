@@ -219,6 +219,7 @@ from posthog.hogql_queries.utils.event_usage import (
     PROPERTY_USAGE_TRACKING_FLAG,
     USAGE_UNTRACKED_SCENES,
     log_event_usage_from_query_metadata,
+    resolve_usage_source,
 )
 from posthog.hogql_queries.utils.properties import has_any_property_filters
 from posthog.hogql_queries.utils.result_series import get_response_action_names
@@ -1908,7 +1909,7 @@ def get_query_runner(
         )
 
     if kind == "RecordingsQuery":
-        from posthog.session_recordings.queries.recordings_query_runner import RecordingsQueryRunner
+        from products.session_replay.backend.queries.recordings_query_runner import RecordingsQueryRunner
 
         return RecordingsQueryRunner(
             query=query,
@@ -2800,8 +2801,11 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                     product_key = tags.productKey
                     posthoganalytics.tag("product_key", product_key)
                     # Client-supplied: an unknown product must not fail the query.
-                    if is_known_product_tag(product_key):
-                        tag_queries(product=product_key)
+                    current_tags = get_query_tags()
+                    if is_known_product_tag(product_key) and (
+                        current_tags.product is None or current_tags.product_from_client
+                    ):
+                        tag_queries(product=product_key, product_from_client=True)
                 if tags.scene:
                     posthoganalytics.tag("scene", tags.scene)
                     tag_queries(scene=tags.scene)
@@ -3073,6 +3077,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                     team_id=self.team.id,
                     user_id=query_run.user.id if query_run.user else None,
                     log_properties=self._property_usage_tracking_enabled,
+                    source=resolve_usage_source(query_run.analytics_props, get_query_tag_value("source")),
                 )
 
             last_refresh = last_refresh_from_cached_result(results)
@@ -3263,6 +3268,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                         team_id=self.team.id,
                         user_id=query_run.user.id if query_run.user else None,
                         log_properties=self._property_usage_tracking_enabled,
+                        source=resolve_usage_source(query_run.analytics_props, get_query_tag_value("source")),
                     )
             except Exception as e:
                 # fail silently if we can't extract query metadata

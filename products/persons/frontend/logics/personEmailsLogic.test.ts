@@ -13,7 +13,7 @@ import { PersonEmailApi } from 'products/persons/frontend/generated/api.schemas'
 
 import { personEmailsLogic } from './personEmailsLogic'
 
-const SEND_FLAGS = [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_TIMELINE, FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]
+const SEND_FLAGS = [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_TIMELINE]
 const SEND = '0195f3a8-1c2d-7e4f-8a9b-0c1d2e3f4a5b'
 const PERSON_PAGE = `/project/997${urls.personByUUID('person-1')}`
 const SEND_PAGE = `/project/997${urls.transactionalEmailLogEntry(SEND)}`

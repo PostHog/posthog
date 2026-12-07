@@ -33,16 +33,15 @@ from posthog.temporal.common.schedule import (
     a_delete_schedule,
     a_describe_schedule,
     a_schedule_exists,
+    a_set_schedule_paused,
     a_trigger_schedule,
-    a_unpause_schedule,
     a_update_schedule,
     create_schedule,
     delete_schedule,
-    pause_schedule,
     schedule_exists,
+    set_schedule_paused,
     trigger_schedule,
     trigger_schedule_buffer_one,
-    unpause_schedule,
     update_schedule,
 )
 from posthog.temporal.utils import ExternalDataWorkflowInputs
@@ -255,10 +254,10 @@ async def is_external_data_schedule_paused(id: str) -> bool:
     return desc.schedule.state.paused
 
 
-def pause_external_data_schedule(id: str):
+def pause_external_data_schedule(id: str) -> None:
     temporal = sync_connect()
     try:
-        pause_schedule(temporal, schedule_id=id)
+        set_schedule_paused(temporal, schedule_id=id, paused=True)
     except temporalio.service.RPCError as e:
         # Swallow error if schedule does not exist already
         if e.status == temporalio.service.RPCStatusCode.NOT_FOUND:
@@ -266,10 +265,10 @@ def pause_external_data_schedule(id: str):
         raise
 
 
-def unpause_external_data_schedule(id: str):
+def unpause_external_data_schedule(id: str) -> None:
     temporal = sync_connect()
     try:
-        unpause_schedule(temporal, schedule_id=id)
+        set_schedule_paused(temporal, schedule_id=id, paused=False)
     except temporalio.service.RPCError as e:
         # Swallow error if schedule does not exist already
         if e.status == temporalio.service.RPCStatusCode.NOT_FOUND:
@@ -277,10 +276,10 @@ def unpause_external_data_schedule(id: str):
         raise
 
 
-async def a_unpause_external_data_schedule(id: str):
+async def a_unpause_external_data_schedule(id: str) -> None:
     temporal = await async_connect()
     try:
-        await a_unpause_schedule(temporal, schedule_id=id)
+        await a_set_schedule_paused(temporal, schedule_id=id, paused=False)
     except temporalio.service.RPCError as e:
         # Swallow error if schedule does not exist already
         if e.status == temporalio.service.RPCStatusCode.NOT_FOUND:
@@ -647,7 +646,7 @@ def pause_cdc_extraction_schedule(source_id: str) -> None:
     schedule_id = _get_cdc_extraction_schedule_id(source_id)
     temporal = sync_connect()
     try:
-        pause_schedule(temporal, schedule_id=schedule_id)
+        set_schedule_paused(temporal, schedule_id=schedule_id, paused=True)
     except temporalio.service.RPCError as e:
         if e.status == temporalio.service.RPCStatusCode.NOT_FOUND:
             return
@@ -663,7 +662,7 @@ def unpause_cdc_extraction_schedule(source_id: str) -> None:
     schedule_id = _get_cdc_extraction_schedule_id(source_id)
     temporal = sync_connect()
     try:
-        unpause_schedule(temporal, schedule_id=schedule_id)
+        set_schedule_paused(temporal, schedule_id=schedule_id, paused=False)
     except temporalio.service.RPCError as e:
         if e.status == temporalio.service.RPCStatusCode.NOT_FOUND:
             return
