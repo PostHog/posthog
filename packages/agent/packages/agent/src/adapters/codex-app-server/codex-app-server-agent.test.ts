@@ -3074,7 +3074,11 @@ describe("CodexAppServerAgent", () => {
         "thread/fork": async (params: { path: string }) => {
           forkRequests++;
           forkPath = params.path;
-          if (fork === "fails") throw new Error("fork failed");
+          if (fork === "fails") {
+            throw Object.assign(new Error("fork failed: sk-example"), {
+              code: -32603,
+            });
+          }
           forkedRollout = fs.readFileSync(params.path, "utf8");
           if (fork === "new session") {
             await agent?.newSession({
@@ -3109,6 +3113,7 @@ describe("CodexAppServerAgent", () => {
         rpcFactory: stub.factory,
       });
 
+      const warn = vi.spyOn(agent.logger, "warn");
       await agent.newSession({
         cwd: "/r",
         _meta: { taskRunId: "run_1" },
@@ -3229,6 +3234,7 @@ describe("CodexAppServerAgent", () => {
       if (fork === "succeeds" || fork === "fails") {
         expect(fs.existsSync(forkPath)).toBe(fork === "succeeds");
       }
+      expect(JSON.stringify(warn.mock.calls)).not.toContain("sk-example");
       const deletes = () =>
         stub.requests
           .filter((r) => r.method === "thread/delete")
