@@ -1249,17 +1249,20 @@ growth_key = ["src.package", "dst.package"]
 # too. A product gets the role only once no resolved edge reaches in, so the ledger holds no resolved
 # row. It holds the edges Hoglint cannot resolve, which may name a top product: they are debt, and a
 # new one blocks, as facade-bypass and get-model already block it.
+# A loader call (`importlib.import_module`) runs the import, so it blocks in tests too, where the
+# same string as a plain dotted path does not. Only a resolved loader counts: an unresolved one is a
+# computed name, which dynamic-imports already marks incomplete, and would flood this rule.
 [rules.top-direction]
 primitive     = "edge"
-doc           = "No product or core code imports a top product, tests and type-only imports included. A top product reaches the rest through the declarations core loads (routes, registries, Temporal)."
-why           = "No product or core code imports a top product. Reach it through a declaration (route, registry, Temporal) or HTTP, or move the reusable part below it."
+doc           = "No product or core code imports a top product, tests and type-only imports included, nor loads it with importlib by a literal name. A top product reaches the rest through the declarations core loads (routes, registries, Temporal). This rule reads Python only: no tool checks frontend imports into a top product yet."
+why           = "No product or core code imports a top product. Reach it through a declaration (route, registry, Temporal) or HTTP, or move the reusable part below it. Frontend code follows the same rule, but no tool checks it yet."
 ways          = [
   { safety = "care", text = "Reach the top product through a declaration that core loads (a route, a registry or a Temporal declaration) or through HTTP." },
   { safety = "care", text = "Move the part that other code needs out of the top product, into a product below it." },
   { safety = "person", text = "If the product should not be top, stop and tell the person. Roles are policy." },
 ]
-kinds         = ["import", "reference", "dotted-path", "model-label", "relation"]
-select        = "crosses-package and dst.role == 'top' and not (edge.kind == 'dotted-path' and 'test' in edge.context and edge.role != 'patch-target') and not (src.settings == true and edge.kind == 'dotted-path')"
+kinds         = ["import", "reference", "dotted-path", "model-label", "relation", "dynamic-import"]
+select        = "crosses-package and dst.role == 'top' and not (edge.kind == 'dynamic-import' and edge.resolution != 'resolved') and not (edge.kind == 'dotted-path' and 'test' in edge.context and edge.role != 'patch-target') and not (src.settings == true and edge.kind == 'dotted-path')"
 contexts      = { exclude = ["migration"] }
 on_unresolved = "finding"
 identity      = ["dst.symbol", "src.module", "edge.kind"]
