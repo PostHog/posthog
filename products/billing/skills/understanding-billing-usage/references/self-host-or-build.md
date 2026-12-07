@@ -223,8 +223,7 @@ These are rough planning judgements for a senior infrastructure engineer, not sa
 | India, Southeast Asia         | $40,000 - $80,000     |
 
 - If the location is not in the table, use the closest match and say so.
-- If they don't say where the engineers are based, show the result at the US default and at the middle of the lowest-cost row.
-  If the alternative can't win at the lowest-cost row, it can't win at any row.
+- If they don't say where the engineers are based, use the US default, say so, and ask where the engineers are.
 - If they would hire, use the cost where they would hire, not where the current team is.
 - Label the figure as a default and ask them to replace it with their own.
 

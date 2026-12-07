@@ -659,7 +659,22 @@ class SelfBuildCostLineItemSerializer(serializers.Serializer):
     basis = serializers.CharField(help_text="How the line is worked out.")
 
 
+class SelfBuildCostEngineerCostBasis(models.TextChoices):
+    AGENT_COST = "agent_cost", "Agent cost"
+    AGENT_LOCATION = "agent_location", "Agent location"
+    COUNTRY = "country", "Country"
+    UNKNOWN_LOCATION = "unknown_location", "Unknown location"
+
+
 class SelfBuildCostBuildSerializer(serializers.Serializer):
+    engineer_location = serializers.ChoiceField(
+        choices=SelfBuildCostEngineerLocation.choices,
+        allow_null=True,
+        help_text=SELF_BUILD_COST_DEFINITIONS["engineer_location"],
+    )
+    engineer_cost_basis = serializers.ChoiceField(
+        choices=SelfBuildCostEngineerCostBasis.choices, help_text=SELF_BUILD_COST_DEFINITIONS["engineer_cost_basis"]
+    )
     engineer_cost_per_year_usd = SelfBuildCostBySalarySerializer()
     build_engineer_months = serializers.FloatField(help_text=SELF_BUILD_COST_DEFINITIONS["build_engineer_months"])
     maintenance_fte = serializers.FloatField(help_text=SELF_BUILD_COST_DEFINITIONS["maintenance_fte"])
@@ -731,6 +746,9 @@ class SelfBuildCostSerializer(serializers.Serializer):
     posthog_after_reductions = SelfBuildCostPostHogSerializer()
     reductions = SelfBuildCostReductionSerializer(many=True)
     headcount = SelfBuildCostHeadcountSerializer()
+    engineer_cost_by_location = serializers.DictField(
+        child=SelfBuildCostBySalarySerializer(), help_text=SELF_BUILD_COST_DEFINITIONS["engineer_cost_by_location"]
+    )
     inputs = SelfBuildCostInputSerializer(many=True)
     caveats = serializers.ListField(child=serializers.CharField())
     summary = serializers.CharField()
@@ -1530,6 +1548,8 @@ class OrganizationBillingViewSet(BillingReadViewSet):
                 "defaulted_inputs": result.defaulted_inputs,
                 "org_sourced_inputs": result.org_sourced_inputs,
                 "agent_supplied_inputs": result.agent_supplied_inputs,
+                "engineer_location": result.self_build.engineer_location,
+                "engineer_cost_basis": result.self_build.engineer_cost_basis,
                 "engineer_cost_per_year_usd": dataclasses.asdict(result.self_build.engineer_cost_per_year_usd),
                 "self_build_one_time_usd": dataclasses.asdict(result.self_build.one_time_usd),
                 "self_build_yearly_usd": dataclasses.asdict(result.self_build.yearly_usd),

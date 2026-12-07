@@ -342,7 +342,8 @@ tools:
             person processing off) with its saving, and a headcount comparison: how many engineers the bill would pay
             for once infrastructure and the build are covered, next to the typical headcount for the volume. Build time
             and headcount sit at the middle of the guide's ranges, and each cost and headcount comes at the lowest and
-            highest engineer cost for the location (min_location_salary and max_location_salary). Every input is
+            highest engineer cost for the location (min_location_salary and max_location_salary). With no location or
+            country it uses US salaries and says so, and engineer_cost_by_location lists every row. Every input is
             labelled as passed by you, read from the organization, or a default, and the response defines its fields. It
             gives numbers, not a verdict: read them as the build-vs-buy guide says. The scope defaults to every product
             with spend on the bill. Every argument is optional. Pass what the user told you (engineer cost, location or

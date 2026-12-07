@@ -125451,6 +125451,18 @@ export namespace Schemas {
       dismissed: boolean;
     }
 
+    export interface SelfBuildCostBySalary {
+      /** The figure at the lowest engineer cost in self_build.engineer_cost_per_year_usd. */
+      min_location_salary: number;
+      /** The figure at the highest engineer cost in self_build.engineer_cost_per_year_usd. Equal to min_location_salary when the engineer cost is one figure. */
+      max_location_salary: number;
+    }
+
+    /**
+     * Every row of the guide's engineer cost table, as yearly all-in cost per engineer. Use it to show the user how the result moves with location.
+     */
+    export type SelfBuildCostEngineerCostByLocation = {[key: string]: SelfBuildCostBySalary};
+
     /**
      * What each field in this response means, keyed by field name.
      */
@@ -125482,12 +125494,39 @@ export namespace Schemas {
       FeatureFlags: 'feature_flags',
     } as const;
 
-    export interface SelfBuildCostBySalary {
-      /** The figure at the lowest engineer cost in self_build.engineer_cost_per_year_usd. */
-      min_location_salary: number;
-      /** The figure at the highest engineer cost in self_build.engineer_cost_per_year_usd. Equal to min_location_salary when the engineer cost is one figure. */
-      max_location_salary: number;
-    }
+    /**
+     * * `united_states` - United States
+     * * `canada_uk_australia` - Canada, UK, Australia
+     * * `western_northern_europe` - Western and Northern Europe
+     * * `eastern_europe_latin_america` - Eastern Europe, Latin America
+     * * `india_southeast_asia` - India, Southeast Asia
+     */
+    export type SelfBuildCostEngineerLocationEnum = typeof SelfBuildCostEngineerLocationEnum[keyof typeof SelfBuildCostEngineerLocationEnum];
+
+
+    export const SelfBuildCostEngineerLocationEnum = {
+      UnitedStates: 'united_states',
+      CanadaUkAustralia: 'canada_uk_australia',
+      WesternNorthernEurope: 'western_northern_europe',
+      EasternEuropeLatinAmerica: 'eastern_europe_latin_america',
+      IndiaSoutheastAsia: 'india_southeast_asia',
+    } as const;
+
+    /**
+     * * `agent_cost` - Agent cost
+     * * `agent_location` - Agent location
+     * * `country` - Country
+     * * `unknown_location` - Unknown location
+     */
+    export type SelfBuildCostEngineerCostBasisEnum = typeof SelfBuildCostEngineerCostBasisEnum[keyof typeof SelfBuildCostEngineerCostBasisEnum];
+
+
+    export const SelfBuildCostEngineerCostBasisEnum = {
+      AgentCost: 'agent_cost',
+      AgentLocation: 'agent_location',
+      Country: 'country',
+      UnknownLocation: 'unknown_location',
+    } as const;
 
     /**
      * * `one_time` - One-time
@@ -125515,6 +125554,21 @@ export namespace Schemas {
     }
 
     export interface SelfBuildCostBuild {
+      /** The row of the guide's engineer cost table the costs use. Null when the agent passed engineer_cost_per_year_usd.
+       *
+       * * `united_states` - United States
+       * * `canada_uk_australia` - Canada, UK, Australia
+       * * `western_northern_europe` - Western and Northern Europe
+       * * `eastern_europe_latin_america` - Eastern Europe, Latin America
+       * * `india_southeast_asia` - India, Southeast Asia */
+      engineer_location: SelfBuildCostEngineerLocationEnum | null;
+      /** Where the engineer cost came from. agent_cost: the agent passed a cost. agent_location: the agent passed engineer_location. country: the agent passed engineer_country and it maps to a row. unknown_location: the location is unknown, so the US row is used. Tell the user, and offer to rerun with their location.
+       *
+       * * `agent_cost` - Agent cost
+       * * `agent_location` - Agent location
+       * * `country` - Country
+       * * `unknown_location` - Unknown location */
+      engineer_cost_basis: SelfBuildCostEngineerCostBasisEnum;
       engineer_cost_per_year_usd: SelfBuildCostBySalary;
       /** Engineer-months to build or set up the alternative: the team's figure, or the middle of the guide's range. */
       build_engineer_months: number;
@@ -125625,30 +125679,14 @@ export namespace Schemas {
       posthog_after_reductions: SelfBuildCostPostHog;
       reductions: SelfBuildCostReduction[];
       headcount: SelfBuildCostHeadcount;
+      /** Every row of the guide's engineer cost table, as yearly all-in cost per engineer. Use it to show the user how the result moves with location. */
+      engineer_cost_by_location: SelfBuildCostEngineerCostByLocation;
       inputs: SelfBuildCostInput[];
       caveats: string[];
       summary: string;
       /** What each field in this response means, keyed by field name. */
       definitions: SelfBuildCostDefinitions;
     }
-
-    /**
-     * * `united_states` - United States
-     * * `canada_uk_australia` - Canada, UK, Australia
-     * * `western_northern_europe` - Western and Northern Europe
-     * * `eastern_europe_latin_america` - Eastern Europe, Latin America
-     * * `india_southeast_asia` - India, Southeast Asia
-     */
-    export type SelfBuildCostEngineerLocationEnum = typeof SelfBuildCostEngineerLocationEnum[keyof typeof SelfBuildCostEngineerLocationEnum];
-
-
-    export const SelfBuildCostEngineerLocationEnum = {
-      UnitedStates: 'united_states',
-      CanadaUkAustralia: 'canada_uk_australia',
-      WesternNorthernEurope: 'western_northern_europe',
-      EasternEuropeLatinAmerica: 'eastern_europe_latin_america',
-      IndiaSoutheastAsia: 'india_southeast_asia',
-    } as const;
 
     /**
      * * `toggles` - Toggles, rollouts and targeting on sent properties

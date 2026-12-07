@@ -37,6 +37,7 @@ EngineerLocation = Literal[
     "india_southeast_asia",
 ]
 InputSource = Literal["agent", "organization", "default"]
+EngineerCostBasis = Literal["agent_cost", "agent_location", "country", "unknown_location"]
 
 PRODUCT_KEYS: tuple[ProductKey, ...] = ("product_analytics", "session_replay", "feature_flags")
 ENGINEER_LOCATIONS: tuple[EngineerLocation, ...] = (
@@ -135,8 +136,8 @@ ENGINEER_LOCATION_BY_COUNTRY: dict[str, EngineerLocation] = {
     ),
     **dict.fromkeys(("IN", "ID", "KH", "LA", "MM", "MY", "PH", "TH", "VN"), "india_southeast_asia"),
 }
-# With no location, the doc shows the US default and the middle of the lowest-cost row.
-ENGINEER_COST_NO_LOCATION = Span(low=ENGINEER_COST_BY_LOCATION["india_southeast_asia"].mid, mid=250_000, high=250_000)
+# With no location, the guide uses the US row.
+UNKNOWN_ENGINEER_LOCATION: EngineerLocation = "united_states"
 
 # "Staffing": events per month -> (build FTE, self-host FTE). Between rows, log-log interpolation.
 EVENTS_STAFFING: tuple[tuple[float, float, float], ...] = (
@@ -277,6 +278,8 @@ class ReductionOption:
 
 @frozen
 class SelfBuildCost:
+    engineer_location: Optional[EngineerLocation]
+    engineer_cost_basis: EngineerCostBasis
     engineer_cost_per_year_usd: BySalary
     build_engineer_months: float
     maintenance_fte: float
@@ -299,6 +302,14 @@ DEFINITIONS: dict[str, str] = {
     "min_location_salary": "The figure at the lowest engineer cost in self_build.engineer_cost_per_year_usd.",
     "max_location_salary": "The figure at the highest engineer cost in self_build.engineer_cost_per_year_usd. Equal "
     "to min_location_salary when the engineer cost is one figure.",
+    "engineer_location": "The row of the guide's engineer cost table the costs use. Null when the agent passed "
+    "engineer_cost_per_year_usd.",
+    "engineer_cost_basis": "Where the engineer cost came from. agent_cost: the agent passed a cost. agent_location: "
+    "the agent passed engineer_location. country: the agent passed engineer_country and it maps to a row. "
+    "unknown_location: the location is unknown, so the US row is used. Tell the user, and offer to rerun with "
+    "their location.",
+    "engineer_cost_by_location": "Every row of the guide's engineer cost table, as yearly all-in cost per engineer. "
+    "Use it to show the user how the result moves with location.",
     "build_engineer_months": "Engineer-months to build or set up the alternative: the team's figure, or the middle "
     "of the guide's range.",
     "maintenance_fte": "Ongoing full-time engineers, including on-call, that the self-build cost uses: the team's "
@@ -344,6 +355,7 @@ class Estimate:
     posthog_after_reductions: PostHogCost
     reductions: tuple[ReductionOption, ...]
     headcount: Headcount
+    engineer_cost_by_location: Mapping[EngineerLocation, BySalary]
     inputs: tuple[ResolvedInput, ...]
     caveats: tuple[str, ...]
     summary: str
@@ -593,47 +605,43 @@ def _salary_range(cost: Span) -> dict[str, float]:
     return {"min_location_salary": cost.low, "max_location_salary": cost.high}
 
 
-def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> Span:
+@frozen
+class _EngineerCost:
+    cost: Span
+    location: Optional[EngineerLocation]
+    basis: EngineerCostBasis
+
+
+def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> _EngineerCost:
     if request.engineer_cost_per_year_usd is not None:
         cost = Span.exact(log.resolve("engineer_cost_per_year_usd", request.engineer_cost_per_year_usd, None, "agent"))
         log.resolve("engineer_location", request.engineer_location, None, "default", "Not used: the agent gave a cost.")
-        return cost
+        return _EngineerCost(cost=cost, location=None, basis="agent_cost")
     if request.engineer_location is not None:
-        location = log.resolve("engineer_location", request.engineer_location, None, "agent")
-        cost = ENGINEER_COST_BY_LOCATION[location]
-        log.resolve(
-            "engineer_cost_per_year_usd", None, _salary_range(cost), "default", "The doc's range for the location."
-        )
-        return cost
-    country = request.engineer_country.upper() if request.engineer_country else None
-    if country is not None:
-        log.resolve("engineer_country", country, None, "agent")
-        mapped = ENGINEER_LOCATION_BY_COUNTRY.get(country)
+        location: EngineerLocation = log.resolve("engineer_location", request.engineer_location, None, "agent")
+        basis: EngineerCostBasis = "agent_location"
+    else:
+        country = request.engineer_country.upper() if request.engineer_country else None
+        mapped = ENGINEER_LOCATION_BY_COUNTRY.get(country) if country else None
+        if country is not None:
+            log.resolve("engineer_country", country, None, "agent")
         if mapped is not None:
             location = log.resolve("engineer_location", None, mapped, "default", f"The doc's row for {country}.")
-            cost = ENGINEER_COST_BY_LOCATION[location]
-            log.resolve(
-                "engineer_cost_per_year_usd", None, _salary_range(cost), "default", "The doc's range for the location."
+            basis = "country"
+        else:
+            reason = f"{country} is in no row of the doc's table" if country else "Unknown"
+            location = log.resolve(
+                "engineer_location",
+                None,
+                UNKNOWN_ENGINEER_LOCATION,
+                "default",
+                f"{reason}, so the US row is used. Ask the user where the engineers are, and pass engineer_location "
+                "with the closest row.",
             )
-            return cost
-        log.resolve(
-            "engineer_location",
-            None,
-            None,
-            "default",
-            f"{country} is in no row of the doc's table, so it is treated as unknown. "
-            "Pass engineer_location with the closest match, and tell the user which row you used.",
-        )
-    else:
-        log.resolve("engineer_location", None, None, "default", "Unknown, so the cost spans the doc's table.")
-    log.resolve(
-        "engineer_cost_per_year_usd",
-        None,
-        _salary_range(ENGINEER_COST_NO_LOCATION),
-        "default",
-        "From the middle of the lowest-cost row to the US default, as the doc says for an unknown location.",
-    )
-    return ENGINEER_COST_NO_LOCATION
+            basis = "unknown_location"
+    cost = ENGINEER_COST_BY_LOCATION[location]
+    log.resolve("engineer_cost_per_year_usd", None, _salary_range(cost), "default", "The doc's range for the location.")
+    return _EngineerCost(cost=cost, location=location, basis=basis)
 
 
 def _product_defaults(
@@ -731,7 +739,8 @@ def _resolve_infra(
     return float(log.resolve("infra_monthly_usd", None, 0, "default", "No doc default for this product."))
 
 
-def _self_build_cost(staffing: _Staffing, engineer_cost: Span, infra: float, storage: float) -> SelfBuildCost:
+def _self_build_cost(staffing: _Staffing, engineer: _EngineerCost, infra: float, storage: float) -> SelfBuildCost:
+    engineer_cost = engineer.cost
     months, fte = staffing.one_off_engineer_months.mid, staffing.fte.mid
     line_items = [
         LineItem(
@@ -774,6 +783,8 @@ def _self_build_cost(staffing: _Staffing, engineer_cost: Span, infra: float, sto
         return fte * cost + (infra + storage) * 12
 
     return SelfBuildCost(
+        engineer_location=engineer.location,
+        engineer_cost_basis=engineer.basis,
         engineer_cost_per_year_usd=_by_salary(engineer_cost, lambda cost: cost),
         build_engineer_months=_round(months),
         maintenance_fte=_round(fte),
@@ -977,7 +988,8 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
         "default",
         "Not priced: the doc has no retention-driven storage cost. Pass storage_monthly_usd to price storage.",
     )
-    engineer_cost = _resolve_engineer_cost(log, request)
+    engineer = _resolve_engineer_cost(log, request)
+    engineer_cost = engineer.cost
     per_product = _product_defaults(log, request, products, volumes, option)
     typical = _combine(per_product, option)
     staffing = _resolve_staffing(log, request, typical)
@@ -1013,11 +1025,14 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
             option=option,
             products_replaced=products,
             horizon_months=HORIZON_MONTHS,
-            self_build=_self_build_cost(staffing, engineer_cost, infra, storage),
+            self_build=_self_build_cost(staffing, engineer, infra, storage),
             posthog_current=current,
             posthog_after_reductions=after,
             reductions=tuple(reductions.options),
             headcount=headcount,
+            engineer_cost_by_location={
+                location: _by_salary(cost, lambda value: value) for location, cost in ENGINEER_COST_BY_LOCATION.items()
+            },
             inputs=tuple(log.inputs),
             caveats=_caveats(products, option, request, per_product),
             summary="",
@@ -1049,7 +1064,13 @@ def _with_summary(result: Estimate) -> Estimate:
     lines = [
         f"{word} is estimated at {_range(sb.one_time_usd, True)} up front and {_range(sb.yearly_usd, True)} a year, "
         f"at {_range(sb.engineer_cost_per_year_usd, True)} a year per engineer, {sb.build_engineer_months:g} "
-        f"engineer-months to build and a headcount of {sb.maintenance_fte:g} to run it.",
+        f"engineer-months to build and a headcount of {sb.maintenance_fte:g} to run it."
+        + (
+            " The engineers' location is unknown, so this uses US salaries. engineer_cost_by_location has the other "
+            "rows."
+            if sb.engineer_cost_basis == "unknown_location"
+            else ""
+        ),
         f"PostHog costs ${result.posthog_current.monthly_usd:,.0f} a month for the same scope, "
         f"or ${result.posthog_after_reductions.monthly_usd:,.0f} a month after the reductions priced here.",
     ]

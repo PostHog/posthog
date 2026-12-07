@@ -1429,17 +1429,38 @@ export interface SelfBuildCostRequestApi {
     drop_events_share?: number
 }
 
-/**
- * What each field in this response means, keyed by field name.
- */
-export type SelfBuildCostApiDefinitions = { [key: string]: string }
-
 export interface SelfBuildCostBySalaryApi {
     /** The figure at the lowest engineer cost in self_build.engineer_cost_per_year_usd. */
     min_location_salary: number
     /** The figure at the highest engineer cost in self_build.engineer_cost_per_year_usd. Equal to min_location_salary when the engineer cost is one figure. */
     max_location_salary: number
 }
+
+/**
+ * Every row of the guide's engineer cost table, as yearly all-in cost per engineer. Use it to show the user how the result moves with location.
+ */
+export type SelfBuildCostApiEngineerCostByLocation = { [key: string]: SelfBuildCostBySalaryApi }
+
+/**
+ * What each field in this response means, keyed by field name.
+ */
+export type SelfBuildCostApiDefinitions = { [key: string]: string }
+
+/**
+ * * `agent_cost` - Agent cost
+ * * `agent_location` - Agent location
+ * * `country` - Country
+ * * `unknown_location` - Unknown location
+ */
+export type SelfBuildCostEngineerCostBasisEnumApi =
+    (typeof SelfBuildCostEngineerCostBasisEnumApi)[keyof typeof SelfBuildCostEngineerCostBasisEnumApi]
+
+export const SelfBuildCostEngineerCostBasisEnumApi = {
+    AgentCost: 'agent_cost',
+    AgentLocation: 'agent_location',
+    Country: 'country',
+    UnknownLocation: 'unknown_location',
+} as const
 
 /**
  * * `one_time` - One-time
@@ -1466,6 +1487,21 @@ export interface SelfBuildCostLineItemApi {
 }
 
 export interface SelfBuildCostBuildApi {
+    /** The row of the guide's engineer cost table the costs use. Null when the agent passed engineer_cost_per_year_usd.
+     *
+     * * `united_states` - United States
+     * * `canada_uk_australia` - Canada, UK, Australia
+     * * `western_northern_europe` - Western and Northern Europe
+     * * `eastern_europe_latin_america` - Eastern Europe, Latin America
+     * * `india_southeast_asia` - India, Southeast Asia */
+    engineer_location: SelfBuildCostEngineerLocationEnumApi | null
+    /** Where the engineer cost came from. agent_cost: the agent passed a cost. agent_location: the agent passed engineer_location. country: the agent passed engineer_country and it maps to a row. unknown_location: the location is unknown, so the US row is used. Tell the user, and offer to rerun with their location.
+     *
+     * * `agent_cost` - Agent cost
+     * * `agent_location` - Agent location
+     * * `country` - Country
+     * * `unknown_location` - Unknown location */
+    engineer_cost_basis: SelfBuildCostEngineerCostBasisEnumApi
     engineer_cost_per_year_usd: SelfBuildCostBySalaryApi
     /** Engineer-months to build or set up the alternative: the team's figure, or the middle of the guide's range. */
     build_engineer_months: number
@@ -1576,6 +1612,8 @@ export interface SelfBuildCostApi {
     posthog_after_reductions: SelfBuildCostPostHogApi
     reductions: SelfBuildCostReductionApi[]
     headcount: SelfBuildCostHeadcountApi
+    /** Every row of the guide's engineer cost table, as yearly all-in cost per engineer. Use it to show the user how the result moves with location. */
+    engineer_cost_by_location: SelfBuildCostApiEngineerCostByLocation
     inputs: SelfBuildCostInputApi[]
     caveats: string[]
     summary: string

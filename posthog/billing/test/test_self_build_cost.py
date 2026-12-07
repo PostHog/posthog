@@ -69,31 +69,27 @@ def test_tiered_cost_walks_the_schedule() -> None:
 
 
 def test_events_build_at_a_table_row_matches_the_hand_worked_ledger() -> None:
-    result = estimate(EstimateRequest(), _billing())
+    result = estimate(EstimateRequest(engineer_location="india_southeast_asia"), _billing())
 
-    # 100M events: 1 FTE, the middle of 6-12 engineer-months, $1,400 a month infra. Engineers between the
-    # lowest-cost row's middle ($60k) and the US $250k default, as the guide says when the location is unknown.
-    assert result.self_build.engineer_cost_per_year_usd == BySalary(
-        min_location_salary=60_000, max_location_salary=250_000
-    )
+    # 100M events: 1 FTE, the middle of 6-12 engineer-months, $1,400 a month infra, engineers at $40k-$80k.
     assert (result.self_build.build_engineer_months, result.self_build.maintenance_fte) == (9, 1)
-    assert result.self_build.one_time_usd == BySalary(min_location_salary=45_000, max_location_salary=187_500)
-    assert result.self_build.yearly_usd == BySalary(min_location_salary=76_800, max_location_salary=266_800)
+    assert result.self_build.one_time_usd == BySalary(min_location_salary=30_000, max_location_salary=60_000)
+    assert result.self_build.yearly_usd == BySalary(min_location_salary=56_800, max_location_salary=96_800)
     assert result.self_build.total_over_horizon_usd == BySalary(
-        min_location_salary=45_000 + 3 * 76_800, max_location_salary=187_500 + 3 * 266_800
+        min_location_salary=30_000 + 3 * 56_800, max_location_salary=60_000 + 3 * 96_800
     )
     assert result.posthog_current.monthly_usd == 10_000
     assert result.posthog_current.total_over_horizon_usd == 360_000
 
-    # 10,000 - 1,400 - 187,500 / 36 is left for engineers at $250k, which pays for 3,391.67 / (250,000 / 12) = 0.163.
+    # 10,000 - 1,400 - 60,000 / 36 is left for engineers at $80k, which pays for 6,933.33 / (80,000 / 12) = 1.04.
     assert result.headcount.monthly_left_for_engineers_usd == BySalary(
-        min_location_salary=7_350, max_location_salary=3_391.67
+        min_location_salary=7_766.67, max_location_salary=6_933.33
     )
     assert result.headcount.headcount_to_beat_current_bill == BySalary(
-        min_location_salary=1.47, max_location_salary=0.16
+        min_location_salary=2.33, max_location_salary=1.04
     )
     assert result.headcount.headcount_to_beat_current_bill_if_build_is_free == BySalary(
-        min_location_salary=1.72, max_location_salary=0.41
+        min_location_salary=2.58, max_location_salary=1.29
     )
     assert result.headcount.typical_headcount_for_volume == 1.0
     assert result.headcount.minimum_headcount_to_own_it == 0.2
@@ -196,11 +192,11 @@ def test_no_usage_on_the_bill_falls_back_to_the_floor_and_says_so() -> None:
     assert _input(result, "events_per_month").source == "default"
     assert _input(result, "maintenance_fte").value == 0.2
     assert result.headcount.headcount_to_beat_current_bill == BySalary(min_location_salary=0, max_location_salary=0)
-    # Default infra at the 10M row plus 9 engineer-months spread over 36 months, at $60k and at $250k.
+    # Default infra at the 10M row plus 9 engineer-months at the US $250k spread over 36 months.
     assert result.headcount.monthly_left_for_engineers_usd == BySalary(
-        min_location_salary=-1_850, max_location_salary=-5_808.33
+        min_location_salary=-5_808.33, max_location_salary=-5_808.33
     )
-    assert "$1,850-$5,808 a month short" in result.summary
+    assert "bill is $5,808 a month short" in result.summary
 
 
 def test_analytics_estimates_always_carry_the_person_processing_caveat() -> None:
@@ -257,29 +253,27 @@ def test_the_default_scope_is_every_product_with_spend_on_the_bill() -> None:
 
 
 @pytest.mark.parametrize(
-    "request_kwargs,location,location_source,min_cost,max_cost",
+    "request_kwargs,location,basis,min_cost,max_cost",
     [
-        ({"engineer_country": "de"}, "western_northern_europe", "default", 130_000, 180_000),
-        # Unknown location: the lowest-cost row's middle and the US default.
-        ({"engineer_country": "ZA"}, None, "default", 60_000, 250_000),
+        ({"engineer_country": "de"}, "western_northern_europe", "country", 130_000, 180_000),
+        ({"engineer_country": "ZA"}, "united_states", "unknown_location", 250_000, 250_000),
+        ({}, "united_states", "unknown_location", 250_000, 250_000),
         (
             {"engineer_country": "DE", "engineer_location": "india_southeast_asia"},
             "india_southeast_asia",
-            "agent",
+            "agent_location",
             40_000,
             80_000,
         ),
     ],
 )
-def test_engineer_country_picks_the_doc_row_and_never_guesses_one(
-    request_kwargs: dict[str, Any], location: str | None, location_source: str, min_cost: float, max_cost: float
+def test_engineer_location_picks_the_doc_row_and_falls_back_to_the_us(
+    request_kwargs: dict[str, Any], location: str, basis: str, min_cost: float, max_cost: float
 ) -> None:
     result = estimate(EstimateRequest(**request_kwargs), _billing())
 
-    assert (_input(result, "engineer_location").value, _input(result, "engineer_location").source) == (
-        location,
-        location_source,
-    )
+    assert (result.self_build.engineer_location, result.self_build.engineer_cost_basis) == (location, basis)
+    assert ("location is unknown" in result.summary) == (basis == "unknown_location")
     assert result.self_build.engineer_cost_per_year_usd == BySalary(
         min_location_salary=min_cost, max_location_salary=max_cost
     )
