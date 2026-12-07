@@ -23,6 +23,8 @@ class BuildSandboxImageInput:
     image_id: str
     team_id: int
     refresh: bool = False
+    # None for automatic refreshes and for workflows started before this field existed.
+    started_by_user_id: int | None = None
 
 
 @dataclass
@@ -38,12 +40,20 @@ class BuildSandboxImageWorkflow(PostHogWorkflow):
     def parse_inputs(inputs: list[str]) -> BuildSandboxImageInput:
         loaded = json.loads(inputs[0])
         return BuildSandboxImageInput(
-            image_id=loaded["image_id"], team_id=loaded["team_id"], refresh=loaded.get("refresh", False)
+            image_id=loaded["image_id"],
+            team_id=loaded["team_id"],
+            refresh=loaded.get("refresh", False),
+            started_by_user_id=loaded.get("started_by_user_id"),
         )
 
     @workflow.run
     async def run(self, input: BuildSandboxImageInput) -> BuildSandboxImageOutput:
-        activity_input = ImageBuildActivityInput(image_id=input.image_id, team_id=input.team_id, refresh=input.refresh)
+        activity_input = ImageBuildActivityInput(
+            image_id=input.image_id,
+            team_id=input.team_id,
+            refresh=input.refresh,
+            started_by_user_id=input.started_by_user_id,
+        )
 
         try:
             if not input.refresh:
@@ -71,7 +81,11 @@ class BuildSandboxImageWorkflow(PostHogWorkflow):
             await workflow.execute_activity(
                 mark_image_build_failed,
                 MarkImageBuildFailedInput(
-                    image_id=input.image_id, team_id=input.team_id, error=error_message, refresh=input.refresh
+                    image_id=input.image_id,
+                    team_id=input.team_id,
+                    error=error_message,
+                    refresh=input.refresh,
+                    started_by_user_id=input.started_by_user_id,
                 ),
                 start_to_close_timeout=timedelta(minutes=1),
                 retry_policy=RetryPolicy(maximum_attempts=3),

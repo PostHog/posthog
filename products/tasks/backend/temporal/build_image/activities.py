@@ -13,7 +13,9 @@ from temporalio import activity
 if TYPE_CHECKING:
     import modal
 
+from posthog.event_usage import report_user_action
 from posthog.integrations import IntegrationManager
+from posthog.models import User
 from posthog.temporal.common.utils import asyncify
 
 from products.tasks.backend.logic.services.image_spec import (
@@ -65,6 +67,7 @@ class ImageBuildActivityInput:
     image_id: str
     team_id: int
     refresh: bool = False
+    started_by_user_id: int | None = None
 
     def to_log_context(self) -> dict[str, Any]:
         return {"image_id": self.image_id, "team_id": self.team_id}
@@ -103,6 +106,28 @@ def _parse_scan_verdict(content: str) -> ScanVerdict:
 
 def _get_image(input: ImageBuildActivityInput) -> SandboxCustomImage:
     return SandboxCustomImage.objects.for_team(input.team_id).get(id=input.image_id)
+
+
+def _capture_build_finished(
+    image: SandboxCustomImage, status: Literal["succeeded", "failed"], started_by_user_id: int | None
+) -> None:
+    # Automatic refreshes have no user to attribute the build to, so they are not captured.
+    if started_by_user_id is None:
+        return
+    try:
+        user = User.objects.filter(id=started_by_user_id).first()
+        if user is None:
+            return
+        report_user_action(
+            user,
+            # pinned: analytics event name and properties
+            "Sandbox custom image build finished",
+            {"status": status, "image_id": str(image.id)},
+            team=image.team,
+            organization=image.team.organization,
+        )
+    except Exception:
+        logger.warning("custom_image_build_capture_failed", extra={"image_id": str(image.id)}, exc_info=True)
 
 
 def _judge_spec_safety(spec_yaml: str, team_id: int, repository: str = "") -> ScanImageSpecOutput:
@@ -170,6 +195,7 @@ def scan_image_spec(input: ImageBuildActivityInput) -> ScanImageSpecOutput:
             image.error = "Security scan failed: " + ("; ".join(filter(None, high_findings)) or "unsafe spec")
             image.save(update_fields=["scan_result", "status", "error", "updated_at"])
             observe_custom_image_build("scan_rejected")
+            _capture_build_finished(image, "failed", input.started_by_user_id)
         return result
 
 
@@ -378,6 +404,7 @@ def build_and_publish_image(input: ImageBuildActivityInput) -> str:
             ]
         )
         observe_custom_image_build("succeeded")
+        _capture_build_finished(image, "succeeded", input.started_by_user_id)
 
         logger.info(
             "custom_image_published",
@@ -392,6 +419,7 @@ class MarkImageBuildFailedInput:
     team_id: int
     error: str
     refresh: bool = False
+    started_by_user_id: int | None = None
 
     def to_log_context(self) -> dict[str, Any]:
         return {"image_id": self.image_id, "team_id": self.team_id}
@@ -414,3 +442,4 @@ def mark_image_build_failed(input: MarkImageBuildFailedInput) -> None:
             image.error = input.error[:2000]
             image.save(update_fields=["status", "error", "updated_at"])
             observe_custom_image_build("failed")
+            _capture_build_finished(image, "failed", input.started_by_user_id)

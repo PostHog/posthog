@@ -3381,7 +3381,7 @@ def build_sandbox_custom_image(
     log_sandbox_custom_image_update(image, after, user_id)
 
     observe_custom_image_build("started")
-    execute_build_sandbox_image_workflow(str(image.id), team_id)
+    execute_build_sandbox_image_workflow(str(image.id), team_id, started_by_user_id=user_id)
     return _reload_image_dto(image.pk)
 
 
