@@ -1,10 +1,14 @@
 from copy import deepcopy
+from types import SimpleNamespace
 from uuid import UUID
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
+from rest_framework import serializers
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
@@ -18,6 +22,8 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import (
     MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE,
+    _prerender_email_documents,
+    _stored_action_email_value,
     edit_workflow_content as original_edit_workflow_content,
 )
 
@@ -347,7 +353,7 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         )
 
         assert response.status_code == 400, response.json()
-        assert _renderer.call_count == MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE + 1
+        assert _renderer.call_count == MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE
 
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
     def test_plain_text_email_saved_by_the_editor_stays_plain_text(self, _renderer):
@@ -781,3 +787,53 @@ class TestHogFlowEmailTemplateReference(APIBaseTest):
 
         assert response.status_code == 400, response.json()
         assert "author the email bodies inline" in response.json()["detail"], response.json()
+
+
+def _document_step(step_id: str, doc: dict) -> dict:
+    action = _email_action()
+    action["id"] = step_id
+    value = action["config"]["inputs"]["email"]["value"]
+    del value["html"], value["text"]
+    value["design"] = {"emailDocument": {"doc": doc}}
+    return action
+
+
+@patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
+class TestPrerenderEmailDocuments(SimpleTestCase):
+    def test_identical_documents_render_once(self, renderer) -> None:
+        steps = [_document_step(f"email_{i}", AGENT_DOC) for i in range(MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE + 5)]
+
+        assert len(_prerender_email_documents(None, steps, from_draft=False)) == 1
+        assert renderer.call_count == 1
+
+    def test_too_many_documents_are_refused_before_rendering_past_the_cap(self, renderer) -> None:
+        steps = [
+            _document_step(f"email_{i}", {**AGENT_DOC, "content": AGENT_DOC["content"][:1] * (i + 1)})
+            for i in range(MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE + 1)
+        ]
+
+        with self.assertRaises(serializers.ValidationError):
+            _prerender_email_documents(None, steps, from_draft=False)
+        assert renderer.call_count == MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE
+
+    def test_a_document_too_deep_to_copy_is_refused_before_rendering(self, renderer) -> None:
+        node: dict = {"type": "text", "text": "deep"}
+        for _ in range(400):
+            node = {"type": "blockquote", "content": [node]}
+
+        with self.assertRaises(serializers.ValidationError):
+            _prerender_email_documents(
+                None, [_document_step("email_1", {"type": "doc", "content": [node]})], from_draft=False
+            )
+        renderer.assert_not_called()
+
+    def test_the_stored_email_comes_from_the_version_the_write_lands_on(self, _renderer) -> None:
+        live, staged = _email_action(), _email_action()
+        staged["config"]["inputs"]["email"]["value"]["subject"] = "Staged"
+        workflow = SimpleNamespace(actions=[live], draft={"actions": [staged]})
+
+        assert (
+            _stored_action_email_value(workflow, "email_1", from_draft=False)
+            == live["config"]["inputs"]["email"]["value"]
+        )
+        assert _stored_action_email_value(workflow, "email_1", from_draft=True)["subject"] == "Staged"

@@ -612,6 +612,16 @@ class TestMessageTemplatesAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert message in str(response.json())
 
+    @parameterized.expand([("string_design", "not a design"), ("list_document", {"emailDocument": ["x"]})])
+    def test_a_draft_with_a_malformed_design_is_not_a_server_error(self, _name, design):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/",
+            data={"name": "Draft", "draft_content": {"email": {"subject": "Hi", "design": design}}, "type": "email"},
+            format="json",
+        )
+
+        assert response.status_code < 500, response.content
+
     @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
     def test_create_with_design_and_html_keeps_submitted_html(self, mock_render):
         """The visual editor exports html from the design client-side and submits both —
