@@ -11,10 +11,8 @@ import structlog
 
 from posthog.hogql.compiler.bytecode_signing import (
     count_unsigned_programs,
-    current_signing_keys,
     sign_compiled_bytecode,
     signing_is_configured,
-    verify_bytecode,
 )
 
 from posthog.models import Team
@@ -26,10 +24,8 @@ from products.workflows.backend.facade.secrets import (
     partition_flow_secrets,
     plaintext_secret_map,
 )
-from products.workflows.backend.facade.writes import save_validated_workflow
+from products.workflows.backend.facade.writes import save_validated_workflow, sign_stored_conversion_goals
 from products.workflows.backend.models.hog_flow.hog_flow import DRAFT_BYTECODE_FIELDS, SIGNED_BYTECODE_FIELDS, HogFlow
-from products.workflows.backend.models.hog_flow_conversion_goal import HogFlowConversionGoal
-from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import HogFlowSerializer, _compile_conversion
 from products.workflows.backend.services.conversion_goals import goal_hash, pin_conversion_goal
 
@@ -45,20 +41,9 @@ def _secret_values(secrets: dict[str, dict[str, Any]]) -> dict[str, dict[str, An
     }
 
 
-def _goal_is_signed(team_id: int, goal: Any, keys: list[str] | None = None) -> bool:
-    if not isinstance(goal, dict):
-        return False
-    pairs = []
-    if goal.get("properties"):
-        pairs.append((goal["properties"], goal.get("properties_sig")))
-    signatures = goal.get("events_sigs") or []
-    for index, bytecode in enumerate(goal.get("events") or []):
-        pairs.append((bytecode, signatures[index] if index < len(signatures) else None))
-    return all(verify_bytecode(team_id, bytecode, signature, keys) for bytecode, signature in pairs)
-
-
-def _signed_goals(team: Team, conversions: list[Any]) -> dict[str, dict]:
+def _signed_goals(team_id: int, conversions: list[object]) -> dict[str, dict]:
     """The goals of these conversions compiled again here and signed, by goal hash."""
+    team = Team.objects.get(id=team_id)
     context = {"get_team": lambda: team, "team_id": team.id, "skip_liquid_validation": True}
     goals: dict[str, dict] = {}
     for conversion in conversions:
@@ -293,7 +278,15 @@ class Command(BaseCommand):
                     )
                     self.stdout.write(self.style.ERROR(f"Error processing flow {flow_id}: {str(e)}"))
 
-        goals_signed, goals_unsigned = self._sign_conversion_goals(queryset, dry_run)
+        signing = sign_stored_conversion_goals(
+            team_id=team_id, hog_flow_id=hog_flow_id, signed_goals=_signed_goals, dry_run=dry_run
+        )
+        for goal in signing.left_unsigned:
+            self.stdout.write(
+                self.style.WARNING(
+                    f"Unsigned conversion goal left: team {goal.team_id}, workflow {goal.hog_flow_id}, goal {goal.goal_id}"
+                )
+            )
 
         # Output summary
         duration = time.time() - start_time
@@ -305,48 +298,11 @@ class Command(BaseCommand):
                 # A dry run saves nothing, so it counts what is unsigned before the refresh.
                 f"Workflows with unsigned bytecode{' before the refresh' if dry_run else ''}: {unsigned}\n"
                 f"Drafts with unsigned bytecode: {unsigned_drafts}\n"
-                f"Conversion goals {'to sign' if dry_run else 'signed'}: {goals_signed}\n"
-                f"Conversion goals left unsigned: {goals_unsigned}\n"
+                f"Conversion goals {'to sign' if dry_run else 'signed'}: {signing.signed}\n"
+                f"Conversion goals left unsigned: {len(signing.left_unsigned)}\n"
                 f"Errors: {error_count}"
             )
         )
 
         if error_count > 0:
             self.stdout.write(self.style.WARNING(f"Check logs for details on {error_count} errors encountered"))
-
-    def _sign_conversion_goals(self, flows: Any, dry_run: bool) -> tuple[int, int]:
-        """Sign the stored goals that runs pinned, of every revision and status. Re-saving a workflow signs only
-        the goals of its current and previous conversion. A goal is signed only when compiling one of its
-        workflow's conversions again gives the same goal, so stored bytecode is never signed as it is."""
-        signed = 0
-        unsigned = 0
-        rows = (
-            HogFlowConversionGoal.objects.unscoped().filter(hog_flow_id__in=flows.values("id")).order_by("hog_flow_id")
-        )
-        by_flow: dict[Any, list[HogFlowConversionGoal]] = {}
-        for row in rows.iterator():
-            if not _goal_is_signed(row.team_id, row.goal, current_signing_keys()):
-                by_flow.setdefault(row.hog_flow_id, []).append(row)
-        for flow_id, goal_rows in by_flow.items():
-            flow = HogFlow.objects.filter(id=flow_id).select_related("team").first()
-            if flow is None:
-                continue
-            revisions = HogFlowRevision.objects.unscoped().filter(
-                hog_flow_id=flow_id, content__conversion__isnull=False
-            )
-            conversions = [flow.conversion, *revisions.values_list("content__conversion", flat=True)]
-            goals = _signed_goals(flow.team, conversions)
-            for row in goal_rows:
-                goal = goals.get(row.goal_hash)
-                if goal is None or not _goal_is_signed(row.team_id, goal):
-                    unsigned += 1
-                    self.stdout.write(
-                        self.style.WARNING(
-                            f"Unsigned conversion goal left: team {row.team_id}, workflow {flow_id}, goal {row.id}"
-                        )
-                    )
-                    continue
-                signed += 1
-                if not dry_run:
-                    HogFlowConversionGoal.objects.unscoped().filter(pk=row.pk).update(goal=goal)
-        return signed, unsigned

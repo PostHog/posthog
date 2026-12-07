@@ -1595,6 +1595,25 @@ class ConversionGoalBackfill:
 
 
 @frozen
+class UnsignedConversionGoal:
+    team_id: int
+    hog_flow_id: UUID
+    goal_id: UUID
+
+
+class ConversionGoalSigner(Protocol):
+    """Compiles a workflow's conversions again and signs them, returning each goal it gives by goal hash."""
+
+    def __call__(self, team_id: int, conversions: list[object]) -> Mapping[str, Mapping[str, object]]: ...
+
+
+@frozen
+class ConversionGoalSigning:
+    signed: int
+    left_unsigned: tuple[UnsignedConversionGoal, ...]
+
+
+@frozen
 class TeamMemberSlackDm:
     recipient: str
     text: str
