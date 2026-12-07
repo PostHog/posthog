@@ -362,7 +362,7 @@ class TestGitHubSandboxCredential:
             return_value="ghs_resolved",
         ) as resolve:
             outcome = GitHubSandboxCredential().refresh(
-                sandbox, ctx, MagicMock(stored_profile=None, repository_integration_id=None)
+                sandbox, ctx, MagicMock(stored_profile=None, profile=None, repository_integration_id=None)
             )
 
         resolve.assert_called_once()
@@ -383,7 +383,7 @@ class TestGitHubSandboxCredential:
             return_value="ghu_resolved",
         ):
             outcome = GitHubSandboxCredential().refresh(
-                sandbox, _context(), MagicMock(stored_profile=None, repository_integration_id=None)
+                sandbox, _context(), MagicMock(stored_profile=None, profile=None, repository_integration_id=None)
             )
 
         assert outcome.next_refresh_seconds == 2 * 60 * 60
@@ -409,7 +409,9 @@ class TestGitHubSandboxCredential:
                 "products.tasks.backend.temporal.process_task.sandbox_credentials.get_sandbox_github_token"
             ) as resolve_full,
         ):
-            outcome = GitHubSandboxCredential().refresh(sandbox, ctx, MagicMock(repository_integration_id=None))
+            outcome = GitHubSandboxCredential().refresh(
+                sandbox, ctx, MagicMock(profile=None, repository_integration_id=None)
+            )
 
         resolve_readonly.assert_called_once_with(ctx.team_id, repositories=ctx.repositories)
         resolve_full.assert_not_called()
@@ -428,7 +430,9 @@ class TestGitHubSandboxCredential:
         sandbox = MagicMock()
         ctx = _context(github_integration_id=None, github_user_integration_id=None)
 
-        outcome = GitHubSandboxCredential().refresh(sandbox, ctx, MagicMock(repository_integration_id=None))
+        outcome = GitHubSandboxCredential().refresh(
+            sandbox, ctx, MagicMock(profile=None, repository_integration_id=None)
+        )
 
         assert outcome.refreshed is False
         sandbox.execute.assert_not_called()
@@ -437,7 +441,7 @@ class TestGitHubSandboxCredential:
     def test_deleted_integration_raises_credential_unavailable(self):
         from products.tasks.backend.exceptions import CredentialUnavailableError
 
-        task = MagicMock(stored_profile=None, repository_integration_id=None)
+        task = MagicMock(stored_profile=None, profile=None, repository_integration_id=None)
         task.github_integration_id = None
         task.github_user_integration_id = None
 
@@ -454,7 +458,7 @@ class TestGitHubSandboxCredential:
         sandbox = MagicMock()
         sandbox.execute.return_value = _ok("")
         sandbox.write_file.return_value = _ok()
-        task = MagicMock(stored_profile=None, repository_integration_id=None)
+        task = MagicMock(stored_profile=None, profile=None, repository_integration_id=None)
         task.github_integration_id = 456
         task.github_user_integration_id = None
 
@@ -471,7 +475,7 @@ class TestGitHubSandboxCredential:
         sandbox = MagicMock()
         sandbox.execute.return_value = _ok("")
         sandbox.write_file.return_value = _ok()
-        task = MagicMock(repository_integration_id=None)
+        task = MagicMock(profile=None, repository_integration_id=None)
         task.github_integration_id = None
         task.github_user_integration_id = None
 
@@ -491,7 +495,7 @@ class TestGitHubSandboxCredential:
 
         sandbox = MagicMock()
         sandbox.id = "sb-transition"
-        task = MagicMock(repository_integration_id=None)
+        task = MagicMock(profile=None, repository_integration_id=None)
         task.github_integration_id = 123
         task.created_by_id = 2  # run owner
         task.created_by.id = 2
@@ -520,7 +524,7 @@ class TestGitHubSandboxCredential:
 
         sandbox = MagicMock()
         sandbox.id = "sb-actor-without-access"
-        task = MagicMock(repository_integration_id=None)
+        task = MagicMock(profile=None, repository_integration_id=None)
         task.github_integration_id = 123
         task.created_by_id = 2
         task.created_by.id = 2
@@ -591,7 +595,9 @@ class TestSharedUserIntegrationRefresh:
             apply = stack.enter_context(patch(f"{MODULE}.apply_github_credentials_to_sandbox", return_value=True))
 
             sandbox = MagicMock()
-            outcome = GitHubSandboxCredential().refresh(sandbox, _context(), MagicMock(repository_integration_id=None))
+            outcome = GitHubSandboxCredential().refresh(
+                sandbox, _context(), MagicMock(profile=None, repository_integration_id=None)
+            )
 
             assert outcome.refreshed is True
             assert outcome.next_refresh_seconds == USER_TOKEN_REFRESH_INTERVAL_SECONDS
@@ -608,7 +614,7 @@ class TestSharedUserIntegrationRefresh:
             apply = stack.enter_context(patch(f"{MODULE}.apply_github_credentials_to_sandbox"))
 
             outcome = GitHubSandboxCredential().refresh(
-                MagicMock(), _context(), MagicMock(repository_integration_id=None)
+                MagicMock(), _context(), MagicMock(profile=None, repository_integration_id=None)
             )
 
             assert outcome.refreshed is False
@@ -627,7 +633,7 @@ class TestSharedUserIntegrationRefresh:
             )
             installation_token = stack.enter_context(patch(f"{MODULE}.get_github_token", return_value="ghs_team"))
             apply = stack.enter_context(patch(f"{MODULE}.apply_github_credentials_to_sandbox", return_value=True))
-            task = MagicMock(repository_integration_id=None)
+            task = MagicMock(profile=None, repository_integration_id=None)
             task.github_integration_id = 456
             task.team_id = 9
 
@@ -652,7 +658,7 @@ class TestSharedUserIntegrationRefresh:
             stack.enter_context(
                 patch(f"{MODULE}.resolve_coordinated_user_token", side_effect=ReauthorizationRequired("expired"))
             )
-            task = MagicMock(repository_integration_id=None)
+            task = MagicMock(profile=None, repository_integration_id=None)
             task.github_integration_id = None
 
             with pytest.raises(CredentialUnavailableError):
@@ -681,7 +687,7 @@ class TestSharedUserIntegrationRefresh:
             sandbox = MagicMock()
             sandbox.id = "sb-own"
             outcome = GitHubSandboxCredential().refresh(
-                sandbox, _context(state=state), MagicMock(repository_integration_id=None)
+                sandbox, _context(state=state), MagicMock(profile=None, repository_integration_id=None)
             )
 
             assert outcome.refreshed is True
