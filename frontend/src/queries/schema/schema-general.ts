@@ -10510,6 +10510,7 @@ export enum ProductKey {
     PIPELINE_DESTINATIONS = 'pipeline_destinations',
     PIPELINE_TRANSFORMATIONS = 'pipeline_transformations',
     PLATFORM_AND_SUPPORT = 'platform_and_support',
+    POSTHOG_AI = 'posthog_ai',
     POSTHOG_AI_ONBOARDING = 'posthog_ai_onboarding',
     POSTHOG_DESKTOP = 'posthog_desktop',
     POSTHOG_GITHUB = 'posthog_github',

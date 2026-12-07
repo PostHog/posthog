@@ -117,6 +117,11 @@ export const PRODUCT_PUSH_PROMPTS: Partial<Record<string, ProductPushPrompt>> = 
         description: 'The toolbar shows how each element performs, on your own site.',
         action: 'Launch the toolbar',
     },
+    [ProductKey.POSTHOG_AI]: {
+        title: 'No one in this project uses PostHog AI yet',
+        description: 'PostHog AI answers questions about your data and works on tasks for you.',
+        action: 'Try PostHog AI',
+    },
     [ProductKey.POSTHOG_SLACK]: {
         title: 'PostHog isn’t in this organization’s Slack yet',
         description: 'In Slack, your team can ask PostHog questions about your data.',
