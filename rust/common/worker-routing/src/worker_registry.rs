@@ -1,3 +1,6 @@
+//! Worker health: active probes, passive outlier detection, and the
+//! draining lifecycle of workers that leave the pool.
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,8 +11,8 @@ use metrics::{counter, gauge, histogram};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::config::Config;
-use crate::debug_recorder::{record_if, DebugEventKind, DebugRecorder, WorkerHealthSnapshot};
+use crate::metric_names::MetricNames;
+use crate::probe::{HealthProbe, HttpReadyProbe};
 
 const PASSIVE_WINDOW_MAX_ENTRIES: usize = 10_000;
 
@@ -26,7 +29,7 @@ pub enum WorkerState {
 }
 
 impl WorkerState {
-    const ALL: [WorkerState; 3] = [
+    pub const ALL: [WorkerState; 3] = [
         WorkerState::Healthy,
         WorkerState::Degraded,
         WorkerState::Unhealthy,
@@ -45,10 +48,10 @@ impl WorkerState {
 /// labeled `state`, with the current state at 1 and all others at 0 (same
 /// pattern as `kube_pod_status_phase`). Operators can alert on a state by
 /// name without decoding magic numbers.
-fn set_state_gauge(worker_url: &str, current: WorkerState) {
+fn set_state_gauge(metrics: &MetricNames, worker_url: &str, current: WorkerState) {
     for state in WorkerState::ALL {
         gauge!(
-            "ingestion_consumer_worker_health_state",
+            metrics.worker_health_state.clone(),
             "worker" => worker_url.to_string(),
             "state" => state.as_str(),
         )
@@ -58,10 +61,10 @@ fn set_state_gauge(worker_url: &str, current: WorkerState) {
 
 /// Clear the state-set gauge for a worker that has left the pool, so a departed
 /// worker doesn't linger at 1 in dashboards.
-fn clear_state_gauge(worker_url: &str) {
+fn clear_state_gauge(metrics: &MetricNames, worker_url: &str) {
     for state in WorkerState::ALL {
         gauge!(
-            "ingestion_consumer_worker_health_state",
+            metrics.worker_health_state.clone(),
             "worker" => worker_url.to_string(),
             "state" => state.as_str(),
         )
@@ -120,7 +123,8 @@ impl WorkerHealth {
         new_state: WorkerState,
         min_state_duration: Duration,
         worker_url: &str,
-        recorder: &Option<Arc<DebugRecorder>>,
+        metrics: &MetricNames,
+        observer: &Option<Arc<dyn RegistryObserver>>,
     ) -> bool {
         if self.state == new_state {
             return false;
@@ -153,18 +157,16 @@ impl WorkerHealth {
             "Worker state transition"
         );
         counter!(
-            "ingestion_consumer_worker_state_transitions_total",
+            metrics.worker_state_transitions_total.clone(),
             "worker" => worker_url.to_string(),
             "from" => old_state.as_str(),
             "to" => new_state.as_str(),
         )
         .increment(1);
-        set_state_gauge(worker_url, new_state);
-        record_if(recorder, || DebugEventKind::WorkerStateChanged {
-            worker: worker_url.to_string(),
-            from: old_state.as_str(),
-            to: new_state.as_str(),
-        });
+        set_state_gauge(metrics, worker_url, new_state);
+        if let Some(observer) = observer {
+            observer.worker_state_changed(worker_url, old_state, new_state);
+        }
 
         true
     }
@@ -202,7 +204,9 @@ impl WorkerHealth {
     }
 }
 
-pub struct WorkerRegistryConfig {
+/// Health and drain tuning for a [`WorkerRegistry`].
+#[derive(Clone, Debug)]
+pub struct HealthConfig {
     pub probe_interval: Duration,
     pub dead_declaration: Duration,
     pub passive_window: Duration,
@@ -214,27 +218,82 @@ pub struct WorkerRegistryConfig {
     pub drain_timeout: Duration,
 }
 
-impl From<&Config> for WorkerRegistryConfig {
-    fn from(c: &Config) -> Self {
+/// Everything a [`WorkerRegistry`] needs from the service that owns it.
+pub struct RegistrySettings {
+    pub health: HealthConfig,
+    /// Names of the metrics the registry and discovery emit.
+    pub metrics: MetricNames,
+    /// The active health check run every `probe_interval`.
+    pub probe: Arc<dyn HealthProbe>,
+}
+
+impl RegistrySettings {
+    /// Settings with the HTTP `GET {worker}/_ready` probe, which times out
+    /// after half the probe interval so probes don't overlap. Every metric
+    /// name starts with `metric_prefix`, for example `ingestion_consumer`.
+    pub fn new(health: HealthConfig, metric_prefix: &str) -> Self {
+        let probe = Arc::new(HttpReadyProbe::new(health.probe_interval / 2));
         Self {
-            probe_interval: Duration::from_millis(c.worker_probe_interval_ms),
-            dead_declaration: Duration::from_millis(c.worker_dead_declaration_ms),
-            passive_window: Duration::from_millis(c.worker_passive_window_ms),
-            passive_error_threshold: c.worker_passive_error_threshold,
-            passive_min_samples: c.worker_passive_min_samples,
-            degraded_hold: Duration::from_millis(c.worker_degraded_hold_ms),
-            min_state_duration: Duration::from_millis(c.worker_min_state_duration_ms),
-            probe_failure_threshold: c.worker_probe_failure_threshold,
-            drain_timeout: Duration::from_millis(c.worker_drain_timeout_ms),
+            health,
+            metrics: MetricNames::with_prefix(metric_prefix),
+            probe,
+        }
+    }
+
+    /// Replace the active health check, for workers that don't serve
+    /// `/_ready` over HTTP.
+    pub fn with_probe(mut self, probe: Arc<dyn HealthProbe>) -> Self {
+        self.probe = probe;
+        self
+    }
+}
+
+/// A worker joining, draining, or leaving the pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MembershipChange {
+    Add,
+    Drain,
+    Remove,
+}
+
+impl MembershipChange {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MembershipChange::Add => "add",
+            MembershipChange::Drain => "drain",
+            MembershipChange::Remove => "remove",
         }
     }
 }
 
-/// Tracks the health state of each Node.js worker, keyed by worker URL so the
+/// Receives the registry's health and membership events, for example to
+/// feed a debug UI. Called synchronously, sometimes while the registry holds
+/// the worker's entry, so implementations must be cheap and must not call
+/// back into the registry.
+pub trait RegistryObserver: Send + Sync {
+    fn worker_state_changed(&self, worker: &str, from: WorkerState, to: WorkerState);
+    fn worker_membership_changed(&self, worker: &str, change: MembershipChange);
+}
+
+/// One worker's health as seen by the registry.
+#[derive(Clone, Debug)]
+pub struct WorkerHealthSnapshot {
+    pub url: String,
+    pub state: String,
+    pub draining: bool,
+    /// Eligible for routing right now (Healthy or Degraded, not draining).
+    pub routable: bool,
+    pub consecutive_probe_failures: u32,
+    pub passive_error_rate: f64,
+    pub passive_samples: usize,
+}
+
+/// Tracks the health state of each worker, keyed by worker URL so the
 /// set can change at runtime (workers joining/leaving the pool). Uses two
 /// independent signals:
 ///
-/// - **Active probe**: GET `/_ready` every `probe_interval`. Two consecutive
+/// - **Active probe**: the [`HealthProbe`] (by default GET `/_ready`) every
+///   `probe_interval`. Two consecutive
 ///   failures move the worker to `Unhealthy`; one success starts the recovery
 ///   to `Degraded` (held for `degraded_hold`), then `Healthy`.
 /// - **Passive signal**: rolling window of `send_batch` outcomes. If error rate
@@ -249,43 +308,48 @@ impl From<&Config> for WorkerRegistryConfig {
 /// reported dead.
 pub struct WorkerRegistry {
     workers: DashMap<WorkerId, WorkerHealth>,
-    config: WorkerRegistryConfig,
-    client: reqwest::Client,
-    /// Debug event recorder; `None` unless `DEBUG_API_ENABLED`.
-    debug_recorder: Option<Arc<DebugRecorder>>,
+    config: HealthConfig,
+    metrics: MetricNames,
+    probe: Arc<dyn HealthProbe>,
+    observer: Option<Arc<dyn RegistryObserver>>,
 }
 
 impl WorkerRegistry {
-    pub fn new(worker_urls: &[String], config: WorkerRegistryConfig) -> Self {
-        // Probe timeout is half the probe interval so probes don't overlap.
-        let probe_timeout = config.probe_interval / 2;
-        let client = reqwest::Client::builder()
-            .timeout(probe_timeout)
-            .build()
-            .expect("failed to create probe HTTP client");
+    pub fn new(worker_urls: &[String], settings: impl Into<RegistrySettings>) -> Self {
+        let RegistrySettings {
+            health: config,
+            metrics,
+            probe,
+        } = settings.into();
 
         let workers = DashMap::new();
         for url in worker_urls {
             workers.insert(WorkerId::from(url.as_str()), WorkerHealth::new());
             // Emit the initial state so the gauge exists from startup rather
             // than only after the first transition.
-            set_state_gauge(url, WorkerState::Healthy);
+            set_state_gauge(&metrics, url, WorkerState::Healthy);
         }
 
         Self {
             workers,
             config,
-            client,
-            debug_recorder: None,
+            metrics,
+            probe,
+            observer: None,
         }
     }
 
-    /// Inject the debug UI recorder. Call before the registry is shared.
-    pub fn set_debug_recorder(&mut self, recorder: Arc<DebugRecorder>) {
-        self.debug_recorder = Some(recorder);
+    /// Inject the health and membership event observer. Call before the
+    /// registry is shared.
+    pub fn set_observer(&mut self, observer: Arc<dyn RegistryObserver>) {
+        self.observer = Some(observer);
     }
 
-    /// Per-worker health snapshot for the debug UI. Prunes each worker's
+    pub fn metric_names(&self) -> &MetricNames {
+        &self.metrics
+    }
+
+    /// Per-worker health snapshot, for example for a debug UI. Prunes each worker's
     /// passive window as a side effect (same as the metrics path).
     pub fn health_snapshots(&self) -> Vec<WorkerHealthSnapshot> {
         let passive_window = self.config.passive_window;
@@ -373,15 +437,14 @@ impl WorkerRegistry {
                 }
             }
             Entry::Vacant(slot) => {
-                set_state_gauge(&worker, WorkerState::Healthy);
+                set_state_gauge(&self.metrics, &worker, WorkerState::Healthy);
                 info!(worker = %worker, "Worker added to pool");
                 slot.insert(WorkerHealth::new());
-                counter!("ingestion_consumer_worker_membership_total", "action" => "add")
+                counter!(self.metrics.worker_membership_total.clone(), "action" => "add")
                     .increment(1);
-                record_if(&self.debug_recorder, || DebugEventKind::WorkerMembership {
-                    worker: worker.to_string(),
-                    action: "add",
-                });
+                if let Some(observer) = &self.observer {
+                    observer.worker_membership_changed(&worker, MembershipChange::Add);
+                }
             }
         }
     }
@@ -399,12 +462,11 @@ impl WorkerRegistry {
             }
             health.drain_deadline = Some(Instant::now() + self.config.drain_timeout);
             info!(worker = %worker, "Worker draining (no new work; finishing in-flight)");
-            counter!("ingestion_consumer_worker_membership_total", "action" => "drain")
+            counter!(self.metrics.worker_membership_total.clone(), "action" => "drain")
                 .increment(1);
-            record_if(&self.debug_recorder, || DebugEventKind::WorkerMembership {
-                worker: worker.to_string(),
-                action: "drain",
-            });
+            if let Some(observer) = &self.observer {
+                observer.worker_membership_changed(worker, MembershipChange::Drain);
+            }
         }
     }
 
@@ -446,17 +508,37 @@ impl WorkerRegistry {
             .collect()
     }
 
+    /// One reaper pass over the draining workers. A draining worker with no
+    /// in-flight work (per `has_in_flight`) completes its drain, since nothing
+    /// is left to resolve it. Each worker whose reap deadline has passed is
+    /// then removed, and `on_removed` runs right after its removal so the
+    /// caller can drop its transport. Call this periodically.
+    pub fn reap_drained(
+        &self,
+        has_in_flight: impl Fn(&WorkerId) -> bool,
+        mut on_removed: impl FnMut(&WorkerId),
+    ) {
+        for worker in self.draining_workers() {
+            if !has_in_flight(&worker) {
+                self.complete_drain(&worker);
+            }
+        }
+        for worker in self.reapable_workers() {
+            self.remove_worker(&worker);
+            on_removed(&worker);
+        }
+    }
+
     /// Remove a worker from the pool (e.g. it left the EndpointSlice).
     pub fn remove_worker(&self, worker: &str) {
         if self.workers.remove(worker).is_some() {
-            clear_state_gauge(worker);
+            clear_state_gauge(&self.metrics, worker);
             info!(worker = %worker, "Worker removed from pool");
-            counter!("ingestion_consumer_worker_membership_total", "action" => "remove")
+            counter!(self.metrics.worker_membership_total.clone(), "action" => "remove")
                 .increment(1);
-            record_if(&self.debug_recorder, || DebugEventKind::WorkerMembership {
-                worker: worker.to_string(),
-                action: "remove",
-            });
+            if let Some(observer) = &self.observer {
+                observer.worker_membership_changed(worker, MembershipChange::Remove);
+            }
         }
     }
 
@@ -473,7 +555,7 @@ impl WorkerRegistry {
 
         let (error_rate, sample_count) = health.passive_error_rate(self.config.passive_window);
         gauge!(
-            "ingestion_consumer_worker_passive_error_rate",
+            self.metrics.worker_passive_error_rate.clone(),
             "worker" => worker.to_string(),
         )
         .set(error_rate);
@@ -491,7 +573,8 @@ impl WorkerRegistry {
                     new_state,
                     self.config.min_state_duration,
                     worker,
-                    &self.debug_recorder,
+                    &self.metrics,
+                    &self.observer,
                 );
             }
         }
@@ -520,12 +603,11 @@ impl WorkerRegistry {
 
     async fn probe_once(&self, worker: &str) {
         let start = Instant::now();
-        let result = self.client.get(format!("{worker}/_ready")).send().await;
+        let is_success = self.probe.probe(worker).await;
         let elapsed = start.elapsed();
-        let is_success = result.map(|r| r.status().is_success()).unwrap_or(false);
 
         histogram!(
-            "ingestion_consumer_worker_probe_duration_seconds",
+            self.metrics.worker_probe_duration_seconds.clone(),
             "worker" => worker.to_string(),
             "outcome" => if is_success { "success" } else { "failure" },
         )
@@ -563,7 +645,8 @@ impl WorkerRegistry {
                     s,
                     self.config.min_state_duration,
                     worker,
-                    &self.debug_recorder,
+                    &self.metrics,
+                    &self.observer,
                 );
             }
         } else {
@@ -578,7 +661,8 @@ impl WorkerRegistry {
                     WorkerState::Unhealthy,
                     self.config.min_state_duration,
                     worker,
-                    &self.debug_recorder,
+                    &self.metrics,
+                    &self.observer,
                 );
             }
         }
@@ -595,8 +679,8 @@ mod tests {
     const W2: &str = "http://worker:9002";
     const W3: &str = "http://worker:9003";
 
-    fn no_cooldown_config() -> WorkerRegistryConfig {
-        WorkerRegistryConfig {
+    fn no_cooldown_config() -> HealthConfig {
+        HealthConfig {
             probe_interval: Duration::from_millis(50),
             dead_declaration: Duration::from_millis(100),
             passive_window: Duration::from_millis(500),
@@ -607,6 +691,10 @@ mod tests {
             probe_failure_threshold: 2,
             drain_timeout: Duration::from_secs(5),
         }
+    }
+
+    fn new_registry(urls: &[String], config: HealthConfig) -> WorkerRegistry {
+        WorkerRegistry::new(urls, RegistrySettings::new(config, "test"))
     }
 
     fn one_worker() -> Vec<String> {
@@ -621,7 +709,7 @@ mod tests {
 
     #[test]
     fn test_passive_healthy_to_degraded() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
 
         // 3 errors = 100% error rate, 3 samples ≥ min_samples=3, rate > threshold=0.5
         registry.record_outcome(W1, true);
@@ -633,7 +721,7 @@ mod tests {
 
     #[test]
     fn test_passive_degraded_to_unhealthy() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
 
         for _ in 0..3 {
             registry.record_outcome(W1, true);
@@ -647,7 +735,7 @@ mod tests {
 
     #[test]
     fn test_passive_below_threshold_stays_healthy() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
 
         // 1 error out of 3 = 33% < threshold=50%
         registry.record_outcome(W1, true);
@@ -659,7 +747,7 @@ mod tests {
 
     #[test]
     fn test_passive_below_min_samples_stays_healthy() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
 
         // 2 errors but only 2 samples < min_samples=3
         registry.record_outcome(W1, true);
@@ -670,7 +758,7 @@ mod tests {
 
     #[test]
     fn test_passive_unhealthy_stays_unhealthy() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
 
         for _ in 0..4 {
             registry.record_outcome(W1, true);
@@ -685,11 +773,11 @@ mod tests {
 
     #[test]
     fn test_cooldown_blocks_transition() {
-        let config = WorkerRegistryConfig {
+        let config = HealthConfig {
             min_state_duration: Duration::from_secs(100),
             ..no_cooldown_config()
         };
-        let registry = WorkerRegistry::new(&one_worker(), config);
+        let registry = new_registry(&one_worker(), config);
 
         registry.record_outcome(W1, true);
         registry.record_outcome(W1, true);
@@ -702,11 +790,17 @@ mod tests {
 
     #[test]
     fn test_probe_failures_to_unhealthy() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
         let mut health = registry.workers.get_mut(W1).unwrap();
 
         health.consecutive_probe_failures = 2;
-        let transitioned = health.try_transition(WorkerState::Unhealthy, Duration::ZERO, W1, &None);
+        let transitioned = health.try_transition(
+            WorkerState::Unhealthy,
+            Duration::ZERO,
+            W1,
+            &registry.metrics,
+            &None,
+        );
 
         assert!(transitioned);
         assert_eq!(health.state, WorkerState::Unhealthy);
@@ -715,13 +809,25 @@ mod tests {
 
     #[test]
     fn test_probe_success_unhealthy_to_degraded() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
         let mut health = registry.workers.get_mut(W1).unwrap();
 
-        health.try_transition(WorkerState::Unhealthy, Duration::ZERO, W1, &None);
+        health.try_transition(
+            WorkerState::Unhealthy,
+            Duration::ZERO,
+            W1,
+            &registry.metrics,
+            &None,
+        );
         assert_eq!(health.state, WorkerState::Unhealthy);
 
-        let transitioned = health.try_transition(WorkerState::Degraded, Duration::ZERO, W1, &None);
+        let transitioned = health.try_transition(
+            WorkerState::Degraded,
+            Duration::ZERO,
+            W1,
+            &registry.metrics,
+            &None,
+        );
 
         assert!(transitioned);
         assert_eq!(health.state, WorkerState::Degraded);
@@ -730,7 +836,7 @@ mod tests {
 
     #[test]
     fn test_probe_failure_threshold_not_reached() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
         let health = registry.workers.get(W1).unwrap();
 
         assert_eq!(health.state, WorkerState::Healthy);
@@ -740,11 +846,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_dead_declaration_fires_after_duration() {
-        let config = WorkerRegistryConfig {
+        let config = HealthConfig {
             dead_declaration: Duration::from_millis(30),
             ..no_cooldown_config()
         };
-        let registry = WorkerRegistry::new(&one_worker(), config);
+        let registry = new_registry(&one_worker(), config);
 
         for _ in 0..4 {
             registry.record_outcome(W1, true);
@@ -758,7 +864,7 @@ mod tests {
 
     #[test]
     fn test_healthy_worker_is_not_dead() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
         assert!(!registry.is_dead(W1));
     }
 
@@ -766,14 +872,14 @@ mod tests {
 
     #[test]
     fn test_unknown_worker_is_dead_and_unhealthy() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
         assert!(registry.is_dead("http://worker:9999"));
         assert_eq!(registry.state("http://worker:9999"), WorkerState::Unhealthy);
     }
 
     #[test]
     fn test_add_worker_makes_it_healthy_and_routable() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
         assert_eq!(registry.worker_count(), 1);
 
         registry.add_worker(WorkerId::from(W2));
@@ -784,7 +890,7 @@ mod tests {
 
     #[test]
     fn test_add_worker_is_idempotent_and_preserves_state() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
         // Drive W1 to Degraded, then re-add it — must not reset to Healthy.
         for _ in 0..3 {
             registry.record_outcome(W1, true);
@@ -798,7 +904,7 @@ mod tests {
 
     #[test]
     fn test_remove_worker_drops_it_from_pool() {
-        let registry = WorkerRegistry::new(&three_workers(), no_cooldown_config());
+        let registry = new_registry(&three_workers(), no_cooldown_config());
         registry.remove_worker(W2);
 
         assert_eq!(registry.worker_count(), 2);
@@ -808,7 +914,7 @@ mod tests {
 
     #[test]
     fn test_healthy_workers_excludes_unhealthy() {
-        let registry = WorkerRegistry::new(&three_workers(), no_cooldown_config());
+        let registry = new_registry(&three_workers(), no_cooldown_config());
         for _ in 0..4 {
             registry.record_outcome(W2, true);
         }
@@ -821,7 +927,7 @@ mod tests {
 
     #[test]
     fn test_members_keep_unhealthy_workers_and_drop_draining_ones() {
-        let registry = WorkerRegistry::new(&three_workers(), no_cooldown_config());
+        let registry = new_registry(&three_workers(), no_cooldown_config());
         for _ in 0..4 {
             registry.record_outcome(W2, true);
         }
@@ -836,7 +942,7 @@ mod tests {
 
     #[test]
     fn test_draining_excludes_from_routing_but_not_dead() {
-        let registry = WorkerRegistry::new(&three_workers(), no_cooldown_config());
+        let registry = new_registry(&three_workers(), no_cooldown_config());
         registry.start_draining(W2);
 
         assert!(registry.is_draining(W2));
@@ -859,11 +965,11 @@ mod tests {
     #[test]
     fn test_complete_drain_makes_reapable() {
         // Long timeout, so only complete_drain (in-flight reached zero) reaps it.
-        let config = WorkerRegistryConfig {
+        let config = HealthConfig {
             drain_timeout: Duration::from_secs(3600),
             ..no_cooldown_config()
         };
-        let registry = WorkerRegistry::new(&three_workers(), config);
+        let registry = new_registry(&three_workers(), config);
         registry.start_draining(W2);
         assert!(
             registry.reapable_workers().is_empty(),
@@ -876,11 +982,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_drain_timeout_makes_reapable() {
-        let config = WorkerRegistryConfig {
+        let config = HealthConfig {
             drain_timeout: Duration::from_millis(20),
             ..no_cooldown_config()
         };
-        let registry = WorkerRegistry::new(&one_worker(), config);
+        let registry = new_registry(&one_worker(), config);
         registry.start_draining(W1);
         assert!(registry.reapable_workers().is_empty());
 
@@ -890,7 +996,7 @@ mod tests {
 
     #[test]
     fn test_add_worker_rejoin_clears_draining() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
         registry.start_draining(W1);
         assert!(registry.is_draining(W1));
 
@@ -901,7 +1007,7 @@ mod tests {
 
     #[test]
     fn test_start_draining_unknown_worker_is_noop() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
         registry.start_draining("http://worker:9999");
         assert!(!registry.is_draining("http://worker:9999"));
         assert!(registry.reapable_workers().is_empty());
@@ -911,13 +1017,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_passive_window_prunes_old_entries() {
-        let config = WorkerRegistryConfig {
+        let config = HealthConfig {
             passive_window: Duration::from_millis(30),
             passive_min_samples: 2,
             passive_error_threshold: 0.5,
             ..no_cooldown_config()
         };
-        let registry = WorkerRegistry::new(&one_worker(), config);
+        let registry = new_registry(&one_worker(), config);
 
         registry.record_outcome(W1, true);
         registry.record_outcome(W1, true);
@@ -940,13 +1046,13 @@ mod tests {
 
     #[test]
     fn test_worker_count() {
-        let registry = WorkerRegistry::new(&three_workers(), no_cooldown_config());
+        let registry = new_registry(&three_workers(), no_cooldown_config());
         assert_eq!(registry.worker_count(), 3);
     }
 
     #[test]
     fn test_states_are_independent_per_worker() {
-        let registry = WorkerRegistry::new(&three_workers(), no_cooldown_config());
+        let registry = new_registry(&three_workers(), no_cooldown_config());
 
         for _ in 0..4 {
             registry.record_outcome(W2, true);
@@ -959,11 +1065,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_is_dead_is_per_worker() {
-        let config = WorkerRegistryConfig {
+        let config = HealthConfig {
             dead_declaration: Duration::from_millis(30),
             ..no_cooldown_config()
         };
-        let registry = WorkerRegistry::new(&three_workers(), config);
+        let registry = new_registry(&three_workers(), config);
 
         for _ in 0..4 {
             registry.record_outcome(W3, true);
@@ -980,7 +1086,7 @@ mod tests {
 
     #[test]
     fn test_probe_failure_count_reset_on_passive_transition() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
 
         registry
             .workers
@@ -1004,7 +1110,7 @@ mod tests {
 
     #[test]
     fn test_passive_window_capped_at_max_entries() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
 
         for _ in 0..PASSIVE_WINDOW_MAX_ENTRIES + 10 {
             registry.record_outcome(W1, false);
@@ -1020,12 +1126,158 @@ mod tests {
 
     #[test]
     fn test_transition_to_same_state_is_noop() {
-        let registry = WorkerRegistry::new(&one_worker(), no_cooldown_config());
+        let registry = new_registry(&one_worker(), no_cooldown_config());
         let mut health = registry.workers.get_mut(W1).unwrap();
 
-        let transitioned = health.try_transition(WorkerState::Healthy, Duration::ZERO, W1, &None);
+        let transitioned = health.try_transition(
+            WorkerState::Healthy,
+            Duration::ZERO,
+            W1,
+            &registry.metrics,
+            &None,
+        );
 
         assert!(!transitioned);
         assert_eq!(health.state, WorkerState::Healthy);
+    }
+
+    // --- Service seams: metric prefix, probe, reaper, observer ---
+
+    #[test]
+    fn test_metrics_are_named_with_the_caller_prefix() {
+        let recorder = metrics_util::debugging::DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        metrics::with_local_recorder(&recorder, || {
+            let registry = WorkerRegistry::new(
+                &one_worker(),
+                RegistrySettings::new(no_cooldown_config(), "svc"),
+            );
+            for _ in 0..3 {
+                registry.record_outcome(W1, true);
+            }
+            crate::discovery::reconcile_membership(
+                &registry,
+                &std::collections::HashSet::from([WorkerId::from(W2)]),
+            );
+            registry.remove_worker(W1);
+        });
+
+        let mut names: Vec<String> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .map(|(key, ..)| key.key().name().to_string())
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(
+            names,
+            vec![
+                "svc_discovery_workers",
+                "svc_worker_health_state",
+                "svc_worker_membership_total",
+                "svc_worker_passive_error_rate",
+                "svc_worker_state_transitions_total",
+            ]
+        );
+    }
+
+    struct FakeProbe {
+        ready: std::sync::atomic::AtomicBool,
+    }
+
+    impl HealthProbe for FakeProbe {
+        fn probe<'a>(&'a self, _worker: &'a str) -> futures::future::BoxFuture<'a, bool> {
+            let ready = self.ready.load(std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { ready })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_a_custom_probe_drives_health() {
+        let probe = Arc::new(FakeProbe {
+            ready: std::sync::atomic::AtomicBool::new(false),
+        });
+        let registry = Arc::new(WorkerRegistry::new(
+            &one_worker(),
+            RegistrySettings::new(no_cooldown_config(), "test").with_probe(probe.clone()),
+        ));
+        let token = CancellationToken::new();
+        Arc::clone(&registry).start_probing(token.clone());
+
+        // probe_interval 50ms, probe_failure_threshold 2.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(registry.state(W1), WorkerState::Unhealthy);
+
+        probe.ready.store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(registry.state(W1), WorkerState::Degraded);
+        token.cancel();
+    }
+
+    #[test]
+    fn test_reap_drained_removes_idle_draining_workers_and_keeps_busy_ones() {
+        let config = HealthConfig {
+            drain_timeout: Duration::from_secs(3600),
+            ..no_cooldown_config()
+        };
+        let registry = new_registry(&three_workers(), config);
+        registry.start_draining(W1);
+        registry.start_draining(W2);
+
+        let mut removed = Vec::new();
+        registry.reap_drained(
+            |worker| worker.as_ref() == W2,
+            |worker| removed.push(worker.clone()),
+        );
+
+        assert_eq!(removed, vec![WorkerId::from(W1)]);
+        let mut left: Vec<String> = registry.workers().iter().map(|w| w.to_string()).collect();
+        left.sort();
+        assert_eq!(left, vec![W2.to_string(), W3.to_string()]);
+        assert!(registry.is_draining(W2), "a busy worker keeps draining");
+    }
+
+    #[derive(Default)]
+    struct EventLog(std::sync::Mutex<Vec<String>>);
+
+    impl RegistryObserver for EventLog {
+        fn worker_state_changed(&self, worker: &str, from: WorkerState, to: WorkerState) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{worker} {} -> {}", from.as_str(), to.as_str()));
+        }
+
+        fn worker_membership_changed(&self, worker: &str, change: MembershipChange) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{worker} {}", change.as_str()));
+        }
+    }
+
+    #[test]
+    fn test_observer_receives_health_and_membership_events() {
+        let log = Arc::new(EventLog::default());
+        let mut registry = new_registry(&one_worker(), no_cooldown_config());
+        registry.set_observer(log.clone());
+
+        for _ in 0..3 {
+            registry.record_outcome(W1, true);
+        }
+        registry.add_worker(WorkerId::from(W2));
+        registry.start_draining(W2);
+        registry.remove_worker(W2);
+
+        assert_eq!(
+            *log.0.lock().unwrap(),
+            vec![
+                format!("{W1} healthy -> degraded"),
+                format!("{W2} add"),
+                format!("{W2} drain"),
+                format!("{W2} remove"),
+            ]
+        );
     }
 }

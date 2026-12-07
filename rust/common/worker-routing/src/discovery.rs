@@ -3,16 +3,17 @@
 //! The [`WorkerRegistry`] owns worker membership and health; this module is the
 //! source that drives it. Two providers implement [`WorkerDiscovery`]:
 //!
-//! - [`StaticDiscovery`] — a fixed list from `WORKER_ADDRESSES` (the co-located
-//!   sidecar). Applies the set once; no background task.
+//! - [`StaticDiscovery`] — a fixed list from configuration (for example a
+//!   co-located sidecar). Applies the set once; no background task.
 //! - [`EndpointSliceDiscovery`] — subscribes to the shared EndpointSlice
 //!   membership watch ([`k8s_awareness::watch_service_members`]) and keeps the
 //!   registry in sync as worker pods join/leave (the separately-deployed pool).
 //!
-//! Routing stays client-side in the batcher; discovery only supplies the
+//! Routing stays client-side in the caller; discovery only supplies the
 //! member list. A departed worker is marked *draining* (it keeps finishing
-//! in-flight work) rather than removed outright; the reaper in `main` removes it
-//! from the registry and transport once it has drained or timed out.
+//! in-flight work) rather than removed outright; the caller's reaper
+//! ([`WorkerRegistry::reap_drained`]) removes it from the registry and the
+//! transport once it has drained or timed out.
 
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -30,7 +31,7 @@ use crate::worker_registry::{WorkerId, WorkerRegistry};
 /// How the worker pool is discovered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DiscoveryMode {
-    /// Fixed list from `WORKER_ADDRESSES` (co-located sidecar).
+    /// Fixed list from configuration (co-located sidecar).
     #[default]
     Static,
     /// Watch a Kubernetes Service's EndpointSlices (separate worker deployment).
@@ -85,7 +86,7 @@ pub fn reconcile_membership(registry: &WorkerRegistry, desired: &HashSet<WorkerI
         registry.start_draining(worker);
     }
 
-    gauge!("ingestion_consumer_discovery_workers").set(desired.len() as f64);
+    gauge!(registry.metric_names().discovery_workers.clone()).set(desired.len() as f64);
 }
 
 fn addr_to_worker(addr: SocketAddr) -> WorkerId {
@@ -196,7 +197,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::worker_registry::WorkerRegistryConfig;
+    use crate::worker_registry::{HealthConfig, RegistrySettings};
 
     // ---- mode parsing ----
 
@@ -223,17 +224,20 @@ mod tests {
     fn test_registry() -> WorkerRegistry {
         WorkerRegistry::new(
             &[],
-            WorkerRegistryConfig {
-                probe_interval: Duration::from_millis(50),
-                dead_declaration: Duration::from_millis(100),
-                passive_window: Duration::from_millis(500),
-                passive_error_threshold: 0.5,
-                passive_min_samples: 5,
-                degraded_hold: Duration::from_millis(50),
-                min_state_duration: Duration::ZERO,
-                probe_failure_threshold: 2,
-                drain_timeout: Duration::from_secs(5),
-            },
+            RegistrySettings::new(
+                HealthConfig {
+                    probe_interval: Duration::from_millis(50),
+                    dead_declaration: Duration::from_millis(100),
+                    passive_window: Duration::from_millis(500),
+                    passive_error_threshold: 0.5,
+                    passive_min_samples: 5,
+                    degraded_hold: Duration::from_millis(50),
+                    min_state_duration: Duration::ZERO,
+                    probe_failure_threshold: 2,
+                    drain_timeout: Duration::from_secs(5),
+                },
+                "test",
+            ),
         )
     }
 
