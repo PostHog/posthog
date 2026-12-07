@@ -24,13 +24,14 @@ class BarrierSnapshot:
     frozen: bool
 
 
-def _lock_team_against_deletion(team_id: int) -> bool:
+def _lock_teams_against_deletion(team_ids: set[int]) -> bool:
     # The barrier has no foreign key constraint, so a delayed writer holding a stale Team could recreate it
-    # after team deletion cascaded it away. FOR KEY SHARE blocks a concurrent DELETE of the team row until
-    # this transaction ends, and does not block ordinary updates to the team.
+    # after team deletion cascaded it away, or write for a deleted environment under its surviving project.
+    # FOR KEY SHARE blocks a concurrent DELETE of these team rows until this transaction ends, and does not
+    # block ordinary updates to them.
     with connection.cursor() as cursor:
-        cursor.execute("SELECT 1 FROM posthog_team WHERE id = %s FOR KEY SHARE", [team_id])
-        return cursor.fetchone() is not None
+        cursor.execute("SELECT id FROM posthog_team WHERE id = ANY(%s) ORDER BY id FOR KEY SHARE", [sorted(team_ids)])
+        return len(cursor.fetchall()) == len(team_ids)
 
 
 @contextmanager
@@ -38,8 +39,8 @@ def _locked_barrier(team: Team) -> Iterator[MCPIntentWriteBarrier]:
     project = team.parent_team or team
     # Admission must commit before a caller reads sources or sends a remote write.
     with team_scope(project.pk, canonical=True), transaction.atomic(durable=True):
-        if not _lock_team_against_deletion(project.pk):
-            raise IntentWritesFrozen("The project was deleted")
+        if not _lock_teams_against_deletion({team.pk, project.pk}):
+            raise IntentWritesFrozen("The project or environment was deleted")
         get_or_create_team_extension(project, MCPIntentWriteBarrier)
         yield MCPIntentWriteBarrier.objects.select_for_update().get(team_id=project.pk)
 
