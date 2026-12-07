@@ -27,6 +27,7 @@ from posthog.models.scoping import team_scope
 from posthog.models.scoping.manager import TeamScopeError
 from posthog.sync import database_sync_to_async
 from posthog.test.cascade_delete import delete_skipping_empty_tables
+from posthog.utils import get_instance_region
 
 from products.signals.backend.constants import SYSTEM_SCOUT_NAMES
 from products.signals.backend.models import (
@@ -80,6 +81,9 @@ from products.signals.backend.scout_harness.team_limits import (
     parse_background_lanes,
     resolve_max_enabled_scouts,
     resolve_sync_seed_inputs,
+    withheld_release_arms,
+    withheld_release_bucket,
+    withheld_release_enrollment_bucket,
     withheld_skills_for_team,
 )
 from products.signals.backend.temporal.agentic.scout_coordinator import (
@@ -945,16 +949,22 @@ _NO_ENROLLMENT = Enrollment(wildcard=False, explicit=set(), skip=set())
 
 @pytest.mark.django_db
 class TestBackgroundEnrollment:
-    def _team(self, *, approved: bool = True) -> Team:
-        org = Organization.objects.create(name="background-org", is_ai_data_processing_approved=approved)
+    def _team(self, **org_fields) -> Team:
+        org = Organization.objects.create(
+            name="background-org", **{"is_ai_data_processing_approved": True, **org_fields}
+        )
         return Team.objects.create(organization=org, name="background-team")
 
-    def test_creates_only_the_background_config_on_consented_teams(self):
-        approved, unapproved = self._team(), self._team(approved=False)
+    @pytest.mark.parametrize(
+        "org_fields",
+        [{"is_ai_data_processing_approved": False}, {"is_active": False}, {"is_pending_deletion": True}],
+    )
+    def test_creates_only_the_background_config_on_teams_that_can_run(self, org_fields):
+        approved, refused = self._team(), self._team(**org_fields)
 
-        _collect_planned_runs(_NO_ENROLLMENT, background_lanes=_lanes(_background({approved.id, unapproved.id})))
+        _collect_planned_runs(_NO_ENROLLMENT, background_lanes=_lanes(_background({approved.id, refused.id})))
 
-        configs = list(SignalScoutConfig.all_teams.filter(team__in=[approved, unapproved]))
+        configs = list(SignalScoutConfig.all_teams.filter(team__in=[approved, refused]))
         assert [(c.team_id, c.skill_name, c.managed_by, c.run_interval_minutes) for c in configs] == [
             (approved.id, _GENERAL, SignalScoutConfig.ManagedBy.BACKGROUND, 720)
         ]
@@ -970,17 +980,21 @@ class TestBackgroundEnrollment:
         assert SignalScoutConfig.all_teams.filter(team__in=teams).count() == 2
 
     @pytest.mark.parametrize(
-        "approved,block,expect_dispatch",
+        "org_fields,block,expect_dispatch",
         [
-            (True, "enabled", True),
-            (False, "enabled", False),  # consent withdrawn after setup
-            (True, "disabled", False),  # kill switch
-            (True, "absent", False),  # explicit enrollment alone never runs a background config
-            (True, "requires_missing_precheck", False),  # the general scout ships no default pre-check
+            ({}, "enabled", True),
+            ({"is_ai_data_processing_approved": False}, "enabled", False),  # consent withdrawn after setup
+            ({"is_active": False}, "enabled", False),
+            ({"is_pending_deletion": True}, "enabled", False),
+            ({"is_active": None}, "enabled", True),
+            ({"is_pending_deletion": None}, "enabled", True),
+            ({}, "disabled", False),  # kill switch
+            ({}, "absent", False),  # explicit enrollment alone never runs a background config
+            ({}, "requires_missing_precheck", False),  # the general scout ships no default pre-check
         ],
     )
-    def test_dispatch_is_gated_on_consent_and_the_block(self, approved, block, expect_dispatch):
-        team = self._team(approved=approved)
+    def test_dispatch_is_gated_on_the_organization_and_the_block(self, org_fields, block, expect_dispatch):
+        team = self._team(**org_fields)
         with team_scope(team.id, canonical=True):
             _create_skill(team, _GENERAL)
             _create_config(team, _GENERAL, managed_by=SignalScoutConfig.ManagedBy.BACKGROUND)
@@ -1147,7 +1161,14 @@ class TestBackgroundEnrollment:
             self._record_run(team, config, at + timedelta(minutes=1))
         return dispatched
 
-    def _record_run(self, team: Team, config: SignalScoutConfig, at: datetime, metadata: dict | None = None) -> None:
+    def _record_run(
+        self,
+        team: Team,
+        config: SignalScoutConfig,
+        at: datetime,
+        metadata: dict | None = None,
+        total_spend: Decimal | None = None,
+    ) -> None:
         with time_machine.travel(at, tick=False):
             task = Task.objects.create(
                 team=team,
@@ -1162,7 +1183,37 @@ class TestBackgroundEnrollment:
                 skill_name=_GENERAL,
                 skill_version=1,
                 metadata=metadata or {},
+                total_spend=total_spend,
             )
+
+    def test_a_background_scout_at_its_spend_limit_is_skipped_before_the_lane_budget(self):
+        at = datetime(2026, 3, 2, tzinfo=UTC)
+        with time_machine.travel(at, tick=False):
+            limited_team, other_team = self._team(), self._team()
+            # Never run, so the lane budget would admit it first if it stayed on the due list.
+            limited = self._weekly_background_config(
+                limited_team, spend_limit_usd=Decimal("5.00"), spend_limit_window="week"
+            )
+            self._weekly_background_config(other_team, last_run_at=at - timedelta(days=8))
+        self._record_run(limited_team, limited, at - timedelta(days=1), total_spend=Decimal(500))
+        background = _background(
+            {limited_team.id, other_team.id}, budget=BackgroundBudget(max_runs_per_day=10, max_runs_per_tick=1)
+        )
+
+        with (
+            time_machine.travel(at, tick=False),
+            patch("products.signals.backend.scout_harness.spend_limits.scout_spend_limit_enabled", return_value=True),
+            patch("products.signals.backend.temporal.agentic.scout_coordinator.posthoganalytics.capture") as capture,
+        ):
+            planned = _collect_planned_runs(_NO_ENROLLMENT, background_lanes=_lanes(background))
+
+        assert planned == [PlannedRun(team_id=other_team.id, skill_name=_GENERAL)]
+        (limited_project,) = [
+            c.kwargs["properties"]
+            for c in capture.call_args_list
+            if c.kwargs["event"] == CAPACITY_TICK_EVENT and c.kwargs["properties"]["project_id"] == limited_team.id
+        ]
+        assert (limited_project["due"], limited_project["skipped_spend_limit"]) == (0, 1)
 
     @parameterized.expand(
         [
@@ -1421,15 +1472,26 @@ class TestFailureStreakProbeCollection:
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-@pytest.mark.parametrize("approved", [True, False, None])
-async def test_planning_dispatches_a_probe_for_a_breaker_paused_lane(ateam, aorganization, approved):
+@pytest.mark.parametrize(
+    "org_fields,expect_dispatch",
+    [
+        ({"is_ai_data_processing_approved": True}, True),
+        ({"is_ai_data_processing_approved": False}, False),
+        ({"is_ai_data_processing_approved": None}, False),
+        ({"is_active": False}, False),
+        ({"is_pending_deletion": True}, False),
+        ({"is_active": None}, True),
+        ({"is_pending_deletion": None}, True),
+    ],
+)
+async def test_planning_dispatches_a_probe_for_a_breaker_paused_lane(ateam, aorganization, org_fields, expect_dispatch):
     # Wiring guard for the whole half-open path: a lane the breaker paused is invisible to the
     # `enabled=True` dispatch query, so only `_collect_probe_runs` inside `_collect_planned_runs`
     # can bring it back — if that call is dropped, a wedged lane whose cause was fixed stays
     # paused forever with no human in the loop.
-    # Without AI data processing consent every output is dropped, so neither lane may dispatch.
-    aorganization.is_ai_data_processing_approved = approved
-    await sync_to_async(aorganization.save)(update_fields=["is_ai_data_processing_approved"])
+    # Without AI data processing consent every output is dropped, and the tasks backend refuses
+    # every run of a deactivated or deleting organization, so neither lane may dispatch.
+    await Organization.objects.filter(pk=aorganization.pk).aupdate(**org_fields)
     await database_sync_to_async(_create_skill)(ateam, "signals-scout-errors")
     await database_sync_to_async(_create_config)(ateam, "signals-scout-errors", enabled=True)
     await database_sync_to_async(_create_skill)(ateam, "signals-scout-broken")
@@ -1444,7 +1506,7 @@ async def test_planning_dispatches_a_probe_for_a_breaker_paused_lane(ateam, aorg
 
     planned = await _run_activity()
 
-    expected = ["signals-scout-broken", "signals-scout-errors"] if approved is True else []
+    expected = ["signals-scout-broken", "signals-scout-errors"] if expect_dispatch else []
     assert [p.skill_name for p in planned] == expected
 
 
@@ -2702,6 +2764,153 @@ async def test_team_override_releases_withheld_scout(ateam):
     assert {p.skill_name for p in planned if p.team_id == ateam.id} == {"signals-scout-error-tracking"}
 
 
+_RELEASE_FLAG = "signals-scout-dreaming-release"
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+@pytest.mark.parametrize("runs_another_scout", [True, False])
+async def test_withheld_release_experiment_exposes_each_project_once_as_enrollment_rises(ateam, runs_another_scout):
+    if runs_another_scout:
+        await database_sync_to_async(_create_skill)(ateam, "signals-scout-general")
+    await database_sync_to_async(_create_skill)(ateam, _DREAMING)
+    bucket = withheld_release_enrollment_bucket(ateam.id, _RELEASE_FLAG)
+    enrollment = {"percent": bucket}
+
+    def _payload(*_a, **_k):
+        return {
+            "guaranteed_team_ids": [int(t) for t in _FLAGGED_TEAM_IDS],
+            "default_team_config": {
+                "withheld_skills": [_DREAMING],
+                "withheld_release_experiments": {
+                    _DREAMING: {"flag_key": _RELEASE_FLAG, "enrollment_percent": enrollment["percent"]}
+                },
+            },
+        }
+
+    sent: list[dict] = []
+    with (
+        patch(_PAYLOAD_PATH, side_effect=_payload),
+        patch(
+            "products.signals.backend.scout_harness.withheld_release_exposure.ph_background_capture",
+            return_value=lambda **kwargs: sent.append(kwargs),
+        ),
+    ):
+        await _run_activity()
+        assert [e for e in sent if e["distinct_id"] == str(ateam.uuid)] == []
+        for percent in (bucket + 1, 100):
+            enrollment["percent"] = percent
+            await _run_activity()
+
+    exposures = [e for e in sent if e["distinct_id"] == str(ateam.uuid)]
+    if not runs_another_scout:
+        assert exposures == []
+        return
+    variant = withheld_release_arms(ateam.id, {}, _payload()["default_team_config"])[0].variant
+    assert len(exposures) == 1
+    assert exposures[0]["event"] == "$experiment_exposure"
+    assert exposures[0]["groups"]["project"] == str(ateam.uuid)
+    assert exposures[0]["properties"] == {
+        "$feature_flag": _RELEASE_FLAG,
+        "$feature_flag_response": variant,
+        f"$feature/{_RELEASE_FLAG}": variant,
+        "skill_name": _DREAMING,
+        "enrollment_bucket": bucket,
+        "enrollment_percent": bucket + 1,
+        "region": get_instance_region(),
+    }
+
+
+_ET = "signals-scout-error-tracking"
+
+
+def _experiments(dreaming: object = 50, error_tracking: object = 50) -> dict:
+    return {
+        _DREAMING: {"flag_key": _RELEASE_FLAG, "enrollment_percent": dreaming},
+        _ET: {"flag_key": "et", "enrollment_percent": error_tracking},
+    }
+
+
+_EXPERIMENT_CFG = {"withheld_skills": [_DREAMING, _ET], "withheld_release_experiments": _experiments()}
+
+
+@pytest.mark.parametrize(
+    "team_configs,default_cfg,expected",
+    [
+        # team 7: enrollment bucket 29 and control for dreaming, 6 and test for error tracking
+        ({}, _EXPERIMENT_CFG, [(_DREAMING, "control", 29), (_ET, "test", 6)]),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(29, 6)}, []),
+        (
+            {},
+            {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(30, 7)},
+            [(_DREAMING, "control", 29), (_ET, "test", 6)],
+        ),
+        (
+            {},
+            {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(100, 100)},
+            [(_DREAMING, "control", 29), (_ET, "test", 6)],
+        ),
+        # a project the rollout released before the experiment is outside it (error tracking bucket 17)
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_rollout": {_ET: 18}}, [(_DREAMING, "control", 29)]),
+        (
+            {},
+            {**_EXPERIMENT_CFG, "withheld_release_rollout": {_ET: 17}},
+            [(_DREAMING, "control", 29), (_ET, "test", 6)],
+        ),
+        # a team's own list is a choice, not an assignment, in either direction
+        ({7: {"withheld_skills": []}}, _EXPERIMENT_CFG, []),
+        ({7: {"withheld_skills": [_DREAMING]}}, _EXPERIMENT_CFG, []),
+        # not withheld by the fleet, or no usable experiment entry
+        ({}, {**_EXPERIMENT_CFG, "withheld_skills": [_ET]}, [(_ET, "test", 6)]),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_DREAMING: _RELEASE_FLAG, _ET: "et"}}, []),
+        (
+            {},
+            {**_EXPERIMENT_CFG, "withheld_release_experiments": {_ET: {"flag_key": "", "enrollment_percent": 50}}},
+            [],
+        ),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_ET: {"enrollment_percent": 50}}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_ET: {"flag_key": "et"}}}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments("50", 101)}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(True, 50.0)}, []),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": [_DREAMING]}, []),
+    ],
+)
+def test_withheld_release_arms(team_configs, default_cfg, expected):
+    arms = withheld_release_arms(7, team_configs, default_cfg)
+    assert [(a.skill_name, a.variant, a.enrollment_bucket) for a in arms] == expected
+
+
+def test_withheld_release_enrollment_widens_without_moving_a_project_between_variants():
+    team_ids = range(1, 2001)
+    variants_by_percent: dict[int, dict[int, str]] = {}
+    for percent in (0, 10, 25, 50, 100):
+        default_cfg = {
+            "withheld_skills": [_DREAMING],
+            "withheld_release_rollout": {_DREAMING: 5},
+            "withheld_release_experiments": {_DREAMING: {"flag_key": _RELEASE_FLAG, "enrollment_percent": percent}},
+        }
+        variants: dict[int, str] = {}
+        for team_id in team_ids:
+            arms = withheld_release_arms(team_id, {}, default_cfg)
+            released_before = withheld_release_bucket(team_id, _DREAMING) < 5
+            released = _DREAMING not in _resolve_withheld_skills(team_id, {}, default_cfg)
+            assert released == (released_before or [a.variant for a in arms] == ["test"])
+            if released_before:
+                assert arms == []
+            if arms:
+                variants[team_id] = arms[0].variant
+        variants_by_percent[percent] = variants
+
+    assert variants_by_percent[0] == {}
+    percents = sorted(variants_by_percent)
+    for narrow, wide in zip(percents, percents[1:]):
+        assert variants_by_percent[narrow].items() < variants_by_percent[wide].items()
+    everyone = variants_by_percent[100]
+    assert len(everyone) == sum(withheld_release_bucket(t, _DREAMING) >= 5 for t in team_ids)
+    assert 0.45 < list(everyone.values()).count("test") / len(everyone) < 0.55
+
+
 # ── Per-team daily run budget (max_runs_per_day) ──────────────────────────────────
 
 
@@ -2764,6 +2973,12 @@ def test_resolve_max_runs_per_day(team_configs, default_cfg, expected):
             {_DREAMING},
         ),
         ({7: {"withheld_skills": []}}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": {}}, set()),
+        # an enrolled test project is released, an enrolled control project is not (see _EXPERIMENT_CFG)
+        ({}, _EXPERIMENT_CFG, {_DREAMING}),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(100, 6)}, {_DREAMING, _ET}),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": _experiments(0, 0)}, {_DREAMING, _ET}),
+        ({}, {**_EXPERIMENT_CFG, "withheld_release_experiments": {_ET: "et"}}, {_DREAMING, _ET}),
+        ({7: {"withheld_skills": [_ET]}}, _EXPERIMENT_CFG, {_ET}),
         # malformed rollout reads as 0
         ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": "nope"}, {_DREAMING}),
         ({}, {"withheld_skills": [_DREAMING], "withheld_release_rollout": [_DREAMING]}, {_DREAMING}),

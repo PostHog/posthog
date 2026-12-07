@@ -15,7 +15,6 @@ from products.dashboards.backend.widget_specs.registry import validate_widget_co
 from products.dashboards.backend.widgets.config import resolve_filter_test_accounts
 from products.dashboards.backend.widgets.list_widget import ListWidgetPage, run_list_widget
 from products.dashboards.backend.widgets.widget_filters import build_event_property_filters_from_widget_filters
-from products.session_replay.backend.api.session_recording_api import run_recordings_list_query
 from products.session_replay.backend.facade import api as session_replay_api
 
 logger = logging.getLogger(__name__)
@@ -117,12 +116,7 @@ def _build_matching_events_query(query: RecordingsQuery) -> dict[str, Any] | Non
 
 def _run_recordings_query(team: Team, query: RecordingsQuery, user: User | None) -> dict[str, Any]:
     with tags_context(product=Product.REPLAY, feature=Feature.QUERY, team_id=team.pk):
-        return run_recordings_list_query(
-            query=query,
-            user=user,
-            team=team,
-            allow_event_property_expansion=False,
-        )
+        return session_replay_api.list_recordings_payload(team=team, user=user, query=query)
 
 
 def run_session_replay_list_widget(

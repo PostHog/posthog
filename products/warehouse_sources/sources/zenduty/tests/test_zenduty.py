@@ -104,10 +104,16 @@ def _driver() -> SourceDriver:
 
 
 class TestGetRowsTopLevel:
-    def test_follows_next_across_pages(self) -> None:
-        second = "https://www.zenduty.com/api/incidents/?page=2"
+    @parameterized.expand(
+        [
+            ("incidents", "/api/incidents/"),
+            ("custom_roles", "/api/account/customroles/"),
+        ]
+    )
+    def test_follows_next_across_pages(self, endpoint: str, path: str) -> None:
+        second = f"https://www.zenduty.com{path}?page=2"
         result = _driver().run(
-            "incidents",
+            endpoint,
             [
                 ScriptedResponse(json={"results": [{"unique_id": "1"}], "next": second}),
                 ScriptedResponse(json={"results": [{"unique_id": "2"}], "next": None}),
@@ -115,7 +121,7 @@ class TestGetRowsTopLevel:
         )
         assert result.raised is None
         assert result.rows == [{"unique_id": "1"}, {"unique_id": "2"}]
-        assert result.paths == ["/api/incidents/", "/api/incidents/"]
+        assert result.paths == [path, path]
         assert result.params("page_size") == ["100", None]
         assert result.params("page") == [None, "2"]
         assert result.saved_states == [ZendutyResumeConfig(next_url=second)]
@@ -171,6 +177,24 @@ _FAN_OUT_CASES = [
         _INCIDENT_PARENTS,
         "/api/incidents/",
         ["/api/v2/incidents/7/responders/", "/api/v2/incidents/9/responders/"],
+        "_zenduty_incident_number",
+        [7, 9],
+        "incident_number",
+    ),
+    (
+        "incident_notes",
+        _INCIDENT_PARENTS,
+        "/api/incidents/",
+        ["/api/incidents/7/note/", "/api/incidents/9/note/"],
+        "_zenduty_incident_number",
+        [7, 9],
+        "incident_number",
+    ),
+    (
+        "incident_tags",
+        _INCIDENT_PARENTS,
+        "/api/incidents/",
+        ["/api/incidents/7/tags/", "/api/incidents/9/tags/"],
         "_zenduty_incident_number",
         [7, 9],
         "incident_number",

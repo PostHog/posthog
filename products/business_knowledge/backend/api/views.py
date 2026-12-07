@@ -362,6 +362,8 @@ class KnowledgeSourceViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         except FileParseError as exc:
             raise exceptions.ValidationError({"file": str(exc) or "Unable to parse the uploaded file."})
+        except logic.SourceBusyError:
+            raise _ConflictError("Another file is already being processed. Please wait and try again.")
         except logic.QuotaExceededError:
             raise exceptions.PermissionDenied(detail="Knowledge source quota exceeded for this project.")
         return Response(KnowledgeSourceSerializer(instance=source).data, status=status.HTTP_201_CREATED)

@@ -181,10 +181,6 @@ export function getPluginServerCapabilities(
                 // NOTE: This is temporary until we have removed plugins
                 appManagementSingleton: true,
             }
-        case PluginServerMode.cdp_api_transactional:
-            return {
-                cdpApiTransactional: true,
-            }
         case PluginServerMode.evaluation_scheduler:
             return {
                 evaluationScheduler: true,

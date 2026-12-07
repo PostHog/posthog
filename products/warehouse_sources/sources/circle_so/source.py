@@ -51,7 +51,7 @@ class CircleSoSource(ResumableSource[CircleSoSourceConfig, CircleSoResumeConfig]
             category=DataWarehouseSourceCategory.COMMUNICATION,
             keywords=["circle", "community", "courses", "membership"],
             label="Circle (circle.so)",
-            releaseStatus=ReleaseStatus.BETA,
+            releaseStatus=ReleaseStatus.GA,
             caption="""Enter your Circle Admin API token to sync your community members, spaces, posts, comments, events, courses, and payments into the PostHog Data warehouse.
 
 Create a token under **Settings > Developers > Tokens** in Circle and pick the **Admin V2** type. The Admin API is available on the Business plan and above.
