@@ -159,7 +159,7 @@ These topics must share the partitioning:
 | Topic                         | Key                                               | Producers                                                                                                                                                      |
 | ----------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cohort_stream_events`        | `team:person`                                     | Shuffler. The processor also re-keys an event for a merged person to the survivor's partition                                                                  |
-| `person_merge_events`         | `team:old_person`                                 | Node ingestion's Postgres-backed merge path, for teams in its own allowlist, after the merge commits                                                           |
+| `person_merge_events`         | `team:old_person`                                 | `personhog-publisher`, for teams in its own allowlist, after the merge commits                                                                                 |
 | `cohort_merge_state_transfer` | `team:new_person`                                 | Processor, when a merge moves state to another partition                                                                                                       |
 | `cohort_cascade_events`       | `team:person`                                     | Processor, for membership flips, when cascades are enabled                                                                                                     |
 | `cohort_stream_seed_events`   | `team:person` for backfill tiles and person seeds | Seeder, and the processor when it re-keys a seed for a merged person. Reconcile requests are the exception: the seeder sends one to every partition explicitly |
@@ -173,21 +173,16 @@ The reconcile marker topic is keyed per run and partition.
 Neither is read back by the processor.
 
 librdkafka's default partitioner is not `murmur2`, so every producer sets it explicitly.
-The Rust producers configure `murmur2_random`.
-The Node merge producer computes the partition itself, because the Node client ignores a global partitioner setting.
-Test fixtures in Rust and Node pin the same key to the same partition.
+They all configure `murmur2_random`, and `personhog-publisher` refuses to start with any other value.
 
 ### The partition count
 
 The count is 64.
-It is configured in three places: `COHORT_PARTITION_COUNT` on the processor and on the seeder, and `PERSON_MERGE_EVENTS_PARTITION_COUNT` on Node.
-All of them must equal the topics' partition count.
-
-Two of those are checked.
+It is configured in two places: `COHORT_PARTITION_COUNT` on the processor and on the seeder.
+Both must equal the topics' partition count, and both are checked.
 At startup the processor reads broker metadata and refuses to run unless the stream topic has `COHORT_PARTITION_COUNT` partitions and the merge and transfer topics match it.
 It checks the cascade and seed topics the same way when those consumers are enabled.
 The seeder refuses to produce to a seed topic with any other count.
-Node's modulus is not checked against anything, so a mismatch there would misroute merges silently.
 
 The count is also fixed in code.
 `cohort-core` defines it as a constant, and with its completion driver or observer enabled, the seeder refuses to start when its setting disagrees.
@@ -247,12 +242,12 @@ The processor sees firehose offset 9870001 from partition 3 for p-1 a second tim
 - The shuffler and the processor each read their own copy of `REALTIME_COHORT_TEAM_ALLOWLIST` at startup, and each polls Postgres on its own schedule.
   Both also let through the teams that a `cohort_realtime_team_access` row grants, and each reads that table about every 15 seconds.
   Only teams that both let through are processed, so a newly granted team can lose about half a minute of events until both have read the grant.
-  Node ingestion produces merges only for the teams in its own `PERSON_MERGE_EVENTS_TEAM_ALLOWLIST`.
+  `personhog-publisher` produces merges only for the teams in its own `PERSON_MERGE_EVENTS_TEAM_ALLOWLIST`.
   Set that list to `*`, because the processor drops the merges of teams it does not process.
 - The processor recognizes applied events with a high-water mark per source partition, not a set of offsets.
   The shuffler's producer does not guarantee ordering on retries, so an event that is overtaken by a later event from the same source partition is skipped as if it were a replay.
 - The broker timestamp on `cohort_stream_events` is the shuffler's send time, not the event's time.
   The processor's live watermark, which paces backfill, is built from these timestamps.
   [Seed apply and reconcile](seed-apply-and-reconcile.md) explains why that matters.
-- Person merge events from Node are best effort.
-  They are produced after the Postgres transaction commits, and a failed send is logged and dropped.
+- Person merge events arrive at least once, after the merge commits.
+  `personhog-publisher` retries a failed send until Kafka acknowledges it, so a Kafka outage delays them.

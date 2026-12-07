@@ -90,3 +90,27 @@ reason = "Session replay registers its playlist model with the file system's unf
 owners = ["team-replay"]
 scope = "prod"
 review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "workflows", "dst.package" = "experiments" }
+reason = "Workflow A/B test steps run on Experiments: publishing creates and launches the experiment, and an hourly job ships its winner. Experiments already reaches workflows through many products, so any import from workflows into experiments closes a cycle."
+owners = ["team-workflows"]
+scope = "prod"
+review_by = 2027-06-30
+
+[[exception]]
+rule = "no-product-lists-in-core"
+match = { "src.module" = "posthog.tasks.scheduled", "dst.module" = "products.workflows.backend.tasks.ab_tests" }
+reason = "The hourly workflow A/B test auto-ship task needs a beat entry, and there is no product registry for beat entries yet."
+owners = ["team-workflows"]
+scope = "prod"
+review_by = 2027-06-30
+
+[[exception]]
+rule = "facade-no-drf"
+match = { "src.module" = "products.session_replay.backend.facade.api", "dst.module" = "products.session_replay.backend.presentation.rate_limits" }
+reason = "Dashboards runs the recordings listing throttles before a session replay list widget, and only replay's facade may hand them out, so the facade lazily calls the presentation throttle check. A dashboards registration hook would close a session_replay to dashboards package cycle. Exit: replay registers the whole session replay list widget with dashboards, so dashboards stops importing replay."
+owners = ["team-replay"]
+scope = "prod"
+review_by = 2027-03-01

@@ -25,14 +25,21 @@ export interface ConversionGoalEditorProps {
     onChange: (conversion: ConversionGoalValue) => void
     /** Unique key for the filter pickers, so multiple editors on one page don't share state. */
     pageKey: string
+    /** The window shown when the goal sets none, which the server also fills in. */
+    defaultWindow?: string
 }
 
 const DEFAULT_CONVERSION_WINDOW = '90d'
 
-export function ConversionGoalEditor({ conversion, onChange, pageKey }: ConversionGoalEditorProps): JSX.Element {
+export function ConversionGoalEditor({
+    conversion,
+    onChange,
+    pageKey,
+    defaultWindow = DEFAULT_CONVERSION_WINDOW,
+}: ConversionGoalEditorProps): JSX.Element {
     const cohortConditionsEnabled = useFeatureFlag('WORKFLOWS_COHORT_CONDITIONS')
     const { eventEntries, cohort } = splitCohortMembershipEntry(conversion?.events)
-    const conversionWindow = conversion?.window ?? DEFAULT_CONVERSION_WINDOW
+    const conversionWindow = conversion?.window ?? defaultWindow
 
     return (
         <div className="flex flex-col gap-4">

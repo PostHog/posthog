@@ -45,6 +45,11 @@ on:
             - 'pyproject.toml'
             - 'bin/temporal-django-worker'
     workflow_dispatch:
+        inputs:
+            expected-sha:
+                description: 'Refuse to build unless the dispatched ref still points at this commit'
+                type: string
+                default: ''
 
 jobs:
     posthog_llm_analytics_build:
@@ -71,6 +76,15 @@ jobs:
             ECR_ROLE: ${{ github.ref == 'refs/heads/master' && secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE || secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_PRS_PUBLISH_IAM_ROLE }}
 
         steps:
+            - name: Refuse a dispatch that resolved to another commit
+              id: expected-sha
+              if: inputs.expected-sha != '' && inputs.expected-sha != github.sha
+              env:
+                  EXPECTED_SHA: ${{ inputs.expected-sha }}
+              run: |
+                  echo "::error::Dispatched for ${EXPECTED_SHA}, but the ref resolved to ${GITHUB_SHA}. That commit's own push run releases it."
+                  exit 1
+
             - name: Assert default-branch publish role is configured
               # Only the repo with CD_DEPLOY_ENABLED publishes master images; elsewhere master builds without pushing.
               if: github.ref == 'refs/heads/master' && vars.CD_DEPLOY_ENABLED == 'true'

@@ -103,6 +103,7 @@ rules:
                               |AutoresearchIteration
                               |AutoresearchModel
                               |AutoresearchPipeline
+                              |AutoresearchProjectSettings
                               |AutoresearchRun
                               |AutoresearchSuggestion
                               |AutoresearchTrainingRun
@@ -338,6 +339,8 @@ rules:
                               |MessageRecipientPreference
                               |MessageSuppression
                               |MessageTemplate
+                              |MessagingFailureDigestEntry
+                              |MessagingNoticeEpisode
                               |MembershipCleanupCandidate
                               |MembershipCleanupScan
                               |Metric
@@ -684,6 +687,7 @@ rules:
                         |AutoresearchIteration
                         |AutoresearchModel
                         |AutoresearchPipeline
+                        |AutoresearchProjectSettings
                         |AutoresearchRun
                         |AutoresearchSuggestion
                         |AutoresearchTrainingRun
@@ -909,6 +913,8 @@ rules:
                         |MessageRecipientPreference
                         |MessageSuppression
                         |MessageTemplate
+                        |MessagingFailureDigestEntry
+                        |MessagingNoticeEpisode
                         |MembershipCleanupCandidate
                         |MembershipCleanupScan
                         |Metric

@@ -472,6 +472,26 @@ body.PostHogHostedSurvey {
     transform: scale(0.98);
 }
 
+.PostHogHostedSurvey .form-skip {
+    min-height: 3rem;
+    padding: 0.75rem 0.5rem;
+    font: inherit;
+    font-size: 1rem;
+    font-weight: 500;
+    color: var(--ph-survey-text-subtle-color, #6b6b6b);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+    user-select: none;
+    background: transparent;
+    border: 0;
+    transition: color 140ms ease;
+}
+
+.PostHogHostedSurvey .form-skip:hover {
+    color: var(--ph-survey-text-primary-color, #111);
+}
+
 .PostHogHostedSurvey .footer-branding {
     z-index: 10;
     display: inline-flex;

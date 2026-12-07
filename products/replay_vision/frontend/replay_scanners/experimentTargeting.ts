@@ -73,6 +73,33 @@ export interface ScannerExperimentScope {
  * `scanner_config`, then an edited `scope`, then the legacy `experiment_targeting` column, then a
  * mirrored `scope`.
  */
+/**
+ * Whether the scanner samples every variant to about the same size, which makes its counts follow
+ * sampling rather than traffic.
+ *
+ * Reads whichever store holds the setting: a scope puts any answer format on an experiment, so the
+ * type alone would report balancing for a scoped scanner that does not do it.
+ */
+export function scannerBalancesVariants(scanner: ReplayScanner | null | undefined): boolean {
+    if (!scanner) {
+        return true
+    }
+    const watched = scannerExperimentScope(scanner, true)
+    // One arm has nothing to spread a budget across, so the sampler skips it too.
+    if (watched?.variants?.length === 1) {
+        return false
+    }
+    // Scope first, as the sampler reads it: a scope written against the experiment type carries
+    // the setting the config no longer holds.
+    if (scanner.scope?.kind === 'experiment') {
+        return scanner.scope.balance !== false
+    }
+    if (scanner.scanner_type === 'experiment') {
+        return scanner.scanner_config.balance_variants !== false
+    }
+    return true
+}
+
 export function scannerExperimentScope(
     scanner: ReplayScanner | null | undefined,
     scopeOwnsTargeting: boolean = false
@@ -84,7 +111,10 @@ export function scannerExperimentScope(
     // form as often as a saved row and only that store carries what the person has just typed.
     if (scanner.scanner_type === 'experiment') {
         const { experiment_id, variants } = scanner.scanner_config
-        return experiment_id ? { experimentId: experiment_id, variants: variants ?? null } : null
+        if (experiment_id) {
+            return { experimentId: experiment_id, variants: variants ?? null }
+        }
+        // A scope written against this type clears the config's experiment; fall through to it.
     }
     const scope = scanner.scope
     // Under the flag the scope field is the only editor, so the scope carries what the person has
