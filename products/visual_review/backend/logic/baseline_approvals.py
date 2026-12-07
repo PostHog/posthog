@@ -684,9 +684,14 @@ def record_approvals(run: Run, user_id: int, *, carried_commit_sha: str = "", na
             team_id=run.team_id, source_run_id=run.id, state=BaselineApprovalState.OPEN
         )
     }
-    new_approvals = [
-        approval for approval in new_approvals if not _same_approval(own_open.get(approval.identifier), approval)
-    ]
+    kept = [approval for approval in new_approvals if _same_approval(own_open.get(approval.identifier), approval)]
+    for approval in kept:
+        row = own_open[approval.identifier]
+        if row.approved_by_id != approval.approved_by_id:
+            BaselineApproval.objects.using(WRITER_DB).filter(team_id=run.team_id, id=row.id).update(
+                approved_by_id=approval.approved_by_id, approved_at=now, updated_at=now
+            )
+    new_approvals = [approval for approval in new_approvals if approval not in kept]
 
     open_approvals = BaselineApproval.objects.using(WRITER_DB).filter(
         repo_id=run.repo_id, run_type=run.run_type, pr_number=run.pr_number, state=BaselineApprovalState.OPEN
@@ -943,20 +948,15 @@ def stale_approvals(run: Run) -> list[BaselineApproval]:
             run_type=run.run_type,
         )
     )
-    # A finalize after a reopen closes the run's own rows for changes it no longer accepts, so the
-    # run does not rest on them. It still compared those changes against their base, though, so
-    # such a row counts as stale once the ledger moved past that base.
-    dropped = [
-        approval
-        for approval in related
-        if approval.source_run_id == run.id and approval.detail == DETAIL_NO_LONGER_ACCEPTED
-    ]
+    # A finalize after a reopen closes the run's own rows for changes it no longer accepts,
+    # so the run does not rest on them.
     rests_on = [
         approval
         for approval in related
-        if (approval.source_run_id == run.id and approval not in dropped) or approval.id in overlay_approval_ids
+        if (approval.source_run_id == run.id and approval.detail != DETAIL_NO_LONGER_ACCEPTED)
+        or approval.id in overlay_approval_ids
     ]
-    if not rests_on and not dropped:
+    if not rests_on:
         return []
     head = ledger.cursor(run.repo_id)
     if head is None:
@@ -964,13 +964,6 @@ def stale_approvals(run: Run) -> list[BaselineApproval]:
     current = ledger.hashes_at(run.repo_id, run.run_type, {approval.identifier for approval in related}, head.position)
     open_related = [approval for approval in related if approval.state == BaselineApprovalState.OPEN]
     stale = _moved_base_approvals(rests_on, open_related, current)
-    accepted_again = {approval.identifier for approval in open_related if approval.source_run_id == run.id}
-    stale.extend(
-        approval
-        for approval in dropped
-        if approval.identifier not in accepted_again
-        and not base_still_holds(approval, current.get(approval.identifier, ""))
-    )
     walk = LowerLayerWalk(current, records={run.id: record})
     # One snapshot counts once, also when it rests on a stale approval and a closed one.
     stale_identifiers = {approval.identifier for approval in stale}

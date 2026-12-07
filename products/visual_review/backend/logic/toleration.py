@@ -22,6 +22,7 @@ from ..facade.enums import (
     DecisionAction,
     DecisionChannel,
     ReviewState,
+    RunGate,
     SnapshotResult,
     ToleratedReason,
 )
@@ -86,7 +87,8 @@ def mark_snapshot_as_tolerated(
 
     if review_decisions.decides_by_pull_request(run):
         head = review_decisions.head_run(run)
-        if head.approved:
+        # Only where a reopen can undo the finalize; elsewhere a push is the way to change it anyway.
+        if head.approved and head.gate == RunGate.COMMIT_STATUS and run.repo.commit_status_gate_enabled:
             raise errors.RunFinalizedError(
                 f"The newest run of PR #{run.pr_number} ({head.commit_sha[:7]}) is finalized, so its decisions are "
                 "fixed. Reopen that run first, then tolerate the snapshot."

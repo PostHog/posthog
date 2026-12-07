@@ -143,7 +143,11 @@ def reopen_run(run_id: UUID, user_id: int, team_id: int, via: DecisionChannel) -
     code says why: `not_ledger_mode`, `not_status_gate`, `not_finalized`, `not_head_run`, `pr_closed`,
     `already_landed` or `github_unavailable`.
     """
-    run = run_queries.get_run(run_id, team_id=team_id)
+    # From the writer, so a reopen right after a finalize does not read a replica that has not seen it.
+    try:
+        run = Run.objects.using(WRITER_DB).select_related("repo").get(id=run_id, team_id=team_id)
+    except Run.DoesNotExist as e:
+        raise errors.RunNotFoundError(f"Run {run_id} not found") from e
     _require_reopenable_kind(run)
     _require_open_pull_request_at_run(run)
     return _reopen(run, user_id, via)

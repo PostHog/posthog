@@ -119,6 +119,10 @@ class DecisionRefusal:
     current_seq: int | None = None
 
 
+class StaleApprovalsError(Exception):
+    """Finalize blocked because approvals the run rests on are stale and finalizing does not replace them."""
+
+
 class SnapshotRejectedError(Exception):
     """A toleration refused because the pull request's newest decision on the pair is a rejection."""
 

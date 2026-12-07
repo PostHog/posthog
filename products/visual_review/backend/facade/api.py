@@ -138,6 +138,7 @@ DecisionRefusedError = errors.DecisionRefusedError
 SnapshotRejectedError = errors.SnapshotRejectedError
 DecidedByPersonError = errors.DecidedByPersonError
 RunFinalizedError = errors.RunFinalizedError
+StaleApprovalsError = errors.StaleApprovalsError
 BaselineFilePathNotConfiguredError = errors.BaselineFilePathNotConfiguredError
 CommitStatusNotPostedError = errors.CommitStatusNotPostedError
 BaselineRepairError = errors.BaselineRepairError
@@ -378,7 +379,7 @@ def _to_head_run(run) -> contracts.HeadRun:
     return contracts.HeadRun(id=run.id, commit_sha=run.commit_sha, status=run.status, approved=run.approved)
 
 
-def _can_finalize(run, head, review: review_decisions.RunReview) -> bool:
+def _can_finalize(run, head, review: review_decisions.RunReview, stale_blocks: bool = False) -> bool:
     """Whether a finalize without `approve_all` would pass now.
 
     Finalize accepts a removal nobody rejected by itself, so an undecided removal does not hold it
@@ -396,6 +397,7 @@ def _can_finalize(run, head, review: review_decisions.RunReview) -> bool:
         and not run.approved
         and review.rejected_count == 0
         and not open_changes
+        and not stale_blocks
     )
 
 
@@ -843,6 +845,7 @@ def get_run(run_id: UUID, team_id: int | None = None) -> contracts.Run:
     review = review_decisions.review_run(run)
     head = review_decisions.head_run(run)
     stale = commit_status.stale_approvals(run)
+    stale_blocks = bool(stale) and not baseline_approvals.finalize_replaces(run, stale)
     return _to_run(
         run,
         user_basic_infos,
@@ -852,10 +855,10 @@ def get_run(run_id: UUID, team_id: int | None = None) -> contracts.Run:
             else gating.count_unresolved(run)
         ),
         stale_approval_identifiers=sorted(approval.identifier for approval in stale),
-        stale_approvals_block_finalize=bool(stale) and not baseline_approvals.finalize_replaces(run, stale),
+        stale_approvals_block_finalize=stale_blocks,
         progress=review.progress(),
         head=head,
-        can_finalize=_can_finalize(run, head, review),
+        can_finalize=_can_finalize(run, head, review, stale_blocks),
     )
 
 

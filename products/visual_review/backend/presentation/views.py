@@ -789,7 +789,16 @@ class RunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @validated_request(
         request_serializer=MarkToleratedInputSerializer,
-        responses={200: OpenApiResponse(response=SnapshotSerializer)},
+        responses={
+            200: OpenApiResponse(response=SnapshotSerializer),
+            409: OpenApiResponse(
+                response=ErrorDetailSerializer,
+                description=(
+                    "`rejected`: the change is rejected on the pull request. `run_finalized`: the pull request's "
+                    "newest run is finalized; reopen it first."
+                ),
+            ),
+        },
     )
     @action(detail=True, methods=["post"], url_path="tolerate")
     def mark_tolerated(self, request: TypedRequest, pk: UUID, **kwargs) -> Response:
@@ -989,7 +998,8 @@ class RunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 description=(
                     "`not_fully_resolved` lists every rejected snapshot and every snapshot that needs review. "
                     "`stale_run` names the newest run of the pull request. `sha_mismatch` means the pull "
-                    "request's head moved past the run."
+                    "request's head moved past the run. `stale_approvals` means another merge changed the "
+                    "baseline of accepted snapshots and finalizing would not pass the check."
                 ),
             ),
         },
@@ -1043,6 +1053,8 @@ class RunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         except api.PRSHAMismatchError as e:
             return Response({"detail": str(e), "code": "sha_mismatch"}, status=status.HTTP_409_CONFLICT)
+        except api.StaleApprovalsError as e:
+            return Response({"detail": str(e), "code": "stale_approvals"}, status=status.HTTP_409_CONFLICT)
         except api.GitHubRateLimitError as e:
             response = Response(
                 {"detail": "GitHub API rate limit exceeded. Please retry later.", "code": "rate_limited"},

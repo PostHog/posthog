@@ -389,6 +389,16 @@ def finalize_run(
     )
 
 
+def _require_no_blocking_stale_approvals(run: Run) -> None:
+    """Refuse a finalize that leaves the check red, because stale approvals stay that it does not replace."""
+    stale = commit_status.stale_approvals(run)
+    if stale and not baseline_approvals.finalize_replaces(run, stale):
+        raise errors.StaleApprovalsError(
+            f"Another merge changed the baseline of {len(stale)} accepted snapshot(s), so finalizing this run "
+            "cannot pass the check. Update the branch from the default branch and finalize the new run."
+        )
+
+
 @transaction.atomic(using=WRITER_DB)
 def _finalize_run(
     run_id: UUID,
@@ -457,6 +467,7 @@ def _finalize_run(
 
     if decides_by_pull_request:
         _settle_decisions(run, user_id, via, approve_all)
+        _require_no_blocking_stale_approvals(run)
     else:
         _resolve_rows(run, user_id, approve_all, now)
 

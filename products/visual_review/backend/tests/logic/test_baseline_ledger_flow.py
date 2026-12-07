@@ -7,6 +7,7 @@ from products.visual_review.backend.facade.enums import (
     DecisionAction,
     DecisionChannel,
     ReviewState,
+    RunGate,
     RunPurpose,
     RunType,
 )
@@ -567,7 +568,7 @@ class TestReopen:
         ledger_advance.advance(repo)
         assert _ledger(repo)["Button"] == "b0"
 
-    def test_a_change_tolerated_after_a_reopen_stays_stale_when_another_merge_moved_its_base(
+    def test_finalize_refuses_after_a_reopen_when_a_stale_approval_stays(
         self, repo, git, flow, finalize, reopen, tolerate
     ) -> None:
         git.open_pull_request(1, git.commit("p1a", SEED))
@@ -577,14 +578,26 @@ class TestReopen:
         finalize(flow.run("p2a", {"Button": "b2", "Card": "c0"}, branch="feat-2", pr_number=2))
         git.merge(2, "m2")
         ledger_advance.advance(repo)
-        assert len(baseline_approvals.stale_approvals(Run.objects.get(id=run.id))) == 1
 
         reopen(run)
         tolerate(run, "Button")
-        finalize(run)
+        with pytest.raises(errors.StaleApprovalsError):
+            finalize(run)
 
         assert len(baseline_approvals.stale_approvals(Run.objects.get(id=run.id))) == 1
         assert _last_status(flow, "p1a")[0] == "failure"
+
+    def test_a_finalized_run_that_cannot_be_reopened_still_takes_a_toleration(
+        self, git, flow, finalize, tolerate
+    ) -> None:
+        git.open_pull_request(1, git.commit("p1a", SEED))
+        run = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
+        finalize(run)
+        Run.objects.filter(id=run.id).update(gate=RunGate.CI_JOB)
+
+        tolerate(run, "Button")
+
+        assert run.snapshots.get(identifier="Button").review_state == ReviewState.TOLERATED
 
     def test_a_stack_child_stays_green_through_a_parent_reopen_until_the_parent_drops_the_approval(
         self, git, flow, finalize, reopen, tolerate
