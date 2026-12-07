@@ -1,5 +1,6 @@
 import json
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from functools import cached_property
@@ -29,6 +30,7 @@ from posthog.schema import (
     MarketingAnalyticsRecommendationsSource,
     MarketingAnalyticsRecommendationsSourceType,
     MarketingAnalyticsTableQuery,
+    MarketingAnalyticsTargetCpa,
     NativeMarketingSource,
     QueryStatusResponse,
 )
@@ -96,6 +98,9 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
 from products.marketing_analytics.backend.hogql_queries.recommendation_settings import (
     DEFAULT_RECOMMENDATION_SETTINGS,
     RecommendationSettings,
+    ResolvedTargetCpa,
+    conversion_unit,
+    resolve_target_cpa,
 )
 from products.marketing_analytics.backend.hogql_queries.utils import (
     convert_team_conversion_goals_to_objects,
@@ -165,6 +170,7 @@ class PostHogConversions:
     unmatched_campaigns: tuple[str, ...] = ()
     skipped_goals: tuple[str, ...] = ()
     counted_goals: tuple[str, ...] = ()
+    counted_goal_ids: tuple[str, ...] = ()
 
 
 class _RecommendationGoalsTableQueryRunner(MarketingAnalyticsTableQueryRunner):
@@ -287,6 +293,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 "test_account_filters": self.team.test_account_filters,
             }
         payload["settings"] = asdict(self._settings)
+        payload["target_cpa_by_account"] = self.team.marketing_analytics_config.target_cpa_by_account
         return payload
 
     def _is_transient_result(self, cached: GenericCachedQueryResponse) -> bool:
@@ -302,6 +309,14 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         return replace(
             DEFAULT_RECOMMENDATION_SETTINGS, brand_names=tuple(brand_names) if brand_names is not None else None
         )
+
+    def _target_cpa(
+        self, customer_id: str | None, goal_ids: Sequence[str] | None, actions: list[str] | None, currency: str | None
+    ) -> ResolvedTargetCpa:
+        saved = (self.team.marketing_analytics_config.target_cpa_by_account or {}).get(customer_id or "")
+        unit = conversion_unit(goal_ids, actions)
+        target = MarketingAnalyticsTargetCpa.model_validate(saved) if saved else None
+        return resolve_target_cpa(target, unit, currency or "")
 
     @cached_property
     def _customer_goals(self) -> list[dict[str, object]]:
@@ -423,6 +438,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             unmatched_campaigns=_unmatched_campaigns(sum(by_campaign.values()), unmatched),
             skipped_goals=tuple(goal.message for goal in skipped),
             counted_goals=tuple(names),
+            counted_goal_ids=tuple(str(goal.conversion_goal_id) for goal in goals),
         )
 
     @cached_property
@@ -499,6 +515,22 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             has_performance_max = any(campaign.channel_type == "PERFORMANCE_MAX" for campaign in campaigns)
             data_gaps.extend(self._data_gaps(source, actions, missing, has_performance_max))
             currency = self._currency(source)
+            customer_id = self._customer_id(source)
+            target = (
+                # PostHog conversions fell back to Google Ads in this run, and their own gap says why.
+                ResolvedTargetCpa(value=None, mismatched=False)
+                if posthog is not None and posthog_by_campaign is None
+                else self._target_cpa(customer_id, posthog.counted_goal_ids if posthog else None, actions, currency)
+            )
+            if target.mismatched:
+                data_gaps.append(
+                    MarketingAnalyticsRecommendationsDataGap(
+                        kind=MarketingAnalyticsRecommendationsDataGapKind.TEAM_TARGET_CPA_MISMATCH,
+                        campaignTable=source.campaignTable,
+                        message="Your target CPA for this ad account was saved for other conversions or another "
+                        "currency, so recommendations do not use it.",
+                    )
+                )
             term_cost = self._search_term_cost_by_campaign(source)
             if term_cost is not None and (hidden := hidden_search_spend(campaigns, term_cost, currency)):
                 data_gaps.append(
@@ -526,7 +558,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         policy_ads=tuple(self._policy_ads(source)),
                         flagged_ads=tuple(self._flagged_ads(source)),
                         ad_groups=tuple(self._ad_groups(source)),
-                        customer_id=self._customer_id(source),
+                        customer_id=customer_id,
                         account_name=self._account_name(source),
                         auto_applied_types=self._auto_applied_types(source),
                         account_assets=account_assets,
@@ -534,7 +566,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         active_keywords=active_keywords,
                         negative_keywords=negative_keywords,
                         customer_visits=self._customer_visits,
-                        settings=self._settings,
+                        settings=replace(self._settings, target_cpa=target.value),
                         search_term_conversions=posthog_by_campaign is None,
                         posthog_conversions_unmatched=bool(posthog and posthog.unmatched_campaigns),
                     )

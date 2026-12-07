@@ -9472,9 +9472,11 @@ export interface MarketingAnalyticsRecommendationResolution {
  * - `target_cpa`: the campaign's target CPA in Google Ads, when the campaign bids to one.
  * - `campaign`: the campaign's own non-brand CPA, when it has enough conversions to be stable. Only search terms use
  *   it, since a campaign is never compared with itself.
+ * - `team_target`: the target CPA the project saved for the ad account, for campaigns without a usable target CPA in
+ *   Google Ads. It is compared with non-brand CPA.
  * - `account`: the non-brand CPA of the ad account. Brand searches convert cheaply, so they stay out of it.
  */
-export type MarketingAnalyticsRecommendationCpaBenchmarkSource = 'target_cpa' | 'campaign' | 'account'
+export type MarketingAnalyticsRecommendationCpaBenchmarkSource = 'target_cpa' | 'campaign' | 'team_target' | 'account'
 
 export interface MarketingAnalyticsRecommendationCpa {
     /**
@@ -9503,6 +9505,7 @@ export type MarketingAnalyticsRecommendationsDataGapKind =
     | 'posthog_campaigns_unmatched'
     | 'posthog_conversions_failed'
     | 'hidden_search_spend'
+    | 'team_target_cpa_mismatch'
 
 export interface MarketingAnalyticsRecommendationsDataGap {
     kind: MarketingAnalyticsRecommendationsDataGapKind
@@ -9749,6 +9752,20 @@ export interface MarketingAnalyticsConfig {
     custom_source_mappings?: Record<string, string[]>
     campaign_field_preferences?: Record<string, CampaignFieldPreference>
     brand_names?: string[] | null
+    target_cpa_by_account?: Record<string, MarketingAnalyticsTargetCpa> | null
+}
+
+/** A target CPA saved for one Google Ads account, keyed by its customer id. */
+export interface MarketingAnalyticsTargetCpa {
+    value: number
+    /** Currency of the ad account when the target was saved. */
+    currency: string
+    /**
+     * Conversions the target counts, when it was saved: `posthog:<goal ids>`, `google:primary` or
+     * `google:actions:<action ids>`, with ids sorted and comma-separated. A target saved for other conversions or another
+     * currency is not used.
+     */
+    conversionUnit: string
 }
 
 export enum MarketingAnalyticsDrillDownLevel {

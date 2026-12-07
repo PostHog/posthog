@@ -419,6 +419,27 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("few_conversions_use_the_account", 10, None, 100.0, "account", "3.0x the account's non-brand CPA"),
             ("enough_conversions_use_the_campaign", 20, None, 50.0, "campaign", "6.0x the campaign's non-brand CPA"),
             ("target_cpa_wins", 20, 120.0, 120.0, "target_cpa", "2.5x the campaign's target CPA"),
+            ("team_target_over_the_account", 10, None, 150.0, "team_target", "2.0x your target CPA", "SEARCH", 150.0),
+            (
+                "target_cpa_over_the_team_target",
+                20,
+                120.0,
+                120.0,
+                "target_cpa",
+                "2.5x the campaign's target CPA",
+                "SEARCH",
+                150.0,
+            ),
+            (
+                "campaign_cpa_over_the_team_target",
+                20,
+                None,
+                50.0,
+                "campaign",
+                "6.0x the campaign's non-brand CPA",
+                "SEARCH",
+                150.0,
+            ),
             (
                 "performance_max_only_account",
                 10,
@@ -439,6 +460,7 @@ class TestMarketingRecommendations(SimpleTestCase):
         source: str,
         reason: str,
         channel: str = "SEARCH",
+        team_target: float | None = None,
     ) -> None:
         campaigns = (
             _campaign(id="brand", name="Brand", cost=100, conversions=100),
@@ -451,7 +473,8 @@ class TestMarketingRecommendations(SimpleTestCase):
             _term("waste", "c1", cost=300, conversions=0),
         )
 
-        waste = next(rec for rec in recommend(_inputs(campaigns, terms, settings=FLOORS)) if rec.subject == "waste")
+        settings = replace(FLOORS, target_cpa=team_target)
+        waste = next(rec for rec in recommend(_inputs(campaigns, terms, settings=settings)) if rec.subject == "waste")
 
         assert waste.rule == "spend_without_conversions"
         assert waste.cpa is not None
@@ -2045,6 +2068,14 @@ class TestMarketingRecommendations(SimpleTestCase):
                 "campaign ($100).",
             ),
             ("rest_of_the_campaign_converts_too_little", 220.0, 1.0, {"rest_conversions": 14.0}, None),
+            # Ad groups count Google Ads conversions, which a target saved for PostHog conversions does not measure.
+            (
+                "team_target_is_no_ad_group_benchmark",
+                220.0,
+                1.0,
+                {"rest_conversions": 14.0, "team_target": 100.0},
+                None,
+            ),
             (
                 "ad_group_target_cpa",
                 120.0,
@@ -2097,7 +2128,8 @@ class TestMarketingRecommendations(SimpleTestCase):
             **({"target_cpa": setup["campaign_target_cpa"]} if "campaign_target_cpa" in setup else {}),
         )
         terms = (_term("example pricing", "c1", float(setup["brand_cost"]), 0),) if "brand_cost" in setup else ()
-        inputs = replace(_inputs((campaign,), terms, settings=FLOORS), ad_groups=ad_groups)
+        settings = replace(FLOORS, target_cpa=float(setup["team_target"]) if "team_target" in setup else None)
+        inputs = replace(_inputs((campaign,), terms, settings=settings), ad_groups=ad_groups)
 
         rows = [rec for rec in recommend(inputs) if rec.rule == "review_ad_group" and rec.subject == "Integrations"]
 

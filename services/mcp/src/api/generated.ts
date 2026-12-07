@@ -65054,6 +65054,7 @@ export namespace Schemas {
       PosthogCampaignsUnmatched: 'posthog_campaigns_unmatched',
       PosthogConversionsFailed: 'posthog_conversions_failed',
       HiddenSearchSpend: 'hidden_search_spend',
+      TeamTargetCpaMismatch: 'team_target_cpa_mismatch',
     } as const;
 
     export interface MarketingAnalyticsRecommendationsDataGap {
@@ -65069,6 +65070,7 @@ export namespace Schemas {
     export const MarketingAnalyticsRecommendationCpaBenchmarkSource = {
       TargetCpa: 'target_cpa',
       Campaign: 'campaign',
+      TeamTarget: 'team_target',
       Account: 'account',
     } as const;
 
@@ -77846,6 +77848,19 @@ export namespace Schemas {
      * Mapping of external data source id to that source's column mapping.
      */
     export interface MarketingAnalyticsSourceMapping {[key: string]: SourceMap}
+
+    export interface MarketingAnalyticsTargetCpa {
+      /** Conversions the target counts, when it was saved: `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>`, with ids sorted and comma-separated. A target saved for other conversions or another currency is not used. */
+      conversionUnit: string;
+      /** Currency of the ad account when the target was saved. */
+      currency: string;
+      value: number;
+    }
+
+    /**
+     * Target CPA per Google Ads customer id.
+     */
+    export interface MarketingAnalyticsTargetCpaByAccount {[key: string]: MarketingAnalyticsTargetCpa}
 
     export interface MarketingDiagnosticResponse {
       /** Per-integration cross-domain diagnostics */
@@ -100448,6 +100463,8 @@ export namespace Schemas {
          * @items.maxLength 80
          */
       brand_names?: string[] | null;
+      /** Target CPA per Google Ads customer id (digits only), used by marketing recommendations for campaigns without a usable target CPA in Google Ads. Each entry carries the account currency and the conversions it counts, as `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>` with ids sorted and comma-separated; a target saved for other conversions or another currency is not used. Replaces the whole map on write. Null removes every target. */
+      target_cpa_by_account?: MarketingAnalyticsTargetCpaByAccount | null;
     }
 
     export interface TeamCustomerAnalyticsPinnedAccountProperty {

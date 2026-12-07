@@ -2023,6 +2023,21 @@ export interface MarketingAnalyticsCampaignFieldPreferencesApi {
     [key: string]: CampaignFieldPreferenceApi
 }
 
+export interface MarketingAnalyticsTargetCpaApi {
+    /** Conversions the target counts, when it was saved: `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>`, with ids sorted and comma-separated. A target saved for other conversions or another currency is not used. */
+    conversionUnit: string
+    /** Currency of the ad account when the target was saved. */
+    currency: string
+    value: number
+}
+
+/**
+ * Target CPA per Google Ads customer id.
+ */
+export interface MarketingAnalyticsTargetCpaByAccountApi {
+    [key: string]: MarketingAnalyticsTargetCpaApi
+}
+
 export interface TeamMarketingAnalyticsConfigApi {
     /** Column mapping per external data source, keyed by source id. Tells marketing analytics which column holds campaign, source, cost, clicks and impressions for that source. */
     sources_map?: MarketingAnalyticsSourceMappingApi
@@ -2057,6 +2072,8 @@ export interface TeamMarketingAnalyticsConfigApi {
      * @items.maxLength 80
      */
     brand_names?: string[] | null
+    /** Target CPA per Google Ads customer id (digits only), used by marketing recommendations for campaigns without a usable target CPA in Google Ads. Each entry carries the account currency and the conversions it counts, as `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>` with ids sorted and comma-separated; a target saved for other conversions or another currency is not used. Replaces the whole map on write. Null removes every target. */
+    target_cpa_by_account?: MarketingAnalyticsTargetCpaByAccountApi | null
 }
 
 /**

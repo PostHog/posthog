@@ -212,6 +212,7 @@ CAMPAIGN_PARAMETERS = frozenset(CAMPAIGN_PROPERTIES)
 BENCHMARK_LABELS = {
     BenchmarkSource.TARGET_CPA: "the campaign's target CPA",
     BenchmarkSource.CAMPAIGN: "the campaign's non-brand CPA",
+    BenchmarkSource.TEAM_TARGET: "your target CPA",
     BenchmarkSource.ACCOUNT: "the account's non-brand CPA",
 }
 
@@ -2806,6 +2807,8 @@ class _Recommender:
             return None
         if campaign is not None and campaign.target_cpa:
             return _Benchmark(cpa=campaign.target_cpa, source=BenchmarkSource.TARGET_CPA)
+        if self.inputs.settings.target_cpa:
+            return _Benchmark(cpa=self.inputs.settings.target_cpa, source=BenchmarkSource.TEAM_TARGET)
         # A zero CPA comes from conversions without cost, and nothing can be measured against it.
         if self.account_cpa:
             return _Benchmark(cpa=self.account_cpa, source=BenchmarkSource.ACCOUNT)

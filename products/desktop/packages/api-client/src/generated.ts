@@ -14418,6 +14418,24 @@ export namespace Schemas {
      * Mapping of external data source id to that source's column mapping.
      */
     export type MarketingAnalyticsSourceMapping = Record<string, SourceMap>;
+    export type MarketingAnalyticsTargetCpa = {
+        /**
+         * Conversions the target counts, when it was saved: `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>`, with ids sorted and comma-separated. A target saved for other conversions or another currency is not used.
+         */
+        conversionUnit: string;
+        /**
+         * Currency of the ad account when the target was saved.
+         */
+        currency: string;
+        value: number;
+    };
+    /**
+     * Target CPA per Google Ads customer id.
+     */
+    export type MarketingAnalyticsTargetCpaByAccount = Record<
+        string,
+        MarketingAnalyticsTargetCpa
+    >;
     export type MinimalPerson = {
         /**
          * Numeric person ID.
@@ -17843,6 +17861,7 @@ export namespace Schemas {
         custom_source_mappings: MarketingAnalyticsCustomSourceMappings;
         campaign_field_preferences: MarketingAnalyticsCampaignFieldPreferences;
         brand_names: Array<string> | null;
+        target_cpa_by_account: MarketingAnalyticsTargetCpaByAccount | null;
     }>;
     export type TeamCustomerAnalyticsPinnedAccountProperty = {
         /**
