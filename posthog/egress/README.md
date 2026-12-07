@@ -168,6 +168,19 @@ A domain whose callers go through a vendor SDK hooks the SDK instead (see `slack
 Every client is token-agnostic: the caller passes its own credentials.
 Response handling, such as what to do on a 403 or 429, stays with the caller.
 
+### Callers that may wait
+
+`transport/patient.py` holds `PatientCaller`, exported from `posthog.egress.transport`, an opt-in loop around one `<domain>_request` call for a caller that may wait: a background job, an import step, or a Temporal activity.
+It waits and sends again when the budget sheds the call, retries connection errors and 5xx with a capped backoff, and waits for a 429 as long as the vendor asks, up to a cap.
+A `PatiencePolicy` sets every count and cap, and the caller passes the `sleep` it may use, so a caller with a deadline passes a `sleep` that stops at it.
+A redirect and any other 4xx go back to the caller at once, and so does a read timeout when the policy says the vendor may have run the call.
+An error that leaves the loop names only the error type and the HTTP status, never the URL, a header or the body.
+`PatientCaller.admit` runs only the budget waits, for a caller that wraps a typed client such as Firecrawl's `scrape`.
+`read_capped_body` reads a streamed body up to a byte cap.
+
+Do not use it in a web request: a person is waiting, so that caller sheds or fails fast instead.
+The limiter itself still never sleeps.
+
 The `vendor-api-hosts-go-through-egress` semgrep rule in `.semgrep/rules/devex/` fails CI on any string in `common/`, `ee/`, `posthog/` or `products/`, outside `posthog/egress/`, that names the API host of a domain, whatever client would send it.
 So the host lives only in a private constant in the domain's `transport.py`, such as `_API_URL`, and a `<domain>_request` helper takes a path, such as `/v1/search`.
 The helper joins the two with `api_url` from `transport/transport.py`, which refuses a path that does not start with `/` or that names a host.
