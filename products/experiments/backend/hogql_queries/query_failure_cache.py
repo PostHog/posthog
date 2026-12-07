@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 from typing import Optional
 
-from posthog.query_cache.failures import FailureKind, QueryFailureCache, QueryFailureRecord, WarmingQueryFailureCache
+from posthog.query_cache.failures import QueryFailureCache, QueryFailureRecord, WarmingQueryFailureCache
 
 from products.experiments.backend.hogql_queries.base_query_utils import analysis_window_end
 
@@ -23,14 +23,11 @@ class ExperimentQueryFailureCache(QueryFailureCache):
     deadline, so each run reads the shared record under its own rule.
     """
 
+    read_until: datetime
+
     def __init__(self, cache_key: str, *, window_end: datetime, end_date: Optional[datetime]) -> None:
         super().__init__(cache_key, read_until=window_end)
-        self._window_end = window_end
         self._end_date = end_date
-
-    def record_ttl(self, kind: FailureKind) -> timedelta:
-        ttl = super().record_ttl(kind)
-        return max(ttl, BYTE_LIMIT_FAILURE_BACKOFF) if kind == "too_many_bytes" else ttl
 
     def retry_after(self, record: QueryFailureRecord) -> Optional[datetime]:
         if record.kind == "too_many_bytes" and self._contains_failed_window(record):
@@ -46,7 +43,7 @@ class ExperimentQueryFailureCache(QueryFailureCache):
             if record.read_until is not None
             else analysis_window_end(self._end_date, record.last_failed_at)
         )
-        return failed_window_end <= self._window_end
+        return failed_window_end <= self.read_until
 
 
 class ExperimentWarmingQueryFailureCache(ExperimentQueryFailureCache, WarmingQueryFailureCache):

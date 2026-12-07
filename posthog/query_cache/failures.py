@@ -57,8 +57,8 @@ class QueryFailureRecord:
     # carries it the way the first failure did.
     cache_key: Optional[str] = None
     query_scan: Optional[dict[str, Any]] = None
-    # The end of the time range the failed run read, for a runner whose reads grow over time. A later run of a range
-    # that ends at or after it reads at least as much, so the failure proves that run fails too.
+    # The end of the time range the failed run read, from the breaker that wrote the record. The core policy does not
+    # read it. A subclass's retry_after() can compare it with the range of a later run.
     read_until: Optional[datetime] = None
 
     @property
@@ -111,11 +111,6 @@ class QueryFailureCache:
         """Return the retry deadline; None or a past deadline allows a retry."""
         return record.open_until
 
-    def record_ttl(self, kind: FailureKind) -> timedelta:
-        """How long a record of this kind stays stored after its last failure. A subclass whose retry_after()
-        waits longer than this must also keep its records longer, because a deleted record allows a retry."""
-        return RECORD_TTL
-
     def get_open(self) -> Optional[QueryFailureRecord]:
         """Return a failure still in cooldown, or None. Callers must also check record.forbids(budget)."""
         record = self._load()
@@ -166,7 +161,10 @@ class QueryFailureCache:
                 query_scan=query_scan,
                 read_until=self.read_until,
             )
-            caches[QUERY_CACHE_ALIAS].set(self.key, self._serialize(record), self.record_ttl(kind).total_seconds())
+            # A deleted record allows a retry, so the record outlives the wait that this breaker's retry_after() gives it.
+            retry_at = self.retry_after(record)
+            ttl = RECORD_TTL if retry_at is None else max(RECORD_TTL, retry_at - now)
+            caches[QUERY_CACHE_ALIAS].set(self.key, self._serialize(record), ttl.total_seconds())
             QUERY_FAILURE_CACHE_COUNTER.labels(action="opened" if open_until else "recorded", kind=kind).inc()
             return record
         except Exception:

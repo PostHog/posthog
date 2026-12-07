@@ -557,9 +557,6 @@ class TestCalculateActivity(BaseTest):
         ):
             exp = self._experiment(flag_key=f"calc-breaker-{name}", metrics=[test_helpers._mean_metric("m1")])
             recalc = self._recalc(exp, metric_uuids=["m1"])
-            ExperimentMetricsRecalculation.objects.filter(id=recalc.id).update(
-                trigger=ExperimentMetricsRecalculation.Trigger.SCHEDULED
-            )
             with pytest.raises(ApplicationError):
                 test_helpers._calculate(exp.id, "m1", str(recalc.id), test_helpers._QUERY_TO, calculation_key_version=2)
 

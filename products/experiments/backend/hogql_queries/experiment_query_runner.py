@@ -916,5 +916,4 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
     def clear_query_failure(self) -> None:
         """Delete the breaker record of the cache key that the next run() uses, so that run reads ClickHouse even
         after a remembered failure. Call it once the runner is fully configured, because it pins the cache key."""
-        cache_key = self.planned_cache_key if self.planned_cache_key is not None else self.plan_cache_key()
-        self._failure_cache_for(cache_key, warming=False).clear()
+        self._failure_cache_for(self.plan_cache_key(), warming=False).clear()

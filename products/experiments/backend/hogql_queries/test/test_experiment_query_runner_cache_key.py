@@ -8,7 +8,7 @@ from unittest.mock import patch
 from django.core.cache import caches
 
 from clickhouse_driver.errors import ServerException
-from parameterized import parameterized
+from parameterized import param, parameterized
 
 from posthog.schema import EventsNode, ExperimentMeanMetric, ExperimentMetricMathType, ExperimentQuery
 
@@ -99,34 +99,31 @@ class TestExperimentQueryRunnerCacheKey(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("refused_a_day_later", 2, timedelta(days=1), None, None, 14, False, True),
-            ("refused_for_cache_warming", 2, timedelta(days=1), None, None, 14, True, True),
-            (
+            param("refused_a_day_later", refused=True),
+            param("refused_for_cache_warming", warming=True, refused=True),
+            param(
                 "refused_for_the_same_pinned_window",
-                2,
-                timedelta(days=1),
-                _PINNED_QUERY_TO,
-                _PINNED_QUERY_TO,
-                14,
-                False,
-                True,
+                failed_as_of=_PINNED_QUERY_TO,
+                as_of=_PINNED_QUERY_TO,
+                refused=True,
             ),
-            ("runs_once_the_backoff_ends", 2, BYTE_LIMIT_FAILURE_BACKOFF, None, None, 14, False, False),
-            ("runs_under_key_version_1", 1, timedelta(days=1), None, None, 14, False, False),
-            ("runs_for_another_cuped_lookback", 2, timedelta(days=1), None, None, 7, False, False),
-            ("runs_for_an_earlier_window", 2, timedelta(days=1), None, _PINNED_QUERY_TO, 14, False, False),
+            param("runs_once_the_backoff_ends", wait=BYTE_LIMIT_FAILURE_BACKOFF),
+            param("runs_under_key_version_1", key_version=1),
+            param("runs_for_another_cuped_lookback", cuped_lookback_days=7),
+            param("runs_for_an_earlier_window", as_of=_PINNED_QUERY_TO),
         ]
     )
     def test_a_byte_limit_failure_refuses_later_runs_of_a_window_that_contains_it(
         self,
         _name: str,
-        key_version: int,
-        wait: timedelta,
-        failed_as_of: Optional[datetime],
-        as_of: Optional[datetime],
-        cuped_lookback_days: int,
-        warming: bool,
-        refused: bool,
+        *,
+        refused: bool = False,
+        key_version: int = 2,
+        wait: timedelta = timedelta(days=1),
+        failed_as_of: Optional[datetime] = None,
+        as_of: Optional[datetime] = None,
+        cuped_lookback_days: int = 14,
+        warming: bool = False,
     ) -> None:
         Experiment.objects.filter(id=self.experiment.id).update(
             stats_config={"cuped": {"enabled": True, "lookback_days": 14}}
