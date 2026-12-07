@@ -18,8 +18,8 @@ const CUSTOM_PROGRAMS: [string, unknown[], { value: unknown; input: unknown }, u
     [
         'value >= 1.5 and value < 3',
         ['_H', 1, 34, 1.5, 32, 'value', 1, 1, 14, 33, 3, 32, 'value', 1, 1, 15, 3, 2, 38],
-        { value: 3, input: '' },
-        false,
+        { value: 2, input: '' },
+        true,
     ],
     [
         'match(value, input)',
@@ -109,8 +109,8 @@ const CUSTOM_PROGRAMS: [string, unknown[], { value: unknown; input: unknown }, u
             38,
             35,
         ],
-        { value: '1,000', input: '2000' },
-        false,
+        { value: '1,0x', input: '2000' },
+        true,
     ],
     [
         'if (value > 10) { return true } else { return value == input }',
@@ -346,9 +346,11 @@ describe('conditional formatting bytecode', () => {
         }
     )
 
+    // Every case colors its cell, and a rule without a template colors nothing once refused, so a wrong refusal
+    // shows up as a missing color.
     it.each(CUSTOM_PROGRAMS)('keeps the custom program %s working', (_name, bytecode, globals, expected) => {
         const columnType = typeof globals.input === 'number' ? 'INTEGER' : 'UNKNOWN'
-        expect(colors([rule('equals', bytecode, String(globals.input))], globals.value, columnType)).toBe(
+        expect(colors([rule('not_a_template', bytecode, String(globals.input))], globals.value, columnType)).toBe(
             expected === true
         )
     })
@@ -438,7 +440,9 @@ describe('conditional formatting bytecode', () => {
                 false,
                 false,
             ])
+            // A program that ran would give the same colors under both templates, and these two disagree on every cell.
             expect([0, 1, 2].map((value) => colors([rule('equals', bytecode)], value))).toEqual([false, true, false])
+            expect([0, 1, 2].map((value) => colors([rule('not_equals', bytecode)], value))).toEqual([true, false, true])
         }
     )
 
