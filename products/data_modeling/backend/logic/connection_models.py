@@ -383,13 +383,15 @@ def _table_exists(connection: psycopg.Connection, table_name: str) -> bool:
     return row is not None
 
 
-def _table_columns(connection: psycopg.Connection, table_name: str) -> list[tuple[str, str, bool]]:
+def _table_columns(connection: psycopg.Connection, table_name: str) -> dict[str, dict[str, Any]]:
     rows = connection.execute(
         "SELECT column_name, data_type, is_nullable = 'YES' FROM information_schema.columns "
         "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
         [MODELS_SCHEMA, table_name],
     ).fetchall()
-    return [(str(name), str(data_type), bool(nullable)) for name, data_type, nullable in rows]
+    return postgres_columns_to_dwh_columns(
+        [(str(name), str(data_type), bool(nullable)) for name, data_type, nullable in rows]
+    )
 
 
 def _publish_table(
@@ -397,13 +399,13 @@ def _publish_table(
     source: "ExternalDataSource",
     hogql_name: str,
     table_name: str,
-    columns: list[tuple[str, str, bool]],
+    columns: dict[str, dict[str, Any]],
 ) -> bool:
     table = upsert_direct_postgres_table(
         saved_query.table,
         schema_name=hogql_name,
         source=source,
-        columns=postgres_columns_to_dwh_columns(columns),
+        columns=columns,
         source_schema=MODELS_SCHEMA,
         source_table_name=table_name,
     )
