@@ -1426,7 +1426,15 @@
   FROM "posthog_dashboarditem"
   INNER JOIN "posthog_team" ON ("posthog_dashboarditem"."team_id" = "posthog_team"."id")
   WHERE ("posthog_team"."project_id" = 99999
-         AND NOT ("posthog_dashboarditem"."deleted"))
+         AND NOT ("posthog_dashboarditem"."deleted")
+         AND "posthog_dashboarditem"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1)))
   '''
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.125
@@ -1608,7 +1616,15 @@
   INNER JOIN "posthog_team" ON ("posthog_dashboarditem"."team_id" = "posthog_team"."id")
   LEFT OUTER JOIN "posthog_user" ON ("posthog_dashboarditem"."created_by_id" = "posthog_user"."id")
   WHERE ("posthog_team"."project_id" = 99999
-         AND NOT ("posthog_dashboarditem"."deleted"))
+         AND NOT ("posthog_dashboarditem"."deleted")
+         AND "posthog_dashboarditem"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1)))
   ORDER BY "posthog_dashboarditem"."last_modified_at" DESC,
            "posthog_dashboarditem"."id" DESC
   LIMIT 100
@@ -2928,7 +2944,15 @@
   FROM "posthog_dashboarditem"
   INNER JOIN "posthog_team" ON ("posthog_dashboarditem"."team_id" = "posthog_team"."id")
   WHERE ("posthog_team"."project_id" = 99999
-         AND NOT ("posthog_dashboarditem"."deleted"))
+         AND NOT ("posthog_dashboarditem"."deleted")
+         AND "posthog_dashboarditem"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1)))
   '''
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.157
@@ -3110,7 +3134,15 @@
   INNER JOIN "posthog_team" ON ("posthog_dashboarditem"."team_id" = "posthog_team"."id")
   LEFT OUTER JOIN "posthog_user" ON ("posthog_dashboarditem"."created_by_id" = "posthog_user"."id")
   WHERE ("posthog_team"."project_id" = 99999
-         AND NOT ("posthog_dashboarditem"."deleted"))
+         AND NOT ("posthog_dashboarditem"."deleted")
+         AND "posthog_dashboarditem"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1)))
   ORDER BY "posthog_dashboarditem"."last_modified_at" DESC,
            "posthog_dashboarditem"."id" DESC
   LIMIT 100
@@ -3618,7 +3650,15 @@
   FROM "posthog_dashboarditem"
   INNER JOIN "posthog_team" ON ("posthog_dashboarditem"."team_id" = "posthog_team"."id")
   WHERE ("posthog_team"."project_id" = 99999
-         AND NOT ("posthog_dashboarditem"."deleted"))
+         AND NOT ("posthog_dashboarditem"."deleted")
+         AND "posthog_dashboarditem"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1)))
   '''
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.29
@@ -3800,7 +3840,15 @@
   INNER JOIN "posthog_team" ON ("posthog_dashboarditem"."team_id" = "posthog_team"."id")
   LEFT OUTER JOIN "posthog_user" ON ("posthog_dashboarditem"."created_by_id" = "posthog_user"."id")
   WHERE ("posthog_team"."project_id" = 99999
-         AND NOT ("posthog_dashboarditem"."deleted"))
+         AND NOT ("posthog_dashboarditem"."deleted")
+         AND "posthog_dashboarditem"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1)))
   ORDER BY "posthog_dashboarditem"."last_modified_at" DESC,
            "posthog_dashboarditem"."id" DESC
   LIMIT 100
@@ -5339,7 +5387,15 @@
   FROM "posthog_dashboarditem"
   INNER JOIN "posthog_team" ON ("posthog_dashboarditem"."team_id" = "posthog_team"."id")
   WHERE ("posthog_team"."project_id" = 99999
-         AND NOT ("posthog_dashboarditem"."deleted"))
+         AND NOT ("posthog_dashboarditem"."deleted")
+         AND "posthog_dashboarditem"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1)))
   '''
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.61
@@ -5521,7 +5577,15 @@
   INNER JOIN "posthog_team" ON ("posthog_dashboarditem"."team_id" = "posthog_team"."id")
   LEFT OUTER JOIN "posthog_user" ON ("posthog_dashboarditem"."created_by_id" = "posthog_user"."id")
   WHERE ("posthog_team"."project_id" = 99999
-         AND NOT ("posthog_dashboarditem"."deleted"))
+         AND NOT ("posthog_dashboarditem"."deleted")
+         AND "posthog_dashboarditem"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1)))
   ORDER BY "posthog_dashboarditem"."last_modified_at" DESC,
            "posthog_dashboarditem"."id" DESC
   LIMIT 100
@@ -6799,7 +6863,15 @@
   FROM "posthog_dashboarditem"
   INNER JOIN "posthog_team" ON ("posthog_dashboarditem"."team_id" = "posthog_team"."id")
   WHERE ("posthog_team"."project_id" = 99999
-         AND NOT ("posthog_dashboarditem"."deleted"))
+         AND NOT ("posthog_dashboarditem"."deleted")
+         AND "posthog_dashboarditem"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1)))
   '''
 # ---
 # name: TestInsight.test_listing_insights_does_not_nplus1.93
@@ -6981,7 +7053,15 @@
   INNER JOIN "posthog_team" ON ("posthog_dashboarditem"."team_id" = "posthog_team"."id")
   LEFT OUTER JOIN "posthog_user" ON ("posthog_dashboarditem"."created_by_id" = "posthog_user"."id")
   WHERE ("posthog_team"."project_id" = 99999
-         AND NOT ("posthog_dashboarditem"."deleted"))
+         AND NOT ("posthog_dashboarditem"."deleted")
+         AND "posthog_dashboarditem"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1)))
   ORDER BY "posthog_dashboarditem"."last_modified_at" DESC,
            "posthog_dashboarditem"."id" DESC
   LIMIT 100

@@ -10692,6 +10692,14 @@
                                                                                  AND "recent_dashboard_views"."ref" = ("posthog_dashboard"."id")::varchar)))
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   '''
 # ---
@@ -10794,6 +10802,14 @@
   LEFT OUTER JOIN "posthog_user" "T6" ON ("posthog_dashboard"."created_by_id" = "T6"."id")
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   ORDER BY "posthog_dashboard"."pinned" DESC,
            "posthog_dashboard"."name" ASC,
@@ -15140,6 +15156,14 @@
                                                                                  AND "recent_dashboard_views"."ref" = ("posthog_dashboard"."id")::varchar)))
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   '''
 # ---
@@ -15242,6 +15266,14 @@
   LEFT OUTER JOIN "posthog_user" "T6" ON ("posthog_dashboard"."created_by_id" = "T6"."id")
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   ORDER BY "posthog_dashboard"."pinned" DESC,
            "posthog_dashboard"."name" ASC,
@@ -19524,6 +19556,14 @@
                                                                                  AND "recent_dashboard_views"."ref" = ("posthog_dashboard"."id")::varchar)))
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   '''
 # ---
@@ -19626,6 +19666,14 @@
   LEFT OUTER JOIN "posthog_user" "T6" ON ("posthog_dashboard"."created_by_id" = "T6"."id")
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   ORDER BY "posthog_dashboard"."pinned" DESC,
            "posthog_dashboard"."name" ASC,
@@ -24115,6 +24163,14 @@
                                                                                  AND "recent_dashboard_views"."ref" = ("posthog_dashboard"."id")::varchar)))
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   '''
 # ---
@@ -24217,6 +24273,14 @@
   LEFT OUTER JOIN "posthog_user" "T6" ON ("posthog_dashboard"."created_by_id" = "T6"."id")
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   ORDER BY "posthog_dashboard"."pinned" DESC,
            "posthog_dashboard"."name" ASC,
@@ -28468,6 +28532,14 @@
                                                                                  AND "recent_dashboard_views"."ref" = ("posthog_dashboard"."id")::varchar)))
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   '''
 # ---
@@ -28570,6 +28642,14 @@
   LEFT OUTER JOIN "posthog_user" "T6" ON ("posthog_dashboard"."created_by_id" = "T6"."id")
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   ORDER BY "posthog_dashboard"."pinned" DESC,
            "posthog_dashboard"."name" ASC,
@@ -28929,6 +29009,14 @@
                                                                                  AND "recent_dashboard_views"."ref" = ("posthog_dashboard"."id")::varchar)))
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   '''
 # ---
@@ -34877,6 +34965,14 @@
                                                                                  AND "recent_dashboard_views"."ref" = ("posthog_dashboard"."id")::varchar)))
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   '''
 # ---
@@ -35001,6 +35097,14 @@
   LEFT OUTER JOIN "posthog_user" "T6" ON ("posthog_dashboard"."created_by_id" = "T6"."id")
   WHERE ("posthog_team"."project_id" = 99999
          AND NOT ("posthog_dashboard"."deleted")
+         AND "posthog_dashboard"."team_id" IN
+           (SELECT "V0"."id" AS "pk"
+            FROM "posthog_team" "V0"
+            WHERE "V0"."project_id" =
+                (SELECT "U0"."project_id" AS "project_id"
+                 FROM "posthog_team" "U0"
+                 WHERE "U0"."id" = 99999
+                 LIMIT 1))
          AND NOT ("posthog_dashboard"."creation_mode" = 'unlisted'))
   ORDER BY "posthog_dashboard"."pinned" DESC,
            "posthog_dashboard"."name" ASC,
