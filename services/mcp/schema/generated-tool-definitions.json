@@ -142,11 +142,11 @@
         "feature_entitlement": "access_control"
     },
     "access-control-members-list": {
-        "description": "List members and their project and product permissions. Excludes service accounts. Each entry includes project access and permissions for each product, such as dashboards, insights, and feature flags. access_level is the member's assigned permission, or null if no rule is set. effective_access_level is the permission actually enforced. inherited_access explains where inherited permissions come from, such as a role, the project default, or organization admin access. Pass member_id to return one member, using organization_membership_id from this response or id from org-members-list. See the checking-member-access skill for how to interpret the results.",
+        "description": "List members and their project and product permissions, including service accounts. Set user_type to human or service_account to filter by account type. Each entry includes project access and permissions for each product, such as dashboards, insights, and feature flags. access_level is the member's assigned permission, or null if no rule is set. effective_access_level is the permission actually enforced. inherited_access explains where inherited permissions come from, such as a role, the project default, or organization admin access. Pass member_id to return one member, using organization_membership_id from this response or id from org-members-list. See the checking-member-access skill for how to interpret the results.",
         "category": "Access control",
         "feature": "access_control",
-        "summary": "Resolve human member access in the project",
-        "title": "Resolve human member access in the project",
+        "summary": "Resolve member access in the project",
+        "title": "Resolve member access in the project",
         "required_scopes": ["access_control:read"],
         "api_operations": ["GET /api/organizations/{organization_id}/projects/{id}/access_control_members/"],
         "annotations": {
@@ -235,22 +235,6 @@
             "readOnlyHint": true
         },
         "feature_entitlement": "role_based_access"
-    },
-    "access-control-service-accounts-list": {
-        "description": "List service accounts and their project and product permissions. Each entry includes project access and permissions for each product, such as dashboards, insights, and feature flags. access_level is the service account's assigned permission, or null if no rule is set. effective_access_level is the permission actually enforced. inherited_access explains where inherited permissions come from, such as a role, the project default, or organization admin access. Pass member_id to return one service account, using organization_membership_id from this response. See the checking-member-access skill for how to interpret the results.",
-        "category": "Access control",
-        "feature": "access_control",
-        "summary": "Resolve service account access in the project",
-        "title": "Resolve service account access in the project",
-        "required_scopes": ["access_control:read"],
-        "api_operations": ["GET /api/organizations/{organization_id}/projects/{id}/access_control_service_accounts/"],
-        "annotations": {
-            "destructiveHint": false,
-            "idempotentHint": true,
-            "openWorldHint": true,
-            "readOnlyHint": true
-        },
-        "feature_entitlement": "access_control"
     },
     "account-notes-list": {
         "description": "Notes (internal notebooks) across every Customer Analytics account the caller can read, newest modified first. Each row carries `short_id`, `title`, `account_id`, `account_name`, `created_by` and `tags`. Filter with `tags` (JSON-encoded array, any match), `account_id`, `created_by`, `assigned_to` and `search`; sort with `ordering` (`last_modified_at`, `created_at`, `title`, `account_name`, `-` prefix for descending). Use `accounts-notebooks-retrieve` with the row's `account_id` and `short_id` to read a note's content.",

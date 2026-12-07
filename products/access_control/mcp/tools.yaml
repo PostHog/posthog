@@ -251,9 +251,10 @@ tools:
             destructive: false
             idempotent: true
         list: true
-        title: Resolve human member access in the project
+        title: Resolve member access in the project
         description: >
-            List members and their project and product permissions. Excludes service accounts. Each entry includes
+            List members and their project and product permissions, including service accounts. Set user_type to
+            human or service_account to filter by account type. Each entry includes
             project access and permissions for each product, such as dashboards, insights, and feature flags.
             access_level is the member's assigned permission, or null if no rule is set. effective_access_level is the
             permission actually enforced. inherited_access explains where inherited permissions come from, such as a
@@ -414,46 +415,6 @@ tools:
                 description: |
                     Optional. Narrow the result to one role, by role id.
         feature_entitlement: role_based_access
-        response:
-            exclude:
-                - project.minimum
-                - project.maximum
-                - resources.*.minimum
-                - resources.*.maximum
-    access-control-service-accounts-list:
-        operation: organizations_projects_access_control_service_accounts_retrieve
-        enabled: true
-        scopes:
-            - access_control:read
-        annotations:
-            readOnly: true
-            destructive: false
-            idempotent: true
-        list: true
-        title: Resolve service account access in the project
-        description: >
-            List service accounts and their project and product permissions. Each entry includes project access and
-            permissions for each product, such as dashboards, insights, and feature flags. access_level is the service
-            account's assigned permission, or null if no rule is set. effective_access_level is the permission actually
-            enforced. inherited_access explains where inherited permissions come from, such as a role, the project
-            default, or organization admin access. Pass member_id to return one service account, using
-            organization_membership_id from this response. See the checking-member-access skill for how to interpret the
-            results.
-        agent_note: >
-            For permissions on individual objects, use access-control-member-objects-list. For person or event
-            properties, use access-control-member-properties-list. These tools return the service account's own rules;
-            check the corresponding role and default tools for rules inherited from those sources. Use
-            access-control-defaults-get to find the allowed permission levels.
-        param_overrides:
-            id:
-                description: |
-                    Project id. If omitted, uses the active project.
-                optional: true
-                fallback: projectId
-            member_id:
-                description: |
-                    Filter by organization membership ID.
-        feature_entitlement: access_control
         response:
             exclude:
                 - project.minimum

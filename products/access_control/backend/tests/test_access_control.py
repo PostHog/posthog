@@ -2212,11 +2212,11 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
 
     @parameterized.expand(
         [
-            ("access_control_members", UserType.HUMAN),
-            ("access_control_service_accounts", UserType.SERVICE_ACCOUNT),
+            ("access_control_members?user_type=human", UserType.HUMAN),
+            ("access_control_members?user_type=service_account", UserType.SERVICE_ACCOUNT),
         ]
     )
-    def test_returns_only_active_accounts_of_the_requested_type(self, endpoint: str, user_type: UserType) -> None:
+    def test_returns_only_accounts_of_the_requested_type(self, endpoint: str, user_type: UserType) -> None:
         self.user2.type = UserType.SERVICE_ACCOUNT
         self.user2.save(update_fields=["type"])
         res = self.client.get(f"/api/projects/@current/{endpoint}")
@@ -2225,9 +2225,24 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         expected = self.user2_membership if user_type == UserType.SERVICE_ACCOUNT else self.organization_membership
         assert [row["organization_membership_id"] for row in results] == [str(expected.id)]
         assert results[0]["user"]["type"] == user_type
+
+    def test_unfiltered_members_include_both_account_types(self) -> None:
+        self.user2.type = UserType.SERVICE_ACCOUNT
+        self.user2.save(update_fields=["type"])
+        response = self.client.get("/api/projects/@current/access_control_members")
+        assert response.status_code == status.HTTP_200_OK
+        assert {row["user"]["type"] for row in response.json()["results"]} == {UserType.HUMAN, UserType.SERVICE_ACCOUNT}
+        detail = self.client.get(f"/api/projects/@current/access_control_members?member_id={self.user2_membership.id}")
+        assert detail.status_code == status.HTTP_200_OK
+        assert detail.json()["results"][0]["organization_membership_id"] == str(self.user2_membership.id)
         self.user2.is_active = False
         self.user2.save(update_fields=["is_active"])
-        assert self.client.get("/api/projects/@current/access_control_service_accounts").json()["results"] == []
+        assert len(self.client.get("/api/projects/@current/access_control_members").json()["results"]) == 1
+
+    @parameterized.expand([("invalid",), ("",)])
+    def test_invalid_user_type(self, user_type: str) -> None:
+        response = self.client.get("/api/projects/@current/access_control_members", {"user_type": user_type})
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_service_account_details_include_saved_and_inherited_access(self) -> None:
         self.user2.type = UserType.SERVICE_ACCOUNT
@@ -2238,7 +2253,7 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
             {"resource": "dashboard", "access_level": "editor", "organization_member": str(self.user2_membership.id)}
         )
         res = self.client.get(
-            f"/api/projects/@current/access_control_service_accounts?member_id={self.user2_membership.id}"
+            f"/api/projects/@current/access_control_members?user_type=service_account&member_id={self.user2_membership.id}"
         )
         assert res.status_code == status.HTTP_200_OK
         [entry] = res.json()["results"]
@@ -2249,13 +2264,13 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         assert entry["role_ids"] == [str(self.role.id)]
         assert (
             self.client.get(
-                f"/api/projects/@current/access_control_members?member_id={self.user2_membership.id}"
+                f"/api/projects/@current/access_control_members?user_type=human&member_id={self.user2_membership.id}"
             ).status_code
             == status.HTTP_404_NOT_FOUND
         )
         assert (
             self.client.get(
-                f"/api/projects/@current/access_control_service_accounts?member_id={self.organization_membership.id}"
+                f"/api/projects/@current/access_control_members?user_type=service_account&member_id={self.organization_membership.id}"
             ).status_code
             == status.HTTP_404_NOT_FOUND
         )
@@ -2270,7 +2285,7 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         self.organization.members_can_see_org_members = False
         self.organization.save()
         self._org_membership(OrganizationMembership.Level.MEMBER)
-        url = "/api/projects/@current/access_control_service_accounts"
+        url = "/api/projects/@current/access_control_members?user_type=service_account"
         assert self.client.get(url).json()["results"] == []
         self._org_membership(OrganizationMembership.Level.ADMIN)
         self._put_project_access_control(
@@ -2288,7 +2303,7 @@ class TestAccessControlMembersEndpoint(BaseAccessControlTest):
         )
         self.client.logout()
         res = self.client.get(
-            "/api/projects/@current/access_control_service_accounts",
+            "/api/projects/@current/access_control_members?user_type=service_account",
             headers={"authorization": f"Bearer {key_value}"},
         )
         assert res.status_code == expected_status, res.json()
@@ -2518,7 +2533,7 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
             ("role_objects", "access_control_role_objects", "role_id"),
             ("role_properties", "access_control_role_properties", "role_id"),
             ("members_list", "access_control_members", "member_id"),
-            ("service_accounts_list", "access_control_service_accounts", "member_id"),
+            ("service_accounts_list", "access_control_members?user_type=service_account", "member_id"),
             ("roles_list", "access_control_roles", "role_id"),
         ]
     )
@@ -2529,7 +2544,7 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
         other_role = Role.objects.create(name="Other org role", organization=other_org)
 
         subject_id = other_membership.id if param == "member_id" else other_role.id
-        res = self.client.get(f"/api/projects/@current/{endpoint}?{param}={subject_id}")
+        res = self.client.get(f"/api/projects/@current/{endpoint}{'&' if '?' in endpoint else '?'}{param}={subject_id}")
         assert res.status_code == status.HTTP_404_NOT_FOUND, res.json()
 
     @parameterized.expand(
@@ -3407,7 +3422,7 @@ class TestAccessControlManagedByTerraform(BaseAccessControlTest):
             ("access_control_defaults",),
             ("access_control_roles",),
             ("access_control_members",),
-            ("access_control_service_accounts",),
+            ("access_control_members?user_type=service_account",),
         ]
     )
     def test_payloads_turn_off_editing_for_everyone_but_the_terraform_account(self, action: str) -> None:

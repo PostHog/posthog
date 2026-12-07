@@ -73,7 +73,6 @@ from .serializers import (
     AccessControlRoleRuleRequestSerializer,
     AccessControlRolesResponseSerializer,
     AccessControlRuleRequestSerializer,
-    AccessControlServiceAccountsResponseSerializer,
     AccessControlStoredRuleSerializer,
 )
 from .views import check_can_write_property_rules, check_can_write_role_rule
@@ -151,7 +150,6 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
             "access_control_defaults",
             "access_control_roles",
             "access_control_members",
-            "access_control_service_accounts",
             "access_control_default_objects",
             "access_control_default_properties",
             "access_control_member_objects",
@@ -315,7 +313,7 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
         return Response(AccessControlRolesResponseSerializer(payload).data)
 
     @extend_schema(
-        description="List members and their project and product permissions. Excludes service accounts. "
+        description="List members and their project and product permissions, including service accounts. "
         "Includes assigned permissions, effective access levels, and inherited access.",
         parameters=[
             OpenApiParameter(
@@ -324,47 +322,36 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
                 location=OpenApiParameter.QUERY,
                 required=False,
                 description="Filter by organization membership ID.",
-            )
+            ),
+            OpenApiParameter(
+                name="user_type",
+                type=OpenApiTypes.STR,
+                enum=[UserType.HUMAN, UserType.SERVICE_ACCOUNT],
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Filter by account type. Omit to include humans and service accounts.",
+            ),
         ],
         responses={200: AccessControlMembersResponseSerializer},
         extensions=_SCHEMA_EXTENSIONS,
     )
     @action(methods=["GET"], detail=True, url_path="access_control_members")
     def access_control_members(self, request: Request, *args: object, **kwargs: object) -> Response:
-        return Response(AccessControlMembersResponseSerializer(self._account_access(request, UserType.HUMAN)).data)
+        user_type = request.query_params.get("user_type")
+        if user_type is not None and user_type not in (UserType.HUMAN, UserType.SERVICE_ACCOUNT):
+            raise exceptions.ValidationError({"user_type": "Expected human or service_account."})
 
-    @extend_schema(
-        description="List service accounts and their project and product permissions. "
-        "Includes assigned permissions, effective access levels, and inherited access.",
-        parameters=[
-            OpenApiParameter(
-                name="member_id",
-                type=OpenApiTypes.UUID,
-                location=OpenApiParameter.QUERY,
-                required=False,
-                description="Filter by organization membership ID.",
-            )
-        ],
-        responses={200: AccessControlServiceAccountsResponseSerializer},
-        extensions=_SCHEMA_EXTENSIONS,
-    )
-    @action(methods=["GET"], detail=True, url_path="access_control_service_accounts")
-    def access_control_service_accounts(self, request: Request, *args: object, **kwargs: object) -> Response:
-        return Response(
-            AccessControlServiceAccountsResponseSerializer(self._account_access(request, UserType.SERVICE_ACCOUNT)).data
-        )
-
-    def _account_access(self, request: Request, user_type: UserType) -> dict[str, Any]:
         team = cast(Team, self.team)  # type: ignore
         user_access_control = cast(UserAccessControl, self.user_access_control)  # type: ignore
 
         memberships = (
-            OrganizationMembership.objects.filter(
-                organization=team.organization, user__is_active=True, user__type=user_type
-            )
+            OrganizationMembership.objects.filter(organization=team.organization, user__is_active=True)
             .select_related("user")
             .prefetch_related(Prefetch("role_memberships", queryset=RoleMembership.objects.valid_for_authorization()))
         )
+        if user_type is not None:
+            memberships = memberships.filter(user__type=user_type)
+
         # An optional member_id narrows the walk to one member, so the detail panel doesn't pay for the whole list
         if request.query_params.get("member_id"):
             memberships = memberships.filter(id=self._get_membership(request, team).id)
@@ -421,7 +408,7 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
             "can_edit": can_edit,
             "results": results,
         }
-        return payload
+        return Response(AccessControlMembersResponseSerializer(payload).data)
 
     def _get_membership(self, request: Request, team: Team) -> OrganizationMembership:
         member_id = request.query_params.get("member_id")

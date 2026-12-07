@@ -1395,7 +1395,7 @@ export interface AccessControlMembersResponseApi {
     available_resource_levels: string[]
     /** Whether the caller may change access rules in this project. */
     can_edit: boolean
-    /** One entry per member. Excludes service accounts. */
+    /** One entry per member, including service accounts. */
     results: AccessControlMemberAccessApi[]
 }
 
@@ -1505,17 +1505,6 @@ export interface AccessControlRolesResponseApi {
     can_edit: boolean
     /** One entry per role in the organization. */
     results: AccessControlRoleAccessApi[]
-}
-
-export interface AccessControlServiceAccountsResponseApi {
-    /** The project access levels, lowest first. */
-    available_project_levels: string[]
-    /** The resource access levels, lowest first. */
-    available_resource_levels: string[]
-    /** Whether the caller may change access rules in this project. */
-    can_edit: boolean
-    /** One entry per service account. */
-    results: AccessControlMemberAccessApi[]
 }
 
 /**
@@ -1782,7 +1771,19 @@ export type OrganizationsProjectsAccessControlMembersRetrieveParams = {
      * Filter by organization membership ID.
      */
     member_id?: string
+    /**
+     * Filter by account type. Omit to include humans and service accounts.
+     */
+    user_type?: OrganizationsProjectsAccessControlMembersRetrieveUserType
 }
+
+export type OrganizationsProjectsAccessControlMembersRetrieveUserType =
+    (typeof OrganizationsProjectsAccessControlMembersRetrieveUserType)[keyof typeof OrganizationsProjectsAccessControlMembersRetrieveUserType]
+
+export const OrganizationsProjectsAccessControlMembersRetrieveUserType = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
 
 export type OrganizationsProjectsAccessControlRoleObjectsRetrieveParams = {
     /**
@@ -1803,13 +1804,6 @@ export type OrganizationsProjectsAccessControlRolesRetrieveParams = {
      * Narrow the list to one role.
      */
     role_id?: string
-}
-
-export type OrganizationsProjectsAccessControlServiceAccountsRetrieveParams = {
-    /**
-     * Filter by organization membership ID.
-     */
-    member_id?: string
 }
 
 export type PropertyAccessControlsRetrieveParams = {
