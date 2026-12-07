@@ -1,5 +1,7 @@
 import type { AEOPromptSetRankingsApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import { daysFromFirstData } from './visibilityChart'
+
 export interface RankingsChartSeries {
     domain: string
     label: string
@@ -11,6 +13,8 @@ export interface RankingsChartSeries {
 export interface RankingsChart {
     labels: string[]
     series: RankingsChartSeries[]
+    /** False when no brand has a value on any day, so there is no line to draw. */
+    hasData: boolean
 }
 
 /** One line per brand over every day of the window, in the order of the brands table. A day without answers is NaN, so the line breaks instead of dropping to 0. */
@@ -27,13 +31,19 @@ export function rankingsChart(rankings: AEOPromptSetRankingsApi): RankingsChart 
     const colorOrder = [...rankings.brands]
         .sort((a, b) => Number(b.is_target) - Number(a.is_target) || a.domain.localeCompare(b.domain))
         .map((brand) => brand.domain)
+    const series = rankings.brands.map((brand) => ({
+        domain: brand.domain,
+        label: brand.domain,
+        colorIndex: colorOrder.indexOf(brand.domain),
+        data: labels.map((date) => visibility.get(`${brand.domain}|${date}`) ?? NaN),
+    }))
+    const days = daysFromFirstData(
+        labels.length,
+        series.map(({ data }) => data)
+    )
     return {
-        labels,
-        series: rankings.brands.map((brand) => ({
-            domain: brand.domain,
-            label: brand.domain,
-            colorIndex: colorOrder.indexOf(brand.domain),
-            data: labels.map((date) => visibility.get(`${brand.domain}|${date}`) ?? NaN),
-        })),
+        labels: days.map((index) => labels[index]),
+        series: series.map((line) => ({ ...line, data: days.map((index) => line.data[index]) })),
+        hasData: series.some(({ data }) => data.some(Number.isFinite)),
     }
 }

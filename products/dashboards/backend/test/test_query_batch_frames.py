@@ -11,7 +11,16 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from posthog.schema import BreakdownFilter, EventsNode, EventsQuery, HogQLQuery, IntervalType, TrendsFilter, TrendsQuery
+from posthog.schema import (
+    BreakdownFilter,
+    ChartDisplayType,
+    EventsNode,
+    EventsQuery,
+    HogQLQuery,
+    IntervalType,
+    TrendsFilter,
+    TrendsQuery,
+)
 
 from posthog.hogql_queries.query_runner import ExecutionMode, get_query_runner
 
@@ -129,15 +138,23 @@ class TestFramesFromRealRunners(ClickhouseTestMixin, APIBaseTest):
 class TestFrameConverters(SimpleTestCase):
     # Rows in the shape TrendsQueryRunner returns, as in PR #138426's frames tests. A dashboards test may not run
     # another product's runner.
-    @parameterized.expand([("UTC", "2026-09-12T00:00:00+00:00"), ("America/New_York", "2026-09-12T00:00:00-04:00")])
-    def test_trends_line_is_one_frame_on_the_project_wall_clock(self, timezone: str, first_day: str) -> None:
+    @parameterized.expand(
+        [
+            ("UTC", "2026-09-12T00:00:00+00:00", None),
+            ("America/New_York", "2026-09-12T00:00:00-04:00", None),
+            ("UTC", "2026-09-12T00:00:00+00:00", ChartDisplayType.METRIC),
+        ]
+    )
+    def test_trends_line_is_one_frame_on_the_project_wall_clock(
+        self, timezone: str, first_day: str, display: ChartDisplayType | None
+    ) -> None:
         days = [f"2026-09-{day}" for day in range(12, 20)]
         result = {
-            "results": [{"label": "$pageview", "order": 0, "days": days, "data": [0, 0, 0, 0, 0, 0, 1, 2]}],
+            "results": [{"label": "$pageview", "order": 0, "days": days, "data": [0, 0, 0, 0, 0, 0, 1, 2], "count": 2}],
             "timezone": timezone,
             "resolved_date_range": {"date_from": first_day, "date_to": "2026-09-19T23:59:59" + first_day[-6:]},
         }
-        query = TrendsQuery(series=[EventsNode(event="$pageview")])
+        query = TrendsQuery(series=[EventsNode(event="$pageview")], trendsFilter=TrendsFilter(display=display))
 
         frames = frames_for(QueryBatchLanguage.QUERY, query.model_dump(), result)
 
@@ -145,6 +162,7 @@ class TestFrameConverters(SimpleTestCase):
         assert _shape(frames) == [("$pageview", {"series_index": "0"}, [times, [0, 0, 0, 0, 0, 0, 1, 2]])]
         assert frames is not None
         assert (frames[0]["meta"]["interval"], frames[0]["meta"]["end"]) == ("day", times[-1])
+        assert frames[0]["meta"].get("total") == (2 if display == ChartDisplayType.METRIC else None)
 
     @parameterized.expand(
         [
@@ -433,8 +451,26 @@ class TestFrameConverters(SimpleTestCase):
             (
                 "trends_pie_by_breakdown",
                 [
-                    ("Safari", {"series_index": "0", "breakdown_value": "Safari"}, [[3]]),
-                    ("Chrome", {"series_index": "0", "breakdown_value": "Chrome"}, [[2]]),
+                    (
+                        "Safari",
+                        {
+                            "series_index": "0",
+                            "breakdown_value": "Safari",
+                            "breakdown": "$browser",
+                            "breakdown_type": "event",
+                        },
+                        [[3]],
+                    ),
+                    (
+                        "Chrome",
+                        {
+                            "series_index": "0",
+                            "breakdown_value": "Chrome",
+                            "breakdown": "$browser",
+                            "breakdown_type": "event",
+                        },
+                        [[2]],
+                    ),
                 ],
             ),
             (
@@ -536,7 +572,7 @@ class TestFrameConverters(SimpleTestCase):
             ("time to convert (previous)", {}, [[60, 120], [2, 0]]),
         ]
 
-    @parameterized.expand([("Metric",), ("CalendarHeatmap",), ("BoxPlot",), ("SlopeGraph",)])
+    @parameterized.expand([("CalendarHeatmap",), ("BoxPlot",), ("SlopeGraph",)])
     def test_trends_displays_without_an_aggregate_keep_the_raw_result(self, display: str) -> None:
         query = {
             "kind": "TrendsQuery",
@@ -560,6 +596,51 @@ class TestFrameConverters(SimpleTestCase):
         frames = frames_for(QueryBatchLanguage.QUERY, {"kind": "RetentionQuery"}, {"results": rows})
 
         assert [frame["fields"][1]["values"] for frame in (frames or [])] == [[7.5], [2.0]]
+
+    @parameterized.expand(
+        [
+            (
+                "days",
+                "Day",
+                "2026-09-20T12:00:00Z",
+                ["2026-09-18T00:00:00Z", "2026-09-19T00:00:00Z", "2026-09-20T00:00:00Z"],
+                [[4, 4, 4], [3, 3, None], [2, None, None]],
+            ),
+            (
+                "calendar_months",
+                "Month",
+                "2026-03-01T00:00:00Z",
+                ["2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z", "2026-03-01T00:00:00Z"],
+                [[4, 4, 4], [3, 3, None], [2, None, None]],
+            ),
+            (
+                "hours",
+                "Hour",
+                "2026-09-20T01:30:00Z",
+                ["2026-09-20T00:00:00Z", "2026-09-20T01:00:00Z", "2026-09-20T02:00:00Z"],
+                [[4, 4, None], [3, None, None], [None, None, None]],
+            ),
+        ]
+    )
+    def test_retention_periods_that_have_not_started_are_null(
+        self, _name: str, period: str, now: str, cohort_dates: list[str], expected_rows: list[list[int | None]]
+    ) -> None:
+        rows = [
+            {
+                "date": date,
+                "breakdown_value": None,
+                "values": [{"count": size, "label": f"{period} {index}"} for index in range(3)],
+            }
+            for date, size in zip(cohort_dates, (4, 3, 2))
+        ]
+        query = {"kind": "RetentionQuery", "retentionFilter": {"period": period}}
+
+        with time_machine.travel(dt.datetime.fromisoformat(now), tick=False):
+            [frame] = frames_for(QueryBatchLanguage.QUERY, query, {"results": rows}, timezone="UTC") or []
+
+        periods = [field["values"] for field in frame["fields"][1:]]
+        assert [list(row) for row in zip(*periods)] == expected_rows
+        assert frame["meta"]["interval"] == period.lower()
 
     @parameterized.expand(
         [

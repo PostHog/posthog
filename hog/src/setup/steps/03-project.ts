@@ -8,8 +8,7 @@ import { completed, runNext, type SetupRun, type Step } from '../setup-run'
 import { SETUP_COMMAND } from '../state'
 
 // A failed intent only costs PostHog a hint about what to show first, so it warns and setup goes on.
-async function recordIntents(run: SetupRun): Promise<void> {
-    const products = run.state?.products ?? []
+export async function recordIntents(run: SetupRun, products: readonly ProductId[]): Promise<void> {
     if (products.length === 0) {
         return
     }
@@ -42,11 +41,12 @@ const ENABLEMENT: Partial<Record<ProductId, string>> = {
 const EnablementSchema = z.object({ results: z.record(z.string(), z.string()) })
 
 // Picking session replay means recording sessions, so setup turns it on rather than leave it to the
-// agent. A failure only warns: the agent can still turn it on with `hog api`.
-async function enableProducts(run: SetupRun): Promise<void> {
-    const picked = (run.state?.products ?? []).filter((id) => ENABLEMENT[id] !== undefined)
+// agent. A failure only warns: the agent can still turn it on with `hog api`. Returns the products
+// hog couldn't turn on.
+export async function enableProducts(run: SetupRun, products: readonly ProductId[]): Promise<ProductId[]> {
+    const picked = products.filter((id) => ENABLEMENT[id] !== undefined)
     if (picked.length === 0) {
-        return
+        return []
     }
 
     try {
@@ -58,9 +58,11 @@ async function enableProducts(run: SetupRun): Promise<void> {
             EnablementSchema
         )
         run.context.enabled = picked.map(productLabel)
+        return []
     } catch (error) {
         const reason = failureText(error, run.ctx.mode.isCI)
         run.context.warnings.push(`hog couldn't turn on ${picked.map(productLabel).join(' and ')}: ${reason}`)
+        return picked
     }
 }
 
@@ -97,8 +99,9 @@ export const project: Step = {
             run.ctx.reload()
         }
 
-        await recordIntents(run)
-        await enableProducts(run)
+        const products = run.state?.products ?? []
+        await recordIntents(run, products)
+        await enableProducts(run, products)
         await run.complete('project')
 
         return undefined

@@ -10,6 +10,7 @@ import {
     groupScoutRuns,
     liveLaneRun,
     mostRecentEmittedRuns,
+    oldestRun,
     runMatchesFilter,
     runResponseCoversFleet,
     runStripEmptyLabel,
@@ -46,6 +47,7 @@ function makeRun(overrides: Partial<SignalScoutRunSummary> = {}): SignalScoutRun
         summary_lead: '',
         emitted_count: 0,
         emitted_finding_ids: [],
+        sent_message_count: 0,
         emitted_report_ids: [],
         edited_report_ids: [],
         ...overrides,
@@ -128,6 +130,20 @@ describe('scoutRunsWindow report channel', () => {
             const run = makeRun()
             expect(runMatchesFilter(run, 'quiet')).toBe(true)
             expect(runMatchesFilter(run, 'emitted')).toBe(false)
+        })
+    })
+
+    describe('oldestRun', () => {
+        it.each([
+            ['the earliest created_at', [makeRun({ run_id: 'a', created_at: '2026-06-27T20:00:00Z' })], 'a'],
+            ['the smaller run_id on a shared created_at', [makeRun({ run_id: 'a' }), makeRun({ run_id: 'c' })], 'a'],
+        ])('picks %s', (_, extra, expected) => {
+            const runs = [makeRun({ run_id: 'b' }), ...extra]
+            expect(oldestRun(runs)?.run_id).toBe(expected)
+        })
+
+        it('returns null for no runs', () => {
+            expect(oldestRun([])).toBeNull()
         })
     })
 
@@ -276,15 +292,17 @@ describe('scoutRunsWindow report channel', () => {
         it('dedupes report ids across runs into the authored/edited sets', () => {
             const skill = 'signals-scout-dev-report-probe'
             const runs = [
-                makeRun({ run_id: 'run-1', skill_name: skill, emitted_report_ids: ['r-1'] }),
+                makeRun({ run_id: 'run-1', skill_name: skill, emitted_report_ids: ['r-1'], sent_message_count: 2 }),
                 // The same report is edited by a later run — must not double-count, and stays distinct
                 // from the authored set.
-                makeRun({ run_id: 'run-2', skill_name: skill, edited_report_ids: ['r-1'] }),
+                makeRun({ run_id: 'run-2', skill_name: skill, edited_report_ids: ['r-1'], sent_message_count: 1 }),
                 makeRun({ run_id: 'run-3', skill_name: skill, edited_report_ids: ['r-2'] }),
             ]
             const rollup = computeScoutRollups(runs).get(skill)!
             expect([...rollup.authoredReportIds]).toEqual(['r-1'])
             expect([...rollup.editedReportIds].sort()).toEqual(['r-1', 'r-2'])
+            // Messages are sends, not distinct reports, so every run's count adds up.
+            expect(rollup.sentMessageCount).toEqual(3)
         })
     })
 

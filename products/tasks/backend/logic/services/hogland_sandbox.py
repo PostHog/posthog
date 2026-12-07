@@ -471,7 +471,7 @@ class HoglandSandbox(AgentServerLaunchMixin):
             cause=NotImplementedError("hogland resume snapshots"),
         )
 
-    def create_directory_snapshot(self, path: str) -> str:
+    def create_directory_snapshot(self, path: str, *, ttl_seconds: int) -> str:
         raise SnapshotCreationError(
             "Resume snapshots are not supported on the hogland backend yet",
             {"sandbox_id": self.id, "path": path},

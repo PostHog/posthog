@@ -32,6 +32,7 @@ from rest_framework import status
 from social_django.models import UserSocialAuth
 
 from posthog.api.email_verification import email_verification_code_verifier
+from posthog.api.notification_settings import MAX_MESSAGING_FAILURE_PROJECTS, MAX_PIPELINE_NOTIFICATIONS
 from posthog.api.oauth.toolbar_service import ToolbarOAuthState, build_toolbar_oauth_state, new_state_nonce
 from posthog.api.test.test_code_based_verification import workflows_refuses_the_recipient
 from posthog.api.user import MAX_PRODUCT_INTROS_SEEN, UserSerializer
@@ -41,7 +42,6 @@ from posthog.helpers.two_factor_session import CodeBasedVerificationTokenGenerat
 from posthog.models import Team, User
 from posthog.models.id_jag_identity import IdJagIdentity
 from posthog.models.identity_provider_config import IdentityProviderConfig
-from posthog.models.instance_setting import set_instance_setting
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthGrant, OAuthRefreshToken
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
@@ -117,6 +117,7 @@ class TestUserAPI(APIBaseTest):
         response_data = response.json()
 
         self.assertEqual(response_data["uuid"], str(self.user.uuid))
+        self.assertEqual(response_data["type"], UserType.HUMAN)
         self.assertEqual(response_data["distinct_id"], self.user.distinct_id)
         self.assertEqual(response_data["first_name"], self.user.first_name)
         self.assertEqual(response_data["email"], self.user.email)
@@ -315,13 +316,35 @@ class TestUserAPI(APIBaseTest):
         self.user.refresh_from_db()
         self.assertEqual(self.user.ui_configuration, configuration_before)
 
-    def test_users_me_includes_active_realtime_notification_types(self):
+    @parameterized.expand(
+        [
+            ("flag_on", True, [], True),
+            ("flag_off", False, [], False),
+            ("definitions_unloaded", True, None, False),
+        ]
+    )
+    def test_users_me_includes_active_realtime_notification_types(
+        self, _name: str, failure_notices: bool, definitions: list | None, expected: bool
+    ) -> None:
+        def evaluate(key: str, *args, only_evaluate_locally: bool = False, **kwargs) -> bool:
+            if key != "messaging-failure-notices":
+                return False
+            if definitions is None:
+                raise AssertionError("@me must not call feature_enabled before local flag definitions are loaded")
+            if not only_evaluate_locally:
+                raise AssertionError("@me must not wait on a remote flag request")
+            return failure_notices
+
         self.client.force_login(self.user)
-        response = self.client.get("/api/users/@me/")
+        with (
+            patch("posthoganalytics.feature_flag_definitions", return_value=definitions),
+            patch("posthoganalytics.feature_enabled", side_effect=evaluate),
+        ):
+            response = self.client.get("/api/users/@me/")
         assert response.status_code == 200
-        body = response.json()
-        assert "active_realtime_notification_types" in body
-        assert "comment_mention" in body["active_realtime_notification_types"]
+        types = response.json()["active_realtime_notification_types"]
+        assert "comment_mention" in types
+        assert ("messaging_workflow_failing" in types) is expected
 
     def _provision_organization(self, provisioned_by: ProvisionedBy | None = "organization") -> None:
         if provisioned_by == "organization":
@@ -521,6 +544,113 @@ class TestUserAPI(APIBaseTest):
         assert me.status_code == 200, me.content
         assert me.json()["team"]["id"] == self.team.id
         assert [team["id"] for team in me.json()["organization"]["teams"]] == [self.team.id]
+
+    @parameterized.expand(
+        [
+            ("email", lambda team_id: {"messaging_failures_disabled": {team_id: True}}),
+            ("email_to_an_environment", lambda team_id: {"messaging_failures_disabled": {team_id: True}}),
+            (
+                "bell",
+                lambda team_id: {"realtime_notifications_disabled": {"messaging_workflow_failing": {team_id: True}}},
+            ),
+        ]
+    )
+    def test_team_scoped_key_cannot_mute_workflow_failures_of_another_project(self, name, mute) -> None:
+        sibling_project = Team.objects.create(organization=self.organization, name="Sibling")
+        sibling_team = (
+            Team.objects.create(
+                organization=self.organization,
+                project=sibling_project.project,
+                parent_team=sibling_project,
+                name="Sibling staging",
+            )
+            if name == "email_to_an_environment"
+            else sibling_project
+        )
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        own = self.client.patch("/api/users/@me/", {"notification_settings": mute(str(self.team.id))}, format="json")
+        self.user.refresh_from_db()
+        after_own = self.user.partial_notification_settings
+        sibling = self.client.patch(
+            "/api/users/@me/", {"notification_settings": mute(str(sibling_team.id))}, format="json"
+        )
+
+        assert own.status_code == 200, own.content
+        assert sibling.status_code == 403, sibling.content
+        self.user.refresh_from_db()
+        assert self.user.partial_notification_settings == after_own
+
+    def test_member_api_key_cannot_mute_workflow_failures_when_org_disables_member_keys(self) -> None:
+        self.organization.available_product_features = [
+            {
+                "key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
+                "name": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
+            }
+        ]
+        self.organization.members_can_use_personal_api_keys = False
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(self.team.id): True}}},
+            format="json",
+        )
+
+        assert response.status_code == 403, response.content
+
+    def test_scoped_key_checks_failure_notice_type_on_scoped_team_not_out_of_scope_current_team(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        self.user.current_team = other_team
+        self.user.save()
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        with patch(
+            "products.workflows.backend.facade.api.messaging_failure_notices_enabled",
+            side_effect=lambda team, **_kwargs: team.id == other_team.id,
+        ):
+            response = self.client.get("/api/users/@me/")
+        assert response.status_code == 200, response.content
+        assert "messaging_workflow_failing" not in response.json()["active_realtime_notification_types"]
+
+        with patch(
+            "products.workflows.backend.facade.api.messaging_failure_notices_enabled",
+            side_effect=lambda team, **_kwargs: team.id == self.team.id,
+        ):
+            response = self.client.get("/api/users/@me/")
+        assert response.status_code == 200, response.content
+        assert "messaging_workflow_failing" in response.json()["active_realtime_notification_types"]
+
+    def test_environment_scoped_key_cannot_mute_project_with_unscoped_sibling_environment(self) -> None:
+        Team.objects.create(
+            organization=self.organization, project=self.project, parent_team=self.team, name="Sibling staging"
+        )
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(self.team.project_id): True}}},
+            format="json",
+        )
+
+        assert response.status_code == 403, response.content
+
+    def test_scoped_key_ignores_noop_clear_of_unmuted_other_project(self) -> None:
+        sibling_team = Team.objects.create(organization=self.organization, name="Sibling")
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(sibling_team.id): False}}},
+            format="json",
+        )
+
+        assert response.status_code == 200, response.content
+        self.user.refresh_from_db()
+        assert (self.user.partial_notification_settings or {}).get("messaging_failures_disabled") == {}
 
     def test_switching_organization_with_a_team_scoped_key_picks_a_scoped_project(self) -> None:
         other_organization, _, first_team = Organization.objects.bootstrap(self.user)
@@ -2484,7 +2614,7 @@ class TestUserAPI(APIBaseTest):
         self.maxDiff = None
         assert (
             unquote(locationHeader)
-            == 'http://127.0.0.1:8010#__posthog={"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": null, "productTourId": null, "userIntent": "add-action", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}'
+            == 'http://127.0.0.1:8010#__posthog={"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": null, "userIntent": "add-action", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}'
         )
 
     def test_generate_params_for_user_to_load_toolbar(self):
@@ -2497,7 +2627,7 @@ class TestUserAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert (
             unquote(response.json()["toolbarParams"])
-            == '{"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": null, "productTourId": null, "userIntent": "add-action", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}'
+            == '{"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": null, "userIntent": "add-action", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}'
         )
 
     def test_generate_only_param_can_be_falsy(self):
@@ -2522,7 +2652,7 @@ class TestUserAPI(APIBaseTest):
         self.maxDiff = None
         self.assertEqual(
             unquote(locationHeader),
-            'http://127.0.0.1:8010#__posthog={"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": "12", "productTourId": null, "userIntent": "edit-experiment", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}',
+            'http://127.0.0.1:8010#__posthog={"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": "12", "userIntent": "edit-experiment", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}',
         )
 
     def test_redirect_only_to_allowed_urls(self):
@@ -2753,6 +2883,7 @@ class TestUserAPI(APIBaseTest):
             "uuid": str(uuid.uuid4()),
             "distinct_id": "distinct_id",
             "pending_email": "changed@example.com",
+            "type": UserType.SERVICE_ACCOUNT,
             "is_email_verified": True,
         }
 
@@ -2895,23 +3026,70 @@ class TestUserAPI(APIBaseTest):
             },
         )
 
-    def test_notification_settings_project_settings_are_merged_not_replaced(self):
+    @parameterized.expand([("project_weekly_digest_disabled",), ("messaging_failures_disabled",)])
+    def test_notification_settings_project_settings_are_merged_not_replaced(self, key):
         # First update
-        response = self.client.patch(
-            "/api/users/@me/", {"notification_settings": {"project_weekly_digest_disabled": {123: True}}}
-        )
+        response = self.client.patch("/api/users/@me/", {"notification_settings": {key: {123: True}}})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         # Second update with different project
-        response = self.client.patch(
-            "/api/users/@me/", {"notification_settings": {"project_weekly_digest_disabled": {456: True}}}
-        )
+        response = self.client.patch("/api/users/@me/", {"notification_settings": {key: {456: True}}})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         response_data = response.json()
-        self.assertEqual(
-            response_data["notification_settings"]["project_weekly_digest_disabled"], {"123": True, "456": True}
+        self.assertEqual(response_data["notification_settings"][key], {"123": True, "456": True})
+
+    @parameterized.expand(
+        [
+            ("namespaced", "hog_flow:1"),
+            ("leading_zero", "00123"),
+            ("superscript_digit", "\u00b2"),
+            ("past_the_int_conversion_limit", "9" * 5000),
+            ("above_bigint_max", str(2**63)),
+        ]
+    )
+    def test_messaging_failures_disabled_rejects_keys_that_are_not_project_ids(self, _name, key):
+        for payload in (
+            {"messaging_failures_disabled": {key: True}},
+            {"realtime_notifications_disabled": {"messaging_workflow_failing": {key: True}}},
+        ):
+            response = self.client.patch("/api/users/@me/", {"notification_settings": payload}, format="json")
+
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.json()["code"], "invalid_input")
+
+    @parameterized.expand(
+        [
+            ("email", lambda entries: {"messaging_failures_disabled": entries}),
+            ("bell", lambda entries: {"realtime_notifications_disabled": {"messaging_workflow_failing": entries}}),
+        ]
+    )
+    def test_workflow_mute_maps_reject_oversized_incoming_payloads(self, _name, build_payload):
+        entries = {str(i + 1): False for i in range(MAX_MESSAGING_FAILURE_PROJECTS + 1)}
+
+        response = self.client.patch(
+            "/api/users/@me/", {"notification_settings": build_payload(entries)}, format="json"
         )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "invalid_input")
+
+    def test_unmuting_a_project_frees_a_slot_in_the_failure_mute_map(self):
+        self.user.partial_notification_settings = {
+            "messaging_failures_disabled": {str(i + 1): True for i in range(MAX_MESSAGING_FAILURE_PROJECTS)}
+        }
+        self.user.save()
+        newcomer = str(MAX_MESSAGING_FAILURE_PROJECTS + 1)
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {"1": False, newcomer: True}}},
+            format="json",
+        )
+
+        assert response.status_code == 200, response.content
+        stored = response.json()["notification_settings"]["messaging_failures_disabled"]
+        assert "1" not in stored and stored[newcomer] is True
 
     def test_notification_settings_organization_member_join_settings_are_merged_not_replaced(self):
         # First update
@@ -3096,16 +3274,25 @@ class TestUserAPI(APIBaseTest):
             )
             self.assertEqual(response.status_code, status.HTTP_200_OK, f"key {good_key!r} was rejected")
 
-    def test_pipeline_notifications_caps_total_entries(self):
-        from posthog.api.notification_settings import MAX_PIPELINE_NOTIFICATIONS
-
-        too_many = {f"hog_function:fake-{i}": True for i in range(MAX_PIPELINE_NOTIFICATIONS + 1)}
+    @parameterized.expand(
+        [
+            ("pipeline_notifications_disabled", MAX_PIPELINE_NOTIFICATIONS, "hog_function:fake-{}", "more than"),
+            (
+                "messaging_failures_disabled",
+                MAX_MESSAGING_FAILURE_PROJECTS,
+                "{}",
+                "You can turn off messaging failure emails for at most 1,000 projects.",
+            ),
+        ]
+    )
+    def test_notification_maps_cap_total_entries(self, key, cap, key_format, expected_detail):
+        too_many = {key_format.format(i + 1): True for i in range(cap + 1)}
         response = self.client.patch(
             "/api/users/@me/",
-            {"notification_settings": {"pipeline_notifications_disabled": too_many}},
+            {"notification_settings": {key: too_many}},
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("more than", response.json()["detail"])
+        self.assertIn(expected_detail, response.json()["detail"])
 
     def test_invalid_notification_settings_returns_error(self):
         response = self.client.patch("/api/users/@me/", {"notification_settings": {"invalid_key": True}})
@@ -3677,7 +3864,7 @@ class TestEmailVerificationAPI(APIBaseTest):
         cache.clear()
         super().setUp()
 
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         self.other_user = self._create_user("otheruser@posthog.com", password="12345678")
         assert not self.other_user.is_email_verified
@@ -3696,7 +3883,7 @@ class TestEmailVerificationAPI(APIBaseTest):
 
     @patch("posthoganalytics.capture")
     def test_user_can_request_verification_email(self, mock_capture):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, SITE_URL="https://my.posthog.net"):
             response = self.client.post(f"/api/users/request_email_verification/", {"uuid": self.user.uuid})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -3743,7 +3930,7 @@ class TestEmailVerificationAPI(APIBaseTest):
         self.assertEqual(mock_capture.call_count, 2)
 
     def test_cant_verify_if_email_is_not_configured(self):
-        set_instance_setting("EMAIL_HOST", "")
+        self.enterContext(override_settings(EMAIL_HOST=""))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True):
             response = self.client.post(f"/api/users/request_email_verification/", {"uuid": self.user.uuid})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -3758,7 +3945,7 @@ class TestEmailVerificationAPI(APIBaseTest):
         )
 
     def test_cant_verify_more_than_six_times(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         for i in range(7):
             with self.settings(CELERY_TASK_ALWAYS_EAGER=True, SITE_URL="https://my.posthog.net"):
@@ -3871,7 +4058,7 @@ class TestEmailVerificationAPI(APIBaseTest):
     def test_can_request_verification_for_pending_email_change(self):
         # An already-verified user who initiated an email change still needs to
         # verify the new address, so re-requesting the code must work.
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         self.user.is_email_verified = True
         self.user.pending_email = "new-address@posthog.com"
         self.user.save()
@@ -3889,7 +4076,7 @@ class TestEmailVerificationCodeAPI(APIBaseTest):
     def setUp(self):
         cache.clear()
         super().setUp()
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         email_verification_code_verifier.invalidate(self.user)
 
     def _request_code(self) -> str:

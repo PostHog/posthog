@@ -1,3 +1,5 @@
+import { dayjs } from 'lib/dayjs'
+
 import type { TransactionalEmailImpactApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import {
@@ -6,6 +8,7 @@ import {
     impactLift,
     impactSteps,
     stepBarPercents,
+    untaggedSensitiveSendsBefore,
     untrackedSendsNote,
 } from './impactSteps'
 
@@ -19,6 +22,7 @@ const impact: TransactionalEmailImpactApi = {
     clicks_untracked: 0,
     window_days: 7,
     sessions: null,
+    sessions_capped_at: null,
     link_tagging_enabled: true,
     after_click: { sends: 16, converted: 4 },
     without_click: { sends: 50, converted: 1 },
@@ -124,6 +128,107 @@ describe('impactSteps', () => {
         const steps = impactSteps({ ...impact, after_click: null, without_click: null }, null, 'off')
 
         expect(steps[5]).toMatchObject({ label: 'Converted', value: null, missing: 'Pick an event' })
+    })
+
+    it.each([
+        ['counts the sessions', { ...impact, sessions: 7 }, 'on', 7, undefined, 'From sends with link tracking on'],
+        [
+            'shows no sessions as zero',
+            { ...impact, sessions: 0 },
+            'on',
+            0,
+            undefined,
+            'From sends with link tracking on',
+        ],
+        [
+            'names the limit when the count is capped',
+            { ...impact, sessions: 7, sessions_capped_at: 10000 },
+            'on',
+            7,
+            undefined,
+            'From the latest 10,000 clicked sends',
+        ],
+        [
+            'reads an answer without the cap field as uncapped',
+            { ...impact, sessions: 7, sessions_capped_at: undefined } as unknown as TransactionalEmailImpactApi,
+            'on',
+            7,
+            undefined,
+            'From sends with link tracking on',
+        ],
+        [
+            'says why when the count is missing',
+            impact,
+            'on',
+            null,
+            "Couldn't count",
+            'Reload to try again. Counting sessions also needs access to query events.',
+        ],
+    ] as const)('shows the session step: %s', (_, data, linkTagging, value, missing, note) => {
+        const sessionStep = impactSteps(data, null, linkTagging)[4]
+
+        expect([sessionStep.value, sessionStep.missing, sessionStep.note]).toEqual([value, missing, note])
+    })
+
+    it.each([
+        [
+            'a sensitive template',
+            'every-send',
+            null,
+            "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends.",
+            /^This email protects sensitive data\. In a sensitive send, PostHog tags only links to your sending domain without a query\./,
+        ],
+        [
+            'a code email whose sends are sensitive unless a send says otherwise',
+            'by-default',
+            null,
+            "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends.",
+            /^Sends of this email are sensitive by default\. In a sensitive send, PostHog tags only links to your sending domain/,
+        ],
+        [
+            'a sensitive template over a period that starts before the tag',
+            'every-send',
+            'December 1, 2026',
+            "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends.",
+            /Sensitive sends started carrying the tag around December 1, 2026, so clicks on most earlier sends aren't counted\.$/,
+        ],
+    ] as const)(
+        'counts the sessions of %s and says which links it leaves out',
+        (_, sensitive, untaggedBefore, note, noteDetail) => {
+            const sessionStep = impactSteps({ ...impact, sessions: 7 }, null, 'on', sensitive, untaggedBefore)[4]
+
+            expect([sessionStep.value, sessionStep.missing, sessionStep.note]).toEqual([7, undefined, note])
+            expect(sessionStep.noteDetail).toMatch(noteDetail)
+        }
+    )
+
+    it.each([
+        [
+            'starts just before sensitive sends got the tag',
+            '2026-12-01T19:59:59Z',
+            dayjs.utc('2026-12-01T20:00:00Z').local().format('MMMM D, YYYY'),
+        ],
+        ['starts when sensitive sends got the tag', '2026-12-01T20:00:00Z', null],
+        ['starts after sensitive sends got the tag', '2026-12-08T12:00:00Z', null],
+    ])('names the tag date only when the period %s', (_, periodStart, date) => {
+        expect(untaggedSensitiveSendsBefore(dayjs.utc(periodStart))).toBe(date)
+    })
+
+    it.each([
+        [
+            'a sensitive template',
+            'every-send',
+            ' Track link clicks in the API tab turns click tracking on for its sends, and a code send can turn them on with tracking: true.',
+        ],
+        ['a sensitive code email', 'by-default', ' A send can count its clicks when it passes tracking: true.'],
+        ['any other email', 'none', ''],
+    ] as const)('says how to count the clicks of %s whose sends all had click tracking off', (_, sensitive, how) => {
+        const sessionStep = impactSteps({ ...impact, clicked: 0, clicks_untracked: 100 }, null, 'on', sensitive)[4]
+
+        expect([sessionStep.missing, sessionStep.missingDetail]).toEqual([
+            'Tracking off',
+            `Every send in this period went out with click tracking off, so PostHog couldn't record clicks.${how}`,
+        ])
     })
 
     it.each([

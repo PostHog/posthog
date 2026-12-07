@@ -7,7 +7,12 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.oauth import OAuthApplication
 from posthog.models.user import User
 
-from ee.api.agentic_provisioning.test.base import TEST_PARTNER_JWKS_URI, ProvisioningTestBase, provisioning_config
+from ee.api.agentic_provisioning.test.base import (
+    TEST_PARTNER_JWKS_URI,
+    ProvisioningTestBase,
+    provisioning_config,
+    use_lagging_redis_replica,
+)
 
 TOKEN_URL = "/api/agentic/oauth/token"
 
@@ -176,6 +181,10 @@ class TestE2EProvisioningFlow(ProvisioningTestBase):
         assert "/agentic/authorize?" in redirect_url
         consent_state = parse_qs(urlparse(redirect_url).query)["state"][0]
 
+        res = self.client.get(f"/api/agentic/authorize/pending/?state={consent_state}")
+        assert res.status_code == 200
+        assert res.json()["partner_name"] == "PKCE E2E Partner"
+
         # 3. User approves on the consent page (simulated via agentic_authorize_confirm)
         res = self._post_api("/api/agentic/authorize/confirm/", {"state": consent_state, "team_id": self.team.id})
         assert res.status_code == 200
@@ -201,3 +210,9 @@ class TestE2EProvisioningFlow(ProvisioningTestBase):
         assert res.status_code == 200
         assert res.json()["status"] == "complete"
         assert "api_key" in res.json()["complete"]["access_configuration"]
+
+
+class TestE2EProvisioningFlowWithLaggingRedisReplica(TestE2EProvisioningFlow):
+    def setUp(self) -> None:
+        super().setUp()
+        use_lagging_redis_replica(self, "ee.api.agentic_provisioning.region_proxy")

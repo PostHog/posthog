@@ -20,6 +20,7 @@ import type { ImportProviderOptionApi } from 'products/messaging/frontend/genera
 
 import { CustomerIOAutomationsImportItem } from './CustomerIOAutomationsImportItem'
 import { CSVImportProgress, customerIOImportLogic } from './customerIOImportLogic'
+import type { ImportSetupNextStep } from './ImportNextActions'
 import { providerImportLogic } from './providerImportLogic'
 import { ProviderImportPanel } from './ProviderImportPanel'
 
@@ -92,7 +93,7 @@ function StoredKeyField(): JSX.Element {
                     }
                 />
             </div>
-            <p className="text-sm text-muted">Safe to rerun, existing categories and users will be updated.</p>
+            <p className="text-sm text-muted">Safe to rerun. Your changes to categories are kept.</p>
         </>
     )
 }
@@ -479,7 +480,13 @@ type CustomerIOStep = 'step1' | 'step2' | 'step3' | 'step4'
 const STEPS_WITHOUT_CONTACTS: CustomerIOStep[] = ['step1', 'step2', 'step3', 'step4']
 const STEPS_WITH_CONTACTS: CustomerIOStep[] = ['step1', 'step3', 'step4']
 
-export function CustomerIOImportSteps({ provider }: { provider: ImportProviderOptionApi }): JSX.Element {
+export function CustomerIOImportSteps({
+    provider,
+    setupNextStep,
+}: {
+    provider: ImportProviderOptionApi
+    setupNextStep?: ImportSetupNextStep
+}): JSX.Element {
     const { stepCompletion, syncConfigLoading, syncConfig, latestImportRun } = useValues(customerIOImportLogic)
     const { showsAutomationImport } = useValues(providerImportLogic)
 
@@ -520,11 +527,7 @@ export function CustomerIOImportSteps({ provider }: { provider: ImportProviderOp
                         key: 'step1' as const,
                         header: (
                             <div className="flex items-center justify-between w-full">
-                                <span>
-                                    {offersContacts
-                                        ? `${stepNumber('step1')}. Import categories, opt-outs, suppressions & contacts`
-                                        : `${stepNumber('step1')}. Import categories, opt-outs & suppressions`}
-                                </span>
+                                <span>{stepNumber('step1')}. Import from your Customer.io account</span>
                                 <StepBadge status={stepCompletion.step1} />
                             </div>
                         ),
@@ -534,6 +537,7 @@ export function CustomerIOImportSteps({ provider }: { provider: ImportProviderOp
                                 storedKeyField={syncConfig?.app_integration_id != null ? <StoredKeyField /> : null}
                                 beforeForm={latestImportRun ? null : <LegacyImportResult />}
                                 apiKeyPlaceholder="Enter your App API key"
+                                setupNextStep={setupNextStep}
                             />
                         ),
                     },

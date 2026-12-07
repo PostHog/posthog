@@ -18,7 +18,16 @@ def _read_run_state(team_id: int, run_id: UUID) -> bytes:
     serialized = WizardRunSerializer(run).data
     state = {
         field: serialized[field]
-        for field in ("status", "stage", "error_code", "error_message", "updated_at", "started_at", "finished_at")
+        for field in (
+            "status",
+            "stage",
+            "error_code",
+            "error_message",
+            "updated_at",
+            "started_at",
+            "finished_at",
+            "app_selection",
+        )
     }
     state.update(WizardRunTaskListSerializer(run).data)
     return orjson.dumps(state)

@@ -23,6 +23,7 @@ import {
     EmailReplyBlockedReason,
     getEmailReplyBlockedReason,
     getImpersonationTicketContext,
+    shouldPollMessages,
     supportTicketSceneLogic,
 } from './supportTicketSceneLogic'
 
@@ -728,12 +729,26 @@ describe('supportTicketSceneLogic sendMessage with statusAfterSend', () => {
     const loadedTicket = (): Ticket => ({ ...makeTicket(), priority: 'medium', assignee: null }) as Ticket
 
     let serverTicket: Ticket
-    // The API answers with the assignee in a fuller shape than the request, as the real one does.
-    const patchServerTicket = (_projectId: string, _id: string, data: Partial<Ticket>): Promise<Ticket> => {
+    // The API answers with the assignee in a fuller shape than the request, as the real one does,
+    // and applies `tags_mode` to the tags it holds.
+    const patchServerTicket = (
+        _projectId: string,
+        _id: string,
+        { tags_mode, ...data }: Partial<Ticket> & { tags_mode?: string }
+    ): Promise<Ticket> => {
         const assignee = data.assignee
             ? ({ ...data.assignee, user: null, role: null } as unknown as TicketAssignee)
             : data.assignee
-        serverTicket = { ...serverTicket, ...data, ...('assignee' in data ? { assignee } : {}) }
+        const held = serverTicket.tags || []
+        const sent = data.tags
+        const tags = !sent
+            ? serverTicket.tags
+            : tags_mode === 'add'
+              ? [...held, ...sent.filter((tag) => !held.includes(tag))]
+              : tags_mode === 'remove'
+                ? held.filter((tag) => !sent.includes(tag))
+                : sent
+        serverTicket = { ...serverTicket, ...data, tags, ...('assignee' in data ? { assignee } : {}) }
         return Promise.resolve(serverTicket)
     }
 
@@ -853,6 +868,31 @@ describe('supportTicketSceneLogic sendMessage with statusAfterSend', () => {
         expect(logic.values.assignee).toEqual(teammateAssignee)
     })
 
+    // A workflow tagged the ticket after this page loaded it, so the page's list lacks that tag.
+    it("keeps a workflow's tag when this page adds one", async () => {
+        serverTicket = { ...serverTicket, tags: ['needs_triage'] }
+
+        await expectLogic(logic, () => {
+            logic.actions.setTags(['bug'])
+        }).toFinishAllListeners()
+
+        expect(ticketUpdateMock.mock.calls[0][2]).toEqual({ tags: ['bug'], tags_mode: 'add' })
+        expect(serverTicket.tags).toEqual(['needs_triage', 'bug'])
+        expect(logic.values.tags).toEqual(['needs_triage', 'bug'])
+    })
+
+    it("keeps a workflow's tag when this page removes one", async () => {
+        logic.actions.setTicket({ ...serverTicket, tags: ['bug'] })
+        serverTicket = { ...serverTicket, tags: ['bug', 'needs_triage'] }
+
+        await expectLogic(logic, () => {
+            logic.actions.setTags([])
+        }).toFinishAllListeners()
+
+        expect(ticketUpdateMock.mock.calls[0][2]).toEqual({ tags: ['bug'], tags_mode: 'remove' })
+        expect(serverTicket.tags).toEqual(['needs_triage'])
+    })
+
     it('rolls a field back when its autosave fails', async () => {
         ticketUpdateMock.mockRejectedValue(new Error('request failed'))
 
@@ -945,6 +985,70 @@ describe('supportTicketSceneLogic send outcome handling', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.messages.map((message) => message.id)).toEqual(['msg-sent-1'])
+    })
+
+    it.each(['after', 'before'])(
+        'loads a message as soon as the tab is visible when the tab was hidden %s the ticket loaded',
+        async (hiddenWhen) => {
+            const setTabHidden = (hidden: boolean): void => {
+                Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+                Object.defineProperty(document, 'visibilityState', {
+                    configurable: true,
+                    value: hidden ? 'hidden' : 'visible',
+                })
+                document.dispatchEvent(new Event('visibilitychange'))
+            }
+            try {
+                setTabHidden(true)
+                if (hiddenWhen === 'before') {
+                    await expectLogic(logic, () => logic.actions.loadTicket()).toDispatchActions([
+                        'setTicket',
+                        'setMessages',
+                    ])
+                }
+                commentsListMock.mockResolvedValue({ results: [makeSupportComment()] })
+
+                await expectLogic(logic, () => setTabHidden(false)).toDispatchActions(['setMessages'])
+
+                expect(logic.values.messages.map((message) => message.id)).toEqual(['msg-sent-1'])
+            } finally {
+                setTabHidden(false)
+            }
+        }
+    )
+
+    it.each<[string, number[], string[]]>([
+        ['applies a slow response while a later request is still running', [1], ['from-request-1']],
+        ['applies both responses in the order the requests started', [1, 2], ['from-request-2']],
+        ['drops the response of an earlier request that settles last', [2, 1], ['from-request-2']],
+    ])('%s', async (_name, settleOrder, expectedIds) => {
+        const settle: Record<number, () => void> = {}
+        for (const request of [1, 2]) {
+            commentsListMock.mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        settle[request] = () =>
+                            resolve({ results: [makeSupportComment({ id: `from-request-${request}` })] })
+                    })
+            )
+        }
+        logic.actions.loadMessages()
+        logic.actions.loadMessages()
+
+        for (const request of settleOrder) {
+            settle[request]()
+            await new Promise((resolve) => setTimeout(resolve, 0))
+        }
+
+        expect(logic.values.messages.map((message) => message.id)).toEqual(expectedIds)
+    })
+
+    it.each<[string, number | null, boolean]>([
+        ['no request is running', null, true],
+        ['a request started a moment ago', 99_000, false],
+        ['a request has been running for too long', 60_000, true],
+    ])('polls on a tick when %s', (_name, loadInFlightSince, expected) => {
+        expect(shouldPollMessages(loadInFlightSince, 100_000)).toBe(expected)
     })
 
     // 429 and 4xx rejections happen before anything is written, so the operator can just resend.
@@ -1455,11 +1559,12 @@ describe('supportTicketSceneLogic deleteTicket', () => {
         expect(open).toHaveBeenCalled()
         const dialog = open.mock.calls[0][0] as {
             title: string
-            primaryButton: { onClick: () => Promise<void> }
+            primaryButton: { onClick: () => void }
         }
         expect(dialog.title).toBe('Delete ticket #42?')
 
-        await dialog.primaryButton.onClick()
+        dialog.primaryButton.onClick()
+        await expectLogic(logic).toFinishAllListeners()
 
         expect(destroyMock).toHaveBeenCalledWith(expect.any(String), 'ticket-1')
         expect(push).toHaveBeenCalled()

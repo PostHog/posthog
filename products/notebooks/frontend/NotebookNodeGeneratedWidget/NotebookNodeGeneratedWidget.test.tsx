@@ -6,6 +6,8 @@ import { expectLogic } from 'kea-test-utils'
 
 import api from 'lib/api'
 import { parseMarkdownNotebook } from 'lib/components/MarkdownNotebook/markdown'
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { buildMarkdownNotebookContent, getMarkdownNotebookMarkdown } from 'scenes/notebooks/Notebook/markdownNotebookV2'
 import { MarkdownNotebookV2 } from 'scenes/notebooks/Notebook/MarkdownNotebookV2Renderer'
 import { NotebookLogicProps, notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
@@ -27,6 +29,7 @@ import type { WidgetStatusApi } from 'products/notebooks/frontend/generated/api.
 import { notebookNodeGeneratedWidgetLogic } from './notebookNodeGeneratedWidgetLogic'
 import { NotebookWidgetGenerationModal } from './NotebookWidgetGenerationModal'
 import { NOTEBOOK_FRAME_KEY_PREFIX } from './widgetArtifactBridge'
+import { WidgetFrameSessionContext } from './widgetFrameSession'
 
 jest.mock('scenes/notebooks/Notebook/migrations/migrate', () => {
     const actual = jest.requireActual('scenes/notebooks/Notebook/migrations/migrate')
@@ -526,11 +529,16 @@ describe('NotebookNodeGeneratedWidget', () => {
             start: jest.fn(),
             close: jest.fn(),
         }
-        const { container } = render(
-            <BindLogic logic={notebookLogic} props={logicProps}>
-                <MarkdownNotebookV2 />
-            </BindLogic>
+        const withRevision = (revision: string): JSX.Element => (
+            <WidgetFrameSessionContext.Provider
+                value={() => ({ revision, read: (_name, offset, limit, load) => load(offset, limit) })}
+            >
+                <BindLogic logic={notebookLogic} props={logicProps}>
+                    <MarkdownNotebookV2 />
+                </BindLogic>
+            </WidgetFrameSessionContext.Provider>
         )
+        const { container, rerender } = render(withRevision('initial'))
         await waitFor(() => expect(container.querySelector('[data-attr="notebook-widget-run"]')).not.toBeNull())
         fireEvent.click(container.querySelector('[data-attr="notebook-widget-run"]')!)
         const iframe = (await screen.findByTitle('Widget')) as HTMLIFrameElement
@@ -567,6 +575,11 @@ describe('NotebookNodeGeneratedWidget', () => {
                 rows: [['Enterprise', 500]],
             }),
         })
+        await route({ data: { channel: 'posthog-canvas', type: 'error', message: 'Previous widget failed' } })
+        expect(await screen.findByText('Previous widget failed')).toBeTruthy()
+        rerender(withRevision('new filters'))
+        await waitFor(() => expect(screen.queryByText('Previous widget failed')).toBeNull())
+        expect(await screen.findByTitle('Widget')).not.toBe(iframe)
     })
 
     it.each([
@@ -582,7 +595,27 @@ describe('NotebookNodeGeneratedWidget', () => {
             autoRuns: false,
             isReusable: false,
         },
-    ])('$label', async ({ frameNames, autoRuns, isReusable }) => {
+        {
+            label: 'requires consent for a green widget with variable access',
+            frameNames: [],
+            autoRuns: false,
+            isReusable: false,
+            hasInputs: true,
+        },
+    ])('$label', async ({ frameNames, autoRuns, isReusable, hasInputs }) => {
+        if (hasInputs) {
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.NOTEBOOK_APP_BUILDER]: false })
+            const notebook = {
+                ...cachedNotebook,
+                variables: [{ name: 'country', type: 'string', value: 'US' }],
+                content: buildMarkdownNotebookContent(
+                    MARKDOWN.replace('<Widget', '<Widget variableControls={["country"]}')
+                ),
+            }
+            jest.mocked(api.notebooks.get).mockResolvedValue(notebook)
+            logic.actions.loadNotebook()
+            await expectLogic(logic).toDispatchActions(['loadNotebookSuccess']).toFinishAllListeners()
+        }
         const versionId = '00000000-0000-0000-0000-000000000008'
         const buildHash = 'c'.repeat(64)
         const securityReview = {
@@ -648,6 +681,9 @@ describe('NotebookNodeGeneratedWidget', () => {
         expect(container.querySelector('iframe')?.getAttribute('src') ?? null).toBe(
             autoRuns ? 'https://example.com/reviewed-widget.html?sandbox=allow-pointer-lock#theme=light' : null
         )
+        if (hasInputs) {
+            expect(screen.getByText('This widget can read and change these notebook variables: country.')).toBeTruthy()
+        }
         const results = container.querySelector('.MarkdownNotebook__component-panel--results')!
         if (autoRuns) {
             expect(within(results as HTMLElement).queryByText('View source')).toBeNull()

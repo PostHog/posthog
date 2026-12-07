@@ -21,14 +21,15 @@ from products.signals.backend.temporal.agentic.scout_coordinator import _partici
 
 
 class TestResearchAccessPolicy(BaseTest):
-    def test_flag_uses_canonical_project_and_fails_closed(self) -> None:
+    @parameterized.expand([(True, True), ("test", True), ("control", False), (False, False), (None, False)])
+    def test_flag_uses_canonical_project_and_only_the_test_variant(
+        self, variant: str | bool | None, expected: bool
+    ) -> None:
         child = Team.objects.create(organization=self.organization, parent_team=self.team)
-        with patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=True) as flag:
-            assert ResearchAccessPolicy.enabled(child.id)
+        with patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=variant) as flag:
+            assert ResearchAccessPolicy.enabled(child.id) is expected
         assert flag.call_args.args == (GITHUB_OPTIONAL_FLAG, str(self.team.uuid))
         assert flag.call_args.kwargs["groups"] == {"project": str(self.team.uuid)}
-        with patch("products.signals.backend.github_optional.feature_enabled_or_false", side_effect=RuntimeError):
-            assert not ResearchAccessPolicy.enabled(self.team.id)
 
     @parameterized.expand(
         ["example/app/contents/file", "example/app?ref=main", "example/app#section", "example/app%2Fpath"]
@@ -64,7 +65,7 @@ class TestResearchAccessPolicy(BaseTest):
         if drained:
             enrollment = _parse_enrollment({"guaranteed_team_ids": []})
         with (
-            patch("products.signals.backend.github_optional.feature_enabled_or_false", return_value=enabled),
+            patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=enabled),
             patch("posthoganalytics.default_client", SimpleNamespace(feature_flags=[])),
         ):
             assert _resolve_enrolled(self.team.id, enrollment) is expected

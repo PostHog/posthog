@@ -1,18 +1,23 @@
 import json
 from typing import cast
 
+from unittest import mock
+
 from django.test import SimpleTestCase
 
 import requests
 from anthropic import Anthropic
 from parameterized import parameterized
 
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.http import transport
 from products.warehouse_sources.backend.temporal.data_imports.sources.custom.ai_builder import (
+    DocsFetchError,
     _docs_fetch_error_message,
     build_system_prompt,
     build_user_prompt,
     draft_manifest_sync,
     extract_manifest_json,
+    fetch_docs_text,
 )
 
 
@@ -186,4 +191,18 @@ class TestDocsFetchErrorMessage(SimpleTestCase):
         message = _docs_fetch_error_message(requests.Timeout("timed out"))
 
         self.assertIn("too long to answer", message)
+        self.assertIn("Configure manually", message)
+
+
+class TestFetchDocsTextOOBDomain(SimpleTestCase):
+    def test_refuses_a_docs_url_on_an_out_of_band_interaction_host(self) -> None:
+        # `OutOfBandDomainError` is deliberately not a `requests.RequestException` (it must not be
+        # retried or reported like a transport fault on a sync), so `fetch_docs_text` has to catch
+        # it explicitly or it would escape as an unhandled error instead of a user-facing one.
+        with mock.patch.object(transport, "is_cloud", return_value=True):
+            with self.assertRaises(DocsFetchError) as raised:
+                fetch_docs_text("https://abc.oast.live/docs")
+
+        message = str(raised.exception)
+        self.assertIn("domain PostHog doesn't connect to", message)
         self.assertIn("Configure manually", message)

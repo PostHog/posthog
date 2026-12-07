@@ -75,8 +75,7 @@ class PropertyDefinition(Taggable, UUIDTModel):
     team = models.ForeignKey(
         "posthog.Team",
         on_delete=models.CASCADE,
-        related_name="property_definitions",
-        related_query_name="team",
+        related_name="+",
         db_index=False,
     )
     # No automatic index: the named Meta index on `project` covers project_id.

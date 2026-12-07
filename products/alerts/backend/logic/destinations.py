@@ -350,7 +350,7 @@ def create_alert_destination_hog_functions(
             configs=configs,
         )
         created_ids = create_hog_functions(
-            [config.payload for config in configs],
+            [_with_secret_url(config.payload) for config in configs],
             team_id=team_id,
             created_by_id=created_by_id,
             allow_managed_alert_destination=True,
@@ -381,7 +381,7 @@ def rebuild_source_destination_hog_functions(
     for destination in source_destinations_without_hog_functions(team_id=team_id, public_id=alert_id):
         # A row delivery disabled stays off on the source too, rather than sending again after the handback.
         configs = [
-            AlertDestinationConfig(payload=_with_secret_url({**config.payload, "enabled": destination.enabled}))
+            AlertDestinationConfig(payload={**config.payload, "enabled": destination.enabled})
             for config in build_configs(destination.data)
         ]
         try:
