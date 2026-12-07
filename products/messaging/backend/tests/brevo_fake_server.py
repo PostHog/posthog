@@ -389,6 +389,8 @@ class FakeBrevo:
             }
         if path == "/smtp/blockedContacts":
             return 200, _page("contacts", data["blocked"], query)
+        if path == "/smtp/blockedDomains":
+            return 200, {"domains": data.get("blocked_domains", [])}
         if path == "/smtp/templates":
             templates = data["templates"]
             if "templateStatus" in query:

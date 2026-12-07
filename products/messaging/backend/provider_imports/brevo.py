@@ -119,6 +119,14 @@ TOO_MANY_LISTS_MESSAGE = (
 CONTACTS_PAGE_SIZE = 1000
 LISTS_PAGE_SIZE = 50
 CONSENT_GROUPS_PAGE_SIZE = 50
+# The opt-out step writes a preference for each contact and group a contact didn't join, so a page of contacts writes
+# up to this many times its size.
+MAX_CONSENT_GROUPS = 100
+TOO_MANY_CONSENT_GROUPS_MESSAGE = (
+    f"This Brevo account has more than {MAX_CONSENT_GROUPS} consent groups, more than one import takes. Contact "
+    "support to import it."
+)
+_MAX_NOTED_DOMAINS = 10
 BLOCKED_PAGE_SIZE = 100
 BLOCKED_BATCH_SIZE = 1000
 # Brevo lists an address once per sender, so the step reads the whole list to keep each address's strongest reason.
@@ -544,24 +552,36 @@ def _fetch_blocked_contacts(
     blocked = _read_blocked_contacts(client)
     after = str(checkpoint.get("after_address", "")) if checkpoint else ""
     addresses = sorted(address for address in blocked.by_address if address > after)
-    # A resumed step counted the invalid entries in its first batch already.
+    # A resumed step counted the invalid entries and named the blocked domains in its first batch already.
     invalid = blocked.invalid if checkpoint is None else 0
+    domains = _blocked_domains(client) if checkpoint is None else []
     if not addresses:
-        yield ImportPage(processed=invalid, save=partial(_save_blocked_contacts, context, [], invalid))
+        yield ImportPage(processed=invalid, save=partial(_save_blocked_contacts, context, [], invalid, domains))
         return
     for start in range(0, len(addresses), BLOCKED_BATCH_SIZE):
         batch = addresses[start : start + BLOCKED_BATCH_SIZE]
-        batch_invalid = invalid if start == 0 else 0
+        first = start == 0
         yield ImportPage(
-            processed=len(batch) + batch_invalid,
+            processed=len(batch) + (invalid if first else 0),
             save=partial(
-                _save_blocked_contacts, context, [blocked.by_address[address] for address in batch], batch_invalid
+                _save_blocked_contacts,
+                context,
+                [blocked.by_address[address] for address in batch],
+                invalid if first else 0,
+                domains if first else [],
             ),
             checkpoint=None if start + BLOCKED_BATCH_SIZE >= len(addresses) else {"after_address": batch[-1]},
         )
 
 
-def _save_blocked_contacts(context: ImportContext, entries: list[_BlockedAddress], invalid: int) -> SavedPage:
+def _blocked_domains(client: BrevoClient) -> list[str]:
+    domains = client.get("/smtp/blockedDomains").get("domains") or []
+    return [name for domain in domains if (name := _text(domain).lower())]
+
+
+def _save_blocked_contacts(
+    context: ImportContext, entries: list[_BlockedAddress], invalid: int, domains: list[str]
+) -> SavedPage:
     suppressions = [entry.suppression for entry in entries if entry.suppression is not None]
     unsubscribed = {email for entry in entries for email in entry.unsubscribed}
     result = import_suppressions(context.team_id, suppressions, context.created_by_id)
@@ -579,6 +599,20 @@ def _save_blocked_contacts(context: ImportContext, entries: list[_BlockedAddress
                 notes=(
                     f"Brevo blocks {widened} of these addresses for some senders only. PostHog can't block an address "
                     "for one sender, so it blocks them for every sender.",
+                ),
+            )
+        )
+    if domains:
+        shown = ", ".join(domains[:_MAX_NOTED_DOMAINS])
+        if len(domains) > _MAX_NOTED_DOMAINS:
+            shown += f" and {len(domains) - _MAX_NOTED_DOMAINS} more"
+        items.append(
+            ImportItem(
+                label="Blocked domains",
+                status="skipped",
+                notes=(
+                    f"Brevo blocks all transactional email to these domains: {shown}. PostHog can't block a whole "
+                    "domain, so it still sends to addresses there. Keep them out of your sends before you switch.",
                 ),
             )
         )
@@ -604,6 +638,8 @@ def _fetch_opt_outs(
     groups = (
         None if listed is None else {str(group.get("id")): group for group in listed if group.get("id") is not None}
     )
+    if groups is not None and len(groups) > MAX_CONSENT_GROUPS:
+        raise ImportTooLarge(TOO_MANY_CONSENT_GROUPS_MESSAGE)
     last_id = checkpoint.get("last_id") if checkpoint else None
     for page in _contact_pages_after(client, _offset(checkpoint), None if last_id is None else str(last_id)):
         yield ImportPage(
@@ -1085,10 +1121,9 @@ def _save_emails(context: ImportContext, emails: list[_Email], not_selected: int
             items.append(ImportItem(label=source.label, status="skipped", notes=("This has no content in Brevo.",)))
             continue
         taken.add(source.key)
-        # A transactional send carries no person properties, so contact conditions can't decide what it shows.
-        converted = convert_email(source.subject, source.html, person_data=not source.transactional)
-        preview = convert_text(source.preview, allows_raw=False, person_data=not source.transactional)
-        if converted.too_many_tags or preview.too_many_tags or len(converted.html) > MAX_CONVERTED_HTML_CHARS:
+        converted = convert_email(source.subject, source.html)
+        preview = convert_text(source.preview, allows_raw=False)
+        if converted.unconvertible or preview.unconvertible or len(converted.html) > MAX_CONVERTED_HTML_CHARS:
             counts["too_large"] += 1
             items.append(
                 ImportItem(

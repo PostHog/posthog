@@ -114,7 +114,7 @@ class TestBrevoImport(BaseTest):
         }
         shipped = templates["brevo-7"].content["email"]
         assert shipped["subject"] == "Your order {{ variables.ORDER_ID }} is on its way"
-        # A transactional send has no person properties, so the contact condition hides its section.
+        # People can set their own person properties, so a contact condition hides its section.
         assert "{% if false %}" in shipped["html"]
         assert "person.properties.PLAN" not in shipped["html"]
         assert shipped["replyTo"] == "support@mail.example.com"
@@ -442,6 +442,22 @@ class TestBrevoImport(BaseTest):
         assert (row.suppressed, row.hard_bounced_at is not None) == (True, True)
         if suppressed:
             assert (row.source, row.reason) == (source, "Recorded by PostHog")
+
+    def test_domains_brevo_blocks_are_named_since_posthog_cant_block_them(self) -> None:
+        self.fake.data["blocked_domains"] = ["blocked-domain.example.com"]
+
+        run = self._run(["blocked_contacts"])
+
+        notes = {item["label"]: item["notes"] for item in run.progress["blocked_contacts"]["items"]}
+        assert "blocked-domain.example.com" in notes["Blocked domains"][0]
+
+    def test_too_many_consent_groups_fail_the_opt_out_step_instead_of_writing_part_of_them(self) -> None:
+        self._patch("products.messaging.backend.provider_imports.brevo.MAX_CONSENT_GROUPS", 1)
+
+        run = self._run(["opt_outs"])
+
+        assert run.progress["opt_outs"]["status"] == "failed"
+        assert not self._opt_outs()
 
     def test_a_copy_of_the_global_bounce_list_becomes_the_teams_own_block(self) -> None:
         MessageSuppression.objects.for_team(self.team.id).create(
