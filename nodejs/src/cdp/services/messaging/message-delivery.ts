@@ -79,21 +79,24 @@ const OWNER_GONE = `(EXISTS (SELECT 1 FROM cyclotron_idempotency_keys k
         WHERE k.id = d.job_id AND k.created_at > d.attempt_started_at)
     OR (d.expires_at <= NOW() AND NOT EXISTS (SELECT 1 FROM cyclotron_jobs o WHERE o.id = d.job_id)))`
 
+const IN_BUDGET = 'clock_timestamp() < statement_timestamp() + make_interval(secs => $9::float8 / 1000)'
+
 const CLAIM_SQL = `
 INSERT INTO cyclotron_email_deliveries AS d
        (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
 SELECT $1, $2, $3::uuid, $4, 'attempt_started', 1, NOW(), NOW() + make_interval(secs => $6::float8 / 1000),
        GREATEST((SELECT expires_at FROM cyclotron_idempotency_keys WHERE id = $3::uuid), NOW() + interval '8 days')
- WHERE ${lockHeld('$3', '$5')}
+ WHERE ${lockHeld('$3', '$5')} AND ${IN_BUDGET}
 ON CONFLICT (message_id) DO UPDATE
    SET state = 'attempt_started', attempt_token = EXCLUDED.attempt_token, job_id = EXCLUDED.job_id,
        unknown_by = NULL, failed_reason = NULL, settled_at = NULL, provider_message_id = NULL,
        attempts = CASE WHEN ${OWNER_GONE} THEN 1 ELSE d.attempts + 1 END,
        attempt_started_at = EXCLUDED.attempt_started_at, deadline_at = EXCLUDED.deadline_at,
        expires_at = GREATEST(d.expires_at, EXCLUDED.expires_at)
- WHERE ${OWNER_GONE}
-    OR (d.attempts < $8
-        AND (d.state = 'not_sent' OR (d.state = 'attempt_started' AND d.attempt_token = ANY($7::uuid[]))))
+ WHERE (${OWNER_GONE}
+        OR (d.attempts < $8
+            AND (d.state = 'not_sent' OR (d.state = 'attempt_started' AND d.attempt_token = ANY($7::uuid[])))))
+   AND ${IN_BUDGET}
 RETURNING message_id`
 
 const READ_SQL = `
@@ -230,7 +233,7 @@ export class MessageDelivery {
                 return this.claimFailed(attempt, error, [...unsentTokens, ...written])
             }
             if (claimed) {
-                return await this.callOnce(attempt, token, call)
+                return await this.afterClaim(attempt, token, unsentTokens, call)
             }
             let next: DeliveryResult | ClaimAgain
             try {
@@ -269,7 +272,7 @@ export class MessageDelivery {
     }
 
     private async claim(attempt: DeliveryAttempt, token: string, unsentTokens: string[]): Promise<boolean> {
-        const result = await this.statement(this.statementSlots, CLAIM_SQL, [
+        const result = await this.statement(this.statementSlots, CLAIM_SQL, (queryTimeoutMs) => [
             attempt.messageId,
             attempt.teamId,
             attempt.job?.id ?? null,
@@ -278,8 +281,28 @@ export class MessageDelivery {
             this.attemptTimeoutMs + this.observerMarginMs,
             unsentTokens,
             this.maxProviderAttempts,
+            Math.floor(queryTimeoutMs / 2),
         ])
         return result.rowCount === 1
+    }
+
+    private async afterClaim(
+        attempt: DeliveryAttempt,
+        token: string,
+        unsentTokens: string[],
+        call: ProviderCall
+    ): Promise<DeliveryResult> {
+        let held: boolean
+        try {
+            held = (await this.read(attempt)).held
+        } catch (error) {
+            return this.claimFailed(attempt, error, [...unsentTokens, token])
+        }
+        if (!held) {
+            await this.settle(attempt, token, { kind: 'not_sent', reason: 'never_reached_ses', message: 'job lost' })
+            return { kind: 'not_attempted', reason: 'job_lost' }
+        }
+        return await this.callOnce(attempt, token, call)
     }
 
     private async afterLostClaim(
@@ -299,12 +322,16 @@ export class MessageDelivery {
     }
 
     private async readNextStep(attempt: DeliveryAttempt, unsentTokens: string[]): Promise<NextStep> {
+        return nextStepAfterLostClaim(await this.read(attempt), unsentTokens, this.maxProviderAttempts)
+    }
+
+    private async read(attempt: DeliveryAttempt): Promise<ReadRow> {
         const result = await this.statement<ReadRow>(this.statementSlots, READ_SQL, [
             attempt.messageId,
             attempt.job?.id ?? null,
             attempt.job?.lockId ?? null,
         ])
-        return nextStepAfterLostClaim(result.rows[0], unsentTokens, this.maxProviderAttempts)
+        return result.rows[0]
     }
 
     private async callOnce(attempt: DeliveryAttempt, token: string, call: ProviderCall): Promise<DeliveryResult> {
@@ -348,7 +375,7 @@ export class MessageDelivery {
     private async statement<R extends QueryResultRow = QueryResultRow>(
         slots: PoolSlots,
         text: string,
-        values: unknown[]
+        values: unknown[] | ((queryTimeoutMs: number) => unknown[])
     ): Promise<QueryResult<R>> {
         const deadline = Date.now() + this.statementTimeoutMs
         const releaseSlot = await slots.acquire(this.statementTimeoutMs)
@@ -358,7 +385,8 @@ export class MessageDelivery {
             throw new NoDeliverySlot()
         }
         try {
-            const query = { text, values, query_timeout: queryTimeoutMs }
+            const params = typeof values === 'function' ? values(queryTimeoutMs) : values
+            const query = { text, values: params, query_timeout: queryTimeoutMs }
             const result = await this.pool.query<R>(query)
             if (Date.now() >= deadline) {
                 throw new Error('An email delivery statement answered after its deadline')

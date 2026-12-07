@@ -116,16 +116,12 @@ describe('MessageDelivery', () => {
     const ageRow = (messageId: string, set: string): Promise<unknown> =>
         db.query(`UPDATE cyclotron_email_deliveries SET ${set} WHERE message_id = $1`, [messageId])
 
-    type Faults = {
-        dropNextReply: boolean
-        holdNext?: Promise<void>
-        stallAfterReply?: { reached: () => void; resume: Promise<void> }
-    }
-
-    const faultyPool = (connectionTimeoutMillis = 1_000): { pool: Pool; faults: Faults } => {
+    const faultyPool = (
+        connectionTimeoutMillis = 1_000
+    ): { pool: Pool; faults: { dropNextReply: boolean; holdNext?: Promise<void> } } => {
         const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis })
         const query = pool.query.bind(pool) as (config: QueryConfig) => Promise<unknown>
-        const faults: Faults = { dropNextReply: false }
+        const faults: { dropNextReply: boolean; holdNext?: Promise<void> } = { dropNextReply: false }
         Object.assign(pool, {
             query: async (config: QueryConfig): Promise<unknown> => {
                 const held = faults.holdNext
@@ -135,12 +131,6 @@ describe('MessageDelivery', () => {
                 if (faults.dropNextReply) {
                     faults.dropNextReply = false
                     throw new Error('Connection terminated unexpectedly')
-                }
-                const stall = faults.stallAfterReply
-                faults.stallAfterReply = undefined
-                if (stall) {
-                    stall.reached()
-                    await stall.resume
                 }
                 return result
             },
@@ -368,34 +358,6 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject({ state: 'sent', attempts: 2 })
         })
 
-        it('does not send when the worker resumes past the deadline after the claim reply', async () => {
-            const messageId = uuidv4()
-            const job = await runningJob()
-            const ses = provider(ACCEPTED)
-            const { pool, faults } = faultyPool()
-            let resume: () => void = () => undefined
-            const reached = new Promise<void>((resolve) => {
-                faults.stallAfterReply = { reached: resolve, resume: new Promise<void>((go) => (resume = go)) }
-            })
-
-            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
-            let result: DeliveryResult | undefined
-            try {
-                const claiming = delivery({ pool }).deliverOnce(attemptOf(messageId, job), ses.call)
-                await reached
-                await jest.advanceTimersByTimeAsync(2_001)
-                resume()
-                result = await claiming
-            } finally {
-                jest.useRealTimers()
-                await pool.end()
-            }
-
-            expect(result).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
-            expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
-            expect(ses.calls).toHaveLength(0)
-        })
-
         it('does not send when the database cannot be reached', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
@@ -492,6 +454,112 @@ describe('MessageDelivery', () => {
             await pool.end()
 
             expect(starved).toEqual({ kind: 'not_attempted', reason: 'claim_failed', carry: { unsentTokens: [] } })
+            expect(ses.calls).toHaveLength(0)
+        })
+    })
+
+    describe('while the claim waits on the delivery row', () => {
+        const holdingTheRow = async (
+            messageId: string,
+            whileHeld: (holderPid: number) => Promise<void>
+        ): Promise<void> => {
+            const rowHolder = await db.connect()
+            try {
+                const holderPid = await pidOf(rowHolder)
+                await rowHolder.query('BEGIN')
+                await rowHolder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [
+                    messageId,
+                ])
+                await whileHeld(holderPid)
+            } finally {
+                await rowHolder.query('ROLLBACK')
+                rowHolder.release()
+            }
+        }
+
+        it('does not send when a cancellation commits before the claim does', async () => {
+            const messageId = uuidv4()
+            const job = await runningJob()
+            await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
+            const ses = provider(ACCEPTED)
+            let claiming: Promise<DeliveryResult> | undefined
+
+            await holdingTheRow(messageId, async (holderPid) => {
+                claiming = delivery().deliverOnce(attemptOf(messageId, job), ses.call)
+                expect(await someoneWaitsOn(holderPid)).toBe(true)
+                await db.query('UPDATE cyclotron_jobs SET cancel_requested_at = NOW() WHERE id = $1', [job.id])
+            })
+            const result = await claiming
+
+            expect(result).toEqual({ kind: 'not_attempted', reason: 'job_lost' })
+            expect(await rowOf(messageId)).toMatchObject({ state: 'not_sent' })
+            expect(ses.calls).toHaveLength(0)
+        })
+
+        it('writes nothing when the claim reaches the row past its budget, so the next attempt sends', async () => {
+            const messageId = uuidv4()
+            const job = await runningJob()
+            const ses = provider(THROTTLED, ACCEPTED)
+            await delivery().deliverOnce(attemptOf(messageId, job), ses.call)
+            const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 100 })
+            let late: DeliveryResult | undefined
+            let lateWriteDone = false
+            try {
+                await holdingTheRow(messageId, async (holderPid) => {
+                    const claiming = delivery({ pool, statementTimeoutMs: 1_000 }).deliverOnce(
+                        attemptOf(messageId, job),
+                        provider(ACCEPTED).call
+                    )
+                    expect(await someoneWaitsOn(holderPid)).toBe(true)
+                    late = await claiming
+                })
+                lateWriteDone = await waitUntil(
+                    `NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid NOT IN ($1::int, pg_backend_pid()) AND state = 'active'
+                        AND query LIKE '%INSERT INTO cyclotron_email_deliveries AS d%')`,
+                    0
+                )
+            } finally {
+                await pool.end()
+            }
+            const next = await delivery().deliverOnce(attemptOf(messageId, job), ses.call)
+
+            expect(late).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
+            expect(lateWriteDone).toBe(true)
+            expect(next).toEqual({ kind: 'attempted', outcome: ACCEPTED })
+            expect(ses.calls).toEqual([THROTTLED, ACCEPTED])
+        })
+
+        it('does not send when the worker resumes past the deadline after the claim reply', async () => {
+            const messageId = uuidv4()
+            const job = await runningJob()
+            await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
+            const ses = provider(ACCEPTED)
+            let claiming: Promise<DeliveryResult> | undefined
+
+            await holdingTheRow(messageId, async (holderPid) => {
+                claiming = delivery().deliverOnce(attemptOf(messageId, job), ses.call)
+                expect(await someoneWaitsOn(holderPid)).toBe(true)
+                jest.useFakeTimers({
+                    doNotFake: [
+                        'hrtime',
+                        'nextTick',
+                        'performance',
+                        'queueMicrotask',
+                        'setImmediate',
+                        'clearImmediate',
+                        'setInterval',
+                        'clearInterval',
+                        'setTimeout',
+                        'clearTimeout',
+                    ],
+                })
+                jest.setSystemTime(Date.now() + 2_001)
+            })
+            const result = await claiming
+            jest.useRealTimers()
+
+            expect(result).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
+            expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
             expect(ses.calls).toHaveLength(0)
         })
     })
