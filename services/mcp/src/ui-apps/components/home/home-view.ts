@@ -1,6 +1,8 @@
 import type { App, McpUiHostCapabilities } from '@modelcontextprotocol/ext-apps'
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
 
 import type { HomeBriefingDays, HomeHighlight, HomeInsight, HomeInsightSummary, HomeMetric } from '../../apps/home-data'
+import { hasErrorCode } from '../../lib/tool-call-errors'
 import { formatNumber, formatPercent } from '../utils'
 
 export const GALLERY_LIMIT = 6
@@ -20,10 +22,10 @@ export async function sendToChat(app: Pick<App, 'sendMessage'> | null, text: str
     try {
         const result = await app.sendMessage({ role: 'user', content: [{ type: 'text', text }] })
         return result.isError ? 'refused' : 'sent'
-    } catch {
+    } catch (error) {
         // The request can fail after the host already took the message, for example when the SDK stops waiting for
-        // its answer. Only an error result means the host refused it.
-        return 'unconfirmed'
+        // its answer. A host answers MethodNotFound only when it has nowhere to put the message, so that is a refusal.
+        return hasErrorCode(error, ErrorCode.MethodNotFound) ? 'refused' : 'unconfirmed'
     }
 }
 

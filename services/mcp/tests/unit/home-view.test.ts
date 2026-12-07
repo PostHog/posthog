@@ -76,6 +76,14 @@ describe('home view', () => {
             delivery: 'unconfirmed',
             failed: false,
         },
+        {
+            host: 'has nowhere to put the message',
+            sendMessage: async () => {
+                throw new McpError(ErrorCode.MethodNotFound, 'No chat box is open')
+            },
+            delivery: 'refused',
+            failed: true,
+        },
     ])('reports $delivery when the host $host', async ({ sendMessage, delivery, failed }) => {
         const sent = await sendToChat({ sendMessage }, 'Which pages get the most views?')
         expect(sent).toBe(delivery)
