@@ -7,10 +7,24 @@ It reads only headers, never the request body.
 
 Every other Flight method answers `UNIMPLEMENTED`.
 
+## Startup
+
+The router refuses to start without:
+
+- a call gate that checks callers,
+- TLS for its listener (`GRPC_TLS_CERT_PATH`, `GRPC_TLS_KEY_PATH`),
+- TLS to the workers (`WORKER_TLS_CA_PATH`, `WORKER_TLS_SERVER_NAME`).
+
+`CONNECTOR_GATEWAY_INSECURE_DEV=1` lifts all three, for local development only.
+The router has no gate that checks callers yet, so today it starts only with that flag.
+
+The router dials workers by pod IP, so it checks `WORKER_TLS_SERVER_NAME` on each worker certificate, not the address.
+The router reads the certificates at startup; it does not reload them.
+
 ## One call
 
 1. The router rejects a request body above `MAX_REQUEST_BYTES` (1 MiB) with `INVALID_ARGUMENT`.
-2. The `CallGate` admits or refuses the call (`src/gate.rs`). The router passes every call through.
+2. The `CallGate` admits or refuses the call (`src/gate.rs`).
 3. The router sets the deadline (`src/deadline.rs`).
    The budget is `grpc-timeout`, then `x-connector-deadline-ms`, then `DEFAULT_DEADLINE_MS`, capped at `MAX_DEADLINE_MS`.
    The router keeps back `DEADLINE_MARGIN_MS`, so its `DEADLINE_EXCEEDED` reaches the caller before the caller's own timer fires.
@@ -22,6 +36,7 @@ Every other Flight method answers `UNIMPLEMENTED`.
      The router replies to the caller only after that, so a retry can still send the call to another worker.
 5. The router relays the rest of the stream.
    It applies the deadline to each item and stops above `MAX_RESPONSE_BYTES` (16 MiB) with `RESOURCE_EXHAUSTED`.
+   At the deadline it also drops the results it queued for a caller that stopped reading.
 
 An attempt ends in one of four outcomes:
 
@@ -30,10 +45,11 @@ An attempt ends in one of four outcomes:
 | `Delivered`        | The worker answered with a stream.                                              | The stream.                                                           |
 | `Refused`          | The worker answered with an error status.                                       | The worker's code and message.                                        |
 | `Bounced`          | No worker started the call: no worker, connect failed, HTTP/2 stream refused, or the worker refused it. | `UNAVAILABLE`, `RESOURCE_EXHAUSTED` or `DEADLINE_EXCEEDED`, with `x-connector-attempt: bounced`. |
-| `PossiblyApplied`  | The call was sent, then the connection broke or the deadline passed.            | `UNAVAILABLE` or `DEADLINE_EXCEEDED`, with `x-connector-attempt: possibly_applied`. |
+| `PossiblyApplied`  | The call was sent, and then the connection broke, the deadline passed, the response went above the limit, or the worker answered an unmarked `UNAVAILABLE`. | `UNAVAILABLE`, `DEADLINE_EXCEEDED` or `RESOURCE_EXHAUSTED`, with `x-connector-attempt: possibly_applied`. |
 
-A worker refuses a call before it starts it with `UNAVAILABLE` (busy or draining) or `RESOURCE_EXHAUSTED` (busy).
-pyarrow has no exception that maps to `RESOURCE_EXHAUSTED`, so a pyarrow worker raises `FlightUnavailableError` for both.
+A worker refuses a call before it starts it with the code `UNAVAILABLE` (or `RESOURCE_EXHAUSTED`) and the status details `connector-gateway-refused:busy` or `connector-gateway-refused:draining`.
+A pyarrow worker raises `FlightUnavailableError(message, b"connector-gateway-refused:busy")`: pyarrow sends `extra_info` as the status details.
+Without the marker, the router cannot tell a refusal from a failure after the worker started, so the call counts as possibly applied.
 
 The router makes one attempt per call.
 `ConnectorRouter::forward` in `src/service.rs` is the only place that may send a call twice.
@@ -76,7 +92,7 @@ The probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROBE_PATH}` by 
 | `WORKER_MIN_STATE_DURATION_MS`    | `1000`                     | Minimum time between state changes.                                 |
 | `WORKER_DRAIN_TIMEOUT_MS`         | `65000`                    | Longest time a departed worker may finish its calls.                |
 | `WORKER_CONNECT_TIMEOUT_MS`       | `1000`                     | Connect timeout to a worker.                                        |
-| `WORKER_KEEPALIVE_INTERVAL_SECS`  | `30`                       | HTTP/2 keepalive to workers, 0 to turn it off.                      |
+| `WORKER_KEEPALIVE_INTERVAL_SECS`  | `0`                        | HTTP/2 keepalive to workers, 0 to turn it off. Off because a gRPC C++ server answers frequent pings on a quiet call with `GOAWAY: too_many_pings`; TCP keepalive stays on. |
 | `WORKER_KEEPALIVE_TIMEOUT_SECS`   | `10`                       |                                                                     |
 | `DEFAULT_DEADLINE_MS`             | `30000`                    | Budget of a call without a deadline header.                         |
 | `MAX_DEADLINE_MS`                 | `60000`                    | Largest budget the router accepts. At most the drain timeout and the graceful shutdown. |
@@ -88,12 +104,18 @@ The probe is `GET http://{worker ip}:{HEALTH_PROBE_PORT}{HEALTH_PROBE_PATH}` by 
 | `GRPC_KEEPALIVE_TIMEOUT_SECS`     | `10`                       |                                                                     |
 | `GRPC_GRACEFUL_SHUTDOWN_SECS`     | `65`                       | Time calls in flight get after shutdown starts.                     |
 | `GLOBAL_SHUTDOWN_TIMEOUT_SECS`    | `75`                       | Bound on the whole shutdown. Keep it below the pod's grace period.  |
+| `GRPC_TLS_CERT_PATH`              | empty                      | PEM certificate chain of the Flight server.                         |
+| `GRPC_TLS_KEY_PATH`               | empty                      | PEM private key of the Flight server.                               |
+| `WORKER_TLS_CA_PATH`              | empty                      | PEM CA bundle that signs the worker certificates.                   |
+| `WORKER_TLS_SERVER_NAME`          | empty                      | Name every worker certificate must carry.                           |
+| `CONNECTOR_GATEWAY_INSECURE_DEV`  | `0`                        | `1` starts without TLS and without a gate that checks callers. Local development only. |
 
 In EndpointSlice mode the pod's service account needs `get`, `list` and `watch` on `endpointslices` (`discovery.k8s.io`) in the worker namespace.
 
 ## Metrics
 
 - `connector_router_requests_total{method,action,outcome}` and `connector_router_request_duration_seconds{method,action,outcome}`.
+  `action` is one of the contract's actions or `health`, else `unknown` (`KNOWN_ACTIONS` in `src/metrics.rs`).
 - `connector_router_ready_backends`: workers that can take a call.
 - `connector_router_backend_calls_total{worker}` and `connector_router_backend_in_flight{worker}`.
 - `connector_router_response_bytes{method}`.
@@ -102,7 +124,8 @@ In EndpointSlice mode the pod's service account needs `get`, `list` and `watch` 
 
 ## Tests
 
-`cargo test -p connector-gateway-router` runs the unit tests and `tests/router.rs`, which drive the router against fake Rust Flight workers.
+`cargo test -p connector-gateway-router` runs the unit tests, `tests/router.rs` and `tests/tls.rs`, which drive the router against fake Rust Flight workers.
+The TLS tests make a throwaway CA at run time.
 
 `tests/pyarrow.rs` drives the router against a real pyarrow Flight server (`tests/pyarrow_worker.py`). It is ignored by default:
 

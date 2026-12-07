@@ -227,6 +227,11 @@ async fn test_slow_worker_yields_deadline_exceeded_at_the_deadline() {
             Code::DeadlineExceeded,
             "{behavior:?} {budget_header}: {status:?}"
         );
+        assert_eq!(
+            attempt_header(&status).as_deref(),
+            Some("possibly_applied"),
+            "{behavior:?} {budget_header}"
+        );
         assert!(
             elapsed >= Duration::from_millis(280) && elapsed < ONE_SECOND,
             "{behavior:?} {budget_header}: took {elapsed:?}"
@@ -258,15 +263,34 @@ async fn test_worker_refusals_and_failures_are_classified() {
     // (worker behavior, code the caller sees, x-connector-attempt, counts against the worker)
     let cases = [
         (
-            Behavior::Fail(Code::ResourceExhausted),
+            Behavior::Refuse(Code::Unavailable, "busy"),
             Code::ResourceExhausted,
             Some("bounced"),
             false,
         ),
         (
-            Behavior::Fail(Code::Unavailable),
+            Behavior::Refuse(Code::Unavailable, "draining"),
             Code::Unavailable,
             Some("bounced"),
+            false,
+        ),
+        (
+            Behavior::Refuse(Code::ResourceExhausted, "busy"),
+            Code::ResourceExhausted,
+            Some("bounced"),
+            false,
+        ),
+        // Without the marker, nothing shows the worker did not start the call.
+        (
+            Behavior::Fail(Code::Unavailable),
+            Code::Unavailable,
+            Some("possibly_applied"),
+            true,
+        ),
+        (
+            Behavior::Fail(Code::ResourceExhausted),
+            Code::ResourceExhausted,
+            None,
             false,
         ),
         (
@@ -345,6 +369,7 @@ async fn test_size_limits() {
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::ResourceExhausted);
+    assert_eq!(attempt_header(&status).as_deref(), Some("possibly_applied"));
     a.set(Behavior::Big {
         count: 15,
         size: 1024 * 1024,
@@ -482,4 +507,5 @@ async fn test_caller_that_stops_reading_frees_the_worker_at_the_deadline() {
         }
     };
     assert_eq!(status.code(), Code::DeadlineExceeded);
+    assert_eq!(attempt_header(&status).as_deref(), Some("possibly_applied"));
 }

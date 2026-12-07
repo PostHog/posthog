@@ -10,9 +10,10 @@ use common_worker_routing::{
 };
 use connector_gateway_router::config::{Config, ProbeMode};
 use connector_gateway_router::metrics::{METRIC_PREFIX, REQUEST_DURATION_SECONDS, RESPONSE_BYTES};
-use connector_gateway_router::pool::{Backends, WorkerPool};
+use connector_gateway_router::pool::{Backends, ChannelSettings, WorkerPool};
 use connector_gateway_router::probe::{FlightHealthProbe, HttpHealthProbe};
 use connector_gateway_router::service::ConnectorRouter;
+use connector_gateway_router::startup::Security;
 use envconfig::Envconfig;
 use lifecycle::{ComponentOptions, Manager};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
@@ -37,9 +38,13 @@ fn install_metrics_recorder() -> PrometheusHandle {
     ];
     PrometheusBuilder::new()
         .add_global_label("service", "connector-gateway-router")
-        // Per-worker series are labelled by pod address; drop the series of
-        // workers that left instead of keeping them for the process lifetime.
-        .idle_timeout(MetricKindMask::ALL, Some(METRIC_IDLE_TIMEOUT))
+        // Per-worker counters and histograms are labelled by pod address; drop
+        // the series of workers that left. Gauges stay: the registry writes its
+        // health gauges only on a change, so a timeout would drop live workers.
+        .idle_timeout(
+            MetricKindMask::COUNTER | MetricKindMask::HISTOGRAM,
+            Some(METRIC_IDLE_TIMEOUT),
+        )
         .set_buckets_for_metric(
             Matcher::Full(REQUEST_DURATION_SECONDS.to_string()),
             DURATION_BUCKETS_SECONDS,
@@ -64,6 +69,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Err(e) = config.validate() {
         panic!("invalid configuration: {e}");
     }
+    let security = match Security::from_config(&config) {
+        Ok(security) => security,
+        Err(e) => panic!("refusing to start: {e}"),
+    };
     let recorder = install_metrics_recorder();
 
     tracing_subscriber::registry()
@@ -108,7 +117,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let liveness = manager.liveness_handler();
     let monitor = manager.monitor_background();
 
-    let backends = Arc::new(Backends::new(config.channel_settings()));
+    if config.connector_gateway_insecure_dev.0 {
+        tracing::warn!(
+            "CONNECTOR_GATEWAY_INSECURE_DEV is set: callers are not checked and TLS is optional"
+        );
+    }
+    let channel_settings = ChannelSettings {
+        tls: security.worker_tls,
+        ..config.channel_settings()
+    };
+    let backends = Arc::new(Backends::new(channel_settings));
     let probe_timeout = config.probe_interval() / 2;
     let probe: Arc<dyn HealthProbe> = match config.health_probe_mode {
         ProbeMode::Http => Arc::new(HttpHealthProbe::new(
@@ -203,11 +221,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let router = ConnectorRouter::new(Arc::clone(&pool), config.router_settings());
+    let router =
+        ConnectorRouter::new(Arc::clone(&pool), config.router_settings()).with_gate(security.gate);
     let grpc_address = config.grpc_address;
     let mut server = Server::builder()
         .http2_keepalive_interval(config.grpc_keepalive_interval())
-        .http2_keepalive_timeout(Some(config.grpc_keepalive_timeout()));
+        .http2_keepalive_timeout(Some(config.grpc_keepalive_timeout()))
+        // Bounds the time to read a request and produce the response head,
+        // whatever deadline the caller sends.
+        .timeout(config.router_settings().deadline.max);
+    if let Some(tls) = security.server_tls {
+        server = server.tls_config(tls)?;
+    }
     if let Some(age) = config.grpc_max_connection_age() {
         server = server.max_connection_age(age);
     }

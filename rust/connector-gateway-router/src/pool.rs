@@ -11,7 +11,7 @@ use common_worker_routing::{
 };
 use dashmap::DashMap;
 use metrics::{counter, gauge};
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 use tracing::{info, warn};
 
 use crate::metrics::{BACKEND_CALLS_TOTAL, BACKEND_IN_FLIGHT, READY_BACKENDS};
@@ -28,19 +28,24 @@ pub struct ChannelSettings {
     pub keepalive_timeout: Duration,
     pub max_request_bytes: usize,
     pub max_response_bytes: usize,
+    /// TLS to the workers. `None` dials them in plaintext.
+    pub tls: Option<ClientTlsConfig>,
 }
 
 impl Default for ChannelSettings {
     fn default() -> Self {
         Self {
             connect_timeout: Duration::from_secs(1),
-            keepalive_interval: Some(Duration::from_secs(30)),
+            keepalive_interval: None,
             keepalive_timeout: Duration::from_secs(10),
             max_request_bytes: 1024 * 1024,
             max_response_bytes: 16 * 1024 * 1024,
+            tls: None,
         }
     }
 }
+
+const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 
 /// One worker's client and its in-flight count.
 pub struct Backend {
@@ -111,14 +116,24 @@ impl Backends {
 
     fn endpoint(&self, worker: &WorkerId) -> Result<Endpoint, tonic::transport::Error> {
         let s = &self.settings;
-        let mut endpoint = Endpoint::from_shared(worker.to_string())?
+        // Discovery names workers `http://{ip}:{port}`; tonic uses TLS only
+        // for an `https` URI.
+        let uri = match (&s.tls, worker.strip_prefix("http://")) {
+            (Some(_), Some(rest)) => format!("https://{rest}"),
+            _ => worker.to_string(),
+        };
+        let mut endpoint = Endpoint::from_shared(uri)?
             .connect_timeout(s.connect_timeout)
-            .tcp_nodelay(true);
+            .tcp_nodelay(true)
+            .tcp_keepalive(Some(TCP_KEEPALIVE));
         if let Some(interval) = s.keepalive_interval {
             endpoint = endpoint
                 .http2_keep_alive_interval(interval)
                 .keep_alive_timeout(s.keepalive_timeout)
-                .keep_alive_while_idle(true);
+                .keep_alive_while_idle(false);
+        }
+        if let Some(tls) = &s.tls {
+            endpoint = endpoint.tls_config(tls.clone())?;
         }
         Ok(endpoint)
     }

@@ -1,7 +1,5 @@
 //! Metric names and label helpers.
 
-use std::sync::Arc;
-
 /// Prefix of the worker registry and discovery metrics from
 /// `common-worker-routing`.
 pub const METRIC_PREFIX: &str = "connector_router";
@@ -19,24 +17,45 @@ pub const BACKEND_IN_FLIGHT: &str = "connector_router_backend_in_flight";
 /// Histogram, label `method`: response bytes relayed to the caller.
 pub const RESPONSE_BYTES: &str = "connector_router_response_bytes";
 
-const MAX_ACTION_LABEL_LEN: usize = 64;
+/// The `action` label values: the actions of the connector contract
+/// (`ConnectorAction` in
+/// `products/warehouse_sources/backend/connector_gateway/contract.py`) and
+/// the worker's `health` action. A fixed set, so a caller cannot add series.
+pub const KNOWN_ACTIONS: [&str; 24] = [
+    "source.validate_credentials",
+    "source.get_schemas",
+    "source.describe_pinned_schema",
+    "source.get_endpoint_permissions",
+    "source.get_connection_metadata",
+    "source.host_checks",
+    "source.list_oauth_accounts",
+    "source.list_credential_accounts",
+    "source.preview_resource",
+    "webhook.get_info",
+    "webhook.create",
+    "webhook.sync_events",
+    "webhook.delete",
+    "webhook.inputs_updated",
+    "cdc.check_prerequisites",
+    "cdc.get_status",
+    "cdc.setup_resources",
+    "cdc.cleanup_resources",
+    "cdc.recreate_stream",
+    "cdc.alter_tables",
+    "destination.check_postgres",
+    "destination.check_motherduck",
+    "destination.run_test_step",
+    "health",
+];
 
-/// The `action` label of a call. The value comes from the caller, so anything
-/// outside `[a-z0-9_.]` or longer than 64 bytes becomes `other`.
-pub fn action_label(raw: Option<&str>) -> Arc<str> {
-    match raw {
-        Some(value)
-            if !value.is_empty()
-                && value.len() <= MAX_ACTION_LABEL_LEN
-                && value.bytes().all(|b| {
-                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.'
-                }) =>
-        {
-            Arc::from(value)
-        }
-        Some(_) => Arc::from("other"),
-        None => Arc::from("none"),
-    }
+/// The `action` label of a call: the first candidate that is a known action,
+/// else `unknown`.
+pub fn action_label<'a>(candidates: impl IntoIterator<Item = Option<&'a str>>) -> &'static str {
+    candidates
+        .into_iter()
+        .flatten()
+        .find_map(|value| KNOWN_ACTIONS.iter().copied().find(|known| *known == value))
+        .unwrap_or("unknown")
 }
 
 #[cfg(test)]
@@ -45,17 +64,24 @@ mod tests {
 
     #[test]
     fn test_action_label() {
-        let cases = [
-            (Some("source.get_schemas"), "source.get_schemas"),
-            (Some("cdc.check_prerequisites"), "cdc.check_prerequisites"),
-            (Some("Source.Get"), "other"),
-            (Some("a b"), "other"),
-            (Some(""), "other"),
-            (None, "none"),
+        let cases: [(&[Option<&str>], &str); 7] = [
+            (&[Some("source.get_schemas")], "source.get_schemas"),
+            (&[Some("health")], "health"),
+            (
+                &[Some("action_1"), Some("cdc.get_status")],
+                "cdc.get_status",
+            ),
+            (&[None, Some("webhook.create")], "webhook.create"),
+            (&[Some("source.get_schemas_2")], "unknown"),
+            (&[Some("")], "unknown"),
+            (&[None], "unknown"),
         ];
-        for (raw, expected) in cases {
-            assert_eq!(&*action_label(raw), expected, "{raw:?}");
+        for (candidates, expected) in cases {
+            assert_eq!(
+                action_label(candidates.iter().copied()),
+                expected,
+                "{candidates:?}"
+            );
         }
-        assert_eq!(&*action_label(Some(&"a".repeat(65))), "other");
     }
 }
