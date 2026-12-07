@@ -216,7 +216,11 @@ class TestUnattendedLock:
     def test_unattended_tiers_reap_hand_made_worktrees_only_on_a_devbox_and_still_clean_the_old_cargo_target(
         self, tmp_path, monkeypatch, environment: str, expected_hand_made_tiers: set[str], expected_tiers: list[str]
     ) -> None:
-        monkeypatch.setattr(worktrees, "_detect_environment", lambda: environment)
+        if environment == "devbox":
+            monkeypatch.setenv("CODER_WORKSPACE_NAME", "devbox-test")
+        else:
+            monkeypatch.delenv("CODER_WORKSPACE_NAME", raising=False)
+        monkeypatch.setenv("HOGLI_ENVIRONMENT", "devbox")
         hand_made = tmp_path / "projects" / "repo-wt-feature"
         hand_made.mkdir(parents=True)
         hand_made_tiers: set[str] = set()

@@ -74,7 +74,6 @@ from .devbox.config import (
 )
 from .disk_usage import NO_USAGE, DiskUsage, measure_disk_usage
 from .doctor import _format_size
-from .telemetry_props import _detect_environment
 
 WORKTREE_SOURCES = ("claude", "claude-scratchpad", "codex", "posthog-code", "phw", "other")
 
@@ -359,7 +358,8 @@ def worktrees_clean(
         if lock is None:
             click.echo("Skipped: an unattended run is in progress or happened in the last 24 hours.")
             return
-        on_devbox = _detect_environment() == "devbox"
+        # Coder sets this in every devbox. HOGLI_ENVIRONMENT is only a telemetry label, so it must not pick the schedule.
+        on_devbox = bool(os.environ.get("CODER_WORKSPACE_NAME"))
         for age, tier in _DEVBOX_UNATTENDED_SCHEDULE if on_devbox else _UNATTENDED_SCHEDULE:
             click.echo(f"--- {datetime.now():%Y-%m-%d %H:%M} --mode {tier} --before {age}")
             # A saved `--on-clean delete` default must not delete devboxes from a

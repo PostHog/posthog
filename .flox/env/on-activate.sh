@@ -576,9 +576,9 @@ fi
 
 # ── Disk space check ───────────────────────────────────────────────
 # A full disk breaks installs, builds and Docker in confusing ways, so say so before it gets there.
-_disk_used_pct=$(df -P "$HOME" 2>/dev/null | awk 'NR == 2 { sub("%", "", $5); print $5 }')
+_disk_used_pct=$(df -P "$HOME" 2>/dev/null | awk 'NR == 2 { sub("%", "", $5); print $5 }' || true)
 if [[ "$_disk_used_pct" =~ ^[0-9]+$ ]] && (( _disk_used_pct >= 90 )); then
-  _disk_free=$(df -Ph "$HOME" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  _disk_free=$(df -Ph "$HOME" 2>/dev/null | awk 'NR == 2 { print $4 }' || true)
   warn_step "Disk ${_disk_used_pct}% full (${_disk_free} free)"
   echo -e "    ${C_DIM}See what can go: ${C_BOLD}hogli doctor:disk --dry-run${C_RESET}${C_DIM} and ${C_BOLD}hogli worktrees:clean --before 7d --mode deps,build --dry-run${C_RESET}"
 fi
