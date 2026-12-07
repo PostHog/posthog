@@ -497,11 +497,6 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         # body at all, which a GitHub-side error page or a truncated response produces, not anything
         # the customer's credentials or config control.
         #
-        # A well-formed JSON body on that call can still carry GitHub's generic internal-error
-        # envelope (``{"message": "Server Error"}``) instead of a token, which is GitHub's own side
-        # failing rather than a denial of this installation. The specific denials above (suspended,
-        # not found) already match their own wording first, so this only catches the unlabelled 5xx.
-        #
         # A GitHubEgressBudgetExhausted gets the same treatment as the GitHub-side rate limit it is
         # the twin of. It is our own limiter shedding a deferrable call on purpose, so it is the
         # least surprising failure the source has; tracking it as an exception put a self-inflicted,
@@ -515,7 +510,6 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             "EOF occurred in violation of protocol",
             "Read timed out",
             "Non-JSON response when refreshing installation token",
-            '"message": "Server Error"',
         }
 
     def get_retry_exhausted_errors(self) -> dict[str, str]:
