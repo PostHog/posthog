@@ -2444,6 +2444,8 @@ class DashboardSerializer(DashboardMetadataSerializer):
     def update(self, instance: Dashboard, validated_data: dict, *args: Any, **kwargs: Any) -> Dashboard:
         previous_layout_compaction = _effective_layout_compaction(instance.customization)
         previous_group_display = instance.group_display
+        # A restore updates a soft-deleted dashboard, which the default manager hides.
+        _lock_dashboard_row(instance, include_deleted=True)
         self._check_delivered_dashboard_filters_access(
             cast(User, self.context["request"].user), instance, self.initial_data
         )
@@ -2654,24 +2656,36 @@ class DashboardSerializer(DashboardMetadataSerializer):
             filter_sets += [tile.get("filters_overrides") for tile in tiles if isinstance(tile, dict)]
         # Normalized as the save normalizes them, so a filter nested in a property group is checked
         # as the leaf that gets stored.
-        properties = [
-            leaf
-            for filters in filter_sets
-            if isinstance(filters, dict)
-            for leaf in dashboard_filter_leaves(DashboardSerializer._validated_filters(filters))
-        ]
+        try:
+            properties = [
+                leaf
+                for filters in filter_sets
+                if isinstance(filters, dict)
+                for leaf in dashboard_filter_leaves(DashboardSerializer._validated_filters(filters))
+            ]
+        except serializers.ValidationError:
+            # A stored override can predate save-time validation. It only has to be readable
+            # here when the dashboard is delivered; the save path rejects a malformed request.
+            if DashboardSerializer._delivery_exposure(dashboard) is None:
+                return
+            raise
         if not properties:
             return
-        if is_publicly_shared(dashboard):
-            exposure = "publicly shared"
-        elif dashboard_ids_with_subscriptions([dashboard.id]):
-            exposure = "delivered by a subscription"
-        else:
+        exposure = DashboardSerializer._delivery_exposure(dashboard)
+        if exposure is None:
             return
         if table := table_blocking_property_filters(user, dashboard.team, properties):
             raise serializers.ValidationError(
                 f"Can't save these filters: you don't have access to `{table}`, and this dashboard is {exposure}."
             )
+
+    @staticmethod
+    def _delivery_exposure(dashboard: Dashboard) -> str | None:
+        if is_publicly_shared(dashboard):
+            return "publicly shared"
+        if dashboard_ids_with_subscriptions([dashboard.id]):
+            return "delivered by a subscription"
+        return None
 
     @staticmethod
     def _extract_display_defaults(tile_data: dict, existing_layouts: dict | None = None) -> dict:
@@ -3303,9 +3317,10 @@ def _record_dashboard_view(dashboard: Dashboard, access_method: DashboardAccessM
         dashboard.last_accessed_at = last_accessed_at
 
 
-def _lock_transfer_destination(dashboard: Dashboard) -> None:
-    # Enabling sharing locks this row too, so the share state the transfer checks can't change before commit.
-    if not Dashboard.objects.select_for_update(no_key=True).filter(pk=dashboard.pk).exists():
+def _lock_dashboard_row(dashboard: Dashboard, *, include_deleted: bool = False) -> None:
+    # Enabling sharing locks this row too, so the share state checked under this lock can't change before commit.
+    manager = Dashboard.objects_including_soft_deleted if include_deleted else Dashboard.objects
+    if not manager.select_for_update(no_key=True).filter(pk=dashboard.pk).exists():
         raise exceptions.NotFound()
 
 
@@ -3910,7 +3925,7 @@ class DashboardsViewSet(
         user_access_control = UserAccessControl(user=request_user, team=self.team)
         try:
             with transaction.atomic():
-                _lock_transfer_destination(to_dashboard_obj)
+                _lock_dashboard_row(to_dashboard_obj)
                 # Locked so a concurrent PATCH can't change the overrides between the check and the move.
                 tile = get_object_or_404(
                     DashboardTile.objects.select_for_update(of=("self",)).select_related("widget", "insight"),
@@ -3979,7 +3994,7 @@ class DashboardsViewSet(
 
         try:
             with transaction.atomic():
-                _lock_transfer_destination(destination)
+                _lock_dashboard_row(destination)
                 self._copy_tile_to(request, tile, destination, user_access_control)
         except DjangoValidationError:
             logger.warning("validation_error_while_copying_dashboard_tile", exc_info=True)

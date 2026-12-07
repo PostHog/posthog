@@ -5,11 +5,15 @@ from threading import Event
 from time import monotonic
 
 from posthog.test.base import NonAtomicAPIBaseTest
+from unittest.mock import Mock, patch
 
 from django.db import connection, connections, transaction
 
 from rest_framework import status
 from rest_framework.test import APIClient
+
+from posthog.models.sharing_configuration import SharingConfiguration
+from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG, deny_warehouse_table_to_member
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile, Text
@@ -139,3 +143,22 @@ class TestDashboardTileConcurrency(NonAtomicAPIBaseTest):
         for text in texts:
             text.refresh_from_db()
             self.assertEqual(text.body, "Second edit")
+
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_filter_save_racing_a_share_enable_is_checked_against_the_shared_state(self, _flag: Mock) -> None:
+        denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user, name="Dashboard")
+        backend: Queue[int] = Queue()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                Dashboard.objects.select_for_update().get(pk=dashboard.pk)
+                SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+                pending = executor.submit(
+                    self._request, dashboard, {"filters": {"properties": [denied_filter]}}, backend
+                )
+                self._wait_for_blocked_request(backend.get(timeout=10))
+            self.assertEqual(pending.result(timeout=15), status.HTTP_400_BAD_REQUEST)
+
+        dashboard.refresh_from_db()
+        self.assertEqual(dashboard.filters, {})

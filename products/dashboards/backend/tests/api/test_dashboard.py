@@ -2211,6 +2211,18 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         )
         self.assertEqual(response["attr"], "badge")
 
+    def test_duplicating_a_dashboard_keeps_a_tile_with_a_legacy_or_group_override(self) -> None:
+        dashboard_id, _ = self.dashboard_api.create_dashboard({"name": "test"})
+        self.dashboard_api.create_insight({"dashboards": [dashboard_id], "name": "insight"})
+        legacy_override = {"properties": {"type": "OR", "values": [{"key": "plan", "value": "free", "type": "event"}]}}
+        DashboardTile.objects.filter(dashboard_id=dashboard_id).update(filters_overrides=legacy_override)
+
+        _, copied = self.dashboard_api.create_dashboard(
+            {"name": "copy", "use_dashboard": dashboard_id, "duplicate_tiles": True}
+        )
+
+        self.assertEqual(copied["tiles"][0]["filters_overrides"], legacy_override)
+
     @parameterized.expand(
         [
             ("unknown_badge", {"badge": "Winner"}, "badge"),
