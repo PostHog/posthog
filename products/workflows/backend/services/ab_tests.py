@@ -426,7 +426,9 @@ def _tracks_clicks(email: dict[str, Any]) -> bool:
 def _refuse_holdout_sends(arm_actions: list[dict[str, Any]], step: dict[str, Any]) -> None:
     if any(_SENDS.match(action.get("type") or "") for action in arm_actions):
         raise serializers.ValidationError(
-            {"actions": f"The holdout arm of '{step['id']}' sends messages. A holdout sends nothing, so remove them."}
+            {
+                "actions": f"The holdout arm of '{step.get('name') or step['id']}' sends messages. A holdout sends nothing, so remove them."
+            }
         )
 
 
@@ -439,12 +441,14 @@ def _refuse_untracked_clicks(actions: list[dict[str, Any]], edges: list[dict[str
     ]
     if not emails:
         raise serializers.ValidationError(
-            {"actions": f"'{step['id']}' measures link clicks, so one of its arms needs an email."}
+            {"actions": f"'{step.get('name') or step['id']}' measures link clicks, so one of its arms needs an email."}
         )
     # The PostHog test sender adds no click tracking.
     if any(action.get("type") == SANDBOX_EMAIL_ACTION_TYPE or not _tracks_clicks(action) for action in emails):
         raise serializers.ValidationError(
-            {"actions": f"An email in an arm of '{step['id']}' has click tracking off. Turn it on to start the test."}
+            {
+                "actions": f"An email in an arm of '{step.get('name') or step['id']}' has click tracking off. Turn it on to start the test."
+            }
         )
 
 

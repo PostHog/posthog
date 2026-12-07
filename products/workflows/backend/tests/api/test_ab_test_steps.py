@@ -836,18 +836,18 @@ class TestABTestSteps(APIBaseTest):
         [
             ("tracked_email", lambda g, c: None, None),
             ("engagement_events_off", None, "Capture email engagement events"),
-            ("holdout_that_sends", lambda g, c: c["arms"][1].update(holdout=True), "holdout arm"),
+            ("holdout_that_sends", lambda g, c: c["arms"][1].update(holdout=True), "holdout arm of 'Subject test'"),
             (
                 "email_without_clicks",
                 lambda g, c: g["actions"][3]["config"].update(click_tracking_enabled=False),
-                "click tracking off",
+                "An email in an arm of 'Subject test' has click tracking off",
             ),
             ("sensitive_email", lambda g, c: g["actions"][3]["config"].update(sensitive=True), "click tracking off"),
             ("test_sender_email", lambda g, c: g["actions"][3].update(type="email_sandbox"), "click tracking off"),
             (
                 "no_email_in_either_arm",
                 lambda g, c: [g["actions"][index].update(type="exit", config={}) for index in (3, 4)],
-                "needs an email",
+                "'Subject test' measures link clicks",
             ),
             (
                 "untracked_email_in_a_conversion_test",

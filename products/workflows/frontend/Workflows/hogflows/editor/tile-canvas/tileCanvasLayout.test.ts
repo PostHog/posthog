@@ -342,6 +342,30 @@ describe('layoutTileCanvas', () => {
         expect(stopIfStale).toHaveBeenCalledTimes(1)
     })
 
+    it('draws an empty arm to the right of an open arm before it', async () => {
+        const abTest: FlowGraph = {
+            actions: [
+                step('trigger', 'trigger'),
+                { ...step('ab', 'ab_test'), config: { arms: [{ key: 'control' }, { key: 'holdout', holdout: true }] } },
+                step('a1'),
+                step('a2'),
+                step('exit', 'exit'),
+            ] as HogFlowAction[],
+            edges: [
+                { from: 'trigger', to: 'ab', type: 'continue' },
+                { from: 'ab', to: 'a1', type: 'branch', index: 0 },
+                { from: 'ab', to: 'exit', type: 'branch', index: 1 },
+                { from: 'a1', to: 'a2', type: 'continue' },
+                { from: 'a2', to: 'exit', type: 'continue' },
+            ],
+        }
+        const abGroups = computePathGroups(abTest)
+        const { layout } = await layOut(abTest, abGroups, [abGroups[0].id])
+        const startX = (edgeId: string): number => layout.edges[edgeId].points[0].x
+
+        expect(startX('ab->a1 branch 0')).toBeLessThan(startX('ab->exit branch 1'))
+    })
+
     it('gives a path no more room for a name longer than its label shows', () => {
         const named = (label: string): number =>
             pathFrameSpecs([{ ...outerArms[0], label }], [outerArms[0].id], [])[0].minWidth
