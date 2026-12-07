@@ -603,6 +603,18 @@ describe('renderEmailHtml', () => {
         expect(html).toContain('.ph-button-1:hover { background-color: #333333 !important; }')
         expect(html).toContain('<td class="ph-button-1"')
         expect(renderEmailHtml(doc(paragraph('Everyone')))).not.toContain('ph-hide')
+
+        const quoted = doc({
+            type: 'blockquote',
+            content: [
+                visible(
+                    { condition: { before: '{% if member %}', after: '{% endif %}' } },
+                    { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Members only' }] }
+                ),
+            ],
+        })
+        expect(renderEmailHtml(quoted)).toMatch(/\{% if member %\}.*Members only.*\{% endif %\}/s)
+        expect(renderEmailText(quoted)).toBe('> {% if member %}Members only{% endif %}')
     })
 
     it('leaves out a button with no label and adds the preview text and font stylesheet', () => {
