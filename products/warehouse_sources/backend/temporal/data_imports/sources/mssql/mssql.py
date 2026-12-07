@@ -1469,7 +1469,8 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
 
         A filtered index is unique only for the rows it covers, and the server does not use a
         disabled one. The type is the base type, so a key of an alias type keeps its real order.
-        A failure returns no indexes, and the read then takes the single query.
+        A connection failure is raised. Any other failure returns no indexes, and the read then
+        takes the single query.
         """
         query = """
             SELECT i.name, i.type, i.is_primary_key, c.name, ty.name, c.is_nullable
@@ -1492,6 +1493,8 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
             cursor.execute(query, {"schema": schema, "table_name": table_name})
             rows = cast("list[tuple[str, int, bool, str, str, bool]]", cursor.fetchall() or [])
         except Exception as e:
+            if _is_connection_failure(e):
+                raise
             logger.debug(f"Could not read the unique indexes: {e}", exc_info=e)
             return []
 

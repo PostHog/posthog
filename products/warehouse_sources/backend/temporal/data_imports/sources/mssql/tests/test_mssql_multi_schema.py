@@ -266,7 +266,15 @@ class TestColumnsReadAsStored:
             assert _columns_read_as_stored(cursor, "dbo", "users", MagicMock()) == frozenset()
 
 
-@pytest.mark.parametrize("lookup", ["get_primary_keys", "get_leading_index_columns"])
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        lambda impl, conn, cursor: impl.get_primary_keys(conn, _make_config(schema="dbo"), ["users"]),
+        lambda impl, conn, cursor: impl.get_leading_index_columns(conn, _make_config(schema="dbo"), ["users"]),
+        lambda impl, conn, cursor: impl.get_unique_indexes_for_table(cursor, "dbo", "users", MagicMock()),
+    ],
+    ids=["primary_keys", "leading_index_columns", "unique_indexes"],
+)
 @pytest.mark.parametrize(
     "error",
     [
@@ -280,4 +288,4 @@ def test_catalog_lookup_fails_on_a_connection_failure_instead_of_guessing(impl, 
     conn, cursor = _conn_with_rows([])
     cursor.execute.side_effect = error
     with pytest.raises(type(error)):
-        getattr(impl, lookup)(conn, _make_config(schema="dbo"), ["users"])
+        lookup(impl, conn, cursor)
