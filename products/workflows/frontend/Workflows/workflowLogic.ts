@@ -5635,7 +5635,13 @@ export const workflowLogic = kea<workflowLogicType>([
             }
             actions.replayDeferredResourceEdited()
         },
-        saveWorkflowFailure: () => {
+        saveWorkflowFailure: ({ errorObject }) => {
+            if (errorObject?.status === 400) {
+                // The detail can repeat step names, so analytics gets the generic message.
+                lemonToast.error(`Save workflow failed: ${errorObject.detail}`, {
+                    capturedMessage: 'Save workflow failed',
+                })
+            }
             // Keep the queue aligned with the saves still in flight.
             ;(cache.saveContexts as SaveContext[] | undefined)?.shift()
             cache.enablingWorkflow = false
