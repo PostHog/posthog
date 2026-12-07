@@ -104,6 +104,14 @@ def flagged_host_boundaries(path: str):
     return bare_path_prefix, with_port, with_query, joined_in_f_string
 
 
+def flagged_absolute_fqdn_with_a_trailing_dot():
+    # ruleid: vendor-api-hosts-go-through-egress
+    notion_fqdn = "https://api.notion.com./v1/pages"
+    # ruleid: vendor-api-hosts-go-through-egress
+    slack_fqdn = "https://slack.com./api/chat.postMessage"
+    return None
+
+
 def flagged_explicit_port_before_a_path():
     # ruleid: vendor-api-hosts-go-through-egress
     slack_with_port = "https://slack.com:443/api/chat.postMessage"
