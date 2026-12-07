@@ -5,6 +5,7 @@ import { dayjs } from 'lib/dayjs'
 import { urls } from 'scenes/urls'
 
 import type { DateRange } from '~/queries/schema/schema-general'
+import { FilterLogicalOperator, PropertyFilterType, PropertyOperator, type UniversalFiltersGroup } from '~/types'
 
 /** Absolute, shareable URL for a trace view. */
 export function absoluteTraceUrl(params: TraceLinkParams): string {
@@ -19,6 +20,34 @@ export function absoluteTraceUrl(params: TraceLinkParams): string {
 export function tracingUrlForService(serviceName: string, { dateRange }: { dateRange?: DateRange } = {}): string {
     return combineUrl(urls.tracing(), {
         serviceNames: [serviceName],
+        ...(dateRange ? { dateRange: JSON.stringify(dateRange) } : {}),
+    }).url
+}
+
+/**
+ * Spans that carry one replay session id — the pivot from a recording to its backend work. posthog-js
+ * sends the session id in a header, and the server writes it to the `sessionId` span attribute. The
+ * filter has the same nested shape that `TracingFilterBar` writes, so the scene shows it as an editable chip.
+ */
+export function tracingUrlForSession(sessionId: string, { dateRange }: { dateRange?: DateRange } = {}): string {
+    const filterGroup: UniversalFiltersGroup = {
+        type: FilterLogicalOperator.And,
+        values: [
+            {
+                type: FilterLogicalOperator.And,
+                values: [
+                    {
+                        type: PropertyFilterType.SpanAttribute,
+                        key: 'sessionId',
+                        operator: PropertyOperator.Exact,
+                        value: [sessionId],
+                    },
+                ],
+            },
+        ],
+    }
+    return combineUrl(urls.tracing(), {
+        filterGroup: JSON.stringify(filterGroup),
         ...(dateRange ? { dateRange: JSON.stringify(dateRange) } : {}),
     }).url
 }

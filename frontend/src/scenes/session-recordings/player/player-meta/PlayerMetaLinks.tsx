@@ -5,6 +5,7 @@ import {
     IconCheck,
     IconDownload,
     IconEllipsis,
+    IconGraph,
     IconMinusSmall,
     IconNotebook,
     IconPlusSmall,
@@ -14,6 +15,7 @@ import { LemonButton, LemonButtonProps, LemonDialog, LemonMenu, LemonMenuItems }
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { getVideoExportDisabledReason } from 'lib/components/ExportButton/exportStatus'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { IconBlank } from 'lib/lemon-ui/icons'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { useNotebookNode } from 'scenes/notebooks/Nodes/NotebookNodeContext'
@@ -29,6 +31,8 @@ import {
 import { personsModalLogic } from 'scenes/trends/persons-modal/personsModalLogic'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
+
+import { tracingUrlForSession } from 'products/tracing/frontend/traceLinks'
 
 import { PlayerMetaBreakpoints } from './PlayerMeta'
 
@@ -137,6 +141,7 @@ export const MenuActions = ({
         useActions(sessionRecordingPlayerLogic)
     const { skipInactivitySetting } = useValues(playerSettingsLogic)
     const { setSkipInactivitySetting } = useActions(playerSettingsLogic)
+    const tracesLinkEnabled = useFeatureFlag('SESSION_REPLAY_APM_TRACES_LINK')
 
     // Creating an export requires editor access to the export resource.
     const exportAccessControlDisabledReason = getAccessControlDisabledReason(
@@ -148,6 +153,22 @@ export const MenuActions = ({
         (logicProps.mode ?? SessionRecordingPlayerMode.Standard) === SessionRecordingPlayerMode.Standard
 
     const tooLongToExportReason = getVideoExportDisabledReason(sessionPlayerData?.durationMs)
+
+    // Hidden rather than disabled without tracing access, the same as ViewTraceButton.
+    const showTracesLink =
+        tracesLinkEnabled &&
+        !getAccessControlDisabledReason(AccessControlResourceType.Tracing, AccessControlLevel.Viewer)
+    const { sessionRecordingId, start: recordingStart, end: recordingEnd } = sessionPlayerData ?? {}
+    // Requests that start just before the first snapshot or finish after the last one still belong to the session.
+    const tracesUrl =
+        showTracesLink && sessionRecordingId && recordingStart && recordingEnd
+            ? tracingUrlForSession(sessionRecordingId, {
+                  dateRange: {
+                      date_from: recordingStart.subtract(5, 'minute').toISOString(),
+                      date_to: recordingEnd.add(5, 'minute').toISOString(),
+                  },
+              })
+            : null
 
     const onDelete = useMemo(
         () => () => {
@@ -174,6 +195,14 @@ export const MenuActions = ({
                 label: () => <AddToNotebookButton fullWidth={true} />,
             },
             ...extraItems,
+            showTracesLink && {
+                label: 'View traces',
+                icon: <IconGraph />,
+                'data-attr': 'replay-view-traces',
+                ...(tracesUrl
+                    ? { to: tracesUrl, targetBlank: true }
+                    : { disabledReason: 'The recording is still loading' }),
+            },
             {
                 label: 'Skip inactivity',
                 'data-attr': 'skip-inactivity-menu-item',
@@ -250,6 +279,8 @@ export const MenuActions = ({
         hasReachedExportFullVideoLimit,
         tooLongToExportReason,
         exportAccessControlDisabledReason,
+        showTracesLink,
+        tracesUrl,
     ])
 
     return (
