@@ -67,6 +67,7 @@ from products.signals.backend.scout_harness.limits import (
     DUE_GRACE_SECONDS,
     dispatch_ticks_per_interval,
 )
+from products.signals.backend.scout_harness.run_gates import organization_can_run_tasks
 from products.signals.backend.scout_harness.spend_limits import has_spend_limit, over_spend_limit_config_ids
 
 # Per-team cap resolution + the flag-payload read live in the temporalio-free `team_limits` module
@@ -685,7 +686,7 @@ def _collect_planned_runs(
     reconcile_by_team = operational_configs_needing_reconcile() if enrollment.wildcard else {}
     release_exposures: list[WithheldReleaseExposure] = []
     for team, needs_seed in _participating_teams(enrollment, reconcile_team_ids=set(reconcile_by_team)):
-        if not _organization_can_run_tasks(team):
+        if not organization_can_run_tasks(team.organization):
             skipped_in_unrunnable_organization += 1
             continue
         # Scouts held back from this team via the `withheld_skills` denylist (resolved most-
@@ -1381,10 +1382,6 @@ def _ai_data_processing_approved(team: Team) -> bool:
     return team.organization.is_ai_data_processing_approved is True
 
 
-def _organization_can_run_tasks(team: Team) -> bool:
-    return team.organization.is_active is not False and not team.organization.is_pending_deletion
-
-
 def _sampled_band_teams(background: BackgroundEnrollment) -> dict[int, int]:
     """`team_id -> band` for each project of the lane's audience that its band percent samples into the lane.
 
@@ -1430,7 +1427,7 @@ def _reconcile_background_configs(
         team
         for team in Team.objects.filter(id__in=listed_team_ids).select_related("organization").order_by("id")
         if _ai_data_processing_approved(team)
-        and _organization_can_run_tasks(team)
+        and organization_can_run_tasks(team.organization)
         and background.skill_name not in _resolve_withheld_skills(team.id, team_configs, default_team_config)
     ]
     _resume_background_configs(background, eligible, team_configs, default_team_config)
@@ -1668,7 +1665,7 @@ def _collect_background_runs(
         if (
             config.team_id not in live_team_ids
             or not _ai_data_processing_approved(config.team)
-            or not _organization_can_run_tasks(config.team)
+            or not organization_can_run_tasks(config.team.organization)
         ):
             continue
         if background.skill_name in _resolve_withheld_skills(config.team_id, team_configs, default_team_config):

@@ -18,7 +18,8 @@ from django.utils import timezone
 from parameterized import parameterized
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from posthog.models import Team
+from posthog.models import Organization, Team
+from posthog.models.scoping import team_scope
 
 from products.signals.backend.models import SignalScoutConfig, SignalScoutPendingTrigger, SignalScoutRun
 from products.signals.backend.scout_harness.limits import (
@@ -50,6 +51,7 @@ _DISPATCH = "products.signals.backend.temporal.agentic.scout_scheduler.start_wor
 _CONNECT = "products.signals.backend.scout_harness.workflow_runs.sync_connect"
 _FLAG = "products.signals.backend.scout_harness.run_gates._read_flag_payload"
 _DAILY_LIMIT = "products.signals.backend.scout_harness.run_gates.daily_report_limit_gate"
+_DRAIN_CAP = "products.signals.backend.scout_harness.workflow_runs.MAX_DRAIN_DISPATCHES_PER_TICK"
 _COLLISION = WorkflowAlreadyStartedError("wf", "RunSignalsScout")
 
 
@@ -252,6 +254,8 @@ class TestWorkflowScoutRunDispatch(_ScoutLaneTestCase):
             ("paused", "scout_not_runnable", ScoutRunRejectionKind.CONFLICT),
             ("unenrolled", "not_enrolled", ScoutRunRejectionKind.FORBIDDEN),
             ("daily_report_limit", "daily_report_limit", ScoutRunRejectionKind.THROTTLED),
+            ("deactivated", "organization_cannot_run", ScoutRunRejectionKind.CONFLICT),
+            ("pending_deletion", "organization_cannot_run", ScoutRunRejectionKind.CONFLICT),
         ]
     )
     def test_a_gate_beats_the_queue_so_a_busy_scout_still_rejects(
@@ -265,6 +269,10 @@ class TestWorkflowScoutRunDispatch(_ScoutLaneTestCase):
             self.config.save()
         elif gate == "unenrolled":
             self._enrol({"guaranteed_team_ids": [self.team.id], "skip_team_ids": [self.team.id]})
+        elif gate == "deactivated":
+            Organization.objects.filter(pk=self.organization.pk).update(is_active=False)
+        elif gate == "pending_deletion":
+            Organization.objects.filter(pk=self.organization.pk).update(is_pending_deletion=True)
         else:
             limit = patch(_DAILY_LIMIT, return_value=MagicMock(limited=True))
             limit.start()
@@ -358,6 +366,44 @@ class TestPendingWorkflowTriggerDrain(_ScoutLaneTestCase):
 
         assert summary == DrainSummary()
         self.last_dispatch.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ({"is_active": False}, False),
+            ({"is_pending_deletion": True}, False),
+            ({"is_active": None}, True),
+            ({"is_pending_deletion": None}, True),
+        ]
+    )
+    def test_drains_fires_only_for_an_organization_that_can_run_tasks(self, org_fields: dict, drains: bool) -> None:
+        Organization.objects.filter(pk=self.organization.pk).update(**org_fields)
+        self._queue("Issue #1")
+
+        summary = self._drain()
+
+        assert summary == (DrainSummary(lanes=1, dispatched=1) if drains else DrainSummary())
+        assert self.last_dispatch.called is drains
+        assert self._pending() == [("Issue #1", "flow-1")]
+
+    def test_a_refused_organization_takes_no_drain_slot(self) -> None:
+        Organization.objects.filter(pk=self.organization.pk).update(is_active=False)
+        self._queue("Issue #1")
+        other_team = Team.objects.create(organization=Organization.objects.create(name="Runnable org"), name="Runnable")
+        self._enrol({"guaranteed_team_ids": [self.team.id, other_team.id]})
+        with team_scope(other_team.id, canonical=True):
+            LLMSkill.objects.create(team=other_team, name=SKILL, is_latest=True, deleted=False)
+            SignalScoutConfig.objects.create(
+                team=other_team, skill_name=SKILL, status=SignalScoutConfig.Status.ACTIVE, enabled=True
+            )
+        enqueue_workflow_trigger(
+            team=other_team, skill_name=SKILL, note="Issue #2", workflow_id="flow-1", reason="run_in_flight"
+        )
+
+        with patch(_DRAIN_CAP, 1):
+            summary = self._drain()
+
+        assert summary == DrainSummary(lanes=1, dispatched=1)
+        assert self.last_dispatch.call_args.kwargs["team_id"] == other_team.id
 
     def test_drops_the_fires_of_a_scout_that_no_longer_exists(self) -> None:
         self._queue("Issue #1")
