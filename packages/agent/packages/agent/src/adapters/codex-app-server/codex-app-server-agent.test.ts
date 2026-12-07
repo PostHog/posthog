@@ -2834,6 +2834,14 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["refusal"],
     },
     {
+      scenario: "fails the turn when a rollout record is oversized",
+      fork: "oversized",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: ["refusal"],
+    },
+    {
       scenario: "fails the turn when compacted metadata is misaligned",
       fork: "misaligned",
       continuationRejected: false,
@@ -2942,6 +2950,17 @@ describe("CodexAppServerAgent", () => {
           }),
           entry("session_meta", { id: otherId, session_id: otherId }),
           ...(fork === "malformed" ? ['{"type":"response_item","pay'] : []),
+          ...(fork === "oversized"
+            ? [
+                entry("response_item", {
+                  type: "message",
+                  role: "user",
+                  content: [
+                    { type: "input_text", text: "x".repeat(33 * 1024 * 1024) },
+                  ],
+                }),
+              ]
+            : []),
         ].join("\n")}\n`,
       );
       let forkedRollout = "";
@@ -3030,7 +3049,9 @@ describe("CodexAppServerAgent", () => {
       }
       expect(turns).toBe(turnStarts);
       expect(forkRequests).toBe(
-        ["foreign", "misaligned", "malformed"].includes(fork) ? 0 : 1,
+        ["foreign", "misaligned", "malformed", "oversized"].includes(fork)
+          ? 0
+          : 1,
       );
       if (fork === "cancelled at start" || fork === "cancelled after start") {
         expect(

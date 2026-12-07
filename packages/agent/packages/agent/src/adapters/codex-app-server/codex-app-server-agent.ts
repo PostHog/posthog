@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { createInterface } from "node:readline";
 import { pipeline } from "node:stream/promises";
 import type {
   AgentSideConnection,
@@ -148,6 +147,8 @@ const GENERIC_FATAL_ERROR_MESSAGE =
 const MAX_FATAL_CAUSE_LENGTH = 400;
 
 const REJECTED_REASONING_FORK_DEADLINE_MS = 120_000;
+const MAX_ROLLOUT_RECORD_BYTES = 32 * 1024 * 1024;
+const MAX_ROLLOUT_BYTES = 512 * 1024 * 1024;
 
 const REJECTED_REASONING_CONTINUATION =
   "The previous request failed because the provider rejected a stored reasoning item. Continue from where you left off. Do not repeat work that already completed.";
@@ -159,34 +160,68 @@ async function writeRolloutWithoutReasoning(
   threadId: string,
   signal: AbortSignal,
 ): Promise<void> {
-  const input = createReadStream(source);
-  try {
-    await pipeline(
-      createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY }),
-      async function* (lines: AsyncIterable<string>) {
-        let owned = false;
-        for await (const line of lines) {
-          if (!owned && line.trim()) {
-            if (!isSessionMetaOf(line, sourceThreadId)) {
-              throw new Error("Rollout does not belong to the thread");
-            }
-            owned = true;
+  await pipeline(
+    createReadStream(source),
+    async function* (chunks: AsyncIterable<Buffer>) {
+      let owned = false;
+      for await (const line of rolloutRecords(chunks)) {
+        if (!owned && line.trim()) {
+          if (!isSessionMetaOf(line, sourceThreadId)) {
+            throw new Error("Rollout does not belong to the thread");
           }
-          const kept = rolloutLineWithoutReasoning(
-            line,
-            sourceThreadId,
-            threadId,
-          );
-          if (kept !== null) yield `${kept}\n`;
+          owned = true;
         }
-        if (!owned) throw new Error("Rollout does not belong to the thread");
-      },
-      createWriteStream(target, { mode: 0o600, flags: "wx" }),
-      { signal },
-    );
-  } finally {
-    input.destroy();
+        const kept = rolloutLineWithoutReasoning(
+          line,
+          sourceThreadId,
+          threadId,
+        );
+        if (kept !== null) yield `${kept}\n`;
+      }
+      if (!owned) throw new Error("Rollout does not belong to the thread");
+    },
+    createWriteStream(target, { mode: 0o600, flags: "wx" }),
+    { signal },
+  );
+}
+
+async function* rolloutRecords(
+  chunks: AsyncIterable<Buffer>,
+): AsyncGenerator<string> {
+  let total = 0;
+  let parts: Buffer[] = [];
+  let partBytes = 0;
+  const hold = (part: Buffer) => {
+    partBytes += part.length;
+    if (partBytes > MAX_ROLLOUT_RECORD_BYTES) {
+      throw new Error("Rollout record is too large to copy");
+    }
+    parts.push(part);
+  };
+  const take = () => {
+    const record = Buffer.concat(parts).toString("utf8").replace(/\r$/, "");
+    parts = [];
+    partBytes = 0;
+    return record;
+  };
+  for await (const chunk of chunks) {
+    total += chunk.length;
+    if (total > MAX_ROLLOUT_BYTES) {
+      throw new Error("Rollout is too large to copy");
+    }
+    let start = 0;
+    for (
+      let end = chunk.indexOf(10);
+      end !== -1;
+      end = chunk.indexOf(10, start)
+    ) {
+      hold(chunk.subarray(start, end));
+      yield take();
+      start = end + 1;
+    }
+    hold(chunk.subarray(start));
   }
+  if (partBytes > 0) yield take();
 }
 
 function isSessionMetaOf(line: string, threadId: string): boolean {
