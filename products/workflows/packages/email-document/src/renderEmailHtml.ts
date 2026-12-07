@@ -1278,7 +1278,10 @@ function blockText(node: JSONContent): string {
                 })
                 .join('\n')
         case 'blockquote':
-            return (node.content ?? []).map((child) => `> ${blockText(child)}`).join('\n')
+            // Matches the html, which applies a child's condition to every child of a quote but its paragraphs.
+            return (node.content ?? [])
+                .map((child) => `> ${child.type === 'paragraph' ? blockText(child) : visibleText(child)}`)
+                .join('\n')
         case 'horizontalRule':
             return '---'
         case 'emailImage':
