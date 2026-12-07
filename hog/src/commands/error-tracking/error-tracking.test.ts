@@ -26,6 +26,7 @@ import { FAKE_WORKLOAD_PROVIDER, type HogRun, runHog, TEST_CREDENTIALS } from '@
 import { GIT_REPO, SMALL_MAPPING } from '../../../test/parity/fixtures'
 import { HERMES_BUILD } from '../../../test/parity/hermes-fixtures'
 import { writeSymbolData, writeZip } from '../../../test/parity/symbol-set-writer'
+import { warningLines } from './shared'
 
 function project(files: Record<string, string>): string {
     const folder = mkdtempSync(join(tmpdir(), 'hog-et-'))
@@ -481,10 +482,10 @@ describe('hog error-tracking upload', () => {
     const PE_HEADER = [0x4d, 0x5a, 0x90, 0x00]
     test.each([
         {
-            platform: 'macOS',
+            platform: 'Linux',
             executable: 'compiled/app',
             map: 'compiled/app.map',
-            header: [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01],
+            header: compiledBunProgram(),
             skipped: [{ path: 'compiled/app', reason: expect.stringContaining('compiled/app.map') }],
         },
         {
@@ -539,10 +540,18 @@ describe('hog error-tracking upload', () => {
 
     // The smallest 64-bit ELF executable that hog-worker reads as a program `bun build --compile` wrote.
     function compiledBunProgram(): Buffer {
+        return elfWithBunSection(Buffer.from('module graph\n---- Bun! ----\n'))
+    }
+
+    // The plain Bun runtime has the section too, but empty.
+    function ordinaryElfBinary(): Buffer {
+        return elfWithBunSection(Buffer.alloc(64))
+    }
+
+    function elfWithBunSection(bun: Buffer): Buffer {
         const HEADER_SIZE = 64
         const SHT_PROGBITS = 1
         const SHT_STRTAB = 3
-        const bun = Buffer.from('module graph\n---- Bun! ----\n')
         const names = Buffer.from('\0.bun\0.shstrtab\0')
         const header = Buffer.alloc(HEADER_SIZE)
         header.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]) // ELF magic, 64-bit, little-endian, version 1
@@ -572,10 +581,26 @@ describe('hog error-tracking upload', () => {
         ])
     }
 
-    test('upload says how to build a compiled Bun program that has no sourcemap beside it', async () => {
-        const folder = project({})
-        mkdirSync(join(folder, 'compiled'))
-        writeFileSync(join(folder, 'compiled/app'), compiledBunProgram())
+    test.each([
+        {
+            program: 'a compiled Bun program with no sourcemap beside it',
+            binary: compiledBunProgram,
+            map: undefined,
+            message: 'compiled/app: it is a compiled Bun program with no sourcemap next to it.',
+            hint: 'Build with `bun build --compile --sourcemap`, then upload again.',
+        },
+        {
+            // The map beside it does not take the place of its native upload.
+            program: 'an ordinary binary with a sourcemap beside it',
+            binary: ordinaryElfBinary,
+            map: BUN_COMPILED_MAP,
+            message: 'compiled/app: it has no debug info.',
+            hint: 'Build with debug info and a build ID, and upload before stripping.',
+        },
+    ])('upload says what $program needs', async ({ binary, map, message, hint }) => {
+        const folder = project(map ? { 'compiled/app.map': map } : {})
+        mkdirSync(join(folder, 'compiled'), { recursive: true })
+        writeFileSync(join(folder, 'compiled/app'), binary())
 
         const result = await runHog(['et', 'upload', 'compiled', '--dry-run'], {
             env: { CLAUDECODE: '1' },
@@ -586,10 +611,8 @@ describe('hog error-tracking upload', () => {
         expect(result.exitCode).toBe(EXIT_FAILURE)
         expect(result.error()).toMatchObject({
             code: 'no_debug_symbols',
-            message: expect.stringContaining(
-                'compiled/app: it is a compiled Bun program with no sourcemap next to it.'
-            ),
-            hint: 'Build with `bun build --compile --sourcemap`, then upload again.',
+            message: expect.stringContaining(message),
+            hint,
         })
     })
 
@@ -622,6 +645,18 @@ describe('hog error-tracking upload', () => {
             ]),
         })
         expect(readFileSync(join(folder, 'dist/index.js'), 'utf8')).toBe(BUN_CJS_BUNDLE)
+    })
+
+    test('warning lines escape the terminal control characters a file name can carry', () => {
+        expect(
+            warningLines({
+                skipped: [{ path: 'dist/\u001b[2Japp.js', reason: 'its sourcemap is outside the selected paths' }],
+                warnings: ['dist/\u001b]0;title\u0007app.js: Bun stops running this bundle'],
+            })
+        ).toEqual([
+            'Skipped dist/\\x1b[2Japp.js: its sourcemap is outside the selected paths',
+            'dist/\\x1b]0;title\\x07app.js: Bun stops running this bundle',
+        ])
     })
 
     test.skipIf(process.getuid?.() === 0)('inject changes no bundle when a map cannot be written', async () => {

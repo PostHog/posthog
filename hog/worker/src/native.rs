@@ -190,6 +190,17 @@ fn is_compiled_bun_app(object: &Object<'_>) -> bool {
     })
 }
 
+// Whether any object in the file is a program `bun build --compile` wrote. `pair.rs` asks it of the
+// executable beside a map.
+pub fn is_compiled_bun_program(file: &[u8]) -> bool {
+    Archive::parse(file).is_ok_and(|archive| {
+        archive
+            .objects()
+            .flatten()
+            .any(|object| is_compiled_bun_app(&object))
+    })
+}
+
 fn problem(object: &Object<'_>, format: Format) -> Option<Problem> {
     if !object.has_debug_info() {
         let compressed = format == Format::Macho
@@ -244,8 +255,7 @@ pub fn pack(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{candidates, Candidate, Problem};
+pub(crate) mod test_support {
 
     const ET_EXEC: u16 = 2;
     const EM_X86_64: u16 = 0x3e;
@@ -264,7 +274,7 @@ mod tests {
         header
     }
 
-    fn elf_with_bun_section(bun: &[u8]) -> Vec<u8> {
+    pub(crate) fn elf_with_bun_section(bun: &[u8]) -> Vec<u8> {
         let names = b"\0.bun\0.shstrtab\0";
         let names_offset = ELF_HEADER_SIZE + bun.len() as u64;
         let headers_offset = names_offset + names.len() as u64;
@@ -299,16 +309,30 @@ mod tests {
         file
     }
 
+    // A compiled Bun program, and the plain Bun runtime, whose section is empty.
+    pub(crate) fn compiled_bun_elf() -> Vec<u8> {
+        elf_with_bun_section(&[b"module graph".as_slice(), super::BUN_MARKER, &[0; 8]].concat())
+    }
+
+    pub(crate) fn bun_runtime_elf() -> Vec<u8> {
+        elf_with_bun_section(&[0; 64])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::{bun_runtime_elf, compiled_bun_elf};
+    use super::{candidates, Candidate, Problem};
+
     #[test]
     fn a_compiled_bun_app_is_reported_and_the_bun_runtime_is_not() {
-        let compiled = [b"module graph".as_slice(), super::BUN_MARKER, &[0; 8]].concat();
-        for (case, bun, reported) in [
-            ("compiled app", compiled, true),
-            ("runtime", vec![0; 64], false),
+        for (case, file, reported) in [
+            ("compiled app", compiled_bun_elf(), true),
+            ("runtime", bun_runtime_elf(), false),
         ] {
             let path =
                 std::env::temp_dir().join(format!("hog-worker-bun-{}", uuid::Uuid::new_v4()));
-            std::fs::write(&path, elf_with_bun_section(&bun)).unwrap();
+            std::fs::write(&path, file).unwrap();
 
             let found = candidates(&path).unwrap();
             std::fs::remove_file(&path).unwrap();

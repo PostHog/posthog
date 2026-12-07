@@ -4,7 +4,7 @@ import type { OptionSpec } from '@/core/command'
 import { ARTIFACT_KINDS, type ArtifactKind } from '@/core/config'
 import type { Context } from '@/core/context'
 import { EXIT_USAGE, HogError } from '@/core/errors'
-import type { Output, Report } from '@/core/output'
+import { escapeControls, type Output, type Report } from '@/core/output'
 import { plural } from '@/core/text'
 import type { UploadReport } from '@/error-tracking/run'
 import type { ErrorTrackingOptions, InjectedReport } from '@/error-tracking/session'
@@ -196,8 +196,11 @@ export function releaseLines(out: Output, release: UploadReport['release']): str
     return release ? [`Release ${out.style(`${release.name}@${release.version}`, 'bold')}`] : []
 }
 
+// Skip reasons and warnings carry file names from the build, which can hold terminal escape sequences.
 export function warningLines(report: Pick<UploadReport, 'skipped' | 'warnings'>): string[] {
-    return [...report.skipped.map((skip) => `Skipped ${skip.path}: ${skip.reason}`), ...report.warnings]
+    return [...report.skipped.map((skip) => `Skipped ${skip.path}: ${skip.reason}`), ...report.warnings].map(
+        escapeControls
+    )
 }
 
 export function renderInjected(out: Output, injected: InjectedReport[]): void {

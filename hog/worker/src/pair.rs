@@ -264,6 +264,11 @@ pub fn read_map_only(path: &Path, roots: &[PathBuf]) -> Result<SourcePair, Unrea
     if !is_within_roots(roots, &map_path) {
         return Err(Unreadable::Outside(map_path));
     }
+    if !fs::metadata(&map_path).is_ok_and(|meta| meta.len() <= MAX_READ_BYTES) {
+        return Err(Unreadable::Skipped(
+            "it is larger than 1 GiB, so hog doesn't read it.".to_string(),
+        ));
+    }
     let map: SourceMapContent = node::read(&map_path)
         .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|error| error.to_string()))
         .map_err(|message| Unreadable::Skipped(format!("failed to read sourcemap: {message}")))?;
@@ -301,18 +306,38 @@ fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
 // Bun names the map after `--outfile`: `app.map` beside `app`, or beside `app.exe` on Windows.
 fn beside_executable(map: &Path) -> bool {
     let executable = map.with_extension("");
-    is_executable(&executable) || is_executable(&executable.with_added_extension("exe"))
+    is_bun_executable(&executable) || is_bun_executable(&executable.with_added_extension("exe"))
 }
 
 // Windows executables start with `MZ`, which `native` ignores: hog uploads no debug info from them.
 const PE_MAGIC: &[u8; 2] = b"MZ";
 
-fn is_executable(path: &Path) -> bool {
+// No sourcemap or compiled Bun program comes near this size, so a larger file, such as a sparse
+// one, is never read.
+const MAX_READ_BYTES: u64 = 1024 * 1024 * 1024;
+
+// An ELF or Mach-O file counts only when it is a program `bun build --compile` wrote, so a map
+// beside any other native binary never takes that binary's place in the native upload.
+fn is_bun_executable(path: &Path) -> bool {
+    let Some(mut file) = open_regular_file(path) else {
+        return false;
+    };
     let mut magic = [0u8; 4];
-    open_regular_file(path).is_some_and(|mut file| {
-        file.read_exact(&mut magic).is_ok()
-            && (native::format_of(&magic).is_some() || magic.starts_with(PE_MAGIC))
-    })
+    if file.read_exact(&mut magic).is_err() {
+        return false;
+    }
+    if magic.starts_with(PE_MAGIC) {
+        return true;
+    }
+    if native::format_of(&magic).is_none()
+        || !file
+            .metadata()
+            .is_ok_and(|meta| meta.len() <= MAX_READ_BYTES)
+    {
+        return false;
+    }
+    let mut contents = magic.to_vec();
+    file.read_to_end(&mut contents).is_ok() && native::is_compiled_bun_program(&contents)
 }
 
 // Discovery never listed this file, so it can be a FIFO or a device, whose open or read blocks, or
@@ -383,8 +408,10 @@ pub struct MapKind {
 }
 
 pub fn probe_map(path: &Path) -> MapKind {
-    let Some(probe) = fs::read(path)
-        .ok()
+    let fits = fs::metadata(path).is_ok_and(|meta| meta.len() <= MAX_READ_BYTES);
+    let Some(probe) = fits
+        .then(|| fs::read(path).ok())
+        .flatten()
         .and_then(|bytes| serde_json::from_slice::<MapProbe>(&bytes).ok())
     else {
         return MapKind::default();
@@ -783,7 +810,6 @@ mod tests {
     }
 
     const COMPILED_MAP: &str = r#"{"version":3,"sources":["src/index.ts"],"sourcesContent":["main()"],"names":[],"mappings":"AAAA","debugId":"0DEC47A8FA89B47E64756E2164756E21"}"#;
-    const ELF_HEADER: &[u8] = &[0x7f, b'E', b'L', b'F', 2, 1, 1, 0];
 
     // None means the probe never answered.
     fn probe(map: &Path) -> Option<bool> {
@@ -797,16 +823,30 @@ mod tests {
     }
 
     #[test]
-    fn the_executable_beside_a_map_is_read_only_when_it_is_a_regular_file() {
+    fn the_executable_beside_a_map_counts_only_as_a_compiled_bun_program_in_a_regular_file() {
         let folder = scratch();
         make_fifo(&folder.join("pipe"));
-        fs::write(folder.join("real"), ELF_HEADER).unwrap();
+        fs::write(
+            folder.join("compiled"),
+            native::test_support::compiled_bun_elf(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("runtime"),
+            native::test_support::bun_runtime_elf(),
+        )
+        .unwrap();
 
         for (case, place, expected) in [
-            ("an executable", Place::Copy("real"), true),
+            ("a compiled Bun program", Place::Copy("compiled"), true),
+            ("an ordinary ELF binary", Place::Copy("runtime"), false),
             ("a FIFO", Place::Fifo, false),
             ("a symlink to a FIFO", Place::Link("pipe"), false),
-            ("a symlink to an executable", Place::Link("real"), false),
+            (
+                "a symlink to a compiled Bun program",
+                Place::Link("compiled"),
+                false,
+            ),
         ] {
             let build = folder.join(case.replace(' ', "-"));
             fs::create_dir(&build).unwrap();
@@ -838,7 +878,7 @@ mod tests {
         let (dist, outside) = (folder.join("dist"), folder.join("outside"));
         for build in [&dist, &outside] {
             fs::create_dir(build).unwrap();
-            fs::write(build.join("app"), ELF_HEADER).unwrap();
+            fs::write(build.join("app"), native::test_support::compiled_bun_elf()).unwrap();
         }
         fs::write(outside.join("app.map"), COMPILED_MAP).unwrap();
         std::os::unix::fs::symlink(outside.join("app.map"), dist.join("app.map")).unwrap();

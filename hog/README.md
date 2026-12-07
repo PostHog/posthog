@@ -419,7 +419,7 @@ posthog-cli rewrites `posthog.json` with only `languages` when it pulls, so it d
 - a `.js`, `.mjs` or `.cjs` file is a JavaScript bundle when its sourcemap exists, through its `sourceMappingURL` comment or a `.map` file next to it
 - a `.bundle` or `.jsbundle` file is a React Native bundle when its sourcemap exists
 - a `.map` file is a Hermes map when it has `x_hermes_function_offsets`, which only the Hermes compiler writes
-- a `.map` file with a `debugId` uploads on its own, under that ID, when an ELF, Mach-O or Windows executable sits next to it under the same name without `.map` (`app` or `app.exe` beside `app.map`) and no bundle in the selected paths references the map. `bun build --compile --sourcemap` writes such a map, and hog skips the executable
+- a `.map` file with a `debugId` uploads on its own, under that ID, when a program `bun build --compile` wrote, or a Windows executable, sits next to it under the same name without `.map` (`app` or `app.exe` beside `app.map`), and no bundle in the selected paths references the map. `bun build --compile --sourcemap` writes such a map, and hog skips the executable. A map beside any other ELF or Mach-O file stays skipped, and that file uploads as a native file
 - a `.txt` file is a ProGuard or R8 mapping when its content parses as one
 - a `.dSYM` folder is an Apple debug symbol bundle, and hog uploads each architecture in it separately
 - any other file is an ELF or Mach-O binary when its first bytes say so. hog uploads it when it has debug info and a build ID or UUID, and lists why it skipped the others. hog never uploads a program `bun build --compile` wrote: it uploads the map beside it, or says to build with `--sourcemap` when there is none
