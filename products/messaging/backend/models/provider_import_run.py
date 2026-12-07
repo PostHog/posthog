@@ -14,6 +14,7 @@ class ImportProviderKey(models.TextChoices):
     SENDGRID = "sendgrid", "SendGrid"
     MAILGUN = "mailgun", "Mailgun"
     MAILCHIMP = "mailchimp", "Mailchimp"
+    LOOPS = "loops", "Loops"
     MAILTRAP = "mailtrap", "Mailtrap"
 
 
