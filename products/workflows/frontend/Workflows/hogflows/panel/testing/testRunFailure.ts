@@ -16,7 +16,7 @@ const TEST_RUN_FAILED_MESSAGE = 'Error testing workflow'
 
 export function testRunFailureMessage(error: unknown): string {
     if (error instanceof NetworkError || isBrowserNetworkFailure(error)) {
-        return "Couldn't reach PostHog, so the test didn't run. Check your connection and run the test again."
+        return "Couldn't reach PostHog, so we can't tell whether the test ran. Check your connection before you run it again."
     }
     const reason = serverReason(error)
     return reason ? `${TEST_RUN_FAILED_MESSAGE}: ${reason}` : `${TEST_RUN_FAILED_MESSAGE}. Run the test again.`
@@ -41,12 +41,21 @@ function serverReason(error: unknown): string | undefined {
 }
 
 export function reportTestRunFailure(error: unknown, stepType: HogFlowAction['type'] | null): void {
-    lemonToast.error(testRunFailureMessage(error))
-    if (shouldReportApiFailure(error)) {
-        posthog.captureException(error, {
-            scope: 'workflowTestRun',
-            workflow_test_step_type: stepType,
-            status: error instanceof ApiError ? error.status : undefined,
-        })
+    // The shown reason can echo workflow content, such as a sender address, so analytics gets the fixed prefix.
+    lemonToast.error(testRunFailureMessage(error), { capturedMessage: TEST_RUN_FAILED_MESSAGE })
+    if (!shouldReportApiFailure(error)) {
+        return
     }
+    const properties = { scope: 'workflowTestRun', workflow_test_step_type: stepType }
+    if (error instanceof ApiError && typeof error.status === 'number') {
+        // An `ApiError` takes its message from the response body, which can echo workflow content. Only the
+        // status and the request id leave the browser, and the request id joins the backend logs of the run.
+        posthog.captureException(new Error(TEST_RUN_FAILED_MESSAGE), {
+            ...properties,
+            status: error.status,
+            http_request_id: error.requestId,
+        })
+        return
+    }
+    posthog.captureException(error, properties)
 }

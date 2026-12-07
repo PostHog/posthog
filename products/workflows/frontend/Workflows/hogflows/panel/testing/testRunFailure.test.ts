@@ -32,12 +32,12 @@ describe('testRunFailureMessage', () => {
         [
             'a dropped connection reads as a connection problem',
             new NetworkError('network'),
-            "Couldn't reach PostHog, so the test didn't run. Check your connection and run the test again.",
+            "Couldn't reach PostHog, so we can't tell whether the test ran. Check your connection before you run it again.",
         ],
         [
             'a raw browser fetch failure reads as a connection problem',
             new TypeError('Failed to fetch'),
-            "Couldn't reach PostHog, so the test didn't run. Check your connection and run the test again.",
+            "Couldn't reach PostHog, so we can't tell whether the test ran. Check your connection before you run it again.",
         ],
         [
             'a bug of ours does not show its developer text',

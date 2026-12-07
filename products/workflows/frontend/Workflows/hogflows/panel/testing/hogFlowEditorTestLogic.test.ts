@@ -875,9 +875,11 @@ describe('hogFlowEditorTestLogic', () => {
                 'submitTestInvocationFailure',
             ])
 
-            expect(toastSpy).toHaveBeenCalledWith('Error testing workflow: Add a notification title.')
+            expect(toastSpy).toHaveBeenCalledWith('Error testing workflow: Add a notification title.', {
+                capturedMessage: 'Error testing workflow',
+            })
             expect(posthog.captureException).toHaveBeenCalledWith(
-                expect.objectContaining({ status: 400 }),
+                new Error('Error testing workflow'),
                 expect.objectContaining({ workflow_test_step_type: 'exit', status: 400 })
             )
         })
