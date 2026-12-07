@@ -600,8 +600,9 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             queryset = stable_queryset_ordering(queryset)
         return super().paginate_queryset(queryset)
 
-    def _filter_queryset_by_access_level(self, queryset: QuerySet) -> QuerySet:
-        if self.action != "list":
+    def _filter_queryset_by_access_level(self, queryset: QuerySet, *, collection: bool = False) -> QuerySet:
+        # A custom action that returns many objects, such as a ranking, passes `collection=True` to filter like a list.
+        if self.action != "list" and not collection:
             # NOTE: If we are getting an individual object then we don't filter it out here - this is handled by the permission logic
             # The reason being, that if we filter out here already, we can't load the object which is required for checking access controls for it
             return queryset
