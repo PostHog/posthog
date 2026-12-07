@@ -51,6 +51,7 @@ import {
     HOGFLOW_BATCH_RESOLVE_QUEUE,
     serializeResolverState,
 } from './services/hogflows/batch-resolver.types'
+import { withServerEmailSendClass } from './services/hogflows/email-send-class'
 import { filesWorkflowShape } from './services/hogflows/files-workflow-shape'
 import { HogFlowExecutorService, createHogFlowInvocation } from './services/hogflows/hogflow-executor.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
@@ -1150,13 +1151,17 @@ export class CdpApi {
                 return res.status(400).json({ error: 'Missing event' })
             }
 
-            // We use the provided config if given, otherwise the flow's config
-            const compoundConfiguration = {
+            // We use the provided config if given, otherwise the flow's config. The email send class
+            // reads origin_product and created_at from the stored row, so an override can't make a
+            // step transactional by claiming an older or API-made flow.
+            const compoundConfiguration = withServerEmailSendClass({
                 ...hogFlow,
                 ...configuration,
                 ...(isNewHogFlow && { id: 'new' }),
                 team_id: team.id,
-            }
+                origin_product: hogFlow?.origin_product ?? null,
+                created_at: hogFlow?.created_at,
+            })
 
             // Mirror real execution: resolve groups server-side from the event's $groups so test-run
             // conditionals branch on group properties. Only resolve when the caller didn't supply

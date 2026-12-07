@@ -83,6 +83,7 @@ import { posthogFilterOutPlugin } from './legacy-plugins/_transformations/postho
 import { CyclotronV2Manager, CyclotronV2Worker } from './services/cyclotron-v2'
 import { v2JobToInvocation } from './services/cyclotron-v2/job-codec'
 import { CyclotronV2IdempotentJobInit, CyclotronV2JobProducer } from './services/cyclotron-v2/types'
+import { TRANSACTIONAL_EMAIL_ACTION_ID } from './services/hogflows/email-send-class'
 import { requestFingerprint } from './services/hogflows/idempotency-keys'
 import {
     ATTACHMENT_CONTENT_ID_MAX_LENGTH,
@@ -1761,11 +1762,8 @@ describe('CDP API', () => {
             await sandboxApi.stop()
         })
 
-        it('delivers a test of an unsaved workflow through the test sender as workflow new', async () => {
-            const member = `member-${world.team.id}@example.com`
-            await world.addMember(member)
-
-            const res = await supertest(sandboxApp)
+        const testUnsavedSandboxEmail = (member: string, stepConfig: Record<string, unknown> = {}) =>
+            supertest(sandboxApp)
                 .post(`/api/projects/${world.team.id}/hog_flows/new/invocations`)
                 .send({
                     globals,
@@ -1785,6 +1783,7 @@ describe('CDP API', () => {
                                 name: 'Email',
                                 type: 'email_sandbox',
                                 config: {
+                                    ...stepConfig,
                                     inputs: {
                                         email: {
                                             templating: 'liquid',
@@ -1802,8 +1801,31 @@ describe('CDP API', () => {
                     },
                 })
 
+        it('delivers a test of an unsaved workflow through the test sender as workflow new', async () => {
+            const member = `member-${world.team.id}@example.com`
+            await world.addMember(member)
+
+            const res = await testUnsavedSandboxEmail(member)
+
             expect(res.body).toMatchObject({ status: 'success', errors: [] })
             expect(world.ses.delivered.map((email) => email.tags.ph_sbx_flow)).toEqual(['new'])
+        })
+
+        it('tests an unsaved step that claims transactional as marketing, so it skips a member who opted out', async () => {
+            const member = `member-${world.team.id}@example.com`
+            await world.addMember(member)
+            await world.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `INSERT INTO posthog_messagerecipientpreference (id, team_id, identifier, preferences, created_at, updated_at, deleted)
+                 VALUES (gen_random_uuid(), $1, $2, $3, NOW(), NOW(), false)`,
+                [world.team.id, member, JSON.stringify({ $all: 'OPTED_OUT' })],
+                'test:opt-out'
+            )
+
+            const res = await testUnsavedSandboxEmail(member, { message_category_type: 'transactional' })
+
+            expect(res.status).toBe(200)
+            expect(world.ses.delivered).toEqual([])
         })
     })
 
@@ -3095,15 +3117,16 @@ describe('CDP API', () => {
                 .withTeamId(team.id)
                 .withStatus(status)
                 .withExitCondition('exit_only_at_end')
+                .withOriginProduct('transactional_emails')
                 .withWorkflow({
                     actions: {
                         trigger: { type: 'trigger', config: { type: trigger } },
-                        email: {
+                        [TRANSACTIONAL_EMAIL_ACTION_ID]: {
                             type: 'function_email',
                             config: { template_id: 'template-email', inputs, message_category_type: category },
                         },
                     },
-                    edges: [{ from: 'trigger', to: 'email', type: 'continue' }],
+                    edges: [{ from: 'trigger', to: TRANSACTIONAL_EMAIL_ACTION_ID, type: 'continue' }],
                 })
                 .build()
 
@@ -4454,7 +4477,7 @@ describe('CDP API', () => {
 
                 const generated = await flowThrough(
                     { exit },
-                    [step('trigger', 'email'), step('email', 'exit')],
+                    [step('trigger', TRANSACTIONAL_EMAIL_ACTION_ID), step(TRANSACTIONAL_EMAIL_ACTION_ID, 'exit')],
                     'transactional',
                     {
                         email: {
@@ -4610,11 +4633,12 @@ describe('CDP API', () => {
                         .withTeamId(team.id)
                         .withStatus('active')
                         .withExitCondition('exit_only_at_end')
+                        .withOriginProduct('transactional_emails')
                         .withWorkflow({
                             actions: {
                                 trigger: { type: 'trigger', config: { type: 'api' } },
                                 ...steps,
-                                email: {
+                                [TRANSACTIONAL_EMAIL_ACTION_ID]: {
                                     type: 'function_email',
                                     config: {
                                         template_id: 'template-email',
@@ -4635,17 +4659,28 @@ describe('CDP API', () => {
             const shapesThatCannotCarryFiles: [string, () => Promise<HogFlow>, string][] = [
                 [
                     'a delay before its email step',
-                    () => flowThrough({ delay }, [step('trigger', 'delay'), step('delay', 'email')]),
+                    () =>
+                        flowThrough({ delay }, [
+                            step('trigger', 'delay'),
+                            step('delay', TRANSACTIONAL_EMAIL_ACTION_ID),
+                        ]),
                     'workflow_shape_not_supported',
                 ],
                 [
                     'an email step the frequency cap can hold',
-                    () => flowThrough({}, [step('trigger', 'email')], 'marketing'),
+                    () => flowThrough({}, [step('trigger', TRANSACTIONAL_EMAIL_ACTION_ID)], 'marketing'),
                     'workflow_can_wait',
                 ],
                 [
                     'a marketing email step that skips the frequency cap, which the team sending cap can still hold',
-                    () => flowThrough({}, [step('trigger', 'email')], 'marketing', {}, { skip_frequency_cap: true }),
+                    () =>
+                        flowThrough(
+                            {},
+                            [step('trigger', TRANSACTIONAL_EMAIL_ACTION_ID)],
+                            'marketing',
+                            {},
+                            { skip_frequency_cap: true }
+                        ),
                     'workflow_can_wait',
                 ],
             ]
@@ -4686,7 +4721,10 @@ describe('CDP API', () => {
             it.each(shapesThatCannotCarryFiles)(
                 'replays a keyed send with files after its workflow changed to %s',
                 async (_name, arrange) => {
-                    const flow = await flowThrough({ exit }, [step('trigger', 'email'), step('email', 'exit')])
+                    const flow = await flowThrough({ exit }, [
+                        step('trigger', TRANSACTIONAL_EMAIL_ACTION_ID),
+                        step(TRANSACTIONAL_EMAIL_ACTION_ID, 'exit'),
+                    ])
                     const key = newKey()
                     const first = await sendWithFiles(key, [reference(invoice)], { flowId: flow.id })
                     expect(first.status).toBe(202)
@@ -4994,7 +5032,12 @@ describe('CDP API', () => {
                     'content on the generated workflow, a trigger, an email step and an exit, whose body',
                     async () => ({
                         ...contentOf('x'),
-                        flowId: (await flowThrough({ exit }, [step('trigger', 'email'), step('email', 'exit')])).id,
+                        flowId: (
+                            await flowThrough({ exit }, [
+                                step('trigger', TRANSACTIONAL_EMAIL_ACTION_ID),
+                                step(TRANSACTIONAL_EMAIL_ACTION_ID, 'exit'),
+                            ])
+                        ).id,
                     }),
                 ],
             ])('accepts a send with files and %s fits beside them, and queues it', async (_name, arrange) => {

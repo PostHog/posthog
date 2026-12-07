@@ -10,8 +10,16 @@ import { createTeam, createTestTeamFixture } from '~/tests/helpers/sql'
 import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
 import { Hub } from '~/types'
 
+import { QuotaLimiting } from '../../../common/services/quota-limiting.service'
+import { createExampleInvocation } from '../../_tests/fixtures'
 import { hideHogFlowsFromReplica, insertHogFlow } from '../../_tests/fixtures-hogflows'
+import { RecipientsManagerService } from '../managers/recipients-manager.service'
+import { getEmailQueuePriorityClass } from '../messaging/email-priority'
+import { EmailSuppressionService, emailSuppressionConfigFromEnv } from '../messaging/email-suppression.service'
+import { RecipientPreferencesService } from '../messaging/recipient-preferences.service'
+import { LEGACY_TRANSACTIONAL_EMAIL_CUTOFF } from './email-send-class'
 import { HogFlowManagerService } from './hogflow-manager.service'
+import { checkHogFlowQuotaLimits } from './hogflow-quota-limiting'
 
 describe('HogFlowManager', () => {
     jest.setTimeout(2000)
@@ -377,6 +385,69 @@ describe('HogFlowManager', () => {
             expect(paused?.email_sending_paused_at).toBeTruthy()
             expect(paused?.email_sending_paused_reason).toBe('Spam complaints reached 2% of the 400 emails sent.')
         })
+    })
+
+    describe('email send class', () => {
+        const CATEGORY_ID = '123e4567-e89b-12d3-a456-426614174000'
+        const RECIPIENT = 'person@example.com'
+        const DAY_MS = 24 * 60 * 60 * 1000
+
+        const insertEventFlowClaimingTransactional = (createdAt: number): Promise<HogFlow> =>
+            insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(teamId1)
+                    .withCreatedAt(new Date(createdAt).toISOString())
+                    .withWorkflow({
+                        actions: {
+                            trigger: { type: 'trigger', config: { type: 'event', filters: {} } },
+                            email: {
+                                type: 'function_email',
+                                config: {
+                                    template_id: 'template-email',
+                                    message_category_id: CATEGORY_ID,
+                                    message_category_type: 'transactional',
+                                    inputs: { email: { value: { to: { email: RECIPIENT } } } },
+                                },
+                            },
+                        },
+                        edges: [{ from: 'trigger', to: 'email', type: 'continue' }],
+                    })
+                    .build()
+            )
+
+        // The class reads created_at and origin_product, so a column left out of HOG_FLOW_FIELDS
+        // either strips every legacy exemption or keeps a client-set one.
+        it.each([
+            ['after', LEGACY_TRANSACTIONAL_EMAIL_CUTOFF.getTime() + DAY_MS, true, 'bulk', 'opted_out'],
+            ['before', LEGACY_TRANSACTIONAL_EMAIL_CUTOFF.getTime() - DAY_MS, false, 'fast', null],
+        ])(
+            'sends a loaded event flow created %s the cutoff that claims transactional email with quota limited %s, on the %s lane, skipped as %s',
+            async (_when, createdAt, quotaLimited, lane, skipped) => {
+                const { id } = await insertEventFlowClaimingTransactional(createdAt)
+                const flow = (await manager.getHogFlow(id))!
+                const email = flow.actions.find((action) => action.id === 'email')!
+                const overQuota = { isTeamQuotaLimited: () => Promise.resolve(true) } as unknown as QuotaLimiting
+                const recipientPreferences = new RecipientPreferencesService(
+                    new RecipientsManagerService(hub.postgres),
+                    new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
+                )
+                const invocation = createExampleInvocation(
+                    { team_id: teamId1 },
+                    {
+                        inputs: { email: { to: { email: RECIPIENT } } },
+                    }
+                )
+
+                expect({
+                    quotaLimited: (await checkHogFlowQuotaLimits(flow, teamId1, overQuota)).isLimited,
+                    lane: getEmailQueuePriorityClass(email.type === 'function_email' ? email.config : undefined),
+                    skipped: await recipientPreferences.shouldSkipAction(invocation, email, [
+                        { identifier: RECIPIENT, categoryId: CATEGORY_ID },
+                    ]),
+                }).toEqual({ quotaLimited, lane, skipped })
+            }
+        )
     })
 
     describe('getHogFlowIdsForTeam', () => {

@@ -3622,6 +3622,7 @@ describe('Hogflow Executor', () => {
             toEmail?: string
             verified?: boolean
             suspended?: boolean
+            stepId?: string
             outcome: string
             alsoFailsStep?: boolean
         }>([
@@ -3650,6 +3651,12 @@ describe('Hogflow Executor', () => {
                 outcome: 'email_missing_recipient',
                 alsoFailsStep: false,
             },
+            {
+                label: 'a workflow the transactional email API did not make uses its reserved step id',
+                stepId: 'transactional_email',
+                outcome: 'failed',
+                alsoFailsStep: true,
+            },
         ])(
             'does not bill an email step when $label',
             async ({
@@ -3657,6 +3664,7 @@ describe('Hogflow Executor', () => {
                 toEmail = 'recipient@example.com',
                 verified = true,
                 suspended = false,
+                stepId = 'email',
                 outcome,
                 alsoFailsStep,
             }) => {
@@ -3691,7 +3699,7 @@ describe('Hogflow Executor', () => {
                 })
                 const hogFlow = createHogFlow({
                     actions: {
-                        email: {
+                        [stepId]: {
                             type: 'function_email',
                             config: {
                                 template_id: 'template-email',
@@ -3710,8 +3718,8 @@ describe('Hogflow Executor', () => {
                         },
                     },
                     edges: [
-                        { from: 'trigger', to: 'email', type: 'continue' },
-                        { from: 'email', to: 'exit', type: 'continue' },
+                        { from: 'trigger', to: stepId, type: 'continue' },
+                        { from: stepId, to: 'exit', type: 'continue' },
                     ],
                 })
 
@@ -3722,7 +3730,7 @@ describe('Hogflow Executor', () => {
                     metrics.push(...result.metrics)
                 }
 
-                const emailStepMetrics = metrics.filter((m) => m.instance_id === 'email').map((m) => m.metric_name)
+                const emailStepMetrics = metrics.filter((m) => m.instance_id === stepId).map((m) => m.metric_name)
                 expect(emailStepMetrics).toContain(outcome)
                 expect(emailStepMetrics).not.toContain('billable_invocation')
                 if (alsoFailsStep !== undefined) {

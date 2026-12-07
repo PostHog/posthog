@@ -41,6 +41,7 @@ import {
 import { EncryptedFields } from '../../../utils/encryption-utils'
 import { v2JobToInvocation } from '../../cyclotron-v2/job-codec'
 import { CyclotronJobConflictError } from '../../cyclotron-v2/manager'
+import { TRANSACTIONAL_EMAIL_ACTION_ID } from '../../hogflows/email-send-class'
 import { IdempotentJobQueue } from '../../job-queue/job-queue.interface'
 import { createEmailAttachmentsValkeyPool } from '../attachment-uploads'
 import { capturedAnalytics, capturedFor, sandboxEventsCapturedInMemory } from './_tests/captured-analytics'
@@ -242,15 +243,16 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                 .withTeamId(world.team.id)
                 .withStatus('active')
                 .withExitCondition('exit_only_at_end')
+                .withOriginProduct('transactional_emails')
                 .withWorkflow({
                     actions: {
                         trigger: { type: 'trigger', config: { type: 'api' } },
-                        email,
+                        [TRANSACTIONAL_EMAIL_ACTION_ID]: email,
                         exit: { type: 'exit', config: {} },
                     },
                     edges: [
-                        { from: 'trigger', to: 'email', type: 'continue' },
-                        { from: 'email', to: 'exit', type: 'continue' },
+                        { from: 'trigger', to: TRANSACTIONAL_EMAIL_ACTION_ID, type: 'continue' },
+                        { from: TRANSACTIONAL_EMAIL_ACTION_ID, to: 'exit', type: 'continue' },
                     ],
                 })
                 .build()

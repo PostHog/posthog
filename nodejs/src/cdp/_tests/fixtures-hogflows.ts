@@ -13,7 +13,7 @@ export const insertHogFlow = async (postgres: PostgresRouter, hogFlow: HogFlow):
     const res = await insertRow(postgres, 'posthog_hogflow', {
         ...hogFlow,
         description: '',
-        created_at: new Date().toISOString(),
+        created_at: hogFlow.created_at ? new Date(hogFlow.created_at).toISOString() : new Date().toISOString(),
         updated_at: new Date().toISOString(),
         created_by_id: null,
     })
