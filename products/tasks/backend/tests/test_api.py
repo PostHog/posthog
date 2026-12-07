@@ -16528,6 +16528,57 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
+            ("pi_get_state", Task.Runtime.PI, "pi/rpc", {"command": {"id": "c1", "type": "get_state"}}, False),
+            (
+                "pi_get_session_stats",
+                Task.Runtime.PI,
+                "pi/rpc",
+                {"command": {"id": "c1", "type": "get_session_stats"}},
+                False,
+            ),
+            ("pi_queue_get", Task.Runtime.PI, "queue_get", {}, False),
+            (
+                "pi_prompt",
+                Task.Runtime.PI,
+                "pi/rpc",
+                {"command": {"id": "c1", "type": "prompt", "message": "go"}},
+                True,
+            ),
+            ("pi_abort", Task.Runtime.PI, "pi/rpc", {"command": {"id": "c1", "type": "abort"}}, True),
+            ("set_config_option", Task.Runtime.ACP, "set_config_option", {"configId": "effort", "value": "high"}, True),
+        ]
+    )
+    @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
+    @patch("posthog.temporal.common.client.sync_connect")
+    @patch("products.tasks.backend.presentation.views.api.http_requests.post")
+    def test_command_counts_as_client_activity_only_when_it_acts_on_the_run(
+        self,
+        _name: str,
+        runtime: Task.Runtime,
+        method: str,
+        params: dict,
+        counts_as_activity: bool,
+        mock_post: MagicMock,
+        mock_connect: MagicMock,
+    ) -> None:
+        reset_sandbox_jwt_key_cache()
+        mock_connect.return_value.get_workflow_handle.return_value.signal = AsyncMock()
+        self._mock_agent_response(mock_post, {"jsonrpc": "2.0", "id": "c1", "result": {}})
+        task = self.create_task(runtime=runtime)
+        run = self._create_run_with_sandbox(task)
+
+        response = self.client.post(
+            self._command_url(task, run),
+            {"jsonrpc": "2.0", "method": method, "id": "c1", "params": params},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        run.refresh_from_db()
+        self.assertEqual(run.last_heartbeat_at is not None, counts_as_activity)
+
+    @parameterized.expand(
+        [
             ("signal_report_with_report", Task.OriginProduct.SIGNAL_REPORT),
             ("signals_chat", Task.OriginProduct.SIGNALS_CHAT),
         ]
