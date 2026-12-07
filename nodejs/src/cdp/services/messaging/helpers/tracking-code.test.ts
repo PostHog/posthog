@@ -3,6 +3,7 @@ import { defaultConfig } from '~/common/config/config'
 import {
     EmailTrackingCodeSigner,
     MESSAGE_CREATED_HEADER_NAME,
+    emailLinkSigningKeys,
     hasEmailSigningKey,
     trackingCodeMintCounter,
 } from './tracking-code'
@@ -331,6 +332,16 @@ describe('email tracking code', () => {
                 TRACKING_URL
             )
             expect(rotatedSigner.parse(code)?.format).toBe('signed')
+        })
+
+        it('signs with the link key and still verifies links signed with the salt key', () => {
+            const saltKey = 'salt-key-eeeeeeeeeeeeeeeeeeeeeee'
+            const linkKey = 'link-key-fffffffffffffffffffffff'
+            const signer = new EmailTrackingCodeSigner(emailLinkSigningKeys(linkKey, saltKey), TRACKING_URL)
+            const invocation = { functionId: 'fn', id: 'inv', teamId: 1 }
+
+            expect(new EmailTrackingCodeSigner(linkKey, TRACKING_URL).parse(signer.generate(invocation))).not.toBeNull()
+            expect(signer.parse(new EmailTrackingCodeSigner(saltKey, TRACKING_URL).generate(invocation))).not.toBeNull()
         })
 
         it('trims whitespace around keys in the rotation list', () => {

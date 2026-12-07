@@ -73,6 +73,11 @@ function parseSigningKeys(encryptionSaltKeys: string): string[] {
         .filter(Boolean)
 }
 
+// Link keys sign new links; the salt keys stay last so links already sitting in inboxes keep verifying.
+export function emailLinkSigningKeys(linkSigningKeys: string, encryptionSaltKeys: string): string {
+    return [linkSigningKeys, encryptionSaltKeys].filter(Boolean).join(',')
+}
+
 // Whether at least one email tracking-code signing key is configured. The boot-time guard uses this
 // to refuse to start an email-sending deployment that would otherwise mint unsigned tracking links.
 export function hasEmailSigningKey(encryptionSaltKeys: string): boolean {
