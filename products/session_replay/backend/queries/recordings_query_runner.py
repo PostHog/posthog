@@ -97,7 +97,7 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
                 if getattr(query, field) is not None
                 and getattr(query, field) != RecordingsQuery.model_fields[field].default
             }
-            query = saved.model_copy(update={**own, "scope": None})
+            query = saved.model_copy(update=own)
             # Kept out of the saved list so they narrow it even when it matches any of its filters.
             required += list(self.query.properties or [])
         if scope.collection:
