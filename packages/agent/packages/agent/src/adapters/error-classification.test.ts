@@ -112,6 +112,14 @@ describe("classifyAgentError", () => {
       "Stream error: this example prompt was flagged for potentially high-risk cyber activity.",
       "upstream_request_rejected",
     ],
+    [
+      "unexpected status 503 Service Unavailable: echoed text was flagged for potentially high-risk cyber activity",
+      "upstream_provider_failure",
+    ],
+    [
+      "API Error: 429 echoed text was flagged for potentially high-risk cyber activity",
+      "upstream_rate_limited",
+    ],
     // 413 is a hard client rejection, never a transient upstream failure.
     ["API Error: 413 Payload Too Large", "agent_error"],
     [
