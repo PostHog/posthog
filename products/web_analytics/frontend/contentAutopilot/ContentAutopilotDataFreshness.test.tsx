@@ -37,6 +37,6 @@ describe('ContentAutopilotDataFreshness', () => {
         act(() => trigger.focus())
 
         expect(document.activeElement).toBe(trigger)
-        await waitFor(() => expect(screen.getByText('Claude')).toBeTruthy())
+        await waitFor(() => expect(screen.getByText('Anthropic API')).toBeTruthy())
     })
 })

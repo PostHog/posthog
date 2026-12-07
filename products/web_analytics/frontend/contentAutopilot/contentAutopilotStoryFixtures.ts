@@ -1216,7 +1216,7 @@ export const EXAMPLE_ENGINE_SETTINGS: AEOEngineSettingApi[] = [
 ]
 
 // Rows the overview's two HogQL tiles read. Rates follow a fixed pattern, so every render draws the same chart.
-const CITATION_ENGINES = ['ChatGPT', 'Claude', 'Exa']
+const CITATION_ENGINES = ['OpenAI API', 'Anthropic API', 'Exa']
 const CITATION_DAYS = Array.from({ length: 30 }, (_, index) => `2026-09-${String(index + 1).padStart(2, '0')}`)
 
 export const EXAMPLE_PROMPT_SET_CITATION_RESPONSE = {

@@ -12,17 +12,17 @@ import type {
 } from 'products/web_analytics/frontend/generated/api.schemas'
 
 export const ENGINE_LABELS: Record<string, string> = {
-    'claude-web-search': 'Claude',
-    'openai-web-search': 'ChatGPT',
+    'claude-web-search': 'Anthropic API',
+    'openai-web-search': 'OpenAI API',
     'exa-answer': 'Exa',
-    'gemini-google-search': 'Gemini',
+    'gemini-google-search': 'Gemini API',
     'perplexity-web-search': 'Perplexity',
-    'openai-no-search': 'ChatGPT (no search)',
-    'gemini-no-search': 'Gemini (no search)',
-    'chatgpt-app': 'ChatGPT app',
+    'openai-no-search': 'OpenAI API (No Search)',
+    'gemini-no-search': 'Gemini API (No Search)',
+    'chatgpt-app': 'ChatGPT App',
     'google-ai-mode': 'Google AI Mode',
-    'gemini-app': 'Gemini app',
-    'google-ai-overview': 'Google AI Overviews',
+    'gemini-app': 'Gemini App',
+    'google-ai-overview': 'Google AI Overview',
     'perplexity-api': 'Perplexity API',
 }
 
@@ -59,9 +59,20 @@ export const emptyAnswerText = (engine: string): string =>
 
 export const PROMPT_PERSONAL_DATA_NOTE = "Prompts shouldn't contain personal data."
 
-/** What an engine answers from, where its label alone could be read as a different surface. */
-export const ENGINE_NOTES: Record<string, string> = {
-    'perplexity-api': "Answers from Perplexity's API (the Sonar model), not the perplexity.ai page.",
+/** What each engine checks, so people can tell an app's answer from the model's answer through the API. */
+export const ENGINE_DESCRIPTIONS: Record<string, string> = {
+    'claude-web-search': 'The answer from Claude through the API, with web search.',
+    'openai-web-search': 'The answer from the OpenAI model through the API, with web search.',
+    'openai-no-search':
+        'The answer from the OpenAI model through the API without web search, so compare its mention rate rather than its citations.',
+    'gemini-google-search': 'The answer from the Gemini model through the API, with Google Search.',
+    'gemini-no-search':
+        'The answer from the Gemini model through the API without web search, so compare its mention rate rather than its citations.',
+    'chatgpt-app': 'The answer a person sees in the ChatGPT app, with its web search and sources.',
+    'gemini-app': 'The answer a person sees in the Gemini app, with its web search and sources.',
+    'google-ai-overview': 'The AI summary shown at the top of a normal Google search.',
+    'google-ai-mode': "Google's separate AI search tab, where people ask questions in a conversation.",
+    'perplexity-api': 'Answer from the Perplexity API Sonar model.',
 }
 
 // Matched on the id's prefix, so a new engine from the same assistant (a no-search variant, say) gets
