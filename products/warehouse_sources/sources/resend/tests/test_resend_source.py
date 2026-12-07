@@ -127,7 +127,7 @@ class TestResendSource:
         is_valid, error_message = self.source.validate_credentials(config, self.team_id)
 
         assert is_valid is False
-        assert error_message is not None and "Missing Resend API key" in error_message
+        assert error_message == "Enter your Resend API key, or switch to OAuth and connect your Resend account."
 
     @mock.patch("products.warehouse_sources.sources.resend.source.resolve_resend_oauth_token")
     @mock.patch.object(ResendSource, "get_oauth_integration")
