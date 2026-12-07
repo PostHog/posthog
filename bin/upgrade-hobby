@@ -411,6 +411,15 @@ hex_only() {
     grep -xE '[0-9a-f]{40}' || true
 }
 
+repo_commit_property() (
+    unset GIT_COMMON_DIR
+    local commit
+    commit=$(git -C posthog --git-dir=.git rev-parse --verify HEAD 2>/dev/null | hex_only) || return 0
+    if [ -n "$commit" ]; then
+        printf ', "%s": "%s"' "$1" "$commit"
+    fi
+)
+
 # The app image records the commit it was built from. A tag such as latest can point at a newer
 # image than the checkout, so the image commit is the code that runs.
 image_commit() {
@@ -431,7 +440,7 @@ running_commit() {
 
 # The PostgreSQL migration can remove the running web container before pulling the new image.
 if installer_telemetry_enabled; then
-    PREVIOUS_COMMITS=", \"previous_commit\": \"$(running_commit)\", \"previous_repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\""
+    PREVIOUS_COMMITS=", \"previous_commit\": \"$(running_commit)\"$(repo_commit_property previous_repo_commit)"
 fi
 
 # Check if current compose file uses postgres:12-alpine (needs migration before upgrade)
@@ -644,7 +653,7 @@ else
     echo "OK, we are leaving the stack OFFLINE. When you are ready, run ./posthog/bin/merge-objectstorage-hobby"
     echo "to move the old objectstorage data, then 'sudo -E docker-compose up -d --remove-orphans' to start the stack."
     if installer_telemetry_enabled; then
-        send_event magic_curl_upgrade_complete "$PREVIOUS_COMMITS, \"commit\": \"$(image_commit)\", \"repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\", \"stack_started\": false"
+        send_event magic_curl_upgrade_complete "$PREVIOUS_COMMITS, \"commit\": \"$(image_commit)\"$(repo_commit_property repo_commit), \"stack_started\": false"
     fi
     exit
 fi
@@ -692,6 +701,6 @@ fi
 
 echo "Consider running 'docker system prune -a' to clean up old images and free disk space"
 if installer_telemetry_enabled; then
-    send_event magic_curl_upgrade_complete "$PREVIOUS_COMMITS, \"commit\": \"$(running_commit)\", \"repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\", \"stack_started\": true"
+    send_event magic_curl_upgrade_complete "$PREVIOUS_COMMITS, \"commit\": \"$(running_commit)\"$(repo_commit_property repo_commit), \"stack_started\": true"
 fi
 echo "PostHog upgraded successfully!"

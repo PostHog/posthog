@@ -70,7 +70,7 @@ func readRepoCommit() string {
 	if !DirExists("posthog") {
 		return ""
 	}
-	out, err := runCmdDir("posthog", "git", "rev-parse", "HEAD")
+	out, err := runCmdDir("posthog", "env", "-u", "GIT_COMMON_DIR", "git", "--git-dir=.git", "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return ""
 	}

@@ -2,6 +2,8 @@ package core
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -246,5 +248,48 @@ func TestInstallerTelemetryHonorsCaptureOptOut(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestReadRepoCommitUsesOnlyTheHobbyCheckout(t *testing.T) {
+	parent := t.TempDir()
+	checkout := filepath.Join(parent, "posthog")
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, stderr.String())
+		}
+		return strings.TrimSpace(string(out))
+	}
+	createCommit := func(dir, message string) string {
+		git(dir, "init", "-q")
+		git(dir, "-c", "user.name=Hobby Test", "-c", "user.email=hobby@example.com",
+			"-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", message)
+		return git(dir, "rev-parse", "HEAD")
+	}
+
+	createCommit(parent, "parent")
+	if err := os.Mkdir(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(parent)
+	if got := readRepoCommit(); got != "" {
+		t.Errorf("incomplete checkout reported revision %q", got)
+	}
+
+	primary := t.TempDir()
+	want := createCommit(primary, "hobby")
+	git(primary, "worktree", "add", "--detach", checkout)
+	t.Setenv("GIT_DIR", filepath.Join(parent, ".git"))
+	t.Setenv("GIT_WORK_TREE", parent)
+	t.Setenv("GIT_COMMON_DIR", filepath.Join(parent, ".git"))
+	if got := readRepoCommit(); got != want {
+		t.Errorf("linked worktree reported revision %q, want %q", got, want)
 	}
 }
