@@ -1142,7 +1142,7 @@ def simplified_cohort_filter_properties(cohort: Cohort, team: Team, is_negated=F
         return cohort.properties
 
 
-def _get_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database) -> list[int]:
+def _get_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database, user: User) -> list[int]:
     # Deferred: posthog.hogql.query reaches posthog.models.property.util, which imports this module.
     from posthog.hogql.query import execute_hogql_query  # noqa: PLC0415
 
@@ -1162,6 +1162,7 @@ def _get_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database) ->
         },
         team=team,
         query_type="get_cohort_ids_by_person_uuid",
+        user=user,
         context=HogQLContext(team_id=team.pk, database=database),
     ).results
     cohort_ids_from_cohortperson = [row[0] for row in res]
@@ -1181,7 +1182,7 @@ def _get_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database) ->
     return cohort_ids
 
 
-def _get_static_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database) -> list[int]:
+def _get_static_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Database, user: User) -> list[int]:
     # Deferred: posthog.hogql.query reaches posthog.models.property.util, which imports this module.
     from posthog.hogql.query import execute_hogql_query  # noqa: PLC0415
 
@@ -1194,19 +1195,21 @@ def _get_static_cohort_ids_by_person_uuid(uuid: str, team: Team, database: Datab
         },
         team=team,
         query_type="get_static_cohort_ids_by_person_uuid",
+        user=user,
         context=HogQLContext(team_id=team.pk, database=database),
     ).results
     return [row[0] for row in res]
 
 
-def get_all_cohort_ids_by_person_uuid(uuid: str, team: Team) -> list[int]:
+def get_all_cohort_ids_by_person_uuid(uuid: str, team: Team, *, user: User) -> list[int]:
+    """The cohorts the person belongs to, among those the user may query."""
     with tags_context(team_id=team.pk):
         # Both lookups run per request, so build the team's HogQL database once and share it.
         # Each execute_hogql_query call would otherwise build its own, and the build cost
         # scales with the team's warehouse size.
-        database = Database.create_for(team=team)
-        cohort_ids = _get_cohort_ids_by_person_uuid(uuid, team, database)
-        static_cohort_ids = _get_static_cohort_ids_by_person_uuid(uuid, team, database)
+        database = Database.create_for(team=team, user=user)
+        cohort_ids = _get_cohort_ids_by_person_uuid(uuid, team, database, user)
+        static_cohort_ids = _get_static_cohort_ids_by_person_uuid(uuid, team, database, user)
     return [*cohort_ids, *static_cohort_ids]
 
 

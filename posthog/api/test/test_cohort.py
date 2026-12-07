@@ -10675,7 +10675,7 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
         self.owner = self._create_user("cohort-owner@example.com")
 
         tag = str(uuid4())
-        hidden_person = create_person(team=self.team, uuid=uuid4(), distinct_ids=[f"hidden-{tag}"])
+        hidden_person = self.hidden_person = create_person(team=self.team, uuid=uuid4(), distinct_ids=[f"hidden-{tag}"])
         visible_person = create_person(team=self.team, uuid=uuid4(), distinct_ids=[f"visible-{tag}"])
         flush_persons_and_events()
 
@@ -10710,6 +10710,14 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
         self, _name: str, hidden_filter: Callable[[int], dict[str, Any]]
     ) -> None:
         self.assertEqual(self._persons(self.visible, [hidden_filter(self.hidden.pk)]), [])
+
+    def test_person_cohorts_leave_out_hidden_cohorts(self) -> None:
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/persons/cohorts/", {"person_id": str(self.hidden_person.uuid)}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual([cohort["name"] for cohort in response.json()["results"]], ["Visible"])
 
     def test_persons_of_cohort_granted_by_object_rule(self) -> None:
         AccessControl.objects.filter(team=self.team, resource="cohort").delete()
