@@ -142,3 +142,8 @@ export function subjectLookupBlocked(
         ? `PostHog can look up the ID only when ${claimLabel(provider, unmet[0])} is ${unmet[1]}. Enter it by hand.`
         : undefined
 }
+
+/** The label for a condition claim, or the claim name. Own keys only, so a claim like `__proto__` reads as itself. */
+export function conditionLabel(labels: Record<string, string>, claim: string): string {
+    return Object.hasOwn(labels, claim) ? labels[claim] : claim
+}

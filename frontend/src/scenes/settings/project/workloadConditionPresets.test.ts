@@ -1,6 +1,7 @@
 import type { WorkloadProviderApi } from '~/generated/core/api.schemas'
 
 import {
+    conditionLabel,
     CUSTOM_CONDITION,
     conditionsError,
     conditionsFromRows,
@@ -156,5 +157,16 @@ describe('workload condition presets', () => {
         } as WorkloadProviderApi
 
         expect(conditionsError(conditions, provider)).toEqual(expected)
+    })
+})
+
+describe('conditionLabel', () => {
+    it.each([
+        ['a labelled claim', { env: 'Environment' }, 'env', 'Environment'],
+        ['an unlabelled claim', {}, 'env', 'env'],
+        ['a claim named like an Object property', {}, 'constructor', 'constructor'],
+        ['a claim named __proto__', {}, '__proto__', '__proto__'],
+    ])('shows %s as text', (_name, labels: Record<string, string>, claim, expected) => {
+        expect(conditionLabel(labels, claim)).toBe(expected)
     })
 })

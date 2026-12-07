@@ -24,7 +24,7 @@ from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTr
 from posthog.security.json_documents import JSONDocumentFetchError
 from posthog.tasks.email import send_workload_trust_policy_changed
 from posthog.tasks.test.utils_email_tests import mock_email_messages
-from posthog.workload_identity.custom_issuer import _READ_LOCK_PREFIX, cached_issuer_keys
+from posthog.workload_identity.custom_issuer import _READ_LOCK_PREFIX, _cached_issuer
 from posthog.workload_identity.providers import ConditionCompanions, WorkloadClaim
 from posthog.workload_identity.subjects import (
     ResolvedWorkloadSubject,
@@ -754,6 +754,9 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         self.organization.available_product_features = [{"key": "custom_oidc_issuers", "name": "Custom OIDC issuers"}]
         self.organization.save()
         self.discovery_document: dict[str, Any] = {"issuer": _CUSTOM_ISSUER, "jwks_uri": f"{_CUSTOM_ISSUER}/keys"}
+        self.keys_document: dict[str, Any] = {
+            "keys": [{"kty": "EC", "crv": "P-256", "x": _EC_X, "y": _EC_Y, "kid": "k1"}]
+        }
         self.flag_enabled = True
         patchers = [
             patch(
@@ -762,7 +765,7 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             ),
             patch(
                 "posthog.api.oauth.client_assertion.fetch_json_document",
-                return_value=({"keys": [{"kty": "EC", "crv": "P-256", "x": _EC_X, "y": _EC_Y, "kid": "k1"}]}, None),
+                side_effect=lambda *args, **kwargs: (self.keys_document, None),
             ),
             patch(
                 "posthog.workload_identity.custom_issuer.posthog_feature_flag_enabled",
@@ -810,6 +813,8 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             ("discovery_names_another_issuer", {}, {"discovery_issuer": "https://idp.other.example.com"}, "issuer"),
             ("condition_on_a_verified_claim", {"conditions": {"aud": "https://posthog.test"}}, {}, "conditions"),
             ("claim_name_with_a_space", {"conditions": {"env name": "production"}}, {}, "conditions"),
+            ("claim_named_proto", {"conditions": {"__proto__": "production"}}, {}, "conditions"),
+            ("issuer_publishes_no_keys", {}, {"keys": []}, "issuer"),
         ]
     )
     def test_refuses_a_custom_issuer_policy(
@@ -821,6 +826,8 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         self.flag_enabled = setup.get("flag", True)
         if "discovery_issuer" in setup:
             self.discovery_document["issuer"] = setup["discovery_issuer"]
+        if "keys" in setup:
+            self.keys_document = {"keys": setup["keys"]}
 
         response = self.client.post(self.url, _custom_payload(**overrides), format="json")
 
@@ -883,7 +890,7 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
     )
     def test_a_failed_save_keeps_the_issuers_cached_keys(self, _name: str, change: dict[str, str]) -> None:
         self.client.post(self.url, _custom_payload(), format="json")
-        cached = cached_issuer_keys(_CUSTOM_ISSUER)
+        cached = _cached_issuer(_CUSTOM_ISSUER)
         self.discovery_document.update(change)
 
         with patch(
@@ -893,7 +900,7 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             response = self.client.post(self.url, _custom_payload(subject="app:invoices"), format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert cached_issuer_keys(_CUSTOM_ISSUER) == cached
+        assert _cached_issuer(_CUSTOM_ISSUER) == cached
 
     def test_a_save_while_another_read_of_the_issuer_runs_asks_to_retry_until_it_ends(self) -> None:
         lock = f"{_READ_LOCK_PREFIX}{_CUSTOM_ISSUER}"
@@ -923,6 +930,19 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             "Your organization checked too many issuers in the last minute. Wait a minute, then save again."
         )
 
+    @patch("posthog.workload_identity.custom_issuer.MAX_ISSUERS_PER_ORGANIZATION", 1)
+    def test_an_organization_trusts_a_limited_number_of_issuers(self) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        other_issuer = "https://idp.other.example.com"
+        self.discovery_document.update(issuer=other_issuer, jwks_uri=f"{other_issuer}/keys")
+
+        refused = self.client.post(self.url, _custom_payload(issuer=other_issuer), format="json")
+        moved = self.client.patch(f"{self.url}{created['id']}/", {"issuer": other_issuer}, format="json")
+
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
+        assert refused.json()["detail"].startswith("Your organization already trusts 1 issuers"), refused.json()
+        assert moved.status_code == status.HTTP_200_OK, moved.json()
+
     def test_enabling_a_policy_drops_keys_the_issuer_removed(self) -> None:
         created = self.client.post(self.url, _custom_payload(), format="json").json()
         self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
@@ -932,7 +952,7 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert cached_issuer_keys(_CUSTOM_ISSUER) == rotated
+        assert (_cached_issuer(_CUSTOM_ISSUER) or {}).get("jwks") == rotated
 
     def test_a_registry_policy_cannot_become_a_custom_issuer_policy(self) -> None:
         policy = WorkloadTrustPolicy.objects.for_team(self.team.id).create(

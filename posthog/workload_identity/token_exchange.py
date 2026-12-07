@@ -54,7 +54,11 @@ from posthog.rate_limit import IPThrottle
 from posthog.scopes.catalog import translate_renamed_scopes
 from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
 from posthog.utils import get_trusted_client_ip
-from posthog.workload_identity.custom_issuer import CustomIssuerError, cached_issuer_keys, custom_issuer_provider_for
+from posthog.workload_identity.custom_issuer import (
+    CustomIssuerError,
+    custom_issuer_provider_for,
+    custom_issuer_rollout_reaches,
+)
 from posthog.workload_identity.providers import (
     RESERVED_CONDITION_CLAIMS,
     WorkloadClaim,
@@ -328,13 +332,11 @@ def _required_claim(token_claims: dict[str, Any], claim: WorkloadClaim) -> str:
 
 def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
     try:
-        if provider.key == WorkloadProviderKey.CUSTOM_OIDC:
-            # Only the cached read, so a trusted issuer takes no longer to answer than an untrusted one.
-            key = select_key_from_jwks(cached_issuer_keys(provider.issuer), subject_token)
+        if provider.jwks is not None:
+            # A custom issuer's keys come only from the cache, never from a fetch the caller could time.
+            key = select_key_from_jwks(provider.jwks, subject_token)
         else:
             key = select_signing_key(provider.jwks_url, subject_token, max_keys=provider.jwks_max_keys)
-    except CustomIssuerError as e:
-        raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, str(e))
     except JWKSUnavailableError:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.PROVIDER_UNAVAILABLE,
@@ -542,6 +544,13 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
     # A project that doesn't exist, or an environment id, reads like a project without a matching policy,
     # so the exchange can't be used to find out which ids exist.
     policy = find_matching_policy(team.id, provider, workload) if team is not None else None
+    if (
+        team is not None
+        and policy is not None
+        and provider.key == WorkloadProviderKey.CUSTOM_OIDC
+        and not custom_issuer_rollout_reaches(team, policy)
+    ):
+        raise _issuer_not_allowed(provider.issuer)
     if team is None or policy is None:
         claims_sent = workload.claims_sent(provider)
         pending = _pending_request_for(team.id, provider, workload) if team is not None else None

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import string
 import dataclasses
+from typing import Any
 
 from django.conf import settings
 from django.db import models
@@ -113,6 +114,9 @@ class WorkloadProvider:
     condition_companions: tuple[ConditionCompanions, ...] = ()
     # The CI config that gives a job an OIDC token, with SNIPPET_HOST where the PostHog host goes.
     setup_snippet: str = ""
+    # A custom issuer's key set as the exchange read it from the cache, so verification reads it only once.
+    # None for the registry providers, whose keys are fetched from `jwks_url`.
+    jwks: dict[str, Any] | None = None
     # A policy may require any claim of the token, named by the admin, instead of only `condition_claims`.
     free_condition_claims: bool = False
     # The longest a token may live from `iat` to `exp`, or None when the provider's own tokens are trusted to
@@ -530,8 +534,8 @@ CUSTOM_OIDC = WorkloadProvider(
 )
 
 
-def custom_oidc_provider(issuer: str, jwks_url: str) -> WorkloadProvider:
-    return dataclasses.replace(CUSTOM_OIDC, issuer=issuer, jwks_url=jwks_url)
+def custom_oidc_provider(issuer: str, jwks_url: str, jwks: dict[str, Any]) -> WorkloadProvider:
+    return dataclasses.replace(CUSTOM_OIDC, issuer=issuer, jwks_url=jwks_url, jwks=jwks)
 
 
 # Can't be supported with this design:

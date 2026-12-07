@@ -2001,6 +2001,16 @@ def star_default_products_for_new_team(team_id: int) -> None:
 
 @shared_task(ignore_result=True)
 def refresh_workload_custom_issuers() -> None:
-    from posthog.workload_identity.custom_issuer import refresh_custom_issuers
+    from posthog.workload_identity.custom_issuer import REFRESH_INTERVAL_SECONDS, trusted_custom_issuers
 
-    refresh_custom_issuers()
+    # One task per issuer, so a slow issuer delays only its own read, not every other organization's.
+    for issuer in trusted_custom_issuers():
+        refresh_workload_custom_issuer.apply_async((issuer,), expires=REFRESH_INTERVAL_SECONDS)
+
+
+# Past the read's two fetches, each with a 10 second deadline, so a slow issuer can't hold a worker for long.
+@shared_task(ignore_result=True, soft_time_limit=30, time_limit=40)
+def refresh_workload_custom_issuer(issuer: str) -> None:
+    from posthog.workload_identity.custom_issuer import refresh_custom_issuer
+
+    refresh_custom_issuer(issuer)

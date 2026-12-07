@@ -31,10 +31,10 @@ from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTr
 from posthog.redis import TEST_clear_clients
 from posthog.security.json_documents import JSONDocumentFetchError
 from posthog.settings.utils import generate_rsa_private_key_pem
+from posthog.tasks.tasks import refresh_workload_custom_issuers
 from posthog.test.authentication_checks import covers_authentication
 from posthog.token_bucket import Budget, TEST_reset_scripts
 from posthog.workload_identity import token_exchange
-from posthog.workload_identity.custom_issuer import refresh_custom_issuers
 from posthog.workload_identity.grant_types import TOKEN_EXCHANGE_GRANT_TYPE
 from posthog.workload_identity.test.fixtures import (
     FAKE_WORKLOAD_ISSUER,
@@ -684,7 +684,7 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
         self.policy = self._create_policy()
-        refresh_custom_issuers()
+        refresh_workload_custom_issuers()
         self.discovery.reset_mock()
         self.keys_fetch.reset_mock()
 
@@ -800,17 +800,49 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert not any(long_value[:1000] in query["sql"] or "n" * 1000 in query["sql"] for query in queries)
 
-    def test_a_key_the_issuer_adds_verifies_after_the_next_refresh(self) -> None:
-        token = _custom_token(kid="rotated-key")
-        before = self._exchange(token)
-        self.keys_fetch.return_value = ({"keys": [{**_jwks()["keys"][0], "kid": "rotated-key"}]}, None)
+    @parameterized.expand(
+        [
+            (
+                "issuer_adds_the_tokens_key",
+                "rotated-key",
+                [{**_jwks()["keys"][0], "kid": "rotated-key"}],
+                (False, True),
+            ),
+            ("issuer_withdraws_every_key", _PROVIDER_KEY_ID, [], (True, False)),
+        ]
+    )
+    def test_key_changes_take_effect_at_the_next_refresh_and_not_before(
+        self, _name: str, kid: str, published_keys: list[dict[str, Any]], verifies: tuple[bool, bool]
+    ) -> None:
+        before = self._exchange(_custom_token(kid=kid))
+        self.keys_fetch.return_value = ({"keys": published_keys}, None)
 
-        refresh_custom_issuers()
-        after = self._exchange(token)
+        refresh_workload_custom_issuers()
+        after = self._exchange(_custom_token(kid=kid))
 
-        assert before.json()["error_code"] == "workload_issuer_not_allowed", before.json()
-        assert self.keys_fetch.call_count == 1, "only the refresh may fetch, not the exchange naming an unknown key"
-        assert after.status_code == status.HTTP_200_OK, after.json()
+        assert self.keys_fetch.call_count == 1, "only the refresh may fetch, not the exchange"
+        assert (before.status_code == status.HTTP_200_OK, after.status_code == status.HTTP_200_OK) == verifies, (
+            before.json(),
+            after.json(),
+        )
+        assert (after if verifies[0] else before).json()["error_code"] == "workload_issuer_not_allowed"
+
+    def test_the_rollout_flag_is_checked_for_the_author_of_the_policy_that_matches(self) -> None:
+        outsider = User.objects.create_and_join(self.organization, "outsider@example.com", None)
+        region_claim = "https://acme.example.com/region"
+        self._create_policy(
+            name="Billing sync in the EU",
+            conditions={"https://acme.example.com/env": "production", region_claim: "eu"},
+            created_by=outsider,
+        )
+
+        with patch(
+            "posthog.workload_identity.custom_issuer.posthog_feature_flag_enabled",
+            side_effect=lambda _flag, distinct_id, **kwargs: distinct_id != str(outsider.distinct_id),
+        ):
+            response = self._exchange(_custom_token(**{region_claim: "eu"}))
+
+        assert response.json()["error_code"] == "workload_issuer_not_allowed", response.json()
 
     @parameterized.expand(
         [

@@ -132,6 +132,9 @@ def _validate_free_claim_name(claim: Any) -> None:
         raise serializers.ValidationError(
             {"conditions": f"A condition can't use the {claim} claim, which PostHog checks on every token itself."}
         )
+    # The settings page keeps conditions in a plain JavaScript object, where this key sets the prototype.
+    if claim == "__proto__":
+        raise serializers.ValidationError({"conditions": "A condition can't use a claim named __proto__."})
     if not claim.isprintable() or any(character.isspace() for character in claim):
         raise serializers.ValidationError(
             {
@@ -413,7 +416,11 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
         )
         if is_custom and reads_issuer:
             try:
-                check_custom_issuer(cast(str, identity["issuer"]), organization_id=str(team.organization_id))
+                check_custom_issuer(
+                    cast(str, identity["issuer"]),
+                    organization_id=str(team.organization_id),
+                    policy_id=str(self.instance.pk) if self.instance is not None else None,
+                )
             except CustomIssuerError as e:
                 raise serializers.ValidationError({"issuer": str(e)})
         attrs["team"] = team

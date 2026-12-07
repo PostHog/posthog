@@ -231,13 +231,16 @@ def load_jwks(jwks_uri: str, *, force_refresh: bool = False, max_keys: int = JWK
 
 
 def fetch_jwks(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dict:
-    """Fetch and validate a key set for a caller that caches it itself, bypassing this module's cache."""
+    """Fetch and validate a key set for a caller that caches it itself, bypassing this module's cache. An empty
+    `keys` list is a valid answer here: it is how an issuer withdraws every key, and the caller must cache it."""
     _refuse_throwaway_host(jwks_uri)
-    return _fetch_jwks_document(jwks_uri, max_keys=max_keys)
+    return _fetch_jwks_document(jwks_uri, max_keys=max_keys, allow_empty=True)
 
 
 def select_key_from_jwks(jwks: dict, assertion: str) -> PyJWK:
     """Select the assertion's signing key from a key set `fetch_jwks` returned, without fetching."""
+    if not jwks.get("keys"):
+        raise UnknownSigningKeyError("The issuer publishes no signing keys")
     return _select_key(PyJWKSet.from_dict(jwks), assertion)
 
 
@@ -250,7 +253,7 @@ def _refuse_throwaway_host(jwks_uri: str) -> None:
         raise ClientAssertionError(f"{THROWAWAY_JWKS_HOST_MESSAGE} Then call client_registration to apply the change.")
 
 
-def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dict:
+def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS, allow_empty: bool = False) -> dict:
     """Fetch and validate the JWKS, raising ClientAssertionError on any rejection so the
     caller has a single place to record the negative cache entry."""
     try:
@@ -277,6 +280,9 @@ def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dic
     if isinstance(keys, list) and any(isinstance(key, dict) and "d" in key for key in keys):
         raise ClientAssertionError("JWKS contains a private key. Publish only RSA or EC public keys.")
 
+    # PyJWKSet refuses a set with no keys.
+    if allow_empty and keys == []:
+        return parsed
     try:
         PyJWKSet.from_dict(parsed)
     except Exception as e:
