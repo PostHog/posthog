@@ -595,6 +595,81 @@ class TestBounceClassificationRows:
         days = [_request_day(request) for request in result.requests]
         assert days == [today - timedelta(days=offset) for offset in range(7, -1, -1)]
 
+    def test_skips_ahead_to_the_accounts_log_retention(self):
+        today = datetime.now(UTC).date()
+        first_kept_day = (datetime.now(UTC) - timedelta(hours=120)).date() + timedelta(days=1)
+        message = "start(Mon, 01 Jan 2024 00:00:00 +0000) is out of permitted log retention(120h0m0s)"
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if _request_day(request) < first_kept_day:
+                return ScriptedResponse(status=400, json={"message": message})
+            return ScriptedResponse(json={"items": [_bounce_item("a.example.com", "Gmail")]})
+
+        result = _driver().run("bounce_classification_metrics", respond)
+
+        assert result.raised is None
+        days = [_request_day(request) for request in result.requests]
+        kept_days = [first_kept_day + timedelta(days=n) for n in range((today - first_kept_day).days + 1)]
+        assert days == [today - timedelta(days=METRICS_LOOKBACK_DAYS - 1), *kept_days]
+        assert len(result.rows) == len(kept_days)
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "invalid sort",
+            # A retention that doesn't move the walk forward would only be rejected again.
+            "start(Mon, 01 Jan 2024 00:00:00 +0000) is out of permitted log retention(9600h0m0s)",
+        ],
+    )
+    def test_other_bad_requests_still_fail_the_sync(self, message):
+        result = _driver().run(
+            "bounce_classification_metrics", lambda _request: ScriptedResponse(status=400, json={"message": message})
+        )
+
+        assert isinstance(result.raised, requests.HTTPError)
+        assert len(result.requests) == 1
+
+
+class TestDailyRetentionStart:
+    @staticmethod
+    def _error(status: int, message: str) -> requests.HTTPError:
+        response = requests.Response()
+        response.status_code = status
+        response._content = f'{{"message":"{message}"}}'.encode()
+        return requests.HTTPError(response=response)
+
+    @pytest.mark.parametrize(
+        "now, retention, expected",
+        [
+            (datetime(2024, 7, 10, 15, 0, tzinfo=UTC), "24h0m0s", date(2024, 7, 10)),
+            (datetime(2024, 7, 10, 15, 0, tzinfo=UTC), "120h0m0s", date(2024, 7, 6)),
+            # The earliest permitted time falls exactly on a midnight, so that day is usable.
+            (datetime(2024, 7, 10, 0, 0, tzinfo=UTC), "48h0m0s", date(2024, 7, 8)),
+            (datetime(2024, 7, 10, 0, 0, 1, tzinfo=UTC), "48h0m0s", date(2024, 7, 9)),
+            (datetime(2024, 7, 10, 15, 0, tzinfo=UTC), "1h30m0s", date(2024, 7, 11)),
+            (datetime(2024, 7, 10, 15, 0, tzinfo=UTC), "90m0.5s", date(2024, 7, 11)),
+        ],
+    )
+    def test_returns_the_first_day_inside_retention(self, now, retention, expected):
+        error = self._error(
+            400, f"start(Mon, 01 Jan 2024 00:00:00 +0000) is out of permitted log retention({retention})"
+        )
+
+        assert mailgun_module._daily_retention_start(error, now) == expected
+
+    @pytest.mark.parametrize(
+        "status, message",
+        [
+            (400, "invalid sort"),
+            (400, "start(Mon, 01 Jan 2024 00:00:00 +0000) is out of permitted log retention()"),
+            (403, "start(Mon, 01 Jan 2024 00:00:00 +0000) is out of permitted log retention(24h0m0s)"),
+        ],
+    )
+    def test_ignores_other_errors(self, status, message):
+        error = self._error(status, message)
+
+        assert mailgun_module._daily_retention_start(error, datetime(2024, 7, 10, tzinfo=UTC)) is None
+
 
 def _log_item(event_id: str) -> dict[str, Any]:
     return {"id": event_id, "event": "delivered", "@timestamp": "2024-07-08T12:30:00.250Z", "domain": {"name": "a.com"}}
