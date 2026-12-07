@@ -1,8 +1,10 @@
 """Event definition reads that callers outside the product need."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from uuid import UUID
 
+from django.db.models import Q
 from django.db.models.functions import Substr
 
 from products.event_definitions.backend.facade.contracts import EventMetadataSummary
@@ -19,6 +21,23 @@ def get_event_descriptions(*, project_id: int, names: Sequence[str]) -> dict[str
         .values_list("name", "metadata__description")
     )
     return {name: description for name, description in rows if description}
+
+
+def get_event_names_not_seen_since(
+    *, team_id: int, cutoff: datetime, exclude_names: Sequence[str], limit: int
+) -> list[str]:
+    """Order by name alone so Postgres reads the (team_id, name) index in order and stops at `limit`.
+
+    Ordering by last_seen_at has no index, so Postgres sorts every matching row, and a large team has
+    millions of definitions.
+    """
+    return list(
+        EventDefinition.objects.filter(team_id=team_id)
+        .filter(Q(last_seen_at__isnull=True) | Q(last_seen_at__lt=cutoff))
+        .exclude(name__in=exclude_names)
+        .order_by("name")
+        .values_list("name", flat=True)[:limit]
+    )
 
 
 def get_event_metadata_summaries(
