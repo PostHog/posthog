@@ -32,10 +32,10 @@ from products.replay_vision.backend.highlight_feed_page import (
     build_highlight_feed_page,
     resolve_feed_bounds,
 )
+from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.scanner_access import accessible_observations, readable_observation_scanner_ids
-from products.replay_vision.backend.watch_rank import ISSUE_CATEGORIES
 
 from . import viewset_base
 
@@ -172,7 +172,7 @@ class HighlightFeedReasonSerializer(serializers.Serializer):
             "`unviewed_recent` (new to you), `recent` (nothing special, newest available)."
         ),
     )
-    watch_category = serializers.ChoiceField(
+    highlight_category = serializers.ChoiceField(
         choices=HighlightFeedCategory.choices,
         required=False,
         help_text="What the session reads like, for `embedding_pick`.",

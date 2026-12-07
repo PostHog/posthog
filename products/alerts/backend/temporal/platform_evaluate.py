@@ -83,6 +83,7 @@ with workflow.unsafe.imports_passed_through():
         DELIVERY_EXECUTION_TIMEOUT,
         source_evaluation_timeout,
         start_deliveries,
+        wait_for_start_offset,
     )
 
 PLAN_START_TO_CLOSE = dt.timedelta(seconds=10)
@@ -317,12 +318,17 @@ def plan_platform_insight_checks_activity(inputs: InsightBatchPlanInputs) -> lis
     a run that recorded the old name must decode bare ids on replay."""
     from products.alerts.backend.llm_detector_limits import calls_ai_gateway  # noqa: PLC0415
     from products.alerts.backend.platform_insight_alert import interval_of  # noqa: PLC0415
-    from products.alerts.backend.platform_source_cycle import admitted_checks, plan_insight_batch  # noqa: PLC0415
+    from products.alerts.backend.platform_source_cycle import (  # noqa: PLC0415
+        admitted_checks,
+        plan_insight_batch,
+        record_admitted_missed_ticks,
+    )
 
     key = inputs.evaluation.batch_key
     cutoff = dt.datetime.fromisoformat(inputs.evaluation.cutoff)
     admitted = plan_insight_batch(key.team_id, key.slot, cutoff, expires_at=inputs.expires_at, exclude=inputs.exclude)
     due = admitted_checks(key.team_id, key.slot, cutoff, admitted)
+    record_admitted_missed_ticks(key.team_id, cutoff, due.values())
     checks: list[AdmittedInsightCheck] = []
     for configuration_id in admitted:
         check = due.get(configuration_id)
@@ -541,6 +547,9 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: SourceEvaluationInputs) -> int:
+        # Before the expiry, because the dispatcher extended this run's timeout by the offset and
+        # the slot expiry has to end with the run.
+        await wait_for_start_offset(inputs)
         # From the workflow's clock, so a retried plan reuses the expiry and gets its slots back. A
         # check releases its slot only while the slot still carries this expiry.
         expires_at = (workflow.now() + source_evaluation_timeout(SourceKind.INSIGHT)).timestamp()

@@ -1,8 +1,8 @@
 import { Button, Item, ItemActions, ItemContent, ItemDescription, ItemTitle } from '@posthog/quill'
 
+import { TRIGGER_GROUPS_MIN_SDK_VERSION } from 'lib/components/IngestionControls/triggers/triggerGroups/triggerGroupSdkVersions'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { pluralize } from 'lib/utils/strings'
-import { TRIGGER_GROUPS_MIN_SDK_VERSION } from 'scenes/settings/environment/replayTriggersLogic'
 
 export type QuillSdkCompatibilityBannerProps =
     | { kind: 'minimized' }

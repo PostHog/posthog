@@ -3,7 +3,7 @@ import { TemplateTester } from '../../test/test-helpers'
 import { template } from './linear.template'
 
 describe('linear template', () => {
-    const tester = new TemplateTester(template)
+    const tester = new TemplateTester(template, { executionTimeoutMs: 5000 })
 
     beforeEach(async () => {
         await tester.beforeEach()
@@ -78,5 +78,40 @@ describe('linear template', () => {
         expect(mutation).toContain(
             'description: "```\\nInvalid Date\\n```\\n\\n- Session replay: https://us.posthog.com/projects/1/replay/session-1\\n\\n```\\n  File \\"checkout.ts\\", line: 42, in: parseDate\\n```"'
         )
+    })
+
+    it('surfaces non-2xx Linear API errors instead of stack underflow', async () => {
+        const response = await tester.invoke(baseInputs, {
+            event: {
+                properties: {
+                    $exception_list: [
+                        {
+                            stacktrace: {
+                                frames: [
+                                    {
+                                        source: 'src/checkout.ts',
+                                        line: 42,
+                                        resolved_name: 'parseDate',
+                                        resolved: true,
+                                        in_app: true,
+                                    },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            },
+        })
+        expect(response.error).toBeUndefined()
+        expect(response.finished).toBe(false)
+
+        const fetchResponse = await tester.invokeFetchResponse(response.invocation, {
+            status: 403,
+            body: { errors: [{ message: 'Authentication required' }] },
+        })
+        expect(fetchResponse).toMatchObject({
+            finished: true,
+            error: "Failed to post create issue in Linear: 403: {'errors': [{'message': 'Authentication required'}]}",
+        })
     })
 })

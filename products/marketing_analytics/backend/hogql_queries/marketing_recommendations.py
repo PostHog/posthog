@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
@@ -388,7 +389,8 @@ class RecommendationInputs:
     ads: tuple[Ad, ...] = ()
     keywords: tuple[Keyword, ...] = ()
     excluded_searches: frozenset[ExcludedSearch] = frozenset()
-    policy_ads: tuple[PolicyAds, ...] = ()
+    # None when the ad table was not read, so only Google's campaign status says which campaigns have policy issues.
+    policy_ads: tuple[PolicyAds, ...] | None = None
     flagged_ads: tuple[FlaggedAd, ...] = ()
     ad_groups: tuple[AdGroupAds, ...] = ()
     # False when campaign conversions come from PostHog goals: search terms then carry Google Ads conversions,
@@ -519,6 +521,17 @@ def _word_stems(text: str) -> frozenset[str]:
     )
 
 
+def _close_variant_key(text: str) -> frozenset[str]:
+    # Short words such as "to" or "from" stay, because swapping one can change the intent of a search, and which
+    # ones are safe to drop depends on the language. Only the Latin accents are dropped. Other marks, such as kana
+    # voicing or Thai and Hindi vowel signs, tell words apart, so they stay inside the word.
+    folded = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not "\u0300" <= char <= "\u036f")
+    words = "".join(
+        char if char.isalnum() or unicodedata.category(char).startswith("M") else " " for char in folded
+    ).split()
+    return frozenset(_singular(word) for word in words)
+
+
 def _is_keyword(status: str) -> bool:
     # Google reports ADDED_EXCLUDED for a search that is both a keyword and a negative.
     return "ADDED" in status
@@ -635,6 +648,76 @@ def _pool_account_agnostic_rules(
     return ordered
 
 
+def _google_counted(campaigns: list[CampaignStats]) -> str:
+    google = sum(campaign.google_conversions or 0 for campaign in campaigns)
+    shown = ", ".join(campaign.name for campaign in campaigns[:CONVERSION_MISMATCH_CAMPAIGNS_SHOWN])
+    rest = len(campaigns) - CONVERSION_MISMATCH_CAMPAIGNS_SHOWN
+    return f"Google Ads counts {google:,.0f} conversions in {shown}{f' and {rest} more' if rest > 0 else ''}"
+
+
+def _counted_in_posthog(campaigns: list[CampaignStats]) -> str:
+    posthog = sum(campaign.conversions for campaign in campaigns)
+    return f"{_google_counted(campaigns)}, where your PostHog goals count {posthog:,.0f}"
+
+
+def _counted_none_in_posthog(campaigns: list[CampaignStats]) -> str:
+    return (
+        f"{_google_counted(campaigns)}, and your PostHog goals count none from them. PostHog ties a conversion to a "
+        "campaign through the utm_source and utm_campaign of the visit, so these visits likely arrive without them"
+    )
+
+
+def _primary_action_steps() -> tuple[Step, ...]:
+    return (
+        Step(
+            text="In Google Ads, open Goals and select View all conversion actions.",
+            url=ADS_CONVERSIONS_URL,
+            linkText="Goals",
+        ),
+        Step(
+            text="Check which actions the Action optimization column marks as primary, including in "
+            "campaigns that use their own goals instead of the account defaults. Set steps that are not "
+            "outcomes, such as page views or clicks, to secondary. Keep proxies you bid on deliberately and "
+            "imported offline conversions. Changing primary actions restarts bid learning.",
+        ),
+        Step(
+            text="For lead actions such as sign-ups, set Count to One, and check that no goal is counted "
+            "twice, for example by both the Google tag and an imported GA4 event.",
+        ),
+    )
+
+
+def _utm_check_steps(*, campaign_level: bool) -> tuple[Step, ...]:
+    settings = (
+        Step(
+            text="In Google Ads, open Campaigns. For each campaign that PostHog counts no conversions from, open its "
+            "settings and expand Campaign URL options. A campaign's Final URL suffix or tracking template replaces "
+            "the account's, so check that it sets utm_source and utm_campaign.",
+            url=ADS_CAMPAIGNS_URL,
+            linkText="Campaigns",
+        )
+        if campaign_level
+        else Step(
+            text="In Google Ads, open Account settings and expand Tracking. Check that the Final URL suffix "
+            "or the tracking template sets utm_source and utm_campaign.",
+            url=ADS_ACCOUNT_SETTINGS_URL,
+            linkText="Account settings",
+        )
+    )
+    return (
+        settings,
+        Step(
+            text="Open your site from a link with those parameters and check that the address still has "
+            "them after any redirect.",
+        ),
+        Step(
+            text="See which utm_source and utm_campaign values PostHog matches in the marketing analytics docs.",
+            url=MARKETING_ANALYTICS_DOCS_URL,
+            linkText="marketing analytics docs",
+        ),
+    )
+
+
 def recommend(inputs: RecommendationInputs) -> list[MarketingAnalyticsRecommendation]:
     return _Recommender(inputs).run()
 
@@ -702,7 +785,7 @@ class _Recommender:
         self.keywords = {keyword_row.keyword.lower() for keyword_row in inputs.term_keywords}
         self.copy_stems: dict[str, set[str]] = defaultdict(set)
         self.keyword_insertion_groups: set[str] = set()
-        self.policy_ads = {row.campaign_id: row for row in inputs.policy_ads}
+        self.policy_ads = {row.campaign_id: row for row in inputs.policy_ads or ()}
         self.policy_issue_ads: dict[str, list[FlaggedAd]] = defaultdict(list)
         for flagged_ad in inputs.flagged_ads:
             if _policy_issues(flagged_ad):
@@ -737,6 +820,11 @@ class _Recommender:
         ]
         self.best_campaign_cpa = min(search_cpas, default=None)
         self.worst_campaign_cpa = max(search_cpas, default=None)
+        self.nonbrand_bar_setter_ids = {
+            campaign.id
+            for campaign in self.campaigns.values()
+            if not self._is_brand_campaign(campaign, self.brand_spend) and self._sets_the_bar(campaign)
+        }
         self.account_cpa = self._account_nonbrand_cpa()
         self.search_keywords = {
             keyword.text for keyword in inputs.keywords if _serves_search(keyword.channel_type, keyword.campaign_status)
@@ -1055,58 +1143,26 @@ class _Recommender:
         return sorted(overcounted, key=lambda campaign: -campaign.cost)
 
     def _conversion_mismatch(self, overcounted: list[CampaignStats]) -> MarketingAnalyticsRecommendation:
-        google = sum(campaign.google_conversions or 0 for campaign in overcounted)
-        posthog = sum(campaign.conversions for campaign in overcounted)
-        shown = ", ".join(campaign.name for campaign in overcounted[:CONVERSION_MISMATCH_CAMPAIGNS_SHOWN])
-        rest = len(overcounted) - CONVERSION_MISMATCH_CAMPAIGNS_SHOWN
-        counted = f"Google Ads counts {google:,.0f} conversions in {shown}{f' and {rest} more' if rest > 0 else ''}"
-        if round(posthog):
+        untagged = [campaign for campaign in overcounted if not round(campaign.conversions)]
+        tagged = [campaign for campaign in overcounted if round(campaign.conversions)]
+        bids_on_google_count = (
+            "If these campaigns bid on conversions, smart bidding learns from the Google Ads count, so it can spend "
+            "on clicks that never reach your goals."
+        )
+        if not untagged:
             action = "Check which conversion actions Google Ads bids on"
-            reason = (
-                f"{counted}, where your PostHog goals count {posthog:,.0f}. If these campaigns bid on conversions, "
-                "smart bidding learns from the Google Ads count, so it can spend on clicks that never reach your goals."
-            )
-            steps = (
-                Step(
-                    text="In Google Ads, open Goals and select View all conversion actions.",
-                    url=ADS_CONVERSIONS_URL,
-                    linkText="Goals",
-                ),
-                Step(
-                    text="Check which actions the Action optimization column marks as primary, including in "
-                    "campaigns that use their own goals instead of the account defaults. Set steps that are not "
-                    "outcomes, such as page views or clicks, to secondary. Keep proxies you bid on deliberately and "
-                    "imported offline conversions. Changing primary actions restarts bid learning.",
-                ),
-                Step(
-                    text="For lead actions such as sign-ups, set Count to One, and check that no goal is counted "
-                    "twice, for example by both the Google tag and an imported GA4 event.",
-                ),
-            )
-        else:
+            reason = f"{_counted_in_posthog(tagged)}. {bids_on_google_count}"
+            steps = _primary_action_steps()
+        elif not tagged:
             action = "Check that PostHog can tie visits to these campaigns"
-            reason = (
-                f"{counted}, and your PostHog goals count none from them. PostHog ties a conversion to a campaign "
-                "through the utm_source and utm_campaign of the visit, so these visits likely arrive without them."
-            )
-            steps = (
-                Step(
-                    text="In Google Ads, open Account settings and expand Tracking. Check that the Final URL suffix "
-                    "or the tracking template sets utm_source and utm_campaign.",
-                    url=ADS_ACCOUNT_SETTINGS_URL,
-                    linkText="Account settings",
-                ),
-                Step(
-                    text="Open your site from a link with those parameters and check that the address still has "
-                    "them after any redirect.",
-                ),
-                Step(
-                    text="See which utm_source and utm_campaign values PostHog matches in the marketing analytics "
-                    "docs.",
-                    url=MARKETING_ANALYTICS_DOCS_URL,
-                    linkText="marketing analytics docs",
-                ),
-            )
+            reason = f"{_counted_none_in_posthog(untagged)}."
+            steps = _utm_check_steps(campaign_level=False)
+        else:
+            action = "Check the UTM parameters and conversion actions of these campaigns"
+            reason = f"{_counted_none_in_posthog(untagged)}. {_counted_in_posthog(tagged)}. {bids_on_google_count}"
+            # Visits from the other campaigns reach PostHog with UTM parameters, so a campaign setting that
+            # replaces the account's is a more likely cause than the account settings.
+            steps = _utm_check_steps(campaign_level=True) + _primary_action_steps()
         return self._recommendation(
             MarketingAnalyticsRecommendationRule.CONVERSION_MISMATCH,
             "account",
@@ -1140,7 +1196,7 @@ class _Recommender:
                 recommendations.append(budget)
                 if campaign.budget_id:
                     constrained_budgets.add(campaign.budget_id)
-            if POLICY_REASONS.intersection(campaign.status_reasons):
+            if POLICY_REASONS.intersection(campaign.status_reasons) and self._has_serving_policy_issue(campaign):
                 recommendations.append(self._policy_limited(campaign))
 
         has_brand_campaign = self.brand_cpc is not None
@@ -1941,11 +1997,12 @@ class _Recommender:
         for search in converting:
             variants_by_stems[search.stems].append(search)
         converting_stems: set[str] = set().union(*variants_by_stems)
+        keyword_variants = {_close_variant_key(keyword) for keyword in self.keywords}
         recommendations = []
         for query in self.organic.values():
             if (
                 query.query in self.terms
-                or query.query in self.keywords
+                or _close_variant_key(query.query) in keyword_variants
                 or query.position <= 10
                 or query.impressions < threshold
             ):
@@ -2427,6 +2484,14 @@ class _Recommender:
             detected_change=detected_change,
         )
 
+    def _has_serving_policy_issue(self, campaign: CampaignStats) -> bool:
+        # Google keeps the policy reason while a paused ad, or an ad in a paused ad group, is flagged.
+        # Only Search is checked against its ads. Other channels keep the reason until verified, since some carry
+        # policy issues outside ads (asset groups, Merchant Center products).
+        if self.inputs.policy_ads is None or campaign.channel_type != "SEARCH":
+            return True
+        return campaign.id in self.policy_ads
+
     def _policy_limited(self, campaign: CampaignStats) -> MarketingAnalyticsRecommendation:
         policy_ads = self.policy_ads.get(campaign.id)
         disapproved, limited = (policy_ads.disapproved, policy_ads.limited) if policy_ads else (0, 0)
@@ -2590,11 +2655,7 @@ class _Recommender:
         campaigns = (
             self.benchmark_campaigns
             if self.search_campaigns
-            else [
-                campaign
-                for campaign in self.campaigns.values()
-                if not self._is_brand_campaign(campaign, self.brand_spend) and self._sets_the_bar(campaign)
-            ]
+            else [campaign for campaign in self.campaigns.values() if campaign.id in self.nonbrand_bar_setter_ids]
         )
         cost = sum(self.nonbrand[campaign.id].cost for campaign in campaigns)
         conversions = sum(self.nonbrand[campaign.id].conversions for campaign in campaigns)
@@ -2612,11 +2673,8 @@ class _Recommender:
             return benchmark
         # Without Search campaigns the account CPA comes from every non-brand campaign, so a campaign alone in it
         # would be compared with itself.
-        has_peers = any(
-            other is not campaign and not self._is_brand_campaign(other, self.brand_spend) and self._sets_the_bar(other)
-            for other in self.campaigns.values()
-        )
-        return benchmark if has_peers else None
+        peers = len(self.nonbrand_bar_setter_ids) - (campaign.id in self.nonbrand_bar_setter_ids)
+        return benchmark if peers else None
 
     def _campaign_benchmark(self, campaign: CampaignStats | None) -> _Benchmark | None:
         if campaign is not None and not campaign.conversions_measured:

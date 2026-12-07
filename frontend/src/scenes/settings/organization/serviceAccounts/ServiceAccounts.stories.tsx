@@ -7,6 +7,8 @@ import { mswDecorator } from '~/mocks/browser'
 
 import { userEvent } from 'storybook/test'
 
+import { QuillServiceAccountPage } from './QuillServiceAccountPage'
+import { ServiceAccountPage } from './ServiceAccountPage'
 import { ServiceAccountsTable } from './ServiceAccountsTable'
 
 const account = {
@@ -27,6 +29,22 @@ const meta: Meta<typeof ServiceAccountsTable> = {
         mswDecorator({
             get: {
                 '/api/organizations/:organization_id/service_accounts/': { results: [account], next: null },
+                '/api/organizations/:organization_id/service_accounts/:id/': account,
+                '/api/organizations/:organization_id/service_accounts/:id/api_keys/': [
+                    {
+                        id: 'example-key',
+                        label: 'Build reports',
+                        mask_value: 'phx_...demo',
+                        scopes: ['insight:read'],
+                        scoped_teams: null,
+                        scoped_organizations: null,
+                        created_at: '2026-01-02T00:00:00Z',
+                        last_used_at: null,
+                        expires_at: null,
+                        description: null,
+                        last_rolled_at: null,
+                    },
+                ],
             },
             post: { '/api/organizations/:organization_id/service_accounts/': [201, account] },
         }),
@@ -37,12 +55,19 @@ export default meta
 type Story = StoryObj<typeof ServiceAccountsTable>
 
 export const List: Story = {}
+export const Details: Story = {
+    render: () => <ServiceAccountPage organizationId="test-organization" accountId={account.id} />,
+}
 export const Create: Story = {
     play: async ({ canvasElement }) => {
         await userEvent.click(await within(canvasElement).findByText('Create service account'))
     },
 }
 export const QuillList: Story = { parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] } }
+export const QuillDetails: Story = {
+    render: () => <QuillServiceAccountPage organizationId="test-organization" accountId={account.id} />,
+    parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
+}
 export const QuillCreate: Story = { ...Create, parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] } }
 export const Empty: Story = {
     decorators: [
@@ -56,3 +81,41 @@ export const LoadError: Story = {
         }),
     ],
 }
+
+export const CreateKey: Story = {
+    ...Details,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Create API key' }))
+    },
+}
+export const QuillCreateKey: Story = {
+    ...QuillDetails,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Create API key…' }))
+    },
+}
+
+export const EditKey: Story = {
+    ...Details,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Actions for Build reports' }))
+        await userEvent.click(await within(document.body).findByText('Edit', { exact: true }))
+    },
+}
+export const RollKey: Story = {
+    ...Details,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Actions for Build reports' }))
+        await userEvent.click(await within(document.body).findByText(/^Roll(?:…)?$/))
+    },
+}
+export const DeleteKey: Story = {
+    ...Details,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Actions for Build reports' }))
+        await userEvent.click(await within(document.body).findByText('Delete', { exact: true }))
+    },
+}
+export const QuillEditKey: Story = { ...EditKey, render: QuillDetails.render, parameters: QuillDetails.parameters }
+export const QuillRollKey: Story = { ...RollKey, render: QuillDetails.render, parameters: QuillDetails.parameters }
+export const QuillDeleteKey: Story = { ...DeleteKey, render: QuillDetails.render, parameters: QuillDetails.parameters }

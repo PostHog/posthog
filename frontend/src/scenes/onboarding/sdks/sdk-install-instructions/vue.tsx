@@ -1,13 +1,13 @@
 import { useValues } from 'kea'
 
+import { SDK_DEFAULTS_DATE } from '@posthog/shared-onboarding/product-analytics'
+
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { Link } from 'lib/lemon-ui/Link'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { apiHostOrigin } from 'lib/utils/apiHost'
 import { teamLogic } from 'scenes/teamLogic'
-
-import { SDK_DEFAULTS_DATE } from '~/loadPostHogJS'
 
 import { JSInstallSnippet } from './js-web'
 

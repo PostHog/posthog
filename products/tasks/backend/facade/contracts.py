@@ -608,6 +608,10 @@ class TaskAnalysisError(Exception):
     """A task analysis could not be created or recorded; ``message`` is safe to surface."""
 
 
+class TaskRunContextUnreadable(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class TaskValidationError:
     """A structured validation-error payload the presentation layer renders as a 400/404.
@@ -685,7 +689,7 @@ class SlackThreadContextRepoResearchDTO:
     task_processing_workflow_url: str | None
     sandbox_url: str | None
     task_view_url: str
-    log_url: str | None
+    log_entries_url: str | None
 
 
 @dataclass(frozen=True)
@@ -704,7 +708,7 @@ class SlackThreadContextRunDTO:
     mention_workflow_id: str | None
     mention_workflow_url: str | None
     task_view_url: str
-    log_url: str | None
+    log_entries_url: str
     admin_url: str
     repo_research: SlackThreadContextRepoResearchDTO | None = None
 
@@ -845,6 +849,34 @@ class TaskRunLogSliceDTO:
     turns_before: int = 0
     origin: str = ""
     sliced: bool = True
+
+
+@dataclass(frozen=True)
+class TaskRunLogFilter:
+    after: datetime | None = None
+    event_types: frozenset[str] = frozenset()
+    exclude_types: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class TaskRunLogPageDTO:
+    content: str
+    offset: int
+    count: int
+    origin: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class TaskRunContextViewer:
+    user_id: int | None
+    token_scopes: tuple[str, ...] | None
+
+
+@dataclass(frozen=True)
+class TaskRunLogObjectPageDTO:
+    entries: list[dict[str, object]]
+    total_count: int
+    matching_count: int
 
 
 @dataclass(frozen=True)
@@ -1147,6 +1179,13 @@ class FencedRunTokensRow:
 class ReopenedSweptRunsRow:
     outcome: str
     count: int
+
+
+@dataclass(frozen=True)
+class StaleResumeSnapshotCleanup:
+    task_count: int
+    snapshot_count: int
+    failed_snapshot_external_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

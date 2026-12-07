@@ -57,10 +57,11 @@ MAX_GLOBAL_UNMATCHED = 50
 HOGQL_GROUP_LIMIT = 500
 
 
-@dataclass
+@frozen
 class UnmatchedUtmSample:
     """A raw utm_source value that doesn't match any integration. `suggested_integration`
-    is set when one of its tokens is a known alias (e.g. `facebook_paid` → Meta)."""
+    is set when one of its tokens is a known alias (e.g. `facebook_paid` → Meta) and some of
+    its events carry that platform's paid signals."""
 
     raw_value: str
     event_count: int
@@ -168,6 +169,9 @@ async def get_attribution_health(
 
         matched_key = lookup_in(raw_value, alias_map)
         suggestion = _suggest_integration_by_alias_token(raw_value, alias_map, allowed)
+        if suggestion is not None and row.paid_count_for(suggestion) == 0:
+            # Referrer hosts such as `chatgpt.com` or `com.linkedin.android` share alias tokens with ad platforms.
+            suggestion = None
         all_samples.append(
             UtmSourceSample(
                 raw_value=raw_value,
@@ -182,7 +186,7 @@ async def get_attribution_health(
             acc = per_integration.get(matched_key)
             if acc is not None:
                 acc.matched_count += count
-                acc.paid_count += row.platform_paid_event_counts.get(matched_key, row.paid_event_count)
+                acc.paid_count += row.paid_count_for(matched_key)
                 acc.tagged_medium_count += row.tagged_medium_count
                 candidates = [d for d in (acc.last_matched_at, last_at) if d is not None]
                 acc.last_matched_at = max(candidates) if candidates else None
@@ -231,6 +235,9 @@ class _UtmRow:
     # Events carrying any utm_medium at all. Separates "tagged, and organic" from
     # "not tagged", which are different answers to "is this paid?".
     tagged_medium_count: int = 0
+
+    def paid_count_for(self, key: NativeIntegration) -> int:
+        return self.platform_paid_event_counts.get(key, self.paid_event_count)
 
 
 # Mutable by design: one instance per integration, summed across the utm rows.

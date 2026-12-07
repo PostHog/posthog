@@ -6,17 +6,21 @@ import { Field, FieldLabel, Item, ItemContent, ItemDescription, Skeleton, Switch
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import { errorTrackingEditAccessDisabledReason } from '../../../utils'
+import { DisableSurvey } from '../exception_autocapture/DisableSurvey'
+import { disableSurveyLogic } from '../exception_autocapture/disableSurveyLogic'
 import { QuillConfigurationSubsection } from '../QuillConfigurationSubsection'
 import { exceptionIngestionLogic } from './exceptionIngestionLogic'
 
 export function ExceptionIngestionSettings(): JSX.Element {
     const { ingestionEnabled, settingsLoading, settingsLoadFailed } = useValues(exceptionIngestionLogic)
     const { setIngestionEnabled } = useActions(exceptionIngestionLogic)
+    const { showSurvey, hideSurvey } = useActions(disableSurveyLogic({ source: 'exception_ingestion' }))
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const onChange = (checked: boolean): void => {
         if (checked) {
             setIngestionEnabled(true)
+            hideSurvey()
             return
         }
         LemonDialog.open({
@@ -26,7 +30,10 @@ export function ExceptionIngestionSettings(): JSX.Element {
             primaryButton: {
                 children: 'Stop ingesting',
                 status: 'danger',
-                onClick: () => setIngestionEnabled(false),
+                onClick: () => {
+                    setIngestionEnabled(false)
+                    showSurvey()
+                },
                 'data-attr': 'error-tracking-ingestion-disable-confirm',
             },
             secondaryButton: { children: 'Cancel' },
@@ -62,6 +69,7 @@ export function ExceptionIngestionSettings(): JSX.Element {
                 ) : (
                     <Skeleton className="w-60 h-8" />
                 )}
+                <DisableSurvey source="exception_ingestion" />
             </QuillConfigurationSubsection>
         )
     }
@@ -91,6 +99,7 @@ export function ExceptionIngestionSettings(): JSX.Element {
             ) : (
                 <LemonSkeleton className="w-60 h-10" />
             )}
+            <DisableSurvey source="exception_ingestion" />
         </div>
     )
 }

@@ -40,7 +40,7 @@
 //! refreshed snapshot, up to [`CompactOptions::max_replan_rounds`] times.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -63,6 +63,11 @@ use uuid::Uuid;
 
 use crate::errors::{Error, Result};
 use crate::limits::ProcessLimits;
+use crate::pkhash::KeyHasher;
+use crate::pkindex::naming::segment_path;
+use crate::pkindex::write::{OutputKeys, SegmentAssembly, SegmentWriteStats, UpsertIndex};
+use crate::pkindex::PkIndexMode;
+use crate::probecache::{file_key, ProbeCache};
 use crate::schema::cast_to_schema;
 use crate::upsert::{
     best_effort_log_maintenance, byte_bounded_batch_rows, ensure_supported_table,
@@ -125,6 +130,15 @@ pub struct CompactOptions {
     /// Plan only: report what would be rewritten without reading or writing data.
     pub dry_run: bool,
     pub limits: Arc<ProcessLimits>,
+    /// The table's primary-key columns. Empty: no key is hashed and `pk_index` is ignored.
+    pub primary_keys: Vec<String>,
+    /// With `primary_keys`, any mode but `Off` names the outputs after a PK index segment
+    /// and writes the outputs' key hashes into it, one segment per bin. Compaction never
+    /// reads the index.
+    pub pk_index: PkIndexMode,
+    /// The cache that drops the removed files after each commit and, with the index,
+    /// learns the outputs' key hashes. `None` leaves every cache alone.
+    pub probe_cache: Option<Arc<ProbeCache>>,
 }
 
 impl Default for CompactOptions {
@@ -147,6 +161,9 @@ impl Default for CompactOptions {
             commit_metadata: None,
             dry_run: false,
             limits: ProcessLimits::global().clone(),
+            primary_keys: Vec::new(),
+            pk_index: PkIndexMode::Off,
+            probe_cache: Some(ProbeCache::global().clone()),
         }
     }
 }
@@ -182,6 +199,12 @@ pub struct CompactStats {
     /// Version of the last compaction commit, or the table version when none was made.
     pub version: i64,
     pub dry_run: bool,
+    /// PK index segments written for committed bins.
+    pub pk_index_segments_written: usize,
+    /// Index entries in those segments, one per output file that has one.
+    pub pk_index_entries_written: usize,
+    /// Committed bins whose segment PUT failed; upserts probe their outputs.
+    pub pk_index_write_failures: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -379,8 +402,134 @@ struct RewriteCtx {
     decode_batch_bytes: usize,
     max_decoded_file_bytes: usize,
     max_row_group_decoded_bytes: usize,
+    index: Option<Arc<CompactIndex>>,
     /// Set when one bin fails, so the others stop at their next batch.
     cancel: AtomicBool,
+}
+
+/// The PK index of one compaction. Bins are committed in chunks and dropped one by one,
+/// so each bin writes its own segment: a dropped bin takes its segment with it, and every
+/// segment exists before a commit names its files.
+struct CompactIndex {
+    base: Arc<UpsertIndex>,
+    hasher: KeyHasher,
+    primary_keys: Vec<String>,
+    /// Where committed outputs' hashes go, if anywhere.
+    cache: Option<Arc<ProbeCache>>,
+    /// Hash bytes kept for the cache so far. Pending bins hold them against the index
+    /// pool until their commit, and the cache cannot hold more than its cap, so this stops
+    /// at the cap instead of starving later bins' entries.
+    held_for_cache: AtomicUsize,
+}
+
+impl CompactIndex {
+    fn new(
+        opts: &CompactOptions,
+        table_schema: &SchemaRef,
+        partition_col: Option<&str>,
+    ) -> Result<Option<Self>> {
+        // The mode first: with the index off, `primary_keys` is never looked at, so a stale
+        // key list cannot fail a compaction that writes no index.
+        if opts.primary_keys.is_empty() || !opts.pk_index.writes() {
+            return Ok(None);
+        }
+        // Compaction rebuilds the partition column from the partition value, a NULL one as
+        // an Arrow NULL, while the upsert probe rebuilds it from the source's value string
+        // (`""` for the NULL partition). Hashes of a key that holds the partition column
+        // could then disagree with the probe, so such files are left to the probe, which
+        // learns them in its own representation.
+        if partition_col.is_some_and(|c| opts.primary_keys.iter().any(|k| k == c)) {
+            return Ok(None);
+        }
+        let mut pk_types = Vec::with_capacity(opts.primary_keys.len());
+        for pk in &opts.primary_keys {
+            let field = table_schema.field_with_name(pk).map_err(|_| {
+                Error::SchemaMismatch(format!(
+                    "primary key column '{pk}' not found in table schema"
+                ))
+            })?;
+            pk_types.push(field.data_type().clone());
+        }
+        let Some(base) =
+            UpsertIndex::new(opts.pk_index, &opts.primary_keys, &pk_types, partition_col)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            base,
+            hasher: KeyHasher::new(&pk_types)?,
+            primary_keys: opts.primary_keys.clone(),
+            cache: opts.probe_cache.clone().filter(|c| c.enabled()),
+            held_for_cache: AtomicUsize::new(0),
+        }))
+    }
+
+    /// A hold on `bytes` more of hashes waiting for the cache, or `None` when the holds
+    /// would pass the cache's cap. The hold ends when the bin's entries reach the cache or
+    /// the bin is dropped, so later chunks of a long compaction can warm the cache too.
+    fn hold_for_cache(self: &Arc<Self>, bytes: usize) -> Option<CacheHold> {
+        let cap = self.cache.as_ref()?.max_bytes();
+        self.held_for_cache
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                held.checked_add(bytes).filter(|n| *n <= cap)
+            })
+            .ok()?;
+        Some(CacheHold {
+            index: self.clone(),
+            bytes,
+        })
+    }
+}
+
+/// Bytes of [`CompactIndex::held_for_cache`] one bin holds, given back on drop.
+struct CacheHold {
+    index: Arc<CompactIndex>,
+    bytes: usize,
+}
+
+impl Drop for CacheHold {
+    fn drop(&mut self) {
+        self.index
+            .held_for_cache
+            .fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+/// The index segment of one bin.
+struct BinSegment {
+    /// Set when the PUT succeeded, so a dropped bin deletes the object with its outputs.
+    path: Option<Path>,
+    stats: SegmentWriteStats,
+    signature: u64,
+    /// The entries, kept for the probe cache until the bin's commit lands.
+    for_cache: Option<(SegmentAssembly, CacheHold)>,
+}
+
+/// Write the segment of a bin's outputs. It runs before the bin is handed to the
+/// committer, so no commit names a file whose segment was not yet attempted. A failed
+/// PUT is counted and never fails the bin.
+async fn write_bin_segment(
+    ctx: &RewriteCtx,
+    index: &Arc<CompactIndex>,
+    bin_index: &UpsertIndex,
+    keys: OutputKeys,
+) -> BinSegment {
+    let (entries, mut fallbacks) = keys.into_entries(bin_index.partition_col.as_deref());
+    let mut assembly = SegmentAssembly::new(bin_index);
+    for e in entries {
+        assembly.add(e, &mut fallbacks);
+    }
+    let stats = assembly.put(&ctx.store).await;
+    let path = (stats.bytes > 0).then(|| segment_path(assembly.segment()));
+    let for_cache = index
+        .hold_for_cache(assembly.approx_bytes())
+        .map(|hold| (assembly, hold));
+    BinSegment {
+        path,
+        stats,
+        signature: bin_index.signature,
+        for_cache,
+    }
 }
 
 impl RewriteCtx {
@@ -396,17 +545,26 @@ impl RewriteCtx {
 
 struct BinOutput {
     partition: Option<String>,
+    /// Paths of the removed files as the snapshot reports them, which key the probe cache.
+    removed_paths: Vec<String>,
     removes: Vec<Remove>,
     adds: Vec<Add>,
     rows: usize,
     batches: usize,
     bytes_removed: u64,
+    segment: Option<BinSegment>,
 }
 
-/// Paths of the output files `bins` uploaded.
+/// Paths of the output files and index segments `bins` uploaded.
 fn output_paths<'a>(bins: impl IntoIterator<Item = &'a BinOutput>) -> Vec<String> {
     bins.into_iter()
-        .flat_map(|b| b.adds.iter().map(|a| a.path.clone()))
+        .flat_map(|b| {
+            let segment = b.segment.as_ref().and_then(|s| s.path.as_ref());
+            b.adds
+                .iter()
+                .map(|a| a.path.clone())
+                .chain(segment.map(|p| p.to_string()))
+        })
         .collect()
 }
 
@@ -461,9 +619,17 @@ async fn read_bin(
             stats: None,
             remove: f.remove,
             metadata: None,
+            num_records: None,
+            index: crate::pkindex::resolve::IndexDecision::Undecided,
         };
         let _file = ctx.limits.acquire_file().await?;
-        let (builder, held_fetch) = open_builder(&ctx.store, &target, &ctx.budgets).await?;
+        let (builder, held_fetch) = open_builder(
+            &ctx.store,
+            &target,
+            &ctx.budgets,
+            crate::upsert::FileRead::AllColumns,
+        )
+        .await?;
         let bytes_per_row = decoded_bytes_per_row(builder.metadata());
         let _fetch = match held_fetch {
             Some(fetch) => fetch,
@@ -528,6 +694,19 @@ async fn rewrite_bin_inner(
 ) -> Result<BinOutput> {
     let mut writer = StreamingWriter::for_table(&ctx.table)?
         .with_writer_properties(optimize_writer_properties());
+    let bin_index = ctx.index.as_ref().map(|ix| ix.base.with_new_segment());
+    let mut keys = match (&ctx.index, &bin_index) {
+        (Some(ix), Some(bin_index)) => {
+            writer = writer.with_file_ids(bin_index.file_ids.clone());
+            Some(OutputKeys::for_index(
+                bin_index.pool.clone(),
+                &ctx.table_schema,
+                &ix.primary_keys,
+            )?)
+        }
+        _ => None,
+    };
+    let removed_paths: Vec<String> = bin.files.iter().map(|f| f.path.clone()).collect();
     let removes: Vec<Remove> = bin.files.iter().map(|f| f.remove.clone()).collect();
     let bytes_removed: u64 = bin.files.iter().map(|f| f.size).sum();
     let (tx, mut rx) = mpsc::channel(READ_AHEAD_BATCHES);
@@ -539,13 +718,20 @@ async fn rewrite_bin_inner(
         while let Some(item) = rx.recv().await {
             rows += item.batch.num_rows();
             batches += 1;
+            if let (Some(keys), Some(ix)) = (keys.as_mut(), &ctx.index) {
+                keys.note_write_hashed(&ix.hasher, &item.batch)?;
+            }
             writer.write(item.batch)?;
             file_decoded += item.decoded;
             row_group_decoded += item.decoded;
             if writer.buffer_len() >= ctx.target_file_size
                 || file_decoded >= ctx.max_decoded_file_bytes as f64
             {
-                written.extend(writer.flush().await?);
+                let adds = writer.flush().await?;
+                if let Some(keys) = keys.as_mut() {
+                    keys.note_flush(&adds);
+                }
+                written.extend(adds);
                 file_decoded = 0.0;
                 row_group_decoded = 0.0;
             } else if writer.in_progress_rows() == 0 {
@@ -566,7 +752,11 @@ async fn rewrite_bin_inner(
         .map_err(|e| Error::Generic(format!("compaction reader panicked: {e}")))?;
     written_ok?;
     read_ok?;
-    written.extend(writer.flush().await?);
+    let adds = writer.flush().await?;
+    if let Some(keys) = keys.as_mut() {
+        keys.note_flush(&adds);
+    }
+    written.extend(adds);
 
     let rows_written: Option<usize> = written.iter().map(add_num_records).sum();
     if let Some(rows_written) = rows_written {
@@ -576,6 +766,12 @@ async fn rewrite_bin_inner(
             )));
         }
     }
+    let segment = match (&ctx.index, bin_index, keys) {
+        (Some(ix), Some(bin_index), Some(keys)) => {
+            Some(write_bin_segment(ctx, ix, &bin_index, keys).await)
+        }
+        _ => None,
+    };
     let adds = written
         .drain(..)
         .map(|mut a| {
@@ -585,11 +781,13 @@ async fn rewrite_bin_inner(
         .collect();
     Ok(BinOutput {
         partition: bin.partition,
+        removed_paths,
         removes,
         adds,
         rows,
         batches,
         bytes_removed,
+        segment,
     })
 }
 
@@ -672,9 +870,33 @@ struct Committer {
     commits: usize,
     retries: usize,
     last_version: Option<u64>,
+    /// Probe cache kept in step with each landed commit, and the table's key in it.
+    cache: Option<Arc<ProbeCache>>,
+    table_url: String,
 }
 
 impl Committer {
+    /// A landed commit made the bins' outputs live and their inputs dead: drop the
+    /// inputs' cached hashes and store the outputs'.
+    fn update_cache(&self, committed: &mut [BinOutput]) {
+        let Some(cache) = &self.cache else {
+            return;
+        };
+        for b in committed {
+            let removed: Vec<String> = b
+                .removed_paths
+                .iter()
+                .map(|p| file_key(&self.table_url, p))
+                .collect();
+            cache.remove_all(removed.iter().map(String::as_str));
+            if let Some(segment) = b.segment.as_mut() {
+                if let Some((assembly, _hold)) = segment.for_cache.take() {
+                    assembly.store_in_cache(cache, &self.table_url, segment.signature, false);
+                }
+            }
+        }
+    }
+
     fn app_metadata(&self, bins: &[BinOutput]) -> HashMap<String, Value> {
         let partitions: HashSet<&Option<String>> = bins.iter().map(|b| &b.partition).collect();
         let metrics = json!({
@@ -857,7 +1079,8 @@ async fn commit_pending(
     let outcome = committer.commit(std::mem::take(pending)).await;
     stats.commit_ms += started.elapsed().as_millis() as u64;
     match outcome {
-        Ok((committed, dropped)) => {
+        Ok((mut committed, dropped)) => {
+            committer.update_cache(&mut committed);
             for b in &committed {
                 committed_partitions.insert(b.partition.clone());
                 stats.bins += 1;
@@ -868,6 +1091,11 @@ async fn commit_pending(
                 stats.rows_rewritten += b.rows;
                 stats.batches_read += b.batches;
                 stats.largest_bin_files = stats.largest_bin_files.max(b.removes.len());
+                if let Some(segment) = &b.segment {
+                    stats.pk_index_segments_written += usize::from(segment.path.is_some());
+                    stats.pk_index_entries_written += segment.stats.entries_written;
+                    stats.pk_index_write_failures += usize::from(segment.stats.failed);
+                }
             }
             stats.bins_dropped += dropped.len();
             for b in &dropped {
@@ -1037,6 +1265,8 @@ pub async fn compact(
         commits: 0,
         retries: 0,
         last_version: None,
+        cache: opts.probe_cache.clone(),
+        table_url: table.table_url().as_str().to_string(),
     };
     let budgets = Budgets::new(
         sizing.max_buffered_bytes,
@@ -1044,6 +1274,7 @@ pub async fn compact(
         opts.limits.clone(),
     );
     let table_schema = RecordBatchWriter::for_table(table)?.arrow_schema();
+    let index = CompactIndex::new(&opts, &table_schema, partition_col.as_deref())?.map(Arc::new);
     let chunk = opts
         .max_bins_per_commit
         .filter(|n| *n > 0)
@@ -1066,6 +1297,7 @@ pub async fn compact(
             decode_batch_bytes: opts.decode_batch_bytes,
             max_decoded_file_bytes: opts.max_decoded_file_bytes.max(1),
             max_row_group_decoded_bytes: opts.max_row_group_decoded_bytes.max(1),
+            index: index.clone(),
             cancel: AtomicBool::new(false),
         });
         let dropped = run_round(

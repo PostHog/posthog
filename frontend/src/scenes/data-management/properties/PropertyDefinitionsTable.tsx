@@ -100,10 +100,9 @@ export function PropertyDefinitionsTable(): JSX.Element {
                       },
                   } as LemonTableColumn<PropertyDefinition, keyof PropertyDefinition | undefined>,
                   {
-                      title: 'Queries · 30d',
+                      title: 'Queries (last 30 days)',
                       key: 'query_usage',
                       align: 'right',
-                      tooltip: 'How often queries used this property in the last 30 days, including today.',
                       sorter: true,
                       render: function Render(_, definition: PropertyDefinition) {
                           return definition.virtual ? null : (

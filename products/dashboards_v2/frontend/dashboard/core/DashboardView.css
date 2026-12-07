@@ -12,14 +12,34 @@
 }
 
 .DashboardView__filters {
-    display: flex;
-    gap: 0.5rem;
-    align-items: flex-start;
+    display: grid;
+    grid-template-rows: 1fr;
+    transition:
+        grid-template-rows 200ms ease-out,
+        opacity 200ms ease-out,
+        margin-bottom 200ms ease-out,
+        visibility 0s;
+
+    @media (prefers-reduced-motion: reduce) {
+        transition: none;
+    }
+}
+
+/* The root's 1rem gap still applies to a collapsed row, so a negative margin takes it back. */
+.DashboardView__filters--hidden {
+    grid-template-rows: 0fr;
+    margin-bottom: -1rem;
+
+    /* Hidden controls leave the tab order and screen readers, once the collapse has finished. */
+    visibility: hidden;
+    opacity: 0;
+    transition-delay: 0s, 0s, 0s, 200ms;
 }
 
 .DashboardView__filter-bar {
-    flex: 1;
     min-width: 0;
+    min-height: 0;
+    overflow: hidden;
 }
 
 .DashboardView__empty-tab {

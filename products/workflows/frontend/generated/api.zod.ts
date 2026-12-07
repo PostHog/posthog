@@ -2625,6 +2625,12 @@ export const HogFlowsInvocationsCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             'Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id.'
         ),
+    message_template_id: zod
+        .string()
+        .optional()
+        .describe(
+            "The saved message template this test sends. Needs current_action_id to name a PostHog test sender step in the configuration of the request, so it can't be combined with use_draft. The test is refused when the template is protected (sensitive), or when it is transactional and in a marketing category. The step sends in the template's saved message category, as transactional for a transactional template, whatever category the step names."
+        ),
     use_draft: zod
         .boolean()
         .default(hogFlowsInvocationsCreateBodyUseDraftDefault)
@@ -3675,13 +3681,13 @@ export const WorkflowImportsCreateBody = /* @__PURE__ */ zod.object({
                     .unknown()
                     .optional()
                     .describe(
-                        "The segment's rules: the `conditions` object from `GET \/v1\/environments\/{environment_id}\/segments\/{segment_id}`. Never its members. With rules, a real import turns a dynamic segment the automations check into a realtime cohort when every rule has an exact cohort condition, and uses that cohort."
+                        "The segment's rules: the `conditions` object from `GET \/v1\/environments\/{environment_id}\/segments\/{segment_id}`. Never its members. With rules, a real import turns a dynamic segment the automations check into a real-time cohort when every rule has an exact cohort condition, and uses that cohort."
                     ),
             })
         )
         .optional()
         .describe(
-            'Customer.io segments, without members: ids, names and types, so the notes can name each segment and flag static ones, and the rules of each segment the automations check, so the import can turn it into a realtime cohort.'
+            'Customer.io segments, without members: ids, names and types, so the notes can name each segment and flag static ones, and the rules of each segment the automations check, so the import can turn it into a real-time cohort.'
         ),
     dry_run: zod
         .boolean()

@@ -28,12 +28,7 @@ from products.engineering_analytics.backend.logic.cost import (
     runner_tier_descriptor,
 )
 from products.engineering_analytics.backend.logic.merge_queue import in_merge_queue_namespace_expr
-from products.engineering_analytics.backend.logic.queries._buckets import (
-    Granularity,
-    bucket_expr,
-    normalize_bucket,
-    window_buckets,
-)
+from products.engineering_analytics.backend.logic.queries._buckets import Bucketing, Granularity
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     UNPAGED_SCAN_LIMIT,
@@ -478,10 +473,11 @@ def query_cost_per_merge_series(
         date_to_merged = "AND merged_at <= {date_to}"
         placeholders["date_to"] = ast.Constant(value=date_to)
 
+    bucketing = Bucketing(date_from=date_from, date_to=date_to, granularity=granularity)
     cost_sql = (
         _COST_SERIES_SELECT.replace("__COST_SOURCE__", cost_source)
         .replace("__COST_AGGREGATES__", _cost_aggregates())
-        .replace("__BUCKET_FN__", bucket_expr(granularity, "c.run_started_at"))
+        .replace("__BUCKET_FN__", bucketing.bucket_expr("c.run_started_at"))
         .replace("__DATE_TO__", date_to_runs)
     )
     cost_response = curated.run(
@@ -489,22 +485,21 @@ def query_cost_per_merge_series(
     )
     cost_by_bucket: dict[datetime, float | None] = {}
     for bucket_start, *agg in cost_response.results or []:
-        cost_by_bucket[normalize_bucket(bucket_start, granularity)] = _aggregate(*agg).estimated_cost_usd
+        cost_by_bucket[bucketing.start_of(bucket_start)] = _aggregate(*agg).estimated_cost_usd
 
     merges_sql = (
         _MERGES_SERIES_SELECT.replace("__PR_SOURCE__", curated.pr_source())
-        .replace("__BUCKET_FN__", bucket_expr(granularity, "merged_at"))
+        .replace("__BUCKET_FN__", bucketing.bucket_expr("merged_at"))
         .replace("__DATE_TO_MERGED__", date_to_merged)
     )
     merges_response = curated.run(
         merges_sql, query_type="engineering_analytics.cost_per_merge_merges", placeholders=placeholders
     )
     merges_by_bucket = {
-        normalize_bucket(bucket_start, granularity): int(merges or 0)
-        for bucket_start, merges in merges_response.results or []
+        bucketing.start_of(bucket_start): int(merges or 0) for bucket_start, merges in merges_response.results or []
     }
 
-    spine = window_buckets(date_from, date_to, granularity)
+    spine = bucketing.starts()
     window = _ROLLING_BUCKETS[granularity]
     buckets: list[CostPerMergeBucket] = []
     for index, bucket in enumerate(spine):

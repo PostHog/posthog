@@ -511,8 +511,7 @@ export type ServerDataGap = { kind: MarketingAnalyticsRecommendationsDataGapKind
 
 export function serverDataGaps(
     gaps: MarketingAnalyticsRecommendationsDataGap[],
-    selectedSources: ExternalDataSource[],
-    utmAuditEnabled: boolean
+    selectedSources: ExternalDataSource[]
 ): ServerDataGap[] {
     return gaps.map((gap) => {
         const source = gap.campaignTable
@@ -523,7 +522,7 @@ export function serverDataGaps(
         if (action === 'manage_source' && source && sourceName) {
             return { kind: gap.kind, message: gap.message, action, sourceId: source.id, sourceName }
         }
-        const reachable = action === 'edit_conversion_goals' || (action === 'open_utm_audit' && utmAuditEnabled)
+        const reachable = action === 'edit_conversion_goals' || action === 'open_utm_audit'
         return { kind: gap.kind, message: gap.message, action: reachable ? action : null, sourceName }
     })
 }
