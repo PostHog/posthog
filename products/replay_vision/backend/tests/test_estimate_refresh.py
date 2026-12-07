@@ -32,7 +32,6 @@ from products.replay_vision.backend.queries import (
     SAVE_ESTIMATE_BUDGET,
     ScannerVolumeEstimate,
     project_monthly_observations,
-    refresh_scanner_estimate,
 )
 from products.replay_vision.backend.queries.scanner_volume_estimate import (
     _ESTIMATE_EVENTS_SAMPLE_FACTOR,
@@ -41,6 +40,7 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
     PREVIEW_ESTIMATE_BUDGET,
     estimate_scanner_session_volume,
 )
+from products.replay_vision.backend.scanner_estimates import refresh_scanner_estimate
 from products.replay_vision.backend.temporal.activities.list_stale_scanner_estimates import (
     list_stale_scanner_estimates_activity,
 )
@@ -66,7 +66,7 @@ _DISABLED_STALE_HOURS = int(DISABLED_ESTIMATE_STALE_AFTER.total_seconds() // 360
 _ACTIVITY_HELPER = (
     "products.replay_vision.backend.temporal.activities.refresh_scanner_estimate.refresh_scanner_estimate"
 )
-_ESTIMATE_QUERY = "products.replay_vision.backend.queries.scanner_volume_estimate.estimate_scanner_session_volume"
+_ESTIMATE_QUERY = "products.replay_vision.backend.scanner_estimates.estimate_scanner_session_volume"
 # The classifier defers this import, so the patch target is the facade attribute it reads.
 _RESOLVE_LINKAGE = "products.experiments.backend.facade.replay.resolve_exposure_linkage"
 
