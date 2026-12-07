@@ -16,6 +16,7 @@ from posthog.auth import (
     OAuthAccessTokenAuthentication,
     PersonalAPIKeyAuthentication,
     SharingAccessTokenAuthentication,
+    SharingPasswordProtectedAuthentication,
 )
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Organization
@@ -45,7 +46,7 @@ def request_auth_type(request: RateLimitedRequest) -> str:
     authenticator = getattr(request, "successful_authenticator", None)
     if isinstance(authenticator, PersonalAPIKeyAuthentication):
         return "personal_api_key"
-    if isinstance(authenticator, SharingAccessTokenAuthentication):
+    if isinstance(authenticator, SharingAccessTokenAuthentication | SharingPasswordProtectedAuthentication):
         return "shared"
     if isinstance(authenticator, OAuthAccessTokenAuthentication):
         return "oauth"

@@ -159,6 +159,8 @@ rules:
       owners: team-data-tools
     - match: '/test/repo_invariants/test_billing_usage_keys.py'
       owners: team-billing
+    - match: '/test/repo_invariants/test_sharing_authenticator_checks.py'
+      owners: team-replay
     - match:
           - '/security/test/test_*.py'
       owners: team-security
