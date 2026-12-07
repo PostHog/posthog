@@ -189,6 +189,9 @@ def find_affected_persons(
         return find_affected_persons_api(session, host, project_id, properties, page_size)
 
 
+MAX_DISTINCT_ID_BYTES = 200
+
+
 # The stdlib form of `posthog.dataclasses.frozen`: importing `posthog` would load Celery and Django in this standalone script.
 @dataclass(frozen=True, kw_only=True, slots=True)
 class _EventScrubResult:
@@ -205,8 +208,12 @@ def scrub_via_events(
     events = []
     not_scrubbed: Counter[str] = Counter()
     for person in affected:
-        # Capture v1 trims whitespace from a distinct_id, which could route the event to a different person.
-        distinct_id = next((d for d in person["distinct_ids"] if d and d == d.strip()), None)
+        # Capture v1 trims whitespace from a distinct_id, which could route the event to a different person, and drops
+        # one over 200 UTF-8 bytes.
+        distinct_id = next(
+            (d for d in person["distinct_ids"] if d and d == d.strip() and len(d.encode()) <= MAX_DISTINCT_ID_BYTES),
+            None,
+        )
         if distinct_id is None:
             log(f"  skipping person {person['uuid']}: no distinct_id capture would route to this person")
             not_scrubbed["no usable distinct_id"] += 1
