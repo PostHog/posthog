@@ -350,6 +350,8 @@ def _trino(call: _Call) -> TranslatedResponse:
                 detail["backend"] = tenancy["backend"]
             if "hoglake_initialized" in tenancy:
                 detail["hoglake_initialized"] = tenancy["hoglake_initialized"] is True
+            if "shared_hoglake_access" in tenancy:
+                detail["shared_hoglake_access"] = tenancy["shared_hoglake_access"] is True
         return TranslatedResponse(resp.status_code, detail)
     if not isinstance(tenancy, dict) or tenancy.get("enabled") is not True:
         out: dict[str, Any] = {"enabled": False}
@@ -372,6 +374,7 @@ def _trino(call: _Call) -> TranslatedResponse:
             "enabled": True,
             "backend": tenancy.get("backend", ""),
             "hoglake_initialized": tenancy.get("hoglake_initialized") is True,
+            "shared_hoglake_access": tenancy.get("shared_hoglake_access") is True,
             "status": trino_status,
         },
     )
