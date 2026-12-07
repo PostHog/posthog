@@ -346,7 +346,7 @@ def _with_decision(
     try:
         live = decided(request.live_values)
         if live.compared_dates & _split_without_stored_value(request, precomputed.values, as_served):
-            return replace(comparison, live_breached=live.breached, decision_unknown="split_bucket")
+            return replace(comparison, decision_unknown="split_bucket")
         decision_changed = any(
             decided(values).breached != live.breached
             for values in _as_served_candidates(request, precomputed.values, as_served)
@@ -358,7 +358,9 @@ def _with_decision(
     except Exception as err:
         _capture(err, team.pk, request.alert_id)
         return replace(comparison, decision_unknown=type(err).__name__)
-    return replace(comparison, decision_changed=decision_changed, live_breached=live.breached)
+    return replace(
+        comparison, decision_changed=decision_changed, live_breached=live.breached if decision_changed else None
+    )
 
 
 def _split_without_stored_value(
