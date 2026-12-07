@@ -426,10 +426,6 @@ The output goes to `~/.cache/posthog/watch.log`.
 
 Flox activation starts `hogli watch`, and one copy runs per machine.
 It runs the daily worktree cleanup above, and it stops the local ClickHouse container after 30 minutes with no queries, no connected clients, and no `hogli start` stack.
-On a devbox it also caps the caches once a day, or once an hour while less than 15% of the disk is free: the Docker build cache at 5 GB, unused Docker images older than 3 days, and the uv cache at 5 GB.
-It also prunes the pnpm store, the Nix store, and Cargo build units no recent build needs.
-A devbox pulls from its registries quickly, so a dropped cache costs a short download, not a full rebuild.
-Set `POSTHOG_DEVBOX_CACHE_CAPS=0` to turn the caps off.
 A test that needs ClickHouse starts the container again, which takes a few seconds, so ClickHouse runs only while something uses it.
 The watcher exits when it has nothing left to watch.
 

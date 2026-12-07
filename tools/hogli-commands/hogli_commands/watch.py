@@ -1,9 +1,9 @@
 """`hogli watch`: one background process for dev-environment housekeeping.
 
 Flox activation and the pytest harness start it. A lock file keeps one copy per machine. It runs
-the daily worktree cleanup, the devbox cache caps and the main checkout refresh, and it stops
-the local ClickHouse after a stretch with no use. It exits when no job has anything left to
-watch, so it is not a permanent daemon.
+the daily worktree cleanup and the main checkout refresh, and it stops the local ClickHouse
+after a stretch with no use. It exits
+when no job has anything left to watch, so it is not a permanent daemon.
 """
 
 from __future__ import annotations
@@ -12,8 +12,6 @@ import os
 import sys
 import time
 import fcntl
-import shutil
-import tomllib
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -24,16 +22,10 @@ import click
 import requests
 from hogli.manifest import REPO_ROOT
 
-from .doctor import _STOP_GRACE_SECONDS, _compose_project_name, _get_dir_size, _uv_cache_dir
+from .doctor import _STOP_GRACE_SECONDS, _compose_project_name
 from .main_checkout import MainCheckoutRefresh, refresh_enabled
-from .telemetry_props import _detect_environment
 from .worktrees import _UNATTENDED_LOCK
 
-DEVBOX_CACHE_CAPS_STAMP = Path.home() / ".config" / "posthog" / "devbox-cache-caps.stamp"
-DEVBOX_DOCKER_BUILD_CACHE_CAP = "5gb"
-DEVBOX_DOCKER_IMAGE_MAX_AGE = "72h"
-DEVBOX_UV_CACHE_CAP_BYTES = 5 * 1024**3
-DEVBOX_LOW_DISK_FREE_FRACTION = 0.15
 LOCK_PATH = Path.home() / ".config" / "posthog" / "watch.lock"
 LOG_PATH = Path.home() / ".cache" / "posthog" / "watch.log"
 TICK_SECONDS = 60
@@ -234,111 +226,6 @@ class WorktreeCleanup:
             _log(f"worktrees:clean failed: {error}")
 
 
-def uv_cache_needs_clean(cache_bytes: float, link_mode: str) -> bool:
-    """True when the uv cache is over its devbox cap and dropping it leaves every venv working.
-
-    With the default hardlink or copy link mode a venv owns its files, so `uv cache clean` only
-    costs downloads. With UV_LINK_MODE=symlink the venvs point into the cache, and a clean breaks them.
-    """
-    return cache_bytes > DEVBOX_UV_CACHE_CAP_BYTES and link_mode.strip().lower() != "symlink"
-
-
-def uv_link_mode() -> str:
-    """The link mode uv installs with, from UV_LINK_MODE or the user and system uv.toml, as uv resolves it."""
-    if os.environ.get("UV_LINK_MODE"):
-        return os.environ["UV_LINK_MODE"]
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    for config in (config_home / "uv" / "uv.toml", Path("/etc/uv/uv.toml")):
-        try:
-            link_mode = tomllib.loads(config.read_text()).get("link-mode")
-        except (OSError, tomllib.TOMLDecodeError):
-            continue
-        if isinstance(link_mode, str):
-            return link_mode
-    return ""
-
-
-def disk_free_fraction(path: Path) -> float:
-    usage = shutil.disk_usage(path)
-    return usage.free / usage.total
-
-
-class DevboxCacheCaps:
-    """Holds the caches on a devbox to fixed caps, once a day or once an hour while the disk is low.
-
-    A devbox runs next to every registry it pulls from, so a dropped cache refills quickly, while
-    its disk size is fixed when the box is created and unattended agent work fills it. That is why
-    the caps here are much smaller than what a laptop keeps. Every step skips what is in use: Docker
-    keeps the images of existing containers, and uv gives up on a cache lock that a running job holds.
-    """
-
-    def is_due(self) -> bool:
-        if os.environ.get("POSTHOG_DEVBOX_CACHE_CAPS", "1") == "0":
-            return False
-        if _detect_environment() != "devbox":
-            return False
-        try:
-            age = time.time() - DEVBOX_CACHE_CAPS_STAMP.stat().st_mtime
-        except FileNotFoundError:
-            return True
-        if age >= 24 * 60 * 60:
-            return True
-        return age >= 60 * 60 and disk_free_fraction(Path.home()) < DEVBOX_LOW_DISK_FREE_FRACTION
-
-    def run(self) -> None:
-        # Written first, so a step that hangs until its timeout does not make every tick retry the run.
-        DEVBOX_CACHE_CAPS_STAMP.parent.mkdir(parents=True, exist_ok=True)
-        DEVBOX_CACHE_CAPS_STAMP.touch()
-        _log("capping devbox caches")
-        if docker_is_local():
-            self._step(["docker", "builder", "prune", "-f", "--max-used-space", DEVBOX_DOCKER_BUILD_CACHE_CAP])
-            self._step(["docker", "image", "prune", "-a", "-f", "--filter", f"until={DEVBOX_DOCKER_IMAGE_MAX_AGE}"])
-        else:
-            _log("docker points at a remote daemon, so its caches are left alone")
-        self._cap_uv_cache()
-        self._step(
-            [
-                sys.executable,
-                "-P",
-                "-m",
-                "hogli",
-                "doctor:disk",
-                "--yes",
-                "--area",
-                "pnpm-store",
-                "--area",
-                "nix-store",
-                "--area",
-                "cargo-units",
-            ]
-        )
-        _log(f"devbox caches capped, {disk_free_fraction(Path.home()):.0%} of the disk is free")
-
-    def _cap_uv_cache(self) -> None:
-        # A job that runs `uv run` for hours holds the cache lock, so give up fast and retry on the next run.
-        env = {**os.environ, "UV_LOCK_TIMEOUT": "30"}
-        if not self._step(["uv", "cache", "prune"], env=env):
-            return
-        cache_dir = _uv_cache_dir()
-        if cache_dir is None:
-            return
-        cache_bytes, _ = _get_dir_size(cache_dir, cap=DEVBOX_UV_CACHE_CAP_BYTES + 1)
-        if uv_cache_needs_clean(cache_bytes, uv_link_mode()):
-            self._step(["uv", "cache", "clean"], env=env)
-
-    def _step(self, cmd: list[str], env: dict[str, str] | None = None) -> bool:
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=30 * 60, check=False)
-        except (OSError, subprocess.SubprocessError) as error:
-            _log(f"{' '.join(cmd[:3])} failed: {error}")
-            return False
-        if result.returncode != 0:
-            last_line = (result.stderr or result.stdout).strip().splitlines()[-1:] or [""]
-            _log(f"{' '.join(cmd[:3])} failed: {last_line[0]}")
-            return False
-        return True
-
-
 def _take_lock() -> IO[str] | None:
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     lock = LOCK_PATH.open("a+")
@@ -388,7 +275,6 @@ def run_watcher() -> None:
     if lock is None:
         return
     cleanup = WorktreeCleanup()
-    cache_caps = DevboxCacheCaps()
     main_refresh = MainCheckoutRefresh(REPO_ROOT)
     clickhouse = ComposeService("clickhouse")
     idle_minutes = clickhouse_idle_minutes()
@@ -402,8 +288,6 @@ def run_watcher() -> None:
         while True:
             if cleanup.is_due():
                 cleanup.run()
-            if cache_caps.is_due():
-                cache_caps.run()
             if main_refresh.is_due():
                 main_refresh.run(_log)
             if idle_minutes == 0:
@@ -465,8 +349,6 @@ def _print_status() -> None:
     click.echo(f"ClickHouse idle stop: {f'after {minutes} min' if minutes else 'off'}")
     cleanup = WorktreeCleanup()
     click.echo(f"Worktree cleanup: {'due' if cleanup.is_due() else 'ran in the last 24 h or turned off'}")
-    caps_state = "due" if DevboxCacheCaps().is_due() else "not due, off, or not on a devbox"
-    click.echo(f"Devbox cache caps: {caps_state}")
     main_refresh = MainCheckoutRefresh(REPO_ROOT)
     refresh_state = (
         "turned off" if not refresh_enabled() else ("due" if main_refresh.is_due() else "ran in the last 20 min")
@@ -485,7 +367,7 @@ def _print_status() -> None:
 )
 @click.option("--status", is_flag=True, help="Show the watcher, its jobs and the ClickHouse state.")
 def watch(ensure: str | None, status: bool) -> None:
-    """Run dev-environment housekeeping: daily worktree cleanup, devbox cache caps and the ClickHouse idle stop."""
+    """Run dev-environment housekeeping: daily worktree cleanup and the ClickHouse idle stop."""
     if status:
         _print_status()
         return
