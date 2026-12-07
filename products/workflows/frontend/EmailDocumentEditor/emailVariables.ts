@@ -96,9 +96,11 @@ export type EmailVariableSyntax = 'liquid' | 'hog'
 
 function hogVariable(node: JSONContent): string {
     const expression = String(node.attrs?.expression ?? '')
-        .replace(/[{}]/g, '')
         .trim()
-    if (!expression) {
+        .replace(/^\{+|\}+$/g, '')
+        .trim()
+    // A brace inside the expression, such as a property named `{notes}`, would end the Hog expression early.
+    if (!expression || /[{}]/.test(expression)) {
         return ''
     }
     const fallback = node.attrs?.fallback
@@ -149,6 +151,13 @@ const CHECKED_VALUE = '{extractRegex('
 const ATTRIBUTE_SAFE = '[^\\x22\\x3c\\x3e]*'
 // In a style, parentheses and backslashes are how css loads a url or escapes its way to one.
 const STYLE_SAFE = '[^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*'
+// A mailto link that came from a filled-in value can't carry `?` or `&`, which could add a hidden recipient.
+const MAILTO_SAFE = '[^\\x22\\x26\\x3c\\x3e\\x3f]*'
+const PLAIN_PATTERN = `^(${ATTRIBUTE_SAFE})$`
+const STYLE_PATTERN = `^(${STYLE_SAFE})$`
+const WRITTEN_MAILTO_PATTERN = `^((?i:mailto:)${ATTRIBUTE_SAFE})$`
+const LINK_PATTERN = `^((?:(?i:https?:|tel:)|#|/)${ATTRIBUTE_SAFE}|(?i:mailto:)${MAILTO_SAFE})$`
+const RESOURCE_PATTERN = `^((?:(?i:https?:)|/)${ATTRIBUTE_SAFE})$`
 const VARIABLE = /\{[^{}]*\}/g
 
 function hogString(value: string, encodeValues = false): string {
@@ -179,15 +188,37 @@ function checkedAttribute(tagName: string, name: string, value: string): string 
         return `${name}=""`
     }
     // In a mailto link a filled-in `&bcc=` would add a recipient, so each value is sent encoded.
-    const template = hogString(trimmed, LINK_ATTRIBUTES.has(key) && /^mailto:/i.test(trimmed))
+    const writtenMailto = LINK_ATTRIBUTES.has(key) && /^mailto:/i.test(trimmed)
+    const template = hogString(trimmed, writtenMailto)
     if (!isUrl) {
-        const safe = key === 'style' ? STYLE_SAFE : ATTRIBUTE_SAFE
-        return `${name}="${CHECKED_VALUE}f'${template}', '^(${safe})$')}"`
+        return `${name}="${CHECKED_VALUE}f'${template}', '${key === 'style' ? STYLE_PATTERN : PLAIN_PATTERN}')}"`
     }
-    const start = LINK_ATTRIBUTES.has(key) ? '(?i:https?:|mailto:|tel:)|#|/' : '(?i:https?:)|/'
+    const pattern = writtenMailto ? WRITTEN_MAILTO_PATTERN : LINK_ATTRIBUTES.has(key) ? LINK_PATTERN : RESOURCE_PATTERN
     // The value is filled in once and sent only if it matches, so the value checked is the value sent. The pattern has
     // no < or >, which a later save would escape and so break.
-    return `${name}="${CHECKED_VALUE}trim(f'${template}'), '^((?:${start})${ATTRIBUTE_SAFE})$')}"`
+    return `${name}="${CHECKED_VALUE}trim(f'${template}'), '${pattern}')}"`
+}
+
+/** Whether a value is exactly a check this file wrote, rather than an `extractRegex` someone wrote by hand. */
+function isCheckedValue(value: string): boolean {
+    const shapes: [string, string[]][] = [
+        [`${CHECKED_VALUE}f'`, [PLAIN_PATTERN, STYLE_PATTERN].map((pattern) => `', '${pattern}')}`)],
+        [
+            `${CHECKED_VALUE}trim(f'`,
+            [WRITTEN_MAILTO_PATTERN, LINK_PATTERN, RESOURCE_PATTERN].map((pattern) => `'), '${pattern}')}`),
+        ],
+    ]
+    return shapes.some(([prefix, suffixes]) => {
+        const suffix = suffixes.find((ending) => value.endsWith(ending))
+        if (!value.startsWith(prefix) || !suffix || value.length < prefix.length + suffix.length) {
+            return false
+        }
+        // A quote outside a variable would end the template early, which a written check never does.
+        return value
+            .slice(prefix.length, value.length - suffix.length)
+            .split(HOG_EXPRESSION)
+            .every((part, index) => index % 2 === 1 || !/(?<!\\)'/.test(part))
+    })
 }
 
 /** Reads one start tag from `<` and rewrites the attributes that hold a variable, keeping everything else as written. */
@@ -245,10 +276,7 @@ function checkedTag(html: string, from: number): { text: string; end: number } {
         if (nameHasVariable) {
             text += ''
         } else {
-            text +=
-                value.includes('{') && !value.startsWith(CHECKED_VALUE)
-                    ? checkedAttribute(tagKey, name, value)
-                    : original
+            text += value.includes('{') && !isCheckedValue(value) ? checkedAttribute(tagKey, name, value) : original
         }
         i = j
     }

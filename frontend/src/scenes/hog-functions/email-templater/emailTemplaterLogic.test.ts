@@ -478,6 +478,7 @@ describe('emailTemplaterLogic', () => {
                                 type: 'variable',
                                 attrs: { expression: 'person.properties.plan', fallback: "it's free" },
                             },
+                            { type: 'variable', attrs: { expression: "person.properties['{notes}']" } },
                         ],
                     },
                     {
@@ -508,6 +509,7 @@ describe('emailTemplaterLogic', () => {
                                 '<meta http-equiv="refresh" content="0;url={person.properties.url}">' +
                                 '<a href="mailto:help@example.com?subject={person.properties.order}">Mail</a>' +
                                 '<iframe srcdoc="{person.properties.order}"></iframe>' +
+                                '<a href="{extractRegex(event.properties.text, \'(https://.*)\')}">Found</a>' +
                                 '<p style="color:{person.properties.color}" {person.properties.attrs}>Styled</p>',
                         },
                     },
@@ -517,12 +519,15 @@ describe('emailTemplaterLogic', () => {
 
             const saved = onChange.mock.lastCall[0]
             expect(saved.html).toContain("Plan: {person.properties.plan ?? 'it\\'s free'}")
-            const checked = (url: string, start = '(?i:https?:|mailto:|tel:)|#|/'): string =>
-                `{extractRegex(trim(f'${url}'), '^((?:${start})[^\\x22\\x3c\\x3e]*)$')}`
+            const link = '^((?:(?i:https?:|tel:)|#|/)[^\\x22\\x3c\\x3e]*|(?i:mailto:)[^\\x22\\x26\\x3c\\x3e\\x3f]*)$'
+            const checked = (url: string, pattern = link): string => `{extractRegex(trim(f'${url}'), '${pattern}')}`
+            expect(saved.html).not.toContain('notes')
             expect(saved.html).toContain(`href="${checked('{person.properties.url}')}"`)
             expect(saved.html).toContain('href="https://example.com"')
             expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Profile</a>`)
-            expect(saved.html).toContain(`<img src="${checked('{person.properties.avatar}', '(?i:https?:)|/')}"`)
+            expect(saved.html).toContain(
+                `<img src="${checked('{person.properties.avatar}', '^((?:(?i:https?:)|/)[^\\x22\\x3c\\x3e]*)$')}"`
+            )
             expect(saved.html).toContain(`<a href="${checked('{person.properties.url}')}">Padded</a>`)
             expect(saved.html).toContain(
                 `<a href="${checked('https://example.com/{person.properties.slug}/\\{id}')}">Path</a>`
@@ -535,7 +540,13 @@ describe('emailTemplaterLogic', () => {
             )
             expect(saved.html).toContain('<meta http-equiv="refresh" content="" />')
             expect(saved.html).toContain(
-                `<a href="${checked("mailto:help@example.com?subject={encodeURLComponent(toString((person.properties.order) ?? ''))}")}">Mail</a>`
+                `<a href="${checked(
+                    "mailto:help@example.com?subject={encodeURLComponent(toString((person.properties.order) ?? ''))}",
+                    '^((?i:mailto:)[^\\x22\\x3c\\x3e]*)$'
+                )}">Mail</a>`
+            )
+            expect(saved.html).toContain(
+                `<a href="${checked("{extractRegex(event.properties.text, '(https://.*)')}")}">Found</a>`
             )
             expect(saved.html).toContain('<iframe srcdoc=""></iframe>')
             expect(saved.html).toContain(
