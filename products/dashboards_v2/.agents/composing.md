@@ -238,7 +238,9 @@ const APM_PANELS = [
 - With `editor` on, the Edit panel also draws each kind as a small preview, from the frames of the chart being edited. So `Component` can get the result of a query written for another kind. Set `isEmpty` to say when the kind has nothing to draw from a result, and its preview then shows sample data.
 - Set `Loading`, `Empty`, `Error`, `SampleData` or `isEmpty` on the kind to replace one state for it only. Pass `states` to `createChartPanel` to replace them for every built-in kind.
 - An extra kind with the `type` of a built-in kind replaces it.
-- A boolean or enum option gets an entry in the chart options menu and a control in the tile's Edit panel. `.describe('Label')` sets its label in both. When the description is a sentence, give the label with `.meta({ title: 'Label', description })`. Without either, the label is the capitalized key.
+- An option gets a control in the tile's Edit panel from its type: a switch for a boolean, a dropdown for an enum, and a field for a number or a string. A boolean or enum option also gets an entry in the chart options menu. `.describe('Label')` sets its label in both. When the description is a sentence, give the label with `.meta({ title: 'Label', description })`. Without either, the label is the capitalized key.
+- An option of another type, such as a list of thresholds, needs its own form. Name the form in the kind's `optionEditors`, by option, and it shows in the menu and the Edit panel.
+- An object option holds options of its own, saved as `yAxis: { max: 10 }`. `.meta({ group: 'Y-axis' })` on an option, or on the object around several, gives them their own section in the Edit panel.
 - A document that names a kind the host did not pass still loads, and its tile says the kind is unknown.
 
 ### Color a tile from its data
