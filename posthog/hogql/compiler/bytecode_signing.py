@@ -139,7 +139,7 @@ def verify_bytecode(scope: Scope, bytecode: Any, signature: Any, keys: Sequence[
     try:
         given = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
         return any(hmac.compare_digest(given, _digest(key, scope, bytecode)) for key in keys)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return False
 
 
@@ -153,22 +153,19 @@ def _programs_compiled_here(value: Any) -> bool | None:
     An input's bytecode mirrors its value, so a dict or list input holds a program at each string
     and plain values everywhere else.
     """
-    if is_program(value):
-        return isinstance(value, ServerCompiledBytecode)
-    children: Any
-    if isinstance(value, list):
-        children = value
-    elif isinstance(value, dict):
-        children = value.values()
-    else:
-        return None
     found: bool | None = None
-    for child in children:
-        result = _programs_compiled_here(child)
-        if result is False:
-            return False
-        if result:
+    # Iterative, because stored configs and request bodies can nest deeper than the recursion limit.
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if is_program(item):
+            if not isinstance(item, ServerCompiledBytecode):
+                return False
             found = True
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, dict):
+            stack.extend(item.values())
     return found
 
 
@@ -187,20 +184,20 @@ def sign_compiled_bytecode(scope: Scope, node: Any) -> Any:
 
 
 def _sign_node(scope: Scope, node: Any, keys: Sequence[str]) -> None:
-    if isinstance(node, dict):
-        if "bytecode" in node:
-            bytecode = node["bytecode"]
-            signature = _sign_if_compiled(scope, bytecode, keys)
-            if signature:
-                node[SIGNATURE_KEY] = signature
-            elif SIGNATURE_KEY in node and not verify_bytecode(scope, bytecode, node[SIGNATURE_KEY], keys):
-                del node[SIGNATURE_KEY]
-        for key, value in node.items():
-            if key not in ("bytecode", SIGNATURE_KEY):
-                _sign_node(scope, value, keys)
-    elif isinstance(node, list):
-        for item in node:
-            _sign_node(scope, item, keys)
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if "bytecode" in item:
+                bytecode = item["bytecode"]
+                signature = _sign_if_compiled(scope, bytecode, keys)
+                if signature:
+                    item[SIGNATURE_KEY] = signature
+                elif SIGNATURE_KEY in item and not verify_bytecode(scope, bytecode, item[SIGNATURE_KEY], keys):
+                    del item[SIGNATURE_KEY]
+            stack.extend(value for key, value in item.items() if key not in ("bytecode", SIGNATURE_KEY))
+        elif isinstance(item, list):
+            stack.extend(item)
 
 
 def _sign_if_compiled(scope: Scope, bytecode: Any, keys: Sequence[str]) -> str | None:
@@ -214,12 +211,15 @@ def _sign_if_compiled(scope: Scope, bytecode: Any, keys: Sequence[str]) -> str |
 
 
 def has_program(value: Any) -> bool:
-    if is_program(value):
-        return True
-    if isinstance(value, list):
-        return any(has_program(item) for item in value)
-    if isinstance(value, dict):
-        return any(has_program(item) for item in value.values())
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if is_program(item):
+            return True
+        if isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, dict):
+            stack.extend(item.values())
     return False
 
 
@@ -227,20 +227,14 @@ def count_unsigned_programs(scope: Scope, nodes: Sequence[Any]) -> int:
     """How many `bytecode` values under `nodes` hold a program and carry no valid signature for `scope`."""
     keys = _signing_keys()
     count = 0
-
-    def visit(node: Any) -> None:
-        nonlocal count
+    stack = list(nodes)
+    while stack:
+        node = stack.pop()
         if isinstance(node, dict):
             if "bytecode" in node and has_program(node["bytecode"]):
                 if not verify_bytecode(scope, node["bytecode"], node.get(SIGNATURE_KEY), keys):
                     count += 1
-            for key, value in node.items():
-                if key not in ("bytecode", SIGNATURE_KEY):
-                    visit(value)
+            stack.extend(value for key, value in node.items() if key not in ("bytecode", SIGNATURE_KEY))
         elif isinstance(node, list):
-            for item in node:
-                visit(item)
-
-    for node in nodes:
-        visit(node)
+            stack.extend(node)
     return count
