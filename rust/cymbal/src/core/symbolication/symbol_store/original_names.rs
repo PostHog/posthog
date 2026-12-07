@@ -90,6 +90,11 @@ pub fn add_names_from_sources(minified_source: &str, sourcemap: &str) -> Option<
     if map.get_name_count() > 0 || map.tokens().any(|token| token.is_range()) {
         return None;
     }
+    // `sources()` puts `sourceRoot` in front of every entry, and the rewrite copies, writes and parses
+    // those paths again. A long root over many entries would make that larger than the map itself.
+    if map.sources().map(str::len).sum::<usize>() > sourcemap.len() {
+        return None;
+    }
 
     let generated_view = SourceView::new(Arc::from(minified_source));
     let mut generated = Columns::new(&generated_view);
@@ -313,6 +318,20 @@ function n(r){if(!r)throw Error("\uD83D\uDC4B");return r}console.log(n(""));expo
         let with_range = BUN_MAP.replace(r#""names":[]"#, r#""names":[],"rangeMappings":";AAAC""#);
 
         assert_eq!(add_names_from_sources(BUN_MINIFIED, &with_range), None);
+    }
+
+    #[test]
+    fn a_map_whose_source_root_outgrows_it_is_left_alone() {
+        let root = "r".repeat(10_000);
+        let sources: Vec<String> = std::iter::once("\"../src/index.ts\"".to_string())
+            .chain((0..100).map(|index| format!("\"s{index}.ts\"")))
+            .collect();
+        let rooted = BUN_MAP.replace(
+            r#""sources":["../src/index.ts"]"#,
+            &format!(r#""sourceRoot":"{root}","sources":[{}]"#, sources.join(",")),
+        );
+
+        assert_eq!(add_names_from_sources(BUN_MINIFIED, &rooted), None);
     }
 
     #[test]
