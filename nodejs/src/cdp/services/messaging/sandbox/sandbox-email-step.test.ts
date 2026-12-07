@@ -462,8 +462,8 @@ describe('SandboxEmailSendStep', () => {
         })
     })
 
-    it('settles a batch at the SES deadline when one send never gets its credentials, and sends it on a retry', async () => {
-        const roomy = { team: 100, recipient: 100 }
+    it('settles a batch at the SES deadline when one send never gets its credentials, and sends it on a retry with the daily allowance it claimed', async () => {
+        const capsOfOne = { team: 1, recipient: 1 }
         const workingSes = world.sesClient
         world.sesClient = new SandboxSesClient(
             new SesTransport({
@@ -473,7 +473,7 @@ describe('SandboxEmailSendStep', () => {
             }),
             { configurationSet: 'sandbox-config-set', tenantName: 'sandbox-tenant', sendTimeoutMs: 500 }
         )
-        const stalledExecutor = buildExecutor(roomy)
+        const stalledExecutor = buildExecutor(capsOfOne)
         const [toMember, toOutsider] = await Promise.all(
             [member(), `outsider-${world.team.id}@example.com`].map((email) => stalledExecutor.execute(runFor(email)))
         )
@@ -489,20 +489,10 @@ describe('SandboxEmailSendStep', () => {
         expect(metricNames([outsider])).toEqual([['email_sandbox_blocked', 'email']])
 
         world.sesClient = workingSes
-        const [retried] = await runSandboxQueue(buildExecutor(roomy), stalled.invocation)
+        const [retried] = await runSandboxQueue(buildExecutor(capsOfOne), stalled.invocation)
         expect(world.ses.delivered).toHaveLength(1)
         expect(metricNames([retried])).toEqual([['email_sandbox_sent', 'email']])
     }, 5_000)
-
-    it('sends a step on its retry with the daily allowance it claimed when its first send never reached SES', async () => {
-        world.sesNeverReachedOnce()
-
-        const { segments, finished } = await runToNextAction(member())
-
-        expect(segments).toHaveLength(2)
-        expect(world.ses.delivered).toHaveLength(1)
-        expect(finished.invocation.state.variables?.email_result).toEqual({ status: 'accepted', message_id: 'ses-1' })
-    })
 
     it('keeps the daily allowance it spent before an SES throttle through a later pause-state outage', async () => {
         world.ses.replyNext(SES_THROTTLE)

@@ -324,7 +324,7 @@ export function useSandboxWorld(): SandboxWorld {
             checkRecipient: (request) => checkSandboxRecipient(recipientReads, request),
             claimCaps: (claim) => claimSandboxCaps(limiter, caps, claim),
             teamWorkflowsConfig: sandboxTeamWorkflowsConfig(world.postgres, pubSub, faults.teamConfigReadTimeoutMs),
-            ses: world.sesClient,
+            ses: { send: (message, tags) => world.sesClient.send(message, tags) },
         })
     }
 

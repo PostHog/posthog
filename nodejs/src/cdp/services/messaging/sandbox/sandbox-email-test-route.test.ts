@@ -298,8 +298,8 @@ describe('sandbox email test sends', () => {
         'charges the daily allowances of a test only when SES may have taken it, after %s',
         async (_case, arrange, first, next) => {
             const bucket = world.sesBucket(1)
-            await arrange(bucket)
             serveWorker({ bucket, caps: { team: 1, recipient: 1 } })
+            await arrange(bucket)
 
             await expect(tester().send(testRun())).resolves.toEqual(first)
             await deleteKeysWithPrefix(world.valkey, bucket.key)

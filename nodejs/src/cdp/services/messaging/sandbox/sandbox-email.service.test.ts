@@ -6,7 +6,7 @@ import { waitForExpect } from '~/tests/helpers/expectations'
 
 import { RateLimiterService } from '../../rate-limiter/rate-limiter.service'
 import { FrequencyCapCheck } from '../recipient-preferences.service'
-import { SES_REJECTED, SES_SERVER_ERROR, SES_THROTTLE } from './_tests/fake-ses-endpoint'
+import { SES_REJECTED, SES_SERVER_ERROR, SES_THROTTLE, SesReply } from './_tests/fake-ses-endpoint'
 import { SANDBOX_FROM_ADDRESS, SandboxFaults, useSandboxWorld } from './_tests/sandbox-world'
 import { SandboxSendOutcome, SandboxSendRequest } from './sandbox-email.service'
 
@@ -235,37 +235,31 @@ describe('SandboxEmailService', () => {
         }
     )
 
-    it.each<[string, () => void, SandboxSendOutcome, SandboxSendOutcome]>([
+    it.each<[string, SesReply, SandboxSendOutcome, SandboxSendOutcome]>([
         [
             'throttles it',
-            () => world.ses.replyNext(SES_THROTTLE),
+            SES_THROTTLE,
             { status: 'retry', reason: 'ses_throttled' },
             { status: 'accepted', messageId: 'ses-1' },
         ],
         [
             'rejects it',
-            () => world.ses.replyNext(SES_REJECTED),
+            SES_REJECTED,
             { status: 'failed', reason: 'ses_rejected' },
             { status: 'accepted', messageId: 'ses-1' },
         ],
         [
-            'never receives it',
-            () => world.sesNeverReachedOnce(),
-            { status: 'retry', reason: 'ses_transient' },
-            { status: 'accepted', messageId: 'ses-1' },
-        ],
-        [
             'fails in a way that may have sent it',
-            () => world.ses.replyNext(SES_SERVER_ERROR),
+            SES_SERVER_ERROR,
             { status: 'failed', reason: 'ses_outcome_unknown' },
             { status: 'skipped', reason: 'daily_cap_reached' },
         ],
     ])(
         'charges a step visit replayed after SES %s only when SES may have taken the email',
-        async (_case, arrange, first, replayed) => {
+        async (_case, reply, first, replayed) => {
             await world.addMember(personal('other@example.com'))
-            arrange()
             const service = world.service({ caps: { team: 1, recipient: 1 } })
+            world.ses.replyNext(reply)
 
             await expect(service.send(request())).resolves.toEqual(first)
             await expect(service.send(request())).resolves.toEqual(replayed)
