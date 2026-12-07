@@ -1,11 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { MemoryCache } from '@/lib/cache/MemoryCache'
 import { isFeatureFlagEnabled, resolveFeatureFlagOverrides } from '@/lib/posthog/flags'
 import createFeatureFlagHooks, {
     AUTO_RELEASE_NOTE,
-    BATCH_CHECK_TIMEOUT_MS,
     BATCH_NOTE,
-    BATCH_SIZE,
     CLIENT_CHECK_NOTE,
     FULL_ROLLOUT_NOTE,
     NEXT_STEP_TAIL,
@@ -20,7 +19,7 @@ import createFeatureFlagHooks, {
     SCHEDULE_TIME_ZONE_NOTE,
 } from '@/tools/featureFlags/createFeatureFlagHooks'
 import { FEATURE_FLAGS_LAUNCH_FLAG, LAUNCH_FLAG_TIMEOUT_MS } from '@/tools/featureFlags/launchFlag'
-import type { Context } from '@/tools/types'
+import type { Context, State } from '@/tools/types'
 
 vi.mock('@/lib/posthog/flags', () => ({
     isFeatureFlagEnabled: vi.fn(async () => false),
@@ -262,17 +261,24 @@ describe('createFeatureFlagHooks next-step note', () => {
 })
 
 describe('createFeatureFlagHooks batch check', () => {
-    const BATCH_FLAG = { ...FLAG, active: false, created_by: { id: 5 } }
+    const OFF_FLAG = { ...FLAG, active: false }
     const NO_RELEASES = { feature_flag_id: 42, auto_release: false, current: [], suggestions: [] }
+    const NOW = Date.parse('2026-12-07T12:00:00Z')
+    let scopes = 0
 
-    function minutesAgo(minutes: number): string {
-        return new Date(Date.now() - minutes * 60 * 1000).toISOString()
+    function batchContext(earlierCreates: number[]): {
+        context: Context
+        request: ReturnType<typeof vi.fn>
+        cache: MemoryCache<State>
+    } {
+        const cache = new MemoryCache<State>(`batch-${++scopes}`)
+        void cache.set('flagCreates:7', earlierCreates)
+        const { context, request } = contextWith(async () => NO_RELEASES)
+        return { context: { ...context, cache } as Context, request, cache }
     }
 
-    function batchContext(createdAt: string[]): { context: Context; request: ReturnType<typeof vi.fn> } {
-        return contextWith(async ({ path }) =>
-            path.includes('/releases/') ? NO_RELEASES : { results: createdAt.map((created_at) => ({ created_at })) }
-        )
+    function minutesAgo(...minutes: number[]): number[] {
+        return minutes.map((minute) => NOW - minute * 60 * 1000)
     }
 
     afterEach(() => {
@@ -281,84 +287,51 @@ describe('createFeatureFlagHooks batch check', () => {
     })
 
     it.each([
-        { name: 'the fifth flag in 10 minutes', minutes: [0, 1, 2, 3, 9], batch: true },
-        { name: 'the fifth flag in 10 minutes after an older one', minutes: [0, 1, 2, 3, 9, 30], batch: true },
-        { name: 'a sixth flag in 10 minutes', minutes: [0, 1, 2, 3, 4, 9], batch: false },
-        { name: 'five flags with the oldest 11 minutes ago', minutes: [0, 1, 2, 3, 11], batch: false },
-        { name: 'four flags in the last 10 minutes', minutes: [0, 1, 2, 3], batch: false },
-    ])('$name: batch note $batch', async ({ minutes, batch }) => {
+        { name: 'the fifth flag in 10 minutes', earlier: minutesAgo(1, 2, 3, 4), batch: true },
+        { name: 'a sixth flag in 10 minutes', earlier: minutesAgo(1, 2, 3, 4, 5), batch: false },
+        { name: 'a fourth flag in 10 minutes', earlier: minutesAgo(1, 2, 3), batch: false },
+        { name: 'a fifth flag when one is older than 10 minutes', earlier: minutesAgo(1, 2, 3, 11), batch: false },
+    ])('$name: batch note $batch', async ({ earlier, batch }) => {
+        vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
         vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
-        const { context, request } = batchContext(minutes.map(minutesAgo))
+        const { context, request } = batchContext(earlier)
 
-        const result = (await createFeatureFlagHooks.afterResponse(context, {}, BATCH_FLAG)) as Record<string, unknown>
+        const result = (await createFeatureFlagHooks.afterResponse(context, {}, OFF_FLAG)) as Record<string, unknown>
 
         expect(result._agentNote).toBe(batch ? `${BATCH_NOTE} ${OFF_NOTE}` : OFF_NOTE)
-        expect(request).toHaveBeenCalledWith({
-            method: 'GET',
-            path: '/api/projects/7/feature_flags/',
-            query: { created_by_id: 5, order: '-created_at', limit: BATCH_SIZE + 1 },
-            signal: expect.any(AbortSignal),
-        })
-    })
-
-    it('adds no batch note when the lookup fails', async () => {
-        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
-        const { context } = contextWith(async ({ path }) => {
-            if (path.includes('/releases/')) {
-                return NO_RELEASES
-            }
-            throw new Error('Request failed')
-        })
-
-        const result = (await createFeatureFlagHooks.afterResponse(context, {}, BATCH_FLAG)) as Record<string, unknown>
-
-        expect(result._agentNote).toBe(OFF_NOTE)
-    })
-
-    it('cancels the batch lookup and adds no batch note when it outlasts the timeout', async () => {
-        vi.useFakeTimers()
-        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
-        let aborted = false
-        const { context } = contextWith(({ path, signal }) =>
-            path.includes('/releases/')
-                ? Promise.resolve(NO_RELEASES)
-                : new Promise((_resolve, reject) =>
-                      signal?.addEventListener('abort', () => {
-                          aborted = true
-                          reject(new Error('aborted'))
-                      })
-                  )
-        )
-
-        const pending = createFeatureFlagHooks.afterResponse(context, {}, BATCH_FLAG)
-        await vi.advanceTimersByTimeAsync(BATCH_CHECK_TIMEOUT_MS)
-
-        await expect(pending).resolves.toHaveProperty('_agentNote', OFF_NOTE)
-        expect(aborted).toBe(true)
-    })
-
-    it('skips the batch lookup when the launch flag is off', async () => {
-        const { context, request } = batchContext([0, 1, 2, 3, 4].map(minutesAgo))
-
-        await createFeatureFlagHooks.afterResponse(context, {}, BATCH_FLAG)
-
         expect(request.mock.calls.map(([opts]) => (opts as { path: string }).path)).toEqual([
             '/api/projects/7/releases/flag_suggestions/',
         ])
     })
 
-    it('skips the batch lookup when the response names no creator', async () => {
+    it('keeps only the creates inside the window, plus this one', async () => {
+        vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
         vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
-        const { context, request } = batchContext([0, 1, 2, 3, 4].map(minutesAgo))
+        const { context, cache } = batchContext(minutesAgo(2, 12))
 
-        const result = (await createFeatureFlagHooks.afterResponse(context, {}, { ...FLAG, active: false })) as Record<
-            string,
-            unknown
-        >
+        await createFeatureFlagHooks.afterResponse(context, {}, OFF_FLAG)
+
+        expect(await cache.get('flagCreates:7')).toEqual([NOW - 2 * 60 * 1000, NOW])
+    })
+
+    it('adds no batch note when the cache fails', async () => {
+        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+        const { context } = batchContext([])
+        const failing = {
+            ...context,
+            cache: { get: async () => Promise.reject(new Error('Redis down')), set: async () => undefined },
+        } as unknown as Context
+
+        const result = (await createFeatureFlagHooks.afterResponse(failing, {}, OFF_FLAG)) as Record<string, unknown>
 
         expect(result._agentNote).toBe(OFF_NOTE)
-        expect(request.mock.calls.map(([opts]) => (opts as { path: string }).path)).toEqual([
-            '/api/projects/7/releases/flag_suggestions/',
-        ])
+    })
+
+    it('does not count creates while the launch flag is off', async () => {
+        const { context, cache } = batchContext(minutesAgo(1, 2, 3, 4))
+
+        await createFeatureFlagHooks.afterResponse(context, {}, OFF_FLAG)
+
+        expect(await cache.get('flagCreates:7')).toHaveLength(4)
     })
 })

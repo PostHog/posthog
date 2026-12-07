@@ -78,7 +78,6 @@ export const NEXT_STEP_TAIL =
 export const BATCH_SIZE = 5
 export const BATCH_WINDOW_MINUTES = 10
 export const BATCH_WINDOW_MS = BATCH_WINDOW_MINUTES * 60 * 1000
-export const BATCH_CHECK_TIMEOUT_MS = 2000
 
 export const BATCH_NOTE =
     `The user has created ${BATCH_SIZE} flags in the last ${BATCH_WINDOW_MINUTES} minutes. Before you create more, ` +
@@ -87,24 +86,17 @@ export const BATCH_NOTE =
     'When the flags come from another flag tool, plan the switch of the code along with the flags, because a ' +
     'migrated flag launches only when the code moves over.'
 
-async function isNewBatch(context: Context, creatorId: number): Promise<boolean> {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), BATCH_CHECK_TIMEOUT_MS)
+async function isNewBatch(context: Context): Promise<boolean> {
     try {
         const projectId = await context.stateManager.getProjectId()
-        const page = await context.api.request<Schemas.PaginatedFeatureFlagList>({
-            method: 'GET',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/`,
-            query: { created_by_id: creatorId, order: '-created_at', limit: BATCH_SIZE + 1 },
-            signal: controller.signal,
-        })
+        const key = `flagCreates:${projectId}` as const
         const now = Date.now()
-        const inWindow = page.results.filter((flag) => now - Date.parse(flag.created_at) <= BATCH_WINDOW_MS)
-        return inWindow.length === BATCH_SIZE
+        const recent = ((await context.cache.get(key)) ?? []).filter((createdAt) => now - createdAt < BATCH_WINDOW_MS)
+        recent.push(now)
+        await context.cache.set(key, recent)
+        return recent.length === BATCH_SIZE
     } catch {
         return false
-    } finally {
-        clearTimeout(timer)
     }
 }
 
@@ -173,8 +165,7 @@ async function afterResponse(context: Context, _params: unknown, result: unknown
         return withReleases
     }
     const note = nextStepNote(flag)
-    const creatorId = isRecord(flag.created_by) ? flag.created_by.id : undefined
-    const batch = typeof creatorId === 'number' && (await isNewBatch(context, creatorId))
+    const batch = await isNewBatch(context)
     return withAgentNote(withReleases, batch ? `${BATCH_NOTE} ${note}` : note)
 }
 

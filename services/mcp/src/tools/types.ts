@@ -103,7 +103,8 @@ export type State = {
     Record<PrefixedString<'orgDataFreshness'>, OrgDataFreshness | undefined> &
     Record<PrefixedString<'orgDataFreshnessFetchedAt'>, number | undefined> &
     Record<PrefixedString<'inboxForYouCount'>, number | undefined> &
-    Record<PrefixedString<'inboxForYouCountFetchedAt'>, number | undefined>
+    Record<PrefixedString<'inboxForYouCountFetchedAt'>, number | undefined> &
+    Record<PrefixedString<'flagCreates'>, number[] | undefined>
 
 export type Env = {
     /**
