@@ -6,9 +6,10 @@ import { logger } from '~/common/utils/logger'
 
 import { ScopedServiceJwt } from '../../../utils/scoped-service-jwt'
 import { SandboxEmailStepResult } from '../../hogflows/actions/email_sandbox'
+import { SesBucket } from '../../job-queue/job-queue-rate-limited-postgres-v2'
 import { SandboxEmailEvents } from './sandbox-email-events'
 import { SEND_RATE_LIMITED, SandboxEmailService, SandboxSendOutcome } from './sandbox-email.service'
-import { SandboxSesBucket, claimSesSlot } from './sandbox-ses-bucket'
+import { claimSesSlot } from './sandbox-ses-bucket'
 
 export const SANDBOX_TEST_SEND_PATH = '/api/projects/:team_id/sandbox_email/test_send'
 
@@ -25,7 +26,7 @@ export type SandboxEmailTestRouteDeps = {
     jwt: Pick<ScopedServiceJwt, 'enabled' | 'verify'>
     service: Pick<SandboxEmailService, 'send'> | null
     events: Pick<SandboxEmailEvents, 'capture'>
-    sesBucket: SandboxSesBucket | null
+    sesBucket: SesBucket | null
 }
 
 export function sandboxEmailTestRouter(deps: SandboxEmailTestRouteDeps): express.Router {
