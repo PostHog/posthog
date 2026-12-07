@@ -415,6 +415,16 @@ class TestPolicyDecisionTable:
                 (False, True),
             ),
             (
+                "a_lone_breach_keeps_the_window_of_an_n_of_m_rule",
+                NOW - timedelta(minutes=9),
+                BREACH,
+                AlertState.FIRING,
+                NotificationAction.NONE,
+                NOW - timedelta(minutes=9),
+                (False, False),
+                2,
+            ),
+            (
                 "an_inconclusive_check_keeps_the_window",
                 NOW - timedelta(minutes=9),
                 INCONCLUSIVE,
@@ -433,6 +443,7 @@ class TestPolicyDecisionTable:
         expected_notification: NotificationAction,
         expected_resolving_since: datetime | None,
         recent_events_breached: tuple[bool, ...] = (),
+        datapoints_to_alarm: int | None = None,
     ) -> None:
         snap = snapshot(
             state=AlertState.FIRING,
@@ -440,7 +451,7 @@ class TestPolicyDecisionTable:
             keep_firing_for=KEEP_FIRING_FOR,
             resolving_since=resolving_since,
             evaluation_periods=len(recent_events_breached) + 1,
-            datapoints_to_alarm=len(recent_events_breached) + 1,
+            datapoints_to_alarm=datapoints_to_alarm or len(recent_events_breached) + 1,
             recent_events_breached=recent_events_breached,
         )
         outcome = evaluate_alert_check(snap, check, NOW, policy=PLATFORM_LOGS_ALERT_POLICY)
