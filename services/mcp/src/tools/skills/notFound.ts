@@ -8,6 +8,7 @@ import { SKILL_READ_TOOLS } from './analytics'
 const FILE_MISSING_TYPE = 'skill_file_not_found'
 const VERSION_MISSING_TYPE = 'skill_version_not_found'
 const NAME_MISSING_TYPE = 'skill_not_found'
+const SKILL_MISS_TYPES: ReadonlySet<string> = new Set([FILE_MISSING_TYPE, VERSION_MISSING_TYPE, NAME_MISSING_TYPE])
 
 /** A self-hosted PostHog from before the file `type` sends only these details. */
 const LEGACY_FILE_MISSING_DETAIL = 'not found in skill'
@@ -96,8 +97,15 @@ export function formatSkillLookupMiss(
     }
 
     const missBody = parseSkillMissBody(apiError.body)
-    // nosemgrep: mcp-reads-api-error-fields-not-text
-    const isFileMiss = missBody?.type === FILE_MISSING_TYPE || apiError.body.includes(LEGACY_FILE_MISSING_DETAIL)
+    // The detail echoes the name the caller asked for, so its text decides only when the body
+    // carries none of the store's miss types. Other types, such as DRF's `invalid_request`, still
+    // fall back to the text.
+    const bodyType = missBody?.type
+    const missType = typeof bodyType === 'string' && SKILL_MISS_TYPES.has(bodyType) ? bodyType : undefined
+    const isFileMiss = missType
+        ? missType === FILE_MISSING_TYPE
+        : // nosemgrep: mcp-reads-api-error-fields-not-text
+          apiError.body.includes(LEGACY_FILE_MISSING_DETAIL)
     if (typeof filePath === 'string' && filePath && isFileMiss) {
         // A file belongs to one version row, so the manifest worth reading is the
         // one for the version the caller asked for. An unpinned `skill-get`
@@ -117,11 +125,10 @@ export function formatSkillLookupMiss(
     // holds, because it can come from a route or a project the connection cannot
     // reach. Rewriting it would assert the skill is absent on evidence that does
     // not support the claim, so it keeps the generic shape.
-    const isSkillMiss =
-        missBody?.type === NAME_MISSING_TYPE ||
-        missBody?.type === VERSION_MISSING_TYPE ||
-        // nosemgrep: mcp-reads-api-error-fields-not-text
-        apiError.body.includes(LEGACY_SKILL_MISSING_DETAIL)
+    const isSkillMiss = missType
+        ? missType === NAME_MISSING_TYPE || missType === VERSION_MISSING_TYPE
+        : // nosemgrep: mcp-reads-api-error-fields-not-text
+          apiError.body.includes(LEGACY_SKILL_MISSING_DETAIL)
     if (!isSkillMiss) {
         return undefined
     }
