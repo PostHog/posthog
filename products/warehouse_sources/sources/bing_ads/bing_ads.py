@@ -26,7 +26,7 @@ logger = structlog.get_logger()
 BING_ADS_REPORT_RETENTION = relativedelta(months=DAILY_RETENTION_MONTHS)
 
 
-@dataclass
+@dataclass(frozen=True)
 class BingAdsSchema:
     name: str
     primary_keys: list[str]
