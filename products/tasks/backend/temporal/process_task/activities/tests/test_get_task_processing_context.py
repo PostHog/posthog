@@ -57,13 +57,8 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import AgentInstructionsStore
 from products.tasks.backend.logic.services.agentsh import INFRASTRUCTURE_DOMAINS, RUN_INFRASTRUCTURE_DOMAINS
-from products.tasks.backend.models import (
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
-    SandboxCustomImage,
-    SandboxEnvironment,
-    Task,
-    TaskRun,
-)
+from products.tasks.backend.models import SandboxCustomImage, SandboxEnvironment, Task, TaskRun
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.temporal.process_task.activities import provision_sandbox
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import (
     CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY,

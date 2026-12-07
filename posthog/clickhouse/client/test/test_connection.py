@@ -350,29 +350,45 @@ def test_deletion_executor_credentials_do_not_fall_back_to_default(monkeypatch):
         get_clickhouse_creds(ClickHouseUser.DELETION_EXECUTOR)
 
 
-def test_file_backed_pool_is_stable_across_credential_rotation(settings, monkeypatch, tmp_path):
+def _file_backed_workload_user(settings, monkeypatch, path, workload):
+    if workload in (Workload.LOGS, Workload.METRICS):
+        settings.CLICKHOUSE_LOGS_CLUSTER_USER = settings.CLICKHOUSE_METRICS_CLUSTER_USER = "cluster-user"
+        settings.CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE = settings.CLICKHOUSE_METRICS_CLUSTER_PASSWORD_FILE = str(path)
+        monkeypatch.setattr(
+            connection, "__user_dict", {ClickHouseUser.DEFAULT: ClickHouseCredentials(user="default", password="x")}
+        )
+    else:
+        _file_backed_default(monkeypatch, path)
+
+
+_TOKEN_WORKLOADS = [Workload.ONLINE, Workload.LOGS, Workload.METRICS]
+
+
+@pytest.mark.parametrize("workload", _TOKEN_WORKLOADS)
+def test_file_backed_pool_is_stable_across_credential_rotation(settings, monkeypatch, tmp_path, workload):
     settings.CLICKHOUSE_OFFLINE_CLUSTER_HOST = None
     token = tmp_path / "token"
     token.write_text("tok-0")
-    _file_backed_default(monkeypatch, token)
+    _file_backed_workload_user(settings, monkeypatch, token, workload)
 
-    pool = get_pool(Workload.ONLINE)
+    pool = get_pool(workload)
     assert isinstance(pool, RefreshingChPool)
 
     token.write_text("tok-1")  # rotate the projected token in place
-    assert get_pool(Workload.ONLINE) is pool
+    assert get_pool(workload) is pool
     assert make_ch_pool.cache_info().currsize == 1
 
 
-def test_get_http_kwargs_reads_file_backed_credential_fresh(monkeypatch, tmp_path):
+@pytest.mark.parametrize("workload", _TOKEN_WORKLOADS)
+def test_get_http_kwargs_reads_file_backed_credential_fresh(settings, monkeypatch, tmp_path, workload):
     token = tmp_path / "token"
     token.write_text("tok-0")
-    _file_backed_default(monkeypatch, token)
+    _file_backed_workload_user(settings, monkeypatch, token, workload)
 
-    assert get_http_kwargs(Workload.ONLINE)["password"] == "tok-0"
+    assert get_http_kwargs(workload)["password"] == "tok-0"
 
     token.write_text("tok-1")  # a rotation must reach the short-lived HTTP client, not a value cached at build
-    assert get_http_kwargs(Workload.ONLINE)["password"] == "tok-1"
+    assert get_http_kwargs(workload)["password"] == "tok-1"
 
 
 def test_get_client_from_pool_http_branch_sends_fresh_token(settings, monkeypatch, tmp_path):
