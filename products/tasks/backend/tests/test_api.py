@@ -16580,6 +16580,22 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
                 True,
             ),
             (
+                "permission_resolved",
+                Task.Runtime.ACP,
+                "permission_response",
+                {"requestId": "p1", "optionId": "allow"},
+                {"jsonrpc": "2.0", "id": "c1", "result": {"resolved": True}},
+                True,
+            ),
+            (
+                "permission_not_resolved",
+                Task.Runtime.ACP,
+                "permission_response",
+                {"requestId": "p1", "optionId": "allow"},
+                {"jsonrpc": "2.0", "id": "c1", "result": {"resolved": False}},
+                False,
+            ),
+            (
                 "set_config_option_rpc_error",
                 Task.Runtime.ACP,
                 "set_config_option",
