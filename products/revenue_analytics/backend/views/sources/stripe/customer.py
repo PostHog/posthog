@@ -285,18 +285,18 @@ def _build_resolved_subquery(child_tables: list[tuple[str, RevenueSourceTable]])
 
 
 def _build_child_union_leg(table_name: str, label: str) -> ast.SelectQuery | ast.SelectSetQuery:
-    # nosemgrep: hogql-fstring-audit (table_name is internal Stripe table name from system schema, not user input)
     return parse_select(
-        f"""
+        """
         SELECT
             customer_id,
-            JSONExtractString(metadata, {{metadata_key}}) AS distinct_id,
-            concat({{label}}, '::', id) AS source_ref,
+            JSONExtractString(metadata, {metadata_key}) AS distinct_id,
+            concat({label}, '::', id) AS source_ref,
             created_at
-        FROM {table_name}
-        WHERE JSONExtractString(metadata, {{metadata_key}}) != ''
+        FROM {table}
+        WHERE JSONExtractString(metadata, {metadata_key}) != ''
         """,
         placeholders={
+            "table": ast.Field(chain=[table_name]),
             "metadata_key": ast.Constant(value=POSTHOG_PERSON_DISTINCT_ID_METADATA_KEY),
             "label": ast.Constant(value=label),
         },
