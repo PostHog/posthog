@@ -124,10 +124,10 @@ export interface customerAnalyticsSceneLogicValues {
     signupEvent: AnyEntityNode // customerAnalyticsConfigLogic
     signupPageviewEvent: AnyEntityNode // customerAnalyticsConfigLogic
     subscriptionEvent: AnyEntityNode // customerAnalyticsConfigLogic
+    featureFlags: FeatureFlagsSet // featureFlagLogic
     aggregationLabel: (groupTypeIndex: number | null | undefined, deferToUserWording?: boolean) => Noun // groupsModel
     groupTypesRaw: Array<GroupType> // groupsModel
     groupsEnabled: boolean // groupsModel
-    featureFlags: FeatureFlagsSet // featureFlagLogic
     sceneKey: string | null // sceneLogic
     peoplePaneLinksTabs: boolean // todayShellLogic
     activeTab: ActiveTab
@@ -216,7 +216,7 @@ export interface customerAnalyticsSceneLogicMeta {
         sceneName: (todayRailTabName: string | null, activeTab: ActiveTab) => string | undefined
         breadcrumbs: (todayRailTabName: string | null) => Breadcrumb[]
         customerLabel: (
-            aggregationLabel: (groupTypeIndex: number | null | undefined, deferToUserWording?: boolean) => Noun, // groupsModel
+            aggregationLabel: (groupTypeIndex: number | null | undefined, deferToUserWording?: boolean) => Noun,
             businessType: BusinessType,
             selectedGroupType: number
         ) => {

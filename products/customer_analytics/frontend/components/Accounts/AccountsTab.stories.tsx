@@ -542,13 +542,13 @@ export const Empty: Story = {
 }
 
 // CUSTOMER_ANALYTICS must stay enabled (the outer scene gate) so we get past it;
-// without CUSTOMER_ANALYTICS_CSP the accounts URL is treated as a 404.
+// without CUSTOMER_ANALYTICS_CSP the accounts URL redirects to the Overview tab.
 export const FeatureGateOff: Story = {
     render: () => <App />,
     parameters: {
         featureFlags: [FEATURE_FLAGS.CUSTOMER_ANALYTICS],
         testOptions: {
-            waitForSelector: '[data-attr="not-found-page"]',
+            waitForSelector: '[data-attr="customer-analytics-tabs"]',
         },
     },
     decorators: [
