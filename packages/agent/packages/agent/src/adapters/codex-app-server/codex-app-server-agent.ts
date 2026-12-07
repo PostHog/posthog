@@ -135,6 +135,8 @@ const GENERIC_FATAL_ERROR_MESSAGE =
   "The agent stopped before completing this request. Please try again.";
 /** Keeps an excessively long upstream payload out of the chat bubble. */
 const MAX_FATAL_CAUSE_LENGTH = 400;
+const WAIT_IN_SLICES_INSTRUCTION =
+  "When `exec_command` returns a `session_id` because the command is still running, wait for it with `write_stdin` using empty `chars` and a `yield_time_ms` of at least 30000 (up to 300000 for builds, installs and test suites). Each check re-sends the whole conversation, so never poll a running command every few seconds.";
 
 /**
  * Frame an unclassified fatal error for the reader, keeping the upstream cause.
@@ -723,6 +725,10 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     let developerInstructions = mergeDeveloperInstructions(
       this.developerInstructions,
       flattenSystemPrompt(params.meta?.systemPrompt),
+    );
+    developerInstructions = mergeDeveloperInstructions(
+      developerInstructions,
+      WAIT_IN_SLICES_INSTRUCTION,
     );
     if (contextWikiPath) {
       developerInstructions = mergeDeveloperInstructions(

@@ -1991,7 +1991,9 @@ describe("CodexAppServerAgent", () => {
 
     const threadStart = stub.requests.find((r) => r.method === "thread/start");
     expect(threadStart?.params).toMatchObject({
-      developerInstructions: "Codex guidance.\n\nYou are a repo selector.",
+      developerInstructions: expect.stringMatching(
+        /^Codex guidance\.\n\nYou are a repo selector\.\n\nWhen `exec_command` returns a `session_id`[^\n]*`yield_time_ms` of at least 30000[^\n]*$/,
+      ),
       config: {
         mcp_servers: {
           posthog: {
@@ -2117,7 +2119,9 @@ describe("CodexAppServerAgent", () => {
     expect(
       (threadStart?.params as { developerInstructions?: string })
         .developerInstructions,
-    ).toBe("Be a careful engineer.\n\nUse RTK.");
+    ).toMatch(
+      /^Be a careful engineer\.\n\nUse RTK\.\n\nWhen `exec_command`[^\n]*$/,
+    );
   });
 
   // "env" is the cloud sandbox path (per-sandbox provisioning); "option" is
@@ -2181,7 +2185,9 @@ describe("CodexAppServerAgent", () => {
     expect(
       (threadStart?.params as { developerInstructions?: string })
         .developerInstructions,
-    ).toBe("Codex base guidance.\n\nTask: fix the bug.");
+    ).toMatch(
+      /^Codex base guidance\.\n\nTask: fix the bug\.\n\nWhen `exec_command`[^\n]*$/,
+    );
   });
 
   it("honors the host's initial _meta.permissionMode (read-only) in turn/start", async () => {
