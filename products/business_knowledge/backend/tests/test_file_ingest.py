@@ -12,9 +12,9 @@ from rest_framework import status as http_status
 
 from posthog.redis import get_client
 
-from products.business_knowledge.backend import file_parse
+from products.business_knowledge.backend import file_extract, file_parse
 from products.business_knowledge.backend.constants import CHUNK_HARD_MAX_CHARS, MAX_FILE_SIZE_BYTES, MAX_TEXT_SIZE_BYTES
-from products.business_knowledge.backend.file_extract import ERROR_LIMIT_REACHED, extract_pdf_pages
+from products.business_knowledge.backend.file_extract import ERROR_LIMIT_REACHED, ERROR_UNREADABLE, extract_pdf_pages
 from products.business_knowledge.backend.file_parse import (
     DOCX_UNREADABLE_MESSAGE,
     PDF_UNREADABLE_MESSAGE,
@@ -349,6 +349,13 @@ class TestParseFileSecurity:
     def test_pdf_page_over_resource_limit_rejects_file(self, _name: str, error: Exception) -> None:
         with patch.object(PageObject, "extract_text", side_effect=error):
             assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024) == {"error": ERROR_LIMIT_REACHED}
+
+    def test_unreadable_pdf_reports_exception_type_only(self) -> None:
+        with patch.object(file_extract, "PdfReader", side_effect=ValueError("text quoted from the document")):
+            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024) == {
+                "error": ERROR_UNREADABLE,
+                "detail": "ValueError",
+            }
 
     def test_pdf_lone_surrogate_replaced(self) -> None:
         with patch.object(PageObject, "extract_text", return_value="a\ud800b"):

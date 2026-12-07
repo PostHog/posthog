@@ -37,7 +37,6 @@ MAX_PDF_PAGES = 2_000
 MAX_CSV_ROWS = 10_000
 CPU_LIMIT_SECONDS = 30
 MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
-MAX_DETAIL_CHARS = 500
 
 KIND_PDF = "pdf"
 KIND_DOCX = "docx"
@@ -57,6 +56,7 @@ ERROR_NOT_DOCX = "not_docx"
 
 class ExtractResult(TypedDict, total=False):
     error: str
+    # The exception class name only. The exception message can quote the uploaded document.
     detail: str
     page_count: int
     skipped_pages: list[int]
@@ -73,7 +73,7 @@ def extract_pdf_pages(data: bytes, max_text_bytes: int) -> ExtractResult:
     except LimitReachedError:
         return {"error": ERROR_LIMIT_REACHED}
     except Exception as exc:
-        return {"error": ERROR_UNREADABLE, "detail": str(exc)}
+        return {"error": ERROR_UNREADABLE, "detail": type(exc).__name__}
 
     if page_count > MAX_PDF_PAGES:
         return {"error": ERROR_TOO_MANY_PAGES, "page_count": page_count}
@@ -165,7 +165,7 @@ def extract_docx_text(data: bytes, max_text_bytes: int, max_decompressed_bytes: 
     except MemoryError:
         return {"error": ERROR_LIMIT_REACHED}
     except Exception as exc:
-        return {"error": ERROR_UNREADABLE, "detail": str(exc)}
+        return {"error": ERROR_UNREADABLE, "detail": type(exc).__name__}
 
     return {"content": "\n\n".join(parts)}
 
@@ -195,7 +195,7 @@ def extract_csv_text(data: bytes, max_text_bytes: int) -> ExtractResult:
     except MemoryError:
         return {"error": ERROR_LIMIT_REACHED}
     except csv.Error as exc:
-        return {"error": ERROR_UNREADABLE, "detail": str(exc)}
+        return {"error": ERROR_UNREADABLE, "detail": type(exc).__name__}
 
     return {"content": "\n\n".join(rows), "row_count": data_row_count}
 
@@ -232,8 +232,6 @@ def main() -> None:
     content = result.pop("content", "").encode("utf-8", "replace")
     if len(content) > max_text_bytes:
         result, content = {"error": ERROR_TEXT_TOO_LARGE}, b""
-    if "detail" in result:
-        result["detail"] = result["detail"][:MAX_DETAIL_CHARS]
     sys.stdout.buffer.write(json.dumps(result).encode() + b"\n" + content)
 
 
