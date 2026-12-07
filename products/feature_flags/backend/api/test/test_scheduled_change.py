@@ -4,6 +4,7 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.db import connection
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -803,6 +804,32 @@ class TestScheduledChange(APIBaseTest):
 
 
 class TestScheduledChangeHiddenCohorts(APIBaseTest):
+    @override_settings(MAX_FEATURE_FLAG_FILTER_SIZE_BYTES=500)
+    def test_schedule_over_the_filter_size_limit_is_refused_before_its_cohorts_are_looked_up(self):
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="scheduled-flag", filters={"groups": []}
+        )
+        conditions = [{"key": "id", "type": "cohort", "value": cohort_id} for cohort_id in range(1, 51)]
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/scheduled_changes/",
+                {
+                    "record_id": str(flag.id),
+                    "model_name": "FeatureFlag",
+                    "scheduled_at": (timezone.now() + timedelta(days=1)).isoformat(),
+                    "payload": {
+                        "operation": "add_release_condition",
+                        "value": {"groups": [{"properties": conditions}]},
+                    },
+                },
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "exceed maximum size" in response.json()["detail"]
+        assert not [query for query in queries.captured_queries if '"posthog_cohort"' in query["sql"]]
+
     @parameterized.expand(
         [
             ("create_hidden", "create", "hidden", "cohort_access_denied"),
@@ -945,6 +972,28 @@ class TestScheduledChangeRestrictedProperties(APIBaseTest):
             assert response.json()["code"] == "restricted_property"
         stored_payloads = list(ScheduledChange.objects.filter(record_id=str(flag.id)).values_list("payload", flat=True))
         assert (self.RESTRICTED_PAYLOAD in stored_payloads) == (expected_status != status.HTTP_400_BAD_REQUEST)
+
+    def test_schedule_stores_a_float_property_key_as_the_name_the_access_check_reads(self):
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="scheduled-flag", filters={"groups": []}
+        )
+        condition = {"key": 1e20, "type": "person", "value": "x", "operator": "exact"}
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/scheduled_changes/",
+            {
+                "record_id": str(flag.id),
+                "model_name": "FeatureFlag",
+                "scheduled_at": (timezone.now() + timedelta(days=1)).isoformat(),
+                "payload": {"operation": "add_release_condition", "value": {"groups": [{"properties": [condition]}]}},
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        # Postgres would store the float 1e20 as 100000000000000000000, a name the access check never read.
+        stored = ScheduledChange.objects.get(id=response.json()["id"]).payload
+        assert stored["value"]["groups"][0]["properties"][0]["key"] == "1e+20"
 
     def test_member_changes_a_number_key_to_a_restricted_property_name(self):
         restrict_properties(self, [("2.0", PropertyDefinition.Type.PERSON, None)])

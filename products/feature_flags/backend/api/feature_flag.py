@@ -3464,6 +3464,8 @@ class FeatureFlagSerializer(
             self._reject_restricted_dependents(_transitive_dependent_flags(flag))
         if not writes_filters:
             return
+        # The cohort lookups below run one query for each id. The size limit bounds how many run.
+        self._reject_oversized_filters(serializer_data["filters"])
         # The schedule fires without checking view access, so it may not add a missing cohort that a later cohort could take the id of.
         added_ids = {
             key[0] for key in _cohort_references(serializer_data["filters"]) - _cohort_references(flag.filters or {})
