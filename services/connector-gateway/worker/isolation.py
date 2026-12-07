@@ -733,7 +733,11 @@ def _child_main(
         if body is not None:
             # Log lines go to the pod log, as in the web process, and carry the call's request id.
             structlog.contextvars.bind_contextvars(request_id=call.request_id, connector_action=call.action)
-            _send_message(connection, status_fd, _run_child(registry, body, call.expires_at), final=True)
+            data = _run_child(registry, body, call.expires_at)
+            # The call's log lines reach the log before the caller gets the response.
+            sys.stdout.flush()
+            sys.stderr.flush()
+            _send_message(connection, status_fd, data, final=True)
         code = 0
     except MemoryError:
         code = _EXIT_OUT_OF_MEMORY

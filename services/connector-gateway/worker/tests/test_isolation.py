@@ -8,7 +8,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -213,8 +213,8 @@ def test_descendant_in_a_new_session_is_killed(dispatcher: ForkserverDispatcher,
     response = _run(dispatcher, "orphan", pid_file=str(pid_file))
 
     assert response.ok, response.error
-    wait_until(pid_file.exists, message="the orphan never started")
-    orphan = int(pid_file.read_text())
+    # The forkserver can kill the orphan before it writes its pid file, so the handler returns the pid.
+    orphan = response.result["orphan"]
     wait_until(lambda: _gone(orphan), message=f"orphan {orphan} is still alive")
 
 
@@ -279,7 +279,9 @@ def _fake_forkserver(socket_path: Path, reason: ExitReason) -> None:
     def answer() -> None:
         with listener, listener.accept()[0] as connection:
             connection.recv(MAX_HEADER_BYTES)
-            connection.sendall(encode_message({"event": EVENT_EXIT, "reason": str(reason), "detail": "EAGAIN"}))
+            # A dispatcher that refuses this peer closes the socket before the answer arrives.
+            with suppress(OSError):
+                connection.sendall(encode_message({"event": EVENT_EXIT, "reason": str(reason), "detail": "EAGAIN"}))
 
     threading.Thread(target=answer, daemon=True).start()
 
