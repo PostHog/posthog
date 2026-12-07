@@ -41,8 +41,8 @@ import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
-import { QuillSceneSubheader } from '~/layout/scenes/components/QuillSceneSubheader'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
+import { SceneHeaderTabs } from '~/layout/scenes/components/sceneHeader/SceneHeaderTabs'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType, ActivityScope, SavedInsightsTabs } from '~/types'
@@ -103,7 +103,6 @@ export function SavedInsights(): JSX.Element {
     const { openHomeDashboardStarter, editHomeDashboard, restorePostHogHome } = useActions(homeDashboardChoiceLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const anomaliesTab = useFeatureFlag('ANOMALIES_TAB')
-    const consistentHeaderFlag = useFeatureFlag('CONSISTENT_SCENE_HEADER')
 
     const { tab } = filters
 
@@ -403,7 +402,6 @@ export function SavedInsights(): JSX.Element {
               ]
             : []),
     ]
-    const consistentHeader = todayRailNav && !!consistentHeaderFlag
     // Tab-level descriptors, only for tabs whose label does not say what they show. Alerts has none because it opens
     // the Alerts page, which shows its own page-level descriptor.
     const tabDescriptions: Partial<Record<SavedInsightsTabs, string>> = {
@@ -413,9 +411,7 @@ export function SavedInsights(): JSX.Element {
         [SavedInsightsTabs.History]: 'Every change made to insights in this project.',
     }
     // "My insights" only narrows the rows, which the Created by filter also does, so the second row leaves it out.
-    const subheaderTabs = tabs
-        .filter((t) => t.key !== SavedInsightsTabs.Yours)
-        .map((t) => ({ ...t, description: tabDescriptions[t.key] }))
+    const headerTabs = tabs.filter((t) => t.key !== SavedInsightsTabs.Yours)
 
     return (
         <SceneContent
@@ -431,27 +427,18 @@ export function SavedInsights(): JSX.Element {
                 resourceType={{
                     type: sceneConfigurations[Scene.SavedInsights].iconType || 'default_icon_type',
                 }}
-                subheader={
-                    <QuillSceneSubheader
-                        tabs={subheaderTabs}
+                tabs={
+                    <SceneHeaderTabs
+                        tabs={headerTabs}
                         activeKey={tab === SavedInsightsTabs.Yours ? SavedInsightsTabs.All : tab}
                         onChange={onTabChange}
-                        actions={homeDashboardActions ?? undefined}
                     />
                 }
+                tabActions={tab === SavedInsightsTabs.Home && showHomeTab ? <HomeDashboardMenu /> : undefined}
+                tabDescription={tabDescriptions[tab]}
                 actions={
                     todayRailNav ? (
-                        <>
-                            <NewInsightButton
-                                compact={!consistentHeader && tab === SavedInsightsTabs.Home && showHomeTab}
-                                fullLabel={consistentHeader}
-                            />
-                            {currentTeam?.home_tab_dashboard && tab === SavedInsightsTabs.Home && showHomeTab && (
-                                <div className="@min-[48rem]/saved-insights:hidden">
-                                    <HomeDashboardMenu />
-                                </div>
-                            )}
-                        </>
+                        <NewInsightButton />
                     ) : (
                         <>
                             <NewInsightButton compact={tab === SavedInsightsTabs.Home && showHomeTab} />
@@ -462,7 +449,7 @@ export function SavedInsights(): JSX.Element {
                     )
                 }
             />
-            {!consistentHeader && (
+            {!todayRailNav && (
                 <LemonTabs
                     activeKey={tab}
                     onChange={onTabChange}

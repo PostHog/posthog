@@ -46,8 +46,7 @@ export const WorkflowSceneHeader = (props: WorkflowSceneLogicProps = {}): JSX.El
     const isSavedWorkflow = props.id && props.id !== 'new'
     const { featureFlags } = useValues(featureFlagLogic)
     const sceneMenuBarEnabled = !!featureFlags[FEATURE_FLAGS.SCENE_MENU_BAR]
-    const consistentHeader =
-        !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV] && !!featureFlags[FEATURE_FLAGS.CONSISTENT_SCENE_HEADER]
+    const todayRailNav = !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV]
     const [tagsDialogOpen, setTagsDialogOpen] = useState(false)
     const { suggestionsAvailable } = useValues(workflowSuggestionsAvailabilityLogic)
     const canEdit = canEditWorkflow(workflow, workflowUserAccessLevel)
@@ -159,7 +158,7 @@ export const WorkflowSceneHeader = (props: WorkflowSceneLogicProps = {}): JSX.El
                             </>
                         )}
                     </SceneMenuBarMenu>
-                    {consistentHeader ? (
+                    {todayRailNav ? (
                         <SceneMenuBarMenu label="Metadata" dataAttr="workflow-menubar-metadata">
                             <SceneMenuBarTagsItem
                                 tags={workflow?.tags ?? []}
@@ -183,7 +182,7 @@ export const WorkflowSceneHeader = (props: WorkflowSceneLogicProps = {}): JSX.El
                     )}
                 </SceneMenuBar>
             )}
-            {sceneMenuBarEnabled && isSavedWorkflow && consistentHeader && (
+            {sceneMenuBarEnabled && isSavedWorkflow && todayRailNav && (
                 <SceneTagsDialog
                     open={tagsDialogOpen}
                     onOpenChange={setTagsDialogOpen}

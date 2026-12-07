@@ -18,7 +18,7 @@ export interface QuillSceneStaticNameProps {
 /**
  * A scene name nobody can rename, drawn like the trail's crumbs so the whole trail reads as one line. The scene
  * description moves into its tooltip. A plain text name copies to the clipboard on click, and the tooltip confirms it
- * in place instead of a toast. `QuillSceneTrail` renders it as its last crumb and owns its offsets.
+ * in place instead of a toast. `SceneHeaderTrail` renders it as its last crumb and owns its offsets.
  */
 export function QuillSceneStaticName({
     name,

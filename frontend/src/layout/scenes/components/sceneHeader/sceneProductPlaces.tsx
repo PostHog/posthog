@@ -4,13 +4,13 @@ import { isFileSystemImportShown } from 'lib/utils/fileSystemImportFlags'
 import { groupProducts, productsItemName } from '~/layout/panel-layout/navbar/tabs/productsCatalog'
 import { getDefaultTreeProducts, iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 
-import type { QuillSceneCrumbMenuGroup } from './QuillSceneCrumbMenu'
+import type { SceneHeaderCrumbMenuGroup } from './SceneHeaderCrumbMenu'
 
 /** The sidebar's products, under the same category headings the sidebar uses, for the product crumb to switch between. */
 export function sceneProductGroups(
     featureFlags: FeatureFlagsSet,
     isOrganizationAdmin: boolean
-): QuillSceneCrumbMenuGroup[] {
+): SceneHeaderCrumbMenuGroup[] {
     const seen = new Set<string>()
     const products = getDefaultTreeProducts().filter((item) => {
         if (!item.href || seen.has(item.href) || !isFileSystemImportShown(item, featureFlags, isOrganizationAdmin)) {

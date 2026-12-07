@@ -2,9 +2,7 @@ import { useActions, useValues } from 'kea'
 
 import { Button, Kbd, Tooltip, TooltipContent, TooltipTrigger, cn } from '@posthog/quill'
 
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
-
-import { IconHideSidebar, IconShowSidebar, TODAY_PANES, todaySidebarShortcutLabel } from './todayRailItems'
+import { IconHideSidebar, TODAY_PANES, todaySidebarShortcutLabel } from './todayRailItems'
 import { todayShellLogic } from './todayShellLogic'
 import { HIDE_SIDEBAR_ATTR, SHOW_SIDEBAR_ATTR, focusSidebarToggleAfterRender } from './todaySidebarFocus'
 
@@ -24,11 +22,8 @@ const HIDDEN_ON_HOVER = cn(
 
 /** Hides the sidebar from its own title row. The scene header then shows the pane title to open it again. */
 export function TodaySidebarCollapseButton({ icon }: { icon?: JSX.Element }): JSX.Element {
-    const { activePane, sidebarPeeking } = useValues(todayShellLogic)
+    const { activePane, drawerLayout } = useValues(todayShellLogic)
     const { toggleSidebar } = useActions(todayShellLogic)
-    const consistentHeader = !!useFeatureFlag('CONSISTENT_SCENE_HEADER')
-    // In a peek the sidebar is hidden and only previewed, so this button docks it instead of hiding it.
-    const label = sidebarPeeking ? 'Keep sidebar open' : 'Hide sidebar'
 
     return (
         <Tooltip disableHoverablePopup>
@@ -38,12 +33,13 @@ export function TodaySidebarCollapseButton({ icon }: { icon?: JSX.Element }): JS
                     <Button
                         size="icon"
                         className="-ms-2 shrink-0 text-muted-foreground"
-                        aria-label={label}
+                        aria-label="Hide sidebar"
                         data-attr={HIDE_SIDEBAR_ATTR}
                         onClick={() => {
                             toggleSidebar('pane_header')
-                            // Docking a peek keeps this button. Hiding the sidebar removes it, so focus goes to the crumb.
-                            if (consistentHeader && !sidebarPeeking) {
+                            // Hiding the docked sidebar removes this button, so focus goes to the crumb that shows it
+                            // again. A closing drawer returns focus itself.
+                            if (!drawerLayout) {
                                 focusSidebarToggleAfterRender(SHOW_SIDEBAR_ATTR)
                             }
                         }}
@@ -53,12 +49,12 @@ export function TodaySidebarCollapseButton({ icon }: { icon?: JSX.Element }): JS
                 <span className="grid">
                     <span className={cn(ICON, HIDDEN_ON_HOVER)}>{icon ?? TODAY_PANES[activePane].icon}</span>
                     <span className={cn(ICON, SHOWN_ON_HOVER)}>
-                        {sidebarPeeking ? <IconShowSidebar /> : <IconHideSidebar />}
+                        <IconHideSidebar />
                     </span>
                 </span>
             </TooltipTrigger>
             <TooltipContent>
-                {label}
+                Hide sidebar
                 <Kbd>{todaySidebarShortcutLabel()}</Kbd>
             </TooltipContent>
         </Tooltip>

@@ -40,25 +40,25 @@ import __dashboard1 from 'products/dashboards/frontend/__mocks__/dashboard1.json
 import __dashboards from 'products/dashboards/frontend/__mocks__/dashboards.json'
 import insightsJson from 'products/product_analytics/frontend/insights/savedInsights/__mocks__/insights.json'
 
-import { QuillSceneSubheader } from './QuillSceneSubheader'
-import { SceneContentContext } from './SceneContent'
+import { SceneContentContext } from '../SceneContent'
 import {
     SceneMenuBar,
     SceneMenuBarItem,
     SceneMenuBarMenu,
     SceneMenuBarSeparator,
     SceneMenuBarSubMenu,
-} from './SceneMenuBar'
-import { SceneMenuBarSlotProvider } from './SceneMenuBarSlotProvider'
-import { SceneTitleSection } from './SceneTitleSection'
+} from '../SceneMenuBar'
+import { SceneMenuBarSlotProvider } from '../SceneMenuBarSlotProvider'
+import { SceneTitleSection } from '../SceneTitleSection'
+import { SceneHeaderTabs } from './SceneHeaderTabs'
 
 // The stories that run the real app need a window wider than 768px, because below that the app switches to its phone
 // layout, which hides this header. The made-up pages take a width control instead, so they cover narrow scenes too.
 
-const FLAGS = [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.SCENE_MENU_BAR, FEATURE_FLAGS.CONSISTENT_SCENE_HEADER]
+const FLAGS = [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.SCENE_MENU_BAR]
 
 const HEADER_DOCS = `
-The scene header for the quill UI under \`today-rail-nav\`, behind the \`consistent-scene-header\` flag. Every scene fills the same slots, so pages read the same way.
+The scene header for the quill UI under \`today-rail-nav\`. Scenes render it through \`SceneTitleSection\`, which fills the \`SceneHeader\` slots, so pages read the same way.
 
 ### Anatomy
 
@@ -67,29 +67,27 @@ The numbers match the Anatomy story.
 1. **Product callout**: about the whole product, such as a delay or an outage. Full width, above row 1.
 2. **Navigation**: the product, then the page name. Each crumb has a caret that searches its level. Clicking a name the object owns renames it.
 3. **General actions**: the File, Edit, View, Metadata and Help menus, in that order. Empty menus are hidden. Every action on the page is in one of them, and each menu opens with a search across all of them.
-4. **Page and product actions**: product settings (gear), then the page primary. At most one primary, filled and rightmost. On a list page the product's New <thing> is the primary, and a detail page leaves it out.
+4. **Page and product actions**: product settings (gear), then the page primary. At most one primary, filled and last. On a list page the product's New <thing> is the primary, and a detail page leaves it out.
 5. **Page descriptor**: line 2 of row 1, the object's own description on one line. It shows when there is text or the person can edit it, and reads "Add a description" when it is empty and editable.
 6. **Page callout**: about this object, so it shows on every tab. Between the rows.
-7. **Tabs**: a tab goes to another page or another section of the object. Tabs take all the room the actions leave, at least 70% of the row, and scroll sideways behind arrow buttons when they don't fit.
-8. **Tab actions**: belong to the selected tab and change with it. Up to 30% of the row next to tabs. The rest move into ⋯, from the last one back. An object's values, such as status and assignee, can come first, before a divider.
+7. **Tabs**: a tab goes to another page or another section of the object. Tabs that don't fit scroll sideways behind arrow buttons.
+8. **Tab actions**: belong to the selected tab and change with it. They follow the tabs, and wrap onto a line under them when the row runs out of room. An object's values, such as status and assignee, can come first, before a divider.
 9. **Tab callout**: about the selected tab, at the top of its body.
 10. **Body**: the tab's content. An optional tab descriptor and the filter row go at its top.
 
 ### Sizes
 
-Row 1 is 42px, or 68px with a page descriptor. Row 2 is 38px, and is left out when the page has neither tabs nor actions.
+Row 1 is 42px, or 68px with a page descriptor. Row 2 is 38px, and is left out when the page has neither tabs nor tab actions.
 
 ### When space runs short
 
-Nothing in the header wraps onto a new line. When row 1 runs out of room, its parts give way in this order, and come back in reverse:
+Row 1 never wraps. It folds at fixed scene widths, and unfolds in reverse:
 
-1. The name shortens, down to 140px.
-2. Crumbs before the name drop to their icon. The label stays for screen readers.
-3. The menus fold into one Menu button, with the same search.
-4. The gear hides, the actions before the primary move into ⋯, and the Menu button drops its label.
-5. The name shortens below 140px.
+- Below 896px, crumbs before the name drop to their icon. The label stays for screen readers.
+- Below 768px, the menus fold into one Menu button, with the same search.
+- Below 576px, only the page primary stays. The gear and the other actions hide, because each one is also in the menus. The Menu button drops its label and moves next to the primary.
 
-The page primary never folds. In row 2, tabs scroll once they reach the actions, then tab actions move into ⋯.
+A long name truncates at 240px. In row 2, tabs scroll, and tab actions wrap under them.
 
 ### Sticking and dividers
 
@@ -299,16 +297,12 @@ function VariationPage({ variation, width }: { variation: Variation; width?: num
                                     </>
                                 ) : undefined
                             }
-                            subheader={
-                                variation.tabs || rowTwoActions ? (
-                                    <QuillSceneSubheader
-                                        tabs={variation.tabs?.map(({ key, label }) => ({ key, label }))}
-                                        activeKey={tab}
-                                        onChange={setTab}
-                                        actions={rowTwoActions}
-                                    />
-                                ) : undefined
+                            tabs={
+                                variation.tabs && (
+                                    <SceneHeaderTabs tabs={variation.tabs} activeKey={tab} onChange={setTab} />
+                                )
                             }
+                            tabActions={rowTwoActions}
                         />
                         <div className="flex flex-col gap-3" aria-hidden>
                             <Skeleton className="h-8 w-2/3" />
@@ -445,11 +439,7 @@ function HeaderPlayground(args: PlaygroundArgs): JSX.Element {
     const isObject = args.page === 'Object'
     const [name, setName] = useState(args.name)
     const [description, setDescription] = useState(PLAYGROUND_DESCRIPTIONS[args.description])
-    const tabs = PLAYGROUND_TABS.slice(0, args.tabs).map((label) => ({
-        key: label.toLowerCase(),
-        label,
-        description: args.tabDescription || undefined,
-    }))
+    const tabs = PLAYGROUND_TABS.slice(0, args.tabs).map((label) => ({ key: label.toLowerCase(), label }))
     const [tab, setTab] = useState(tabs[0]?.key)
     const [dismissed, setDismissed] = useState<CalloutScope[]>([])
     const shownCallout = (scope: CalloutScope): CalloutCopy | null =>
@@ -536,23 +526,12 @@ function HeaderPlayground(args: PlaygroundArgs): JSX.Element {
                                     </>
                                 ) : undefined
                             }
-                            subheader={
-                                pageCallout || tabs.length || rowTwoActions ? (
-                                    <>
-                                        {pageCallout && (
-                                            <ScopedCallout copy={pageCallout} strip onDismiss={dismiss('Page')} />
-                                        )}
-                                        {(tabs.length > 0 || rowTwoActions) && (
-                                            <QuillSceneSubheader
-                                                tabs={tabs.length ? tabs : undefined}
-                                                activeKey={tab}
-                                                onChange={setTab}
-                                                actions={rowTwoActions}
-                                            />
-                                        )}
-                                    </>
-                                ) : undefined
+                            pageCallout={
+                                pageCallout && <ScopedCallout copy={pageCallout} strip onDismiss={dismiss('Page')} />
                             }
+                            tabs={tabs.length > 0 && <SceneHeaderTabs tabs={tabs} activeKey={tab} onChange={setTab} />}
+                            tabActions={rowTwoActions}
+                            tabDescription={tabs.length > 0 && args.tabDescription}
                         />
                         {tabCallout && <ScopedCallout copy={tabCallout} onDismiss={dismiss('Tab')} />}
                         <div className="flex flex-col gap-3" aria-hidden>
@@ -756,8 +735,8 @@ const ANATOMY_SLOTS: string[][] = [
     ['[data-attr="scene-title-settings"]', '[data-anatomy="page-primary"]'],
     ['[data-attr="scene-page-descriptor-edit"]', '[data-attr="scene-page-descriptor"]'],
     ['[data-anatomy="page-callout"]'],
-    ['[data-scene-row2] [role="tablist"]'],
-    ['[data-row2-actions]'],
+    ['[data-scene-header-row2] [role="tablist"]'],
+    ['[data-scene-header-tab-actions]'],
     ['[data-anatomy="tab-callout"]'],
     ['[data-anatomy="body"]'],
 ]
@@ -897,24 +876,16 @@ function FullPageWithCallouts({
                                     Edit
                                 </Button>
                             }
-                            subheader={
+                            pageCallout={pageCalloutElement}
+                            tabs={<SceneHeaderTabs tabs={FULL_PAGE_TABS} activeKey={tab} onChange={setTab} />}
+                            tabActions={
                                 <>
-                                    {pageCalloutElement}
-                                    <QuillSceneSubheader
-                                        tabs={FULL_PAGE_TABS}
-                                        activeKey={tab}
-                                        onChange={setTab}
-                                        actions={
-                                            <>
-                                                <Button variant="outline" size="sm">
-                                                    Share
-                                                </Button>
-                                                <Button variant="outline" size="sm">
-                                                    Add to dashboard
-                                                </Button>
-                                            </>
-                                        }
-                                    />
+                                    <Button variant="outline" size="sm">
+                                        Share
+                                    </Button>
+                                    <Button variant="outline" size="sm">
+                                        Add to dashboard
+                                    </Button>
                                 </>
                             }
                         />
@@ -1002,8 +973,7 @@ export const Playground: StoryObj<PlaygroundArgs> = {
         width: {
             name: 'Scene width (px)',
             control: { type: 'range', min: 360, max: 1600, step: 10 },
-            description:
-                'Row 1 folds when its content runs out of room, not at fixed widths. Below 672 the header stops sticking.',
+            description: 'Row 1 folds at 896, 768 and 576. Below 672 the header stops sticking.',
         },
         page: {
             name: 'Page',
@@ -1058,7 +1028,7 @@ export const InsightsList: Story = {
     decorators: [insightsListMocks, withSidebar(true)],
 }
 
-/** No tabs, so row 2 holds the page's actions. The caret after the name switches to another dashboard. */
+/** No tabs, so row 2 holds the dashboard's own actions. The caret after the name switches to another dashboard. */
 export const Dashboard: Story = {
     render: () => <App />,
     // The tiles' charts are not what this story shows, and their paint did not settle in CI.
@@ -1073,8 +1043,8 @@ export const Insight: Story = {
 }
 
 /**
- * The sidebar crumb: hover it to peek the sidebar, click to dock it, Escape to close a peek. Below a 992px window it
- * opens the sidebar as a drawer over the page instead.
+ * The sidebar crumb first in the trail: click it to show the sidebar. When docking it would leave the scene too narrow,
+ * the sidebar opens as a drawer over the page instead.
  */
 export const InsightSidebarHidden: Story = {
     name: 'Insight, sidebar hidden',

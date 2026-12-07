@@ -13,8 +13,8 @@ import { urls } from 'scenes/urls'
 
 import { QuillSceneHeader } from '~/layout/scenes/components/QuillSceneHeader'
 import { QuillSceneName } from '~/layout/scenes/components/QuillSceneName'
-import { QuillSceneTrail } from '~/layout/scenes/components/QuillSceneTrail'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
+import { SceneHeaderTrail } from '~/layout/scenes/components/sceneHeader/SceneHeaderTrail'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import {
     ScenePanel,
@@ -156,7 +156,7 @@ export function TaskRunSceneShell({
                             className={cn(taskError && 'mt-4')}
                             back={
                                 <>
-                                    <QuillSceneTrail lead={sidebarBreadcrumbShown && <TodaySidebarBreadcrumb />} />
+                                    <SceneHeaderTrail lead={sidebarBreadcrumbShown && <TodaySidebarBreadcrumb />} />
                                     {isMobile && !todayPhone ? (
                                         <Button
                                             variant="default"

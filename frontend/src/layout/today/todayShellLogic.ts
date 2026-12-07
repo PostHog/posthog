@@ -324,7 +324,6 @@ export interface todayShellLogicValues {
     sidebarBreadcrumbShown: boolean
     sidebarDockRoom: number
     sidebarOpen: boolean
-    sidebarPeeking: boolean
     sidebarPinned: boolean
     sidebarVisible: boolean
     sidebarWidth: number
@@ -371,9 +370,6 @@ export interface todayShellLogicActions {
             search: string
         }
     }
-    requestSidebarPeek: (peek: boolean) => {
-        peek: boolean
-    }
     restoreView: (view: TodayView) => {
         view: TodayView
     }
@@ -394,9 +390,6 @@ export interface todayShellLogicActions {
     }
     setSidebarOpen: (open: boolean) => {
         open: boolean
-    }
-    setSidebarPeeking: (peeking: boolean) => {
-        peeking: boolean
     }
     setSidebarWidth: (width: number) => {
         width: number
@@ -438,12 +431,7 @@ export interface todayShellLogicMeta {
             activePane: TodayRailPane,
             sidebarOpen: boolean
         ) => TodayView
-        sidebarDockRoom: (
-            featureFlags: FeatureFlagsSet,
-            sidePanelWidth: number,
-            windowWidth: number,
-            railWidth: number
-        ) => number
+        sidebarDockRoom: (sidePanelWidth: number, windowWidth: number, railWidth: number) => number
         drawerLayout: (mobileLayout: boolean, sidebarWidth: number, sidebarDockRoom: number) => boolean
         sidebarVisible: (
             drawerLayout: boolean,
@@ -499,8 +487,6 @@ function sceneUrlOutsideAi(
     return isAiPath(pathname) ? current : `${pathname}${search}${hash}`
 }
 
-const PEEK_QUIET_MS = 400
-
 export const todayShellLogic = kea<todayShellLogicType>([
     path(['layout', 'today', 'todayShellLogic']),
     connect(() => ({
@@ -532,8 +518,6 @@ export const todayShellLogic = kea<todayShellLogicType>([
         toggleSidebarPinned: true,
         setRailDisplay: (display: TodayRailDisplay) => ({ display }),
         clickRailPane: (pane: TodayRailPane) => ({ pane }),
-        requestSidebarPeek: (peek: boolean) => ({ peek }),
-        setSidebarPeeking: (peeking: boolean) => ({ peeking }),
     }),
     windowValues(() => ({
         phoneLayout: (window: Window) => window.innerWidth < TODAY_PHONE_MAX_WIDTH,
@@ -580,16 +564,6 @@ export const todayShellLogic = kea<todayShellLogicType>([
             false,
             {
                 setMobileSidebarOpen: (_, { open }) => open,
-                locationChanged: () => false,
-            },
-        ],
-        sidebarPeeking: [
-            false,
-            {
-                setSidebarPeeking: (_, { peeking }) => peeking,
-                setSidebarOpen: () => false,
-                toggleSidebar: () => false,
-                setMobileSidebarOpen: () => false,
                 locationChanged: () => false,
             },
         ],
@@ -655,13 +629,12 @@ export const todayShellLogic = kea<todayShellLogicType>([
                 sidebarOpen,
             }),
         ],
-        // Under the consistent scene header, the side panel gives up width first, down to its own minimum. This is the
-        // width left for a docked sidebar once it has, so the scene still keeps its minimum. With the side panel closed,
-        // or the flag off, there is no limit.
+        // The side panel gives up width first, down to its own minimum. This is the width left for a docked sidebar once
+        // it has, so the scene still keeps its minimum. With the side panel closed there is no limit.
         sidebarDockRoom: [
-            (s) => [s.featureFlags, s.sidePanelWidth, s.windowWidth, s.railWidth],
-            (featureFlags: FeatureFlagsSet, sidePanelWidth: number, windowWidth: number, railWidth: number): number =>
-                featureFlags[FEATURE_FLAGS.CONSISTENT_SCENE_HEADER] && sidePanelWidth > 0
+            (s) => [s.sidePanelWidth, s.windowWidth, s.railWidth],
+            (sidePanelWidth: number, windowWidth: number, railWidth: number): number =>
+                sidePanelWidth > 0
                     ? windowWidth - railWidth - SIDE_PANEL_MIN_WIDTH_COMPACT - TODAY_SCENE_MIN_WIDTH
                     : Infinity,
         ],
@@ -776,11 +749,7 @@ export const todayShellLogic = kea<todayShellLogicType>([
             actions.setMobileSidebarOpen(false)
             // Opening the side panel can undock the sidebar while focus is in it. The sidebar that replaces it is a
             // different element, so focus moves to the button that shows or hides it instead of the start of the page.
-            if (
-                values.featureFlags[FEATURE_FLAGS.CONSISTENT_SCENE_HEADER] &&
-                previous !== undefined &&
-                document.activeElement?.closest('.TodayShell__sidebar')
-            ) {
+            if (previous !== undefined && document.activeElement?.closest('.TodayShell__sidebar')) {
                 focusSidebarToggleAfterRender(values.sidebarVisible ? HIDE_SIDEBAR_ATTR : SHOW_SIDEBAR_ATTR)
             }
         },
@@ -789,9 +758,6 @@ export const todayShellLogic = kea<todayShellLogicType>([
     })),
     listeners(({ actions, values, cache }) => ({
         toggleSidebar: ({ source }) => {
-            // The crumb that shows a hidden sidebar appears where its hide button was, under a pointer that has not moved,
-            // and reports a hover. A short quiet spell ignores that one, so hiding the sidebar does not peek it straight back.
-            cache.peekQuietUntil = Date.now() + PEEK_QUIET_MS
             if (values.drawerLayout) {
                 actions.setMobileSidebarOpen(!values.mobileSidebarOpen)
             } else {
@@ -840,41 +806,6 @@ export const todayShellLogic = kea<todayShellLogicType>([
                 window.addEventListener('keydown', onKeyDown)
                 return () => window.removeEventListener('keydown', onKeyDown)
             }, 'drawerEscape')
-        },
-        // One listener for both directions, so a newer request cancels the one still waiting: moving from the crumb onto
-        // the peeked sidebar keeps it open. The short waits keep a pointer passing over the crumb from opening it.
-        requestSidebarPeek: async ({ peek }, breakpoint) => {
-            await breakpoint(peek ? 120 : 240)
-            if (
-                peek &&
-                (values.sidebarVisible ||
-                    Date.now() < (cache.peekQuietUntil ?? 0) ||
-                    values.drawerLayout ||
-                    values.phoneLayout)
-            ) {
-                return
-            }
-            if (values.sidebarPeeking !== peek) {
-                actions.setSidebarPeeking(peek)
-            }
-        },
-        setSidebarPeeking: ({ peeking }) => {
-            if (!peeking) {
-                cache.disposables.dispose('peekEscape')
-                return
-            }
-            cache.disposables.add(() => {
-                const onKeyDown = (event: KeyboardEvent): void => {
-                    if (event.key === 'Escape' && values.sidebarPeeking) {
-                        // The peek covers the crumb, so closing it uncovers the crumb under the pointer, which reports a
-                        // hover. The quiet spell keeps that hover from opening the peek again.
-                        cache.peekQuietUntil = Date.now() + PEEK_QUIET_MS
-                        actions.setSidebarPeeking(false)
-                    }
-                }
-                window.addEventListener('keydown', onKeyDown)
-                return () => window.removeEventListener('keydown', onKeyDown)
-            }, 'peekEscape')
         },
         goBackOnPhone: () => {
             const previous = values.phonePages[values.phonePages.length - 2]

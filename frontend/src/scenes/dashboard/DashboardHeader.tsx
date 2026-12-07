@@ -8,7 +8,6 @@ import { Scene } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
-import { QuillSceneSubheader } from '~/layout/scenes/components/QuillSceneSubheader'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { TodayFileScenePinButton } from '~/layout/today/TodayFileScenePinButton'
 import { dashboardsModel } from '~/models/dashboardsModel'
@@ -44,8 +43,6 @@ export function DashboardHeader({
     const { updateDashboard, loadDashboardsIfNeeded } = useActions(dashboardsModel)
     const { nameSortedDashboards, dashboardsLoading } = useValues(dashboardsModel)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    const consistentHeaderFlag = useFeatureFlag('CONSISTENT_SCENE_HEADER')
-    const consistentHeader = todayRailNav && !!consistentHeaderFlag
 
     const isLoading = !dashboard && (loading || dashboardLoading)
 
@@ -131,7 +128,7 @@ export function DashboardHeader({
                         : undefined
                 }
                 nameSwitcher={
-                    consistentHeader && dashboard
+                    todayRailNav && dashboard
                         ? {
                               label: 'Dashboards',
                               items: nameSortedDashboards.map((item) => ({
@@ -146,18 +143,20 @@ export function DashboardHeader({
                           }
                         : undefined
                 }
-                subheader={
-                    dashboard ? <QuillSceneSubheader actions={<QuillDashboardHeaderActions part="tab" />} /> : undefined
-                }
+                tabActions={dashboard ? <QuillDashboardHeaderActions part="tab" /> : undefined}
                 actions={
-                    <>
-                        {todayRailNav && dashboard ? (
-                            <QuillDashboardHeaderActions part={consistentHeader ? 'page' : 'all'} />
-                        ) : (
-                            actions
-                        )}
-                        {extraActions}
-                    </>
+                    todayRailNav && dashboard ? (
+                        // The scene header keeps only the last action in a narrow scene, so the primary goes last.
+                        <>
+                            {extraActions}
+                            <QuillDashboardHeaderActions part="page" />
+                        </>
+                    ) : (
+                        <>
+                            {actions}
+                            {extraActions}
+                        </>
+                    )
                 }
             />
         </>

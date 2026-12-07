@@ -356,16 +356,10 @@ export function NewInsightMenuOverlay(): JSX.Element {
     )
 }
 
-export function NewInsightButton({
-    compact = false,
-    fullLabel = false,
-}: {
-    compact?: boolean
-    fullLabel?: boolean
-}): JSX.Element {
+export function NewInsightButton({ compact = false }: { compact?: boolean }): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     if (todayRailNav) {
-        return <QuillNewInsightButton compact={compact} fullLabel={fullLabel} overlay={<NewInsightMenuOverlay />} />
+        return <QuillNewInsightButton overlay={<NewInsightMenuOverlay />} />
     }
     const button = (
         <LemonButton

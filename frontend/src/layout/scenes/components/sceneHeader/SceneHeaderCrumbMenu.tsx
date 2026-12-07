@@ -6,23 +6,23 @@ import { Button } from '@posthog/quill'
 
 import { TodaySwitcherMenu } from '~/layout/today/TodaySwitcherMenu'
 
-export interface QuillSceneCrumbMenuItem {
+export interface SceneHeaderCrumbMenuItem {
     key: string
     name: string
     path: string
     icon?: ReactNode
 }
 
-export interface QuillSceneCrumbMenuGroup {
+export interface SceneHeaderCrumbMenuGroup {
     label: string
-    items: QuillSceneCrumbMenuItem[]
+    items: SceneHeaderCrumbMenuItem[]
 }
 
-export interface QuillSceneCrumbMenuProps {
+export interface SceneHeaderCrumbMenuProps {
     label: string
     /** Places under headings, such as products by category. Without groups, `items` show under `label`. */
-    groups?: QuillSceneCrumbMenuGroup[]
-    items?: QuillSceneCrumbMenuItem[]
+    groups?: SceneHeaderCrumbMenuGroup[]
+    items?: SceneHeaderCrumbMenuItem[]
     currentKey?: string
     allLink?: { name: string; path: string }
     loading?: boolean
@@ -35,7 +35,7 @@ const ALL_KEY = '__all__'
  * The caret after a crumb or the scene name. It opens a search of the places at that level, grouped, and goes to the
  * one picked. Built on the top bar's switcher, so it searches, groups and resizes like the project menu.
  */
-export function QuillSceneCrumbMenu({
+export function SceneHeaderCrumbMenu({
     label,
     groups,
     items,
@@ -43,7 +43,7 @@ export function QuillSceneCrumbMenu({
     allLink,
     loading,
     onOpen,
-}: QuillSceneCrumbMenuProps): JSX.Element {
+}: SceneHeaderCrumbMenuProps): JSX.Element {
     const [open, setOpen] = useState(false)
     const [search, setSearch] = useState('')
 

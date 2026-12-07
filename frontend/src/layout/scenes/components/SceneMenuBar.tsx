@@ -58,7 +58,6 @@ import {
     SceneMenuBarIndexEntry,
     SceneMenuBarSearchContext,
     SceneMenuBarSearchPanel,
-    indexEventDetails,
     textOf,
     useSceneMenuBarIndexCount,
 } from './SceneMenuBarSearch'
@@ -104,14 +103,17 @@ export function SceneMenuBar({ children, className }: SceneMenuBarProps): JSX.El
     const setupReminder = useContext(SetupReminderContext)
 
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    const consistentHeader = useFeatureFlag('CONSISTENT_SCENE_HEADER')
-    const searchable = todayRailNav && consistentHeader
+    const searchable = !!todayRailNav
     const [barElement, setBarElement] = useState<HTMLDivElement | null>(null)
     // Help comes with every bar, so a page whose own menus are all empty shows no bar at all.
     const indexedItems = useSceneMenuBarIndexCount(searchable ? barElement : null)
     const helpItems = useSceneMenuBarIndexCount(searchable ? barElement : null, 'Help')
     const pageMenusEmpty = indexedItems !== null && indexedItems - (helpItems ?? 0) === 0
-    const searchContext = useMemo(() => ({ root: barElement, inTitleRow: !!slot }), [barElement, slot])
+    const [menuOpened, setMenuOpened] = useState(false)
+    const searchContext = useMemo(
+        () => ({ root: barElement, inTitleRow: !!slot, menuOpened, onMenuOpen: () => setMenuOpened(true) }),
+        [barElement, slot, menuOpened]
+    )
 
     useEffect(() => {
         captureSceneMenuBar('scene menu bar shown')
@@ -219,12 +221,14 @@ function SceneMenuBarSearchableMenus({ children }: { children: ReactNode }): JSX
 
 function SceneMenuBarFoldMenu({ children }: { children: ReactNode }): JSX.Element {
     const [query, setQuery] = useState('')
-    const inTitleRow = !!useContext(SceneMenuBarSearchContext)?.inTitleRow
+    const search = useContext(SceneMenuBarSearchContext)
+    const inTitleRow = !!search?.inTitleRow
     return (
         <DropdownMenuFilterProvider filter={null} value={query} onValueChange={setQuery} autoHighlight>
             <MenubarMenu
                 onOpenChange={(open: boolean) => {
                     if (open) {
+                        search?.onMenuOpen?.()
                         captureSceneMenuBar('scene menu bar menu opened', { menu: 'Menu' })
                     }
                 }}
@@ -234,14 +238,12 @@ function SceneMenuBarFoldMenu({ children }: { children: ReactNode }): JSX.Elemen
                     className={cn(
                         MENU_TRIGGER_CLASSES,
                         'cursor-pointer gap-1.5',
-                        inTitleRow ? 'hidden in-data-fold-menus:flex' : 'hidden @max-5xl/main-content:flex'
+                        inTitleRow ? 'hidden @max-3xl/main-content:flex' : 'hidden @max-5xl/main-content:flex'
                     )}
                 >
                     <IconList className="size-3.5" aria-hidden />
                     {/* A narrow scene keeps the icon. The word stays for screen readers. */}
-                    <span className={inTitleRow ? 'in-data-fold-actions:sr-only' : '@max-xl/main-content:sr-only'}>
-                        Menu
-                    </span>
+                    <span className="@max-xl/main-content:sr-only">Menu</span>
                 </MenubarTrigger>
                 <MenubarContent flush align="start" className={SEARCHABLE_CONTENT_CLASSES}>
                     <SceneMenuBarFoldContext.Provider value={true}>
@@ -467,7 +469,8 @@ function SceneMenuBarSearchableMenu({
     const itemCount = useSceneMenuBarIndexCount(index)
     const [query, setQuery] = useState('')
     const indexable = !disabled && !hasNoRenderableChildren(children)
-    const inTitleRow = !!useContext(SceneMenuBarSearchContext)?.inTitleRow
+    const search = useContext(SceneMenuBarSearchContext)
+    const inTitleRow = !!search?.inTitleRow
     const indexScope = useMemo(() => ({ menu: label, path: [] }), [label])
 
     return (
@@ -482,6 +485,7 @@ function SceneMenuBarSearchableMenu({
                     <MenubarMenu
                         onOpenChange={(open: boolean) => {
                             if (open) {
+                                search?.onMenuOpen?.()
                                 captureSceneMenuBar('scene menu bar menu opened', { menu: label })
                             }
                         }}
@@ -491,7 +495,7 @@ function SceneMenuBarSearchableMenu({
                             className={cn(
                                 MENU_TRIGGER_CLASSES,
                                 'cursor-pointer',
-                                inTitleRow ? 'in-data-fold-menus:hidden' : '@max-5xl/main-content:hidden'
+                                inTitleRow ? '@max-3xl/main-content:hidden' : '@max-5xl/main-content:hidden'
                             )}
                         >
                             {label}
@@ -566,7 +570,9 @@ function SceneMenuBarPlainMenu({
     )
 }
 
-type SceneMenuBarItemProps = ComponentProps<typeof MenubarItem> & {
+// Item handlers take no event. Search runs them from a hidden button, which has no menu event to give them.
+type SceneMenuBarItemProps = Omit<ComponentProps<typeof MenubarItem>, 'onClick'> & {
+    onClick?: () => void
     /**
      * Append a trailing ellipsis ("…") to the label, signalling that the action needs more
      * input before it can happen (a dialog, popover or side panel the user fills in).
@@ -591,12 +597,12 @@ export function SceneMenuBarItem({
     ...props
 }: SceneMenuBarItemProps): JSX.Element {
     const indexScope = useContext(SceneMenuBarIndexContext)
-    const handleClick: NonNullable<SceneMenuBarItemProps['onClick']> = (e) => {
+    const handleClick = (): void => {
         const dataAttr = (props as Record<string, unknown>)['data-attr']
         captureSceneMenuBar('scene menu bar item clicked', {
             item: typeof dataAttr === 'string' ? dataAttr : typeof children === 'string' ? children : undefined,
         })
-        onClick?.(e)
+        onClick?.()
     }
     if (indexScope) {
         return (
@@ -604,14 +610,7 @@ export function SceneMenuBarItem({
                 disabled={!!props.disabled || !!props.disabledReason}
                 destructive={props.variant === 'destructive'}
                 opensFloatingUi={opensFloatingUi}
-                onClick={(e) =>
-                    handleClick(
-                        Object.assign(e, {
-                            preventBaseUIHandler: () => {},
-                            baseUIHandlerPrevented: false,
-                        }) as unknown as Parameters<typeof handleClick>[0]
-                    )
-                }
+                onClick={handleClick}
             >
                 {children}
             </SceneMenuBarIndexEntry>
@@ -637,7 +636,11 @@ export function SceneMenuBarItem({
  * Use for toggle-style items (e.g. "Show debug panel", "Pin", "Favorite"). Renders a
  * checkmark indicator that reflects `checked` state.
  */
-export function SceneMenuBarCheckboxItem(props: ComponentProps<typeof MenubarCheckboxItem>): JSX.Element {
+export function SceneMenuBarCheckboxItem(
+    props: Omit<ComponentProps<typeof MenubarCheckboxItem>, 'onCheckedChange'> & {
+        onCheckedChange?: (checked: boolean) => void
+    }
+): JSX.Element {
     const indexScope = useContext(SceneMenuBarIndexContext)
     if (indexScope) {
         const { checked, onCheckedChange, disabled, children } = props
@@ -646,7 +649,7 @@ export function SceneMenuBarCheckboxItem(props: ComponentProps<typeof MenubarChe
                 kind="checkbox"
                 checked={!!checked}
                 disabled={disabled}
-                onClick={(e) => onCheckedChange?.(!checked, indexEventDetails(e))}
+                onClick={() => onCheckedChange?.(!checked)}
             >
                 {children}
             </SceneMenuBarIndexEntry>
@@ -655,7 +658,11 @@ export function SceneMenuBarCheckboxItem(props: ComponentProps<typeof MenubarChe
     return <MenubarCheckboxItem {...props} />
 }
 
-type SceneMenuBarRadioIndex = Pick<ComponentProps<typeof MenubarRadioGroup>, 'value' | 'onValueChange'>
+type SceneMenuBarRadioValue = ComponentProps<typeof MenubarRadioGroup>['value']
+type SceneMenuBarRadioIndex = {
+    value?: SceneMenuBarRadioValue
+    onValueChange?: (value: SceneMenuBarRadioValue) => void
+}
 
 const SceneMenuBarRadioIndexContext = createContext<SceneMenuBarRadioIndex | null>(null)
 
@@ -663,7 +670,9 @@ const SceneMenuBarRadioIndexContext = createContext<SceneMenuBarRadioIndex | nul
  * Wrap multiple `SceneMenuBarRadioItem` instances to make them mutually-exclusive.
  * Bind via `value` + `onValueChange`.
  */
-export function SceneMenuBarRadioGroup(props: ComponentProps<typeof MenubarRadioGroup>): JSX.Element {
+export function SceneMenuBarRadioGroup(
+    props: Omit<ComponentProps<typeof MenubarRadioGroup>, 'onValueChange'> & SceneMenuBarRadioIndex
+): JSX.Element {
     const indexScope = useContext(SceneMenuBarIndexContext)
     const radioIndex = useMemo(
         () => ({ value: props.value, onValueChange: props.onValueChange }),
@@ -691,7 +700,7 @@ export function SceneMenuBarRadioItem(props: ComponentProps<typeof MenubarRadioI
                 kind="radio"
                 checked={radioGroup?.value === props.value}
                 disabled={props.disabled}
-                onClick={(e) => radioGroup?.onValueChange?.(props.value, indexEventDetails(e))}
+                onClick={() => radioGroup?.onValueChange?.(props.value)}
             >
                 {props.children}
             </SceneMenuBarIndexEntry>

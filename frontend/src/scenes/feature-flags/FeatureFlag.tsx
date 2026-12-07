@@ -219,7 +219,6 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
 
     const [isQuickSurveyModalOpen, setIsQuickSurveyModalOpen] = useState(false)
     const [quickSurveyVariantKey, setQuickSurveyVariantKey] = useState<string | null>(null)
-    const consistentHeaderFlag = useFeatureFlag('CONSISTENT_SCENE_HEADER')
     const [tagsDialogOpen, setTagsDialogOpen] = useState(false)
 
     const handleGetFeedback = (variantKey?: string): void => {
@@ -301,7 +300,6 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
     })
 
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    const consistentHeader = todayRailNav && consistentHeaderFlag
 
     const editButton = (
         <AccessControlAction
@@ -822,7 +820,7 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
                                     </SceneMenuBarItem>
                                 </SceneMenuBarMenu>
                             )}
-                            {consistentHeader ? (
+                            {todayRailNav ? (
                                 <SceneMenuBarMenu label="Metadata" dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}>
                                     <SceneMenuBarTagsItem
                                         tags={featureFlag.tags}
@@ -842,7 +840,7 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
                             )}
                         </SceneMenuBar>
                     )}
-                    {featureFlags[FEATURE_FLAGS.SCENE_MENU_BAR] && consistentHeader && (
+                    {featureFlags[FEATURE_FLAGS.SCENE_MENU_BAR] && todayRailNav && (
                         <SceneTagsDialog
                             open={tagsDialogOpen}
                             onOpenChange={setTagsDialogOpen}

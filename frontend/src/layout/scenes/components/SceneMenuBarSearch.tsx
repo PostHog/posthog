@@ -1,4 +1,4 @@
-import { MouseEvent, ReactNode, createContext, isValidElement, useContext, useLayoutEffect, useState } from 'react'
+import { ReactNode, createContext, isValidElement, useContext, useLayoutEffect, useState } from 'react'
 
 import {
     DropdownMenuInput,
@@ -13,7 +13,7 @@ import {
 
 /**
  * Menu items only mount while their menu is open, so search can't read them from the open popups.
- * Under the two-row header each menu also renders its children once into a hidden index, where the
+ * Under the Today layout each menu also renders its children once into a hidden index, where the
  * SceneMenuBar primitives render a hidden button per item instead of a menu row. Search reads those
  * buttons, and choosing a result clicks one, which runs the item's own handler.
  */
@@ -21,11 +21,14 @@ const INDEX_ITEM_ATTR = 'data-scene-menu-search-item'
 
 export const SceneMenuBarSearchContext = createContext<{
     root: HTMLElement | null
-    /**
-     * Whether the bar sits in the scene header's title row. There the header decides when the menus fold, through its
-     * `data-fold-*` attributes. Elsewhere they fold at a fixed container width.
-     */
+    /** Whether the bar sits in the scene header's first row, where the menus fold below 768px of scene, not 1024px. */
     inTitleRow?: boolean
+    /**
+     * Whether someone opened one of the bar's menus on this page. The search index mounts every item with the page, so
+     * an item that loads data when it mounts waits for this instead.
+     */
+    menuOpened?: boolean
+    onMenuOpen?: () => void
 } | null>(null)
 
 export type SceneMenuBarIndexScope = { menu: string; path: string[] }
@@ -43,7 +46,7 @@ type SceneMenuBarIndexEntryProps = {
     disabled?: boolean
     destructive?: boolean
     opensFloatingUi?: boolean
-    onClick: (event: MouseEvent<HTMLButtonElement>) => void
+    onClick: () => void
     children: ReactNode
 }
 
@@ -78,19 +81,6 @@ export function SceneMenuBarIndexEntry({
             {children}
         </button>
     )
-}
-
-/** Base UI change handlers take event details the hidden index can't produce, so it passes a stand-in. */
-export function indexEventDetails<T>(event: MouseEvent): T {
-    return {
-        reason: 'item-press',
-        event: event.nativeEvent,
-        trigger: event.currentTarget,
-        cancel: () => {},
-        allowPropagation: () => {},
-        isCanceled: false,
-        isPropagationAllowed: false,
-    } as unknown as T
 }
 
 export function textOf(node: ReactNode): string {

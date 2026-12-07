@@ -122,8 +122,7 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
     const hasDashboardColors = !!featureFlags[FEATURE_FLAGS.PRODUCT_ANALYTICS_DASHBOARD_COLORS]
     const canConvertToV2 = useCanConvertToV2(dashboard)
     const showMetalytics = dashboard != null && metalyticsInstanceId != null && !!featureFlags[FEATURE_FLAGS.METALYTICS]
-    const consistentHeader =
-        !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV] && !!featureFlags[FEATURE_FLAGS.CONSISTENT_SCENE_HEADER]
+    const todayRailNav = !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV]
     const [tagsDialogOpen, setTagsDialogOpen] = useState(false)
 
     const { push } = useActions(router)
@@ -431,7 +430,7 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
                         </SceneMenuBarCheckboxItem>
                     </SceneMenuBarMenu>
                 )}
-                {consistentHeader && showMetalytics && (
+                {todayRailNav && showMetalytics && (
                     <SceneMenuBarMenu label="View" dataAttr={`${RESOURCE_TYPE}-menubar-view`}>
                         <SceneMenuBarItem
                             opensFloatingUi
@@ -443,7 +442,7 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
                         </SceneMenuBarItem>
                     </SceneMenuBarMenu>
                 )}
-                {showMetadataMenu && consistentHeader && (
+                {showMetadataMenu && todayRailNav && (
                     <SceneMenuBarMenu label="Metadata" dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}>
                         <SceneMenuBarTagsItem
                             tags={dashboard.tags}
@@ -457,7 +456,7 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
                         />
                     </SceneMenuBarMenu>
                 )}
-                {showMetadataMenu && !consistentHeader && (
+                {showMetadataMenu && !todayRailNav && (
                     <SceneMenuBarPopover
                         label="Metadata"
                         dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}
@@ -490,7 +489,7 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
                 )}
             </SceneMenuBar>
             {collectionTarget && <AnalyticsCollectionDialogHost target={collectionTarget} />}
-            {consistentHeader && (
+            {todayRailNav && (
                 <SceneTagsDialog
                     open={tagsDialogOpen}
                     onOpenChange={setTagsDialogOpen}

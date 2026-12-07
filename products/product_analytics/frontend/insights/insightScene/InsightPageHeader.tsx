@@ -17,7 +17,6 @@ import { urls } from 'scenes/urls'
 import { breadcrumbsLogic } from '~/layout/navigation/Breadcrumbs/breadcrumbsLogic'
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { getLastNewFolder } from '~/layout/panel-layout/ProjectTree/projectTreeLogic'
-import { QuillSceneSubheader } from '~/layout/scenes/components/QuillSceneSubheader'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { TodayFileScenePinButton } from '~/layout/today/TodayFileScenePinButton'
 import { isActorsQuery, isInsightQueryNode } from '~/queries/schema/node-guards'
@@ -80,8 +79,6 @@ export function InsightPageHeader({ insightLogicProps }: { insightLogicProps: In
         typeof lastBreadcrumb?.name === 'string' ? lastBreadcrumb.name : insight.name || insight.derived_name
 
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    const consistentHeaderFlag = useFeatureFlag('CONSISTENT_SCENE_HEADER')
-    const consistentHeader = todayRailNav && !!consistentHeaderFlag
     const { insights: switcherInsights, insightsLoading: switcherLoading } = useValues(insightSwitcherLogic)
     const { loadInsights: loadSwitcherInsights } = useActions(insightSwitcherLogic)
     const canCreateAlertForInsight = areAlertsSupportedForInsight(query)
@@ -156,7 +153,7 @@ export function InsightPageHeader({ insightLogicProps }: { insightLogicProps: In
                 descriptionIgnoresForceEdit
                 maxToolProps={readDataMaxToolProps}
                 nameSwitcher={
-                    consistentHeader && isPersistedInsight
+                    todayRailNav && isPersistedInsight
                         ? {
                               label: 'Insights',
                               items: (switcherInsights ?? []).flatMap((item) =>
@@ -177,23 +174,19 @@ export function InsightPageHeader({ insightLogicProps }: { insightLogicProps: In
                           }
                         : undefined
                 }
-                subheader={
-                    <QuillSceneSubheader
-                        actions={
-                            <QuillInsightPageHeaderActions
-                                part="tab"
-                                insightLogicProps={insightLogicProps}
-                                isPersistedInsight={isPersistedInsight}
-                                canCreateAlertForInsight={canCreateAlertForInsight}
-                                saveInsightToFolder={saveInsightToFolder}
-                            />
-                        }
+                tabActions={
+                    <QuillInsightPageHeaderActions
+                        part="tab"
+                        insightLogicProps={insightLogicProps}
+                        isPersistedInsight={isPersistedInsight}
+                        canCreateAlertForInsight={canCreateAlertForInsight}
+                        saveInsightToFolder={saveInsightToFolder}
                     />
                 }
                 actions={
                     todayRailNav ? (
                         <QuillInsightPageHeaderActions
-                            part={consistentHeader ? 'page' : 'all'}
+                            part="page"
                             insightLogicProps={insightLogicProps}
                             isPersistedInsight={isPersistedInsight}
                             canCreateAlertForInsight={canCreateAlertForInsight}

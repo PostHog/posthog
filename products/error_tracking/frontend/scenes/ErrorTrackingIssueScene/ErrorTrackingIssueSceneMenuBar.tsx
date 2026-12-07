@@ -37,8 +37,6 @@ export function ErrorTrackingIssueSceneMenuBar(props: ErrorTrackingIssueSceneMen
 function ErrorTrackingIssueSceneMenuBarInner({ issue }: ErrorTrackingIssueSceneMenuBarProps): JSX.Element {
     const hasIssueSplitting = useFeatureFlag('ERROR_TRACKING_ISSUE_SPLITTING')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    const consistentHeaderFlag = useFeatureFlag('CONSISTENT_SCENE_HEADER')
-    const consistentHeader = todayRailNav && consistentHeaderFlag
     const { openSidePanel } = useActions(sidePanelLogic)
 
     return (
@@ -53,7 +51,7 @@ function ErrorTrackingIssueSceneMenuBarInner({ issue }: ErrorTrackingIssueSceneM
                 </SceneMenuBarItem>
             </SceneMenuBarMenu>
             {hasIssueSplitting && <ErrorTrackingIssueSceneEditMenu issueId={issue.id} />}
-            {consistentHeader ? (
+            {todayRailNav ? (
                 <SceneMenuBarMenu label="Metadata" dataAttr="error-tracking-issue-menubar-metadata">
                     <SceneMenuBarActivityItem prefix="First seen" at={issue.first_seen} />
                     <SceneMenuBarSeparator />

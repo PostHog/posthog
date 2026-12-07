@@ -171,8 +171,7 @@ function InsightSceneMenuBarInner({ insightLogicProps }: { insightLogicProps: In
         metalyticsInstanceId != null &&
         featureFlags['metalytics'] &&
         hasAvailableFeature(AvailableFeature.AUDIT_LOGS)
-    const consistentHeader =
-        !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV] && !!featureFlags[FEATURE_FLAGS.CONSISTENT_SCENE_HEADER]
+    const todayRailNav = !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV]
     const [tagsDialogOpen, setTagsDialogOpen] = useState(false)
 
     const handleToggleQueryEditorPanel = (): void => {
@@ -465,7 +464,7 @@ function InsightSceneMenuBarInner({ insightLogicProps }: { insightLogicProps: In
                         )}
                     </SceneMenuBarMenu>
                 )}
-                {consistentHeader && showMetalytics && (
+                {todayRailNav && showMetalytics && (
                     <SceneMenuBarMenu label="View" dataAttr={`${RESOURCE_TYPE}-menubar-view`}>
                         <SceneMenuBarItem
                             opensFloatingUi
@@ -477,7 +476,7 @@ function InsightSceneMenuBarInner({ insightLogicProps }: { insightLogicProps: In
                         </SceneMenuBarItem>
                     </SceneMenuBarMenu>
                 )}
-                {showMetadataMenu && consistentHeader && (
+                {showMetadataMenu && todayRailNav && (
                     <SceneMenuBarMenu label="Metadata" dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}>
                         <SceneMenuBarTagsItem
                             tags={insight.tags}
@@ -491,7 +490,7 @@ function InsightSceneMenuBarInner({ insightLogicProps }: { insightLogicProps: In
                         />
                     </SceneMenuBarMenu>
                 )}
-                {showMetadataMenu && !consistentHeader && (
+                {showMetadataMenu && !todayRailNav && (
                     <SceneMenuBarPopover
                         label="Metadata"
                         dataAttr={`${RESOURCE_TYPE}-menubar-metadata`}
@@ -537,7 +536,7 @@ function InsightSceneMenuBarInner({ insightLogicProps }: { insightLogicProps: In
                 )}
             </SceneMenuBar>
             {collectionTarget && <AnalyticsCollectionDialogHost target={collectionTarget} />}
-            {consistentHeader && (
+            {todayRailNav && (
                 <SceneTagsDialog
                     open={tagsDialogOpen}
                     onOpenChange={setTagsDialogOpen}

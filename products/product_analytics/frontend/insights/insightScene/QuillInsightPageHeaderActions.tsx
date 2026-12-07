@@ -1,14 +1,8 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 
-import { IconBell, IconPlus, IconShare, IconWarning } from '@posthog/icons'
-import {
-    Button,
-    DropdownMenuItem,
-    DropdownMenuSub,
-    DropdownMenuSubContent,
-    DropdownMenuSubTrigger,
-} from '@posthog/quill'
+import { IconPlus, IconWarning } from '@posthog/icons'
+import { Button } from '@posthog/quill'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { insightDataLogic } from 'scenes/insights/insightDataLogic'
@@ -17,15 +11,12 @@ import { insightSceneLogic } from 'scenes/insights/insightSceneLogic'
 import { getOverrideWarningPropsForButton } from 'scenes/insights/utils'
 import { urls } from 'scenes/urls'
 
-import { SceneTitleSecondaryActions } from '~/layout/scenes/components/SceneTitleSecondaryActions'
 import { AccessControlLevel, AccessControlResourceType, InsightLogicProps, ItemMode } from '~/types'
 
 import { insightModalsLogic } from 'products/product_analytics/frontend/insights/insightScene/insightModalsLogic'
-import { urlForSubscriptions } from 'products/subscriptions/frontend/components/Subscriptions/utils'
 
-import { InsightShareMenu, useInsightShareItems } from './InsightShareMenu'
+import { InsightShareMenu } from './InsightShareMenu'
 import { openInsightEditor } from './openInsightEditor'
-import { QuillInsightMonitorButton } from './QuillInsightMonitorButton'
 import { QuillInsightSaveButton } from './QuillInsightSaveButton'
 
 export function QuillInsightPageHeaderActions({
@@ -33,13 +24,10 @@ export function QuillInsightPageHeaderActions({
     isPersistedInsight,
     canCreateAlertForInsight,
     saveInsightToFolder,
-    part = 'all',
+    part,
 }: {
-    /**
-     * `page` is the title row's actions and `tab` the second row's, for the consistent scene header. `all` keeps the
-     * single-row header.
-     */
-    part?: 'all' | 'page' | 'tab'
+    /** `page` is the scene header's first-row actions, and `tab` the second row's. */
+    part: 'page' | 'tab'
     insightLogicProps: InsightLogicProps
     isPersistedInsight: boolean
     canCreateAlertForInsight: boolean
@@ -59,7 +47,6 @@ export function QuillInsightPageHeaderActions({
     const { openAddToDashboardModal, saveAndAddToDashboard } = useActions(insightModalsLogic(insightLogicProps))
     const { query, queryChanged } = useValues(insightDataLogic(insightProps))
     const { cancelChanges } = useActions(insightDataLogic(insightProps))
-    const shareItems = useInsightShareItems(insight)
     const { push } = useActions(router)
 
     const overrideWarning = getOverrideWarningPropsForButton(query, filtersOverride, variablesOverride)
@@ -73,75 +60,13 @@ export function QuillInsightPageHeaderActions({
             enterEditMode: () => setInsightMode(ItemMode.Edit, null),
         })
 
-    const compact = part === 'tab'
-    const secondaryActions = insightMode !== ItemMode.Edit && isPersistedInsight && (
-        <SceneTitleSecondaryActions
-            menu={
-                <>
-                    {shareItems && (
-                        <DropdownMenuSub>
-                            <DropdownMenuSubTrigger data-attr="insight-more-menu-share">
-                                <IconShare />
-                                Share
-                            </DropdownMenuSubTrigger>
-                            <DropdownMenuSubContent>
-                                {shareItems.map(({ label, icon, onClick, dataAttr }) => (
-                                    <DropdownMenuItem key={dataAttr} onClick={onClick} data-attr={dataAttr}>
-                                        {icon}
-                                        {label}
-                                    </DropdownMenuItem>
-                                ))}
-                            </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                    )}
-                    <DropdownMenuItem
-                        data-attr="insight-more-menu-add-to-dashboard"
-                        onClick={() => openAddToDashboardModal()}
-                    >
-                        <IconPlus />
-                        Add to dashboard
-                    </DropdownMenuItem>
-                    {canCreateAlertForInsight && (
-                        <DropdownMenuItem
-                            data-attr="insight-more-menu-alerts"
-                            onClick={() => push(urls.insightAlerts(insight.short_id!))}
-                        >
-                            <IconWarning />
-                            Alerts
-                        </DropdownMenuItem>
-                    )}
-                    <DropdownMenuItem
-                        data-attr="insight-more-menu-subscriptions"
-                        onClick={() => push(urlForSubscriptions({ insightShortId: insight.short_id! }))}
-                    >
-                        <IconBell />
-                        Subscriptions
-                    </DropdownMenuItem>
-                </>
-            }
-        >
-            <InsightShareMenu insight={insight} compact={compact} />
-            <Button
-                variant="outline"
-                size={compact ? 'sm' : undefined}
-                data-attr="insight-add-to-dashboard-prominent-button"
-                onClick={() => openAddToDashboardModal()}
-            >
-                <IconPlus />
-                Add to dashboard
-            </Button>
-            <QuillInsightMonitorButton insightShortId={insight.short_id!} canCreateAlert={canCreateAlertForInsight} />
-        </SceneTitleSecondaryActions>
-    )
-
-    // The second row has room for every button, so it skips the narrow-scene "More actions" fold.
     if (part === 'tab') {
         return insightMode !== ItemMode.Edit && isPersistedInsight ? (
             <>
-                <InsightShareMenu insight={insight} compact={compact} />
+                <InsightShareMenu insight={insight} compact />
                 <Button
                     variant="outline"
-                    size={compact ? 'sm' : undefined}
+                    size="sm"
                     data-attr="insight-add-to-dashboard-prominent-button"
                     onClick={() => openAddToDashboardModal()}
                 >
@@ -177,8 +102,6 @@ export function QuillInsightPageHeaderActions({
                     Cancel
                 </Button>
             )}
-
-            {part !== 'page' && secondaryActions}
 
             {insightMode !== ItemMode.Edit ? (
                 canEditInsight && (

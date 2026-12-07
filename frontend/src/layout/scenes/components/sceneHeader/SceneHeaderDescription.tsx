@@ -3,10 +3,10 @@ import { useLayoutEffect, useState } from 'react'
 import { IconChevronDown } from '@posthog/icons'
 import { Input, Popover, PopoverContent, PopoverTrigger, Text, cn } from '@posthog/quill'
 
-import { SceneDescription } from './SceneDescription'
-import type { SceneNameEditing } from './useSceneNameEditing'
+import { SceneDescription } from '../SceneDescription'
+import type { SceneNameEditing } from '../useSceneNameEditing'
 
-export interface QuillScenePageDescriptorProps {
+export interface SceneHeaderDescriptionProps {
     description: string
     markdown?: boolean
     canEdit?: boolean
@@ -64,12 +64,12 @@ function useIsTruncated(element: HTMLElement | null, text: string): boolean {
 }
 
 /**
- * The page-level descriptor on the second line of the consistent scene header. A one-line plain description that
- * fits edits in place, like the name. A longer, formatted or cut-off one shows its first line with a chevron, as quill's
- * Collapsible and Select do for "there is more", and a click opens the whole text in a popover, where people who can
- * edit it also edit it.
+ * The page description on the second line of `SceneHeader`. A one-line plain description that fits edits in place,
+ * like the name. A longer, formatted or cut-off one shows its first line with a chevron, as quill's Collapsible and
+ * Select do for "there is more", and a click opens the whole text in a popover, where people who can edit it also edit
+ * it.
  */
-export function QuillScenePageDescriptor({
+export function SceneHeaderDescription({
     description,
     markdown = false,
     canEdit = false,
@@ -79,7 +79,7 @@ export function QuillScenePageDescriptor({
     saveOnBlur,
     maxLength,
     isGeneratingMetadata = false,
-}: QuillScenePageDescriptorProps): JSX.Element {
+}: SceneHeaderDescriptionProps): JSX.Element {
     const text = description.trim()
     const editable = canEdit && !!onChange
     const preview = firstLineAsPlainText(text, markdown)

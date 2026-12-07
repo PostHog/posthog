@@ -86,8 +86,6 @@ export function EndpointScene(): JSX.Element {
     const { searchParams } = useValues(router)
     const { featureFlags } = useValues(featureFlagLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    const consistentHeaderFlag = useFeatureFlag('CONSISTENT_SCENE_HEADER')
-    const consistentHeader = todayRailNav && consistentHeaderFlag
     const [tagsDialogOpen, setTagsDialogOpen] = useState(false)
     const lineageSavedQueryId = (viewingVersion ?? endpoint)?.materialization?.saved_query_id ?? null
     const visibleTab =
@@ -348,7 +346,7 @@ export function EndpointScene(): JSX.Element {
                                 Delete endpoint
                             </SceneMenuBarItem>
                         </SceneMenuBarMenu>
-                        {consistentHeader ? (
+                        {todayRailNav ? (
                             <SceneMenuBarMenu label="Metadata" dataAttr="endpoint-menubar-metadata">
                                 <SceneMenuBarTagsItem
                                     tags={endpoint.tags}
@@ -368,7 +366,7 @@ export function EndpointScene(): JSX.Element {
                         )}
                     </SceneMenuBar>
                 )}
-                {sceneMenuBarEnabled && endpoint && consistentHeader && (
+                {sceneMenuBarEnabled && endpoint && todayRailNav && (
                     <SceneTagsDialog
                         open={tagsDialogOpen}
                         onOpenChange={setTagsDialogOpen}
