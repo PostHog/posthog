@@ -275,6 +275,10 @@ def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UU
                 outcomes[prober.settle(candidate, join)] += 1
             except ReviewListFull:
                 break
+            except ClickHouseClusterMemoryLimitExceeded as error:
+                # The cluster is short of memory, so the other candidates wait for the retry too.
+                temporary_error = error
+                break
             except Exception as error:
                 capture_exception(error)
                 temporary_error = error

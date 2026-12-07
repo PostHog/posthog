@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 from django.test import SimpleTestCase
@@ -422,17 +422,19 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         later.refresh_from_db()
         assert (earlier.status, later.status) == (JoinCandidateStatus.PENDING, JoinCandidateStatus.DROPPED)
 
-    def test_a_cluster_out_of_memory_keeps_the_join_for_the_retry(self) -> None:
-        candidate = self._send()
+    def test_a_cluster_out_of_memory_keeps_the_batch_for_the_retry(self) -> None:
+        self._identify(range(1, 31))
+        candidates = [self._send(), self._send_persons()]
+        busy = MagicMock(side_effect=ClickHouseClusterMemoryLimitExceeded())
 
-        with (
-            patch.object(join_probe, "execute_hogql_query", side_effect=ClickHouseClusterMemoryLimitExceeded()),
-            pytest.raises(ProbeIncomplete),
-        ):
+        with patch.object(join_probe, "execute_hogql_query", busy), pytest.raises(ProbeIncomplete):
             self._probe()
 
-        candidate.refresh_from_db()
-        assert candidate.status == JoinCandidateStatus.PENDING
+        # The check stops at the first refusal instead of sending the next query.
+        assert busy.call_count == 1
+        for candidate in candidates:
+            candidate.refresh_from_db()
+            assert candidate.status == JoinCandidateStatus.PENDING
 
     @parameterized.expand(
         [("time limit", ClickHouseQueryTimeOut), ("memory limit", ClickHouseQueryMemoryLimitExceeded)]

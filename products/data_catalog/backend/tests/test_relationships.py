@@ -406,7 +406,7 @@ class TestRelationshipAPI(APIBaseTest):
         )
         assert len(self.client.get(self.url).json()["results"]) == 1
 
-        DataWarehouseSavedQuery.objects.filter(id=view.id).update(deleted=True)
+        view.soft_delete()
         cache.clear()
 
         assert self.client.get(self.url).json()["results"] == []
