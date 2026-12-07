@@ -79,6 +79,8 @@ Cymbal removes incoming properties with the `$adaptive_ingestion_` prefix, so on
 
 When the counters fail, the exception is kept and gets no property.
 `cymbal_adaptive_ingestion_events_total` counts exceptions by outcome: `seen`, `over_issue_line`, `over_project_line`, `no_baseline`, and `error`.
+When the counter calls of one worker time out 10 times in 10 minutes, the worker replaces its Redis connection, at most one time in 10 minutes.
+`cymbal_adaptive_ingestion_reconnects_total` counts these replacements.
 
 ## Team database slots (processing mode)
 

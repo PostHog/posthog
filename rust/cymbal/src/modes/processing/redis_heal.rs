@@ -68,7 +68,8 @@ impl HealGate {
 /// them would churn connections exactly when Redis is under load. The cost is
 /// that a connection failing only with timeouts (a blackholed socket that
 /// never resets) stays until a hard error surfaces — the same trade-off
-/// capture's heal wiring makes.
+/// capture's heal wiring makes. A caller that cannot keep such a connection
+/// counts its timeouts with [`TimeoutWatch`].
 pub fn is_connection_error(err: &CustomRedisError) -> bool {
     match err {
         // ReadOnly: after a failover the old primary can stay alive as a
@@ -79,6 +80,57 @@ pub fn is_connection_error(err: &CustomRedisError) -> bool {
             e.is_unrecoverable_error() || e.kind() == RedisErrorKind::ReadOnly
         }
         _ => false,
+    }
+}
+
+/// Timeouts inside one window of this length count toward a reconnect, and one
+/// reconnect at most happens per window.
+const TIMEOUT_WINDOW: Duration = Duration::from_secs(600);
+
+/// Timeouts on a healthy connection are rare. This many timeouts inside one
+/// window mean that the connection itself is slow.
+const TIMEOUT_THRESHOLD: u32 = 10;
+
+/// Tells a caller when its timeouts are frequent enough to replace the
+/// connection. One slow connection can time out for hours and never raise a
+/// hard error, so [`is_connection_error`] alone never replaces it. When Redis
+/// itself is slow, every client crosses the threshold, so the watch allows one
+/// reconnect per window to keep that case from churning connections.
+#[derive(Default)]
+pub struct TimeoutWatch(Mutex<WatchState>);
+
+#[derive(Default)]
+struct WatchState {
+    window_start: Option<Instant>,
+    timeouts: u32,
+    quiet_until: Option<Instant>,
+}
+
+impl TimeoutWatch {
+    /// Record `timeouts` seen at `now`, and return true when the caller must
+    /// replace the connection.
+    pub(crate) fn should_reconnect(&self, now: Instant, timeouts: u32) -> bool {
+        if timeouts == 0 {
+            return false;
+        }
+        let mut state = self.0.lock().unwrap();
+        if state.quiet_until.is_some_and(|until| now < until) {
+            return false;
+        }
+        if state
+            .window_start
+            .is_none_or(|start| now.duration_since(start) >= TIMEOUT_WINDOW)
+        {
+            state.window_start = Some(now);
+            state.timeouts = 0;
+        }
+        state.timeouts += timeouts;
+        if state.timeouts < TIMEOUT_THRESHOLD {
+            return false;
+        }
+        state.window_start = None;
+        state.quiet_until = Some(now + TIMEOUT_WINDOW);
+        true
     }
 }
 
@@ -122,6 +174,20 @@ mod tests {
         let app_error = CustomRedisError::from_redis_kind(RedisErrorKind::TypeError, "WRONGTYPE");
         assert!(!is_connection_error(&app_error));
         assert!(!is_connection_error(&CustomRedisError::NotFound));
+    }
+
+    #[test]
+    fn timeouts_reconnect_when_frequent_and_once_per_window() {
+        let start = Instant::now();
+        let watch = TimeoutWatch::default();
+
+        assert!(!watch.should_reconnect(start, TIMEOUT_THRESHOLD - 1));
+        assert!(!watch.should_reconnect(start + TIMEOUT_WINDOW, TIMEOUT_THRESHOLD - 1));
+
+        let frequent = start + TIMEOUT_WINDOW + Duration::from_secs(1);
+        assert!(watch.should_reconnect(frequent, 1));
+        assert!(!watch.should_reconnect(frequent, 100 * TIMEOUT_THRESHOLD));
+        assert!(watch.should_reconnect(frequent + TIMEOUT_WINDOW, TIMEOUT_THRESHOLD));
     }
 
     fn redis_error(kind: std::io::ErrorKind) -> redis::RedisError {

@@ -3,11 +3,13 @@ mod rule;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::Utc;
-use common_redis::{CompressionConfig, RedisClient, RedisValueFormat, ScriptRunner};
+use common_redis::{
+    CompressionConfig, CustomRedisError, RedisClient, RedisValueFormat, ScriptRunner,
+};
 use futures::stream::{self, StreamExt};
 use metrics::counter;
 use serde_json::Value;
@@ -17,11 +19,13 @@ use uuid::Uuid;
 use crate::{
     app_context::AppContext,
     error::UnhandledError,
-    metric_consts::{ADAPTIVE_INGESTION_EVENTS, ADAPTIVE_INGESTION_STAGE},
+    metric_consts::{
+        ADAPTIVE_INGESTION_EVENTS, ADAPTIVE_INGESTION_RECONNECTS, ADAPTIVE_INGESTION_STAGE,
+    },
     modes::processing::{
         config::ProcessingConfig,
         ledger::{Ledger, Window, WindowCounts},
-        redis_heal::{self, HealGate},
+        redis_heal::{self, HealGate, TimeoutWatch},
         rules::rate_limit::RateLimitSettings,
     },
     stages::pipeline::RateCheckedPipelineItem,
@@ -68,6 +72,7 @@ pub struct AdaptiveIngestionRuntime {
     shadow_team_percent: u8,
     ledger: Ledger,
     heal_gate: HealGate,
+    timeout_watch: TimeoutWatch,
 }
 
 impl AdaptiveIngestionRuntime {
@@ -137,6 +142,7 @@ impl AdaptiveIngestionRuntime {
                 windows: vec![RECENT, HOURLY, DAILY],
             },
             heal_gate: HealGate::new(),
+            timeout_watch: TimeoutWatch::default(),
         }
     }
 }
@@ -257,12 +263,16 @@ async fn apply_shadow(
     .await;
 
     let mut outcome_counts = Outcomes::new();
+    let mut timeouts = 0;
     for (team_id, events, verdicts) in outcomes {
         let verdicts = match verdicts {
             Ok(verdicts) => verdicts,
             Err(err) => {
                 warn!(team_id, "adaptive ingestion counters failed open: {err}");
                 *outcome_counts.entry(ERROR).or_default() += events.len() as u64;
+                if matches!(err, CustomRedisError::Timeout) {
+                    timeouts += 1;
+                }
                 if redis_heal::is_connection_error(&err) {
                     let redis = Arc::clone(&runtime.redis);
                     runtime
@@ -286,6 +296,17 @@ async fn apply_shadow(
                 stamp(event, &reading);
             }
         }
+    }
+    if runtime
+        .timeout_watch
+        .should_reconnect(Instant::now(), timeouts)
+    {
+        warn!("adaptive ingestion replaces its Redis connection after repeated timeouts");
+        counter!(ADAPTIVE_INGESTION_RECONNECTS).increment(1);
+        let redis = Arc::clone(&runtime.redis);
+        tokio::spawn(async move {
+            redis.reconnect().await;
+        });
     }
     for (outcome, count) in &outcome_counts {
         counter!(ADAPTIVE_INGESTION_EVENTS, "outcome" => *outcome).increment(*count);
@@ -493,6 +514,28 @@ mod tests {
         assert!(items
             .iter()
             .all(|item| item.as_ref().unwrap().props.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn replaces_the_connection_when_many_counter_calls_time_out() {
+        let issue = Uuid::now_v7();
+        let redis = FakeRunner::failing();
+        let every_project = Arc::new(AdaptiveIngestionRuntime::new(
+            redis.clone(),
+            THRESHOLDS,
+            14,
+            100,
+        ));
+
+        let mut one_project = vec![event(7, issue)];
+        apply_shadow(&every_project, &HashMap::new(), 0, &mut one_project).await;
+        tokio::task::yield_now().await;
+        assert_eq!(redis.reconnects(), 0);
+
+        let mut many_projects: Vec<_> = (100..120).map(|team| event(team, issue)).collect();
+        apply_shadow(&every_project, &HashMap::new(), 0, &mut many_projects).await;
+        tokio::task::yield_now().await;
+        assert_eq!(redis.reconnects(), 1);
     }
 
     #[tokio::test]

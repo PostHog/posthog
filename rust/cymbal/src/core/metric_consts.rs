@@ -183,6 +183,7 @@ pub const RATE_LIMITING_STAGE: &str = "cymbal_rate_limiting_stage";
 pub const RATE_LIMIT_OUTCOMES: &str = "cymbal_error_tracking_rate_limiter_outcomes";
 pub const ADAPTIVE_INGESTION_STAGE: &str = "cymbal_adaptive_ingestion_stage";
 pub const ADAPTIVE_INGESTION_EVENTS: &str = "cymbal_adaptive_ingestion_events_total";
+pub const ADAPTIVE_INGESTION_RECONNECTS: &str = "cymbal_adaptive_ingestion_reconnects_total";
 pub const RATE_LIMIT_FAIL_OPEN: &str = "cymbal_error_tracking_rate_limiter_fail_open";
 pub const RATE_LIMIT_METRIC_EMIT: &str = "cymbal_error_tracking_rate_limiter_metric_emit";
 pub const SPIKE_ALERT_STAGE: &str = "cymbal_spike_detection_time";

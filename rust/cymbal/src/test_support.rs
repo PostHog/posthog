@@ -1,5 +1,6 @@
 //! Test-only scaffolding shared across the crate.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,15 +55,26 @@ pub async fn start_redis() -> (Arc<RedisClient>, RedisContainer) {
 /// A [`ScriptRunner`] that never touches Redis: a canned reply, or an error.
 pub struct FakeRunner {
     reply: Option<Vec<i64>>,
+    reconnects: AtomicUsize,
 }
 
 impl FakeRunner {
     pub fn returning(reply: Vec<i64>) -> Arc<Self> {
-        Arc::new(Self { reply: Some(reply) })
+        Arc::new(Self {
+            reply: Some(reply),
+            reconnects: AtomicUsize::new(0),
+        })
     }
 
     pub fn failing() -> Arc<Self> {
-        Arc::new(Self { reply: None })
+        Arc::new(Self {
+            reply: None,
+            reconnects: AtomicUsize::new(0),
+        })
+    }
+
+    pub fn reconnects(&self) -> usize {
+        self.reconnects.load(Ordering::Relaxed)
     }
 }
 
@@ -75,5 +87,10 @@ impl ScriptRunner for FakeRunner {
         _args: Vec<String>,
     ) -> Result<Vec<i64>, CustomRedisError> {
         self.reply.clone().ok_or(CustomRedisError::Timeout)
+    }
+
+    async fn reconnect(&self) -> bool {
+        self.reconnects.fetch_add(1, Ordering::Relaxed);
+        true
     }
 }
