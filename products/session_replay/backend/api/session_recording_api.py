@@ -5,6 +5,7 @@ import json
 import struct
 import asyncio
 import builtins
+from functools import cached_property
 from typing import Any, cast
 from urllib.parse import quote, urlparse
 
@@ -239,10 +240,13 @@ class RecordingPersonField(serializers.Field):
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(source="*", **kwargs)
 
+    @cached_property
+    def _person_serializer(self) -> MinimalPersonSerializer:
+        # A listing renders every row through one bound field, so build the person serializer once per page.
+        return MinimalPersonSerializer(context=self.context)
+
     def to_representation(self, value: Recording) -> dict[str, Any]:
-        return MinimalPersonSerializer(context=self.context).to_representation(
-            _person_for_serializer(value, value.person)
-        )
+        return self._person_serializer.to_representation(_person_for_serializer(value, value.person))
 
 
 class SessionRecordingSerializer(serializers.Serializer):
