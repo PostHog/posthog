@@ -900,17 +900,60 @@ class TestSQLV2Run(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("query_only_key", ["notebook:write", "query:read"], {"tracing"}, 403),
-            ("key_with_tracing", ["notebook:write", "query:read", "tracing:read"], set(), 200),
+            ("query_only_key", ["notebook:write", "query:read"], None, {"tracing"}, 403),
+            ("key_with_tracing", ["notebook:write", "query:read", "tracing:read"], None, set(), 200),
+            (
+                "key_narrowed_after_dispatch",
+                ["notebook:write", "query:read", "tracing:read"],
+                "narrow",
+                {"tracing"},
+                403,
+            ),
+            ("key_deleted_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "delete", None, 403),
+            (
+                "owner_deactivated_after_dispatch",
+                ["notebook:write", "query:read", "tracing:read"],
+                "deactivate",
+                None,
+                403,
+            ),
+            ("key_rolled_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "roll", None, 403),
+            ("key_moved_to_other_org", ["notebook:write", "query:read", "tracing:read"], "other_org", None, 403),
+            ("key_lost_query_read", ["notebook:write", "query:read", "tracing:read"], "drop_query", None, 403),
+            (
+                "org_turned_off_member_keys",
+                ["notebook:write", "query:read", "tracing:read"],
+                "org_bars_keys",
+                None,
+                403,
+            ),
+            ("owner_removed_from_org", ["notebook:write", "query:read", "tracing:read"], "remove_member", None, 403),
+            ("owner_lost_query_access", ["notebook:write", "query:read", "tracing:read"], "revoke_query", None, 403),
+            ("run_deleted", ["notebook:write", "query:read", "tracing:read"], "delete_run", None, 403),
+            (
+                "owner_lost_notebook_edit",
+                ["notebook:write", "query:read", "tracing:read"],
+                "notebook_viewer",
+                None,
+                403,
+            ),
+            (
+                "org_enforced_verified_domains",
+                ["notebook:write", "query:read", "tracing:read"],
+                "enforce_domains",
+                None,
+                403,
+            ),
+            ("org_deactivated", ["notebook:write", "query:read", "tracing:read"], "deactivate_org", None, 403),
         ]
     )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
     @patch("products.notebooks.backend.sql_v2_dispatch.start_sql_v2_run_workflow")
     def test_scoped_key_run_reads_trace_tables_only_with_tracing_read(
-        self, _name, scopes, expected_denied, expected_status, _mock_start, _mock_status
+        self, _name, scopes, key_change, expected_denied, expected_status, _mock_start, _mock_status
     ):
         key = generate_random_token_personal()
-        PersonalAPIKey.objects.create(
+        api_key = PersonalAPIKey.objects.create(
             label="notebook run", user=self.user, secure_value=hash_key_value(key), scopes=scopes
         )
         response = self.client.post(
@@ -930,6 +973,53 @@ class TestSQLV2Run(APIBaseTest):
             read_scopes=[],
         )
         NotebookNodeRun.objects.for_team(self.team.id).filter(id=run_id).update(kernel_runtime_id=runtime.id)
+        # The sandbox holds only the data-plane token, and a session would let middleware answer for a deactivated org.
+        self.client.logout()
+        if key_change == "narrow":
+            api_key.scopes = ["notebook:write", "query:read"]
+            api_key.save(update_fields=["scopes"])
+        elif key_change == "delete":
+            api_key.delete()
+        elif key_change == "deactivate":
+            self.user.is_active = False
+            self.user.save(update_fields=["is_active"])
+        elif key_change == "roll":
+            api_key.last_rolled_at = timezone.now()
+            api_key.save(update_fields=["last_rolled_at"])
+        elif key_change == "other_org":
+            api_key.scoped_organizations = [str(uuid7())]
+            api_key.save(update_fields=["scoped_organizations"])
+        elif key_change == "drop_query":
+            api_key.scopes = ["notebook:write", "tracing:read"]
+            api_key.save(update_fields=["scopes"])
+        elif key_change == "remove_member":
+            self.organization_membership.delete()
+        elif key_change == "revoke_query":
+            _restrict_query_access(self)
+        elif key_change == "delete_run":
+            NotebookNodeRun.objects.for_team(self.team.id).filter(id=response.json()["run_id"]).delete()
+        elif key_change == "notebook_viewer":
+            set_tracing_access(self, "viewer")
+            AccessControl.objects.create(
+                team=self.team, resource="notebook", resource_id=str(self.notebook.id), access_level="viewer"
+            )
+        elif key_change == "deactivate_org":
+            self.organization.is_active = False
+            self.organization.save(update_fields=["is_active"])
+        elif key_change == "enforce_domains":
+            self.organization.enforce_verified_domains = True
+            self.organization.save(update_fields=["enforce_verified_domains"])
+        elif key_change == "org_bars_keys":
+            self.organization.available_product_features = [
+                {
+                    "key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
+                    "name": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
+                }
+            ]
+            self.organization.members_can_use_personal_api_keys = False
+            self.organization.save(update_fields=["available_product_features", "members_can_use_personal_api_keys"])
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save(update_fields=["level"])
         # The sandbox fetches without the key, so the run carries what the key may not read.
         token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, run_id)
         denied_at_enqueue: list[frozenset[str]] = []
@@ -945,7 +1035,7 @@ class TestSQLV2Run(APIBaseTest):
                 content_type="application/json",
                 HTTP_AUTHORIZATION=f"Bearer {token}",
             )
-        self.assertEqual(denied_at_enqueue, [frozenset(expected_denied)])
+        self.assertEqual(denied_at_enqueue, [] if expected_denied is None else [frozenset(expected_denied)])
         status = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
         self.assertEqual(status.status_code, expected_status)
 
@@ -1957,7 +2047,7 @@ class TestSQLV2RunInterrupt(APIBaseTest):
     @patch("products.notebooks.backend.sql_v2.requests.post")
     def test_interrupt_posts_run_scoped_command_to_kernel(self, mock_post):
         mock_post.return_value.status_code = 200
-        mock_post.return_value.json.return_value = {"interrupted": True, "known": True}
+        mock_post.return_value.raw.read.return_value = b'{"interrupted": true, "known": true}'
         runtime = self._create_runtime()
 
         response = self.client.post(self._url(str(self.node_run.id)))
@@ -2020,7 +2110,7 @@ class TestSQLV2RunInterrupt(APIBaseTest):
         # Dispatch may still be in flight (Temporal): nothing was stopped, so the run must
         # not be marked terminal and the client is told to retry.
         mock_post.return_value.status_code = 200
-        mock_post.return_value.json.return_value = {"interrupted": False, "known": False}
+        mock_post.return_value.raw.read.return_value = b'{"interrupted": false, "known": false}'
         self._create_runtime()
 
         response = self.client.post(self._url(str(self.node_run.id)))
@@ -2099,14 +2189,17 @@ class TestSQLV2Activities(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("cell_restricted_key", False, ["tracing"], "viewer", False, False),
-            ("notebook_restricted_key", True, ["tracing"], "viewer", False, False),
-            ("unknown_history", False, None, "viewer", False, False),
-            ("cell_access_revoked", False, ["tracing"], "none", True, False),
-            ("notebook_access_revoked", True, ["tracing"], "none", True, False),
-            ("cell_allowed", False, ["tracing"], "viewer", True, True),
-            ("notebook_allowed", True, ["tracing"], "viewer", True, True),
-            ("clean_kernel", False, [], "viewer", False, True),
+            ("cell_restricted_key", False, ["tracing"], "viewer", False, None, False),
+            ("notebook_restricted_key", True, ["tracing"], "viewer", False, None, False),
+            ("unknown_history", False, None, "viewer", False, None, False),
+            ("cell_access_revoked", False, ["tracing"], "none", True, None, False),
+            ("notebook_access_revoked", True, ["tracing"], "none", True, None, False),
+            ("cell_allowed", False, ["tracing"], "viewer", True, None, True),
+            ("notebook_allowed", True, ["tracing"], "viewer", True, None, True),
+            ("clean_kernel", False, [], "viewer", False, None, True),
+            ("cell_key_narrowed_after_dispatch", False, ["tracing"], "viewer", True, "narrow", False),
+            ("notebook_key_narrowed_after_dispatch", True, ["tracing"], "viewer", True, "narrow", False),
+            ("cell_key_deleted_after_dispatch", False, ["tracing"], "viewer", True, "delete", False),
         ]
     )
     def test_async_dispatch_authorizes_the_cached_kernel(
@@ -2116,6 +2209,7 @@ class TestSQLV2Activities(APIBaseTest):
         read_scopes: list[str] | None,
         access_level: str,
         tracing_scope: bool,
+        key_change: str | None,
         allowed: bool,
     ) -> None:
         self.notebook.content = {
@@ -2138,7 +2232,7 @@ class TestSQLV2Activities(APIBaseTest):
         )
         key = generate_random_token_personal()
         scopes = ["notebook:write", "query:read"] + (["tracing:read"] if tracing_scope else [])
-        PersonalAPIKey.objects.create(
+        api_key = PersonalAPIKey.objects.create(
             label="notebook run", user=self.user, secure_value=hash_key_value(key), scopes=scopes
         )
         queued: list[SQLV2RunInput] = []
@@ -2159,6 +2253,11 @@ class TestSQLV2Activities(APIBaseTest):
                     NotebookRunCellInput(notebook_run_id=response.json()["run_id"], team_id=self.team.id, index=0)
                 )
 
+        if key_change == "narrow":
+            api_key.scopes = ["notebook:write", "query:read"]
+            api_key.save(update_fields=["scopes"])
+        elif key_change == "delete":
+            api_key.delete()
         set_tracing_access(self, access_level)
         with (
             patch(
@@ -2402,10 +2501,19 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 NotebookNodeRun.Status.RUNNING,
             ),
             ("heartbeat_does_not_revive", "heartbeat", NotebookNodeRun.Status.DONE, False, NotebookNodeRun.Status.DONE),
+            # A refused run's heartbeat asks the kernel to stop it and never renews it, so the watchdog frees its slots.
+            (
+                "heartbeat_of_a_refused_run_interrupts_it",
+                "heartbeat",
+                NotebookNodeRun.Status.RUNNING,
+                True,
+                NotebookNodeRun.Status.FAILED,
+                True,
+            ),
         ]
     )
     def test_a_data_plane_request_resets_the_run_watchdog_clock(
-        self, _name, endpoint, initial_status, expect_expired, expected_status
+        self, _name, endpoint, initial_status, expect_expired, expected_status, user_removed=False
     ):
         with time_machine.travel("2026-07-01T00:00:00Z", tick=False), team_scope(self.team.id):
             run = NotebookNodeRun.objects.create(
@@ -2414,13 +2522,19 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 node_id="n1",
                 node_type=NotebookNodeRun.NodeType.PYTHON,
                 status=initial_status,
+                user=self.user if user_removed else None,
             )
+        if user_removed:
+            self.organization_membership.delete()
+            self.client.logout()
         token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, str(run.id))
         if endpoint == "query":
             self.assertEqual(self._post({"query": "select 1"}, token=token).status_code, 202)
         else:
-            response = self.client.post("/api/notebooks/sandbox/heartbeat/", HTTP_AUTHORIZATION=f"Bearer {token}")
+            with patch("products.notebooks.backend.sql_v2_data_plane.interrupt_sql_v2_run") as interrupt:
+                response = self.client.post("/api/notebooks/sandbox/heartbeat/", HTTP_AUTHORIZATION=f"Bearer {token}")
             self.assertEqual(response.status_code, 204)
+            self.assertEqual([c.args[2].id for c in interrupt.call_args_list], [run.id] if user_removed else [])
 
         from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run
 

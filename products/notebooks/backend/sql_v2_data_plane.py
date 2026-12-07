@@ -22,6 +22,7 @@ from typing import Any
 
 from django.conf import settings
 from django.core import signing
+from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, JsonResponse
 
 import structlog
@@ -43,11 +44,13 @@ from posthog.models import Team, User
 from posthog.query_status_access import assert_read_scopes_readable, read_scopes_from_labels
 
 from products.notebooks.backend import frame_store
-from products.notebooks.backend.models import Notebook
+from products.notebooks.backend.models import Notebook, NotebookNodeRun
 from products.notebooks.backend.sql_v2 import (
     DELIVERY_INLINE,
     DELIVERY_OBJECT_RELAY,
     DataPlaneClaims,
+    SQLV2KernelNotRunning,
+    interrupt_sql_v2_run,
     is_frame_store_ch_writes_enabled,
     is_frame_store_enabled,
     verify_data_plane_token,
@@ -108,8 +111,41 @@ def record_sandbox_heartbeat(token: str) -> bool:
     # A cell that computes without reading data makes no data-plane fetches, so without this
     # its only sign of life would be the final callback, and the watchdog would fail it first.
     if claims.run_id:
+        try:
+            run_credential_denied_scopes(claims.team_id, claims.run_id)
+        except PermissionDenied:
+            # A refused run is never renewed, so the watchdog fails it and frees its slots even if the cell
+            # ignores the interrupt; it can't read data meanwhile.
+            _interrupt_refused_run(claims.team_id, claims.run_id)
+            return True
         touch_run_progress(claims.team_id, claims.notebook_short_id, claims.run_id)
     return True
+
+
+_REFUSED_RUN_INTERRUPT_TTL_SECONDS = 60
+
+
+def _interrupt_refused_run(team_id: int, run_id: str) -> None:
+    """Ask the kernel to stop a refused run, at most once a minute however many heartbeats arrive."""
+    claim = f"notebook_refused_run_interrupt:{team_id}:{run_id}"
+    if cache.add(claim, 1, timeout=_REFUSED_RUN_INTERRUPT_TTL_SECONDS):
+        _send_refused_run_interrupt(team_id, run_id)
+
+
+def _send_refused_run_interrupt(team_id: int, run_id: str) -> bool:
+    run = (
+        NotebookNodeRun.objects.for_team(team_id)
+        .filter(id=run_id, status=NotebookNodeRun.Status.RUNNING)
+        .select_related("notebook", "user")
+        .first()
+    )
+    if run is None or run.node_type == NotebookNodeRun.NodeType.HOGQL:
+        return False
+    try:
+        return bool(interrupt_sql_v2_run(run.notebook, run.user, run))
+    except SQLV2KernelNotRunning:
+        logger.warning("notebook_refused_run_interrupt_unreachable", run_id=run_id, team_id=team_id)
+        return False
 
 
 def _verify_request_token(request: HttpRequest) -> DataPlaneClaims | JsonResponse:
@@ -165,6 +201,12 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
     if not Notebook.objects.filter(team_id=claims.team_id, short_id=claims.notebook_short_id).exists():
         return JsonResponse({"error": "Notebook not found"}, status=404)
 
+    # Before the progress write, so a refused run doesn't keep its watchdog clock and slots alive.
+    try:
+        denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
+    except PermissionDenied as error:
+        return JsonResponse({"error": str(error.detail)}, status=403)
+
     # This request is the kernel's only observable sign of life during a run, so it resets the
     # run's watchdog clock. A python cell materializes one input per upstream node, one after
     # another, and without this the watchdog would count that whole sequence against a single
@@ -182,7 +224,6 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
         return JsonResponse({"error": str(exc)}, status=400)
 
     bounded = apply_page_bounds(data["query"], limit=data["limit"], offset=data["offset"])
-    denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
 
     if data["delivery"] == "object":
         # The `notebooks-frame-store` flag carries the rollout on its own; the only other
@@ -283,6 +324,12 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
         return claims
 
     try:
+        # Before the status is read, so a revoked run learns nothing, not even whether its query is still running.
+        denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
+    except PermissionDenied as error:
+        return JsonResponse({"error": str(error.detail)}, status=403)
+
+    try:
         status = get_query_status(team_id=claims.team_id, query_id=query_id)
     except QueryNotFoundError:
         return JsonResponse({"error": "Query not found or expired"}, status=404)
@@ -302,7 +349,7 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
         user = User.objects.filter(id=claims.user_id).first() if claims.user_id else None
         try:
             assert_read_scopes_readable(read_scopes, Team.objects.get(id=claims.team_id), user)
-            if not read_scopes.isdisjoint(run_credential_denied_scopes(claims.team_id, claims.run_id)):
+            if not read_scopes.isdisjoint(denied_scopes):
                 raise PermissionDenied("The credential that started this run can't read this data.")
         except PermissionDenied as error:
             return JsonResponse({"error": str(error.detail)}, status=403)

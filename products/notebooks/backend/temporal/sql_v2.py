@@ -30,8 +30,8 @@ from products.notebooks.backend.sql_v2_runs import (
     expire_stale_kernel_run,
     finish_node_run,
     kernel_read_scopes,
+    run_credential_denied_scopes,
     seconds_until_kernel_run_is_stale,
-    stored_credential_denied_scopes,
 )
 
 # Margin on top of the run budget before the workflow applies the watchdog. The budget is
@@ -67,6 +67,10 @@ class KernelHoldsDeniedData(Exception):
     pass
 
 
+class RunCredentialRefused(Exception):
+    pass
+
+
 @activity.defn(name="notebook-sandbox-cmd-dispatch")
 def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
     notebook, user = _load_notebook_and_user(input.team_id, input.notebook_short_id, input.user_id)
@@ -89,7 +93,11 @@ def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
             assert_read_scopes_readable(read_scopes, notebook.team, user)
         except PermissionDenied:
             raise KernelHoldsDeniedData("This notebook's kernel holds data you don't have access to.")
-        if not set(read_scopes).isdisjoint(stored_credential_denied_scopes(run.credential_denied_scopes)):
+        try:
+            denied_scopes = run_credential_denied_scopes(input.team_id, str(run.id))
+        except PermissionDenied as err:
+            raise RunCredentialRefused(str(err.detail)) from err
+        if not set(read_scopes).isdisjoint(denied_scopes):
             raise KernelHoldsDeniedData("This notebook's kernel holds data this API key can't read.")
 
     def dispatch() -> None:
@@ -117,6 +125,8 @@ def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
             dispatch()
     except KernelHoldsDeniedData as err:
         finish_node_run(run, NotebookNodeRun.Status.FAILED, error=f"{err} Restart the kernel to run this cell.")
+    except RunCredentialRefused as err:
+        finish_node_run(run, NotebookNodeRun.Status.FAILED, error=str(err))
 
 
 @activity.defn(name="notebook-sandbox-cmd-mark-failed")
