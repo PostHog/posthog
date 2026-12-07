@@ -449,12 +449,30 @@ def fill_named_variables(sql: str, named: dict[str, Any]) -> tuple[str, dict[str
 MAX_VARIABLE_VALUES = 20
 
 
-def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Optional[str | list[str]]:
-    """One value is a string and several, All over a fixed list, or any pick of a multiselect variable, are a list. All
+# A decimal, with the exponent JavaScript prints for a very small or large number. `int` and `float` also parse `007`,
+# `1_000`, ` 10`, `nan` and digits from other scripts. The digit caps keep a whole number inside Int64.
+_PLAIN_NUMBER = re.compile(r"-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,18})?(e[+-]?[0-9]{1,2})?", re.ASCII)
+
+
+def _typed_value(name: str, text: str, value_type: Any) -> str | int | float | bool:
+    """A filter sends text, so a variable whose `type` says number or boolean is bound as that, not as a string."""
+    if value_type == "number":
+        if not _PLAIN_NUMBER.fullmatch(text):
+            raise InvalidTarget(f"The SQL variable {name} needs a number, such as 10 or 2.5.")
+        return float(text) if "." in text or "e" in text else int(text)
+    if value_type == "boolean":
+        if text.lower() not in ("true", "false"):
+            raise InvalidTarget(f"The SQL variable {name} needs true or false.")
+        return text.lower() == "true"
+    return text
+
+
+def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Any:
+    """One value is a scalar and several, All over a fixed list, or any pick of a multiselect variable, are a list. All
     with no options can't be sent, because the options come from a query the backend doesn't run."""
     if not picked:
         return None
-    options = [str(value) for value in picked["values"]]
+    options = [_typed_value(name, str(value), picked.get("type")) for value in picked["values"]]
     if picked.get("all") and not options:
         raise InvalidTarget(
             f"All isn't supported for the SQL variable {name}, because its options come from a query. Pick values instead."
@@ -467,8 +485,11 @@ def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Optional[str |
 
 
 def _metrics_variables(named: dict[str, Any]) -> dict[str, Any]:
-    # `multi` only tells SQL to keep a list; a metrics query rejects keys it doesn't know.
-    return {name: {key: value for key, value in picked.items() if key != "multi"} for name, picked in named.items()}
+    # `multi` and `type` only tell SQL how to bind a pick; a metrics query rejects keys it doesn't know.
+    return {
+        name: {key: value for key, value in picked.items() if key not in ("multi", "type")}
+        for name, picked in named.items()
+    }
 
 
 def named_variables(variables: Optional[dict[str, Any]]) -> dict[str, Any]:

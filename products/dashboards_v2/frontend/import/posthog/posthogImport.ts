@@ -322,7 +322,10 @@ function variableSource(
     values: string[]
 ): Partial<VariableFilterConfig> {
     if (definition?.type === 'Boolean') {
-        return { source: 'custom', options: ['true', 'false'] }
+        return { source: 'custom', options: ['true', 'false'], valueType: 'boolean' }
+    }
+    if (definition?.type === 'Number') {
+        return { valueType: 'number' }
     }
     if (definition?.type !== 'List') {
         return {}

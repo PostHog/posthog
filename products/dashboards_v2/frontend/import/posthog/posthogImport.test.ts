@@ -179,13 +179,19 @@ describe('importPostHog', () => {
             'a number the dashboard sets',
             { variables: set(10), tiles: [] },
             definition({ type: 'Number', default_value: 1 }),
-            { name: 'v', source: 'textbox', default: { values: ['10'] } },
+            { name: 'v', source: 'textbox', valueType: 'number', default: { values: ['10'] } },
         ],
         [
             'a boolean as a true or false list',
             { variables: set(true), tiles: [] },
             definition({ type: 'Boolean' }),
-            { name: 'v', source: 'custom', options: ['true', 'false'], default: { values: ['true'] } },
+            {
+                name: 'v',
+                source: 'custom',
+                options: ['true', 'false'],
+                valueType: 'boolean',
+                default: { values: ['true'] },
+            },
         ],
         [
             'a multiselect list with its options',
@@ -281,7 +287,7 @@ describe('importPostHog', () => {
         const { dashboard: board } = importPostHog({ variables: set(true), tiles: [] }, [
             definition({ id: 'recreated', type: 'Boolean' }),
         ])
-        expect(board.filters?.[1].config).toMatchObject({ source: 'custom', options: ['true', 'false'] })
+        expect(board.filters?.[1].config).toMatchObject({ source: 'custom', valueType: 'boolean' })
     })
 
     it('keeps a SQL variable the project no longer has as a text filter at its saved value', () => {

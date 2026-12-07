@@ -84,6 +84,7 @@ export function VariableEditor({
             ...(choosable && multi ? { multi: true } : {}),
             ...(choosable && includeAll ? { includeAll: true } : {}),
             ...(config.default ? { default: config.default } : {}),
+            ...(config.valueType ? { valueType: config.valueType } : {}),
         }
         onSave({ label: label.trim() || name, config: next })
     }

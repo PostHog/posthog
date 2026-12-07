@@ -41,7 +41,7 @@ A breakdown splits a chart into one series per value of a property. It is a filt
 
 A variable is a kind of filter (`filters/variable/`) whose value goes into a query's text, where other filters narrow its rows.
 
-- The document saves its definition in `config`: `name`, `source` (`custom`, `textbox`, `interval` or `query`), and `options`, `query`, `multi` and `includeAll` as the source needs. A viewer picks `{ values, all? }`.
+- The document saves its definition in `config`: `name`, `source` (`custom`, `textbox`, `interval` or `query`), and `options`, `query`, `multi` and `includeAll` as the source needs. `valueType` (`number` or `boolean`) makes SQL bind a pick as that type rather than text. A viewer picks `{ values, all? }`.
 - Queries refer to it by `name`: `$name` in PromQL, `{variables.name}` in HogQL, which is a SQL variable's `code_name`.
 - `createVariableFilter({ loadOptions })` makes the kind. `loadOptions` runs a `query` variable's options query in the host's language. Left out, the editor doesn't offer `query`.
 - The kind has an `Editor`, so an editor adds a variable from the add menu and changes it from its pill (the `updateFilter` edit). Any kind can offer an `Editor` the same way.
@@ -50,7 +50,7 @@ A variable is a kind of filter (`filters/variable/`) whose value goes into a que
 - All over a fixed list sends every option, because SQL can't match everything.
 - `config.default` is the value until a viewer picks one, through the spec's `defaultValue`. Any kind can set a default the same way.
 - The Grafana importer turns custom, interval, text box and query variables into variable filters with their saved value as the default, and leaves `$name` in PromQL. LogQL and constants still get the saved value written in.
-- The PostHog importer turns each SQL variable the v1 dashboard sets, or a tile's query names, into a variable filter: a List keeps its options or options query, a Boolean becomes a `true`/`false` list, and the rest are text boxes. The default is the dashboard's value, or else the value its tiles were saved with. A filter sends its pick as text, so a Number or Boolean SQL variable gets a string.
+- The PostHog importer turns each SQL variable the v1 dashboard sets, or a tile's query names, into a variable filter: a List keeps its options or options query, a Boolean becomes a `true`/`false` list, and the rest are text boxes. The default is the dashboard's value, or else the value its tiles were saved with. A Number or Boolean variable gets a `valueType`, which the batch endpoint uses to bind a pick as a number or a boolean.
 
 ## Presets
 
