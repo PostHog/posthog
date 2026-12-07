@@ -29,6 +29,51 @@ describe('BIPivotTable', () => {
         jest.restoreAllMocks()
     })
 
+    it.each(['rows', 'columns'] as const)('applies saved collapsed groups with measures on %s', (shelf) => {
+        jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+        jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800)
+        const config: BIConfig = {
+            ...DEFAULT_BI_CONFIG,
+            chartType: ChartDisplayType.TwoDimensionalHeatmap,
+            rows: [field('region'), field('city')],
+            columns: [field('year'), field('quarter')],
+            values: [{ field: field('amount'), aggregation: 'sum', shelf }],
+            pivotInitialState: 'collapsed',
+        }
+        const props = {
+            config,
+            columns: ['bi_rows', 'bi_columns', 'sum_amount'],
+            results: [
+                [JSON.stringify(['East', 'City']), JSON.stringify(['2026', 'Q1']), 12],
+                [JSON.stringify(['East', 'Total']), JSON.stringify(['2026', 'Q1']), 12],
+                [JSON.stringify(['East', 'City']), JSON.stringify(['2026', 'Total']), 12],
+                [JSON.stringify(['East', 'Total']), JSON.stringify(['2026', 'Total']), 12],
+            ],
+        }
+        const { rerender, unmount } = render(<BIPivotTable {...props} results={[]} />)
+        rerender(<BIPivotTable {...props} />)
+        expect(screen.getByLabelText('Expand East')).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.getByLabelText('Expand 2026')).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByText('City')).not.toBeInTheDocument()
+        expect(screen.queryByText('Q1')).not.toBeInTheDocument()
+        expect(screen.getByText('12')).toBeVisible()
+        fireEvent.click(screen.getByLabelText('Expand East'))
+        fireEvent.click(screen.getByLabelText('Expand 2026'))
+        expect(screen.getByText('City')).toBeVisible()
+        expect(screen.getByText('Q1')).toBeVisible()
+        rerender(<BIPivotTable {...props} results={[...props.results]} />)
+        expect(screen.getByText('City')).toBeVisible()
+        expect(screen.getByText('Q1')).toBeVisible()
+        fireEvent.click(screen.getByLabelText('Collapse East'))
+        rerender(<BIPivotTable {...props} config={{ ...config, pivotInitialState: 'expanded' }} />)
+        expect(screen.getByText('City')).toBeVisible()
+        expect(screen.getByText('Q1')).toBeVisible()
+        unmount()
+        render(<BIPivotTable {...props} />)
+        expect(screen.queryByText('City')).not.toBeInTheDocument()
+        expect(screen.queryByText('Q1')).not.toBeInTheDocument()
+    })
+
     it.each(['rows', 'columns'] as const)(
         'places measures on %s without row dimensions and preserves drill-down',
         (shelf) => {

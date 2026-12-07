@@ -4,12 +4,20 @@ import { IconChevronDown, IconChevronRight } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonTable } from '@posthog/lemon-ui'
 
 import { getContrastingTextClass } from '~/queries/nodes/DataVisualization/colorUtils'
+import { estimateColumnWidths } from '~/queries/nodes/DataVisualization/Components/Table'
 import { BIConfig } from '~/queries/schema/schema-business-intelligence'
 import { ChartSettings } from '~/queries/schema/schema-general'
 
 import { captureBIWorksheetAction } from './biEditorAnalytics'
 import { getBIFieldPillLabel } from './biEditorTypes'
-import { biPivotCellKey, biPivotKey, BIPivotMember, buildBIPivotModel, visibleBIPivotMembers } from './biPivot'
+import {
+    biPivotCellKey,
+    biPivotKey,
+    BIPivotMember,
+    buildBIPivotModel,
+    getBIPivotCollapsedKeys,
+    visibleBIPivotMembers,
+} from './biPivot'
 import { formatBIMeasure, getBIResultMeasures } from './biResultPresentation'
 
 // Virtualization still needs a full-size scroll area, which browsers cap even with only a few cells mounted.
@@ -41,9 +49,30 @@ export function BIPivotTable({
     chartSettings?: ChartSettings
     onInspect?: (record: Record<string, unknown>) => void
 }): JSX.Element {
-    const [collapsedRows, setCollapsedRows] = useState<Set<string>>(new Set())
-    const [collapsedColumns, setCollapsedColumns] = useState<Set<string>>(new Set())
+    const expansionScope = JSON.stringify([
+        config.pivotInitialState ?? 'expanded',
+        config.rows.map((field) => [field.id, field.expression]),
+        config.columns.map((field) => [field.id, field.expression]),
+    ])
+    const [expansion, setExpansion] = useState<{
+        scope: string
+        rows: Record<string, boolean>
+        columns: Record<string, boolean>
+    }>({ scope: expansionScope, rows: {}, columns: {} })
+    if (expansion.scope !== expansionScope) {
+        setExpansion({ scope: expansionScope, rows: {}, columns: {} })
+    }
+    const expandedRows = expansion.scope === expansionScope ? expansion.rows : undefined
+    const expandedColumns = expansion.scope === expansionScope ? expansion.columns : undefined
     const model = useMemo(() => buildBIPivotModel(config, columns, results), [config, columns, results])
+    const collapsedRows = useMemo(
+        () => getBIPivotCollapsedKeys(model.rows, config.pivotInitialState, expandedRows),
+        [model.rows, config.pivotInitialState, expandedRows]
+    )
+    const collapsedColumns = useMemo(
+        () => getBIPivotCollapsedKeys(model.columns, config.pivotInitialState, expandedColumns),
+        [model.columns, config.pivotInitialState, expandedColumns]
+    )
     const columnMembers = useMemo(
         () => new Map(visibleBIPivotMembers(model.columns, new Set(), true).map((member) => [member.key, member])),
         [model.columns]
@@ -53,7 +82,10 @@ export function BIPivotTable({
     const mixedMeasureShelves = !measuresOnRows && config.values.some((value) => value.shelf !== 'columns')
     const measuresPerColumn = measuresOnRows ? 1 : measures.length
     const rows = useMemo(() => visibleBIPivotMembers(model.rows, collapsedRows, true), [model.rows, collapsedRows])
-    const visibleColumns = visibleBIPivotMembers(model.columns, collapsedColumns, !!config.totals?.subtotals)
+    const visibleColumns = useMemo(
+        () => visibleBIPivotMembers(model.columns, collapsedColumns, !!config.totals?.subtotals),
+        [model.columns, collapsedColumns, config.totals?.subtotals]
+    )
     const exceedsRowLimit = rows.length * (measuresOnRows ? measures.length : 1) > MAX_PIVOT_ROWS
     const exceedsColumnLimit = visibleColumns.length * measuresPerColumn > MAX_PIVOT_MEASURE_COLUMNS
     const tableRows = useMemo<BIPivotTableRow[]>(
@@ -67,6 +99,49 @@ export function BIPivotTable({
                   ),
         [rows, measures, measuresOnRows, exceedsRowLimit, exceedsColumnLimit]
     )
+    const rowTitle = [...config.rows.map(getBIFieldPillLabel), ...(measuresOnRows ? ['Measure'] : [])].join(' / ')
+    const virtualizeColumns = visibleColumns.length * measuresPerColumn > 50
+    const columnWidths = useMemo(() => {
+        if (exceedsRowLimit || exceedsColumnLimit) {
+            return []
+        }
+        const titles = [
+            rowTitle,
+            ...(virtualizeColumns
+                ? []
+                : visibleColumns.flatMap((column) =>
+                      (measuresOnRows ? [undefined] : measures).map((measure) =>
+                          [column.label, measure?.label].filter(Boolean).join(' / ')
+                      )
+                  )),
+        ]
+        // Sample the result, not mounted cells, so scrolling cannot change the layout.
+        return estimateColumnWidths(titles, tableRows.length, (rowIndex, columnIndex) => {
+            const row = tableRows[rowIndex]
+            let label: string
+            if (columnIndex === 0) {
+                const indentation = '  '.repeat(Math.max(0, row.member.path.length - 1))
+                label = `${indentation}${row.member.children.length ? '   ' : ''}${row.member.label}${row.measure ? ` ${row.measure.label}` : ''}`
+            } else {
+                const column = visibleColumns[Math.floor((columnIndex - 1) / measuresPerColumn)]
+                const measure = row.measure ?? measures[(columnIndex - 1) % measuresPerColumn]
+                const record = model.cells.get(biPivotCellKey(row.member.path, column.path))
+                label = formatBIMeasure(record?.[measure.column], measure.settings)
+            }
+            return { value: label, formattedValue: label, type: 'STRING' }
+        })
+    }, [
+        rowTitle,
+        virtualizeColumns,
+        visibleColumns,
+        measuresOnRows,
+        measures,
+        measuresPerColumn,
+        tableRows,
+        model.cells,
+        exceedsRowLimit,
+        exceedsColumnLimit,
+    ])
     if (exceedsRowLimit) {
         return (
             <LemonBanner type="info">
@@ -82,16 +157,15 @@ export function BIPivotTable({
         )
     }
     const toggle = (member: BIPivotMember, side: 'rows' | 'columns'): void => {
-        const setter = side === 'rows' ? setCollapsedRows : setCollapsedColumns
-        setter((current) => {
-            const next = new Set(current)
-            next.has(member.key) ? next.delete(member.key) : next.add(member.key)
-            return next
+        const expanded = (side === 'rows' ? collapsedRows : collapsedColumns).has(member.key)
+        setExpansion((current) => {
+            const state = current?.scope === expansionScope ? current : { scope: expansionScope, rows: {}, columns: {} }
+            return { ...state, [side]: { ...state[side], [member.key]: expanded } }
         })
         captureBIWorksheetAction('pivot_hierarchy_toggled', config, {
             hierarchy_axis: side,
             hierarchy_depth: member.path.length,
-            expanded: (side === 'rows' ? collapsedRows : collapsedColumns).has(member.key),
+            expanded,
         })
     }
     const header = (member: BIPivotMember, side: 'rows' | 'columns'): JSX.Element => {
@@ -100,6 +174,8 @@ export function BIPivotTable({
             <LemonButton
                 size="xsmall"
                 type="tertiary"
+                className="min-w-0"
+                tooltip={member.label}
                 icon={collapsed ? <IconChevronRight /> : <IconChevronDown />}
                 aria-expanded={!collapsed}
                 aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${member.label}`}
@@ -109,7 +185,9 @@ export function BIPivotTable({
                 {member.label}
             </LemonButton>
         ) : (
-            <span>{member.label}</span>
+            <span className="truncate" title={member.label}>
+                {member.label}
+            </span>
         )
     }
     const headerRows = Array.from({ length: config.columns.length }, (_, depth) => {
@@ -161,7 +239,14 @@ export function BIPivotTable({
                 embedded={embedded}
                 allowContentScroll
                 virtualized
-                virtualizedColumnWidth={visibleColumns.length * measuresPerColumn > 50 ? 192 : undefined}
+                virtualizedColumnWidth={virtualizeColumns ? 192 : undefined}
+                tableLayout="fixed"
+                tableStyle={
+                    virtualizeColumns
+                        ? undefined
+                        : { minWidth: columnWidths.reduce((total, width) => total + width, 0) }
+                }
+                stickyHeader
                 rowKey="key"
                 dataSource={tableRows}
                 useURLForSorting={false}
@@ -172,21 +257,24 @@ export function BIPivotTable({
                 columns={[
                     {
                         key: 'rows',
-                        title: [...config.rows.map(getBIFieldPillLabel), ...(measuresOnRows ? ['Measure'] : [])].join(
-                            ' / '
-                        ),
+                        title: rowTitle,
+                        width: columnWidths[0],
                         render: (_, { member, measure }) => (
-                            <div className="flex items-center gap-1 whitespace-nowrap">
+                            <div className="flex min-w-0 items-center gap-1 whitespace-nowrap">
                                 {member.path.slice(1).map((_, index) => (
                                     <span key={index} className="w-3 shrink-0" />
                                 ))}
                                 {header(member, 'rows')}
-                                {measure && <span>{measure.label}</span>}
+                                {measure && (
+                                    <span className="truncate" title={measure.label}>
+                                        {measure.label}
+                                    </span>
+                                )}
                             </div>
                         ),
                     },
-                    ...visibleColumns.flatMap((column) =>
-                        (measuresOnRows ? [undefined] : measures).map((columnMeasure) => {
+                    ...visibleColumns.flatMap((column, columnIndex) =>
+                        (measuresOnRows ? [undefined] : measures).map((columnMeasure, measureIndex) => {
                             let cachedRow: BIPivotTableRow | undefined
                             let background: string | undefined
                             const getBackground = (row: BIPivotTableRow): string | undefined => {
@@ -206,6 +294,9 @@ export function BIPivotTable({
                             return {
                                 key: `${column.key}:${columnMeasure?.column ?? 'values'}`,
                                 title: columnMeasure?.label ?? '',
+                                width: virtualizeColumns
+                                    ? undefined
+                                    : columnWidths[1 + columnIndex * measuresPerColumn + measureIndex],
                                 align: 'right' as const,
                                 style: (_: unknown, row: BIPivotTableRow) => ({ backgroundColor: getBackground(row) }),
                                 className: (_: unknown, row: BIPivotTableRow) => {

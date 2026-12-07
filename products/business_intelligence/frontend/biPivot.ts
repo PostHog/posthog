@@ -112,3 +112,23 @@ export function visibleBIPivotMembers(
         ]
     })
 }
+
+export function getBIPivotCollapsedKeys(
+    members: BIPivotMember[],
+    initialState: BIConfig['pivotInitialState'],
+    expanded: Record<string, boolean> = {}
+): Set<string> {
+    const collapsed = new Set<string>()
+    const visit = (members: BIPivotMember[]): void => {
+        for (const member of members) {
+            if (member.children.length) {
+                if (!(expanded[member.key] ?? initialState !== 'collapsed')) {
+                    collapsed.add(member.key)
+                }
+                visit(member.children)
+            }
+        }
+    }
+    visit(members)
+    return collapsed
+}
