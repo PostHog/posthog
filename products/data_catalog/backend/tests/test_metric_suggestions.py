@@ -429,7 +429,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
         }
         store_suggestions(self.team.id, drafts, list(proposals), samples)
 
-    def _deny_query_access(self, resource: str = "query") -> None:
+    def _deny_query_access(self, resource: str = "query", team_id: int | None = None) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -437,7 +437,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save(update_fields=["level"])
         create_access_control(
-            team_id=self.team.id,
+            team_id=team_id or self.team.id,
             resource=resource,
             access_level="none",
             organization_member_id=self.organization_membership.id,
@@ -814,11 +814,32 @@ class TestMetricSuggestionAPI(APIBaseTest):
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
         assert self.temporal.start_workflow.await_count == 0
 
-    def test_a_person_without_query_access_sees_no_suggestions(self) -> None:
+    @parameterized.expand([("in_the_project",), ("in_another_environment",), ("a_key_for_one_environment",)])
+    def test_a_person_without_query_access_in_every_environment_sees_no_suggestions(self, case: str) -> None:
+        environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
         self._store(_proposal("paidRevenue"))
-        self._deny_query_access()
+        url = self.url
+        headers: dict[str, Any] = {}
+        if case == "in_the_project":
+            self._deny_query_access()
+        elif case == "in_another_environment":
+            self._deny_query_access(team_id=environment.id)
+        else:
+            raw_key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="k",
+                user=self.user,
+                secure_value=hash_key_value(raw_key),
+                scopes=["data_catalog:read", "query:read"],
+                scoped_teams=[environment.id],
+            )
+            self.client.logout()
+            url, headers = (
+                f"/api/projects/{environment.id}/data_catalog/metric_suggestions/",
+                {"HTTP_AUTHORIZATION": f"Bearer {raw_key}"},
+            )
 
         with patch(_UI_FLAG, return_value=True):
-            listed = self.client.get(self.url)
+            listed = self.client.get(url, **headers)
 
         assert listed.json() == {"enabled": True, "results": []}

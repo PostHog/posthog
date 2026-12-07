@@ -776,6 +776,16 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             subject=request_subject(request),
         )
 
+    def _may_query_every_environment(self, request: Request) -> bool:
+        """The list holds drafts from the queries of every environment of the project, so the person needs query access,
+        and the token needs reach, in each of them. The permission classes checked only the environment in the URL."""
+        main_id = self.team.parent_team_id or self.team.pk
+        environment_ids = Team.objects.filter(Q(id=main_id) | Q(parent_team_id=main_id)).values_list("id", flat=True)
+        return all(
+            credential_admits_team(request, team_id, self.team.organization_id) and self._may_query(request, team_id)
+            for team_id in environment_ids
+        )
+
     def _may_refresh_main_environment(self, request: Request) -> bool:
         """A run replaces the suggestions of the project's main environment, so a start from another environment needs
         the same access in the main environment. AccessControlPermission checked only the environment in the URL."""
@@ -799,7 +809,7 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if not api.proposed_metrics_enabled(user, self.team):
             return Response(MetricSuggestionListSerializer({"enabled": False, "results": []}).data)
         # A person without query access sees no suggestions, so the list stays on and holds none.
-        if not self._may_query(request):
+        if not self._may_query_every_environment(request):
             return Response(MetricSuggestionListSerializer({"enabled": True, "results": []}).data)
         suggestions = api.metric_suggestions_for_reader(
             self.team_id,
