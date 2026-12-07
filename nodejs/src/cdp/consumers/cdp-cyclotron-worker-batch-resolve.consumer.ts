@@ -112,7 +112,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
     }
 
     private realtimeCohortAudience: RealtimeCohortAudienceService
-    private seal: (invocation: CyclotronJobInvocationHogFlow) => CyclotronJobInvocationHogFlow
+    private seal: ReturnType<typeof createInvocationSanitizer>['seal']
 
     public override async start(): Promise<void> {
         await super.start()

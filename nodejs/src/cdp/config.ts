@@ -57,7 +57,7 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: CyclotronJobQueueSource
     CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: string
     // Keys for sealed job state only, kept apart from ENCRYPTION_SALT_KEYS. Comma-separated, newest first. Whenever a key
-    // is set, transactional sends are sealed, and so is a webhook run with a sensitive step while it is on the intake topic.
+    // is set, transactional sends and runs with a sensitive step are sealed on every write to Kafka or Postgres.
     CDP_SEALED_STATE_KEYS: string
 
     CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: string
