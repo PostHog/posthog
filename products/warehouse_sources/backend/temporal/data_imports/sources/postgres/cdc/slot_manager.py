@@ -343,14 +343,18 @@ def get_visible_wal_lsn(conn: psycopg.Connection, *, timeout: float = VISIBLE_WA
 
 
 def get_slot_lag_bytes(conn: psycopg.Connection, slot_name: str) -> int | None:
-    """Get the WAL lag in bytes for a replication slot.
+    """Get the WAL in bytes that a replication slot holds back.
 
     Returns None if the slot doesn't exist or has no confirmed_flush_lsn.
     """
+    # Postgres applies max_slot_wal_keep_size to restart_lsn, which an open transaction holds behind
+    # confirmed_flush_lsn, so the older of the two measures how close the slot is to invalidation.
+    # LEAST skips a NULL restart_lsn, which an invalidated slot has.
     with conn.cursor() as cur:
         cur.execute(
             sql.SQL(
-                "SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn)::bigint "
+                "SELECT CASE WHEN confirmed_flush_lsn IS NOT NULL THEN "
+                "pg_wal_lsn_diff(pg_current_wal_lsn(), LEAST(restart_lsn, confirmed_flush_lsn))::bigint END "
                 "FROM pg_replication_slots WHERE slot_name = {}"
             ).format(sql.Literal(slot_name))
         )

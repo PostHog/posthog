@@ -20,6 +20,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.c
     cdc_pg_connection,
     get_max_slot_wal_keep_size_mb,
     get_publication_tables,
+    get_slot_lag_bytes,
     get_visible_wal_lsn,
     is_slot_invalidation_error,
     remove_table_from_publication,
@@ -132,6 +133,31 @@ class TestGetMaxSlotWalKeepSizeMb:
         cursor.fetchone.return_value = row
 
         assert get_max_slot_wal_keep_size_mb(conn) == expected
+
+
+class TestGetSlotLagBytes:
+    @parameterized.expand(
+        [
+            ("held_wal", (3_221_225_472,), 3_221_225_472),
+            ("no_confirmed_position", (None,), None),
+            ("missing_slot", None, None),
+        ]
+    )
+    def test_parsing(self, _name, row, expected):
+        conn, cursor = _mock_conn()
+        cursor.fetchone.return_value = row
+
+        assert get_slot_lag_bytes(conn, "slot") == expected
+
+    def test_measures_from_restart_lsn(self):
+        # CI has no logical-replication Postgres, so the query text is all this level can check.
+        conn, cursor = _mock_conn()
+        cursor.fetchone.return_value = (0,)
+
+        get_slot_lag_bytes(conn, "slot")
+
+        sql_str = str(cursor.execute.call_args[0][0])
+        assert "LEAST(restart_lsn, confirmed_flush_lsn)" in sql_str
 
 
 @pytest.mark.django_db
