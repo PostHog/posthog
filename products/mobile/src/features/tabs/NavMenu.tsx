@@ -1,12 +1,12 @@
 import { type ComponentType, type ReactElement, type ReactNode, useEffect, useState } from 'react'
-import { ScrollView, type StyleProp, StyleSheet, Text, View, type ViewStyle } from 'react-native'
+import { ScrollView, type StyleProp, Text, View, type ViewStyle } from 'react-native'
 import { useAuthStore } from '@/auth/authStore'
 import { ProjectSheet } from '@/features/projects/ProjectSheet'
 import { InternalUsersToggle } from '@/features/settings/InternalUsersToggle'
 import type { PostHogStatus } from '@/features/status/usePostHogStatus'
 import { track } from '@/lib/analytics'
 import { FloatingCard } from '@/ui/FloatingCard'
-import { GlassSurface } from '@/ui/GlassSurface'
+import { GlassBackdrop } from '@/ui/GlassSurface'
 import { ChevronUpDownIcon } from '@/ui/icons/ChevronUpDownIcon'
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
 import { GlobeIcon } from '@/ui/icons/GlobeIcon'
@@ -104,11 +104,7 @@ function useMenuLook(glass: boolean): MenuLook {
         card: [styles.card, styles.glassCard],
         initialScale: 0.45,
         scrimColor: 'transparent',
-        surface: (
-            <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-                <GlassSurface variant="thick" radius={28} style={StyleSheet.absoluteFill} blurTarget={blurTarget} />
-            </View>
-        ),
+        surface: <GlassBackdrop variant="thick" radius={28} blurTarget={blurTarget} />,
         header: [styles.header, styles.glassRow],
         row: [styles.row, styles.glassRow],
         divider: [styles.divider, styles.glassDivider],
@@ -237,6 +233,7 @@ export function NavMenu({
                 testID="nav-menu"
                 style={[look.card, cardStyle]}
                 surface={look.surface}
+                glass={glass}
             >
                 <ScrollView keyboardShouldPersistTaps="handled">
                     <Pressable44

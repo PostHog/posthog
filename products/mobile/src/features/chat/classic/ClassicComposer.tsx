@@ -61,7 +61,12 @@ export const ClassicComposer = forwardRef<TextInputInstance, ClassicComposerProp
         sendButton
     )
     return (
-        <ChatComposerChrome field={field} style={[styles.card, shadows.popover]} contentStyle={styles.content}>
+        <ChatComposerChrome
+            field={field}
+            style={styles.card}
+            solidStyle={[styles.solidCard, shadows.popover]}
+            contentStyle={styles.content}
+        >
             <ComposerInputRow
                 field={field}
                 leading={<View style={styles.lead} />}
@@ -102,10 +107,9 @@ const useStyles = createStyles(({ colors }) => ({
         marginHorizontal: 10,
         marginBottom: 10,
         borderWidth: 1,
-        borderColor: colors.hairline,
         borderRadius: radii.softCard,
-        backgroundColor: colors.surface,
     },
+    solidCard: { borderColor: colors.hairline, backgroundColor: colors.surface },
     content: { padding: 12, gap: 10 },
     lead: { width: 10 },
     input: { ...inputReset, ...type.input, color: colors.ink, minHeight: 40, maxHeight: 120 },

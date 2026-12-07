@@ -4,7 +4,9 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler'
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated'
 
 import { serverNow } from '@/api/serverClock'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import type { ResolvedRange } from '@/model/views'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { ChevronDownIcon } from '@/ui/icons/ChevronDownIcon'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
@@ -57,6 +59,7 @@ export function ViewRangeControl({
 }: ViewRangeControlProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     const [open, setOpen] = useState(false)
     const [pressed, setPressed] = useState(false)
     const offset = useSharedValue(0)
@@ -126,7 +129,12 @@ export function ViewRangeControl({
         <View style={[styles.row, style]}>
             <GestureDetector gesture={Gesture.Race(swipe, tap)}>
                 <Animated.View
-                    style={[styles.button, pressed && styles.buttonPressed, buttonStyle]}
+                    style={[
+                        styles.button,
+                        glass && styles.glass,
+                        pressed && (glass ? glassPressStyle : styles.buttonPressed),
+                        buttonStyle,
+                    ]}
                     accessible
                     accessibilityRole="adjustable"
                     accessibilityLabel="Date range"
@@ -136,6 +144,7 @@ export function ViewRangeControl({
                     onAccessibilityAction={onAccessibilityAction}
                     testID="view-range"
                 >
+                    {glass ? <GlassBackdrop radius={20} /> : null}
                     <Text style={styles.label} numberOfLines={1}>
                         {label}
                     </Text>
@@ -178,6 +187,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderColor: colors.border,
         backgroundColor: colors.surface,
     },
+    glass: { backgroundColor: 'transparent', borderColor: 'transparent' },
     buttonPressed: {
         backgroundColor: colors.pressed,
     },

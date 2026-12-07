@@ -13,6 +13,7 @@ import Animated, {
 import Svg, { Circle } from 'react-native-svg'
 import { scheduleOnRN } from 'react-native-worklets'
 
+import { GlassBackdrop } from '@/ui/GlassSurface'
 import { PlayIcon } from '@/ui/icons/PlayIcon'
 import { RefreshIcon } from '@/ui/icons/RefreshIcon'
 import { Pressable44 } from '@/ui/Pressable44'
@@ -30,6 +31,7 @@ const RADIUS = (RING - STROKE) / 2
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 
 interface UpNextCardProps {
+    glass: boolean
     next: { title: string; person: string; durationSeconds: number } | null
     countdown: boolean
     onPlay: () => void
@@ -37,7 +39,7 @@ interface UpNextCardProps {
     onReplay: () => void
 }
 
-export function UpNextCard({ next, countdown, onPlay, onCancel, onReplay }: UpNextCardProps): ReactElement {
+export function UpNextCard({ glass, next, countdown, onPlay, onCancel, onReplay }: UpNextCardProps): ReactElement {
     const styles = useStyles()
     const reduceMotion = useReducedMotion()
     const progress = useSharedValue(0)
@@ -62,7 +64,17 @@ export function UpNextCard({ next, countdown, onPlay, onCancel, onReplay }: UpNe
     const ringProps = useAnimatedProps(() => ({ strokeDashoffset: CIRCUMFERENCE * (1 - progress.value) }))
 
     return (
-        <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(140)} style={styles.card}>
+        <Animated.View
+            entering={FadeIn.duration(180)}
+            exiting={FadeOut.duration(140)}
+            style={[styles.card, !glass && styles.solidCard]}
+        >
+            {glass ? (
+                <>
+                    <GlassBackdrop variant="clear" radius={28} />
+                    <View pointerEvents="none" style={styles.mediaTint} />
+                </>
+            ) : null}
             {next ? (
                 <>
                     <Pressable44
@@ -150,11 +162,20 @@ const useStyles = createStyles(() => ({
         paddingVertical: 22,
         paddingHorizontal: 22,
         borderRadius: 28,
-        backgroundColor: feedColors.glassStrong,
         borderWidth: 1,
-        borderColor: feedColors.glassBorder,
+        borderColor: 'transparent',
         width: 280,
     },
+    mediaTint: {
+        position: 'absolute',
+        top: 1,
+        right: 1,
+        bottom: 1,
+        left: 1,
+        borderRadius: 27,
+        backgroundColor: feedColors.glassStrong,
+    },
+    solidCard: { backgroundColor: feedColors.glassStrong, borderColor: feedColors.glassBorder },
     ring: {
         width: RING,
         height: RING,

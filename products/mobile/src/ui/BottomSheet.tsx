@@ -1,10 +1,11 @@
 import { type ReactElement, type ReactNode, useState } from 'react'
-import { type LayoutChangeEvent, type StyleProp, StyleSheet, View, type ViewStyle } from 'react-native'
+import { type LayoutChangeEvent, type StyleProp, View, type ViewStyle } from 'react-native'
 import { GestureDetector } from 'react-native-gesture-handler'
 import Animated, { type SharedValue, useAnimatedStyle } from 'react-native-reanimated'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import type { NativeGesture } from '@/ui/gestureTypes'
 
-import { GlassSurface } from './GlassSurface'
+import { GlassBackdrop } from './GlassSurface'
 import { OverlayPortal } from './OverlayPortal'
 import { useScreenBlurTarget } from './ScreenBlur'
 import { Scrim } from './Scrim'
@@ -19,6 +20,7 @@ import { bottomOffset, useScreenInsets } from './useScreenInsets'
 import { useSheetDrag } from './useSheetDrag'
 
 // Glass sheets float over the content, so a lighter dim keeps the screen behind them readable.
+const GLASS_SHEET_GUTTER = 8
 const GLASS_SCRIM = { light: 'rgba(28,24,12,0.30)', dark: 'rgba(0,0,0,0.52)' } as const
 
 interface BottomSheetProps {
@@ -67,14 +69,10 @@ function useSheetChrome(glass: boolean, paneWidth: number, backgroundColor: stri
     // A floating glass sheet already clears the screen edge by its margin, so its content sits lower.
     return {
         scrim: GLASS_SCRIM[scheme],
-        margin: 8,
+        margin: GLASS_SHEET_GUTTER,
         contentBottom: 16,
-        frame: [styles.glassSheet, { width: Math.max(0, paneWidth - 16) }],
-        surface: (
-            <View style={StyleSheet.absoluteFill} pointerEvents="none">
-                <GlassSurface radius={42} variant="thick" style={StyleSheet.absoluteFill} blurTarget={blurTarget} />
-            </View>
-        ),
+        frame: [styles.glassSheet, { width: Math.max(0, paneWidth - GLASS_SHEET_GUTTER * 2) }],
+        surface: <GlassBackdrop radius={42} variant="thick" blurTarget={blurTarget} />,
         grabber: [styles.grabber, styles.glassGrabber],
     }
 }
@@ -89,7 +87,7 @@ export function BottomSheet({
     dragResetKey,
     keyboardHeight,
     backgroundColor,
-    glass = false,
+    glass,
     hideTabBar = false,
     maxHeight,
     accessibilityLabel,
@@ -101,7 +99,9 @@ export function BottomSheet({
     const frame = useOverlayFrame()
     const sceneHeight = pane.height
     const width = pane.width
-    const chrome = useSheetChrome(glass, width, backgroundColor)
+    const glassEnabled = useMobileLiquidGlass()
+    const useGlass = glass ?? glassEnabled
+    const chrome = useSheetChrome(useGlass, width, backgroundColor)
     const topInset = pane.y === 0 ? insets.top : 0
     const bottomMargin = width >= 600 ? insets.bottom + 16 : chrome.margin
     const bottomPadding = bottomOffset(insets, chrome.contentBottom)
@@ -172,7 +172,13 @@ export function BottomSheet({
                             {chrome.surface}
                             <View style={chrome.grabber} />
                             <SceneDimensionsContext.Provider
-                                value={{ width: Math.min(width, 600), height: sceneHeight }}
+                                value={{
+                                    width: Math.min(
+                                        useGlass ? Math.max(0, width - GLASS_SHEET_GUTTER * 2) : width,
+                                        600
+                                    ),
+                                    height: sceneHeight,
+                                }}
                             >
                                 {children}
                             </SceneDimensionsContext.Provider>

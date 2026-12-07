@@ -1,7 +1,7 @@
 import { type ReactElement, type RefObject, useState } from 'react'
 import { View, type ViewInstance } from 'react-native'
-
 import { useToasts, ViewsToast } from '@/features/views/ViewsToast'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { useAsyncAction } from '@/lib/useAsyncAction'
 import { BackChip } from '@/ui/BackChip'
 import { HeaderBackdrop } from '@/ui/HeaderBackdrop'
@@ -45,6 +45,7 @@ export function ChatHeader({
 }: ChatHeaderProps): ReactElement {
     const { colors, shadows } = useTheme()
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     const insets = useScreenInsets()
     const nativeRail = useNativeRail()
     const [menuOpen, setMenuOpen] = useState(false)
@@ -92,13 +93,13 @@ export function ChatHeader({
                 <BackChip onPress={onBack} testID="chat-back" />
             )}
             {!nativeRail && (webUrl || onArchive) ? (
-                <PillControl height={ROW_HEIGHT} style={[styles.actions, shadows.chip]}>
+                <PillControl height={ROW_HEIGHT} style={[styles.actions, !glass && shadows.chip]}>
                     <Pressable44
                         onPress={() => (newChatDisabledReason ? toasts.show(newChatDisabledReason) : onNewChat())}
                         accessibilityLabel="New chat"
                         accessibilityState={{ disabled: !!newChatDisabledReason }}
                         accessibilityHint={newChatDisabledReason}
-                        pressedBackground={colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.background}
                         style={styles.button}
                         testID="chat-new"
                     >
@@ -108,7 +109,7 @@ export function ChatHeader({
                         onPress={() => setMenuOpen(true)}
                         accessibilityLabel="Chat options"
                         accessibilityState={{ expanded: menuOpen }}
-                        pressedBackground={colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.background}
                         style={styles.button}
                         testID="chat-more"
                     >

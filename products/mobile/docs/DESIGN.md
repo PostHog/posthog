@@ -84,6 +84,7 @@ with 7pt of horizontal padding, the accent-tinted selection is 50pt tall and the
 On Android, the glass bar leaves at least 8dp above the system navigation inset.
 A faint blur feathers in beneath the floating bottom bar, letting the navigation glass provide most of the contrast.
 Tapping Chat opens a single glass field above the keyboard. Expanding it into a full chat keeps the draft.
+The app-drawn rail uses the same glass material and keeps its vertical controls and icon-only Chat button.
 When iPhone Duo displays its native rail, Chat opens from the compose button beside the content.
 
 `GlassSurface` uses native glass on supported iOS versions. Older iOS and Android use blur or a themed fill
@@ -93,6 +94,13 @@ enabled state changes, and the glass keeps the same rim when the text field rece
 page behind the composer, including the header and its fade.
 The header backdrop covers the title row and fades below it. More opens from the header capsule with
 the existing project, status, and account actions. Rows, cards, charts and messages keep their solid surfaces.
+Shared Back and segmented controls, sheets and floating menus use the same material when the flag is enabled.
+A decorative `GlassBackdrop` passes touches through and stays out of the accessibility tree. Controls with glass
+inside the press target dim on press so the feedback stays visible.
+The date range control keeps its swipe and accessibility step actions. The Edit pins modes keep their selection
+and hit areas. When the same flag is enabled on sign-in, the Data region, Log in, and Try the demo controls use glass.
+On reports, the owner and priority chips and footer controls use glass. The hand-off split control keeps its accent
+tint and both press targets. Suggested prompts can wrap at larger text sizes or when their copy is longer.
 
 ## Proportions
 
@@ -129,7 +137,9 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   Errors, issues, Sessions, recordings, reports and full reports. Tab titles stay in their shared navigation row.
 - **Header backdrop.** Tab, pushed-page and chat headers use `HeaderBackdrop` with blur intensity 26.6 and the theme's existing tint. In Liquid Glass, blur and tint begin softening 24pt before the end of the header row. The fade ends 8pt below the row, within the existing gap before the content at rest. Other headers start their fade at the end of the row. A tab’s status line leaves the fade in the same place.
   `ScreenBlur` keeps each screen's content inside an Android `BlurTargetView` and its header outside that target.
-  Reports and chat bodies can pass their existing target explicitly. Loading, empty and error states retain the same backdrop.
+  Glass inside an Android blur target uses a themed fill when it would sample itself. Overlays that render outside
+  that target can still blur it. Reports and chat bodies can pass their existing target explicitly.
+  Loading, empty and error states retain the same backdrop.
 - **Text wrapping.** The prototype sets `text-wrap: pretty`. iOS gets the same behavior from
   `lineBreakStrategyIOS="standard"`, and web from the CSS property (`prettyWrap`).
   Android wraps greedily.

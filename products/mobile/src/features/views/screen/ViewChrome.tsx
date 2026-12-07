@@ -2,6 +2,7 @@ import { Stack } from 'expo-router'
 import type { ReactElement, ReactNode } from 'react'
 import { Platform } from 'react-native'
 
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { MoreIcon } from '@/ui/icons/MoreIcon'
 import { nativeIcons } from '@/ui/icons/nativeIcons'
 import { PillControl } from '@/ui/PillControl'
@@ -22,6 +23,7 @@ interface ViewChromeProps {
 export function ViewChrome({ onBack, onMore, title, accessory, nativeAccessory }: ViewChromeProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     return (
         <ScreenChrome
             onBack={onBack}
@@ -48,7 +50,7 @@ export function ViewChrome({ onBack, onMore, title, accessory, nativeAccessory }
                         onPress={() => onMore?.()}
                         disabled={!onMore}
                         accessibilityLabel="More"
-                        pressedBackground={colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.background}
                         style={styles.button}
                         testID="view-more"
                     >

@@ -20,7 +20,7 @@ import {
     glassMaterial,
     withAlpha,
 } from './glassMaterial'
-import { useScreenBlurTarget } from './ScreenBlur'
+import { useGlassBlurTarget } from './ScreenBlur'
 import { type Theme, useTheme } from './theme'
 
 interface GlassSurfaceProps {
@@ -31,6 +31,23 @@ interface GlassSurfaceProps {
     interactive?: boolean
     opaque?: boolean
     blurTarget?: RefObject<ViewInstance | null>
+}
+
+export const glassPressStyle = { opacity: 0.8 }
+
+type GlassBackdropProps = Pick<GlassSurfaceProps, 'radius' | 'variant' | 'opaque' | 'blurTarget'>
+
+export function GlassBackdrop(props: GlassBackdropProps): ReactElement {
+    return (
+        <View
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            style={StyleSheet.absoluteFill}
+        >
+            <GlassSurface {...props} style={StyleSheet.absoluteFill} />
+        </View>
+    )
 }
 
 const RIM_WIDTH = 1.25
@@ -63,7 +80,7 @@ export function GlassSurface({
     blurTarget,
 }: GlassSurfaceProps): ReactElement {
     const theme = useTheme()
-    const screenTarget = useScreenBlurTarget()
+    const glassBlurTarget = useGlassBlurTarget(blurTarget)
     const android = Platform.OS === 'android'
     const material = glassMaterial(variant, theme, android)
     const corners = { borderRadius: radius, borderCurve: 'continuous' } as const
@@ -93,7 +110,7 @@ export function GlassSurface({
     }
 
     const scheme = variant === 'clear' ? 'dark' : theme.scheme
-    const target = android ? (blurTarget ?? screenTarget) : undefined
+    const target = android ? glassBlurTarget : undefined
     const canBlur =
         !opaque && material.blur > 0 && (!android || (target !== undefined && Number(Platform.Version) >= 31))
     const intensity = Math.round(material.blur * INTENSITY_PER_POINT)

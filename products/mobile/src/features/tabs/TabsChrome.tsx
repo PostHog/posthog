@@ -10,7 +10,6 @@ import { navListWebUrl } from '@/features/views/webLinks'
 import { track } from '@/lib/analytics'
 import { useMobileLiquidGlass, useMobileProductFlags } from '@/lib/featureFlags'
 import { safeHttpsUrl } from '@/lib/urls'
-import { useAppLayout } from '@/ui/useAppLayout'
 import { useNativeRail } from '@/ui/useNativeRail'
 import { useExitDemo, useSignOutAction } from '../settings/useSignOut'
 import { NativeTabChrome } from './NativeTabChrome'
@@ -25,8 +24,7 @@ import { navPinEnabled } from './visibleNavPins'
 
 export function TabsChrome(): ReactElement {
     const nativeRail = useNativeRail()
-    const { rail } = useAppLayout()
-    const glass = useMobileLiquidGlass() && !rail
+    const glass = useMobileLiquidGlass()
     const router = useRouter()
     const viewer = useViewer()
     const { tab, slot } = useFocusedTabHeader()

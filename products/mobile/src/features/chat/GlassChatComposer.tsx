@@ -10,14 +10,15 @@ import {
     type ViewStyle,
 } from 'react-native'
 import Animated, { FadeIn, useAnimatedStyle } from 'react-native-reanimated'
-import { GlassSurface } from '@/ui/GlassSurface'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
+import { GlassBackdrop, GlassSurface } from '@/ui/GlassSurface'
 import { ExpandIcon } from '@/ui/icons/ExpandIcon'
 import { PaperclipIcon } from '@/ui/icons/PaperclipIcon'
 import { PlusIcon } from '@/ui/icons/PlusIcon'
 import type { IconProps } from '@/ui/icons/types'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
-import { iconSizes, motion } from '@/ui/tokens'
+import { iconSizes, motion, radii } from '@/ui/tokens'
 import { usePresence } from '@/ui/usePresence'
 
 const COMPOSE_RADIUS = 27
@@ -67,12 +68,20 @@ interface ChatComposerChromeProps {
     field: ComposerField
     children: ReactNode
     style: StyleProp<ViewStyle>
+    solidStyle: StyleProp<ViewStyle>
     contentStyle?: StyleProp<ViewStyle>
 }
 
-export function ChatComposerChrome({ field, children, style, contentStyle }: ChatComposerChromeProps): ReactElement {
+export function ChatComposerChrome({
+    field,
+    children,
+    style,
+    solidStyle,
+    contentStyle,
+}: ChatComposerChromeProps): ReactElement {
     const styles = useStyles()
     const { floating } = field
+    const glass = useMobileLiquidGlass()
     const [size, setSize] = useState({ width: 0, height: 0 })
     const { progress } = usePresence(floating && size.width > 0, motion.sheet, 'emphasized')
     // The surface starts as the Chat pill in the bottom-right corner and grows into the full-width field.
@@ -90,7 +99,7 @@ export function ChatComposerChrome({ field, children, style, contentStyle }: Cha
 
     return (
         <View
-            style={floating ? styles.card : style}
+            style={floating ? styles.card : [style, glass ? styles.transparentBorder : solidStyle]}
             onLayout={
                 floating
                     ? ({ nativeEvent: { layout: next } }) =>
@@ -113,6 +122,9 @@ export function ChatComposerChrome({ field, children, style, contentStyle }: Cha
                     />
                     <Animated.View style={[styles.tint, tint]} />
                 </Animated.View>
+            ) : null}
+            {glass && !floating ? (
+                <GlassBackdrop variant="thick" radius={radii.softCard} opaque={Platform.OS === 'android'} />
             ) : null}
             <Animated.View style={floating ? [styles.content, reveal] : contentStyle}>{children}</Animated.View>
         </View>
@@ -228,6 +240,7 @@ const useStyles = createStyles(({ colors, scheme }) => ({
     card: { marginHorizontal: 12, marginBottom: 10 },
     content: { paddingHorizontal: 6, paddingVertical: 5 },
     material: { position: 'absolute' },
+    transparentBorder: { borderColor: 'transparent' },
     tint: {
         ...StyleSheet.absoluteFill,
         borderRadius: COMPOSE_RADIUS,

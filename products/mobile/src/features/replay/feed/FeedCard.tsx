@@ -1266,6 +1266,7 @@ function FeedCardBody({
                 <GestureDetector gesture={gesture.panel}>
                     <View style={styles.upNext} pointerEvents="box-none">
                         <UpNextCard
+                            glass={glass}
                             next={next}
                             countdown={settings.autoplayNext && next !== null && !countdownCancelled}
                             onPlay={advance}

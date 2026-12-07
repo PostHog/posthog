@@ -161,7 +161,8 @@ export const Composer = forwardRef<TextInputInstance, ComposerProps>(function Co
     return (
         <ChatComposerChrome
             field={field}
-            style={[styles.card, shadows.popover]}
+            style={styles.card}
+            solidStyle={[styles.solidCard, shadows.popover]}
             contentStyle={[styles.content, compact && styles.contentCompact]}
         >
             {chips ? (
@@ -253,10 +254,9 @@ const useStyles = createStyles(({ colors }) => ({
         marginHorizontal: 10,
         marginBottom: 10,
         borderWidth: 1,
-        borderColor: colors.hairline,
         borderRadius: radii.softCard,
-        backgroundColor: colors.surface,
     },
+    solidCard: { borderColor: colors.hairline, backgroundColor: colors.surface },
     content: {
         paddingTop: 12,
         paddingHorizontal: 12,

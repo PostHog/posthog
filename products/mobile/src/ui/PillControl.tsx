@@ -1,6 +1,8 @@
 import type { ReactElement, ReactNode } from 'react'
 import { type StyleProp, View, type ViewStyle } from 'react-native'
 
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
+
 import { GlassSurface } from './GlassSurface'
 import { createStyles } from './theme'
 import { radii } from './tokens'
@@ -12,9 +14,10 @@ interface PillControlProps {
     style?: StyleProp<ViewStyle>
 }
 
-export function PillControl({ children, height = 54, glass = false, style }: PillControlProps): ReactElement {
+export function PillControl({ children, height = 54, glass, style }: PillControlProps): ReactElement {
     const styles = useStyles()
-    if (glass) {
+    const glassEnabled = useMobileLiquidGlass()
+    if (glass ?? glassEnabled) {
         return (
             <GlassSurface radius={height / 2} style={[styles.pill, styles.glass, { height }, style]}>
                 {children}

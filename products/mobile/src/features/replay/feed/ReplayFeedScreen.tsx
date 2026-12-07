@@ -32,7 +32,7 @@ import { formatMonthDay } from '@/lib/dates'
 import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { haptic } from '@/lib/haptics'
 import { safeHttpsUrl } from '@/lib/urls'
-import { GlassSurface } from '@/ui/GlassSurface'
+import { GlassBackdrop, GlassSurface } from '@/ui/GlassSurface'
 import { ChevronLeftIcon } from '@/ui/icons/ChevronLeftIcon'
 import { DashboardIcon } from '@/ui/icons/DashboardIcon'
 import { OverlayHost } from '@/ui/OverlayPortal'
@@ -905,7 +905,12 @@ function FeedContent(): ReactElement {
                         <ChevronLeftIcon size={22} color={feedColors.text} />
                     )}
                 </Pressable44>
-                <FeedTabs unit={unit} progress={tabProgress} onSelect={(next) => switchUnit(next, 'tab')} />
+                <FeedTabs
+                    glass={glass}
+                    unit={unit}
+                    progress={tabProgress}
+                    onSelect={(next) => switchUnit(next, 'tab')}
+                />
                 <Pressable44
                     onPress={() => openSessions('button')}
                     accessibilityLabel="Sources"
@@ -924,7 +929,17 @@ function FeedContent(): ReactElement {
             </Animated.View>
             <HoldHud top={insets.top + 8} />
             {copied ? (
-                <View style={[styles.copied, { top: insets.top + 60 }]} pointerEvents="none" testID="feed-copied">
+                <View
+                    style={[styles.copied, glass && styles.copiedGlass, { top: insets.top + 60 }]}
+                    pointerEvents="none"
+                    testID="feed-copied"
+                >
+                    {glass ? (
+                        <>
+                            <GlassBackdrop variant="clear" radius={18} />
+                            <View style={styles.copiedTint} />
+                        </>
+                    ) : null}
                     <Text style={styles.chipText}>{copied.text}</Text>
                 </View>
             ) : null}
@@ -1112,6 +1127,16 @@ const useStyles = createStyles(() => ({
         alignSelf: 'center',
         height: 36,
         paddingHorizontal: 16,
+    },
+    copiedGlass: { backgroundColor: 'transparent', borderColor: 'transparent' },
+    copiedTint: {
+        position: 'absolute',
+        top: 1,
+        right: 1,
+        bottom: 1,
+        left: 1,
+        borderRadius: 17,
+        backgroundColor: feedColors.glassStrong,
     },
     pressed: {
         backgroundColor: feedColors.glassPressed,

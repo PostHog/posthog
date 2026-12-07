@@ -14,6 +14,7 @@ import { useReportAiActions, useStartReportAiAction } from '@/features/aiActions
 import type { ReportAiAction } from '@/features/aiActions/model'
 import type { ChatSheetEntry } from '@/features/chat/chatSheetEvents'
 import { track } from '@/lib/analytics'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { isReportId } from '@/lib/ids'
 import { openInAppBrowser } from '@/lib/inAppBrowser'
 import type { ReportPriority, ReportView } from '@/model/types'
@@ -25,6 +26,7 @@ import {
 } from '@/model/verdictReasons'
 import { NAV_RAIL_WIDTH, READING_WIDTH } from '@/ui/adaptiveLayout'
 import { ChartCanvasBudget } from '@/ui/chart/budget/ChartCanvasBudget'
+import { FadeEdge } from '@/ui/FadeEdge'
 import { FloatingCard } from '@/ui/FloatingCard'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { OverlayHost } from '@/ui/OverlayPortal'
@@ -579,6 +581,7 @@ function ReportBody({
 }: ReportBodyProps): ReactElement {
     const styles = useStyles()
     const insets = useScreenInsets()
+    const glass = useMobileLiquidGlass()
     const [headlineHeight, setHeadlineHeight] = useState(0)
     const blurTarget = useRef<ViewInstance>(null)
     const scrollY = useSharedValue(0)
@@ -625,6 +628,11 @@ function ReportBody({
                     <Activity events={report.activity} viewerName={viewerName} />
                 </Animated.ScrollView>
             </BlurTargetView>
+            {glass ? (
+                <View style={styles.footerFade} pointerEvents="none" aria-hidden>
+                    <FadeEdge direction="up" solid={0.35} curve="smooth" />
+                </View>
+            ) : null}
             <TopChrome
                 refreshing={refreshing}
                 blurTarget={blurTarget}
@@ -649,6 +657,7 @@ const useStyles = createStyles(({ colors }) => ({
     body: {
         flex: 1,
     },
+    footerFade: { position: 'absolute', bottom: 0, left: 0, right: 0, height: 12 },
     assigneeState: {
         left: 16,
         right: 16,

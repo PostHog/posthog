@@ -9,9 +9,10 @@ import { useViewBack } from '@/features/views/screen/ViewScreenFrame'
 import { ViewsReauthState } from '@/features/views/ViewsReauthState'
 import { useToasts, ViewsToast } from '@/features/views/ViewsToast'
 import { formatClock, formatMonthDay } from '@/lib/dates'
-import { FEATURE_FLAGS, useFeatureFlag } from '@/lib/featureFlags'
+import { FEATURE_FLAGS, useFeatureFlag, useMobileLiquidGlass } from '@/lib/featureFlags'
 import { safeHttpsUrl } from '@/lib/urls'
 import type { QueryState } from '@/model/types'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { ComposeIcon } from '@/ui/icons/ComposeIcon'
 import { CopyIcon } from '@/ui/icons/CopyIcon'
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
@@ -180,6 +181,7 @@ interface SessionBodyProps {
 function SessionBody({ recording, t, source, onBack }: SessionBodyProps): ReactElement {
     const styles = useStyles()
     const { colors, shadows } = useTheme()
+    const glass = useMobileLiquidGlass()
     const insets = useScreenInsets()
     const router = useRouter()
     const { scope } = useReplayContext()
@@ -311,12 +313,14 @@ function SessionBody({ recording, t, source, onBack }: SessionBodyProps): ReactE
             <Pressable44
                 onPress={openChat}
                 accessibilityLabel="Chat about this session"
-                pressedBackground={colors.inkHover}
-                style={[styles.chat, shadows.fab, { bottom: bottomOffset(insets, 34) }]}
+                pressedBackground={glass ? undefined : colors.inkHover}
+                pressedStyle={glass ? glassPressStyle : undefined}
+                style={[styles.chat, !glass && [styles.solidChat, shadows.fab], { bottom: bottomOffset(insets, 34) }]}
                 haptic="selection"
                 testID="session-chat"
             >
-                <ComposeIcon size={iconSizes.navigation} color={colors.onInk} />
+                {glass ? <GlassBackdrop variant="accent" radius={27} /> : null}
+                <ComposeIcon size={iconSizes.navigation} color={glass ? colors.onAccent : colors.onInk} />
             </Pressable44>
             <HeaderMenu
                 visible={menuOpen}
@@ -554,8 +558,8 @@ const useStyles = createStyles(({ colors }) => ({
         width: 54,
         height: 54,
         borderRadius: radii.pill,
-        backgroundColor: colors.ink,
         alignItems: 'center',
         justifyContent: 'center',
     },
+    solidChat: { backgroundColor: colors.ink },
 }))

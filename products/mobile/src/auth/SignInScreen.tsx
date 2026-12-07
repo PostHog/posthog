@@ -7,9 +7,11 @@ import { useDemoMode } from '@/demo/demoMode'
 import { currentDefaultPageHref } from '@/features/settings/defaultPageStore'
 import { track } from '@/lib/analytics'
 import { toError } from '@/lib/errors'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { openLegalLink, PRIVACY_POLICY_URL, TERMS_URL } from '@/lib/legalLinks'
 import { useAsyncAction } from '@/lib/useAsyncAction'
 import { EnvironmentRibbon } from '@/ui/EnvironmentRibbon'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { PostHogLogo } from '@/ui/icons/PostHogLogo'
 import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
@@ -36,6 +38,7 @@ import { signInReturnParam } from './signInReturn'
 export function SignInScreen(): ReactElement {
     const colors = useColors()
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     const router = useRouter()
     const returnTo = signInReturnParam(useLocalSearchParams<{ next?: string }>().next)
     const insets = useScreenInsets()
@@ -195,15 +198,19 @@ export function SignInScreen(): ReactElement {
                             </View>
                         ) : null}
                     </View>
-                    <View style={[styles.primary, submit.pending && styles.primaryPending]}>
+                    <View
+                        style={[styles.primary, glass && styles.glassPrimary, submit.pending && styles.primaryPending]}
+                    >
                         <Pressable44
                             onPress={() => void submit.run()}
                             disabled={submit.pending}
                             accessibilityState={{ busy: submit.pending, disabled: submit.pending }}
-                            pressedBackground={colors.accentHover}
+                            pressedBackground={glass ? undefined : colors.accentHover}
+                            pressedStyle={glass ? glassPressStyle : undefined}
                             style={styles.primaryPressable}
                             testID="sign-in"
                         >
+                            {glass ? <GlassBackdrop radius={radii.card} variant="accent" /> : null}
                             {submit.pending ? (
                                 <ActivityIndicator color={colors.onAccent} />
                             ) : (
@@ -228,10 +235,12 @@ export function SignInScreen(): ReactElement {
                     <Pressable44
                         onPress={tryDemo}
                         disabled={submit.pending}
-                        pressedBackground={colors.sunken}
-                        style={styles.secondary}
+                        pressedBackground={glass ? undefined : colors.sunken}
+                        pressedStyle={glass ? glassPressStyle : undefined}
+                        style={[styles.secondary, glass && styles.glassSecondary]}
                         testID="try-demo"
                     >
+                        {glass ? <GlassBackdrop radius={radii.card} /> : null}
                         <Text style={styles.secondaryText}>Try the demo</Text>
                     </Pressable44>
                 </View>
@@ -376,6 +385,7 @@ const useStyles = createStyles(({ colors }) => ({
         backgroundColor: colors.accent,
         overflow: 'hidden',
     },
+    glassPrimary: { backgroundColor: 'transparent', overflow: 'visible' },
     primaryPending: {
         opacity: 0.8,
     },
@@ -394,6 +404,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderStyle: 'dashed',
         borderColor: colors.border,
     },
+    glassSecondary: { backgroundColor: 'transparent', borderColor: 'transparent' },
     secondary: {
         height: 48,
         borderRadius: radii.card,

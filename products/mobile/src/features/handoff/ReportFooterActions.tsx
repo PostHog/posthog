@@ -3,6 +3,7 @@ import { Text, View, type ViewInstance } from 'react-native'
 import type { ReportAiAction } from '@/features/aiActions/model'
 import type { RowAnchor } from '@/features/inbox/contextMenuPlacement'
 import { MenuCard, MenuDivider } from '@/features/views/list/ViewsMenu'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { ChatBubbleIcon } from '@/ui/icons/ChatBubbleIcon'
 import { CheckCircleIcon } from '@/ui/icons/CheckCircleIcon'
 import { ChevronUpDownIcon } from '@/ui/icons/ChevronUpDownIcon'
@@ -29,6 +30,7 @@ interface Props {
     aiActions?: readonly ReportAiAction[]
     onAiAction?: (action: ReportAiAction) => void
     showHandoff: boolean
+    glass: boolean
     awaitingDecision: boolean
     suggestResolve: boolean
     pullRequest?: PullRequestLink
@@ -43,6 +45,7 @@ export function ReportFooterActions({
     aiActions = [],
     onAiAction,
     showHandoff,
+    glass,
     awaitingDecision,
     suggestResolve,
     pullRequest,
@@ -90,19 +93,23 @@ export function ReportFooterActions({
         .map((group) => ({ ...group, items: group.items.filter((item) => item !== primary) }))
         .filter((group) => group.items.length)
     const foreground = showHandoff ? colors.ink : colors.onAccent
+    const primaryLabel = primary === resolve ? 'Resolve report' : primary?.label
     return (
         <View style={styles.row}>
             {primary ? (
                 <Pressable44
                     onPress={primary.onPress}
                     haptic="selection"
+                    accessibilityLabel={primaryLabel}
                     testID={primary.testID}
-                    pressedBackground={showHandoff ? colors.pressed : colors.accentHover}
-                    style={[styles.primary, showHandoff ? styles.neutral : styles.accent]}
+                    pressedBackground={glass ? undefined : showHandoff ? colors.pressed : colors.accentHover}
+                    pressedStyle={glass ? glassPressStyle : undefined}
+                    style={[styles.primary, glass ? styles.glassPrimary : showHandoff ? styles.neutral : styles.accent]}
                 >
+                    {glass ? <GlassBackdrop radius={27} variant={showHandoff ? 'regular' : 'accent'} /> : null}
                     <primary.Icon size={iconSizes.control} color={foreground} />
-                    <Text style={[styles.primaryLabel, { color: foreground }]}>
-                        {primary === resolve ? 'Resolve report' : primary.label}
+                    <Text style={[styles.primaryLabel, glass && styles.glassPrimaryLabel, { color: foreground }]}>
+                        {primaryLabel}
                     </Text>
                 </Pressable44>
             ) : null}
@@ -115,22 +122,26 @@ export function ReportFooterActions({
                 onPress={() =>
                     trigger.current?.measureInWindow((x, y, width, height) => setAnchor({ x, y, width, height }))
                 }
-                style={[styles.more, !primary && styles.expandedMore]}
-                pressedBackground={colors.pressed}
+                style={[styles.more, !glass && styles.solidMore, !primary && styles.expandedMore]}
+                pressedBackground={glass ? undefined : colors.pressed}
+                pressedStyle={glass ? glassPressStyle : undefined}
                 testID="report-actions-menu-button"
             >
+                {glass ? <GlassBackdrop radius={27} /> : null}
                 {!primary ? <Text style={styles.label}>Report actions</Text> : null}
                 <ChevronUpDownIcon size={iconSizes.small} color={colors.tertiary} />
             </Pressable44>
             <Pressable44
                 accessibilityLabel="Chat"
                 onPress={onChat}
-                pressedBackground={colors.inkHover}
-                style={[styles.chat, shadows.fab]}
+                pressedBackground={glass ? undefined : colors.inkHover}
+                pressedStyle={glass ? glassPressStyle : undefined}
+                style={[styles.chat, !glass && [styles.solidChat, shadows.fab]]}
                 haptic="selection"
                 testID="action-chat"
             >
-                <ComposeIcon size={iconSizes.navigation} color={colors.onInk} />
+                {glass ? <GlassBackdrop radius={27} /> : null}
+                <ComposeIcon size={iconSizes.navigation} color={glass ? colors.ink : colors.onInk} />
             </Pressable44>
             {anchor ? (
                 <MenuCard
@@ -184,6 +195,8 @@ const useStyles = createStyles(({ colors }) => ({
         justifyContent: 'center',
         gap: 7,
     },
+    glassPrimary: { paddingHorizontal: 8, gap: 5 },
+    glassPrimaryLabel: { fontSize: 15 },
     primaryLabel: { ...type.button, textAlign: 'center', flexShrink: 1 },
     neutral: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
     accent: { backgroundColor: colors.accent },
@@ -191,21 +204,19 @@ const useStyles = createStyles(({ colors }) => ({
         height: 54,
         width: 54,
         borderRadius: radii.pill,
-        borderWidth: 1,
-        borderColor: colors.border,
-        backgroundColor: colors.surface,
         alignItems: 'center',
         justifyContent: 'center',
     },
+    solidMore: { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
     expandedMore: { flex: 1, flexDirection: 'row', gap: 8 },
     chat: {
         height: 54,
         width: 54,
         borderRadius: radii.pill,
-        backgroundColor: colors.ink,
         alignItems: 'center',
         justifyContent: 'center',
     },
+    solidChat: { backgroundColor: colors.ink },
     item: {
         minHeight: 44,
         flexDirection: 'row',

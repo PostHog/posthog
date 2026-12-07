@@ -4,6 +4,8 @@ import { ActivityIndicator, AppState, Modal, Platform, Text, View } from 'react-
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import type { ReplayVideoExportContext, ReplayVideoSource } from '@/api/replayVideo'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { CloseIcon } from '@/ui/icons/CloseIcon'
 import { RecordingIcon } from '@/ui/icons/RecordingIcon'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
@@ -47,6 +49,7 @@ export function ReplayVideoPlayer(props: ReplayVideoPlayerProps): ReactElement {
 function PlayerScreen({ onClose, ...props }: ReplayVideoPlayerProps): ReactElement {
     const styles = useStyles()
     const colors = useColors()
+    const glass = useMobileLiquidGlass()
     const insets = useSafeAreaInsets()
     return (
         <View
@@ -62,10 +65,12 @@ function PlayerScreen({ onClose, ...props }: ReplayVideoPlayerProps): ReactEleme
                 <Pressable44
                     onPress={onClose}
                     accessibilityLabel="Close"
-                    pressedBackground={colors.sunken}
-                    style={styles.close}
+                    pressedBackground={glass ? undefined : colors.sunken}
+                    pressedStyle={glass ? glassPressStyle : undefined}
+                    style={[styles.close, !glass && styles.solidClose]}
                     testID="replay-video-close"
                 >
+                    {glass ? <GlassBackdrop radius={22} /> : null}
                     <CloseIcon size={iconSizes.control} color={colors.ink} />
                 </Pressable44>
             </View>
@@ -333,11 +338,10 @@ const useStyles = createStyles(({ colors }) => ({
         width: 44,
         height: 44,
         borderRadius: radii.pill,
-        borderWidth: 1,
-        borderColor: colors.border,
         alignItems: 'center',
         justifyContent: 'center',
     },
+    solidClose: { borderWidth: 1, borderColor: colors.border },
     body: {
         flex: 1,
     },

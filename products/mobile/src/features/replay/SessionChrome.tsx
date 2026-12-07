@@ -1,6 +1,7 @@
 import { Stack } from 'expo-router'
 import type { ReactElement } from 'react'
 import { Platform, View } from 'react-native'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import { ExternalLinkIcon } from '@/ui/icons/ExternalLinkIcon'
 import { MoreIcon } from '@/ui/icons/MoreIcon'
 import { nativeIcons } from '@/ui/icons/nativeIcons'
@@ -32,6 +33,7 @@ export function SessionChrome({
 }: SessionChromeProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
+    const glass = useMobileLiquidGlass()
     const openLabel = watchInApp ? 'Watch replay' : 'Open full replay'
     const OpenIcon = watchInApp ? PlayIcon : ExternalLinkIcon
     return (
@@ -70,7 +72,7 @@ export function SessionChrome({
                                 disabled={!onOpenFull}
                                 accessibilityRole={watchInApp ? 'button' : 'link'}
                                 accessibilityLabel={openLabel}
-                                pressedBackground={colors.background}
+                                pressedBackground={glass ? colors.pressOverlay : colors.background}
                                 style={styles.full}
                                 testID="session-open-full"
                             >
@@ -83,7 +85,7 @@ export function SessionChrome({
                         onPress={() => onMore?.()}
                         disabled={!onMore}
                         accessibilityLabel="More"
-                        pressedBackground={colors.background}
+                        pressedBackground={glass ? colors.pressOverlay : colors.background}
                         style={styles.more}
                         testID="replay-more"
                     >

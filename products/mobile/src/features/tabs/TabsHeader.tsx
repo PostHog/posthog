@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 import { LiveFilterButton } from '@/features/live/LiveFilterButton'
 import type { PostHogStatus } from '@/features/status/usePostHogStatus'
+import { GlassBackdrop, glassPressStyle } from '@/ui/GlassSurface'
 import { HEADER_FADE, HeaderBackdrop } from '@/ui/HeaderBackdrop'
 import { AnimatedLogomark } from '@/ui/icons/AnimatedLogomark'
 import { FilterIcon } from '@/ui/icons/FilterIcon'
@@ -217,11 +218,13 @@ export function TabsHeader({
                 <Pressable44
                     onPress={editing.onDone}
                     accessibilityLabel="Done"
-                    pressedBackground={colors.inkHover}
-                    style={styles.done}
+                    pressedBackground={glass ? undefined : colors.inkHover}
+                    pressedStyle={glass ? glassPressStyle : undefined}
+                    style={[styles.done, glass && styles.glassDone]}
                     testID="edit-pins-done"
                 >
-                    <Text style={styles.doneText}>Done</Text>
+                    {glass ? <GlassBackdrop radius={23} variant="accent" /> : null}
+                    <Text style={[styles.doneText, glass && styles.glassDoneText]}>Done</Text>
                 </Pressable44>
             ) : (
                 <HeaderCapsule
@@ -329,6 +332,8 @@ const useStyles = createStyles(({ colors }) => ({
         alignItems: 'center',
         justifyContent: 'center',
     },
+    glassDone: { backgroundColor: 'transparent' },
+    glassDoneText: { color: colors.onAccent },
     doneText: {
         ...type.button,
         color: colors.onInk,

@@ -1,11 +1,11 @@
 import type { ComponentType, ReactElement, RefObject } from 'react'
-import { StyleSheet, Text, useWindowDimensions, View, type ViewInstance } from 'react-native'
+import { Text, useWindowDimensions, View, type ViewInstance } from 'react-native'
 
 import { useMobileLiquidGlass } from '@/lib/featureFlags'
 
 import { BlurEdge } from '@/ui/BlurEdge'
 import { FadeEdge } from '@/ui/FadeEdge'
-import { GlassGroup, GlassSurface } from '@/ui/GlassSurface'
+import { GlassBackdrop, GlassGroup, GlassSurface } from '@/ui/GlassSurface'
 import { glassSelectionInk } from '@/ui/glassMaterial'
 import { ComposeIcon } from '@/ui/icons/ComposeIcon'
 import { ErrorTriangleIcon } from '@/ui/icons/ErrorTriangleIcon'
@@ -51,6 +51,8 @@ const GLASS_UNREAD_DOT = 12
 const BAR_HEIGHT = 64
 const GLASS_SLOT_HEIGHT = 50
 const GLASS_CHAT_HEIGHT = 58
+const RAIL_SLOT_HEIGHT = 46
+const RAIL_CHAT_HEIGHT = 56
 
 function ErrorsNavIcon(props: IconProps): ReactElement {
     return <ErrorTriangleIcon strokeWidth={2} {...props} />
@@ -102,16 +104,14 @@ function NavSlot({ label, Icon, onPress, selected, rail, glass, unread = false, 
             style={[
                 styles.slot,
                 rail && styles.railSlot,
-                glass && styles.glassSlot,
+                glass && !rail && styles.glassSlot,
                 selected && !glass && styles.slotSelected,
             ]}
             haptic={selected ? undefined : 'selection'}
             testID={testID}
         >
             {tinted ? (
-                <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-                    <GlassSurface variant="selection" radius={GLASS_SLOT_HEIGHT / 2} style={StyleSheet.absoluteFill} />
-                </View>
+                <GlassBackdrop variant="selection" radius={(rail ? RAIL_SLOT_HEIGHT : GLASS_SLOT_HEIGHT) / 2} />
             ) : null}
             <View>
                 <Icon size={iconSizes.navigation} color={tinted ? glassSelectionInk(scheme) : undefined} />
@@ -141,7 +141,8 @@ export function BottomBar({
     const { rail, railSide, contentWidth } = useAppLayout()
     const { fontScale } = useWindowDimensions()
     const screenTarget = useScreenBlurTarget()
-    const glass = useMobileLiquidGlass() && !rail
+    const glass = useMobileLiquidGlass()
+    const railHeight = (4 + pins.length) * 52 + 12
     const navMinWidth = (4 + pins.length) * SLOT_MIN + 14
     const labeledChatWidth = 40 + iconSizes.navigation + 10 + 40 * fontScale
     const compactChat = rail || contentWidth < BAR_GUTTER * 2 + navMinWidth + BAR_GAP + labeledChatWidth
@@ -166,9 +167,9 @@ export function BottomBar({
             pressedStyle={glass ? styles.glassPressed : undefined}
             style={[
                 styles.chat,
-                glass ? styles.glassChat : [styles.solidChat, shadows.fab],
+                glass ? !rail && styles.glassChat : [styles.solidChat, shadows.fab],
                 compactChat && styles.compactChat,
-                compactChat && glass && styles.glassCompactChat,
+                compactChat && glass && !rail && styles.glassCompactChat,
             ]}
             haptic="selection"
             testID="inbox-chat"
@@ -214,19 +215,19 @@ export function BottomBar({
                 </>
             )}
             {glass ? (
-                <GlassGroup style={styles.glassGroup} spacing={BAR_GAP}>
+                <GlassGroup style={[styles.glassGroup, rail && styles.glassRailGroup]} spacing={BAR_GAP}>
                     <GlassSurface
                         radius={BAR_HEIGHT / 2}
-                        style={styles.glassNav}
+                        style={rail ? { width: 64, height: railHeight } : styles.glassNav}
                         blurTarget={blurTarget ?? screenTarget}
                     >
-                        <View accessibilityRole="tablist" style={styles.glassSlots}>
+                        <View accessibilityRole="tablist" style={rail ? styles.glassRailSlots : styles.glassSlots}>
                             {slots}
                         </View>
                     </GlassSurface>
                     {chat ? (
                         <GlassSurface
-                            radius={GLASS_CHAT_HEIGHT / 2}
+                            radius={(rail ? RAIL_CHAT_HEIGHT : GLASS_CHAT_HEIGHT) / 2}
                             variant="accent"
                             interactive
                             blurTarget={blurTarget ?? screenTarget}
@@ -242,7 +243,7 @@ export function BottomBar({
                             styles.nav,
                             !rail && styles.bottomNav,
                             shadows.floatingBar,
-                            rail && [styles.railNav, { height: (4 + pins.length) * 52 + 12 }],
+                            rail && [styles.railNav, { height: railHeight }],
                         ]}
                         accessibilityRole="tablist"
                     >
@@ -298,6 +299,8 @@ const useStyles = createStyles(({ colors, scheme }) => ({
         gap: BAR_GAP,
         pointerEvents: 'box-none',
     },
+    glassRailGroup: { flex: 0, flexDirection: 'column' },
+    glassRailSlots: { flex: 1, alignItems: 'center', justifyContent: 'space-around', paddingVertical: 8, gap: 6 },
     glassNav: {
         flex: 1,
         height: BAR_HEIGHT,
@@ -314,7 +317,7 @@ const useStyles = createStyles(({ colors, scheme }) => ({
         flexBasis: 72,
         flexShrink: 1,
         minWidth: SLOT_MIN,
-        height: 46,
+        height: RAIL_SLOT_HEIGHT,
         borderRadius: radii.pill,
         alignItems: 'center',
         justifyContent: 'center',
@@ -322,7 +325,7 @@ const useStyles = createStyles(({ colors, scheme }) => ({
     slotSelected: {
         backgroundColor: colors.sunken,
     },
-    railSlot: { flexBasis: 'auto', flexShrink: 0, width: 46 },
+    railSlot: { flexBasis: 'auto', flexShrink: 0, width: RAIL_SLOT_HEIGHT },
     // Glass slots share the capsule evenly, so the selected platter keeps the bar's 7pt inset at either end.
     glassSlot: { flexGrow: 1, flexBasis: 0, height: GLASS_SLOT_HEIGHT, borderRadius: GLASS_SLOT_HEIGHT / 2 },
     glassPressed: { opacity: 0.8 },
@@ -346,7 +349,7 @@ const useStyles = createStyles(({ colors, scheme }) => ({
         borderColor: scheme === 'dark' ? colors.background : colors.surface,
     },
     chat: {
-        height: 56,
+        height: RAIL_CHAT_HEIGHT,
         flexDirection: 'row',
         alignItems: 'center',
         gap: 10,
@@ -360,7 +363,7 @@ const useStyles = createStyles(({ colors, scheme }) => ({
         borderColor: colors.ink,
     },
     glassChat: { height: GLASS_CHAT_HEIGHT, borderRadius: GLASS_CHAT_HEIGHT / 2, gap: 9, paddingRight: 22 },
-    compactChat: { width: 56, paddingLeft: 0, paddingRight: 0, justifyContent: 'center' },
+    compactChat: { width: RAIL_CHAT_HEIGHT, paddingLeft: 0, paddingRight: 0, justifyContent: 'center' },
     glassCompactChat: { width: GLASS_CHAT_HEIGHT },
     glassChatText: { color: colors.onAccent },
     chatText: {

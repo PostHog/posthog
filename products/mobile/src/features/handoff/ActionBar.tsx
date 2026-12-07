@@ -2,6 +2,7 @@ import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
 import type { ReportAiAction } from '@/features/aiActions/model'
+import { useMobileLiquidGlass } from '@/lib/featureFlags'
 import type { ActionBarState, ReportActions, ReportView } from '@/model/types'
 import { createStyles } from '@/ui/theme'
 import { layout, radii, type } from '@/ui/tokens'
@@ -52,6 +53,7 @@ export function ActionBar({
     const styles = useStyles()
     const insets = useScreenInsets()
     const { rail } = useAppLayout()
+    const glass = useMobileLiquidGlass()
     const bottomPadding =
         rail && Math.max(insets.left, insets.right) > insets.bottom ? layout.minBottomPadding : bottomOffset(insets, 38)
     const unstartedTaskId =
@@ -121,6 +123,7 @@ export function ActionBar({
             {showHandoff ? (
                 <HandoffSplitButton
                     report={report}
+                    glass={glass}
                     onHandOff={() => void actions.handOff()}
                     onOpenPicker={onOpenHandoff}
                     pending={actions.pending.handOff}
@@ -131,6 +134,7 @@ export function ActionBar({
                 aiActions={aiActions}
                 onAiAction={onAiAction}
                 showHandoff={showHandoff}
+                glass={glass}
                 awaitingDecision={!!state.request}
                 suggestResolve={
                     hasPullRequests &&
@@ -149,7 +153,10 @@ export function ActionBar({
         </>
     )
     return (
-        <View style={[styles.bar, { paddingBottom: bottomPadding }]} testID={`action-bar-${footerState}`}>
+        <View
+            style={[styles.bar, glass && styles.glassBar, { paddingBottom: bottomPadding }]}
+            testID={`action-bar-${footerState}`}
+        >
             {notice ? (
                 <Text style={styles.notice} accessibilityRole="alert" testID="handoff-notice">
                     {notice}
@@ -176,6 +183,7 @@ const useStyles = createStyles(({ colors }) => ({
         borderTopWidth: 1,
         borderTopColor: colors.footerHairline,
     },
+    glassBar: { borderTopColor: 'transparent' },
     panel: {
         borderWidth: 1,
         borderColor: colors.hairline,
