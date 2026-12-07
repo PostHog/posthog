@@ -43,6 +43,8 @@ from posthog.security.llm_prompt_sanitization import sanitize_user_text
 from products.aeo.backend.engines import (
     CHATGPT_APP,
     GEMINI_APP,
+    GOOGLE_AI_MODE,
+    GOOGLE_AI_OVERVIEW,
     MAX_ANSWER_TEXT_LENGTH,
     CitationCheck,
     ParsedAnswer,
@@ -244,7 +246,9 @@ def post_live(
 class DataForSEOEndpoint:
     """One DataForSEO surface as an engine.
 
-    `switches` are fixed per engine, never derived from the project."""
+    `switches` are fixed per engine, never derived from the project. `answer_required` fails a check whose result
+    holds no answer, for surfaces that always answer; where a missing answer is a real outcome (Google shows no AI
+    Overview for many searches), the check is recorded as an empty answer instead."""
 
     engine: str
     model: str
@@ -252,6 +256,19 @@ class DataForSEOEndpoint:
     switches: dict[str, bool]
     max_keyword_chars: int
     parse: Callable[[dict[str, Any]], ParsedAnswer]
+    answer_required: bool = True
+    # Organic search bills five times for a keyword with a search operator such as `site:`.
+    refuse_search_operators: bool = False
+
+
+# An operator with its operand attached, such as `site:example.com`. Prose such as "Link: see below" has a space
+# after the colon and is not an operator, but the `allin` operators take the words after a space as their operand.
+_SEARCH_OPERATOR = re.compile(
+    r"\b(?:allinanchor|allinpostauthor|allintext|allintitle|allinurl):|"
+    r"\b(?:after|around|before|blogurl|cache|daterange|define|definition|ext|filetype|id|inanchor|info|inpostauthor|"
+    r"inposttitle|intext|intitle|inurl|link|loc|location|map|movie|related|site|source|stocks|weather):(?=\S)",
+    re.IGNORECASE,
+)
 
 
 class DataForSEOEngine:
@@ -285,6 +302,8 @@ class DataForSEOEngine:
             return self._failed(
                 f"prompt_too_long: {keyword_chars} characters, this engine takes up to {endpoint.max_keyword_chars}"
             )
+        if endpoint.refuse_search_operators and _SEARCH_OPERATOR.search(prompt):
+            return self._failed("search_operator: this engine does not run prompts with search operators such as site:")
         if self._revoked.is_set():
             return self._failed("engine_turned_off: the engine was turned off during the run")
         if self._project_spent.is_set():
@@ -295,8 +314,11 @@ class DataForSEOEngine:
         if live.error is not None:
             logger.warning("aeo_dataforseo_check_failed", engine=self.name, error=live.error)
             return self._failed(live.error, cost_usd=live.cost_usd)
+        if not endpoint.answer_required and not isinstance((live.result or {}).get("items"), list):
+            # An absent answer counts only on a whole search result, or a broken reply would read as "no overview".
+            return self._failed("no_result: the result holds no search results", cost_usd=live.cost_usd)
         parsed = endpoint.parse(live.result or {})
-        if not parsed.answer_text:
+        if endpoint.answer_required and not parsed.answer_text:
             return self._failed("no_answer: the result holds no answer", cost_usd=live.cost_usd)
         model = (live.result or {}).get("model") or (live.result or {}).get("model_name")
         return CitationCheck(
@@ -327,6 +349,75 @@ def parse_llm_scraper(result: dict[str, Any]) -> ParsedAnswer:
     )
 
 
+# Google marks the passage it highlights, sometimes inside a code span: "` [Highlight start] Braze [Highlight end] `".
+# The markers are found as literals and the padding around each is trimmed piece by piece, so a long run of spaces
+# costs one pass.
+_HIGHLIGHT_MARKER = re.compile(r"\[Highlight (?:start|end)\]")
+_MARKER_PADDING = " \t`"
+_CLOSING_PUNCTUATION = ",.;:!?)"
+_INNER_SPACES = re.compile(r"(?<=\S)[ \t]{2,}(?=\S)")
+# Google hides some sources behind an opaque redirect, whose target only a fetch would reveal. Counting it would cite
+# google.com in place of the page.
+_GOOGLE_HOST = re.compile(r"google\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})")
+_GOOGLE_REDIRECT_PATHS = frozenset({"/url", "/goto"})
+
+
+def _is_cited_page(url: str) -> bool:
+    """False for a Google redirect, and for a link that does not parse, which recording the check would trip on."""
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").removeprefix("www.")
+    except ValueError:
+        return False
+    return not (_GOOGLE_HOST.fullmatch(host) and parsed.path.lower() in _GOOGLE_REDIRECT_PATHS)
+
+
+def _without_highlights(text: str) -> str:
+    pieces = _HIGHLIGHT_MARKER.split(text)
+    last = len(pieces) - 1
+    trimmed = [piece.lstrip(_MARKER_PADDING) if index else piece for index, piece in enumerate(pieces)]
+    trimmed = [piece.rstrip(_MARKER_PADDING) if index < last else piece for index, piece in enumerate(trimmed)]
+    joined = trimmed[0]
+    parts = [joined]
+    for piece in trimmed[1:]:
+        parts.append("" if not piece or piece[0] in _CLOSING_PUNCTUATION else " ")
+        parts.append(piece)
+    return _INNER_SPACES.sub(" ", "".join(parts))
+
+
+def _list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+# A Google result can list any number of references. Only the first ones in reading order are kept, so the domain
+# rollup and storage work on a bounded list.
+MAX_OVERVIEW_CITED_URLS = 50
+
+
+def parse_ai_overview(result: dict[str, Any]) -> ParsedAnswer:
+    """A Google SERP result's `ai_overview` items. Each element lists the pages it drew on in `references`, in
+    reading order, and the item's own `references` add the ones that back the overview as a whole."""
+    texts: list[str] = []
+    cited: list[str] = []
+    for item in _list(result.get("items")):
+        if not isinstance(item, dict) or item.get("type") != "ai_overview":
+            continue
+        texts.append(_without_highlights(answer_markdown(item.get("markdown"))))
+        for element in _list(item.get("items")):
+            if not isinstance(element, dict):
+                continue
+            cited.extend(source_urls(element.get("references")))
+            # An expanded element splits into components, each with references of its own.
+            for component in _list(element.get("components")):
+                if isinstance(component, dict):
+                    cited.extend(source_urls(component.get("references")))
+        cited.extend(source_urls(item.get("references")))
+    return ParsedAnswer(
+        answer_text="\n\n".join(text for text in texts if text),
+        cited_urls=_dedupe_urls([url for url in cited if _is_cited_page(url)])[:MAX_OVERVIEW_CITED_URLS],
+    )
+
+
 ENDPOINTS: dict[str, DataForSEOEndpoint] = {
     endpoint.engine: endpoint
     for endpoint in (
@@ -340,12 +431,34 @@ ENDPOINTS: dict[str, DataForSEOEndpoint] = {
             parse=parse_llm_scraper,
         ),
         DataForSEOEndpoint(
+            engine=GOOGLE_AI_MODE,
+            model="google-ai-mode",
+            path="/v3/serp/google/ai_mode/live/advanced",
+            switches={},
+            max_keyword_chars=700,
+            parse=parse_ai_overview,
+            # The provider does not say whether AI Mode bills the search operator surcharge, so refuse them here too.
+            refuse_search_operators=True,
+        ),
+        DataForSEOEndpoint(
             engine=GEMINI_APP,
             model="gemini",
             path="/v3/ai_optimization/gemini/llm_scraper/live/advanced",
             switches={},
             max_keyword_chars=2000,
             parse=parse_llm_scraper,
+        ),
+        DataForSEOEndpoint(
+            engine=GOOGLE_AI_OVERVIEW,
+            model="google-ai-overview",
+            path="/v3/serp/google/organic/live/advanced",
+            # Without it the result holds only overviews Google served from its cache. DataForSEO refunds the
+            # surcharge when the search shows no overview.
+            switches={"load_async_ai_overview": True},
+            max_keyword_chars=700,
+            parse=parse_ai_overview,
+            answer_required=False,
+            refuse_search_operators=True,
         ),
     )
 }
