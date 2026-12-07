@@ -2,7 +2,7 @@ import type { App } from '@modelcontextprotocol/ext-apps'
 import { useCallback, useId, useMemo, useRef, useState } from 'react'
 
 import * as mailboxHoggie from '@posthog/brand/hoggies/png/mailbox'
-import { Heading, Text } from '@posthog/quill'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger, Heading, Text } from '@posthog/quill'
 
 import { installPrompt } from '../../../../lib/setup-prompt'
 import {
@@ -24,7 +24,7 @@ import { type ChatProjectCheck, checkChatProject } from './github-path'
 import { GitHubPath } from './GitHubPath'
 import { hostLinkOpener, type OpenLink } from './open-link'
 import { postHogToolCaller } from './posthog-tools'
-import { firstEventAnswer, type SetupPath, setupPaths } from './setup-paths'
+import { firstEventAnswer, type SetupPath, setupLayout } from './setup-paths'
 import { SiteBuildersPath } from './SiteBuildersPath'
 
 const FIRST_EVENT_CHECK_TIMEOUT_MS = 15_000
@@ -163,7 +163,7 @@ function SetupOptions({
             app?.getHostCapabilities()?.serverTools ? postHogToolCaller(app, { read, write }, conversationId) : null,
         [app, read, write, conversationId]
     )
-    const card = (path: Exclude<SetupPath, 'by_hand'>): JSX.Element => {
+    const card = (path: SetupPath): JSX.Element => {
         switch (path) {
             case 'github':
                 return (
@@ -187,24 +187,50 @@ function SetupOptions({
                     />
                 )
             case 'site_builder':
-                return <SiteBuildersPath snippet={setup.snippet} openLink={openLink} track={track} />
+                return <SiteBuildersPath openLink={openLink} track={track} />
             case 'data_source':
                 return <DataSourcePath url={setup.data_source_url} openLink={openLink} track={track} />
         }
     }
-    const cards = setupPaths(setup).filter((path): path is Exclude<SetupPath, 'by_hand'> => path !== 'by_hand')
+    const { lead, others } = setupLayout(setup)
+    const otherPaths = (
+        <>
+            <PathGrid paths={others} card={card} />
+            <ByHandPath snippet={setup.snippet} track={track} />
+        </>
+    )
+    if (!lead) {
+        return otherPaths
+    }
 
     return (
         <>
-            <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-2">
-                {cards.map((path, index) => (
-                    <div key={path} className={takesWholeRow(index, cards.length) ? 'grid @3xl:col-span-2' : 'grid'}>
-                        {card(path)}
-                    </div>
-                ))}
-            </div>
-            <ByHandPath snippet={setup.snippet} track={track} />
+            {card(lead)}
+            <Collapsible
+                onOpenChange={(open) => {
+                    if (open) {
+                        trackAction(track, 'show_other_setup_paths', { lead })
+                    }
+                }}
+            >
+                <CollapsibleTrigger>Other ways to set up</CollapsibleTrigger>
+                <CollapsibleContent>
+                    <div className="flex flex-col gap-4 pt-2">{otherPaths}</div>
+                </CollapsibleContent>
+            </Collapsible>
         </>
+    )
+}
+
+function PathGrid({ paths, card }: { paths: SetupPath[]; card: (path: SetupPath) => JSX.Element }): JSX.Element {
+    return (
+        <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-2">
+            {paths.map((path, index) => (
+                <div key={path} className={takesWholeRow(index, paths.length) ? 'grid @3xl:col-span-2' : 'grid'}>
+                    {card(path)}
+                </div>
+            ))}
+        </div>
     )
 }
 

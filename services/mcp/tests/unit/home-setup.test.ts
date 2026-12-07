@@ -23,7 +23,7 @@ import {
 } from '@/ui-apps/components/home/setup/github-path'
 import { hostLinkOpener } from '@/ui-apps/components/home/setup/open-link'
 import { type PostHogToolCaller, postHogToolCaller, toolJson } from '@/ui-apps/components/home/setup/posthog-tools'
-import { firstEventAnswer, sendsPromptHere, setupPaths } from '@/ui-apps/components/home/setup/setup-paths'
+import { firstEventAnswer, sendsPromptHere, setupLayout } from '@/ui-apps/components/home/setup/setup-paths'
 
 type Answer = CallToolResult | Error
 type Call = [toolName: string, input: Record<string, unknown>, access: string]
@@ -135,32 +135,36 @@ describe('home setup paths', () => {
         {
             shellAccess: 'yes',
             github: 'not_connected',
-            expected: ['coding_agent', 'github', 'site_builder', 'data_source', 'by_hand'],
-            sendsHere: true,
-        },
-        {
-            shellAccess: 'maybe',
-            github: 'connected',
-            expected: ['github', 'site_builder', 'coding_agent', 'data_source', 'by_hand'],
+            lead: 'coding_agent',
+            others: ['github', 'site_builder', 'data_source'],
             sendsHere: true,
         },
         {
             shellAccess: 'no',
             github: 'connected',
-            expected: ['github', 'site_builder', 'coding_agent', 'data_source', 'by_hand'],
+            lead: 'github',
+            others: ['site_builder', 'coding_agent', 'data_source'],
             sendsHere: false,
         },
         {
             shellAccess: 'no',
             github: 'unavailable',
-            expected: ['site_builder', 'coding_agent', 'data_source', 'by_hand'],
+            lead: null,
+            others: ['site_builder', 'coding_agent', 'data_source'],
             sendsHere: false,
         },
+        {
+            shellAccess: 'maybe',
+            github: 'connected',
+            lead: null,
+            others: ['github', 'site_builder', 'coding_agent', 'data_source'],
+            sendsHere: true,
+        },
     ] as const)(
-        'lays out the paths for shell access $shellAccess with GitHub $github',
-        ({ shellAccess, github, expected, sendsHere }) => {
+        'leads with $lead for shell access $shellAccess with GitHub $github',
+        ({ shellAccess, github, lead, others, sendsHere }) => {
             const state: HomeGitHub = github === 'not_connected' ? NOT_CONNECTED : { state: github }
-            expect(setupPaths({ shell_access: shellAccess, github: state })).toEqual(expected)
+            expect(setupLayout({ shell_access: shellAccess, github: state })).toEqual({ lead, others })
             expect(sendsPromptHere(shellAccess)).toBe(sendsHere)
         }
     )

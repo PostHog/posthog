@@ -10,6 +10,7 @@ import { HomeHeader, type HomeRefreshState } from './HomeHeader'
 import { HomeUnavailable } from './HomeUnavailable'
 import { homeModelContext, useHomeModelContext } from './model-context'
 import { OtherProjectHint, type OtherProjectLoad } from './OtherProjectHint'
+import { setupLayout } from './setup/setup-paths'
 import { SetupPaths } from './setup/SetupPaths'
 import { homeTracker, trackAction } from './track'
 import { useAskInChat } from './useAskInChat'
@@ -68,9 +69,11 @@ export function HomeView({
             return
         }
         viewed.current = true
+        const settingUp = data.has_events === false
         track('mcp_ui_app_home_viewed', {
-            state: data.has_events === false ? 'setup' : 'data',
+            state: settingUp ? 'setup' : 'data',
             insight_count: data.insights.length,
+            setup_lead: settingUp && data.setup ? setupLayout(data.setup).lead : null,
         })
     }, [track, data])
 

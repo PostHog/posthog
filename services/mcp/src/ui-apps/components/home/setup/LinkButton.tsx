@@ -10,6 +10,7 @@ export function LinkButton({
     onOpen,
     onRefuse,
     variant = 'outline',
+    size = 'default',
     children,
 }: {
     url: string
@@ -17,6 +18,7 @@ export function LinkButton({
     onOpen?: () => void
     onRefuse?: () => void
     variant?: 'outline' | 'primary' | 'default'
+    size?: 'default' | 'sm'
     children: ReactNode
 }): JSX.Element {
     const [refused, setRefused] = useState(false)
@@ -25,7 +27,9 @@ export function LinkButton({
         <>
             <Button
                 variant={variant}
-                className="self-start"
+                size={size}
+                // A collapsible panel underlines every link inside it, and this link is a button.
+                className="self-start no-underline"
                 nativeButton={false}
                 render={<a href={url} target="_blank" rel="noreferrer" />}
                 onClick={(event) => {

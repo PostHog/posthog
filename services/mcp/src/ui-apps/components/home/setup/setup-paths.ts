@@ -2,17 +2,24 @@ import type { CheckAnswer } from '../../../apps/get-started-card'
 import type { HomeSetup } from '../../../apps/home-data'
 import type { HomeLoad } from '../home-data-client'
 
-export type SetupPath = 'github' | 'coding_agent' | 'site_builder' | 'data_source' | 'by_hand'
+export type SetupPath = 'github' | 'coding_agent' | 'site_builder' | 'data_source'
 
-// A host that only may have a shell might not run the install prompt, so the coding agent leads only on a host that has
-// one. Either host can still be sent the prompt.
-export function setupPaths(setup: Pick<HomeSetup, 'shell_access' | 'github'>): SetupPath[] {
+export interface SetupLayout {
+    lead: SetupPath | null
+    others: SetupPath[]
+}
+
+// When the client only may have a shell, or there is no pull request to offer, no path is clearly first, so none is
+// folded away.
+export function setupLayout(setup: Pick<HomeSetup, 'shell_access' | 'github'>): SetupLayout {
     const github: SetupPath[] = setup.github.state === 'unavailable' ? [] : ['github']
-    const lead: SetupPath[] =
-        setup.shell_access === 'yes'
-            ? ['coding_agent', ...github, 'site_builder']
-            : [...github, 'site_builder', 'coding_agent']
-    return [...lead, 'data_source', 'by_hand']
+    if (setup.shell_access === 'yes') {
+        return { lead: 'coding_agent', others: [...github, 'site_builder', 'data_source'] }
+    }
+    if (setup.shell_access === 'no' && github.length > 0) {
+        return { lead: 'github', others: ['site_builder', 'coding_agent', 'data_source'] }
+    }
+    return { lead: null, others: [...github, 'site_builder', 'coding_agent', 'data_source'] }
 }
 
 export function sendsPromptHere(shellAccess: HomeSetup['shell_access']): boolean {
