@@ -4769,6 +4769,50 @@ describe("AgentServer HTTP Mode", () => {
       testServer.session = null;
     });
 
+    it("drops a refresh that a newer one superseded before it reached the adapter", async () => {
+      const testServer = exposeRefresh(createServer());
+      const extMethod = vi.fn(async () => ({ refreshed: true }));
+      attachSession(testServer, extMethod);
+      testServer.mcpRelayServer = null;
+      let releaseStaleLookup: () => void = () => {};
+      testServer.posthogAPI.getMcpRuntimeConfiguration
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseStaleLookup = () =>
+                resolve({ servers: [], policies: [], failedServers: [] });
+            }),
+        )
+        .mockResolvedValue({ servers: [], policies: [], failedServers: [] });
+
+      const stale = testServer.executeCommand("refresh_session", {
+        mcpServers: [
+          { type: "http", name: "earlier", url: "https://mcp", headers: [] },
+        ],
+      });
+      await vi.waitFor(() =>
+        expect(
+          testServer.posthogAPI.getMcpRuntimeConfiguration,
+        ).toHaveBeenCalledOnce(),
+      );
+      await testServer.executeCommand("refresh_session", {
+        mcpServers: [
+          { type: "http", name: "later", url: "https://mcp", headers: [] },
+        ],
+      });
+      releaseStaleLookup();
+
+      await expect(stale).rejects.toThrow("Cannot refresh session");
+      const applied = extMethod.mock.calls.map(
+        (call) =>
+          ((call as unknown[])[1] as { mcpServers: Array<{ name: string }> })
+            .mcpServers[0].name,
+      );
+      expect(applied).toEqual(["later"]);
+
+      testServer.session = null;
+    });
+
     it("does not duplicate a relay entry already present in the refresh list", async () => {
       const testServer = exposeRefresh(createServer());
       const extMethod = vi.fn(async () => ({ refreshed: true }));

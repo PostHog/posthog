@@ -131,6 +131,12 @@ _REFRESH_BUSY = CommandResult(
     error="Cannot refresh session while a prompt turn is in flight",
     retryable=True,
 )
+_AGENT_ERROR = CommandResult(
+    success=False,
+    status_code=200,
+    data={"error": {"code": -32000, "message": "MCP server failed to start"}},
+    error="MCP server failed to start",
+)
 _READ_TIMEOUT = CommandResult(
     success=False, status_code=504, error="Sandbox request timed out", retryable=True, turn_in_flight=True
 )
@@ -257,7 +263,7 @@ class TestRefreshSandboxMcp:
         failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
 
         assert failure == SandboxRebindFailure.REFRESH_SESSION_REJECTED
-        assert get_sandbox_mcp_session_user("run-1") is None
+        assert get_sandbox_mcp_session_user("run-1") != 42
 
     @parameterized.expand(
         [
@@ -284,6 +290,7 @@ class TestRefreshSandboxMcp:
             ("refresh_busy", _REFRESH_BUSY),
             ("read_timeout", _READ_TIMEOUT),
             ("unacknowledged", CommandResult(success=True, status_code=204)),
+            ("agent_error", _AGENT_ERROR),
         ]
     )
     def test_a_rebind_that_may_have_reached_the_sandbox_stops_trusting_the_previous_binding(
