@@ -261,6 +261,7 @@ def is_publicly_shared(artifact: GatedDashboard | Notebook | Insight) -> bool:
     their own share; an insight also transitively - by a shared dashboard's tile or a shared
     notebook embedding it."""
     if isinstance(artifact, Insight):
+        # nosemgrep: environment-model-scoped-by-project -- a share from any environment exposes this project-scoped insight
         team_shares = SharingConfiguration.objects.filter(
             SharingConfiguration.tokens_active_q(), team__project_id=artifact.team.project_id
         )
