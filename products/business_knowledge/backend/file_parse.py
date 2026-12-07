@@ -278,8 +278,7 @@ def _parse_txt(data: bytes, filename: str) -> ParsedFile:
 
 
 def _parse_csv(data: bytes, filename: str) -> ParsedFile:
-    text = data.decode("utf-8", errors="replace")
-    if not text.strip():
+    if not data or data.isspace():
         raise FileParseError("CSV file is empty.")
 
     result = _run_extract(file_extract.KIND_CSV, "CSV", data)
