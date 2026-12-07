@@ -182,6 +182,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         scanner = self._create_scanner(name="m")
         for i in range(30):
             self._ranked_observation(scanner, f"hit-{i}", 10 + i, "failure" if i < 6 else "routine", 0.9 - i / 100)
+        build_highlight_feed(self.team.id, ANCHOR_VERSION)
 
         first = self.client.get(f"{self.feed_url}?limit=3").json()
         assert first["has_more"] is True
@@ -201,6 +202,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         scanner = self._create_scanner(name="m")
         for index in range(12):
             self._ranked_observation(scanner, f"row-{index}", 120 + index, "failure", 0.9 - index / 20)
+        build_highlight_feed(self.team.id, ANCHOR_VERSION)
         first = self.client.get(self.feed_url, {"limit": "20"}).json()
         # A row that tops the scanner lands, and a later build ranks it.
         with time_machine.travel(timezone.now() + timedelta(seconds=1), tick=False):

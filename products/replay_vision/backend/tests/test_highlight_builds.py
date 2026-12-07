@@ -223,16 +223,35 @@ class TestHighlightBuilds(BaseTest):
 
         assert ReplayHighlightFeedEntry.objects.for_team(self.team.id).filter(window_days=1).count() == 2
 
-    def test_a_stale_build_is_served_and_the_sweep_rebuilds_it_once(self) -> None:
-        self._ranked(10, age=timedelta(hours=1))
+    @parameterized.expand(
+        [
+            ("stale_build_is_rebuilt_once", 10, [1, 0], 2),
+            # Nine rows place nothing, and an empty build cannot change until a new rank marks the team changed.
+            ("stale_empty_build_is_left_alone", 9, [0, 0], 1),
+        ]
+    )
+    def test_a_stale_build_is_served_unchanged_and_the_sweep_rebuilds_it(
+        self, _name: str, rows: int, built: list[int], generation: int
+    ) -> None:
+        self._ranked(rows, age=timedelta(hours=1))
         first = build_highlight_feed(self.team.id, ANCHOR_VERSION)
+        before = ReplayHighlightFeedState.objects.for_team(self.team.id).get()
 
         with time_machine.travel(_NOW + STALE_AFTER + timedelta(minutes=1), tick=False):
             served = stored_generation(self.team.id, ANCHOR_VERSION, timezone.now())
-            built = [rebuild_changed_feeds(ANCHOR_VERSION), rebuild_changed_feeds(ANCHOR_VERSION)]
+            after_read = ReplayHighlightFeedState.objects.for_team(self.team.id).get()
+            swept = [rebuild_changed_feeds(ANCHOR_VERSION), rebuild_changed_feeds(ANCHOR_VERSION)]
 
-        assert (first, served, built) == (1, 1, [1, 0])
-        assert ReplayHighlightFeedState.objects.for_team(self.team.id).get().generation == 2
+        assert (first, served, after_read.changes, swept) == (1, 1, before.changes, built)
+        assert ReplayHighlightFeedState.objects.for_team(self.team.id).get().generation == generation
+
+    def test_a_team_without_a_build_reads_none_until_the_sweep_builds_it(self) -> None:
+        self._ranked(10, age=timedelta(hours=1))
+
+        unbuilt = stored_generation(self.team.id, ANCHOR_VERSION, _NOW)
+        swept = rebuild_changed_feeds(ANCHOR_VERSION)
+
+        assert (unbuilt, swept, stored_generation(self.team.id, ANCHOR_VERSION, _NOW)) == (None, 1, 1)
 
     def test_the_rebuild_activity_works_through_every_due_batch(self) -> None:
         other = Team.objects.create(organization=self.organization, name="other")
@@ -261,6 +280,7 @@ class TestHighlightBuilds(BaseTest):
 
     def test_a_load_that_began_before_a_rebuild_stays_on_the_build_it_started_on(self) -> None:
         self._ranked(10, age=timedelta(hours=1))
+        build_highlight_feed(self.team.id, ANCHOR_VERSION)
 
         first = stored_generation(self.team.id, ANCHOR_VERSION, _NOW)
         with time_machine.travel(_NOW + timedelta(minutes=10), tick=False):
