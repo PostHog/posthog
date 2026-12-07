@@ -1,13 +1,16 @@
-"""The final status of a completed batch run, read from the app metrics of its child runs.
+"""The final status of a batch run, read from the app metrics of its child runs.
 
-The resolver marks a run completed when it has enqueued the whole audience, before the child runs
-execute. This module checks the child runs after that point and moves the run to failed or
-partially_failed when its sends errored.
+The resolver reports a run done once it has enqueued the whole audience, before the child runs execute, and
+the run then waits as active. This module checks the child runs after that point and moves the run to
+completed, failed or partially_failed once every child run has ended. Runs that an older release already
+marked completed still move to failed or partially_failed when their sends errored.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
+
+from django.utils import timezone
 
 import structlog
 from prometheus_client import Counter
@@ -26,6 +29,8 @@ from products.workflows.backend.services.batch_jobs import get_batch_job, set_ba
 
 logger = structlog.get_logger(__name__)
 
+EMPTY_RUN_SETTLE_AFTER = timedelta(hours=1)
+
 # The executor records run-level metrics without a step, so ClickHouse stores an empty instance_id.
 RUN_LEVEL_INSTANCE_ID = ""
 # The executor records `failed` for every action type, so only these steps count as a send that errored.
@@ -33,7 +38,7 @@ SEND_ACTION_TYPES = frozenset({"function_email", "function_sms", "function_push"
 
 BATCH_RUN_OUTCOMES = Counter(
     "workflows_batch_run_outcome_total",
-    "Completed batch runs checked for errored sends, by the status found and whether every child run had ended.",
+    "Batch runs checked for errored sends, by the status found and whether every child run had ended.",
     labelnames=["outcome", "settled"],
 )
 
@@ -115,17 +120,19 @@ def fetch_batch_run_send_counts(
 
 
 def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bool) -> bool:
-    """Write the status a completed run settles at. Returns False while its child runs still execute.
+    """Write the status a run settles at. Returns False while its child runs still execute.
 
-    On the final check the status comes from the counts so far, so that a child run that never
-    records an end cannot hold the check open forever.
+    An active run only settles once every child run has ended, because a run that moves on early lets a
+    finished broadcast be archived while some of its sends still wait, and archiving cancels them, so the
+    final check does not settle it early. A run an older release marked completed takes its status from the
+    counts so far on the final check, as before.
     """
     try:
         job = get_batch_job(team_id=team_id, batch_job_id=batch_job_id)
     except WorkflowBatchJobNotFound:
         # The run or its team was deleted, so there is nothing to check and a retry cannot help.
         return True
-    if job.status != HogFlowBatchJobState.COMPLETED:
+    if job.status not in (HogFlowBatchJobState.ACTIVE, HogFlowBatchJobState.COMPLETED):
         return True
     counts = fetch_batch_run_send_counts(
         team_id=team_id,
@@ -133,11 +140,18 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
         run_created_at=job.created_at,
         send_step_ids=send_step_ids(team_id=team_id, hog_flow_id=job.hog_flow_id),
     )
-    if not counts.settled and not final_check:
+    settled = counts.settled or (
+        # A run whose audience was empty, or wholly masked, starts no child run and so records no `triggered`.
+        # An hour after the fan-out ended, its metrics would have reached ClickHouse.
+        job.status == HogFlowBatchJobState.ACTIVE
+        and counts.started == 0
+        and timezone.now() - job.updated_at >= EMPTY_RUN_SETTLE_AFTER
+    )
+    if not settled and (not final_check or job.status == HogFlowBatchJobState.ACTIVE):
         return False
     outcome = counts.outcome
-    BATCH_RUN_OUTCOMES.labels(outcome=outcome.value, settled=str(counts.settled).lower()).inc()
-    if not counts.settled:
+    BATCH_RUN_OUTCOMES.labels(outcome=outcome.value, settled=str(settled).lower()).inc()
+    if not settled:
         logger.warning(
             "batch_run_outcome_unsettled",
             team_id=team_id,
@@ -146,12 +160,7 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
             finished=counts.finished,
             errored=counts.errored,
         )
-    if outcome != HogFlowBatchJobState.COMPLETED:
+    if outcome != job.status:
         # Conditional, so a status that something else wrote since the read above wins.
-        set_batch_job_status(
-            team_id=team_id,
-            batch_job_id=job.id,
-            status=outcome,
-            from_statuses=[HogFlowBatchJobState.COMPLETED],
-        )
+        set_batch_job_status(team_id=team_id, batch_job_id=job.id, status=outcome, from_statuses=[job.status])
     return True

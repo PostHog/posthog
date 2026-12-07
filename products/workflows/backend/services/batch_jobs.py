@@ -123,7 +123,7 @@ def set_batch_job_status(
         jobs = jobs.filter(status__in=from_statuses)
     # `.update()` bypasses auto_now, so stamp updated_at explicitly.
     updated = jobs.update(status=status, updated_at=timezone.now())
-    if updated and status in TERMINAL_BATCH_JOB_STATES:
+    if updated and status in AUDIENCE_SNAPSHOT_DONE_STATES:
         _schedule_audience_snapshot_cleanup(team_id=team_id, batch_job_id=batch_job_id)
     return bool(updated)
 
@@ -134,6 +134,8 @@ TERMINAL_BATCH_JOB_STATES = {
     HogFlowBatchJobState.FAILED,
     HogFlowBatchJobState.CANCELLED,
 }
+# An active run has enrolled its whole audience, so its snapshot is not read again while its runs finish.
+AUDIENCE_SNAPSHOT_DONE_STATES = TERMINAL_BATCH_JOB_STATES | {HogFlowBatchJobState.ACTIVE}
 
 
 def _schedule_audience_snapshot_cleanup(*, team_id: int, batch_job_id: UUID) -> None:

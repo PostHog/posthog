@@ -6517,17 +6517,17 @@ class TestHogFlowAPI(APIBaseTest):
 
         assert response.status_code == 400, response.json()
 
-    @parameterized.expand([("completed", True), ("failed", False)])
+    @parameterized.expand([("completed", "active", True), ("failed", "failed", False)])
     @override_settings(INTERNAL_API_SECRET="test-secret-123")
     @patch("products.workflows.backend.tasks.batch_jobs.settle_batch_run_outcome.apply_async")
     @patch(
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
-    def test_internal_update_batch_job_status_writes_terminal_status(
-        self, new_status, checks_sends, _mock_dispatch, mock_settle
+    def test_internal_update_batch_job_status_records_the_fan_out_result(
+        self, new_status, written_status, checks_sends, _mock_dispatch, mock_settle
     ):
         hog_flow = HogFlow.objects.create(team=self.team, name="Test", trigger={}, actions=[], edges=[])
-        batch_job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=hog_flow, status="active")
+        batch_job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=hog_flow, status="queued")
 
         response = self.client.put(
             f"/api/projects/{self.team.id}/internal/hog_flows/batch_jobs/{batch_job.id}/status",
@@ -6537,15 +6537,15 @@ class TestHogFlowAPI(APIBaseTest):
         )
 
         assert response.status_code == 200, response.json()
-        assert response.json()["status"] == new_status
+        assert response.json()["status"] == written_status
         assert response.json()["no_op"] is False
         batch_job.refresh_from_db()
-        assert batch_job.status == new_status
+        assert batch_job.status == written_status
         assert mock_settle.called is checks_sends
         if checks_sends:
             assert mock_settle.call_args.kwargs["args"] == (self.team.id, str(batch_job.id))
 
-    @parameterized.expand([("completed", "failed"), ("partially_failed", "completed")])
+    @parameterized.expand([("active", "completed"), ("completed", "failed"), ("partially_failed", "completed")])
     @override_settings(INTERNAL_API_SECRET="test-secret-123")
     @patch(
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
@@ -6576,7 +6576,7 @@ class TestHogFlowAPI(APIBaseTest):
     )
     def test_internal_update_batch_job_status_rejects_invalid_status(self, _mock_dispatch):
         hog_flow = HogFlow.objects.create(team=self.team, name="Test", trigger={}, actions=[], edges=[])
-        batch_job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=hog_flow, status="active")
+        batch_job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=hog_flow, status="queued")
 
         response = self.client.put(
             f"/api/projects/{self.team.id}/internal/hog_flows/batch_jobs/{batch_job.id}/status",
@@ -6587,7 +6587,7 @@ class TestHogFlowAPI(APIBaseTest):
 
         assert response.status_code == 400, response.json()
         batch_job.refresh_from_db()
-        assert batch_job.status == "active"  # unchanged
+        assert batch_job.status == "queued"  # unchanged
 
     @override_settings(INTERNAL_API_SECRET="test-secret-123")
     def test_internal_update_batch_job_status_returns_404_for_missing_job(self):
@@ -6617,7 +6617,7 @@ class TestHogFlowAPI(APIBaseTest):
     )
     def test_internal_update_batch_job_status_requires_internal_api_secret(self, _mock_dispatch):
         hog_flow = HogFlow.objects.create(team=self.team, name="Test", trigger={}, actions=[], edges=[])
-        batch_job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=hog_flow, status="active")
+        batch_job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=hog_flow, status="queued")
 
         # No INTERNAL_API_SECRET header → unauthenticated
         response = self.client.put(

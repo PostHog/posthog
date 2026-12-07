@@ -335,7 +335,10 @@ class TestBatchAudienceSnapshot(TestCase):
 
         assert collected == PERSON_IDS
 
-    def test_ending_the_run_drops_its_stored_audience(self, _dispatch):
+    @parameterized.expand(
+        [("enrolled_its_audience", HogFlowBatchJobState.ACTIVE), ("ended", HogFlowBatchJobState.COMPLETED)]
+    )
+    def test_a_run_that_enrolled_its_audience_drops_its_stored_audience(self, _dispatch, _name, status):
         job = self._job(audience_status=HogFlowBatchJobAudienceStatus.RESOLVING)
         with patch(QUERY, return_value=PERSON_IDS):
             resolve_audience_snapshot(
@@ -344,6 +347,6 @@ class TestBatchAudienceSnapshot(TestCase):
         assert self._members(job)
 
         with patch(DELETE_TASK) as mock_delete, self.captureOnCommitCallbacks(execute=True):
-            set_batch_job_status(team_id=self.team.pk, batch_job_id=job.id, status=HogFlowBatchJobState.COMPLETED)
+            set_batch_job_status(team_id=self.team.pk, batch_job_id=job.id, status=status)
 
         mock_delete.assert_called_once_with(self.team.pk, str(job.id))

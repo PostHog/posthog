@@ -1,5 +1,5 @@
 from contextlib import nullcontext
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from posthog.test.base import BaseTest, ClickhouseTestMixin
@@ -29,6 +29,7 @@ from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job imp
 )
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.services.batch_run_outcome import settle_batch_job_outcome
+from products.workflows.backend.tasks.batch_jobs import BATCH_RUN_SETTLE_MAX_RETRIES, settle_batch_run_outcome
 from products.workflows.backend.utils.audience_snapshot import AUDIENCE_SNAPSHOT_WAIT_LIMIT
 
 
@@ -460,8 +461,8 @@ class TestHogFlowBatchJob(TestCase):
 
 
 class TestBatchRunOutcome(ClickhouseTestMixin, BaseTest):
-    def _completed_run(
-        self, step_failures: dict[str, int], *, started: int, finished: int, aborted: int
+    def _fanned_out_run(
+        self, step_failures: dict[str, int], *, started: int, finished: int, aborted: int, status: str = "active"
     ) -> HogFlowBatchJob:
         hog_flow = HogFlow.objects.create(
             team=self.team,
@@ -471,7 +472,7 @@ class TestBatchRunOutcome(ClickhouseTestMixin, BaseTest):
         with patch(
             "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
         ):
-            job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=hog_flow, status="completed")
+            job = HogFlowBatchJob.objects.create(team=self.team, hog_flow=hog_flow, status=status)
 
         def record(metric_name: str, count: int, instance_id: str = "") -> None:
             if count:
@@ -503,7 +504,7 @@ class TestBatchRunOutcome(ClickhouseTestMixin, BaseTest):
         ]
     )
     def test_settled_run_status_follows_its_errored_sends(self, _name, step_failures, aborted, expected_status):
-        job = self._completed_run(step_failures, started=3, finished=3, aborted=aborted)
+        job = self._fanned_out_run(step_failures, started=3, finished=3, aborted=aborted)
 
         assert settle_batch_job_outcome(team_id=self.team.id, batch_job_id=str(job.id), final_check=False)
         job.refresh_from_db()
@@ -511,19 +512,55 @@ class TestBatchRunOutcome(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("still_sending", 3, False, False, "completed"),
-            ("still_sending_final_check", 3, True, True, "partially_failed"),
-            ("metrics_not_arrived", 0, False, False, "completed"),
+            ("still_sending", "active", 3, False, False, "active"),
+            ("still_sending_final_check", "active", 3, True, False, "active"),
+            ("metrics_not_arrived", "active", 0, False, False, "active"),
+            ("marked_completed_by_an_older_release", "completed", 3, False, False, "completed"),
+            ("marked_completed_by_an_older_release_final_check", "completed", 3, True, True, "partially_failed"),
         ]
     )
-    def test_unsettled_run_keeps_its_status_until_the_final_check(
-        self, _name, started, final_check, settled, expected_status
-    ):
-        job = self._completed_run({"email": 1}, started=started, finished=min(started, 1), aborted=0)
+    def test_unsettled_run_keeps_its_status(self, _name, status, started, final_check, check_ended, expected_status):
+        job = self._fanned_out_run({"email": 1}, started=started, finished=min(started, 1), aborted=0, status=status)
 
-        outcome_written = settle_batch_job_outcome(
-            team_id=self.team.id, batch_job_id=str(job.id), final_check=final_check
+        assert (
+            settle_batch_job_outcome(team_id=self.team.id, batch_job_id=str(job.id), final_check=final_check)
+            is check_ended
         )
-        assert outcome_written is settled
         job.refresh_from_db()
         assert job.status == expected_status
+
+    @parameterized.expand(
+        [("just_fanned_out", timedelta(minutes=5), "active"), ("an_hour_ago", timedelta(hours=2), "completed")]
+    )
+    def test_run_that_started_no_one_completes_once_its_metrics_had_time_to_arrive(
+        self, _name, fanned_out_ago, expected
+    ):
+        job = self._fanned_out_run({}, started=0, finished=0, aborted=0)
+        HogFlowBatchJob.objects.filter(id=job.id).update(updated_at=timezone.now() - fanned_out_ago)
+
+        settle_batch_job_outcome(team_id=self.team.id, batch_job_id=str(job.id), final_check=False)
+
+        job.refresh_from_db()
+        assert job.status == expected
+
+    @parameterized.expand([("still_sending", 2, "active", True), ("finished", 3, "completed", False)])
+    def test_check_after_a_day_of_retries_keeps_checking_hourly_until_the_run_settles(
+        self, _name, finished, expected_status, checks_again
+    ):
+        job = self._fanned_out_run({}, started=3, finished=finished, aborted=0)
+
+        with patch.object(settle_batch_run_outcome, "apply_async") as mock_queue:
+            result = settle_batch_run_outcome.apply(
+                args=(self.team.id, str(job.id)), retries=BATCH_RUN_SETTLE_MAX_RETRIES, throw=False
+            )
+
+        assert result.successful()
+        job.refresh_from_db()
+        assert job.status == expected_status
+        assert mock_queue.called is checks_again
+        if checks_again:
+            assert mock_queue.call_args.kwargs == {
+                "args": (self.team.id, str(job.id)),
+                "countdown": 60 * 60,
+                "retries": BATCH_RUN_SETTLE_MAX_RETRIES,
+            }

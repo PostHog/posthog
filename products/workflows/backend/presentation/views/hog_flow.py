@@ -1793,7 +1793,9 @@ class InternalBatchJobStatusSerializer(serializers.Serializer):
 
     id = serializers.CharField(help_text="Batch job id.")
     status = serializers.CharField(help_text="Status of the batch job after the call.")
-    no_op = serializers.BooleanField(help_text="True when the job was already terminal and nothing changed.")
+    no_op = serializers.BooleanField(
+        help_text="True when the job had already finished fanning out and nothing changed."
+    )
 
 
 class InternalAccountAudienceSerializer(serializers.Serializer):
@@ -9475,13 +9477,13 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
 
     def internal_update_batch_job_status(self, request: Request, team_id: str, batch_job_id: str) -> Response:
         """
-        Internal endpoint for the Node-side batch resolver to write the terminal
-        status of a HogFlowBatchJob run. Idempotent: if the row is already in a
-        terminal status, returns 200 without re-writing — the resolver retries
-        this call via cyclotron retry semantics, so safe repeats are required.
+        Internal endpoint for the Node-side batch resolver to report that a HogFlowBatchJob
+        run finished fanning out, or failed to. Idempotent: if the row has already moved on,
+        returns 200 without re-writing — the resolver retries this call via cyclotron retry
+        semantics, so safe repeats are required.
 
-        Accepts: { status: "completed" | "failed" }. A completed run can later move to
-        failed or partially_failed, once its child runs show errored sends.
+        Accepts: { status: "completed" | "failed" }. On completed the run waits as active
+        until every child run has ended, then settles at completed, failed or partially_failed.
         """
         if request.method != "PUT":
             return Response({"error": "Method not allowed"}, status=405)
@@ -9504,14 +9506,14 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
             # An unparseable `batch_job_id` lands here too: surface as 404, not 500.
             return Response({"error": "Batch job not found"}, status=404)
 
-        terminal_states = {
+        fanned_out_states = {
+            HogFlowBatchJobState.ACTIVE,
             HogFlowBatchJobState.COMPLETED,
             HogFlowBatchJobState.PARTIALLY_FAILED,
             HogFlowBatchJobState.FAILED,
             HogFlowBatchJobState.CANCELLED,
         }
-        if batch_job.status in terminal_states:
-            # Idempotent no-op: already in a terminal state.
+        if batch_job.status in fanned_out_states:
             return Response(
                 InternalBatchJobStatusSerializer(
                     {
@@ -9523,16 +9525,18 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
             )
 
         try:
-            if new_status == HogFlowBatchJobState.COMPLETED:
-                # The child runs send after completed, so a later check sets failed or partially_failed. It is
-                # queued before the write, so the resolver's retry queues it again if queueing fails.
+            written_status = HogFlowBatchJobState(new_status)
+            if written_status == HogFlowBatchJobState.COMPLETED:
+                # The child runs still send, so the run waits as active and a later check settles it. The check
+                # is queued before the write, so the resolver's retry queues it again if queueing fails.
                 schedule_batch_run_settle(team_id=team.id, batch_job_id=str(batch_job.id))
-            set_batch_job_status(team_id=team.id, batch_job_id=batch_job.id, status=HogFlowBatchJobState(new_status))
+                written_status = HogFlowBatchJobState.ACTIVE
+            set_batch_job_status(team_id=team.id, batch_job_id=batch_job.id, status=written_status)
             return Response(
                 InternalBatchJobStatusSerializer(
                     {
                         "id": str(batch_job.id),
-                        "status": new_status,
+                        "status": written_status,
                         "no_op": False,
                     }
                 ).data
