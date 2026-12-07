@@ -46,7 +46,12 @@ export const personalAPIKeyActivityDescriber: Describer = (logItem: ActivityLogI
     )
     const summaryTarget = (
         <>
-            {getKeyTitle()} · {serviceAccountName ? `${serviceAccountName} · ` : ''}
+            {getKeyTitle()} ·{' '}
+            {serviceAccountName && (
+                <>
+                    <span className="ph-no-capture">{serviceAccountName}</span> ·{' '}
+                </>
+            )}
             {getScopeDescription()}
         </>
     )
