@@ -1,6 +1,6 @@
 import re
 from datetime import UTC, datetime
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid5
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -140,9 +140,7 @@ def _store_routine_status(topic: Topic, enabled: dict[str, bool]) -> None:
             return
         for routine in stale:
             routine["enabled"] = enabled[str(_workflow_id(routine))]
-        locked.revision += 1
-        locked.save(update_fields=["state", "revision"])
-        CommandReceipt.objects.create(command_id=uuid4(), topic=locked, revision=locked.revision)
+        locked.save_and_publish()
 
 
 def sync_routine_status(team_id: int, owner_id: int) -> None:
@@ -344,9 +342,7 @@ def _request_access(
     else:
         anchor["repository_request"] = request["NeedsYou"]["suggestions"][0]["LinkRepository"]["repository"]
     anchor["access_request_run"] = str(run_id)
-    topic.revision += 1
-    topic.save(update_fields=["state", "revision"])
-    CommandReceipt.objects.create(topic=topic, command_id=key, revision=topic.revision)
+    topic.save_and_publish(command_id=key)
     return response
 
 

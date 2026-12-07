@@ -84,7 +84,7 @@ def admit(topic: Topic, rows: list[tuple[str, dict, str]]) -> None:
     since = topic.state.get("report_reactions_since")
     if since is None:
         topic.state["report_reactions_since"] = now.isoformat()
-        topic.publish_update()
+        topic.save_and_publish()
         return
     if not rows or not can_read(topic):
         return
@@ -101,7 +101,7 @@ def admit(topic: Topic, rows: list[tuple[str, dict, str]]) -> None:
             thread["report_reaction"] = {"status": "pending", "report": report_input(report, url)}
             changed = True
     if changed:
-        topic.publish_update()
+        topic.save_and_publish()
 
 
 def reaction_thread(topic: Topic, turn: ChatTurn) -> dict | None:
@@ -157,12 +157,12 @@ def drain(topic: Topic) -> None:
                 except (PermissionDenied, ValidationError, BudgetUsed):
                     reason = "I couldn’t start a review of this report."
                 else:
-                    topic.publish_update()
+                    topic.save_and_publish()
                     return
         reaction.pop("report")
         reaction["status"] = "skipped"
         _notice(thread, reason, at)
-    topic.publish_update()
+    topic.save_and_publish()
 
 
 def _start(topic: Topic, thread: dict) -> None:
@@ -281,7 +281,7 @@ def submit_report_next_step(
             reaction["next_step"] = _read_step(reaction["report"]["id"], asdict(step))
         except FindingRefused as error:
             refusal = str(error)
-        topic.save(update_fields=["state"])
+        topic.save_and_publish()
     if refusal:
         logger.info("hogs_report_step_refused", run_id=str(actor.parent_run_id), attempt=attempts + 1, reason=refusal)
         if attempts + 1 == REPORT_STEP_ATTEMPTS:
@@ -389,7 +389,7 @@ def finish(topic: Topic, turn: ChatTurn, thread: dict, *, status: str, output: d
     if published:
         _daily_reactions(topic, now)["count"] += 1
     ChatTurn.objects.filter(pk=turn.pk).update(finished_at=now)
-    topic.publish_update()
+    topic.save_and_publish()
 
 
 @transaction.atomic

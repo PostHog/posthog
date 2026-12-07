@@ -117,7 +117,7 @@ def _task_action(topic: Topic, key: UUID, need: dict, action: str, payload: dict
         return "Linked the repository."
     if action == "continue":
         confirm_connector(topic, item["connector_request"])
-        topic.save(update_fields=["state"])
+        topic.save_internal_state()
         send_task_message(
             topic, topic.owner_id, topic.pk, UUID(task_id), "The person connected the service. Continue the task.", None
         )
@@ -235,9 +235,7 @@ def settle_budget_wait(topic: Topic) -> None:
         _resume_budget_work(topic, blocked, uuid5(topic.pk, f"budget-reset:{blocked['week']}:{blocked['source']}"))
         topic.state.pop("budget_wait", None)
     _offer_budget_retries(topic)
-    topic.revision += 1
-    topic.save(update_fields=["state", "revision"])
-    CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
+    topic.save_and_publish()
 
 
 def _scout_action(topic: Topic, source: str, action: str) -> str:
@@ -429,7 +427,7 @@ def _perform(
             if next_request:
                 anchor["connector_request"] = next_request
                 return "Connected the service."
-            topic.save(update_fields=["state"])
+            topic.save_internal_state()
             _resume_chat(topic, source, "The person approved the connection. Continue the original request.")
             return "The connection is ready. Continued the request."
         case _:
@@ -505,9 +503,7 @@ def resolve(
         elif option["input"] and isinstance(command.get("text"), str) and command["text"].strip():
             resolution["answer_text"] = command["text"]
         needs.close(resolved, at, resolution)
-    topic.revision += 1
-    topic.save(update_fields=["state", "revision"])
-    CommandReceipt.objects.create(topic=topic, command_id=command_id, revision=topic.revision, fingerprint=fingerprint)
+    topic.save_and_publish(command_id=command_id, fingerprint=fingerprint)
     return {"status": "applied", "id": command_id, "topic": topic.pk, "revision": topic.revision}
 
 
@@ -543,7 +539,7 @@ def deliver_scout_stops(topic: Topic) -> None:
             topic.refresh_from_db(fields=["state"])
             if topic.state.get("scout_stop") == stop:
                 topic.state.pop("scout_stop")
-                topic.save(update_fields=["state"])
+                topic.save_internal_state()
 
 
 def _record_scout_stop(topic: Topic) -> str | None:
@@ -595,7 +591,9 @@ def stop_work(topic: Topic, command_id: UUID, fingerprint: str, task_id: str | N
         conversation_event(
             topic.state, str(uuid5(command_id, "stop")), " ".join(stopped_work), timestamp(timezone.now()), system=True
         )
-        topic.revision += 1
-        topic.save(update_fields=["state", "revision"])
-    CommandReceipt.objects.create(topic=topic, command_id=command_id, revision=topic.revision, fingerprint=fingerprint)
+        topic.save_and_publish(command_id=command_id, fingerprint=fingerprint)
+    else:
+        CommandReceipt.objects.create(
+            topic=topic, command_id=command_id, revision=topic.revision, fingerprint=fingerprint
+        )
     return {"status": "applied", "id": command_id, "topic": topic.pk, "revision": topic.revision}

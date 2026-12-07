@@ -36,10 +36,17 @@ class Topic(TeamScopedRootMixin):
             sync_needs(self.state, timezone.now())
         super().save(*args, **kwargs)
 
-    def publish_update(self, *, state_changed: bool = True) -> None:
+    def save_and_publish(
+        self, *, command_id: uuid.UUID | None = None, fingerprint: str | None = None, state_changed: bool = True
+    ) -> None:
         self.revision += 1
         self.save(update_fields=["state", "revision"] if state_changed else ["revision"])
-        CommandReceipt.objects.create(topic=self, command_id=uuid.uuid4(), revision=self.revision)
+        CommandReceipt.objects.create(
+            topic=self, command_id=command_id or uuid.uuid4(), revision=self.revision, fingerprint=fingerprint
+        )
+
+    def save_internal_state(self) -> None:
+        self.save(update_fields=["state"])
 
 
 class CommandReceipt(models.Model):

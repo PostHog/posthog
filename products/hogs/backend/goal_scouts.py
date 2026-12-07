@@ -404,7 +404,7 @@ def _may_share_with_project(topic: Topic) -> bool:
 
 
 def _save(topic: Topic) -> None:
-    topic.publish_update()
+    topic.save_and_publish()
     invalidate_spend(topic)
 
 

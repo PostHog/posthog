@@ -3,7 +3,7 @@ from datetime import datetime
 from importlib import import_module
 from json import dumps
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Q
@@ -25,7 +25,7 @@ from products.hogs.backend.goal_queries import measurement_series
 from products.hogs.backend.goal_status import goal_number_context, goal_status, goal_status_reply
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.model_selection import resolve_run_model
-from products.hogs.backend.models import ChatTurn, CommandReceipt, Topic
+from products.hogs.backend.models import ChatTurn, Topic
 from products.hogs.backend.source_links import normalize_reply_links
 from products.hogs.backend.task_profiles import (
     HOGS,
@@ -386,7 +386,7 @@ def start_turn(
             chat_change_bases=bases,
         )
         if state is None:
-            topic.save(update_fields=["state"])
+            topic.save_internal_state()
     if state is not None and change and (thread := find_thread(state, str(message_id))) is not None:
         thread["product_change_trigger"] = change.trigger["id"]
     ChatTurn.objects.create(
@@ -881,7 +881,6 @@ def _close_turns(
                 related = related_turns(topic, {t.target_message_id or t.message_id for t in turns})
                 topic.board_runs.filter(parent_turn__in=related).update(notified=True)
                 topic.child_waits.filter(turn__in=related, status="waiting").update(status="cancelled")
-            topic.revision += 1
             thread = find_thread(topic.state, str(turn.target_message_id or turn.message_id), allow_missing=True)
             if thread is not None:
                 retried_failure = thread.pop("retried_start_failure", None)
@@ -915,8 +914,7 @@ def _close_turns(
                 thread.setdefault("outcomes", []).append(
                     {"Reply": {"to": "User", "text": reply, "at": timestamp(now), "run": str(turn.run_id), **work}}
                 )
-            topic.save(update_fields=["revision", "state"])
-            CommandReceipt.objects.create(command_id=uuid4(), topic=topic, revision=topic.revision)
+            topic.save_and_publish()
             if topic.board_runs.filter(parent_turn__isnull=False, notified=False).exists():
                 transaction.on_commit(lambda: schedule_topic_reconciliation(team_id, topic.pk), robust=True)
 

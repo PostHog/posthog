@@ -33,7 +33,7 @@ from products.hogs.backend.domain import transition
 from products.hogs.backend.github import selected_repositories
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.model_selection import resolve_run_model
-from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, Topic
+from products.hogs.backend.models import BoardRun, ChatTurn, Topic
 from products.hogs.backend.source_links import normalize_reply_links
 from products.hogs.backend.task_profiles import (
     HOGS,
@@ -347,9 +347,7 @@ def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
             waiting["queued_answer"] = text
         if state != topic.state:
             topic.state = state
-            topic.revision += 1
-            topic.save(update_fields=["state", "revision"])
-            CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
+            topic.save_and_publish()
         return
     item = next((t for t in topic.state.get("tasks", []) if t["id"] == str(item_id)), item)
     question = item.get("input_question")
@@ -731,9 +729,7 @@ def finish_board(run_id: UUID, team_id: int) -> None:
             transaction.on_commit(lambda: check_topic_goals.delay(team_id, topic.owner_id, str(topic.pk)), robust=True)
     elif success and not research_trigger and job.parent_turn_id is None:
         conversation_event(topic.state, str(uuid5(run_id, "chat-result")), f"“{item['title']}”\n{title_line(text)}", at)
-    topic.revision += 1
-    topic.save(update_fields=["state", "revision"])
-    CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
+    topic.save_and_publish()
     if job.parent_turn_id:
         transaction.on_commit(lambda: schedule_topic_reconciliation(team_id, topic.pk), robust=True)
 
@@ -787,9 +783,7 @@ def _refresh_implementation_pr(job: BoardRun, team_id: int) -> None:
         result["pull_request_state"] = state
     else:
         return
-    topic.revision += 1
-    topic.save(update_fields=["state", "revision"])
-    CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
+    topic.save_and_publish()
 
 
 def topic_artifacts(team_id: int, owner_id: int, topic_id: UUID) -> list[dict[str, JsonValue]]:

@@ -4,7 +4,7 @@ from uuid import UUID
 from rest_framework.exceptions import ValidationError
 
 from products.hogs.backend.domain import transition
-from products.hogs.backend.models import CommandReceipt, FileRevision, Topic
+from products.hogs.backend.models import FileRevision, Topic
 
 
 def write_file(topic: Topic, state: dict, path: str, data: bytes, operation: UUID, base: int | None) -> FileRevision:
@@ -44,9 +44,7 @@ def write_file(topic: Topic, state: dict, path: str, data: bytes, operation: UUI
         state,
         {"path": path, "current": competing or revision, "candidate": revision if competing else None, "id": operation},
     )
-    topic.revision += 1
-    topic.save(update_fields=["state", "revision"])
-    CommandReceipt.objects.create(command_id=operation, topic=topic, revision=topic.revision, fingerprint="file")
+    topic.save_and_publish(command_id=operation, fingerprint="file")
     return file
 
 

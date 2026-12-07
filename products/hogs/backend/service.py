@@ -511,9 +511,7 @@ def _record_chat_stops(team_id: int, owner_id: int, topic_id: UUID, thread_id: U
             transaction.on_commit(lambda run_id=run_id: stop_turn(run_id, team_id, owner), robust=True)
         stop_jobs(topic, state, children)
         topic.state = state
-        topic.revision += 1
-        topic.save(update_fields=["state", "revision"])
-        CommandReceipt.objects.create(topic=topic, command_id=uuid4(), revision=topic.revision)
+        topic.save_and_publish()
     return run_ids, [job.run_id for job in children]
 
 

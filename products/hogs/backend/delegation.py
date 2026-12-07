@@ -253,7 +253,7 @@ def start_child(
             thread.setdefault("outcomes", []).append({"Task": item_id})
             if held:
                 thread["held_followup_run"] = str(turn.run_id)
-    topic.save(update_fields=["state"])
+    topic.save_internal_state()
     if item.get("budget_blocked"):
         return _budget_used(item_id)
     if held:
@@ -370,7 +370,7 @@ def _resume(topic: Topic, origin: ChatTurn, findings: str, reported: set[str]) -
         with transaction.atomic():
             started = start_turn(topic, topic.owner, uuid4(), message, target_message_id=target, person_started=False)
             if started:
-                topic.publish_update(state_changed=False)
+                topic.save_and_publish(state_changed=False)
             return started
     except ValidationError:
         return False
