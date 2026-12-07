@@ -9,6 +9,8 @@ from unittest.mock import MagicMock
 
 from django.db import OperationalError
 
+from posthog.temporal.common.posthog_client import is_expected_activity_failure
+
 from products.tasks.backend.constants import DEV_STACK_IMAGE_NAME
 from products.tasks.backend.exceptions import (
     OAuthTokenError,
@@ -691,12 +693,15 @@ async def test_startup_failure_controls_readiness_retries(mocker, task_run_state
         )
 
     assert error.value.non_retryable is requires_action
+    assert is_expected_activity_failure(error.value) is requires_action
     if credential:
         assert "Settings > Harness" in str(error.value)
         assert ("credential_request" in str(error.value)) is (retryability == "claude_credential")
     elif requires_action:
         assert "Check the sandbox proxy URL, then retry." in str(error.value)
-    if not requires_action:
+    if requires_action:
+        assert error.value.type == "ProcessTaskFatalError"
+    else:
         assert error.value is failure
 
 
