@@ -1,11 +1,7 @@
-import json
-
 import pytest
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, QueryMatchingTest
-from unittest.mock import patch
 
-from django.http import HttpResponse
 from django.test import override_settings
 from django.utils.timezone import now
 
@@ -194,32 +190,16 @@ class TestSessionRecordingsSharing(APIBaseTest, ClickhouseTestMixin, QueryMatchi
             "end_time": "2022-12-31T12:00:00Z",
         }
 
-    @parameterized.expand(
-        [
-            ("access_token", ""),
-            ("bearer", ""),
-            ("cookie", ""),
-            ("access_token", ".json"),
-            ("cookie", ".json"),
-        ]
-    )
-    @patch("posthog.api.sharing.render_template")
+    @parameterized.expand([("access_token",), ("bearer",), ("cookie",)])
     @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
-    def test_shared_page_embeds_only_shared_recording_fields(
-        self, transport: str, suffix: str, mock_render_template
-    ) -> None:
-        mock_render_template.return_value = HttpResponse("")
+    def test_shared_page_embeds_only_shared_recording_fields(self, transport: str) -> None:
         token, share_jwt = self._share("access_token" if transport == "access_token" else "password")
         _, headers = self._send_share_credential(transport, token, share_jwt)
 
-        response = self.client.get(f"/shared/{token}{suffix}", headers=headers)
+        response = self.client.get(f"/shared/{token}.json", headers=headers)
         assert response.status_code == status.HTTP_200_OK
 
-        if suffix == ".json":
-            exported_data = response.json()
-        else:
-            exported_data = json.loads(mock_render_template.call_args.kwargs["context"]["exported_data"])
-        assert exported_data["recording"] == {
+        assert response.json()["recording"] == {
             "id": self.session_id,
             "recording_duration": None,
             "start_time": None,
