@@ -53967,6 +53967,10 @@ export namespace Schemas {
      * * `invalid_metric_count` - Metrics whose query doesn't compile, so every calculation fails
      * * `unchecked_metric_count` - Metrics whose query the check couldn't compile, because they read data that the reader can't query or the compile failed for a reason other than the metric
      * * `flag_split` - The feature flag's variants with their rollout percentages, in words
+     * * `flag_key` - The feature flag's key
+     * * `flag_key_at_launch` - The feature flag's key when the experiment launched
+     * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule
+     * * `rule_split_at_launch` - The variants of the experiment's feature flag rule when the experiment launched, like rule_split
      * * `baseline_variant` - The key of the variant that the analysis compares the others with, or null when the analysis picks one
      * * `other_running_experiment_count` - Other experiments that run on the same feature flag and are not archived
      * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
@@ -54052,6 +54056,10 @@ export namespace Schemas {
       InvalidMetricCount: 'invalid_metric_count',
       UncheckedMetricCount: 'unchecked_metric_count',
       FlagSplit: 'flag_split',
+      FlagKey: 'flag_key',
+      FlagKeyAtLaunch: 'flag_key_at_launch',
+      RuleSplit: 'rule_split',
+      RuleSplitAtLaunch: 'rule_split_at_launch',
       BaselineVariant: 'baseline_variant',
       OtherRunningExperimentCount: 'other_running_experiment_count',
       AssignedOutsideCount: 'assigned_outside_count',
@@ -54161,6 +54169,10 @@ export namespace Schemas {
        * * `invalid_metric_count` - Metrics whose query doesn't compile, so every calculation fails
        * * `unchecked_metric_count` - Metrics whose query the check couldn't compile, because they read data that the reader can't query or the compile failed for a reason other than the metric
        * * `flag_split` - The feature flag's variants with their rollout percentages, in words
+       * * `flag_key` - The feature flag's key
+       * * `flag_key_at_launch` - The feature flag's key when the experiment launched
+       * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule
+       * * `rule_split_at_launch` - The variants of the experiment's feature flag rule when the experiment launched, like rule_split
        * * `baseline_variant` - The key of the variant that the analysis compares the others with, or null when the analysis picks one
        * * `other_running_experiment_count` - Other experiments that run on the same feature flag and are not archived
        * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
@@ -54249,6 +54261,10 @@ export namespace Schemas {
        * * `invalid_metric_count` - Metrics whose query doesn't compile, so every calculation fails
        * * `unchecked_metric_count` - Metrics whose query the check couldn't compile, because they read data that the reader can't query or the compile failed for a reason other than the metric
        * * `flag_split` - The feature flag's variants with their rollout percentages, in words
+       * * `flag_key` - The feature flag's key
+       * * `flag_key_at_launch` - The feature flag's key when the experiment launched
+       * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule
+       * * `rule_split_at_launch` - The variants of the experiment's feature flag rule when the experiment launched, like rule_split
        * * `baseline_variant` - The key of the variant that the analysis compares the others with, or null when the analysis picks one
        * * `other_running_experiment_count` - Other experiments that run on the same feature flag and are not archived
        * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
