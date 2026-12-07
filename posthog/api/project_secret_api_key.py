@@ -17,6 +17,7 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.auth import PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.exceptions import InsufficientScope
+from posthog.helpers.impersonation import is_impersonated
 from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
 from posthog.models import Organization, Team, User
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey, RevokedTeamSecretToken
@@ -103,12 +104,19 @@ ID_JAG_CANNOT_ISSUE_KEYS = (
     "Sign in to PostHog with OAuth to manage keys."
 )
 
+IMPERSONATION_CANNOT_ISSUE_KEYS = (
+    "You can't create, roll or widen a project secret API key while impersonating, "
+    "because the key keeps working after impersonation ends."
+)
+
 
 def _enforce_caller_may_grant_scopes(request: Request, view: "ProjectSecretAPIKeyViewSet", scopes: list[str]) -> None:
     # A key has no expiry and no owner, so it keeps working after the identity provider revokes the agent or
     # deprovisions the person. Every route that creates, rolls or widens a key calls this function.
     if is_id_jag_origin_request(request):
         raise PermissionDenied(ID_JAG_CANNOT_ISSUE_KEYS)
+    if is_impersonated(request):
+        raise PermissionDenied(IMPERSONATION_CANNOT_ISSUE_KEYS)
     _enforce_caller_holds_scopes(request, scopes)
     _enforce_caller_may_grant_billing_read(request, view.team.organization, scopes)
     _enforce_caller_may_grant_business_knowledge_read(request, view.team, scopes)

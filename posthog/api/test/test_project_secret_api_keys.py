@@ -1,11 +1,18 @@
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.core.signing import TimestampSigner
+
+from loginas import settings as loginas_settings
 from parameterized import parameterized
 
-from posthog.api.project_secret_api_key import ID_JAG_CANNOT_ISSUE_KEYS, MAX_PROJECT_SECRET_API_KEYS_PER_TEAM
+from posthog.api.project_secret_api_key import (
+    ID_JAG_CANNOT_ISSUE_KEYS,
+    IMPERSONATION_CANNOT_ISSUE_KEYS,
+    MAX_PROJECT_SECRET_API_KEYS_PER_TEAM,
+)
 from posthog.constants import AvailableFeature
-from posthog.models import Organization, OrganizationMembership, Team
+from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.models.utils import (
@@ -148,13 +155,20 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-    def test_id_jag_token_can_list_keys_but_not_create_or_roll_one(self):
+    @parameterized.expand([("id_jag", ID_JAG_CANNOT_ISSUE_KEYS), ("impersonation", IMPERSONATION_CANNOT_ISSUE_KEYS)])
+    def test_caller_can_list_keys_but_not_create_or_roll_one(self, caller: str, refusal: str):
         key = ProjectSecretAPIKey.objects.create(
             team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read"]
         )
-        token = id_jag_access_token(self.user, self.organization, "project:read project:write endpoint:read")
-        self.client.logout()
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        if caller == "id_jag":
+            token = id_jag_access_token(self.user, self.organization, "project:read project:write endpoint:read")
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        else:
+            staff = User.objects.create(email="staff@example.com", is_staff=True)
+            session = self.client.session
+            session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+            session.save()
 
         listed = self.client.get(f"/api/projects/{self.team.id}/project_secret_api_keys")
         created = self.client.post(
@@ -167,7 +181,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         assert [row["id"] for row in listed.json()["results"]] == [key.id]
         for refused in (created, rolled):
             assert refused.status_code == 403, refused.content
-            assert refused.json()["detail"] == ID_JAG_CANNOT_ISSUE_KEYS
+            assert refused.json()["detail"] == refusal
         assert list(ProjectSecretAPIKey.objects.filter(team=self.team).values_list("secure_value", flat=True)) == [
             "sha256$existing"
         ]
