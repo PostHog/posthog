@@ -7,6 +7,7 @@ message becomes blocks.
 
 import re
 import unicodedata
+from dataclasses import replace
 from http.client import HTTPException
 from typing import Any, Final
 from urllib.error import HTTPError, URLError
@@ -219,17 +220,15 @@ def _with_untracked_groups(content: SlackMessageContent, message: AlertMessage) 
     # The warning says the alert is at its group limit, so a reader who misses it reads a truncated
     # alert as a complete one. It goes wherever the renderer left room, never nowhere.
     if not content.attachments:
-        return SlackMessageContent(
-            text=content.text, blocks=_above_actions(content.blocks, notice_blocks), attachments=content.attachments
-        )
+        return replace(content, blocks=_above_actions(content.blocks, notice_blocks))
     last = content.attachments[-1]
     attachments = [*content.attachments[:-1], {**last, "blocks": _above_actions(last.get("blocks", []), notice_blocks)}]
-    return SlackMessageContent(text=content.text, blocks=content.blocks, attachments=attachments)
+    return replace(content, attachments=attachments)
 
 
 def _without_image_content(content: SlackMessageContent) -> SlackMessageContent:
-    return SlackMessageContent(
-        text=content.text,
+    return replace(
+        content,
         blocks=_without_images(content.blocks),
         attachments=[
             {**attachment, "blocks": _without_images(attachment.get("blocks", []))}
@@ -334,6 +333,21 @@ def _root_with_image(root_content: dict[str, Any], image: MessageImage) -> dict[
     return content
 
 
+def _opening_content(content: SlackMessageContent) -> dict[str, Any]:
+    root_content: dict[str, Any] = {"blocks": content.blocks, "text": content.text}
+    if content.parse is not None:
+        # Slack resets parsing on edits, so keep the source policy with the opening content.
+        root_content["parse"] = content.parse
+    if content.attachments:
+        root_content["attachments"] = content.attachments
+        # An attachment card posts no blocks, but a reader from before attachments existed
+        # edits `blocks` and indexes its last element. During a rolling deploy or a
+        # rollback that reader handles the resolve, so it is given one block to work on.
+        # `edit_root` below ignores this and sends the posted blocks instead.
+        root_content["blocks"] = content.blocks or [section_block(content.text)]
+    return root_content
+
+
 class SlackTransport:
     provider = PROVIDER
 
@@ -372,6 +386,7 @@ class SlackTransport:
                 # posted each one as a new message.
                 reply_broadcast=in_reply_to is not None
                 and message.transition.kind.delivered_as in (AlertEventKind.RESOLVED, AlertEventKind.FIRING),
+                parse=content.parse,
                 **({"attachments": content.attachments} if content.attachments else {}),
             )
 
@@ -394,17 +409,10 @@ class SlackTransport:
         timestamp = response.get("ts")
         if not timestamp:
             raise DeliveryError("Slack accepted the message but returned no timestamp to reply to.")
-        root_content = None
-        if in_reply_to is None:
-            root_content = {"blocks": content.blocks, "text": content.text}
-            if content.attachments:
-                root_content["attachments"] = content.attachments
-                # An attachment card posts no blocks, but a reader from before attachments existed
-                # edits `blocks` and indexes its last element. During a rolling deploy or a
-                # rollback that reader handles the resolve, so it is given one block to work on.
-                # `edit_root` below ignores this and sends the posted blocks instead.
-                root_content["blocks"] = content.blocks or [section_block(content.text)]
-        return MessageHandle(external_ref={"channel": channel, "ts": timestamp}, root_content=root_content)
+        return MessageHandle(
+            external_ref={"channel": channel, "ts": timestamp},
+            root_content=_opening_content(content) if in_reply_to is None else None,
+        )
 
     def edit_root(self, *, team_id: int, target: AlertDestinationData, root: MessageHandle, state_line: str) -> None:
         # A chart URL expires, so an edit long after the opening message can lose it.
@@ -483,7 +491,9 @@ class SlackTransport:
             blocks: list[dict[str, Any]] = []
         else:
             blocks = _with_state_line(original["blocks"], state_line) if state_line else original["blocks"]
-        content = SlackMessageContent(text=text, blocks=blocks, attachments=attachments)
+        content = SlackMessageContent(
+            text=text, blocks=blocks, attachments=attachments, parse="none" if original.get("parse") == "none" else None
+        )
 
         def update(content: SlackMessageContent) -> None:
             update_message(
@@ -492,6 +502,7 @@ class SlackTransport:
                 ts,
                 content.blocks,
                 content.text,
+                parse=content.parse,
                 **({"attachments": content.attachments} if content.attachments else {}),
             )
 

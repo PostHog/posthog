@@ -33,6 +33,7 @@ import { ConversionWatchersService } from './services/conversion-watchers/conver
 import { HogExecutorAsyncService } from './services/hog-executor-async.service'
 import { HogExecutorService } from './services/hog-executor.service'
 import { HogInputsService } from './services/hog-inputs.service'
+import { ABTestAssignmentService } from './services/hogflows/ab-test-assignment.service'
 import { HogFlowDuplicateObserverService } from './services/hogflows/hogflow-duplicate-observer.service'
 import { HogFlowExecutorService } from './services/hogflows/hogflow-executor.service'
 import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.service'
@@ -195,6 +196,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_WATCHER_OBSERVE_RESULTS_BUFFER_TIME_MS'
         | 'CDP_WATCHER_OBSERVE_RESULTS_BUFFER_MAX_RESULTS'
         | 'CDP_HOGFLOW_AWAITED_STEPS_ENABLED'
+        | 'FEATURE_FLAGS_SERVICE_URL'
         | 'WORKFLOWS_SANDBOX_SENDER_ENABLED'
         | 'WORKFLOWS_SANDBOX_EMAIL_TEST_URL'
         | 'WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET'
@@ -221,6 +223,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS'
         | 'CDP_EMAIL_TEMPLATE_TAGS_TEAMS'
         | 'CDP_EMAIL_TEXT_PART_TEAMS'
+        | 'CDP_EMAIL_FLUID_COLUMNS_TEAMS'
         | 'CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS'
         | 'CDP_SES_RATE_LIMIT_CHARGE_COPIES'
         | 'CDP_SES_RATE_LIMIT_CAPACITY'
@@ -606,6 +609,7 @@ export function createCdpCoreServices(
             workflowRunLinkTagTeams: config.CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS,
             templateTagsTeams: config.CDP_EMAIL_TEMPLATE_TAGS_TEAMS,
             textPartTeams: config.CDP_EMAIL_TEXT_PART_TEAMS,
+            fluidColumnsTeams: config.CDP_EMAIL_FLUID_COLUMNS_TEAMS,
             sesOneAttemptTeams: config.CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS,
         },
         deps.integrationManager,
@@ -711,6 +715,7 @@ export function createCdpCoreServices(
         cdpUsageReporter,
         {
             awaitedStepsEnabled: config.CDP_HOGFLOW_AWAITED_STEPS_ENABLED,
+            abTestAssignments: new ABTestAssignmentService(deps.postgres, config.FEATURE_FLAGS_SERVICE_URL),
             sandboxEmail: {
                 enabled: config.WORKFLOWS_SANDBOX_SENDER_ENABLED,
                 send: deps.sandboxEmail

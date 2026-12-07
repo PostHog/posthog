@@ -13699,6 +13699,14 @@ export namespace Schemas {
       referenceLines?: ReferenceLines | null;
     }
 
+    export type PivotInitialState = typeof PivotInitialState[keyof typeof PivotInitialState];
+
+
+    export const PivotInitialState = {
+      Expanded: 'expanded',
+      Collapsed: 'collapsed',
+    } as const;
+
     export type Operator1 = typeof Operator1[keyof typeof Operator1];
 
 
@@ -13848,6 +13856,8 @@ export namespace Schemas {
       missingDates?: MissingDates | null;
       /** Split the returned groups into charts using these ordered dimension IDs. */
       panes?: BIPaneSettings | null;
+      /** Initial state of row and column groups, including on dashboard tiles. Unset means expanded. */
+      pivotInitialState?: PivotInitialState | null;
       /** Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves. */
       querySnapshot?: HogQLQuery | null;
       resultFilterGroup?: BIConditionGroup | null;
@@ -41998,6 +42008,10 @@ export namespace Schemas {
       readonly gate: RunGateEnum;
       /** How many open approvals this run rests on have a baseline that changed after the approval, because another pull request merged a different picture for the same snapshot. A run that would pass gets a failing commit status while this is above 0. Update the branch and review the new run. Only for current `commit_status` pull request runs, and only on the single-run read: 0 elsewhere and in lists. */
       readonly stale_approval_count: number;
+      /** The identifiers of the snapshots counted in `stale_approval_count`, sorted. Empty wherever `stale_approval_count` is 0. */
+      readonly stale_approval_identifiers: readonly string[];
+      /** Whether a finalize leaves the run red because of stale approvals. False when finalizing replaces each of them, which happens when another merge landed the same picture this run shows for the snapshot. When true, update the branch and review the new run instead. */
+      readonly stale_approvals_block_finalize: boolean;
       id: string;
       repo_id: string;
       status: string;
@@ -64320,7 +64334,7 @@ export namespace Schemas {
     }
 
     /**
-     * Test trigger payload, typically {event, person, groups}. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person.
+     * Test trigger payload: {event, person, groups}. event is required for every trigger type. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person.
      */
     export type HogFlowInvocationGlobals = { [key: string]: unknown };
 
@@ -64444,8 +64458,8 @@ export namespace Schemas {
     export interface HogFlowInvocation {
       /** Optional override; omit to use saved definition. */
       configuration?: HogFlowTestConfiguration;
-      /** Test trigger payload, typically {event, person, groups}. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person. */
-      globals?: HogFlowInvocationGlobals;
+      /** Test trigger payload: {event, person, groups}. event is required for every trigger type. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person. */
+      globals: HogFlowInvocationGlobals;
       /** True (default) mocks HTTP/email/SMS. False fires real side effects. */
       mock_async_functions?: boolean;
       /** Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id. */
@@ -116798,7 +116812,7 @@ export namespace Schemas {
      * Request body for triggering a metrics recalculation.
      */
     export interface RecalculateMetricsRequest {
-      /** What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, timeseries_sync and scheduled are set by the server.
+      /** What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, api, api_retry, timeseries_sync and scheduled are set by the server. A request authenticated with an API key or OAuth token is recorded as api_retry when it sends manual_retry, metric_config_change or heal_latest_run, and as api otherwise.
        *
        * * `manual` - Manual
        * * `manual_retry` - Manual Retry

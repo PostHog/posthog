@@ -169,6 +169,13 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
         }),
     }),
 
+    z.object({
+        ..._commonActionFields,
+        type: z.literal('ab_test'),
+        // A published step keeps only its experiment; a draft holds its own definition and never runs.
+        config: z.union([z.object({ experiment_id: z.number() }), z.record(z.string(), z.any())]),
+    }),
+
     // Time based
     z.object({
         ..._commonActionFields,
