@@ -308,6 +308,13 @@ describe('importPostHog', () => {
         ])
     })
 
+    it('leaves out a variable only a tile kept as a note saved', () => {
+        const tile: any = sqlTile('A', 'secret@example.com')
+        tile.insight.query.source.connectionId = 'c'
+        const { dashboard: board } = convert({ tiles: [tile] })
+        expect(board.filters?.slice(1) ?? []).toEqual([])
+    })
+
     it('makes one filter for two SQL variables that share a code name, and says so', () => {
         const { dashboard: board, report } = convert({
             variables: { ...set('a'), other: { variableId: 'other', code_name: 'v', value: 'b' } },

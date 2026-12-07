@@ -460,6 +460,8 @@ Scalar = str | int | float | bool
 def _typed_value(name: str, text: str, value_type: Optional[str]) -> Scalar:
     """A filter sends text, so a variable whose `valueType` says number or boolean is bound as that, not as a string."""
     if value_type in ("number", "boolean"):
+        if len(text) > 64:
+            raise InvalidTarget(f"The SQL variable {name} is too long.")
         text = text.strip()
     if value_type == "number":
         if not _PLAIN_NUMBER.fullmatch(text):
@@ -477,6 +479,8 @@ def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Scalar | list[
     with no options can't be sent, because the options come from a query the backend doesn't run."""
     if not picked:
         return None
+    if len(picked["values"]) > MAX_VARIABLE_VALUES:
+        raise InvalidTarget(f"The SQL variable {name} has more than {MAX_VARIABLE_VALUES} values. Pick fewer.")
     options = [_typed_value(name, str(value), picked.get("valueType")) for value in picked["values"]]
     if picked.get("all") and not options:
         raise InvalidTarget(
@@ -484,8 +488,6 @@ def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Scalar | list[
         )
     if not options:
         return None
-    if len(options) > MAX_VARIABLE_VALUES:
-        raise InvalidTarget(f"The SQL variable {name} has more than {MAX_VARIABLE_VALUES} values. Pick fewer.")
     return options[0] if len(options) == 1 and not picked.get("all") and not picked.get("multi") else options
 
 

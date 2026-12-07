@@ -1,6 +1,7 @@
 import { useValues } from 'kea'
 import { router } from 'kea-router'
 
+import api from 'lib/api'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { accessLevelSatisfied } from 'lib/utils/accessControlUtils'
@@ -49,7 +50,10 @@ export async function convertDashboardToV2(dashboard: DashboardType): Promise<vo
             import('products/dashboards_v2/frontend/dashboard/saved/createBoard'),
             import('products/dashboards_v2/frontend/import/core/importReport'),
         ])
-        const result = checkedImport(importPostHog(dashboard, await listAllInsightVariables()))
+        // Refetched, because the scene's copy carries any `query_variables` overrides from its URL, which would
+        // become the board's shared defaults.
+        const [saved, variables] = await Promise.all([api.dashboards.get(dashboard.id), listAllInsightVariables()])
+        const result = checkedImport(importPostHog(saved, variables))
         if ('error' in result) {
             tab?.close()
             lemonToast.error(result.error)

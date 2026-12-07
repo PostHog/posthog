@@ -273,8 +273,10 @@ function usedVariables(root: Json): UsedVariable[] {
         entry(id, name).set = variable
     }
     for (const tile of root.tiles) {
-        const node = insightSource(tile?.insight?.query)
-        if (typeof node?.query !== 'string') {
+        const query = tile?.insight?.query
+        const node = insightSource(query)
+        // A tile kept as a note shows none of its values, so its saved picks stay out of the board's defaults.
+        if (typeof node?.query !== 'string' || unsupportedQuery(query, displayOf(query))) {
             continue
         }
         for (const { id, name, variable } of savedVariables(node.variables)) {
