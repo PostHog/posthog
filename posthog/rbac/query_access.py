@@ -16,6 +16,7 @@ from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing
 from posthog.hogql.visitor import clone_expr
 
+from posthog.dataclasses import frozen
 from posthog.models import User
 
 
@@ -63,6 +64,13 @@ def reads_differently_without_user(
     return _printed_read(node, as_user) != _printed_read(node, without_user)
 
 
-def _printed_read(node: ast.SelectQuery | ast.SelectSetQuery, context: HogQLContext) -> tuple[str, dict, dict]:
+@frozen
+class _PrintedRead:
+    clickhouse_sql: str
+    values: dict
+    external_tables: dict
+
+
+def _printed_read(node: ast.SelectQuery | ast.SelectSetQuery, context: HogQLContext) -> _PrintedRead:
     clickhouse_sql, _ = prepare_and_print_ast(clone_expr(node, clear_types=True), context=context, dialect="clickhouse")
-    return clickhouse_sql, context.values, context.external_tables
+    return _PrintedRead(clickhouse_sql=clickhouse_sql, values=context.values, external_tables=context.external_tables)
