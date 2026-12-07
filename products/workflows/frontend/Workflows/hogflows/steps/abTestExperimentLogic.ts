@@ -116,7 +116,7 @@ export const abTestExperimentLogic = kea<abTestExperimentLogicType>([
                                 experiment_id: props.experimentId,
                                 metric: metric as ExperimentMetric,
                             },
-                            undefined,
+                            { queryTelemetry: 'metadata' },
                             refresh
                         ).catch(() => null) as Promise<ExperimentQueryResponse | null>
                     const secondary = (experiment.metrics_secondary ?? []) as { name?: string; goal?: string }[]
