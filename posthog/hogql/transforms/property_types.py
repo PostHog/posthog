@@ -748,7 +748,7 @@ class PropertySwapper(CloningVisitor):
                     operand_ids.add(id(operand))
         return frozenset(operand_ids)
 
-    def visit_between_expr(self, node: ast.BetweenExpr):
+    def visit_between_expr(self, node: ast.BetweenExpr) -> ast.BetweenExpr:
         result = super().visit_between_expr(node)
 
         if not self.setTimeZones or self._inside_call_depth > 0 or self._inside_where_depth == 0:
