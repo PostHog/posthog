@@ -108,9 +108,10 @@ workflows:
         - 'actions/create-github-app-token@v3.4.0'
         - 'docker/login-action@v4.8.0'
     '.github/workflows/ci-storybook-update-test-timing.yml':
+        - 'actions/cache@v5.1.0'
         - 'actions/checkout@v6.1.0'
         - 'actions/create-github-app-token@v3.4.0'
-        - 'planetscale/ghcommit-action@v0.2.22'
+        - 'actions/upload-artifact@v6.0.0'
     '.github/workflows/depot-retry-on-comment.yml':
         - 'actions/checkout@v6.1.0'
         - 'depot/setup-action@v1.7.2'

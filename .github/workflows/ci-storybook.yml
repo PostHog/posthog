@@ -290,11 +290,109 @@ jobs:
         timeout-minutes: 30
         needs: changes
         if: needs.changes.outputs.frontend == 'true'
+        permissions:
+            contents: read
+            # Downloads the timing manifest artifact from ci-storybook-update-test-timing.yml runs.
+            actions: read
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.head.sha || github.sha }}
                   repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+
+            # The timing manifest sizes the narrowed shard count (select-stories) and balances the
+            # visual-regression shards (common/storybook/test-sequencer.js). Every shard bin-packs all
+            # story files and keeps its own slice, so shards that read different manifests can skip
+            # or repeat story files. This job pins one manifest for the whole run, and re-runs of
+            # failed shards reuse it. ci-storybook-update-test-timing.yml publishes the manifest to
+            # Depot Cache and as an artifact. The pull request's committed manifest is used only when
+            # both miss. These steps run before any step that runs pull request code, so that code
+            # cannot replace the manifest that the run pins.
+            - name: Restore the timing manifest from the cache
+              id: timings-cache
+              # A GitHub-hosted fork run reads GitHub's cache store, which the refresh never writes,
+              # so it misses here and takes the artifact below.
+              continue-on-error: true
+              timeout-minutes: 2
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              with:
+                  path: common/storybook/storybook-timings.json
+                  # run_id never matches, which forces the prefix restore-key to the newest entry.
+                  key: storybook-timings-${{ github.run_id }}
+                  restore-keys: |
+                      storybook-timings-
+
+            - name: Fall back to the last published timing manifest
+              id: timings-artifact
+              if: steps.timings-cache.outputs.cache-matched-key == ''
+              continue-on-error: true
+              timeout-minutes: 2
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-storybook-update-test-timing.yml \
+                      --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+                  if [ -z "$run_id" ]; then
+                      echo "::warning::No published timing manifest, so this run uses the committed one"
+                      exit 0
+                  fi
+                  if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name storybook-timings --dir "$RUNNER_TEMP/published-timings" \
+                      && cp "$RUNNER_TEMP/published-timings/storybook-timings.json" common/storybook/storybook-timings.json; then
+                      echo "source=the artifact of ci-storybook-update-test-timing.yml run $run_id" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "::warning::Timing manifest artifact of run $run_id unavailable, so this run uses the committed one"
+                  fi
+
+            - name: Pin the timing manifest for this run
+              env:
+                  CACHE_KEY: ${{ steps.timings-cache.outputs.cache-matched-key }}
+                  ARTIFACT_SOURCE: ${{ steps.timings-artifact.outputs.source }}
+              run: |
+                  manifest=common/storybook/storybook-timings.json
+                  plan="$RUNNER_TEMP/storybook-timings-plan"
+                  mkdir -p "$plan"
+                  # The same check as in ci-storybook-update-test-timing.yml. Keep the two jq programs equal.
+                  valid() {
+                      [ -f "$1" ] && [ "$(stat -c %s "$1")" -le 4194304 ] && jq -e '
+                      type == "object" and length > 0 and length <= 20000 and all(to_entries[];
+                          (.key | test("^[A-Za-z0-9._@-]+(/[A-Za-z0-9._@-]+)*\\.stories\\.tsx$"))
+                          and (.key | split("/") | all(. != "." and . != ".."))
+                          and (.value | type == "object" and length > 0 and all(to_entries[];
+                              (.key | IN("chromium", "firefox", "webkit"))
+                              and (.value | type == "number" and . > 0 and . <= 3600)))
+                      )' "$1" >/dev/null
+                  }
+
+                  if [ -n "$CACHE_KEY" ]; then
+                      source="cache entry $CACHE_KEY"
+                  elif [ -n "$ARTIFACT_SOURCE" ]; then
+                      source="$ARTIFACT_SOURCE"
+                  else
+                      source="the committed manifest"
+                  fi
+                  if ! valid "$manifest"; then
+                      echo "::warning::The timing manifest from $source is malformed, so this run uses the committed one"
+                      git checkout -- "$manifest" 2>/dev/null || true
+                      source="the committed manifest"
+                  fi
+                  if valid "$manifest"; then
+                      cp "$manifest" "$plan/storybook-timings.json"
+                  else
+                      # The shards then all use the default hash-based sharding.
+                      source="no manifest"
+                  fi
+                  echo "$source" > "$plan/source.txt"
+                  echo "Pinned timing manifest: $source"
+
+            - name: Upload the pinned timing manifest
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: storybook-timings-plan
+                  path: ${{ runner.temp }}/storybook-timings-plan
+                  if-no-files-found: error
+                  retention-days: 1
+                  # A "re-run all jobs" attempt pins again.
+                  overwrite: true
 
             - name: Install pnpm
               uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -921,6 +1019,23 @@ jobs:
               with:
                   name: storybook-build
                   path: common/storybook/dist
+
+            # Not continue-on-error: a shard that fell back to its checkout's manifest while the
+            # others used the pinned one would bin-pack differently and skip or repeat story files.
+            - name: Download the pinned timing manifest
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: storybook-timings-plan
+                  path: storybook-timings-plan
+
+            - name: Apply the pinned timing manifest
+              run: |
+                  echo "Timing manifest: $(cat storybook-timings-plan/source.txt)"
+                  if [ -f storybook-timings-plan/storybook-timings.json ]; then
+                      cp storybook-timings-plan/storybook-timings.json common/storybook/storybook-timings.json
+                  else
+                      rm -f common/storybook/storybook-timings.json
+                  fi
 
             - name: Serve Storybook in the background
               # http-server and wait-on are devDependencies of @posthog/storybook.
@@ -1623,9 +1738,10 @@ jobs:
                   ref: ${{ github.event.pull_request.base.ref }}
                   repository: ${{ github.event.pull_request.base.repo.full_name }}
                   # The timing manifest sizes the shard count, so a narrow diff is not
-                  # given a quarter of the runners to do the full run's work. It comes
-                  # from the base branch with the selector: the nightly refresh lands
-                  # there, and a fork cannot steer the shard count through it.
+                  # given a quarter of the runners to do the full run's work. The run's
+                  # pinned manifest comes from build-storybook. The base branch's
+                  # committed manifest is the floor when that download fails, and comes
+                  # from here so that a fork cannot steer the shard count through it.
                   sparse-checkout: |
                       bin/find-affected-stories
                       common/storybook/storybook-timings.json
@@ -1654,6 +1770,13 @@ jobs:
                   name: storybook-module-graph
                   path: /tmp/storybook-graph
 
+            - name: Download the pinned timing manifest
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: storybook-timings-plan
+                  path: /tmp/storybook-timings-plan
+
             - name: Compute affected stories
               id: selection
               continue-on-error: true
@@ -1661,6 +1784,10 @@ jobs:
                   BASE_REF: ${{ github.event.pull_request.base.ref }}
                   BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
               run: |
+                  TIMINGS=/tmp/storybook-timings-plan/storybook-timings.json
+                  if [ ! -f "$TIMINGS" ]; then
+                      TIMINGS=story-selector/common/storybook/storybook-timings.json
+                  fi
                   BASE_SHA=$(git -C story-selector rev-parse HEAD)
                   git fetch --no-tags --depth=500 --filter=blob:none \
                       "${{ github.server_url }}/$BASE_REPO.git" \
@@ -1671,7 +1798,7 @@ jobs:
                   RESULT=$(story-selector/bin/find-affected-stories \
                       --graph /tmp/storybook-graph/module-graph.json \
                       --base-ref "base/$BASE_REF" \
-                      --timings story-selector/common/storybook/storybook-timings.json \
+                      --timings "$TIMINGS" \
                       --max-shards "$CHROMIUM_SHARDS")
                   echo "$RESULT" > /tmp/selection-result.json
                   # Stash compact form in step output (single line) for the summary step.
