@@ -94,6 +94,18 @@ def pre_exposure_difference_rows(ctx: HealthContext) -> CheckRows:
     )
 
 
+_CAUSES = (
+    "Common causes are a release condition that sends a group of users to one variant, a split changed during the run, "
+    "a feature flag that served variants before launch, and an exposure event that fires after users already saw their "
+    "variant."
+)
+# An experiment rule has no variant overrides, and launching leaves the rule serving as it did before.
+_RULE_CAUSES = (
+    "Common causes are a split changed during the run, a rule that served variants before launch, and an exposure "
+    "event that fires after users already saw their variant."
+)
+
+
 def pre_exposure_difference(ctx: HealthContext) -> CheckOutcome:
     readout = _readout(ctx)
     if isinstance(readout, CheckSkip):
@@ -114,9 +126,7 @@ def pre_exposure_difference(ctx: HealthContext) -> CheckOutcome:
             [
                 f"In the {pre_exposure.lookback_days} days before their first exposure, {_gap(comparison, control, metric.name)} "
                 f"(p < {PRE_EXPOSURE_P_VALUE}).",
-                "Common causes are a release condition that sends a group of users to one variant, a split changed "
-                "during the run, a feature flag that served variants before launch, and an exposure event that fires "
-                "after users already saw their variant.",
+                _RULE_CAUSES if ctx.on_flag_rule else _CAUSES,
                 f'CUPED adjusts the results with this pre-exposure value, which moves the difference of "{variant}" '
                 f"by {shift:+.1f} percentage points."
                 if shift is not None
