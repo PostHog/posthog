@@ -25,7 +25,7 @@ import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 import { ENGINE_DESCRIPTIONS, engineLabel } from './utils'
 
 export const ENGINES_DISCLAIMER =
-    "Each engine that's on gets the full text of your prompts to answer them, so don't include personal data. AI data processing must be on for your organization to use any engine."
+    "Each engine that's on gets the full text of your prompts to answer them. Proxy engines also send it to a third-party data provider that collects the answer. Don't include personal data. AI data processing must be on for your organization to use any engine."
 
 const ACCESS_TOOLTIP =
     'Proxy means we use a third party to collect the answer instead of going directly to the model provider.'

@@ -37,5 +37,6 @@ describe('AiVisibilityEnginesTable', () => {
         const cells = within(container.querySelector('tbody tr') as HTMLElement).getAllByRole('cell')
         expect(cells[1].textContent).toBe(access)
         expect(container.textContent).not.toContain('Sent to a data provider.')
+        expect(container.textContent).toContain('Proxy engines also send it to a third-party data provider')
     })
 })
