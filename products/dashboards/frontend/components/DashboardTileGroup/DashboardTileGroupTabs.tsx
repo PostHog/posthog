@@ -33,10 +33,7 @@ interface DashboardTileGroupTabsProps {
     getEmptyGroupAddAction?: (groupKey: string) => React.ReactNode
     onAddGroup?: () => void
     loading?: boolean
-    /**
-     * Offset in pixels to pin the tab bar at while the tiles scroll, usually the bottom of the scene's sticky bar.
-     * Left unset, the tab bar scrolls away with the tiles.
-     */
+    /** Pins the tab bar this many pixels from the top while tiles scroll. Unset, it scrolls away. */
     stickyTop?: number
     children: React.ReactNode
 }
@@ -102,11 +99,9 @@ export function DashboardTileGroupTabs({
                 <div
                     className={cn(
                         'group/tile-group-tabs flex items-center gap-1 border-b',
-                        // Pin from the same breakpoint as `SceneStickyBar`, so narrow scenes keep their height for tiles.
-                        // The background hides tiles scrolling underneath; z-10 keeps it below the filter bar's z-20.
+                        // Same breakpoint as `SceneStickyBar`, so narrow scenes keep their height for tiles.
                         stickyTop !== undefined && '@2xl/main-content:sticky z-10 bg-primary'
                     )}
-                    // The offset is measured at runtime, so it can't be a utility class.
                     // eslint-disable-next-line react/forbid-dom-props
                     style={stickyTop !== undefined ? { top: stickyTop } : undefined}
                     data-attr="dashboard-tile-group-tabs-bar"

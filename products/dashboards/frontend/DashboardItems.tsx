@@ -63,7 +63,6 @@ const CONTAINER_PADDING: [number, number] = [0, 0]
 
 interface DashboardItemsProps {
     showCreateAnomalyAlertButton?: boolean
-    /** Offset in pixels to pin the tile group tab bar at, directly below the dashboard's sticky filter bar. */
     stickyTabsTop?: number
 }
 

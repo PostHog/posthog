@@ -316,7 +316,6 @@ function DashboardScene({
                         )}
                     <DashboardItems
                         showCreateAnomalyAlertButton={showCreateAnomalyAlertButton}
-                        // Without the filter bar there's nothing to pin the group tabs under.
                         stickyTabsTop={isPreview ? undefined : stickyBarBottom}
                     />
                 </div>
