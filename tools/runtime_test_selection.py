@@ -15,8 +15,10 @@ top-level functions, methods, class bodies and module bodies.
 - A changed file that is not Python and that no test read falls back to snob's selection when one is given.
   So does a changed class body in a models module, a migration, a changed function in an `apps.py` module,
   and a function the map does not know that existed at the base revision but not at the map's commit,
-  or whose map has no commit.
-- A function the map does not know that existed at the map's commit never ran, so it selects nothing.
+  or whose map has no commit or no list of the timed test files it lacks.
+- A function the map does not know that existed at the map's commit never ran in the recorded test files,
+  so it selects only the timed test files the map lacks.
+- A changed decorator or default value of an existing function runs at import, so it reaches importers.
 - A change to Python source also runs the tests that spawn interpreters or read source, which the map cannot see.
 
 Print the selection in the shape `tools/test_selection_verdict.py` reads:
@@ -151,16 +153,17 @@ def is_inert_statement(node: ast.stmt, position: int) -> bool:
 class SourceUnits:
     functions: dict[str, str]
     containers: dict[str, str]
+    definitions: dict[str, str]
 
     @classmethod
     def parse(cls, source: str | None) -> SourceUnits | None:
         if source is None:
-            return cls({}, {})
+            return cls({}, {}, {})
         try:
             tree = ast.parse(source)
         except SyntaxError:
             return None
-        units = cls({}, {})
+        units = cls({}, {}, {})
         units.visit(tree.body, prefix="", key=MODULE_UNIT, header="")
         return units
 
@@ -171,6 +174,11 @@ class SourceUnits:
                 continue
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 self.functions[f"{prefix}{node.name}"] = ast.dump(node)
+                self.definitions[f"{prefix}{node.name}"] = "\n".join(
+                    ast.dump(expression)
+                    for expression in [*node.decorator_list, *node.args.defaults, *node.args.kw_defaults]
+                    if expression is not None
+                )
             elif isinstance(node, ast.ClassDef):
                 class_key = f"{prefix}{node.name}"
                 class_header = ast.dump(
@@ -206,10 +214,17 @@ class FileChange:
         classes_with_added_methods = {
             function.rpartition(".")[0] for function in added_functions if function.rpartition(".")[0] in old.containers
         }
+        containers_with_changed_definitions = {
+            function.rpartition(".")[0] or MODULE_UNIT
+            for function in changed_keys(old.definitions, new.definitions)
+            if function in old.definitions and function in new.definitions
+        }
         return cls(
             path,
             frozenset(changed_keys(old.functions, new.functions)),
-            frozenset(changed_keys(old.containers, new.containers)) | classes_with_added_methods,
+            frozenset(changed_keys(old.containers, new.containers))
+            | classes_with_added_methods
+            | containers_with_changed_definitions,
             added_functions=added_functions,
         )
 
@@ -294,6 +309,7 @@ class RuntimeTestMap:
         self.test_files: list[str] = sorted(record["test_files"])
         self.global_unit_ids = frozenset(record["global"])
         self.source_commit: str | None = record.get("source_commit")
+        self.missing_test_files: list[str] | None = record.get("missing_test_files")
         self.recorded_at: str | None = record.get("recorded_at")
         self.code_unit_ids_by_file: dict[str, list[int]] = defaultdict(list)
         for index, unit in enumerate(self.units):
@@ -353,6 +369,7 @@ class RuntimeSelector:
         self.graph = graph
         self.global_policy = global_policy
         self.blobs = BlobReader()
+        self.map_commit_functions: dict[str, dict[str, str]] = {}
 
     def select(self, base: str, head: str, changes: list[ChangedPath]) -> RuntimeSelection:
         selection = RuntimeSelection()
@@ -409,10 +426,12 @@ class RuntimeSelector:
         self.select_units(selection, unit_id, f"{path}::{READ_UNIT}")
 
     def functions_at_map_commit(self, path: str) -> dict[str, str]:
-        if self.test_map.source_commit is None:
+        if self.test_map.source_commit is None or self.test_map.missing_test_files is None:
             return {}
-        units = SourceUnits.parse(self.blobs.read(self.test_map.source_commit, path))
-        return units.functions if units else {}
+        if path not in self.map_commit_functions:
+            units = SourceUnits.parse(self.blobs.read(self.test_map.source_commit, path))
+            self.map_commit_functions[path] = units.functions if units else {}
+        return self.map_commit_functions[path]
 
     def select_for_python_change(self, selection: RuntimeSelection, change: FileChange) -> None:
         if change.unparsable:
@@ -439,6 +458,7 @@ class RuntimeSelector:
                     continue
                 if function in self.functions_at_map_commit(change.path):
                     selection.reasons.append(f"unexercised:{change.path}::{function}")
+                    selection.tests.update(self.test_map.missing_test_files or ())
                 else:
                     selection.reasons.append(f"unknown_unit:{change.path}::{function}")
                 continue

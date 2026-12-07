@@ -147,6 +147,13 @@ PYTHON_RECORD = {
         ("changed function selects its runners", "return 1", "return 10", "reach", {"posthog/test/test_build.py"}),
         ("changed method selects its runners", "return 2", "return 20", "reach", {"posthog/test/test_render.py"}),
         (
+            "changed decorator reaches importers",
+            "def build():",
+            "@functools.cache\ndef build():",
+            "reach",
+            {"posthog/test/test_build.py", "posthog/test/test_render.py", "posthog/test/test_views.py"},
+        ),
+        (
             "docstring and import edits select nothing",
             '"""Reports."""\nimport os',
             '"""Other."""\nimport sys',
@@ -247,11 +254,28 @@ class SourceAtMapCommit:
 
 @parameterized.expand(
     [
-        ("function present at the map commit never ran", "0123abcd", REPORT_SOURCE, set(), "unexercised:"),
+        ("function present at the map commit never ran", "0123abcd", REPORT_SOURCE, [], set(), "unexercised:"),
+        (
+            "function present at an incomplete map's commit runs the test files the map lacks",
+            "0123abcd",
+            REPORT_SOURCE,
+            ["posthog/test/test_lost.py"],
+            {"posthog/test/test_lost.py"},
+            "unexercised:",
+        ),
+        (
+            "map without its missing test files falls back to snob",
+            "0123abcd",
+            REPORT_SOURCE,
+            None,
+            {"posthog/test/test_snob_pick.py"},
+            "unknown_unit:",
+        ),
         (
             "function newer than the map commit falls back to snob",
             "0123abcd",
             REPORT_SOURCE.replace("def unmapped", "def other"),
+            [],
             {"posthog/test/test_snob_pick.py"},
             "unknown_unit:",
         ),
@@ -259,6 +283,7 @@ class SourceAtMapCommit:
             "file missing at the map commit falls back to snob",
             "0123abcd",
             None,
+            [],
             {"posthog/test/test_snob_pick.py"},
             "unknown_unit:",
         ),
@@ -266,15 +291,24 @@ class SourceAtMapCommit:
             "map commit missing locally falls back to snob",
             "4567cdef",
             REPORT_SOURCE,
+            [],
             {"posthog/test/test_snob_pick.py"},
             "unknown_unit:",
         ),
     ]
 )
 def test_unmapped_function_checks_the_map_commit(
-    _name: str, source_commit: str, source_at_map_commit: str | None, expected: set[str], reason: str
+    _name: str,
+    source_commit: str,
+    source_at_map_commit: str | None,
+    missing_test_files: list[str] | None,
+    expected: set[str],
+    reason: str,
 ) -> None:
-    selector = RuntimeSelector(RuntimeTestMap({**PYTHON_RECORD, "source_commit": source_commit}), ImportGraph([]))
+    record = {**PYTHON_RECORD, "source_commit": source_commit}
+    if missing_test_files is not None:
+        record["missing_test_files"] = missing_test_files
+    selector = RuntimeSelector(RuntimeTestMap(record), ImportGraph([]))
     selector.blobs = SourceAtMapCommit(source_at_map_commit)  # type: ignore[assignment]
     selection = RuntimeSelection()
     selector.select_for_python_change(
@@ -400,7 +434,7 @@ def test_python_change_output_follows_fallback_reasons(
     assert output["runtime"]["reason_counts"] == reason_counts
 
 
-def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[str]) -> Path:
+def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[str], min_coverage: float = 0.95) -> Path:
     records_dir = tmp_path / "records"
     records_dir.mkdir()
     for index, record in enumerate(records):
@@ -414,7 +448,7 @@ def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[st
             input=str(records_dir),
             output=str(output),
             durations=str(durations),
-            min_coverage=0.95,
+            min_coverage=min_coverage,
             source_commit="0123abcd",
         )
     )
@@ -424,7 +458,7 @@ def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[st
 def test_merge_joins_records_on_unit_names(tmp_path: Path) -> None:
     first = {"version": FORMAT_VERSION, "units": ["a.py::f", "b.py::g"], "global": [1], "test_files": {"t1.py": [0]}}
     second = {"version": FORMAT_VERSION, "units": ["./b.py::g", "a.py::f"], "global": [], "test_files": {"t2.py": [1]}}
-    merged = read_record(merge(tmp_path, [first, second], ["t1.py", "t2.py"]))
+    merged = read_record(merge(tmp_path, [first, second], ["t1.py", "t2.py", "t3.py"], min_coverage=0.5))
     units = merged["units"]
     assert {test_file: {units[unit] for unit in ids} for test_file, ids in merged["test_files"].items()} == {
         "t1.py": {"a.py::f"},
@@ -433,6 +467,7 @@ def test_merge_joins_records_on_unit_names(tmp_path: Path) -> None:
     assert {units[unit] for unit in merged["global"]} == {"b.py::g"}
     test_map = RuntimeTestMap.load(tmp_path / "map.json.gz")
     assert test_map.source_commit == "0123abcd"
+    assert test_map.missing_test_files == ["t3.py"]
     assert test_map.recorded_at is not None and datetime.strptime(test_map.recorded_at, "%Y-%m-%dT%H:%M:%SZ")
 
 
