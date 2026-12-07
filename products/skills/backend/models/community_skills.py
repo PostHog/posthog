@@ -66,6 +66,9 @@ class CommunitySkill(UUIDModel):
         default=CommunitySkillTrustTier.COMMUNITY,
     )
     author_handle = models.CharField(max_length=255, blank=True, default="")
+    # Opaque key of the PostHog team that published the entry through the publish flow, from SKILL.md.
+    # Empty for an entry added by hand. A publish onto this slug is allowed only when its key matches.
+    publisher_key = models.CharField(max_length=64, blank=True, default="", db_default="")
     github_url = models.CharField(max_length=8201, blank=True, default="")
     # Commit SHA of the repo state this row was last synced from — lets the sync job skip unchanged skills.
     source_sha = models.CharField(max_length=64, blank=True, default="")

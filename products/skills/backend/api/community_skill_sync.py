@@ -37,6 +37,7 @@ _CHECKED_CHAR_FIELDS = (
     "license",
     "compatibility",
     "author_handle",
+    "publisher_key",
     "github_url",
     "source_sha",
 )
@@ -211,6 +212,7 @@ def _upsert_community_skill(entry: dict[str, Any]) -> bool:
     # Read through _text after validation so the value compared against the stored sha (and every
     # value persisted below) is the same coerced string the caps check approved.
     source_sha = _text(entry, "source_sha", "'source_sha'")
+    publisher_key = _text(entry, "publisher_key", "'publisher_key'")
 
     kind = entry.get("kind")
     if kind is None:
@@ -225,6 +227,7 @@ def _upsert_community_skill(entry: dict[str, Any]) -> bool:
         and not existing.deleted
         and existing.kind == kind
         and existing.scout_config == scout_config
+        and existing.publisher_key == publisher_key
     ):
         return False
 
@@ -254,6 +257,7 @@ def _upsert_community_skill(entry: dict[str, Any]) -> bool:
         "kind": kind,
         "scout_config": scout_config,
         "author_handle": _text(entry, "author_handle", "'author_handle'"),
+        "publisher_key": publisher_key,
         "github_url": _text(entry, "github_url", "'github_url'"),
         "source_sha": source_sha,
         "deleted": False,

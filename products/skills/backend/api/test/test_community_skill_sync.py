@@ -190,6 +190,7 @@ class TestCommunitySkillSync(APIBaseTest):
                     "source_sha": "same-sha",
                     "kind": "scout",
                     "scout_config": {"run_interval_minutes": 720},
+                    "publisher_key": "0123abcd0123abcd0123abcd0123abcd",
                 }
             ]
         }
@@ -200,6 +201,7 @@ class TestCommunitySkillSync(APIBaseTest):
         self.assertEqual(result, {"synced": 1, "skipped": 0, "removed": 0})
         self.assertEqual(existing.kind, "scout")
         self.assertEqual(existing.scout_config, {"run_interval_minutes": 720})
+        self.assertEqual(existing.publisher_key, "0123abcd0123abcd0123abcd0123abcd")
 
     @patch("products.skills.backend.api.community_skill_sync.github_request")
     def test_sync_empty_registry_does_not_wipe_catalog(self, mock_get) -> None:
@@ -269,6 +271,7 @@ class TestCommunitySkillSync(APIBaseTest):
             ("overlong_slug", {"slug": "s" * 65}),
             ("overlong_description", {"description": "d" * (SPEC_DESCRIPTION_MAX_LENGTH + 1)}),
             ("overlong_source_sha", {"source_sha": "s" * 65}),
+            ("overlong_publisher_key", {"publisher_key": "a" * 65}),
             ("overlong_file_path", {"files": [{"path": "p" * 501, "content": "x"}]}),
             ("overlong_content_type", {"files": [{"path": "a.md", "content": "x", "content_type": "t" * 101}]}),
             (

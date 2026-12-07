@@ -167,6 +167,12 @@ COMMUNITY_SKILLS_GITHUB_INSTALLATION_ID = get_from_env("COMMUNITY_SKILLS_GITHUB_
 # repo pinned in community_skill_sync.py, so pointing this elsewhere sends pull requests to a repo the
 # sync does not read back.
 COMMUNITY_SKILLS_GITHUB_REPO = get_from_env("COMMUNITY_SKILLS_GITHUB_REPO", "community-skills")
+# Secrets that derive the opaque `publisher_key` a publish writes into its public SKILL.md, so a later
+# publish onto a listed skill can be matched to the team that published it. Comma-separated, newest
+# first: the first derives the key a publish writes, and every one is tried when a listed key is
+# compared, so a retired secret stays in the list while skills published under it are listed. Set a
+# different value per region. Empty (the default) disables publishing, the same as an unset installation.
+COMMUNITY_SKILLS_PUBLISHER_KEY_SECRETS = get_from_env("COMMUNITY_SKILLS_PUBLISHER_KEY_SECRETS", "")
 
 META_ADS_APP_CLIENT_ID = get_from_env("META_ADS_APP_CLIENT_ID", "")
 META_ADS_APP_CLIENT_SECRET = get_from_env("META_ADS_APP_CLIENT_SECRET", "")

@@ -8,10 +8,13 @@ powers the Tasks product. This module owns the pure rendering of an `LLMSkill` i
 from __future__ import annotations
 
 import re
+import hmac
 import json
 import time
 import hashlib
+from enum import StrEnum
 from typing import Any
+from urllib.parse import quote
 
 from django.conf import settings
 
@@ -20,6 +23,7 @@ import yaml
 import requests
 import structlog
 
+from posthog.cloud_utils import is_cloud
 from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.settings_fallback import get_many_or_settings
 from posthog.dataclasses import frozen
@@ -84,6 +88,13 @@ SKILLS_DIR = "skills"
 SKILL_TREE_MODE = "040000"
 COMMUNITY_SKILLS_PR_BASE_BRANCH = "main"
 COMMUNITY_SKILLS_BRANCH_PREFIX = "community-skill/"
+# Hex characters in a `publisher_key`. The registry accepts 8 to 64. 32 (128 bits) keeps a listed key
+# from being matched by chance.
+PUBLISHER_KEY_LENGTH = 32
+# Same pattern as the registry builder's, so a SKILL.md it accepts is read the same way here.
+_SKILL_MD_FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.DOTALL)
+# PostHog's own analytics project. Every region reports the publish event there.
+_PUBLISH_EVENTS_PROJECT_URL = "https://us.posthog.com/project/2"
 
 
 class CommunitySkillPublishError(Exception):
@@ -105,6 +116,16 @@ class CommunitySkillPublishValidationError(CommunitySkillPublishError):
 
 def community_skill_name_taken_message(slug: str) -> str:
     return f"A community skill named '{slug}' already exists. Rename your skill to publish it as a new one."
+
+
+class CommunityPublishClassification(StrEnum):
+    """How a publish relates to the skill already listed under its name.
+
+    A publish onto a name that a different publisher holds is refused, so it has no member here.
+    """
+
+    NEW = "new"
+    SAME_PUBLISHER = "same_publisher"
 
 
 class _CommunitySkillsPublisher(GitHubIntegration):
@@ -151,6 +172,22 @@ def publisher_branch_key(publisher_id: str) -> str:
     keeps the publisher's identifier out of a public branch name.
     """
     return hashlib.sha256(publisher_id.encode()).hexdigest()[:8]
+
+
+def derive_publisher_key(secret: str, publisher_id: str) -> str:
+    """The `publisher_key` that one secret derives for one publisher.
+
+    Keyed with a server-side secret, unlike publisher_branch_key. This key is public in SKILL.md and
+    decides who may update a listed skill, so anyone who knows a team id must not be able to compute it.
+    """
+    return hmac.new(secret.encode(), publisher_id.encode(), hashlib.sha256).hexdigest()[:PUBLISHER_KEY_LENGTH]
+
+
+def _publisher_key_secrets() -> list[str]:
+    raw = get_many_or_settings(["COMMUNITY_SKILLS_PUBLISHER_KEY_SECRETS"], CredentialsCaller.SKILLS)[
+        "COMMUNITY_SKILLS_PUBLISHER_KEY_SECRETS"
+    ]
+    return [secret.strip() for secret in (raw or "").split(",") if secret.strip()]
 
 
 def _validate_slug(slug: str) -> str:
@@ -288,6 +325,7 @@ def render_skill_md(
     metadata: dict[str, Any] | None = None,
     kind: str = CommunitySkillKind.SKILL.value,
     scout_config: dict[str, Any] | None = None,
+    publisher_key: str = "",
 ) -> str:
     """Render an LLMSkill's fields into community-skills `SKILL.md` content (frontmatter + body).
 
@@ -308,6 +346,8 @@ def render_skill_md(
         "description": description.strip(),
         "trust_tier": "community",
     }
+    if publisher_key:
+        frontmatter["publisher_key"] = publisher_key
     published_scout_config = _publishable_scout_config(kind=kind, scout_config=scout_config)
     if kind != CommunitySkillKind.SKILL.value:
         frontmatter["kind"] = kind
@@ -347,6 +387,7 @@ def render_community_skill_files(
     metadata: dict[str, Any] | None = None,
     kind: str = CommunitySkillKind.SKILL.value,
     scout_config: dict[str, Any] | None = None,
+    publisher_key: str = "",
 ) -> list[RenderedFile]:
     """Render the full set of files to commit for a skill: SKILL.md plus any bundled files.
 
@@ -387,6 +428,7 @@ def render_community_skill_files(
                 metadata=metadata,
                 kind=kind,
                 scout_config=scout_config,
+                publisher_key=publisher_key,
             ),
         )
     ]
@@ -658,21 +700,66 @@ def get_community_skills_publisher() -> GitHubIntegration | None:
     return _CommunitySkillsPublisher(integration, source=_EGRESS_SOURCE, priority=Priority.CRITICAL)
 
 
-def _community_pr_body(*, name: str, slug: str, author_handle: str) -> str:
+def _community_pr_body(
+    *,
+    name: str,
+    slug: str,
+    author_handle: str,
+    publisher_key: str,
+    classification: CommunityPublishClassification,
+    first_party: bool,
+    staff_lookup_url: str,
+) -> str:
     # No PostHog user PII here — this PR is public. Attribution is only the GitHub handle the
-    # publisher explicitly provided for public sharing.
+    # publisher explicitly provided for public sharing, and the opaque publisher key.
     # The handle is self-reported, so say so: a maintainer must not read it as a verified identity.
     credit = (
         f"Published from the PostHog skills marketplace. The publisher gave @{author_handle} as the author handle"
         if author_handle
         else "Published from the PostHog skills marketplace"
     )
-    return (
-        f"Adds the **{name}** community skill (`skills/{slug}/`).\n\n"
-        f"{credit} via the in-product *Publish to community* flow.\n\n"
+    if classification is CommunityPublishClassification.SAME_PUBLISHER:
+        summary = f"Updates the **{name}** community skill (`skills/{slug}/`)."
+        provenance = (
+            "**Update from the same publisher.** The listed skill has the same publisher key as this publish: "
+            f"`{publisher_key}`."
+        )
+    else:
+        summary = f"Adds the **{name}** community skill (`skills/{slug}/`)."
+        provenance = (
+            f"**New skill.** No skill is listed under this name. This publish sets the publisher key `{publisher_key}`."
+        )
+    sections = [
+        summary,
+        f"{credit} via the in-product *Publish to community* flow.",
+        provenance
+        + " The key is opaque. It is the same for every publish from one PostHog team and names no team or person.",
+    ]
+    if first_party:
+        sections.append("This publish comes from PostHog's own organization.")
+    if staff_lookup_url:
+        sections.append(
+            f"PostHog staff can find the publishing team for this pull request number in [the publish events]({staff_lookup_url}). "
+            "The link needs a PostHog login."
+        )
+    sections.append(
         "A maintainer should review the instructions for safety before merging; "
         "set `trust_tier` on review. On merge, CI regenerates `registry.json` and PostHog syncs it."
     )
+    return "\n\n".join(sections)
+
+
+def _staff_lookup_url(slug: str) -> str:
+    # The slug passed _validate_slug, so it holds only lowercase letters, digits and hyphens and
+    # cannot break out of the string literal.
+    query = (
+        "SELECT timestamp, properties.community_pr_number AS pr_number, "
+        "properties.$groups.instance AS instance, properties.$groups.organization AS organization_id, "
+        "properties.$groups.project AS project_uuid FROM events "
+        f"WHERE event = 'llma skill published to community' AND properties.skill_name = '{slug}' "
+        "ORDER BY timestamp DESC"
+    )
+    return f"{_PUBLISH_EVENTS_PROJECT_URL}/sql?open_query={quote(query, safe='')}"
 
 
 def publish_skill_to_community(
@@ -691,8 +778,12 @@ def publish_skill_to_community(
     metadata: dict[str, Any] | None = None,
     kind: str = CommunitySkillKind.SKILL.value,
     scout_config: dict[str, Any] | None = None,
+    listed_publisher_key: str | None = None,
+    first_party: bool = False,
 ) -> dict[str, Any]:
-    """Open a PR in PostHog/community-skills adding (or updating) this skill. Returns the PR url/number.
+    """Open a PR in PostHog/community-skills adding (or updating) this skill.
+
+    Returns the PR url, number and branch, and the publish's ``classification``.
 
     One open PR per skill per publisher: the branch is derived from the slug and ``publisher_id``, so
     re-publishing rewrites that branch and returns the pull request already open for it instead of
@@ -705,9 +796,19 @@ def publish_skill_to_community(
     slug alone would let one team's publish force-update another team's open pull request, because a
     skill slug is only unique within a team.
 
+    ``listed_publisher_key`` is the publisher key of the catalog row for this slug, removed rows
+    included: an empty string when the row has no key, and None when the catalog has no row. A publish
+    onto a name listed by a different publisher is refused. ``first_party`` marks a publish from
+    PostHog's own organization in the pull request body.
+
     Raises CommunitySkillPublishError when any GitHub step fails, or
     CommunitySkillPublishNotConfiguredError when publishing is disabled.
     """
+    secrets = _publisher_key_secrets()
+    # Every secret is tried, so a skill published before a rotation still matches its own publisher.
+    own_publisher_keys = frozenset(derive_publisher_key(secret, publisher_id) for secret in secrets)
+    publisher_key = derive_publisher_key(secrets[0], publisher_id) if secrets else ""
+
     # Rendering is pure and deterministic, so it runs before the publisher is acquired: a skill the
     # publisher has to edit gets the 400 that says so, rather than a 502 or 503 about GitHub that
     # sends them away to retry a publish that would never have succeeded.
@@ -725,17 +826,40 @@ def publish_skill_to_community(
         metadata=metadata,
         kind=kind,
         scout_config=scout_config,
+        publisher_key=publisher_key,
     )
+    catalog_publisher_keys = [] if listed_publisher_key is None else [listed_publisher_key]
+    _classify_publish(slug=slug, own_publisher_keys=own_publisher_keys, listed_publisher_keys=catalog_publisher_keys)
 
-    publisher = get_community_skills_publisher()
+    # Without a secret, a publish could not write a key that a later update is matched against.
+    publisher = get_community_skills_publisher() if secrets else None
     if publisher is None:
         raise CommunitySkillPublishNotConfiguredError("Community skill publishing is not configured.")
 
     branch = f"{COMMUNITY_SKILLS_BRANCH_PREFIX}{slug}-{publisher_branch_key(publisher_id)}"
     try:
-        _refuse_skill_already_on_base_branch(publisher, slug)
-        return _write_branch_and_pull_request(
-            publisher, rendered=rendered, slug=slug, name=name, author_handle=author_handle, branch=branch
+        classification = _classify_publish(
+            slug=slug,
+            own_publisher_keys=own_publisher_keys,
+            listed_publisher_keys=catalog_publisher_keys + _base_branch_publisher_keys(publisher, slug),
+        )
+        result = _write_branch_and_pull_request(
+            publisher,
+            rendered=rendered,
+            slug=slug,
+            name=name,
+            branch=branch,
+            classification=classification,
+            pull_request_body=_community_pr_body(
+                name=name,
+                slug=slug,
+                author_handle=author_handle,
+                publisher_key=publisher_key,
+                classification=classification,
+                first_party=first_party,
+                # Only PostHog Cloud reports the publish event to PostHog's own project.
+                staff_lookup_url=_staff_lookup_url(slug) if is_cloud() else "",
+            ),
         )
     except (GitHubIntegrationError, GitHubRateLimitError) as err:
         # The client only ever sees this class of failure as "GitHub is unreachable", so the detail
@@ -744,17 +868,51 @@ def publish_skill_to_community(
         raise CommunitySkillPublishError(
             "Could not reach GitHub to publish this skill. Try again in a few minutes."
         ) from err
+    return {**result, "classification": classification.value}
 
 
-def _refuse_skill_already_on_base_branch(publisher: GitHubIntegration, slug: str) -> None:
-    """Refuse a publish whose skill directory the base branch already holds.
+def _classify_publish(
+    *, slug: str, own_publisher_keys: frozenset[str], listed_publisher_keys: list[str]
+) -> CommunityPublishClassification:
+    """Classify a publish against the publisher key of each place that already lists its name.
+
+    A listing with no key holds an empty string. That matches no derived key, so nobody can take over
+    a skill that was added by hand: its key has to be set by a reviewed pull request first.
+    """
+    if not listed_publisher_keys:
+        return CommunityPublishClassification.NEW
+    if all(key in own_publisher_keys for key in listed_publisher_keys):
+        return CommunityPublishClassification.SAME_PUBLISHER
+    raise CommunitySkillPublishValidationError(community_skill_name_taken_message(slug))
+
+
+def _base_branch_publisher_keys(publisher: GitHubIntegration, slug: str) -> list[str]:
+    """The publisher key of the skill the base branch holds under this slug, or no key when it holds none.
 
     The catalog table is filled by a periodic sync, so it does not list a skill that merged after the
     last sync or an entry that sync skipped. The base branch is what the publish commit replaces.
     """
     skill_md = f"{SKILLS_DIR}/{slug}/SKILL.md"
-    if publisher.get_file_entry(settings.COMMUNITY_SKILLS_GITHUB_REPO, skill_md, ref=COMMUNITY_SKILLS_PR_BASE_BRANCH):
-        raise CommunitySkillPublishValidationError(community_skill_name_taken_message(slug))
+    entry = publisher.get_file_entry(
+        settings.COMMUNITY_SKILLS_GITHUB_REPO, skill_md, ref=COMMUNITY_SKILLS_PR_BASE_BRANCH
+    )
+    if entry is None:
+        return []
+    return [_skill_md_publisher_key(entry.get("content"))]
+
+
+def _skill_md_publisher_key(content: str | None) -> str:
+    # A SKILL.md that can't be read or parsed has no key, so the publish is refused rather than
+    # allowed to replace a skill whose publisher is unknown.
+    match = _SKILL_MD_FRONTMATTER_RE.match(content or "")
+    if match is None:
+        return ""
+    try:
+        frontmatter = yaml.safe_load(match.group(1))
+    except (yaml.YAMLError, RecursionError):
+        return ""
+    key = frontmatter.get("publisher_key") if isinstance(frontmatter, dict) else None
+    return key if isinstance(key, str) else ""
 
 
 def _write_branch_and_pull_request(
@@ -763,11 +921,13 @@ def _write_branch_and_pull_request(
     rendered: list[RenderedFile],
     slug: str,
     name: str,
-    author_handle: str,
     branch: str,
+    classification: CommunityPublishClassification,
+    pull_request_body: str,
 ) -> dict[str, Any]:
     repo = settings.COMMUNITY_SKILLS_GITHUB_REPO
     base = COMMUNITY_SKILLS_PR_BASE_BRANCH
+    is_update = classification is CommunityPublishClassification.SAME_PUBLISHER
 
     # Read the open PR before writing, so a failed write doesn't get blamed on a PR that predates it.
     existing_pr = publisher.get_open_pull_request_for_head(repo, branch)
@@ -779,7 +939,7 @@ def _write_branch_and_pull_request(
         branch,
         base,
         {rendered_file.path: rendered_file.content for rendered_file in rendered},
-        f"{'Update' if existing_pr else 'Add'} community skill: {name}",
+        f"{'Update' if existing_pr or is_update else 'Add'} community skill: {name}",
         # The skill's directory is rewritten whole rather than merged onto whatever main already
         # holds there. Merged, a bundled file the skill has since dropped keeps being published, and
         # a rename that only changes case leaves both spellings, which ingest folds together and
@@ -803,8 +963,8 @@ def _write_branch_and_pull_request(
     try:
         pr_result = publisher.create_pull_request(
             repo,
-            f"Add community skill: {name}",
-            _community_pr_body(name=name, slug=slug, author_handle=author_handle),
+            f"{'Update' if is_update else 'Add'} community skill: {name}",
+            pull_request_body,
             branch,
             base,
         )

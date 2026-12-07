@@ -144,12 +144,17 @@ After a conflict, retrieve the skill again and require new consent before anothe
   file count, and per-file size to the same caps, so a publish that ingest would silently drop is
   refused before the pull request exists. The manifest is also checked for paths that differ only by
   case and for a name used as both a file and a folder, neither of which a git tree can hold.
-- A slug that has a catalog row returns `400`, also when the row is soft-deleted.
-  The publish commit replaces `skills/<slug>/` and sync upserts the catalog row by slug, and the catalog does not record who published a slug, so there is no owner to compare against.
-  Sync restores a soft-deleted row with its install count and votes, so a removed slug is not free to reuse.
-- A slug whose `skills/<slug>/SKILL.md` is already on the base branch also returns `400`.
-  The catalog is filled by a periodic sync, so it does not list a skill that merged after the last sync.
-  Until the catalog records a publisher, a listed skill cannot be updated through this endpoint.
+- Every publish writes a top-level `publisher_key` into `SKILL.md`: an HMAC-SHA256 of the team's UUID under `COMMUNITY_SKILLS_PUBLISHER_KEY_SECRETS`, cut to 32 hex characters.
+  The key is public, the same for every publish from one team, and names no team or person.
+  Sync stores it on `CommunitySkill.publisher_key`. An entry added by hand has none.
+- A publish onto a listed slug is allowed only from the same publisher.
+  The slug is listed when it has a catalog row, also a soft-deleted one, or when `skills/<slug>/SKILL.md` is on the base branch.
+  The base branch counts because the catalog is filled by a periodic sync, so it does not list a skill that merged after the last sync.
+  Every listing must carry the publisher's own key. Otherwise the publish returns `400`, also when a listing has no key, so nobody can take over a skill added by hand.
+  Sync restores a soft-deleted row with its install count and votes, so a removed slug is not free for another publisher.
+- The pull request title says `Add community skill` for a new slug and `Update community skill` for the same publisher, and the body states the classification and the key.
+  When the publishing organization is in `POSTHOG_INTERNAL_ORG_IDS`, the body says the publish comes from PostHog's own organization.
+  On PostHog Cloud the body also links a query over the `llma skill published to community` event, which carries `community_pr_number` and `community_publish_classification`, so PostHog staff can find the publishing team.
 - Bundled paths are canonicalized and allowed-tool names are held to ingest's no-whitespace rule,
   both through the shared validators in `skill_services.py`. `create_skill` (the path the Max tool
   takes) stores either field without the REST serializer's checks, so a skill can hold
@@ -178,12 +183,13 @@ After a conflict, retrieve the skill again and require new consent before anothe
 
 ### Settings
 
-| Setting                                   | Effect                                                                              |
-| ----------------------------------------- | ----------------------------------------------------------------------------------- |
-| `COMMUNITY_SKILLS_GITHUB_APP_CLIENT_ID`   | Client id of the publisher App, and the issuer of the App JWT that mints the token. |
-| `COMMUNITY_SKILLS_GITHUB_APP_PRIVATE_KEY` | PEM the App JWT is signed with. Escaped newlines are restored before signing.       |
-| `COMMUNITY_SKILLS_GITHUB_INSTALLATION_ID` | Installation of that App on the publish repo. Empty (the default) returns 503.      |
-| `COMMUNITY_SKILLS_GITHUB_REPO`            | Bare repo name to publish into. The owner comes from the installation's account.    |
+| Setting                                   | Effect                                                                                                                                                                                                                                     |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `COMMUNITY_SKILLS_GITHUB_APP_CLIENT_ID`   | Client id of the publisher App, and the issuer of the App JWT that mints the token.                                                                                                                                                        |
+| `COMMUNITY_SKILLS_GITHUB_APP_PRIVATE_KEY` | PEM the App JWT is signed with. Escaped newlines are restored before signing.                                                                                                                                                              |
+| `COMMUNITY_SKILLS_GITHUB_INSTALLATION_ID` | Installation of that App on the publish repo. Empty (the default) returns 503.                                                                                                                                                             |
+| `COMMUNITY_SKILLS_GITHUB_REPO`            | Bare repo name to publish into. The owner comes from the installation's account.                                                                                                                                                           |
+| `COMMUNITY_SKILLS_PUBLISHER_KEY_SECRETS`  | Comma-separated secrets that derive `publisher_key`, newest first. Every one is tried when a listed key is compared, so keep a retired secret while skills published under it are listed. Set per region. Empty (the default) returns 503. |
 
 Publishing runs as its own dedicated GitHub App, installed on the publish repo alone. It does not
 fall back to the core `GITHUB_APP_*` App, which is installed across the whole PostHog org: a

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from django.core.cache import cache
 from django.db import connection
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -2391,7 +2391,15 @@ class TestLLMSkillAPI(APIBaseTest):
             "pr_url": "https://github.com/PostHog/community-skills/pull/7",
             "pr_number": 7,
             "branch": "community-skill/make-pr",
+            "classification": "same_publisher",
         }
+        CommunitySkill.objects.create(
+            slug="make-pr",
+            name="Make PR",
+            description="Open a PR.",
+            body="# Make PR",
+            publisher_key="0123abcd0123abcd0123abcd0123abcd",
+        )
         skill = self.create_skill(
             name="make-pr",
             description="Open a PR.",
@@ -2406,15 +2414,22 @@ class TestLLMSkillAPI(APIBaseTest):
             skill=skill, path="references/playbook.md", content="hints", content_type="text/markdown"
         )
 
-        response = self.client.post(
-            self._url("name/make-pr/publish-community"),
-            data={"expected_skill_id": str(skill.id), "expected_version": 1, "author_handle": "andymaguire"},
-            format="json",
-        )
+        with override_settings(POSTHOG_INTERNAL_ORG_IDS=[str(self.organization.id)]):
+            response = self.client.post(
+                self._url("name/make-pr/publish-community"),
+                data={"expected_skill_id": str(skill.id), "expected_version": 1, "author_handle": "andymaguire"},
+                format="json",
+            )
 
         assert response.status_code == status.HTTP_201_CREATED
-        assert response.json() == mock_publish.return_value
+        assert response.json() == {
+            "pr_url": "https://github.com/PostHog/community-skills/pull/7",
+            "pr_number": 7,
+            "branch": "community-skill/make-pr",
+        }
         _, kwargs = mock_publish.call_args
+        assert kwargs["listed_publisher_key"] == "0123abcd0123abcd0123abcd0123abcd"
+        assert kwargs["first_party"] is True
         assert kwargs["slug"] == "make-pr"
         assert kwargs["name"] == "Make Pr"  # default display name = title-cased slug
         assert kwargs["description"] == "Open a PR."
@@ -2442,7 +2457,12 @@ class TestLLMSkillAPI(APIBaseTest):
     def test_publish_to_community_tags(
         self, _label: str, payload: dict, metadata_tags: list, expected: list, mock_publish, _mock_flag
     ):
-        mock_publish.return_value = {"pr_url": "https://github.com/x/y/pull/1", "pr_number": 1, "branch": "b"}
+        mock_publish.return_value = {
+            "pr_url": "https://github.com/x/y/pull/1",
+            "pr_number": 1,
+            "branch": "b",
+            "classification": "new",
+        }
         skill = self.create_skill(name="make-pr", metadata={"tags": metadata_tags})
 
         response = self.client.post(
@@ -2523,7 +2543,11 @@ class TestLLMSkillAPI(APIBaseTest):
     @patch(COMMUNITY_FLAG, return_value=True)
     @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
     def test_publish_to_community_accepts_the_category_the_publisher_reviewed(self, mock_publish, _mock_flag):
-        mock_publish.return_value = {"pr_url": "https://github.com/PostHog/community-skills/pull/1", "pr_number": 1}
+        mock_publish.return_value = {
+            "pr_url": "https://github.com/PostHog/community-skills/pull/1",
+            "pr_number": 1,
+            "classification": "new",
+        }
         skill = self.create_skill(name="make-pr")
 
         response = self.client.post(
@@ -2579,26 +2603,34 @@ class TestLLMSkillAPI(APIBaseTest):
 
     @parameterized.expand([("listed", False), ("removed from the catalog", True)])
     @patch(COMMUNITY_FLAG, return_value=True)
-    @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
-    def test_publish_to_community_onto_an_existing_catalog_slug(
-        self, _label: str, deleted: bool, mock_publish, _mock_flag
+    @patch(
+        "products.skills.backend.api.community_publish_services.get_community_skills_publisher",
+        side_effect=AssertionError("GitHub was reached for a name another publisher holds"),
+    )
+    def test_publish_to_community_onto_a_catalog_slug_of_another_publisher(
+        self, _label: str, deleted: bool, _mock_publisher, _mock_flag
     ):
         CommunitySkill.objects.create(
-            slug="make-pr", name="Make PR", description="Open a PR.", body="# Make PR", deleted=deleted
+            slug="make-pr",
+            name="Make PR",
+            description="Open a PR.",
+            body="# Make PR",
+            publisher_key="0123abcd0123abcd0123abcd0123abcd",
+            deleted=deleted,
         )
         skill = self.create_skill(name="make-pr")
 
-        response = self.client.post(
-            self._url("name/make-pr/publish-community"),
-            data={"expected_skill_id": str(skill.id), "expected_version": 1},
-            format="json",
-        )
+        with override_settings(COMMUNITY_SKILLS_PUBLISHER_KEY_SECRETS="publisher-key-secret"):
+            response = self.client.post(
+                self._url("name/make-pr/publish-community"),
+                data={"expected_skill_id": str(skill.id), "expected_version": 1},
+                format="json",
+            )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["detail"] == (
             "A community skill named 'make-pr' already exists. Rename your skill to publish it as a new one."
         )
-        mock_publish.assert_not_called()
 
     @patch(COMMUNITY_FLAG, return_value=False)
     @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
@@ -3107,7 +3139,12 @@ class TestSkillAccessControlRBAC(APIBaseTest):
     @patch(COMMUNITY_FLAG, return_value=True)
     @patch("products.skills.backend.api.skill_view_community.publish_skill_to_community")
     def test_an_owner_with_editor_access_can_publish(self, mock_publish, _mock_flag):
-        mock_publish.return_value = {"pr_url": "https://example.com/pull/1", "pr_number": 1, "branch": "b"}
+        mock_publish.return_value = {
+            "pr_url": "https://example.com/pull/1",
+            "pr_number": 1,
+            "branch": "b",
+            "classification": "new",
+        }
         self._grant_llm_skill_access("editor")
         set_skill_owners(self.team, self.skill.name, [self.member], acting_user=None)
 

@@ -18,7 +18,9 @@ from products.skills.backend.api.community_publish_services import (
     MAX_COMMUNITY_SKILL_FILE_COUNT,
     MAX_TAG_LENGTH,
     CommunitySkillPublishError,
+    CommunitySkillPublishNotConfiguredError,
     CommunitySkillPublishValidationError,
+    derive_publisher_key,
     get_community_skills_publisher,
     publish_skill_to_community,
     publisher_branch_key,
@@ -53,7 +55,16 @@ class TestRenderSkillMd:
 
     def test_optional_fields_omitted_when_empty(self) -> None:
         frontmatter, _ = _parse(render_skill_md(name="X", description="Y", body="Z"))
-        for omitted in ("tags", "author_handle", "license", "compatibility", "allowed_tools", "kind", "scout_config"):
+        for omitted in (
+            "tags",
+            "author_handle",
+            "license",
+            "compatibility",
+            "allowed_tools",
+            "kind",
+            "scout_config",
+            "publisher_key",
+        ):
             assert omitted not in frontmatter
 
     def test_marks_a_scout_and_carries_its_settings(self) -> None:
@@ -106,8 +117,12 @@ class TestRenderSkillMd:
             license="MIT",
             compatibility="Requires gh",
             author_handle="andymaguire",
+            # All digits, which YAML reads as an integer unless it is quoted. The registry refuses a
+            # key that is not a string, so the skill would merge and never reach the catalog.
+            publisher_key="01234567890123456789012345678901",
         )
         frontmatter, _ = _parse(content)
+        assert frontmatter["publisher_key"] == "01234567890123456789012345678901"
         assert frontmatter["tags"] == ["github", "workflow"]
         assert frontmatter["allowed_tools"] == ["query", "docs-search"]
         assert frontmatter["license"] == "MIT"
@@ -563,9 +578,35 @@ TEAM_A = "11111111-1111-1111-1111-111111111111"
 TEAM_B = "22222222-2222-2222-2222-222222222222"
 # Branch for slug "make-pr" published by TEAM_A.
 TEAM_A_BRANCH = f"community-skill/make-pr-{publisher_branch_key(TEAM_A)}"
+PUBLISHER_KEY_SECRET = "publisher-key-secret"
+RETIRED_PUBLISHER_KEY_SECRET = "retired-publisher-key-secret"
+TEAM_A_KEY = derive_publisher_key(PUBLISHER_KEY_SECRET, TEAM_A)
+TEAM_B_KEY = derive_publisher_key(PUBLISHER_KEY_SECRET, TEAM_B)
+
+
+def _base_branch_skill_md(publisher_key: str | None) -> dict[str, Any]:
+    key_line = f'publisher_key: "{publisher_key}"\n' if publisher_key is not None else ""
+    content = f"---\nname: Make PR\ndescription: Open a PR.\n{key_line}---\n\nbody\n"
+    return {"sha": "abc", "size": len(content), "content": content}
+
+
+class TestDerivePublisherKey:
+    def test_the_key_depends_on_the_secret_and_fits_the_registry_rule(self) -> None:
+        # The key decides who may update a listed skill and is public in SKILL.md. Derived from the
+        # team id alone, anyone who learns a team id could compute it and take over that team's skills.
+        key = derive_publisher_key(PUBLISHER_KEY_SECRET, TEAM_A)
+
+        assert key != derive_publisher_key(RETIRED_PUBLISHER_KEY_SECRET, TEAM_A)
+        assert key != TEAM_B_KEY
+        assert re.fullmatch(r"[0-9a-f]{32}", key)
 
 
 class TestPublishSkillToCommunity:
+    @pytest.fixture(autouse=True)
+    def _publisher_key_secret(self):
+        with override_settings(COMMUNITY_SKILLS_PUBLISHER_KEY_SECRETS=PUBLISHER_KEY_SECRET):
+            yield
+
     def _publisher(self, *, open_pr: dict | None = None) -> MagicMock:
         publisher = MagicMock()
         publisher.get_open_pull_request_for_head.return_value = open_pr
@@ -579,7 +620,14 @@ class TestPublishSkillToCommunity:
         publisher.delete_branch.return_value = {"success": True}
         return publisher
 
-    def _publish(self, publisher: MagicMock, *, publisher_id: str = TEAM_A) -> dict:
+    def _publish(
+        self,
+        publisher: MagicMock,
+        *,
+        publisher_id: str = TEAM_A,
+        listed_publisher_key: str | None = None,
+        first_party: bool = False,
+    ) -> dict:
         with patch(
             "products.skills.backend.api.community_publish_services.get_community_skills_publisher",
             return_value=publisher,
@@ -591,6 +639,8 @@ class TestPublishSkillToCommunity:
                 description="Open a PR.",
                 body="body",
                 files=[{"path": "references/playbook.md", "content": "hints", "content_type": "text/markdown"}],
+                listed_publisher_key=listed_publisher_key,
+                first_party=first_party,
             )
 
     @pytest.mark.parametrize(
@@ -621,14 +671,114 @@ class TestPublishSkillToCommunity:
                     slug="make-pr", publisher_id=TEAM_A, name="Make PR", description=description, body=body, files=files
                 )
 
-    def test_refuses_a_skill_directory_that_is_already_on_the_base_branch(self) -> None:
+    @parameterized.expand(
+        [
+            ("nothing listed under the name", None, None, "new", "Add community skill: Make PR"),
+            ("the catalog lists our key", TEAM_A_KEY, _base_branch_skill_md(TEAM_A_KEY), "same_publisher", None),
+            # Sync restores a removed row when its slug is published again, so its owner may still update it.
+            ("a removed catalog row with our key", TEAM_A_KEY, None, "same_publisher", None),
+            # The catalog syncs periodically, so it misses a skill that merged since the last sync.
+            (
+                "the base branch has our key before sync",
+                None,
+                _base_branch_skill_md(TEAM_A_KEY),
+                "same_publisher",
+                None,
+            ),
+        ]
+    )
+    def test_classifies_a_publish_against_the_listed_publisher(
+        self,
+        _label: str,
+        listed_publisher_key: str | None,
+        base_branch_entry: dict[str, Any] | None,
+        classification: str,
+        title: str | None,
+    ) -> None:
         publisher = self._publisher()
-        publisher.get_file_entry.return_value = {"sha": "abc", "size": 10, "content": "---"}
+        publisher.get_file_entry.return_value = base_branch_entry
+
+        result = self._publish(publisher, listed_publisher_key=listed_publisher_key)
+
+        assert result["classification"] == classification
+        _, pr_title, pr_body, _, _ = publisher.create_pull_request.call_args.args
+        assert pr_title == (title or "Update community skill: Make PR")
+        assert f"`{TEAM_A_KEY}`" in pr_body
+        skill_md = publisher.commit_files_to_branch.call_args.args[3]["skills/make-pr/SKILL.md"]
+        assert _parse(skill_md)[0]["publisher_key"] == TEAM_A_KEY
+
+    @parameterized.expand(
+        [
+            ("the catalog lists another publisher", TEAM_B_KEY, None),
+            # Added by hand, so nobody can prove they published it.
+            ("the catalog lists no key", "", None),
+            ("the base branch has another publisher", None, _base_branch_skill_md(TEAM_B_KEY)),
+            ("the base branch has no key", None, _base_branch_skill_md(None)),
+            ("the base branch cannot be parsed", None, {"sha": "abc", "size": 3, "content": "---"}),
+            ("the base branch is too large to read inline", None, {"sha": "abc", "size": 3, "content": None}),
+            ("the catalog and base branch disagree", TEAM_A_KEY, _base_branch_skill_md(TEAM_B_KEY)),
+        ]
+    )
+    def test_refuses_a_publish_onto_a_name_another_publisher_holds(
+        self, _label: str, listed_publisher_key: str | None, base_branch_entry: dict[str, Any] | None
+    ) -> None:
+        publisher = self._publisher()
+        publisher.get_file_entry.return_value = base_branch_entry
 
         with pytest.raises(CommunitySkillPublishValidationError, match="already exists"):
-            self._publish(publisher)
+            self._publish(publisher, listed_publisher_key=listed_publisher_key)
 
         publisher.commit_files_to_branch.assert_not_called()
+        publisher.create_pull_request.assert_not_called()
+
+    def test_a_skill_published_under_a_retired_secret_still_matches_its_publisher(self) -> None:
+        publisher = self._publisher()
+        publisher.get_file_entry.return_value = None
+        retired_key = derive_publisher_key(RETIRED_PUBLISHER_KEY_SECRET, TEAM_A)
+
+        with override_settings(
+            COMMUNITY_SKILLS_PUBLISHER_KEY_SECRETS=f"{PUBLISHER_KEY_SECRET},{RETIRED_PUBLISHER_KEY_SECRET}"
+        ):
+            result = self._publish(publisher, listed_publisher_key=retired_key)
+
+        assert result["classification"] == "same_publisher"
+        skill_md = publisher.commit_files_to_branch.call_args.args[3]["skills/make-pr/SKILL.md"]
+        assert _parse(skill_md)[0]["publisher_key"] == TEAM_A_KEY
+
+    def test_publishing_without_a_publisher_key_secret_is_not_configured(self) -> None:
+        # A publish without a key could never be updated by its own publisher afterwards.
+        with (
+            override_settings(COMMUNITY_SKILLS_PUBLISHER_KEY_SECRETS=""),
+            patch(
+                "products.skills.backend.api.community_publish_services.get_community_skills_publisher",
+                side_effect=AssertionError("GitHub was reached without a publisher key secret"),
+            ),
+        ):
+            with pytest.raises(CommunitySkillPublishNotConfiguredError):
+                publish_skill_to_community(
+                    slug="make-pr", publisher_id=TEAM_A, name="Make PR", description="Open a PR.", body="body"
+                )
+
+    @parameterized.expand(
+        [
+            ("an external publish on a self-hosted instance", False, False),
+            ("an external publish on cloud", False, True),
+            ("a first-party publish on cloud", True, True),
+        ]
+    )
+    def test_pull_request_body_marks_first_party_and_links_staff_lookup_on_cloud(
+        self, _label: str, first_party: bool, cloud: bool
+    ) -> None:
+        publisher = self._publisher()
+
+        with patch("products.skills.backend.api.community_publish_services.is_cloud", return_value=cloud):
+            self._publish(publisher, first_party=first_party)
+
+        pr_body = publisher.create_pull_request.call_args.args[2]
+        assert ("PostHog's own organization" in pr_body) is first_party
+        assert ("https://us.posthog.com/project/2/sql?open_query=" in pr_body) is cloud
+        if cloud:
+            assert "properties.skill_name%20%3D%20%27make-pr%27" in pr_body
 
     def test_commits_every_file_in_one_commit(self) -> None:
         publisher = self._publisher()
@@ -639,6 +789,7 @@ class TestPublishSkillToCommunity:
             "pr_url": "https://github.com/PostHog/community-skills/pull/12",
             "pr_number": 12,
             "branch": TEAM_A_BRANCH,
+            "classification": "new",
         }
         publisher.commit_files_to_branch.assert_called_once()
         # The skill's directory is replaced, not merged onto main, so a bundled file dropped since

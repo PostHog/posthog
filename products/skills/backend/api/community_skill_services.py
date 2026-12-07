@@ -60,13 +60,13 @@ def get_community_skill_by_slug(slug: str) -> CommunitySkill | None:
     return CommunitySkill.objects.filter(slug=slug, deleted=False).first()
 
 
-def community_skill_slug_has_catalog_row(slug: str) -> bool:
-    """Whether the catalog has ever listed this slug, removed entries included.
+def community_skill_listed_publisher_key(slug: str) -> str | None:
+    """The publisher key of the catalog row for this slug, or None when the catalog never listed it.
 
-    Sync restores a removed entry's row when its slug is published again, and that row keeps its
-    install count and votes, so a removed slug is not free to reuse.
+    Removed entries count. Sync restores a removed entry's row when its slug is published again, and
+    that row keeps its install count and votes, so a removed slug is not free for another publisher.
     """
-    return CommunitySkill.objects.filter(slug=slug).exists()
+    return CommunitySkill.objects.filter(slug=slug).values_list("publisher_key", flat=True).first()
 
 
 def _first_error_detail(err: DRFValidationError) -> str:

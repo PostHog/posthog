@@ -2,6 +2,8 @@
 
 from typing import cast
 
+from django.conf import settings
+
 import structlog
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
@@ -20,11 +22,10 @@ from .community_publish_services import (
     CommunitySkillPublishError,
     CommunitySkillPublishNotConfiguredError,
     CommunitySkillPublishValidationError,
-    community_skill_name_taken_message,
     publish_skill_to_community,
     publishable_tags,
 )
-from .community_skill_services import community_skill_slug_has_catalog_row
+from .community_skill_services import community_skill_listed_publisher_key
 from .skill_analytics import record_skill_event, skill_analytics_props
 from .skill_serializers import (
     CommunitySkillPublishResultSerializer,
@@ -80,13 +81,6 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
                 status=status.HTTP_409_CONFLICT,
             )
 
-        # The catalog records no publisher to compare against, so every slug with a row is refused.
-        if community_skill_slug_has_catalog_row(skill.name):
-            return Response(
-                {"detail": community_skill_name_taken_message(skill.name)},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
         files = [{"path": f.path, "content": f.content, "content_type": f.content_type} for f in skill.files.all()]
         supplied_tags = payload.validated_data.get("tags")
         # An explicit empty list means "publish with no tags", so fall back to the skill's own tags
@@ -121,6 +115,9 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
                 metadata=skill.metadata,
                 kind=kind,
                 scout_config=payload.validated_data.get("scout_config"),
+                listed_publisher_key=community_skill_listed_publisher_key(skill.name),
+                # POSTHOG_INTERNAL_ORG_IDS is set per region on PostHog Cloud and empty elsewhere.
+                first_party=str(self.team.organization_id) in settings.POSTHOG_INTERNAL_ORG_IDS,
             )
         except CommunitySkillPublishNotConfiguredError:
             # The fail-safe is otherwise silent, so an instance that meant to have publishing on
@@ -151,7 +148,12 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
             )
             return Response({"detail": str(err)}, status=status.HTTP_502_BAD_GATEWAY)
 
-        props = {**skill_analytics_props(skill), "community_pr_number": result["pr_number"]}
+        classification = result.pop("classification")
+        props = {
+            **skill_analytics_props(skill),
+            "community_pr_number": result["pr_number"],
+            "community_publish_classification": classification,
+        }
         record_skill_event(
             log_event="llma_skill_published_to_community",
             action="llma skill published to community",
