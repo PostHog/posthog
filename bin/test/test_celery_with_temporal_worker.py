@@ -7,6 +7,7 @@ import signal
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TextIO
 
 import unittest
 
@@ -66,12 +67,12 @@ sys.exit(
 
 
 class TestCeleryWithTemporalWorker(unittest.TestCase):
-    def next_ready(self, ready) -> str:
+    def next_ready(self, ready: TextIO) -> str:
         readable, _, _ = select.select([ready], [], [], 10)
         self.assertTrue(readable, "no worker reported ready within 10 seconds")
         return ready.readline().strip()
 
-    def start(self, out_dir: str, **workers: str) -> tuple[subprocess.Popen, "os._wrap_close", int]:
+    def start(self, out_dir: str, **workers: str) -> tuple[subprocess.Popen[str], TextIO, int]:
         ready_read, ready_write = os.pipe()
         go_read, go_write = os.pipe()
         process = subprocess.Popen(
@@ -95,27 +96,41 @@ class TestCeleryWithTemporalWorker(unittest.TestCase):
         ready = os.fdopen(ready_read)
         self.addCleanup(ready.close)
         self.addCleanup(os.close, go_write)
-        self.addCleanup(lambda: process.poll() is None and process.kill())
+        self.addCleanup(self.kill_if_running, process)
         self.assertEqual({self.next_ready(ready) for _ in workers}, set(workers))
         return process, ready, go_write
+
+    def kill_if_running(self, process: subprocess.Popen[str]) -> None:
+        if process.poll() is None:
+            process.kill()
 
     def sigterms(self, out_dir: str, name: str) -> int:
         path = Path(out_dir) / name
         return len(path.read_text().splitlines()) if path.exists() else 0
 
-    @parameterized.expand([("crash", 3), ("clean exit", 0)])
-    def test_a_worker_that_exits_is_restarted_and_the_other_keeps_running(self, _name: str, code: int) -> None:
+    @parameterized.expand(
+        [
+            ("crash", "exit=3", "steady", {"temporal"}),
+            ("clean exit", "exit=0", "steady", {"temporal"}),
+            ("both down at once", "exit=1", "exit=1", {"temporal", "celery"}),
+        ]
+    )
+    def test_a_worker_that_exits_is_restarted_and_the_other_keeps_running(
+        self, _name: str, temporal: str, celery: str, restarted: set[str]
+    ) -> None:
         with TemporaryDirectory() as out_dir:
-            process, ready, go = self.start(out_dir, temporal=f"exit={code}", celery="steady")
-            os.write(go, b"\n")
+            process, ready, go = self.start(out_dir, temporal=temporal, celery=celery)
+            os.write(go, b"\n" * len(restarted))
 
-            self.assertEqual(self.next_ready(ready), "temporal")
-            self.assertEqual(self.sigterms(out_dir, "celery"), 0)
+            self.assertEqual({self.next_ready(ready) for _ in restarted}, restarted)
+            for name in {"temporal", "celery"} - restarted:
+                self.assertEqual(self.sigterms(out_dir, name), 0)
 
             process.send_signal(signal.SIGTERM)
             output, _ = process.communicate(timeout=10)
             self.assertEqual(process.returncode, 0, output)
-            self.assertEqual(self.sigterms(out_dir, "celery"), 1, output)
+            for name in ("temporal", "celery"):
+                self.assertEqual(self.sigterms(out_dir, name), 1, output)
 
     def test_sigterm_stops_both_and_repeats_until_temporal_exits(self) -> None:
         with TemporaryDirectory() as out_dir:

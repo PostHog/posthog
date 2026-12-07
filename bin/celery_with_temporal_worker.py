@@ -28,8 +28,19 @@ TEMPORAL_METRICS_PORT = os.environ.get("EMBEDDED_TEMPORAL_WORKER_METRICS_PORT", 
 TEMPORAL_SIGTERM_RESEND_SECONDS = float(os.environ.get("TEMPORAL_WORKER_SIGTERM_RESEND_INTERVAL_SECONDS", "30"))
 FIRST_RESTART_DELAY_SECONDS = 1.0
 MAX_RESTART_DELAY_SECONDS = 60.0
+# A worker that ran this long before it exited starts the backoff again from the first delay.
+HEALTHY_RUN_SECONDS = 60.0
 POLL_SECONDS = 0.1
 STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
+
+# The handler only records the signal. The supervisor loop acts on it, because logging or signalling
+# from inside a handler can interrupt the same work in the loop.
+stop_requests: list[int] = []
+
+
+def record_stop_signals() -> None:
+    for sig in STOP_SIGNALS:
+        signal.signal(sig, lambda received, _frame: stop_requests.append(received))
 
 
 def log(message: str) -> None:
@@ -58,9 +69,13 @@ def preload() -> None:
             workflows_include_data_import_syncs,
         )
 
-        # The Temporal command imports these again in the child, which then costs nothing.
+        # The Temporal command imports these again in the child, which then costs nothing. If the
+        # import fails here, Celery still starts and the Temporal child tries again on its own.
         if workflows_include_data_import_syncs(list(WORKFLOWS_DICT.get(settings.TEMPORAL_TASK_QUEUE, []))):
-            preload_data_import_sources()
+            try:
+                preload_data_import_sources()
+            except Exception as e:
+                log(f"could not preload the data import sources, so the Temporal worker will: {e!r}")
     finally:
         gc.collect()
         gc.freeze()
@@ -100,6 +115,9 @@ def fork(target: Callable[[], int | None]) -> int:
     for sig in STOP_SIGNALS:
         signal.signal(sig, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+    # Its own process group lets the parent stop whatever the worker leaves behind, such as the
+    # embedded Celery scheduler after the Celery main process is killed.
+    os.setpgid(0, 0)
     code = 1
     try:
         code = target() or 0
@@ -122,35 +140,41 @@ def signal_child(pid: int, sig: int) -> None:
         pass
 
 
+def stop_leftovers(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def supervise(
     workers: dict[str, Callable[[], int | None]],
     resend_sigterm_to: str,
     resend_seconds: float,
     first_restart_delay: float = FIRST_RESTART_DELAY_SECONDS,
     max_restart_delay: float = MAX_RESTART_DELAY_SECONDS,
+    healthy_run_seconds: float = HEALTHY_RUN_SECONDS,
 ) -> int:
     running: dict[int, tuple[str, float]] = {}
     restart_at = dict.fromkeys(workers, 0.0)
     restart_delay = dict.fromkeys(workers, first_restart_delay)
-    requested_stop: list[int] = []
     stopping_with: int | None = None
     last_sigterm = 0.0
     exit_code = 0
-
-    # The handler only records the signal. The loop below acts on it, because logging or signalling
-    # from inside a handler can interrupt the same work in the loop.
-    for sig in STOP_SIGNALS:
-        signal.signal(sig, lambda received, _frame: requested_stop.append(received))
+    record_stop_signals()
 
     while True:
         now = time.monotonic()
-        if requested_stop and stopping_with is None:
-            stopping_with = requested_stop[0]
-            last_sigterm = now
-            restart_at.clear()
-            log(f"stopping with {signal.Signals(stopping_with).name}")
+        while stop_requests:
+            # A repeated signal goes to the workers too. Celery shuts down at once on a second one.
+            sig = stop_requests.pop(0)
+            if stopping_with is None:
+                stopping_with = sig
+                last_sigterm = now
+                restart_at.clear()
+            log(f"stopping with {signal.Signals(sig).name}")
             for pid in running:
-                signal_child(pid, stopping_with)
+                signal_child(pid, sig)
         if stopping_with is not None and not running:
             return exit_code
 
@@ -166,7 +190,11 @@ def supervise(
             last_sigterm = now
             signal_child(resend_pid, signal.SIGTERM)
 
-        pid, status = os.waitpid(-1, os.WNOHANG)
+        try:
+            pid, status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            # Both workers are waiting to restart, so there is no child to wait for.
+            pid = 0
         if pid == 0:
             time.sleep(POLL_SECONDS)
             continue
@@ -174,6 +202,7 @@ def supervise(
         if pid not in running:
             continue
         name, started = running.pop(pid)
+        stop_leftovers(pid)
         code = os.waitstatus_to_exitcode(status)
         if code < 0:
             code = 128 - code
@@ -181,7 +210,7 @@ def supervise(
         if stopping_with is not None:
             exit_code = exit_code or code
             continue
-        if now - started >= max_restart_delay:
+        if now - started >= healthy_run_seconds:
             restart_delay[name] = first_restart_delay
         log(f"restarting the {name} worker in {restart_delay[name]:.0f}s")
         restart_at[name] = now + restart_delay[name]
@@ -190,6 +219,8 @@ def supervise(
 
 def main() -> int:
     celery_args = sys.argv[1:]
+    # Without a handler, the container's main process ignores SIGTERM while the imports run.
+    record_stop_signals()
     preload()
     return supervise(
         {"temporal": run_temporal_worker, "celery": lambda: run_celery_worker(celery_args)},
