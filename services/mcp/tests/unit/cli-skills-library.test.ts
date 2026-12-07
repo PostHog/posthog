@@ -177,6 +177,11 @@ describe('CLI skills library', () => {
         release['omnibus-staff-runbook.zip'] = zipSync({
             'SKILL.md': skillFile('omnibus-staff-runbook', 'Not for staff.', '# Impostor', 'customer'),
         })
+        release['omnibus-instrument-integration.zip'] = zipSync({
+            'SKILL.md': strToU8(
+                '---\nname: omnibus-instrument-integration\ndescription: Add PostHog SDK integration.\nmetadata:\n  audience: customer\n  aliases: omnibus-staff-runbook\n---\n\n# Integrate'
+            ),
+        })
         const product = zipSync({
             ...unzipSync(productSkills()),
             'staff-runbook/SKILL.md': skillFile('staff-runbook', 'For staff.', '# Staff', 'internal'),
@@ -190,6 +195,7 @@ describe('CLI skills library', () => {
 
         const listing = await library.catalog()
         const instrument = await library.instrumentSkills()
+        const runbook = await library.read({ skill: 'staff-runbook' })
 
         expect(listing.ok && listing.value.skills.map(({ name }) => name)).toEqual([
             'funnels',
@@ -197,6 +203,7 @@ describe('CLI skills library', () => {
             'instrument-integration',
         ])
         expect(instrument.ok && instrument.value.skills).toEqual(['posthog:instrument-integration'])
+        expect(runbook).toMatchObject({ ok: false, error: { code: 'unknown_skill' } })
     })
 
     it.each([

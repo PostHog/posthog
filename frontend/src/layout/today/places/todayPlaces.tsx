@@ -263,6 +263,10 @@ export function placeLinkMatches(link: TodayPlaceLink, href: string, type?: stri
 export const CHATS_PLACE = 'chats'
 
 export function placeHoldsItems(place: TodayPlace): boolean {
+    return !place.link && !place.builtin
+}
+
+export function placeCanDuplicate(place: TodayPlace): boolean {
     return !place.link && place.builtin !== CHATS_PLACE
 }
 

@@ -13,13 +13,14 @@ from posthog.models.integration import Integration, SnowflakeIntegration
 
 from products.batch_exports.backend.models.batch_export import BatchExport
 from products.batch_exports.backend.temporal.destinations.snowflake_batch_export import load_private_key
+from products.batch_exports.backend.tests.temporal.destinations.snowflake.utils import snowflake_test_database_name
 from products.batch_exports.backend.tests.temporal.utils.models import acreate_batch_export, adelete_batch_export
 
 
 @pytest.fixture
 def database():
     """Generate a unique database name for tests."""
-    return f"test_batch_exports_{uuid4()}"
+    return snowflake_test_database_name()
 
 
 @pytest.fixture

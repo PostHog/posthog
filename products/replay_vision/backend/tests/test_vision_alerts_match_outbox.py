@@ -25,6 +25,7 @@ from products.replay_vision.backend.models.vision_alert import (
     VisionAlertKind,
     VisionAlertMatch,
 )
+from products.replay_vision.backend.observation_selection import selection_matches
 from products.replay_vision.backend.temporal.activities.observation_state import (
     mark_observation_failed_activity,
     mark_observation_ineligible_activity,
@@ -43,7 +44,6 @@ from products.replay_vision.backend.temporal.vision_alerts.activities import (
     _drain_matches,
 )
 from products.replay_vision.backend.temporal.vision_alerts.constants import MATCH_SUMMARY_LINES, MATCH_SUMMARY_MAX_CHARS
-from products.replay_vision.backend.temporal.vision_alerts.match_hook import selection_matches
 from products.replay_vision.backend.tests.helpers import snapshot_for
 
 _ACTIVITIES = "products.replay_vision.backend.temporal.vision_alerts.activities"
@@ -310,6 +310,8 @@ class TestVisionAlertMatchOutbox(BaseTest):
             ("legacy_single_verdict_string", {"verdict": "yes"}, {"verdict": "yes"}, True),
             ("verdict_list_excludes_other", {"verdict": ["no"]}, {"verdict": "yes"}, False),
             ("freeform_tag_counts", {"tags": ["checkout"]}, {"tags_freeform": ["checkout"]}, True),
+            ("tags_compare_by_slug", {"tags": ["Checkout Flow"]}, {"tags": ["checkout_flow"]}, True),
+            ("stored_tag_slugged_too", {"tags": ["checkout_flow"]}, {"tags": ["Checkout Flow"]}, True),
         ]
     )
     def test_selection_matches_semantics(self, _name: str, selection: dict, model_output: dict, expected: bool) -> None:

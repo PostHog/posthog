@@ -22,29 +22,47 @@ metadata:
   owner_team: signals
   scope: scout_memory
 scout-precheck-query: |
-  SELECT * FROM (
-      SELECT 'feedback' AS mode, count() AS n
-      FROM system.inbox_reports
-      WHERE status IN ('resolved', 'suppressed') AND updated_at > {since}
-      HAVING n > 0
-      UNION ALL
-      SELECT 'open_feedback' AS mode, count() AS n
-      FROM system.inbox_report_actions
-      WHERE type IN ('feedback', 'slack_discussion') AND last_at > {since}
-      HAVING n > 0
-      UNION ALL
-      SELECT 'reviewer_corrections' AS mode, count() AS n
-      FROM system.inbox_report_artefacts
-      WHERE type = 'reviewer_corrections' AND actor_kind = 'user' AND created_at > {since}
-      HAVING n > 0
-      UNION ALL
-      SELECT 'memory' AS mode, count() AS n
-      FROM system.scout_scratchpad
-      WHERE (expires_at IS NULL OR expires_at > {now})
-        AND created_by_run_id IS NOT NULL
-        AND key NOT LIKE 'learned:%' AND key NOT LIKE 'dream:%'
-      HAVING n >= 100 AND {since} < {now} - INTERVAL 7 DAY
+  SELECT mode, n FROM (
+      SELECT mode, n, countIf(mode = 'first_run') OVER () AS first_run_rows
+      FROM (
+          SELECT 'feedback' AS mode, count() AS n
+          FROM system.inbox_reports
+          WHERE status IN ('resolved', 'suppressed') AND updated_at > {since}
+          HAVING n > 0
+          UNION ALL
+          SELECT 'open_feedback' AS mode, count() AS n
+          FROM system.inbox_report_actions
+          WHERE type IN ('feedback', 'slack_discussion') AND last_at > {since}
+          HAVING n > 0
+          UNION ALL
+          SELECT 'reviewer_corrections' AS mode, count() AS n
+          FROM system.inbox_report_artefacts
+          WHERE type = 'reviewer_corrections' AND actor_kind = 'user' AND created_at > {since}
+          HAVING n > 0
+          UNION ALL
+          SELECT 'memory' AS mode, count() AS n
+          FROM system.scout_scratchpad
+          WHERE (expires_at IS NULL OR expires_at > {now})
+            AND created_by_run_id IS NOT NULL
+            AND key NOT LIKE 'learned:%' AND key NOT LIKE 'dream:%'
+          HAVING n >= 100 AND {since} < {now} - INTERVAL 7 DAY
+          UNION ALL
+          SELECT 'first_run' AS mode, count() AS n
+          FROM system.scout_scratchpad
+          WHERE (expires_at IS NULL OR expires_at > {now})
+            AND created_by_run_id IS NOT NULL
+            AND key NOT LIKE 'learned:%' AND key NOT LIKE 'dream:%'
+          HAVING n >= 100
+            AND (SELECT count() FROM system.scout_runs WHERE skill_name = 'signals-scout-dreaming') = 0
+          UNION ALL
+          SELECT 'first_run' AS mode, count() AS n
+          FROM system.inbox_reports
+          WHERE status IN ('resolved', 'suppressed') AND updated_at > {now} - INTERVAL 90 DAY
+          HAVING n >= 3
+            AND (SELECT count() FROM system.scout_runs WHERE skill_name = 'signals-scout-dreaming') = 0
+      )
   )
+  WHERE first_run_rows = 0 OR mode = 'first_run'
 ---
 
 # Signals scout: dreaming
@@ -107,6 +125,8 @@ A scheduled run can start with a `<precheck_result>` block.
 A `feedback` row counts the reports resolved or dismissed since the last run that ran, so there is feedback to distill.
 An `open_feedback` row counts the ratings and discussions people left on reports in that time, and a `reviewer_corrections` row counts the reviewer changes they made, because that feedback leaves the report open.
 A `memory` row counts the other scouts' live entries when this scout has not run for seven days, so there is memory to tidy even with no new feedback.
+A `first_run` row means this scout has never run on the project, and the project already holds 100 or more live entries from other scouts or 3 or more reports closed in the last 90 days.
+On that run, treat the whole 90-day window as unread, and do distillation before hygiene as usual.
 The rows only say why the run started: they do not replace the reads below, and the counts are not a bar your work must meet.
 A manual run has no block.
 
@@ -179,7 +199,11 @@ From smallest to largest:
 - **Retire** an entry by rewriting it with its content unchanged and `expires_at` a few minutes ahead. `remember` drops an `expires_at` that is already past and leaves the entry durable, so never set it to now or earlier. A retired entry stays readable with `include_expired=true` until the janitor removes it, so rewriting it without an expiry undoes the retirement.
 
 A superseded snapshot rarely has only one older sibling.
-A listing of the owner's keys in the same family (`key_prefix` set to the family, `keys_only=true`) shows the others, which may have a date in the key or another spelling of it.
+A key with a date in it is a snapshot, and the owner's live undated key for the same scan supersedes it, whatever report or value the snapshot points at: dated `report:<scan>:<date>` pointers beside a live `report:<scan>:daily`, or dated `noise:<scan>:<date>-window` entries beside a live `pattern:<scan>:cursor`.
+When you retire one dated snapshot, list the whole family in the same pass: `skill_name` set to the owner, `keys_only=true`, and `key_prefix` set to the family, or `text` set to the scan's name when the live key sits under another prefix.
+Set `limit` above the family's size, because the default of 20 returns only the newest 20, and walk back with `date_to` when a page is full.
+Then retire every dated sibling older than the live key's last update, not only the ones your evidence names.
+Leave a dated key that the owner's skill or run summaries say it reads on purpose, such as a pinned baseline or the record of one incident.
 
 Every rewrite carries the whole entry, content and expiry together, so a rewrite without `expires_at` clears the expiry the entry had.
 Every write passes `if_updated_at` with the `updated_at` you read.

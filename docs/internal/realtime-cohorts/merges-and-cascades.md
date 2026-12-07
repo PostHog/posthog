@@ -22,7 +22,8 @@ So the processor moves the old person's leaf state onto the survivor and folds i
 
 ### Where merges come from
 
-After a person merge commits in Postgres, Node ingestion produces a message to `person_merge_events`.
+`personhog-identity` runs each person merge in Postgres and records it in an outbox in the same database.
+`personhog-publisher` drains that outbox and produces a message to `person_merge_events`.
 In this example `p-2` and `p-1` stand for person UUIDs:
 
 ```json
@@ -30,12 +31,12 @@ In this example `p-2` and `p-1` stand for person UUIDs:
 ```
 
 The key is `"{team_id}:{old_person_uuid}"`, so the message lands on the old person's partition.
-Node ingestion produces one for every team in its `PERSON_MERGE_EVENTS_TEAM_ALLOWLIST`, best effort.
-A failed send is logged and dropped.
+The publisher produces one for every team in its `PERSON_MERGE_EVENTS_TEAM_ALLOWLIST`.
+It removes the outbox row only after Kafka acknowledges the message, so a failed send is retried and a message can arrive twice.
 
 The processor drops a merge, and a transfer, of a team it does not process before it reads the store.
 It commits past the message and counts it in `merge_dropped_total`.
-So ingestion can produce merges for every team, and the processor writes nothing for the teams it does not process.
+So the publisher can produce merges for every team, and the processor writes nothing for the teams it does not process.
 
 ### The protocol
 
@@ -43,12 +44,12 @@ A merge runs in two phases, one on each person's partition.
 
 ```mermaid
 sequenceDiagram
-    participant Node as Node ingestion
+    participant Pub as personhog-publisher
     participant W17 as Worker 17 (old person p-2)
     participant T as cohort_merge_state_transfer
     participant W26 as Worker 26 (survivor p-1)
     participant Out as membership output
-    Node->>W17: person_merge_events (key 7:p-2)
+    Pub->>W17: person_merge_events (key 7:p-2)
     Note over W17: drain: one atomic batch<br/>outbox entry, drain marker,<br/>delete p-2 state, tombstone p-2
     W17->>T: transfer (key 7:p-1)
     Note over W17: on ack, clear outbox,<br/>mark merge offset
