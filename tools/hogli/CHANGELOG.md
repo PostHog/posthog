@@ -12,6 +12,7 @@ the GitHub Release body, so add the entry here before you cut the tag.
 ### Changed
 
 - The first-run telemetry notice now says that hogli collects check results. A repo's git hooks can send the results of their checks through hogli telemetry (for example, a lint run in pre-commit), and the old notice did not mention that.
+- Events now set `$geoip_disable`, so PostHog no longer stores a location derived from the sender's IP address.
 
 ## 0.2.0
 

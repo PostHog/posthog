@@ -198,8 +198,11 @@ class TelemetryClient:
         if not self.is_active():
             return
 
+        # PostHog looks up a location from the request IP for every event unless the event opts out.
+        # A project's IP anonymization drops only the IP, so the city would still be stored.
         props: dict[str, Any] = {
             "$process_person_profile": False,
+            "$geoip_disable": True,
         }
         if properties:
             props.update(properties)

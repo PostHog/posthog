@@ -95,6 +95,7 @@ class TestTrack:
             assert batch[0]["event"] == "command_completed"
             assert batch[0]["distinct_id"] == "test-id"
             assert batch[0]["properties"]["command"] == "test"
+            assert batch[0]["properties"]["$geoip_disable"] is True
 
     def test_uses_env_overrides(self, monkeypatch: pytest.MonkeyPatch, telemetry_config: Path):
         telemetry_config.write_text(
