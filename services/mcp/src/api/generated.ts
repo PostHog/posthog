@@ -41298,6 +41298,15 @@ export namespace Schemas {
       status: string;
     }
 
+    export type TableType = typeof TableType[keyof typeof TableType];
+
+
+    export const TableType = {
+      Table: 'table',
+      View: 'view',
+      MaterializedView: 'materialized_view',
+    } as const;
+
     export interface DatabaseSchemaDataWarehouseTable {
       /** Present only when the table or view carries a settled data catalog certification. */
       certification?: DatabaseSchemaTableCertification | null;
@@ -41313,6 +41322,8 @@ export namespace Schemas {
       /** Alternate names the table is queryable by (e.g. the flat underscore form), in addition to `name`. */
       search_aliases?: string[] | null;
       source?: DatabaseSchemaSource | null;
+      /** The kind of relation in the connected database, for a direct Postgres table. */
+      table_type?: TableType | null;
       type?: 'data_warehouse';
       /** Absent for a dual-mode source's virtual tables, which have no synced S3 backing. */
       url_pattern?: string | null;
