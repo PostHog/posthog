@@ -144,9 +144,14 @@ export function scannerExperimentScope(
  *
  * A caller that reads `scanner_config`'s experiment keys still checks the type, because only that
  * type has them.
+ *
+ * The API redacts `scope` to null for a reader denied the targeted experiment and sends
+ * `scope_summary` in its place, so the scope alone answers no for a scanner that does watch one.
+ * `saved` carries that summary, and it is the saved scanner rather than the form because nothing
+ * recomputes the summary as the form changes.
  */
-export function watchesAnExperiment(scanner: ReplayScanner | null | undefined): boolean {
-    return scannerExperimentScope(scanner) !== null
+export function watchesAnExperiment(scanner: ReplayScanner | null | undefined, saved?: ReplayScanner | null): boolean {
+    return scannerExperimentScope(scanner) !== null || !!saved?.scope_summary
 }
 
 /** The variants a scope watches, as a short phrase: "test variant", "a, b variants", or the fallback. */

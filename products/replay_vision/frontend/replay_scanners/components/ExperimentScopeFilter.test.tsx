@@ -4,6 +4,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, type AppContext } from '~/types'
 
+import { replayScannerLogic } from '../replayScannerLogic'
 import { ExperimentScopeFilter } from './ExperimentScopeFilter'
 
 const SCANNER_ID = '01a014ea-854f-72b5-8192-bb6ac9f212a5'
@@ -52,23 +53,40 @@ describe('ExperimentScopeFilter', () => {
     it('tells a caller denied the experiment that one narrows the scanner', async () => {
         useScannerMocks({ scope: null, scope_summary: 'An experiment' })
 
-        render(<ExperimentScopeFilter scannerId={SCANNER_ID} />)
+        const { container } = render(<ExperimentScopeFilter scannerId={SCANNER_ID} />)
 
         await waitFor(() => {
-            expect(document.querySelector('[data-attr="vision-experiment-scope-filter-redacted"]')).not.toBeNull()
+            expect(container.querySelector('[data-attr="vision-experiment-scope-filter-redacted"]')).not.toBeNull()
         })
         expect(screen.getByText('People exposed to an experiment')).not.toBeNull()
     })
 
-    it('renders nothing for a scanner that watches no experiment', async () => {
-        useScannerMocks({ scope: null, scope_summary: null })
+    it('names the experiment for a caller who can open it', async () => {
+        useScannerMocks({
+            scope: { kind: 'experiment', experiment_id: 7, variants: ['control', 'test'] },
+            scope_summary: 'An experiment, 2 variants',
+        })
 
         const { container } = render(<ExperimentScopeFilter scannerId={SCANNER_ID} />)
 
-        // The loaded scanner is what decides, so let the fetch settle before asserting on an absence.
         await waitFor(() => {
-            expect(container.querySelector('[data-attr="vision-experiment-scope-filter"]')).toBeNull()
+            expect(container.querySelector('[data-attr="vision-experiment-scope-filter"]')).not.toBeNull()
         })
+        expect(container.querySelector('[data-attr="vision-experiment-scope-filter-redacted"]')).toBeNull()
+    })
+
+    it('renders nothing for a scanner that watches no experiment', async () => {
+        useScannerMocks({ scope: null, scope_summary: null, name: 'No experiment here' })
+
+        const { container } = render(<ExperimentScopeFilter scannerId={SCANNER_ID} />)
+
+        // Both banners are absent while the fetch is in flight, so an absence alone would pass on
+        // the first tick and keep passing if every loaded scanner rendered the redacted banner.
+        // Wait for the logic to hold the loaded scanner, then assert neither banner is there.
+        await waitFor(() => {
+            expect(replayScannerLogic({ id: SCANNER_ID }).values.scanner?.name).toEqual('No experiment here')
+        })
+        expect(container.querySelector('[data-attr="vision-experiment-scope-filter"]')).toBeNull()
         expect(container.querySelector('[data-attr="vision-experiment-scope-filter-redacted"]')).toBeNull()
     })
 })

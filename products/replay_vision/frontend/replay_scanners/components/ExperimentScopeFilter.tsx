@@ -18,7 +18,7 @@ export interface ExperimentScopeFilterProps {
  * The backend applies it at scan time, so it is not a filter the user can edit here.
  */
 export function ExperimentScopeFilter({ scannerId }: ExperimentScopeFilterProps): JSX.Element | null {
-    const { scanner, experimentContext } = useValues(replayScannerLogic({ id: scannerId }))
+    const { scanner, originalScanner, experimentContext } = useValues(replayScannerLogic({ id: scannerId }))
     // Read off the scope, not the type: a scanner carrying its experiment in the `scope` column
     // keeps an answer format of its own, and gating on the type hides this banner for every one
     // of them. `scannerExperimentScope` reads whichever store holds it.
@@ -28,7 +28,10 @@ export function ExperimentScopeFilter({ scannerId }: ExperimentScopeFilterProps)
     // `scope_summary` in its place. Returning null on a missing scope would hide the banner from
     // exactly that reader, leaving the narrowed counts below with nothing to explain them.
     if (!scope) {
-        return scanner?.scope_summary ? <RedactedScope /> : null
+        // Read the summary off the saved scanner, not the form. The API computes it for the stored
+        // scope, and nothing recomputes it as the form changes, so an editor who clears the scope
+        // still carries the old summary on the form value until the next save.
+        return originalScanner?.scope_summary ? <RedactedScope /> : null
     }
     const experiment = experimentContext?.experiment.id === scope.experimentId ? experimentContext.experiment : null
 
