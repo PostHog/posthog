@@ -42,6 +42,10 @@ if (not empty(inputs.connectors)) {
   payload.connectors := inputs.connectors
 }
 
+if (not empty(inputs.sandbox_environment)) {
+  payload.sandbox_environment := inputs.sandbox_environment
+}
+
 if (not empty(inputs.channel)) {
   payload.channel := inputs.channel
 }
@@ -126,6 +130,16 @@ return task
             required: false,
             description:
                 'MCP servers the agent can use. Only servers shared with everyone in this project can be selected.',
+        },
+        {
+            key: 'sandbox_environment',
+            type: 'task_sandbox_environment',
+            label: 'Network access',
+            secret: false,
+            required: false,
+            templating: false,
+            description:
+                'Websites the agent can reach. By default it reaches only PostHog and trusted sources such as GitHub, npm and PyPI. Pick a cloud environment shared with the project, with no environment variables, to allow more.',
         },
         {
             key: 'skills',

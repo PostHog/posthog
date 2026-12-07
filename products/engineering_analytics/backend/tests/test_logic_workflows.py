@@ -1,9 +1,11 @@
 import json
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from itertools import count
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from posthog.test.base import BaseTest
@@ -15,6 +17,8 @@ from parameterized import parameterized
 
 from posthog.hogql.database.database import Database
 
+from posthog.models.team import Team
+
 from products.engineering_analytics.backend.facade import api
 from products.engineering_analytics.backend.facade.contracts import (
     CIEngine,
@@ -22,8 +26,11 @@ from products.engineering_analytics.backend.facade.contracts import (
     CITimingKind,
     CITimingSample,
     DeliveryStage,
+    NotFoundError,
 )
 from products.engineering_analytics.backend.logic import build_workflow_health
+from products.engineering_analytics.backend.logic._shared import _parse_date
+from products.engineering_analytics.backend.logic.queries._buckets import Bucketing, Granularity
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries._workflow_filters import UNPAGED_SCAN_LIMIT
 from products.engineering_analytics.backend.logic.queries.pr_cost import query_cost_per_merge_series, query_pr_cost
@@ -64,6 +71,11 @@ class TestWorkflowEndpointMapping(BaseTest):
         super().setUp()
         # The source resolver must succeed before the mocked query runs.
         connect_github_source_without_data(self.team)
+
+    @parameterized.expand([(api.get_workflow_run,), (api.get_run_failure_logs,)])
+    def test_unknown_run_raises_not_found(self, read: Callable[..., object]) -> None:
+        with mock.patch(_RUN_QUERY, return_value=_resp([])), pytest.raises(NotFoundError):
+            read(team=self.team, run_id=99999)
 
     @parameterized.expand(
         [
@@ -227,29 +239,117 @@ class TestCostPerMergeSeries(SimpleTestCase):
         by_day = {bucket.bucket_start: bucket for bucket in buckets}
 
         # estimated_cost_usd and merges are per bucket, but the ratio covers the trailing 7 days.
-        assert by_day[datetime(2026, 6, 2)].estimated_cost_usd == pytest.approx(0.016)
-        assert by_day[datetime(2026, 6, 2)].merges == 4
-        assert by_day[datetime(2026, 6, 2)].cost_per_merge_usd == pytest.approx(0.016 / 4)
-        assert by_day[datetime(2026, 6, 3)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 6)
+        assert by_day[datetime(2026, 6, 2, tzinfo=UTC)].estimated_cost_usd == pytest.approx(0.016)
+        assert by_day[datetime(2026, 6, 2, tzinfo=UTC)].merges == 4
+        assert by_day[datetime(2026, 6, 2, tzinfo=UTC)].cost_per_merge_usd == pytest.approx(0.016 / 4)
+        assert by_day[datetime(2026, 6, 3, tzinfo=UTC)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 6)
 
-        assert by_day[datetime(2026, 6, 5)].estimated_cost_usd is None
-        assert by_day[datetime(2026, 6, 5)].merges == 3
-        assert by_day[datetime(2026, 6, 5)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 9)
+        assert by_day[datetime(2026, 6, 5, tzinfo=UTC)].estimated_cost_usd is None
+        assert by_day[datetime(2026, 6, 5, tzinfo=UTC)].merges == 3
+        assert by_day[datetime(2026, 6, 5, tzinfo=UTC)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 9)
 
-        assert by_day[datetime(2026, 6, 6)].estimated_cost_usd == pytest.approx(0.016)
-        assert by_day[datetime(2026, 6, 6)].merges == 0
-        assert by_day[datetime(2026, 6, 6)].cost_per_merge_usd == pytest.approx((0.016 + 0.008 + 0.016) / 9)
+        assert by_day[datetime(2026, 6, 6, tzinfo=UTC)].estimated_cost_usd == pytest.approx(0.016)
+        assert by_day[datetime(2026, 6, 6, tzinfo=UTC)].merges == 0
+        assert by_day[datetime(2026, 6, 6, tzinfo=UTC)].cost_per_merge_usd == pytest.approx((0.016 + 0.008 + 0.016) / 9)
 
         # The trailing window has moved past the last merge (Jun 5), so cost alone yields no ratio.
-        assert by_day[datetime(2026, 6, 12)].cost_per_merge_usd is None
+        assert by_day[datetime(2026, 6, 12, tzinfo=UTC)].cost_per_merge_usd is None
 
         # An empty bucket takes the ratio of its trailing window (Jun 4..10: Jun 6 cost, Jun 5 merges).
-        empty = by_day[datetime(2026, 6, 10)]
+        empty = by_day[datetime(2026, 6, 10, tzinfo=UTC)]
         assert (empty.estimated_cost_usd, empty.merges) == (None, 0)
         assert empty.cost_per_merge_usd == pytest.approx(0.016 / 3)
 
-        dead = by_day[datetime(2026, 6, 20)]
+        dead = by_day[datetime(2026, 6, 20, tzinfo=UTC)]
         assert (dead.estimated_cost_usd, dead.merges, dead.cost_per_merge_usd) == (None, 0, None)
+
+    _TEAM_TZ = ZoneInfo("America/Los_Angeles")
+
+    @parameterized.expand(
+        [
+            (
+                "day_across_fall_back",
+                "day",
+                datetime(2026, 10, 31, tzinfo=_TEAM_TZ),
+                datetime(2026, 11, 2, 12, tzinfo=_TEAM_TZ),
+                [
+                    (datetime(2026, 10, 31, tzinfo=_TEAM_TZ), datetime(2026, 10, 31, 7, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 7, tzinfo=UTC)),
+                    (datetime(2026, 11, 2, tzinfo=_TEAM_TZ), datetime(2026, 11, 2, 8, tzinfo=UTC)),
+                ],
+            ),
+            (
+                "day_across_spring_forward",
+                "day",
+                datetime(2026, 3, 7, tzinfo=_TEAM_TZ),
+                datetime(2026, 3, 9, 12, tzinfo=_TEAM_TZ),
+                [
+                    (datetime(2026, 3, 7, tzinfo=_TEAM_TZ), datetime(2026, 3, 7, 8, tzinfo=UTC)),
+                    (datetime(2026, 3, 8, tzinfo=_TEAM_TZ), datetime(2026, 3, 8, 8, tzinfo=UTC)),
+                    (datetime(2026, 3, 9, tzinfo=_TEAM_TZ), datetime(2026, 3, 9, 7, tzinfo=UTC)),
+                ],
+            ),
+            (
+                "hour_across_repeated_local_hour",
+                "hour",
+                datetime(2026, 11, 1, 0, tzinfo=_TEAM_TZ),
+                datetime(2026, 11, 1, 2, 30, tzinfo=_TEAM_TZ),
+                [
+                    (datetime(2026, 11, 1, 0, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 7, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, 1, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 8, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, 1, fold=1, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 9, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, 2, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 10, tzinfo=UTC)),
+                ],
+            ),
+            (
+                "week_across_spring_forward",
+                "week",
+                datetime(2026, 3, 2, tzinfo=_TEAM_TZ),
+                datetime(2026, 3, 10, tzinfo=_TEAM_TZ),
+                [
+                    (date(2026, 3, 2), datetime(2026, 3, 2, 8, tzinfo=UTC)),
+                    (date(2026, 3, 9), datetime(2026, 3, 9, 7, tzinfo=UTC)),
+                ],
+            ),
+        ]
+    )
+    def test_buckets_are_team_local_and_start_at_utc_instants(
+        self,
+        _name: str,
+        granularity: Granularity,
+        date_from: datetime,
+        date_to: datetime,
+        row_and_start: list[tuple[datetime | date, datetime]],
+    ) -> None:
+        merges_rows = [(row_bucket, 1) for row_bucket, _ in row_and_start]
+        buckets = query_cost_per_merge_series(
+            curated=self._curated([], merges_rows), date_from=date_from, date_to=date_to, granularity=granularity
+        )
+
+        assert [(bucket.bucket_start, bucket.merges) for bucket in buckets] == [
+            (start, 1) for _, start in row_and_start
+        ]
+
+    def test_bucket_starts_advance_across_a_repeated_local_date(self) -> None:
+        # Kwajalein moved from UTC+11 to UTC-12 during 1969-09-30, so that local date happened twice.
+        zone = ZoneInfo("Pacific/Kwajalein")
+        starts = Bucketing(
+            date_from=datetime(1969, 9, 29, tzinfo=zone), date_to=datetime(1969, 10, 2, tzinfo=zone), granularity="day"
+        ).starts()
+
+        assert starts == sorted(set(starts))
+        assert starts[-1] == datetime(1969, 10, 2, 12, tzinfo=UTC)
+
+    def test_bucket_starts_keep_the_short_hour_of_a_half_hour_clock_change(self) -> None:
+        # Lord Howe moves its clock forward 30 minutes, so local 02:00 to 03:00 lasts half an hour.
+        zone = ZoneInfo("Australia/Lord_Howe")
+        bucketing = Bucketing(
+            date_from=datetime(2026, 10, 4, 1, tzinfo=zone),
+            date_to=datetime(2026, 10, 4, 3, tzinfo=zone),
+            granularity="hour",
+        )
+
+        assert bucketing.start_of(datetime(2026, 10, 4, 2, 45, tzinfo=zone)) in bucketing.starts()
 
     def test_empty_when_jobs_source_unsynced(self) -> None:
         curated = self._curated([], [], jobs_synced=False)
@@ -267,6 +367,57 @@ class TestWorkflowHealthWindowCap(BaseTest):
         curated = CuratedGitHubSource(team=self.team, tables=GitHubTables(pull_requests="pr", workflow_runs="wr"))
         with pytest.raises(ValueError, match="the maximum is 366"):
             build_workflow_health(curated=curated, date_from=date_from)
+
+
+class TestDateGrammar(SimpleTestCase):
+    team = Team(timezone="Europe/Madrid")
+
+    @parameterized.expand(
+        [
+            ("-24h",),
+            ("-7d",),
+            ("7d",),
+            ("-2w",),
+            ("-3m",),
+            ("-1q",),
+            ("-1y",),
+            ("-30M",),
+            ("-45s",),
+            ("dStart",),
+            ("-1dStart",),
+            ("-1wEnd",),
+            ("mStart",),
+            ("yStart",),
+            ("2026-01-31",),
+            ("2026-01-31T09:30:00",),
+            ("2026-01-31T09:30:00Z",),
+            ("2026-01-31T09:30:00+02:00",),
+        ]
+    )
+    def test_accepts_iso_and_relative_dates(self, value: str) -> None:
+        assert _parse_date(self.team, value, param="date_from").tzinfo is not None
+
+    @parameterized.expand(
+        [
+            ("banana",),
+            ("yesterday-ish",),
+            ("all",),
+            ("+7d",),
+            ("-7D",),
+            ("7 days",),
+            ("2026-02-31",),
+            ("-1x",),
+            ("d",),
+            ("-h",),
+        ]
+    )
+    def test_rejects_anything_else_naming_the_parameter(self, value: str) -> None:
+        with pytest.raises(ValueError, match=r"^date_to must be an ISO 8601 date"):
+            _parse_date(self.team, value, param="date_to")
+
+    def test_rejects_an_offset_past_the_datetime_range(self) -> None:
+        with pytest.raises(ValueError, match=r"^date_from is out of range$"):
+            _parse_date(self.team, "-999999999d", param="date_from")
 
 
 class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
@@ -465,9 +616,21 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 ),
                 # A skipped workflow holds nothing back, so this round is green at 300s.
                 *_round("green2", ("CI", "completed", "success", 0, 300), ("Docs", "completed", "skipped", 0, 60)),
+                # A bot workflow that skips on a review two hours later did no CI work, so this stays 300s.
+                *_round("bot1", ("CI", "completed", "success", 0, 300), ("Bot", "completed", "skipped", 7200, 1)),
+                # Only no-op runs: no CI work went green, so this round is not a sample.
+                *_round("noop1", ("Labeler", "completed", "success", 0, 5), ("Docs", "completed", "skipped", 0, 1)),
                 # Green at 900s, then a re-fire failed an hour later: a later failure can neither
                 # stretch nor void a round that already went green.
                 *_round("flip1", ("CI", "completed", "success", 0, 900), ("CI", "completed", "failure", 3600, 300)),
+                # A pass in seconds still counts when the same workflow did real work on the push, so
+                # the failed re-fire leaves this round green at 300s.
+                *_round(
+                    "quick1",
+                    ("CI", "completed", "success", 0, 300),
+                    ("Fast", "completed", "success", 0, 5),
+                    ("Fast", "completed", "failure", 3600, 300),
+                ),
                 *_round("red1", ("CI", "completed", "success", 0, 300), ("Lint", "completed", "failure", 0, 300)),
                 *_round("pend1", ("CI", "in_progress", None, 0, 0)),
                 # Cancelled reaches no verdict, so this round never went green.
@@ -492,10 +655,10 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
 
         overview = api.get_repo_overview(team=self.team)
         observed = [b.p50_seconds for b in overview.time_to_green_series if b.p50_seconds is not None]
-        # Oldest first: late1's own wall, then the median of the round walls {2400, 300, 900}.
-        assert observed == [pytest.approx(7500.0), pytest.approx(900.0)]
-        # The window aggregate pools every round the series shows: median over {300, 900, 2400, 7500}.
-        assert overview.median_time_to_green_seconds == pytest.approx(1650.0)
+        # Oldest first: late1's own wall, then the median of the round walls {2400, 300, 300, 900, 300}.
+        assert observed == [pytest.approx(7500.0), pytest.approx(300.0)]
+        # The window aggregate pools every round the series shows: median over {300, 300, 300, 900, 2400, 7500}.
+        assert overview.median_time_to_green_seconds == pytest.approx(600.0)
         assert overview.median_time_to_green_seconds_prev is None
 
     @parameterized.expand(
@@ -754,17 +917,24 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("utc_day", "UTC", "-30d", True),
-            ("half_hour_offset_day", "Asia/Kolkata", "-30d", True),
-            ("half_hour_offset_hour", "Asia/Kolkata", "-36h", False),
+            ("utc_day", "UTC", "-30d", True, None),
+            ("half_hour_offset_day", "Asia/Kolkata", "-30d", True, None),
+            ("half_hour_offset_hour", "Asia/Kolkata", "-36h", False, None),
+            ("timezone_conversion_off", "Asia/Kolkata", "-30d", True, {"convertToProjectTimezone": False}),
         ]
     )
     def test_workflow_health_lists_every_workflow(
-        self, _name: str, timezone_name: str, date_from: str, daily: bool
+        self, _name: str, timezone_name: str, date_from: str, daily: bool, team_modifiers: dict[str, bool] | None
     ) -> None:
         self.team.timezone = timezone_name
+        self.team.modifiers = team_modifiers
         self.team.save()
-        started = _ago(1)
+        # 20:00 UTC is already the next day in Asia/Kolkata, so a bucket cut in UTC lands on another day.
+        now = _seed_now()
+        ran_at = now.replace(hour=20, minute=0, second=0, microsecond=0)
+        if ran_at > now - timedelta(hours=1):
+            ran_at -= timedelta(days=1)
+        started = ran_at.strftime("%Y-%m-%dT%H:%M:%SZ")
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
@@ -778,9 +948,8 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 for index in range(101)
             ],
         )
-        # Run buckets truncate the UTC start, whatever the team timezone.
-        start_hour = datetime.strptime(started, "%Y-%m-%d %H:%M:%S").replace(minute=0, second=0)
-        expected_bucket = start_hour.replace(hour=0) if daily else start_hour
+        local_hour = ran_at.astimezone(ZoneInfo(timezone_name)).replace(minute=0)
+        expected_bucket = (local_hour.replace(hour=0) if daily else local_hour).astimezone(UTC)
 
         items = api.list_workflow_health(team=self.team, date_from=date_from)
 
@@ -1093,7 +1262,8 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert run.repo.owner == "PostHog" and run.repo.name == "posthog"
         assert run.duration_seconds is not None
 
-        assert api.get_workflow_run(team=self.team, run_id=99999) is None
+        with pytest.raises(NotFoundError):
+            api.get_workflow_run(team=self.team, run_id=99999)
 
     def test_workflow_run_list_scoped_to_workflow(self) -> None:
         self._create_table(
@@ -1456,6 +1626,8 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         e2e = next(j for j in jobs if j.name == "e2e")
         assert e2e.runner_provider == "github_hosted" and e2e.estimated_cost_usd is None
         assert e2e.steps == []
+        with pytest.raises(NotFoundError):
+            api.list_workflow_jobs(team=self.team, run_id=99999)
 
     def test_job_aggregates_branch_filter_matches_depot_jobs_through_their_run(self) -> None:
         started, completed = _ago_with_duration(1, 120)

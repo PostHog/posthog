@@ -1,6 +1,7 @@
 from typing import ClassVar
 
 from ..facade.enums import DocsRequestSource
+from .repo_merge import MERGED_CHANGE_EVIDENCE_INSTRUCTIONS
 
 
 class FactsBriefAdapter:
@@ -11,3 +12,4 @@ class FactsBriefAdapter:
         "and its query hits name the facts the change touches. The brief says where to look; the code decides what is true, "
         "so read the source diff and the code it touches before you edit a page."
     )
+    evidence_instructions: ClassVar[str] = MERGED_CHANGE_EVIDENCE_INSTRUCTIONS

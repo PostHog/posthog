@@ -90,7 +90,7 @@ def build_no_facts_launch(case: FactsBriefCase, ws: MaterializedCaseWorkspace) -
         prompt_section="",
     )
     routing = PageRouting(page_urls=request.suggested_page_urls)
-    return docs_writer_launch(request, routing, derived, docs_base_sha=ws.docs_base_sha)
+    return docs_writer_launch(request, routing, derived)
 
 
 def build_brief_launch(case: FactsBriefCase, ws: MaterializedCaseWorkspace) -> PreparedCaseLaunch:
@@ -98,7 +98,7 @@ def build_brief_launch(case: FactsBriefCase, ws: MaterializedCaseWorkspace) -> P
     request = _brief_request(case, ws)
     derived = _register_reader_artifacts(case, ws, request.dedupe_id)
     routing = PageRouting(page_urls=request.suggested_page_urls)
-    return docs_writer_launch(request, routing, derived, docs_base_sha=ws.docs_base_sha)
+    return docs_writer_launch(request, routing, derived)
 
 
 def _brief_request(case: FactsBriefCase, ws: MaterializedCaseWorkspace) -> DocsRequest:

@@ -1,10 +1,13 @@
 import { useActions, useValues } from 'kea'
 
-import { IconPlus } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonInput, LemonSkeleton, LemonTable, LemonTag } from '@posthog/lemon-ui'
+import { IconEllipsis, IconPlus } from '@posthog/icons'
+import { LemonBanner, LemonButton, LemonInput, LemonMenu, LemonSkeleton, LemonTable, LemonTag } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { Link } from 'lib/lemon-ui/Link'
+import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
+import { urls } from 'scenes/urls'
 
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 
@@ -61,7 +64,12 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                             title: 'Name',
                             key: 'name',
                             render: (_, account) => (
-                                <span className="block truncate max-w-60 font-semibold">{account.name}</span>
+                                <div className="flex items-center gap-2">
+                                    <ProfilePicture user={account.user} size="md" />
+                                    <Link to={urls.serviceAccount(account.id)} data-attr="service-account-open">
+                                        <span className="block truncate max-w-60 font-semibold">{account.name}</span>
+                                    </Link>
+                                </div>
                             ),
                         },
                         {
@@ -77,6 +85,30 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                             title: 'Created',
                             key: 'created_at',
                             render: (_, account) => <TZLabel time={account.created_at} />,
+                        },
+                        {
+                            key: 'actions',
+                            width: 0,
+                            render: (_, account) => (
+                                <LemonMenu
+                                    placement="bottom-end"
+                                    items={[
+                                        {
+                                            label: 'Manage service account',
+                                            to: urls.serviceAccount(account.id),
+                                            'data-attr': 'service-account-manage',
+                                        },
+                                    ]}
+                                >
+                                    <LemonButton
+                                        icon={<IconEllipsis />}
+                                        size="small"
+                                        aria-label={`Actions for ${account.name}`}
+                                        data-attr="service-account-actions"
+                                        className="my-0.5"
+                                    />
+                                </LemonMenu>
+                            ),
                         },
                     ]}
                 />

@@ -87,7 +87,8 @@ def _writer_ws(ws: MaterializedCaseWorkspace) -> FactsWorkspace:
 def _build_writer_change_bytes(ws: MaterializedCaseWorkspace) -> bytes:
     manifest_rel = ".git/writer-change.json"
     settings = docs_pages.SandboxChangeSettings(
-        base_sha=ws.docs_base_sha,
+        start_sha=ws.docs_base_sha,
+        default_sha=ws.docs_base_sha,
         docs_folders=DOCS_ROOTS,
         docs_url_path="/docs/",
         max_path_bytes=MAX_PATH_BYTES,

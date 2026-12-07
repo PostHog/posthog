@@ -5,7 +5,7 @@ import posthog from 'posthog-js'
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { IconBook, IconChevronDown, IconDownload, IconNotebook, IconWarning, IconX } from '@posthog/icons'
-import { LemonModal, LemonTag, Spinner } from '@posthog/lemon-ui'
+import { LemonModal, LemonTag, Spinner, Tooltip } from '@posthog/lemon-ui'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { useDebouncedValue } from 'lib/hooks/useDebouncedValue'
@@ -599,7 +599,8 @@ function SQLEditorSceneTitle(): JSX.Element | null {
         reportAIQueryPromptOpen,
         setEditingInsightName,
         setEditingInsightDescription,
-        discardChanges,
+        confirmDiscardChanges,
+        reviewEditorChanges,
     } = useActions(sqlEditorLogic)
     const { editingMetricName, metricUpdating, viewUpdateInProgress } = useValues(sqlEditorLogic)
     const { response, responseError, responseLoading } = useValues(dataNodeLogic)
@@ -799,7 +800,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
         <LemonButton
             type="secondary"
             size="small"
-            onClick={() => discardChanges()}
+            onClick={() => confirmDiscardChanges()}
             disabledReason={
                 insightLoading || viewUpdateInProgress || updatingDataWarehouseSavedQuery
                     ? 'Wait for the current operation to finish'
@@ -811,6 +812,19 @@ function SQLEditorSceneTitle(): JSX.Element | null {
         >
             Discard changes
         </LemonButton>
+    )
+
+    const editedTag = (
+        <Tooltip title="Unsaved changes. Click to compare with the saved version.">
+            <button
+                type="button"
+                className="cursor-pointer"
+                onClick={() => reviewEditorChanges('edited_tag')}
+                data-attr="sql-editor-edited-tag"
+            >
+                <LemonTag type="warning">Edited</LemonTag>
+            </button>
+        </Tooltip>
     )
 
     return (
@@ -861,7 +875,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                 noBorder
                 noPadding
                 {...titleSectionProps}
-                nameSuffix={hasEditorChanges ? <LemonTag type="warning">Edited</LemonTag> : undefined}
+                nameSuffix={hasEditorChanges ? editedTag : undefined}
                 {...(editingInsight && {
                     onNameChange: setEditingInsightName,
                     onDescriptionChange: setEditingInsightDescription,

@@ -2,6 +2,7 @@ from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.signals.backend import slack_channel_scouts as _slack_channel_scouts
+from products.signals.backend.enums import SlackScoutGoal as SlackScoutGoal
 from products.signals.backend.slack_channel_scouts import (
     MAX_SLACK_SCOUT_CHANNELS as MAX_SLACK_SCOUT_CHANNELS,
     SLACK_SCOUT_DESCRIPTION_MAX_LENGTH as SLACK_SCOUT_DESCRIPTION_MAX_LENGTH,
@@ -13,6 +14,7 @@ from products.signals.backend.slack_channel_scouts import (
     SlackChannelSelectionError as SlackChannelSelectionError,
     SlackChannelSource as SlackChannelSource,
     SlackScoutDefinition as SlackScoutDefinition,
+    SlackScoutFocusError as SlackScoutFocusError,
     select_slack_channels as select_slack_channels,
 )
 
@@ -29,6 +31,7 @@ def plan_slack_channel_scout(
     source_id: str,
     channel_ids: list[str],
     steer: str,
+    goal: SlackScoutGoal = SlackScoutGoal.PROBLEMS,
     instructions: str = "",
     description: str = "",
 ) -> SlackScoutDefinition:
@@ -39,6 +42,7 @@ def plan_slack_channel_scout(
         source_id=source_id,
         channel_ids=channel_ids,
         steer=steer,
+        goal=goal,
         instructions=instructions,
         description=description,
     )

@@ -27,6 +27,7 @@ from posthog.schema import (
     ExperimentRetentionMetric,
 )
 
+from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -266,13 +267,28 @@ def defined_event_names(project_id: int, event_names: Collection[str], *, seen_o
     return set(definitions.values_list("name", flat=True))
 
 
-def event_last_seen(project_id: int, event_names: Collection[str]) -> dict[str, datetime]:
-    """When ingestion last saw each of `event_names` in the project, in the scope of `defined_event_names`. A name
-    without a definition, or with one that ingestion hasn't seen, is absent."""
+@frozen
+class SeenEvent:
+    # The time ingestion created the definition. A definition that Wizard planned is older than the first event.
+    first_seen: datetime | None
+    last_seen: datetime
+
+
+def event_seen(project_id: int, event_names: Collection[str]) -> dict[str, SeenEvent]:
+    """When ingestion first and last saw each of `event_names` in the project, in the scope of `defined_event_names`.
+    A name without a definition, or with one that ingestion hasn't seen, is absent."""
     if not event_names:
         return {}
-    definitions = _event_definitions(project_id, event_names).values_list("name", "last_seen_at")
-    return {name: last_seen for name, last_seen in definitions if last_seen is not None}
+    definitions = _event_definitions(project_id, event_names).values_list("name", "created_at", "last_seen_at")
+    return {
+        name: SeenEvent(first_seen=created_at, last_seen=last_seen)
+        for name, created_at, last_seen in definitions
+        if last_seen is not None
+    }
+
+
+def event_last_seen(project_id: int, event_names: Collection[str]) -> dict[str, datetime]:
+    return {name: seen.last_seen for name, seen in event_seen(project_id, event_names).items()}
 
 
 def _event_definitions(project_id: int, event_names: Collection[str]) -> QuerySet[EventDefinition]:

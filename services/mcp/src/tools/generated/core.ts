@@ -115,6 +115,9 @@ const fileSystemMove = (): ToolBase<ReturnType<typeof FileSystemMoveSchema>, Sch
         if (params.new_path !== undefined) {
             body['new_path'] = params.new_path
         }
+        if (params.reject_merge !== undefined) {
+            body['reject_merge'] = params.reject_merge
+        }
         const result = await context.api.request<Schemas.FileSystem>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/file_system/${encodeURIComponent(String(params.id))}/move/`,

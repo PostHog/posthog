@@ -1259,9 +1259,9 @@ def _team_runs_scouts(team_id: int) -> bool:
 
 
 def _team_has_business_knowledge(team_id: int) -> bool:
-    """Flag + ready-sources check, evaluated fresh per run so a flag flip takes
-    effect immediately. Fail open to False — research must not die on a flag-service
-    hiccup; the agent just won't be told about the knowledge base this run."""
+    """Ready-sources check, evaluated fresh per run so a first finished ingest takes
+    effect immediately. Fail open to False — research must not die on a read
+    error; the agent just won't be told about the knowledge base this run."""
     try:
         team = Team.objects.get(id=team_id)
         return is_available_for_team(team)

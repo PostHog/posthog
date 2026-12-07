@@ -66,6 +66,8 @@ from .serializers import (
     PendingReviewCountsSerializer,
     RelationshipProposalSerializer,
     RelationshipRejectSerializer,
+    SuggestedMetricsPageSerializer,
+    SuggestedMetricsQuerySerializer,
     UsageSnapshotSerializer,
     UsageSnapshotSummarySerializer,
 )
@@ -119,11 +121,12 @@ class CatalogSearchFilter(SearchFilter):
 
 class MetricSearchFilter(CatalogSearchFilter):
     search_description = (
-        "Find metrics for a measure instead of reading the whole catalog. Send the user's words, the likely "
-        "metric name, and the spelled-out form of an acronym, separated by commas, such as "
-        "'mrr, monthly recurring revenue'. Results come best match first, 20 by default, and match_reason "
-        "says why each one matched. Words match by stem in the name, display name, description, and "
-        "definition. Synonyms do not match unless the metric's text contains them."
+        "Word search, plus semantic search when the organization approved AI data processing. "
+        f"Send up to {api.MAX_SEARCH_PHRASINGS} key terms for the metric, separated by commas: its likely name, a "
+        "synonym, and any acronym with its spelled-out form, such as "
+        "'mrr, monthly recurring revenue, subscription revenue'. "
+        f"Results come best match first, {api.SEARCH_DEFAULT_LIMIT} by default, and match_reason says why each one "
+        "matched."
     )
 
 
@@ -642,7 +645,7 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     scope_object = "data_catalog"
     # A plain ViewSet maps no actions to scopes by default, so API-key reads would 403 without these.
-    scope_object_read_actions = ["list", "latest"]
+    scope_object_read_actions = ["list", "latest", "suggested_metrics"]
     scope_object_write_actions = ["recompute"]
 
     def initial(self, request: Request, *args, **kwargs) -> None:
@@ -662,6 +665,27 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if snapshot is None:
             raise NotFound(_NO_USAGE_SCAN)
         return Response(UsageSnapshotSerializer(snapshot).data)
+
+    @extend_schema(
+        parameters=[SuggestedMetricsQuerySerializer],
+        responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
+    )
+    @drf_action(detail=False, methods=["GET"], url_path="suggested_metrics")
+    @validated_request(
+        query_serializer=SuggestedMetricsQuerySerializer,
+        responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
+    )
+    def suggested_metrics(self, request: ValidatedRequest, **kwargs) -> Response:
+        """One page of the newest finished scan's Suggested list: proposals and measures that no metric covers,
+        ranked, without the rows that the reader may not see."""
+        query = request.validated_query_data
+        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control)
+        page = api.suggested_metrics_page(
+            self.team_id, reader, limit=query["limit"], offset=query["offset"], search=query["search"]
+        )
+        if page is None:
+            raise NotFound(_NO_USAGE_SCAN)
+        return Response(SuggestedMetricsPageSerializer(page).data)
 
     @action(
         detail=False,

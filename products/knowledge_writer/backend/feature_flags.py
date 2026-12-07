@@ -12,6 +12,11 @@ OPEN_PULL_REQUESTS_AUTHORS_FLAG = "knowledge-writer-open-prs-authors"
 DERIVED_KNOWLEDGE_FLAG = "knowledge-writer-derived-knowledge"
 FACTS_WRITES_FLAG = "knowledge-writer-facts-writes"
 FACTS_BRIEF_FLAG = "knowledge-writer-facts-brief"
+DOCS_FEEDBACK_FLAG = "knowledge-writer-docs-feedback"
+
+
+class WriterFlagUnreadable(Exception):
+    pass
 
 
 def is_writer_enabled(team_id: int) -> bool:
@@ -41,6 +46,10 @@ def is_facts_brief_flag_enabled(team: Team) -> bool:
     return is_team_flag_enabled(FACTS_BRIEF_FLAG, team)
 
 
+def docs_feedback_flag_state(team: Team) -> bool | None:
+    return team_flag_state(DOCS_FEEDBACK_FLAG, team)
+
+
 def open_pull_requests_flag_state(team: Team) -> bool | None:
     return team_flag_state(OPEN_PULL_REQUESTS_FLAG, team)
 
@@ -62,7 +71,10 @@ def open_pull_requests_author_flag_state(author_login: str) -> bool | None:
 
 
 def is_team_flag_enabled(flag: str, team: Team) -> bool:
-    return team_flag_state(flag, team) is True
+    state = team_flag_state(flag, team)
+    if state is None:
+        raise WriterFlagUnreadable(flag)
+    return state
 
 
 def team_flag_state(flag: str, team: Team) -> bool | None:

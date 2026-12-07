@@ -24,7 +24,10 @@ dunce = "1.0.5"
 # platform deflates the same way and none needs a zlib of its own.
 libz-sys = { version = "=1.1.25", features = ["static"] }
 magic_string = "=0.3.4"
-posthog-symbol-data = "=0.5.2"
+# Newer than the 0.5.2 in cli/Cargo.lock, because only 0.6.0 writes JVM bundles and posthog-cli is
+# frozen. worker-pins.test.ts allows this crate to be newer, and the container goldens in
+# src/parity.rs check that the other symbol set types still come out the same.
+posthog-symbol-data = "=0.6.0"
 proguard = "=5.7.0"
 rayon = "1.11.0"
 serde = { version = "=1.0.228", features = ["derive"] }

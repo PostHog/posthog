@@ -247,8 +247,8 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationFilters: (state, { filters }) => ({
                     ...state,
-                    // The category only narrows the watch group it arrived with, so changing the group drops it.
-                    ...('watchGroup' in filters ? { watchCategory: null } : {}),
+                    // The category only narrows the highlight group it arrived with, so changing the group drops it.
+                    ...('highlightGroup' in filters ? { highlightCategory: null } : {}),
                     ...filters,
                 }),
                 clearObservationFilters: () => DEFAULT_OBSERVATION_TABLE_FILTERS,

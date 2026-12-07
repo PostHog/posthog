@@ -8,6 +8,7 @@ import {
     Chip,
     ChipClose,
     Field,
+    FieldDescription,
     FieldError,
     FieldLabel,
     Heading,
@@ -32,6 +33,7 @@ import { SessionRecordingTriggerGroup } from '~/lib/components/IngestionControls
 import { QuillTriggerGroupEventRow } from './QuillTriggerGroupEventRow'
 import { triggerGroupFormLogic } from './triggerGroupFormLogic'
 import { urlMatchesAnyPattern, withAddedEvents } from './triggerGroupHelpers'
+import { TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS } from './triggerGroupSdkVersions'
 
 const MATCH_TYPE_OPTIONS: { value: 'any' | 'all'; label: string }[] = [
     { value: 'any', label: 'ANY condition matches' },
@@ -117,6 +119,11 @@ export function QuillTriggerGroupForm({
                         <Field data-invalid={error ? true : undefined} className="min-w-40 flex-1">
                             <Label>Minimum duration (seconds)</Label>
                             <QuillMinDurationTrigger value={value} onChange={onChange} />
+                            <FieldDescription>
+                                On React Native, this also needs @posthog/react-native-plugin{' '}
+                                {TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.reactNativePlugin} or later and a native
+                                rebuild. Older plugins ignore it.
+                            </FieldDescription>
                             {error && <FieldError>{error}</FieldError>}
                         </Field>
                     )}
@@ -178,10 +185,11 @@ export function QuillTriggerGroupForm({
                 <div className="flex flex-col gap-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 flex-1 flex-col gap-1">
-                            <Label>URL patterns (regex)</Label>
+                            <Label>URL or screen name patterns (regex)</Label>
                             <Text size="xs" variant="muted" render={<p className="m-0" />}>
-                                Matches if the user visits a matching URL at any point during the session. For more
-                                control, use a <strong>$pageview</strong> event trigger with property filters.
+                                Matches if the user visits a matching URL (web) or screen name (mobile) at any point
+                                during the session. For more control, use a <strong>$pageview</strong> (web) or{' '}
+                                <strong>$screen</strong> (mobile) event trigger with property filters.
                             </Text>
                         </div>
                         <Button variant="outline" onClick={() => setIsAddingUrl(true)}>
@@ -206,7 +214,7 @@ export function QuillTriggerGroupForm({
 
                     {isAddingUrl && (
                         <div className="flex flex-col gap-3 rounded-md border border-border p-3">
-                            <QuillUrlPatternHint />
+                            <QuillUrlPatternHint mentionScreenNames />
                             <Field>
                                 <FieldLabel htmlFor={newUrlId}>Matching regex:</FieldLabel>
                                 <div className="flex flex-wrap gap-2">
@@ -237,7 +245,7 @@ export function QuillTriggerGroupForm({
                                     <Separator />
                                     <Field>
                                         <FieldLabel htmlFor={testUrlId}>
-                                            Test a full URL against existing patterns:
+                                            Test a full URL or screen name against existing patterns:
                                         </FieldLabel>
                                         <Input
                                             id={testUrlId}
@@ -256,8 +264,8 @@ export function QuillTriggerGroupForm({
                                                 </Text>
                                             ) : (
                                                 <Text size="xs" variant="destructive" render={<p className="m-0" />}>
-                                                    Doesn't match any patterns. Patterns match the full URL, so a path
-                                                    on its own never matches.
+                                                    Doesn't match any patterns. Patterns must match the whole URL (web)
+                                                    or the whole screen name (mobile).
                                                 </Text>
                                             ))}
                                     </Field>

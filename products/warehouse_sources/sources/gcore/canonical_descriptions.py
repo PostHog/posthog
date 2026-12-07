@@ -127,4 +127,16 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "purge_type": "Purge type: purge_by_url, purge_by_pattern, or purge_all.",
         },
     },
+    "shield_usage": {
+        "description": "Periods when origin shielding, a paid feature, was enabled on CDN resources in the last 365 days.",
+        "docs_url": "https://docs.gcore.com/api-reference/cdn/statistics/origin-shielding-usage-statistics",
+        "columns": {
+            "id": "Identifier of the paid feature usage record.",
+            "active_from": "Time when origin shielding was enabled, in UTC.",
+            "active_to": "Time when origin shielding was disabled, in UTC. Null while it is enabled.",
+            "client_id": "Identifier of the account.",
+            "resource_id": "Identifier of the CDN resource.",
+            "cname": "Domain of the CDN resource.",
+        },
+    },
 }

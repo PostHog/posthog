@@ -136,7 +136,8 @@ function ReleaseContent({ id }: ReleaseSceneProps): JSX.Element {
                 descriptionAlwaysVisible
                 resourceType={{ type: 'release', forceIcon: <IconFlag /> }}
                 canEdit={canEditReleases}
-                renameDebounceMs={800}
+                renameDebounceMs={0}
+                saveOnBlur
                 onNameChange={(name) => updateRelease(row.id, { name })}
                 onDescriptionChange={(description) => updateRelease(row.id, { description })}
                 actions={

@@ -1,6 +1,6 @@
 from pydantic import BaseModel, ConfigDict
 
-# Mirrors the AiRegexHelper prompt style (posthog/session_recordings/ai_data/ai_regex_prompts.py)
+# Mirrors the AiRegexHelper prompt style (products/session_replay/backend/ai_data/ai_regex_prompts.py)
 # but inverts the task: given real URL paths, propose path-cleaning rules.
 SYSTEM_PROMPT = """You are a web analytics expert who writes URL path-cleaning rules for PostHog.
 

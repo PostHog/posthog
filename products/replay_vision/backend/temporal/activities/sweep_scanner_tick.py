@@ -106,8 +106,8 @@ def _claim_dispatch_slots(
     fast = found.candidates[:admitted]
     deep = found.deep_candidates[: admitted - len(fast)]
     priming = found.priming_candidates[: admitted - len(fast) - len(deep)]
-    if found.priming_candidates and not priming:
-        # The candidate query marked priming done, so re-arm it when the claim refused every priming candidate.
+    if len(priming) < len(found.priming_candidates):
+        # The candidate query marked priming done, so re-arm it when the claim refused any priming candidate.
         ReplayScannerSweepState.objects.unscoped().filter(pk=inputs.scanner_id).update(primed_at=None)
     if admitted == 0:
         return None

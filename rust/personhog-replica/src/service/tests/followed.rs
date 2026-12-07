@@ -45,6 +45,7 @@ pub(super) fn follower_reads() -> FollowerReads {
             FollowConfig {
                 staleness_threshold: Duration::from_millis(500),
                 end_check_interval: Duration::from_millis(100),
+                fetch_min_bytes: 1,
             },
             warming,
             pools,

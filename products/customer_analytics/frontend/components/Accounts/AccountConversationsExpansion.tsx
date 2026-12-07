@@ -30,6 +30,7 @@ import gmailIcon from 'public/services/gmail.png'
 
 import type {
     AccountEmailThreadMessageApi,
+    AccountEmailThreadParticipantApi,
     AccountSupportTicketMessageApi,
     ConversationMessageSummaryApi,
 } from 'products/customer_analytics/frontend/generated/api.schemas'
@@ -143,7 +144,22 @@ interface ConversationParticipant {
     personId?: string | null
 }
 
+function createEmailParticipants(
+    participants: readonly AccountEmailThreadParticipantApi[] | undefined
+): ConversationParticipant[] {
+    // API pods older than this bundle omit senders during a rolling deploy.
+    return (participants ?? []).map((participant) => ({
+        key: participant.email,
+        name: participant.display_name || participant.email,
+        email: participant.email,
+        personId: participant.kind === 'customer' ? participant.person_id : null,
+    }))
+}
+
 function ParticipantList({ participants }: { participants: ConversationParticipant[] }): JSX.Element {
+    if (participants.length === 0) {
+        return <span className="text-muted">—</span>
+    }
     const visibleParticipants = participants.slice(0, VISIBLE_PARTICIPANT_COUNT)
     const hiddenParticipants = participants.slice(VISIBLE_PARTICIPANT_COUNT)
 
@@ -622,18 +638,10 @@ export function AccountConversationsExpansion({
             title: 'Participants',
             key: 'participants',
             align: 'left',
+            tooltip: 'People who sent at least one message in the conversation.',
             render: (_, conversation) => {
                 if (conversation.source === 'email') {
-                    return (
-                        <ParticipantList
-                            participants={conversation.email.participants.map((participant) => ({
-                                key: participant.email,
-                                name: participant.display_name || participant.email,
-                                email: participant.email,
-                                personId: participant.kind === 'customer' ? participant.person_id : null,
-                            }))}
-                        />
-                    )
+                    return <ParticipantList participants={createEmailParticipants(conversation.email.senders)} />
                 }
                 if (conversation.source === 'support') {
                     return <Person name={conversation.ticket.started_by} />

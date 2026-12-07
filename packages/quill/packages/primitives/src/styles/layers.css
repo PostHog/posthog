@@ -48,6 +48,9 @@
     --quill-z-modal: 50;
     --quill-z-overlay: 50;
     --quill-z-toast: 100;
+
+    /* How long a popover, select or combobox popup takes to open or close. A popup sibling waits this long to show. */
+    --quill-popup-duration: 150ms;
 }
 
 /*

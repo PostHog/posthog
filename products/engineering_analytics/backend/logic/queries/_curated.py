@@ -21,7 +21,7 @@ from django.db import connections
 
 import structlog
 
-from posthog.schema import HogQLQueryResponse
+from posthog.schema import HogQLQueryModifiers, HogQLQueryResponse
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
@@ -792,6 +792,8 @@ class CuratedGitHubSource:
                 user=user,
                 user_access_control=uac,
                 bypass_warehouse_access_control=bypass_warehouse_access_control,
+                # Trend buckets are keyed in the project's timezone, so HogQL must truncate in it too.
+                modifiers=HogQLQueryModifiers(convertToProjectTimezone=True),
                 context=HogQLContext(
                     team_id=self._team.pk,
                     user=user,

@@ -273,6 +273,18 @@ LLAMA_CLOUD_ENDPOINTS: dict[str, LlamaCloudEndpointConfig] = {
         path="/api/v1/indexes",
         # The indexes listing has no timestamp filter, so full refresh only.
     ),
+    "chat_sessions": LlamaCloudEndpointConfig(
+        name="chat_sessions",
+        path="/api/v1/chat",
+        # The sessions listing has no timestamp filter, so full refresh only.
+        primary_keys=["session_id"],
+    ),
+    "organizations": LlamaCloudEndpointConfig(
+        name="organizations",
+        # The /api/v1/organizations listing is unpaginated; this listing returns the same
+        # organizations with page_token pagination. No timestamp filter.
+        path="/api/v2/organizations",
+    ),
     "usage_metrics": LlamaCloudEndpointConfig(
         name="usage_metrics",
         path="/api/v1/beta/usage-metrics",

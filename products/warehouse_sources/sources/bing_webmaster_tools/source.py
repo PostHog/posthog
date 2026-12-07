@@ -28,6 +28,8 @@ from products.warehouse_sources.sources.sdk import (
 THROTTLE_USER_ERROR = "ERROR!!! ThrottleUser"
 THROTTLE_IP_ERROR = "ERROR!!! ThrottleIP"
 THROTTLE_ERRORS = (THROTTLE_USER_ERROR, THROTTLE_IP_ERROR)
+# Raised as `BingWebmasterToolsNonJSONError` after the in-process retries, for a body that is not JSON.
+NON_JSON_ERROR = "returned a non-JSON response"
 # Every table of a source shares the key's quota, and the per-page tables send by far the most
 # requests, so the copy names them.
 THROTTLE_RETRY_ERROR = (
@@ -79,9 +81,9 @@ class BingWebmasterToolsSource(SimpleSource[BingWebmasterToolsSourceConfig]):
         }
 
     def get_retryable_errors(self) -> set[str]:
-        # Either limit clears once its window rolls over, so a Temporal retry with backoff
-        # normally resolves it and it must not page as a bug.
-        return set(THROTTLE_ERRORS)
+        # Either limit clears once its window rolls over, and a non-JSON body is a transient reply,
+        # so a Temporal retry with backoff normally resolves both and they must not page as a bug.
+        return {*THROTTLE_ERRORS, NON_JSON_ERROR}
 
     def get_retry_exhausted_errors(self) -> dict[str, str]:
         return {

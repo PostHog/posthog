@@ -83,7 +83,7 @@ export const ContentAutopilotPromptAddModal = (): JSX.Element => {
                             value={topic}
                             onChange={setTopic}
                             maxLength={aeoPromptsBulkImportBodyPromptsItemTopicMax}
-                            placeholder="Scheduling software"
+                            placeholder="Pick a topic or type a new one"
                             dataAttr="content-autopilot-prompts-add-topic"
                         />
                         <FieldDescription>Optional. Groups the prompts in the overview and the list.</FieldDescription>

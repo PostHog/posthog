@@ -46,7 +46,7 @@ runs:
         # longer than several jobs' whole timeout-minutes budget. Cap a single
         # attempt well above a healthy fetch and retry instead of waiting.
         - name: Install pnpm
-          uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
+          uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
           env:
               NPM_CONFIG_FETCH_TIMEOUT: 45000
               NPM_CONFIG_FETCH_RETRIES: 2
@@ -89,13 +89,13 @@ runs:
           if: inputs.cache == 'true' && steps.node-version.outputs.version != ''
           timeout-minutes: 2
           continue-on-error: true
-          uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+          uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
           with:
               path: ${{ runner.tool_cache }}/node/${{ steps.node-version.outputs.version }}
               key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-${{ steps.node-version.outputs.version }}
 
         - name: Set up Node.js
-          uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+          uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
           with:
               node-version-file: ${{ inputs.node-version-file }}
               token: ${{ inputs.token }}
@@ -105,7 +105,7 @@ runs:
         # `depot ci run` (event `api`) runs a local patch on the master ref, so it must not save.
         - name: Save Node tool cache
           if: inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.node-version.outputs.version != '' && steps.node-toolcache.outputs.cache-hit != 'true'
-          uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+          uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
           with:
               path: ${{ runner.tool_cache }}/node/${{ steps.node-version.outputs.version }}
               key: node-toolcache-${{ runner.os }}-${{ runner.arch }}-${{ steps.node-version.outputs.version }}

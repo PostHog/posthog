@@ -72,6 +72,8 @@ FULL_RUN_PATTERNS = (
     "pyproject.toml",
     "uv.lock",
     "posthog/conftest.py",
+    # Its pytest_configure decides which products/*/dags subtrees a dags run ignores.
+    "products/conftest.py",
     "posthog/test/",
 )
 ROOT_CONFTEST = "conftest.py"

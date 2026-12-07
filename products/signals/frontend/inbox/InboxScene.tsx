@@ -7,6 +7,7 @@ import { LemonButton, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useKeyboardHotkeys } from 'lib/hooks/useKeyboardHotkeys'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { cn } from 'lib/utils/css-classes'
 import { SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
@@ -18,19 +19,18 @@ import { CardSkeleton } from './components/cards/CardSkeleton'
 import { QuillScoutSceneTitle } from './components/config/scouts/QuillScoutSceneTitle'
 import { ScoutDetailView } from './components/config/scouts/ScoutDetailView'
 import { ScoutsRoster } from './components/config/scouts/ScoutsRoster'
-import { ScoutsRosterActions } from './components/config/scouts/ScoutsRosterActions'
 import { ReportDetail, ReportDetailSkeleton } from './components/detail/ReportDetail'
 import { FindingsPanel } from './components/findings/FindingsPanel'
 import { InboxOnboardingBanner } from './components/onboarding/InboxOnboardingBanner'
 import { InboxOnboardingEntry } from './components/onboarding/InboxOnboardingEntry'
 import { ScratchpadPanel } from './components/scratchpad/ScratchpadPanel'
-import { InboxSettingsButton } from './components/shell/InboxSettingsButton'
+import { InboxHeaderActions } from './components/shell/InboxHeaderActions'
 import { InboxTabBar } from './components/shell/InboxTabBar'
 import { InboxTriageButton } from './components/shell/InboxTriageButton'
 import { InboxValueSummary } from './components/shell/InboxValueSummary'
+import { QuillInboxHeader } from './components/shell/QuillInboxHeader'
 import { ReportsTab } from './components/tabs/ReportsTab'
 import { RunsTab } from './components/tabs/RunsTab'
-import { SettingsTab } from './components/tabs/SettingsTab'
 import { SourcesTab } from './components/tabs/SourcesTab'
 import { InboxTriageView } from './components/triage/InboxTriageView'
 import { captureInboxPanelViewed } from './inboxAnalytics'
@@ -38,6 +38,7 @@ import { inboxSceneLogic } from './inboxSceneLogic'
 import { inboxOnboardingLogic } from './logics/inboxOnboardingLogic'
 import { scoutFleetLogic } from './logics/scoutFleetLogic'
 import { INBOX_TAB_DESCRIPTION, InboxTabKey, SignalReport } from './types'
+import { reportSelfDrivingQuillUiExposure, useSelfDrivingQuillUi } from './utils/selfDrivingQuillUi'
 
 export const scene: SceneExport = {
     component: InboxScene,
@@ -92,8 +93,6 @@ function ActiveTabBody({ tab }: { tab: InboxTabKey }): JSX.Element | null {
             return <ScoutsRoster />
         case 'sources':
             return <SourcesTab />
-        case 'settings':
-            return <SettingsTab />
         // Old-layout tab segments are redirected before they can become active.
         default:
             return null
@@ -106,15 +105,15 @@ function InboxListView(): JSX.Element {
     // Self-driving isn't set up and the inbox is empty: the welcome page replaces the whole list
     // view, tab bar included, so the onboarding is the whole story – just run the one command.
     const onboarding = onboardingMode === 'takeover'
+    const quillUi = useSelfDrivingQuillUi()
     // The takeover verdict is still settling: commit to neither UI. Rendering the tab bar here is
     // what caused the normal inbox to flash in and get replaced by the welcome page.
     const pending = onboardingMode === 'pending'
 
-    // These tabs render no report list, so `Inbox viewed` never fires for them.
-    // Keep Settings attributed to `config` so existing panel breakdowns remain continuous.
+    // This tab renders no report list, so `Inbox viewed` never fires for it.
     const panelViewFiredRef = useRef<InboxTabKey | null>(null)
     useEffect(() => {
-        if ((activeTab !== 'settings' && activeTab !== 'sources') || onboarding || pending) {
+        if (activeTab !== 'sources' || onboarding || pending) {
             panelViewFiredRef.current = null
             return
         }
@@ -122,14 +121,15 @@ function InboxListView(): JSX.Element {
             return
         }
         panelViewFiredRef.current = activeTab
-        captureInboxPanelViewed({ panel: activeTab === 'settings' ? 'config' : 'sources' })
+        captureInboxPanelViewed({ panel: 'sources' })
     }, [activeTab, onboarding, pending])
 
     return (
         <div className="flex flex-col min-h-0 flex-1 min-w-0">
-            {/* pl-5 (20px) aligns the first tab label with the SceneTitleSection description above. */}
+            {!onboarding && !pending && quillUi && <QuillInboxHeader />}
             {/* The Home pane links each inbox page itself, and its title row keeps Triage at every width. */}
-            {!onboarding && !pending && !scoutsInAutomate && !homePaneHidesTabs && (
+            {/* pl-5 (20px) aligns the first tab label with the SceneTitleSection description above. */}
+            {!onboarding && !pending && !quillUi && !scoutsInAutomate && !homePaneHidesTabs && (
                 <div className="flex items-center gap-2 border-b border-primary pl-5 pr-6 shrink-0">
                     <InboxTabBar />
                     {/* Pairs with the header Triage button, which hides below the same @2xl/inbox width. */}
@@ -224,6 +224,9 @@ function InboxRunsPanel(): JSX.Element {
 }
 
 export function InboxScene(): JSX.Element {
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillUi = useSelfDrivingQuillUi()
+    const { featureFlags, receivedFeatureFlags } = useValues(featureFlagLogic)
     const {
         activeTab,
         selectedReportId,
@@ -234,13 +237,11 @@ export function InboxScene(): JSX.Element {
         isFindingsOpen,
         isRunsOpen,
         isTriageOpen,
-        homePaneHidesTabs,
         titleName,
     } = useValues(inboxSceneLogic)
     const { setScratchpadOpen, setFindingsOpen, setRunsOpen } = useActions(inboxSceneLogic)
     const { onboardingMode } = useValues(inboxOnboardingLogic)
     const { searchParams } = useValues(router)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     // Surfaces that embed inbox cards (e.g. the customer analytics feed) set a `?back=` internal path;
     // send the not-found state back there rather than the inbox, mirroring `InboxDetailFrame`.
@@ -283,46 +284,40 @@ export function InboxScene(): JSX.Element {
         }
     }, [isScratchpadOpen])
 
-    // Each tab's primary action sits in the scene header rather than inside the tab: one predictable
-    // place, and it stays reachable when filters narrow the tab down to nothing. Not while onboarding
-    // has the tab locked (or is still deciding): the tab isn't reachable then.
+    // Exposure waits for the loaded flags, because the first report of a flag is the only one sent.
+    useEffect(() => {
+        if (receivedFeatureFlags) {
+            reportSelfDrivingQuillUiExposure(featureFlags)
+        }
+    }, [featureFlags, receivedFeatureFlags])
+
     // The panels and triage cover a selected scout, so the scout page shows only when none of them is open.
     const scoutDetailSkillName =
         !isTriageOpen && !isFindingsOpen && !isScratchpadOpen && !isRunsOpen ? selectedScoutSkillName : null
 
+    // Onboarding locks the tabs, or is still deciding, so the header shows no tab actions until it unlocks them.
     const tabUnlocked = onboardingMode !== 'takeover' && onboardingMode !== 'pending'
-    const headerActions = !tabUnlocked ? undefined : activeTab === 'scouts' ? (
-        <ScoutsRosterActions />
-    ) : activeTab === 'reports' ? (
-        homePaneHidesTabs ? (
-            <>
-                <InboxTriageButton />
-                <InboxSettingsButton />
-            </>
-        ) : (
-            <div className="hidden @2xl/inbox:contents">
-                <InboxTriageButton />
-            </div>
-        )
-    ) : undefined
 
     return (
         <SceneContent className="@container/inbox gap-y-0 border-b-0 flex-1 min-h-0">
             <div className={showDetail ? 'hidden' : 'flex flex-col gap-y-4 flex-1 min-h-0'}>
-                <SceneTitleSection
-                    name={titleName}
-                    // The description explains the active tab so new users can orient themselves.
-                    // The welcome takeover leads with its own full-size pitch, so a description here
-                    // would say the same thing twice. While the verdict is pending no description is
-                    // safe to show – it would flash and swap.
-                    description={
-                        onboardingMode === 'pending' || onboardingMode === 'takeover'
-                            ? null
-                            : INBOX_TAB_DESCRIPTION[activeTab]
-                    }
-                    resourceType={{ type: 'inbox' }}
-                    actions={headerActions}
-                />
+                {/* The Quill list header carries the title, so the scene title would say it twice. */}
+                {!(quillUi && tabUnlocked) && (
+                    <SceneTitleSection
+                        name={titleName}
+                        // The description explains the active tab so new users can orient themselves.
+                        // The welcome takeover leads with its own full-size pitch, so a description here
+                        // would say the same thing twice. While the verdict is pending no description is
+                        // safe to show – it would flash and swap.
+                        description={
+                            onboardingMode === 'pending' || onboardingMode === 'takeover'
+                                ? null
+                                : INBOX_TAB_DESCRIPTION[activeTab]
+                        }
+                        resourceType={{ type: 'inbox' }}
+                        actions={tabUnlocked ? <InboxHeaderActions /> : undefined}
+                    />
+                )}
 
                 <div className="flex flex-col -mx-4 -mt-4 flex-1 min-h-0">
                     {/* The inbox always renders (its own list skeleton covers loading). When self-driving

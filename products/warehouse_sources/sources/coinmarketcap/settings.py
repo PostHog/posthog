@@ -11,6 +11,14 @@ PAGE_SIZE = 5000
 # The v5 CMC AI endpoints cap `limit` at 250 rather than 5000.
 CMC_AI_PAGE_SIZE = 250
 
+# Lower `limit` caps than the 5000 the list endpoints take, confirmed against the live API.
+FEAR_AND_GREED_PAGE_SIZE = 500
+CATEGORY_PAGE_SIZE = 1000
+
+# Market pairs bill 1 credit per 250 pairs, and the largest coins trade on over ten thousand pairs
+# each. The per-coin table keeps each coin's highest-volume pairs, which is where its volume trades.
+MARKET_PAIRS_PER_COIN_LIMIT = 500
+
 # Coins per `id=` request on the endpoints that take an explicit id list. CoinMarketCap bills
 # metadata at 1 credit per 250 records returned, so batching on that boundary is the cheapest
 # whole multiple. The historical endpoints bill per data point instead, where a smaller batch
@@ -63,12 +71,14 @@ class CoinMarketCapEndpointConfig:
     # stable `sort` field for deterministic offset pagination).
     extra_params: dict[str, str] = field(default_factory=dict)
     page_size: int = PAGE_SIZE
+    # Fields read into a datetime whether the API sends epoch seconds or an ISO 8601 string.
+    datetime_fields: tuple[str, ...] = ()
 
 
 # CoinMarketCap's REST API wraps each collection under a top-level "data" key and
-# shares 1-based `start`/`limit` offset pagination across list endpoints. All of
-# these are "latest"/"map" snapshots with no server-side timestamp filter, so they
-# are full refresh only (see INCREMENTAL_FIELDS below).
+# shares 1-based `start`/`limit` offset pagination across list endpoints. None of
+# these takes a server-side timestamp filter, so they are full refresh only (see
+# INCREMENTAL_FIELDS below).
 COINMARKETCAP_ENDPOINTS: dict[str, CoinMarketCapEndpointConfig] = {
     # Static-ish map of every active cryptocurrency tracked by CoinMarketCap.
     "cryptocurrency_map": CoinMarketCapEndpointConfig(
@@ -145,6 +155,16 @@ COINMARKETCAP_ENDPOINTS: dict[str, CoinMarketCapEndpointConfig] = {
         page_size=CMC_AI_PAGE_SIZE,
         # The endpoint takes no `sort`. The feed is a few dozen insights, so it fits on one page.
         extra_params={"sources_limit": "100"},
+    ),
+    # Daily CMC Crypto Fear and Greed index values, newest first.
+    "fear_and_greed_historical": CoinMarketCapEndpointConfig(
+        name="fear_and_greed_historical",
+        path="/v3/fear-and-greed/historical",
+        primary_key="timestamp",
+        partition_key="timestamp",
+        page_size=FEAR_AND_GREED_PAGE_SIZE,
+        # The docs promise ISO 8601, but the live API sends epoch seconds as a string.
+        datetime_fields=("timestamp",),
     ),
 }
 
@@ -343,10 +363,85 @@ COINMARKETCAP_SNAPSHOT_ENDPOINTS: dict[str, CoinMarketCapSnapshotEndpointConfig]
     ),
 }
 
+# Where the parent ids of a fan-out endpoint come from.
+# "top_by_market_cap" and "top_exchanges_by_volume": as in CoinUniverse.
+# "categories": every id in /v1/cryptocurrency/categories. Category ids are strings.
+FanOutParent = Literal["top_by_market_cap", "top_exchanges_by_volume", "categories"]
+
+
+@frozen
+class CoinMarketCapFanOutEndpointConfig:
+    """An endpoint addressed by one parent id per request, whose rows are a list nested under `data`.
+
+    The source walks the parents itself and pages each parent's list on `start`/`limit`.
+    """
+
+    name: str
+    path: str
+    primary_keys: list[str]
+    parent: FanOutParent
+    # Key of the list under `data` that holds the rows.
+    list_key: str
+    # Parent fields copied onto every row: parent field name to column name.
+    parent_fields: dict[str, str]
+    page_size: int = PAGE_SIZE
+    # Read only the first page of each parent.
+    single_page: bool = False
+    extra_params: dict[str, str] = field(default_factory=dict)
+
+
+COINMARKETCAP_FAN_OUT_ENDPOINTS: dict[str, CoinMarketCapFanOutEndpointConfig] = {
+    # The exchanges and pairs each top coin trades on, with price and volume per pair.
+    "cryptocurrency_market_pairs_latest": CoinMarketCapFanOutEndpointConfig(
+        name="cryptocurrency_market_pairs_latest",
+        path="/v2/cryptocurrency/market-pairs/latest",
+        # A pair such as BTC/USDT is listed under both of its coins, so the coin is part of the key.
+        primary_keys=["crypto_id", "market_id"],
+        parent="top_by_market_cap",
+        list_key="market_pairs",
+        parent_fields={"id": "crypto_id", "name": "crypto_name", "symbol": "crypto_symbol"},
+        page_size=MARKET_PAIRS_PER_COIN_LIMIT,
+        single_page=True,
+        # No `sort`: the default orders by reported 24 hour volume, highest first.
+        extra_params={
+            "aux": (
+                "num_market_pairs,category,fee_type,market_url,currency_name,currency_slug,price_quote,"
+                "notice,cmc_rank,effective_liquidity,market_score,market_reputation"
+            ),
+        },
+    ),
+    # Every active pair on each top exchange, joining exchanges to the coins they list.
+    "exchange_market_pairs_latest": CoinMarketCapFanOutEndpointConfig(
+        name="exchange_market_pairs_latest",
+        path="/v1/exchange/market-pairs/latest",
+        primary_keys=["exchange_id", "market_id"],
+        parent="top_exchanges_by_volume",
+        list_key="market_pairs",
+        parent_fields={"id": "exchange_id", "name": "exchange_name", "slug": "exchange_slug"},
+        extra_params={
+            "aux": (
+                "num_market_pairs,category,fee_type,market_url,currency_name,currency_slug,price_quote,"
+                "effective_liquidity,market_score,market_reputation"
+            ),
+        },
+    ),
+    # The coins in each category. The categories table holds only the aggregate per category.
+    "category_coins": CoinMarketCapFanOutEndpointConfig(
+        name="category_coins",
+        path="/v1/cryptocurrency/category",
+        primary_keys=["category_id", "id"],
+        parent="categories",
+        list_key="coins",
+        parent_fields={"id": "category_id", "name": "category_name"},
+        page_size=CATEGORY_PAGE_SIZE,
+    ),
+}
+
 ENDPOINTS = (
     *COINMARKETCAP_ENDPOINTS.keys(),
     *COINMARKETCAP_BATCH_ENDPOINTS.keys(),
     *COINMARKETCAP_SNAPSHOT_ENDPOINTS.keys(),
+    *COINMARKETCAP_FAN_OUT_ENDPOINTS.keys(),
 )
 
 # Only the two tables whose rows form one global series over time sync incrementally, because the

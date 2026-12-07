@@ -5,6 +5,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
+from uuid import uuid4
 
 import pytest
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from posthog.models.integration import GitHubIntegration
 
 from products.knowledge_writer.backend.facade.contracts import AdapterVerdict, DocsRequest, IntakeOutcome, IntakeStatus
 from products.knowledge_writer.backend.logic import docs_reconcile
+from products.knowledge_writer.backend.logic.caps import OPEN_PULL_REQUEST_CAP
 from products.knowledge_writer.backend.logic.docs_reconcile import (
     ClaimCheck,
     ClaimChecks,
@@ -262,11 +264,14 @@ def test_a_page_whose_run_could_not_start_is_tried_again(github: ReconcileGitHub
     assert len(reconciled(github)[0]) == 1
 
 
+RECONCILE_SLOTS = OPEN_PULL_REQUEST_CAP // 2
+
+
 @pytest.mark.parametrize(
     ("reviewer", "is_flag_on", "open_pull_requests", "in_flight", "starts"),
     [
-        ("octocat", True, [object()] * 2, 2, True),
-        ("octocat", True, [object()] * 2, 3, False),
+        ("octocat", True, [object()] * 2, RECONCILE_SLOTS - 3, True),
+        ("octocat", True, [object()] * 2, RECONCILE_SLOTS - 2, False),
         ("octocat", True, None, 0, False),
         ("octocat", False, [], 0, False),
         ("", True, [], 0, False),
@@ -286,7 +291,7 @@ def test_reconcile_runs_only_with_a_reviewer_the_flag_and_free_slots(
         patch.object(docs_reconcile, "Team"),
         patch.object(docs_reconcile, "is_derived_knowledge_enabled", return_value=is_flag_on),
         patch.object(docs_reconcile, "open_writer_pull_requests", return_value=open_pull_requests),
-        patch.object(docs_reconcile, "in_flight_writer_run_count", return_value=in_flight),
+        patch.object(docs_reconcile, "in_flight_task_ids", return_value={uuid4() for _ in range(in_flight)}),
         patch.object(docs_reconcile, "start_reconcile_runs", return_value=0) as started,
     ):
         reconcile_docs()
