@@ -36,8 +36,9 @@ export class MemoryCachedKeyStore implements KeyStore {
         // Serve a cached key if one exists, so repeated new-session sightings within a batch (grouped
         // per session) don't each hit KMS/DynamoDB — the delegate's generateKey is idempotent, so a
         // cached key is the same key it would return anyway.
+        // A cached cleartext answer only says no key existed at that read, so it must not stand in for a new key.
         const cached = this.cache.get(this.cacheKey(sessionId, teamId))
-        if (cached) {
+        if (cached && cached.sessionState !== 'cleartext') {
             return cached
         }
 

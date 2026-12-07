@@ -67,6 +67,20 @@ describe('MemoryCachedKeyStore', () => {
             expect(result).toEqual(mockSessionKey)
         })
 
+        it('generates a key even when a cleartext answer for the session is cached', async () => {
+            mockDelegate.getKey.mockResolvedValueOnce({
+                plaintextKey: Buffer.alloc(0),
+                encryptedKey: Buffer.alloc(0),
+                sessionState: 'cleartext',
+            })
+            await cachedKeyStore.getKey('session-123', 1)
+
+            const result = await cachedKeyStore.generateKey('session-123', 1, 30)
+
+            expect(result).toEqual(mockSessionKey)
+            expect(await cachedKeyStore.getKey('session-123', 1)).toEqual(mockSessionKey)
+        })
+
         it('should propagate delegate generateKey error', async () => {
             mockDelegate.generateKey.mockRejectedValue(new Error('Generate failed'))
 
