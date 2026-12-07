@@ -543,13 +543,24 @@ class TestBatchRunOutcome(ClickhouseTestMixin, BaseTest):
         job.refresh_from_db()
         assert job.status == expected
 
-    @parameterized.expand([("still_sending", 2, "active", True), ("finished", 3, "completed", False)])
-    def test_check_after_a_day_of_retries_keeps_checking_hourly_until_the_run_settles(
-        self, _name, finished, expected_status, checks_again
+    @parameterized.expand(
+        [
+            ("still_sending", 2, None, "active", True),
+            ("clickhouse_errors", 3, ConnectionError("clickhouse unavailable"), "active", True),
+            ("finished", 3, None, "completed", False),
+        ]
+    )
+    def test_check_after_a_day_of_retries_keeps_checking_until_the_run_settles(
+        self, _name, finished, clickhouse_error, expected_status, checks_again
     ):
         job = self._fanned_out_run({}, started=3, finished=finished, aborted=0)
 
-        with patch.object(settle_batch_run_outcome, "apply_async") as mock_queue:
+        with (
+            patch.object(settle_batch_run_outcome, "apply_async") as mock_queue,
+            patch("products.workflows.backend.services.batch_run_outcome.sync_execute", side_effect=clickhouse_error)
+            if clickhouse_error
+            else nullcontext(),
+        ):
             result = settle_batch_run_outcome.apply(
                 args=(self.team.id, str(job.id)), retries=BATCH_RUN_SETTLE_MAX_RETRIES, throw=False
             )
@@ -561,6 +572,6 @@ class TestBatchRunOutcome(ClickhouseTestMixin, BaseTest):
         if checks_again:
             assert mock_queue.call_args.kwargs == {
                 "args": (self.team.id, str(job.id)),
-                "countdown": 60 * 60,
+                "countdown": 30 * 60,
                 "retries": BATCH_RUN_SETTLE_MAX_RETRIES,
             }

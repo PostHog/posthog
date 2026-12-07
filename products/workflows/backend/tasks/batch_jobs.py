@@ -1,5 +1,6 @@
 from django.db import DatabaseError
 
+import structlog
 from celery import Task, shared_task
 
 from posthog.scoping_audit import skip_team_scope_audit
@@ -15,13 +16,16 @@ from products.workflows.backend.services.batch_audience_snapshot import (
 from products.workflows.backend.services.batch_jobs import resume_batch_jobs_waiting_for_cohort
 from products.workflows.backend.services.batch_run_outcome import settle_batch_job_outcome
 
+logger = structlog.get_logger(__name__)
+
 # The first check waits for the child runs of a small audience to execute and for their metrics to
-# reach ClickHouse. Later checks follow at a fixed interval for a day, then hourly until every child run ends,
+# reach ClickHouse. Later checks follow at a fixed interval for a day, then less often until every child run ends,
 # because a step can wait for weeks.
 BATCH_RUN_SETTLE_FIRST_CHECK_SECONDS = 5 * 60
 BATCH_RUN_SETTLE_CHECK_INTERVAL_SECONDS = 10 * 60
 BATCH_RUN_SETTLE_MAX_RETRIES = 24 * 6
-BATCH_RUN_SETTLE_LATE_CHECK_INTERVAL_SECONDS = 60 * 60
+# Under the broker's default visibility timeout of an hour, after which it would deliver the message twice.
+BATCH_RUN_SETTLE_LATE_CHECK_INTERVAL_SECONDS = 30 * 60
 
 
 class BatchRunNotSettled(Exception):
@@ -107,8 +111,14 @@ def delete_batch_job_audience_snapshot(team_id: int, batch_job_id: str) -> None:
 @skip_team_scope_audit
 def settle_batch_run_outcome(self: Task, team_id: int, batch_job_id: str) -> None:
     final_check = self.request.retries >= BATCH_RUN_SETTLE_MAX_RETRIES
-    if settle_batch_job_outcome(team_id=team_id, batch_job_id=batch_job_id, final_check=final_check):
-        return
+    try:
+        if settle_batch_job_outcome(team_id=team_id, batch_job_id=batch_job_id, final_check=final_check):
+            return
+    except Exception:
+        if not final_check:
+            raise
+        # Past max_retries an autoretry gives up, and nothing else would check the run again.
+        logger.exception("batch_run_late_check_failed", team_id=team_id, batch_job_id=batch_job_id)
     if final_check:
         # A fresh message, because `retry` stops at max_retries. Its retry count keeps the next check final.
         settle_batch_run_outcome.apply_async(
