@@ -1,6 +1,8 @@
 from typing import Any, cast
 
 from rest_framework import mixins, serializers, viewsets
+from rest_framework.request import Request
+from rest_framework.response import Response
 
 from posthog.api.pagination import BoundedPageNumberPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -10,6 +12,7 @@ from products.data_modeling.backend.facade.models import Edge, NodeType
 from products.data_modeling.backend.presentation.views.metric_visibility import (
     DELETE_DENIED,
     EDIT_DENIED,
+    READ_DENIED,
     MetricNodeVisibilityMixin,
 )
 
@@ -85,6 +88,14 @@ class EdgeViewSet(
 
     def get_serializer_class(self) -> type[serializers.Serializer]:
         return EdgeSummarySerializer if self.action == "list" else EdgeSerializer
+
+    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
+        return super().list(request, *args, **kwargs)
+
+    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
+        return super().retrieve(request, *args, **kwargs)
 
     def perform_update(self, serializer: serializers.BaseSerializer) -> None:
         self._require_warehouse_access(level="editor", message=EDIT_DENIED)

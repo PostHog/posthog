@@ -1621,22 +1621,32 @@ class TestNodeAccessControl(WarehouseAccessControlTestMixin):
 
     @parameterized.expand(
         [
-            ("list_granted", False, "viewer", status.HTTP_200_OK),
-            ("list_denied", False, None, status.HTTP_403_FORBIDDEN),
-            ("retrieve_granted", True, "viewer", status.HTTP_200_OK),
-            ("retrieve_denied", True, None, status.HTTP_403_FORBIDDEN),
+            ("list_granted", "nodes", False, "viewer", status.HTTP_200_OK),
+            ("list_denied", "nodes", False, None, status.HTTP_403_FORBIDDEN),
+            ("retrieve_granted", "nodes", True, "viewer", status.HTTP_200_OK),
+            ("retrieve_denied", "nodes", True, None, status.HTTP_403_FORBIDDEN),
+            ("edge_list_granted", "edges", False, "viewer", status.HTTP_200_OK),
+            ("edge_list_denied", "edges", False, None, status.HTTP_403_FORBIDDEN),
+            ("edge_retrieve_granted", "edges", True, "viewer", status.HTTP_200_OK),
+            ("edge_retrieve_denied", "edges", True, None, status.HTTP_403_FORBIDDEN),
         ]
     )
-    def test_reading_nodes_requires_warehouse_read_access(self, _name, detail, access_level, expected_status):
+    def test_reading_nodes_requires_warehouse_read_access(
+        self, _name, collection, detail, access_level, expected_status
+    ):
         # The serialized `suspended` state carries the raw materialization error, so a project member
         # denied warehouse access must not be able to read nodes at all.
+        source = Node.objects.create(team=self.team, dag=self.dag, name="events", type=NodeType.TABLE)
+        edge = Edge.objects.create(team=self.team, dag=self.dag, source=source, target=self.node)
         if access_level is None:
             self._create_project_default(access_level="none")
         else:
             self._create_access_control(self.viewer_user, access_level=access_level)
         self.client.force_login(self.viewer_user)
+        list_url = f"/api/environments/{self.team.id}/data_modeling_{collection}/"
+        object_id = edge.id if collection == "edges" else self.node.id
 
-        response = self.client.get(f"{self._list_url()}{self.node.id}/" if detail else self._list_url())
+        response = self.client.get(f"{list_url}{object_id}/" if detail else list_url)
 
         self.assertEqual(response.status_code, expected_status)
 
