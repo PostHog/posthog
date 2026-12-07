@@ -156,6 +156,15 @@ class DailyTimeseries:
 
 
 @frozen
+class StoredResponse:
+    """The baseline and variant results of a metric's current stored result, and whether they used the current
+    settings."""
+
+    response: ExperimentQueryResponse
+    configuration_status: str
+
+
+@frozen
 class ResultSummary:
     """The fields of a stored result that describe an experiment's outcome. The rest of the result stays in
     Postgres."""
@@ -365,8 +374,20 @@ class MetricResultStore:
     def current_response(self, calculation_config: MetricCalculationConfig) -> ExperimentQueryResponse | None:
         """The baseline and variant results of the result that `current_outcome` picks, or None when it has none or
         doesn't parse."""
-        stored = self._current_rows({self.experiment_id: calculation_config}).values_list("result", flat=True).first()
-        return parse_stored_response(stored)
+        stored = self.current_stored_response(calculation_config)
+        return stored.response if stored is not None else None
+
+    def current_stored_response(self, calculation_config: MetricCalculationConfig) -> StoredResponse | None:
+        """`current_response` with the provenance of its row, from the same query."""
+        row = self._current_rows({self.experiment_id: calculation_config}).values_list("result", "fingerprint").first()
+        if row is None:
+            return None
+        response = parse_stored_response(row[0])
+        if response is None:
+            return None
+        return StoredResponse(
+            response=response, configuration_status=result_configuration_status(row[1], calculation_config)
+        )
 
     def current_data_until(self, calculation_config: MetricCalculationConfig) -> datetime | None:
         """When the data of the result that `current_outcome` picks ends, as `current_outcomes` defines it, or None when

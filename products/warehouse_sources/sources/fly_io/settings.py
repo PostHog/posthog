@@ -24,7 +24,7 @@ class FlyIoEndpointConfig:
     # param instead (see `_endpoint_path`/`_endpoint_params` in fly_io.py). A fan-out child's
     # placeholders are bound per parent row instead (see `fanout`).
     path: str
-    # Body key the list of rows lives under (e.g. {"apps": [...]}, {"machines": [...]}).
+    # Body key the list of rows lives under (e.g. {"apps": [...]}, {"machines": [...]}, {"data": [...]}).
     # None when the endpoint returns a bare array.
     response_data_path: Optional[str]
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
@@ -139,6 +139,28 @@ FLY_IO_ENDPOINTS: dict[str, FlyIoEndpointConfig] = {
             parent="volumes",
             path_params={"app_name": "app_name", "volume_id": "id"},
             parent_fields={"app_name": "app_name", "id": "volume_id"},
+        ),
+    ),
+    "postgres_clusters": FlyIoEndpointConfig(
+        name="postgres_clusters",
+        path="/postgres",
+        response_data_path="data",
+        partition_key="created_at",
+        paginated=False,
+        org_slug_param=True,
+    ),
+    "postgres_databases": FlyIoEndpointConfig(
+        name="postgres_databases",
+        path="/postgres/{postgres_cluster_id}/databases",
+        response_data_path="data",
+        # A database row carries only its name, which is unique within its cluster.
+        primary_keys=["postgres_cluster_id", "name"],
+        partition_key=None,
+        paginated=False,
+        fanout=FlyIoFanoutConfig(
+            parent="postgres_clusters",
+            path_params={"postgres_cluster_id": "id"},
+            parent_fields={"id": "postgres_cluster_id"},
         ),
     ),
 }

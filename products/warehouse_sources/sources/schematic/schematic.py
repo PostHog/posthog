@@ -35,13 +35,13 @@ API_KEY_HEADER = "X-Schematic-Api-Key"
 @dataclass(frozen=True)
 class SchematicResumeConfig:
     offset: int = 0
-    # Which `is_active` pass the offset belongs to, for endpoints read in an active and an inactive pass.
+    # Which pass the offset belongs to, for endpoints read in an active and an inactive pass.
     is_active: bool | None = None
     # Feature usage history: the start of the time window the offset belongs to.
     window_start: str | None = None
     # Feature usage history: the end of the whole read, so a resume walks the same windows.
     history_end: str | None = None
-    # Feature usage: the state `build_dependent_resource` checkpoints over the companies listing.
+    # Fan-out tables: the state `build_dependent_resource` checkpoints over the companies listing.
     fanout_state: dict[str, Any] | None = None
 
 
@@ -80,7 +80,7 @@ def _resource(
 ) -> Resource:
     params: dict[str, Any] = dict(config.extra_params)
     if is_active is not None:
-        params["is_active"] = "true" if is_active else "false"
+        params[config.active_param] = config.active_values[0] if is_active else config.active_values[1]
     window_start: str | None = None
     if window is not None:
         window_start = format_datetime(window.start, "iso_z")
@@ -221,7 +221,7 @@ def _feature_usage_history_resource(
     )
 
 
-def _feature_usage_resource(
+def _company_fanout_resource(
     api_key: str,
     endpoint: str,
     config: SchematicEndpointConfig,
@@ -280,7 +280,9 @@ def schematic_source(
 
     resource: Any
     if config.fanout is not None:
-        resource = _feature_usage_resource(api_key, endpoint, config, team_id, job_id, resumable_source_manager, resume)
+        resource = _company_fanout_resource(
+            api_key, endpoint, config, team_id, job_id, resumable_source_manager, resume
+        )
     elif endpoint == FEATURE_USAGE_HISTORY:
         resource = _feature_usage_history_resource(
             api_key,

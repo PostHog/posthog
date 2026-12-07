@@ -217,6 +217,8 @@ services:
             CDP_VALKEY_PORT: 6390
             # Encryption keys default is only set when NODE_ENV=dev, but the image uses production
             ENCRYPTION_SALT_KEYS: '00beef0000beef0000beef0000beef00'
+            # Workflow A/B test steps ask the Rust feature-flags container for each person's arm.
+            FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
             # PersonHog is required for CDP — point at the local gRPC router
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
@@ -764,17 +766,28 @@ services:
         depends_on:
             - kafka
 
+    objectstorage-guard:
+        extends:
+            file: docker-compose.base.yml
+            service: objectstorage-guard
+        # Loopback only: the dev keys are public, so any client that reaches the port can
+        # read and write the store. Containers use objectstorage:19000.
+        ports:
+            - '127.0.0.1:19000:19000'
+
     objectstorage:
         extends:
             file: docker-compose.base.yml
             service: objectstorage
-        ports:
-            - '19000:19000'
-            - '19001:19001'
+        depends_on:
+            - objectstorage-guard
+        environment:
+            OBJECT_STORAGE_READY_FILE: /objectstorage-status/ready
         # Named volume from the SeaweedFS swap; the old MinIO volume is left in place
         # because SeaweedFS cannot read its on-disk format.
         volumes:
             - objectstorage-data:/data
+            - objectstorage-status:/objectstorage-status
 
     objectstorage-azure:
         extends:
@@ -1069,19 +1082,6 @@ services:
             # live server, where sharing the port fails `hogli evals` on Linux with the stack up.
             - '127.0.0.1:18010:8000'
 
-    seaweedfs:
-        extends:
-            file: docker-compose.base.yml
-            service: seaweedfs
-        container_name: '${SEAWEEDFS_DOCKER_NAME:-seaweedfs-main}'
-        command: server -s3 -s3.port=8333 -filer -dir=/data
-        ports:
-            - '127.0.0.1:8333:8333' # S3 API
-            - '127.0.0.1:9333:9333' # Master server
-            - '127.0.0.1:8888:8888' # SeaweedFS Filer UI
-        volumes:
-            - 'seaweedfs-data:/data'
-
     duckgres:
         extends:
             file: docker-compose.base.yml
@@ -1137,9 +1137,9 @@ volumes:
     postgres-15-data:
     redis-cluster-data:
     redpanda-data:
-    seaweedfs-data:
     duckgres-data:
     objectstorage-data:
+    objectstorage-status:
     clickhouse-data:
     zookeeper-data:
     zookeeper-datalog:

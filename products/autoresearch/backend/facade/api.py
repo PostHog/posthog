@@ -68,6 +68,7 @@ from ..limits import (
     check_training_run_cap,
     limits_for_team,
     live_pipeline_count,
+    set_training_spend_cap,
     training_run_usage,
     training_spend,
 )
@@ -96,7 +97,8 @@ from ..training.explanation import (
     normalize_model_explanation,
 )
 from ..training.recipe_validation import RecipeValidationError, feature_sql_hints, validate_feature_sql, validate_recipe
-from ..training.schedule import ScheduleRun, research_schedule, schedule_runs_for
+from ..training.research_mode import set_mode_by_person
+from ..training.schedule import VERDICT_APPLIED_SUMMARY_KEY, ScheduleRun, research_schedule, schedule_runs_for
 from ..training.shadow_set import shadow_set_ids
 from .contracts import (
     ActionTarget,
@@ -143,6 +145,7 @@ from .contracts import (
     TrainingRunHistory,
     TrainingRunHistoryEntry,
     TrainingRunNotFound,
+    TrainingSpendCapAboveCeiling,
     TrainingTrendPoint,
     ValidationWarning,
 )
@@ -445,6 +448,7 @@ def _pipeline_to_contract(
         research_interval_days=row.research_interval_days,
         pipeline_created_at=row.created_at,
         runs=activity.schedule_runs,
+        research_mode=row.research_mode,
     )
     agent_config = resolve_agent_run_config(row.agent_model, row.agent_reasoning_effort)
     return Pipeline(
@@ -473,6 +477,10 @@ def _pipeline_to_contract(
         training_phase=schedule.phase,
         next_research_at=schedule.next_research_at,
         research_backoff_failed_runs=schedule.backoff_failed_runs,
+        research_mode=row.research_mode,
+        research_mode_source=row.research_mode_source,
+        research_mode_reason=row.research_mode_reason,
+        research_mode_changed_at=row.research_mode_changed_at,
         not_promoted_reason=(
             activity.not_promoted_reason
             if row.status == AutoresearchPipeline.Status.BOOTSTRAPPING and champion is None
@@ -568,6 +576,13 @@ def _research_evidence(summary: dict[str, Any] | None) -> ResearchEvidence | Non
         return None
 
 
+def _verdict_applied(row: AutoresearchTrainingRun) -> bool | None:
+    """Whether completion applied the run's verdict to the pipeline's research mode. None when the run
+    has no verdict, or completed before verdicts were applied."""
+    applied = (row.summary or {}).get(VERDICT_APPLIED_SUMMARY_KEY)
+    return applied if row.verdict is not None and isinstance(applied, bool) else None
+
+
 def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
     return TrainingRun(
         id=row.id,
@@ -591,6 +606,7 @@ def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
         verdict=row.verdict,
         verdict_reason=row.verdict_reason,
         verdict_next_run_in_days=row.verdict_next_run_in_days,
+        verdict_applied=_verdict_applied(row),
         research_evidence=_research_evidence(row.summary),
         iterations=[_iteration_trail_entry(i) for i in row.iterations.all()],
         error=row.error,
@@ -790,6 +806,9 @@ def update_pipeline(
     live-run check and the write, and a concurrent delete waits instead of racing the save.
 
     Turning ``write_person_property`` off starts a cleanup that removes the output property from persons.
+
+    A ``research_mode`` in ``fields`` is a person's choice: it records the person as its source, so no
+    verdict changes it. ``search`` hands the mode back to verdicts from the next run.
     """
     pipeline_uuid = _as_uuid(pipeline_id)
     if pipeline_uuid is None:
@@ -826,10 +845,14 @@ def update_pipeline(
             )
         stops_writing = row.write_person_property and fields.get("write_person_property") is False
         cleanup_property = row.output_person_property
+        update_fields = [*fields]
+        if "research_mode" in fields:
+            set_mode_by_person(row, mode=fields["research_mode"], now=django_timezone.now())
+            update_fields += ["research_mode_source", "research_mode_reason", "research_mode_changed_at"]
         for key, value in fields.items():
             setattr(row, key, value)
         # Only the request's fields, so the write never touches a column the request did not set.
-        row.save(update_fields=[*fields, "updated_at"])
+        row.save(update_fields=[*update_fields, "updated_at"])
         if stops_writing:
             _queue_property_cleanup(row, output_property=cleanup_property, user_id=user_id)
     return _pipeline_with_champion(row)
@@ -928,6 +951,7 @@ def get_project_limits(team_id: int) -> ProjectLimits:
         max_live_pipelines=limits.max_live_pipelines,
         live_pipelines=live_pipeline_count(team_id),
         max_training_spend_usd_per_month=limits.max_training_spend_usd_per_month,
+        training_spend_ceiling_usd_per_month=limits.training_spend_ceiling_usd_per_month,
         training_spend_usd=spend.spent_usd,
         training_spend_resets_at=spend.resets_at,
         max_training_runs_per_day_source=limits.sources.max_training_runs_per_day,
@@ -935,6 +959,18 @@ def get_project_limits(team_id: int) -> ProjectLimits:
         max_live_pipelines_source=limits.sources.max_live_pipelines,
         max_training_spend_usd_per_month_source=limits.sources.max_training_spend_usd_per_month,
     )
+
+
+def set_project_training_spend_cap(team_id: int, cap_usd: int | None) -> ProjectLimits:
+    """Store the project's own monthly training spend cap, and return the limits it now has.
+
+    ``None`` clears the cap, so the staff ceiling applies. A cap above the ceiling raises
+    ``TrainingSpendCapAboveCeiling``, so a project cannot store a cap that would never apply.
+    """
+    refused = set_training_spend_cap(team_id, cap_usd)
+    if refused is not None:
+        raise TrainingSpendCapAboveCeiling(ceiling_usd=refused.ceiling_usd)
+    return get_project_limits(team_id)
 
 
 def _queue_property_cleanup(
@@ -2228,8 +2264,16 @@ def get_suggestion(
 
 
 def create_suggestion(
-    team_id: int, pipeline_id: str | UUID, *, prompt: str, priority: str, created_by: Any
+    team_id: int,
+    pipeline_id: str | UUID,
+    *,
+    prompt: str,
+    priority: str,
+    created_by: Any,
+    from_training_agent: bool = False,
 ) -> Suggestion:
+    """Queue a suggestion for the next run. One the training agent writes is an agent suggestion, so
+    it never counts as a person's request, which ends a pipeline's refresh mode."""
     pipeline = _pipeline_row(team_id, pipeline_id)
     if pipeline.status == AutoresearchPipeline.Status.ARCHIVED:
         raise AutoresearchConflict("Cannot submit suggestions to an archived pipeline.")
@@ -2238,7 +2282,7 @@ def create_suggestion(
         created_by=created_by,
         prompt=prompt,
         priority=priority,
-        source=AutoresearchSuggestion.Source.USER,
+        source=AutoresearchSuggestion.Source.AGENT if from_training_agent else AutoresearchSuggestion.Source.USER,
     )
     return _suggestion_to_contract(row)
 
@@ -2331,6 +2375,10 @@ KICKOFF_REASON_CHOICES = AutoresearchTrainingRun.KickoffReason.choices
 TRAINING_RUN_VERDICT_CHOICES = AutoresearchTrainingRun.Verdict.choices
 RESEARCH_INTERVAL_DAYS_CHOICES = list(_RESEARCH_INTERVAL_DAYS_CHOICES)
 TRAINING_PHASE_CHOICES = [("explore", "Explore"), ("maintain", "Maintain")]
+RESEARCH_MODE_CHOICES = AutoresearchPipeline.ResearchMode.choices
+RESEARCH_MODE_SOURCE_CHOICES = AutoresearchPipeline.ResearchModeSource.choices
+# Only a verdict backed by the backend's evidence sets this mode, so a person cannot.
+RESEARCH_MODE_NOT_SETTABLE_BY_PERSON = AutoresearchPipeline.ResearchMode.WAITING_FOR_OUTCOMES
 ITERATION_STATUS_CHOICES = AutoresearchIteration.Status.choices
 SUGGESTION_PRIORITY_CHOICES = AutoresearchSuggestion.Priority.choices
 SUGGESTION_STATUS_CHOICES = AutoresearchSuggestion.Status.choices

@@ -56,10 +56,25 @@ export type VizProps<Options> = {
     onItemClick?: (click: ChartClick) => void
 }
 
+export type OptionEditorProps<Value> = {
+    value: Value | undefined
+    onChange: (value: Value | undefined) => void
+    disabledReason: string | null
+}
+
+/** Erased to a lookup by name once `defineViz` drops the options type. */
+type OptionEditors<Options> = unknown extends Options
+    ? Partial<Record<string, ComponentType<OptionEditorProps<unknown>>>>
+    : { [Key in keyof Options]?: ComponentType<OptionEditorProps<NonNullable<Options[Key]>>> }
+
 export type VizDefinition<Options = unknown> = VizSpec<Options> &
     ChartStates<Options> & {
         /** Draws a query result that has rows. Loading, errors and empty results come from `ChartStates`. */
         Component: ComponentType<VizProps<Options>>
+        /** The made-up frames sample data draws, for a kind that draws something other than a series over time. */
+        sampleFrames?: DataFrame[]
+        /** Forms in the chart options menu for options a checkbox or a list of choices cannot set, by option name. */
+        optionEditors?: OptionEditors<Options>
     }
 
 /** Puts a kind of chart with its own options type into a list. A chart is only drawn by the kind it names. */

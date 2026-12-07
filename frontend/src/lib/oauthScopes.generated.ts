@@ -182,8 +182,6 @@ export const OAUTH_SCOPES_SUPPORTED = [
     'plugin:write',
     'product_enablement:read',
     'product_enablement:write',
-    'product_tour:read',
-    'product_tour:write',
     'project:read',
     'project:write',
     'property_definition:read',
