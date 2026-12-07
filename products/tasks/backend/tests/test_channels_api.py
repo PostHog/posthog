@@ -1016,6 +1016,22 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
         self.assertTrue(run.state["warm_activation_started"])
         self.assertEqual(depths, [outside])
 
+    @parameterized.expand([("cold_run", {}), ("warm_run", {"await_user_message": True})])
+    def test_send_to_agent_signals_an_id_teammates_cannot_predict(self, _name: str, state: dict):
+        TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state=state)
+        message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
+        sent_ids: list[object] = []
+
+        with patch(
+            "products.tasks.backend.temporal.client.signal_task_followup_message",
+            side_effect=lambda *args, **kwargs: sent_ids.append(args[3]),
+        ):
+            response = self.author_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(len(sent_ids), 1)
+        self.assertNotEqual(sent_ids[0], message_id)
+
     @parameterized.expand(
         [
             ("cold_run_workflow_gone", {}, RPCStatusCode.NOT_FOUND, status.HTTP_502_BAD_GATEWAY),

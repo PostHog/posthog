@@ -13364,6 +13364,7 @@ def forward_thread_message(
     content = f"[Thread comment from {author_name}] {message.content}"
     # Signal outside the claim's transaction: a warm run's claim locks the task and run rows until commit.
     outcome = "signal_failed"
+    forward_id = str(uuid4())
     try:
         if signal_task_run_user_message(
             run.id,
@@ -13372,7 +13373,7 @@ def forward_thread_message(
             content=content,
             artifact_ids=[],
             actor_user_id=user_id,
-            message_id=str(message.id),
+            message_id=forward_id,
         ):
             outcome = "ok"
     except (TaskDoneError, TaskRunAlreadyLiveError):
@@ -13382,7 +13383,7 @@ def forward_thread_message(
             confirm_thread_message_forward(message, run)
         else:
             if release_thread_message_forward(message):
-                release_warm_activation_claim(run.id, team_id, str(message.id))
+                release_warm_activation_claim(run.id, team_id, forward_id)
     if outcome != "ok":
         return outcome, None
     return "ok", _thread_message_to_dto(message)
