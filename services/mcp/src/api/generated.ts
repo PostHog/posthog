@@ -135566,7 +135566,7 @@ export namespace Schemas {
     export interface TicketAttachment {
       /** ID of the stored file. */
       id: string;
-      /** Public download URL of the stored file. */
+      /** Download URL of the stored file. A document on a widget ticket needs a signed-in team member. */
       url: string;
       /** Sanitized file name. */
       name: string;
@@ -155826,7 +155826,7 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
@@ -155855,7 +155855,7 @@ export namespace Schemas {
      */
     error_message_contains?: string;
     /**
-     * Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.
+     * Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.
      * @minLength 1
      */
     status?: string;
