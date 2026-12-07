@@ -1,5 +1,5 @@
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from posthog.test.base import BaseTest
 from unittest.mock import Mock, patch
@@ -24,6 +24,9 @@ from posthog.models import OrganizationMembership, User
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.shared_link_user import SharedLinkUser
 from posthog.synthetic_user import SyntheticUser
+
+if TYPE_CHECKING:
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 
 # A subquery-local CTE named after the trace table the outer query reads.
 _CTE_SHADOWED_TRACE_READ = (
@@ -955,7 +958,7 @@ class TestDeniedTableError(BaseTest):
 
     def _materialized_view(
         self, name: str, sql: str, *, built_at: datetime, query_updated_at: datetime | None = None
-    ) -> Any:
+    ) -> "DataWarehouseSavedQuery":
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
         from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
