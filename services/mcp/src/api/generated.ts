@@ -70609,9 +70609,10 @@ export namespace Schemas {
     }
 
     export interface InboxOnboardingState {
+      /** Whether the current user can confirm continuing Self-driving without GitHub in the Inbox reports feed while a disconnect is pending. */
       can_confirm_github_disconnect?: boolean;
       /**
-         * The disconnect awaiting a project decision, if any.
+         * Pending GitHub disconnect ID. When set, research and scouts are paused until GitHub is reconnected or continuing without GitHub is confirmed.
          * @nullable
          */
       github_disconnect_id?: string | null;

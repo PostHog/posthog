@@ -151,18 +151,20 @@ class TestInboxOnboarding(APIBaseTest):
         assert pending_github_disconnect(self.team.id)
 
     @patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=False)
-    def test_required_project_pauses_scouts_until_reconnect_without_a_confirmation(self, _flag):
+    def test_required_project_pauses_scouts_until_reconnect_without_a_confirmation(self, _flag: MagicMock) -> None:
         integration = Integration.objects.create(team=self.team, kind="github", integration_id="removed")
         IntegrationManager.github.oauth.delete(self.team.id, integration.id)
-        assert pending_github_disconnect(self.team.id)
+        episode = pending_github_disconnect(self.team.id)
+        assert episode is not None
         state = self.client.get(self.url).json()
-        assert state["github_disconnect_id"] is None
-        assert not state["can_confirm_github_disconnect"]
+        assert state["github_disconnect_id"] == str(episode)
+        assert state["can_confirm_github_disconnect"] is False
         assert not clear_disconnect_after_reconnect(self.team.id)
         Integration.objects.create(team=self.team, kind="github", integration_id="replacement")
         with patch.object(GitHubIntegration, "sync_repository_cache", return_value=[{"full_name": "example/app"}]):
             assert clear_disconnect_after_reconnect(self.team.id)
         assert not pending_github_disconnect(self.team.id)
+        assert self.client.get(self.url).json()["github_disconnect_id"] is None
         self.organization.is_ai_data_processing_approved = True
         self.organization.save(update_fields=["is_ai_data_processing_approved"])
         self.team.refresh_from_db()

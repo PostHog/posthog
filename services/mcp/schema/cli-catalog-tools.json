@@ -47965,7 +47965,14 @@
             "list": false,
             "filter": {
                 "kind": "pick",
-                "fields": ["completed_at", "github_optional_available", "jobs", "first_report"],
+                "fields": [
+                    "completed_at",
+                    "github_optional_available",
+                    "github_disconnect_id",
+                    "can_confirm_github_disconnect",
+                    "jobs",
+                    "first_report"
+                ],
                 "selectable": false
             },
             "stripNulls": false,
