@@ -6,7 +6,7 @@ from django.utils.timezone import now
 
 from drf_spectacular.utils import extend_schema, extend_schema_serializer, extend_schema_view
 from rest_framework import serializers, viewsets
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -66,14 +66,6 @@ class ClusterQuerySerializer(serializers.Serializer):
         if date_to - date_from > MAX_CLUSTER_WINDOW + timedelta(days=3):
             raise serializers.ValidationError(
                 {"date_from": f"The window can span at most {MAX_CLUSTER_WINDOW.days} days."}
-            )
-        # A single cluster lives on one scanner, so only a list without `scanner_id` reads across scanners.
-        cross_scanner = attrs.get("scanner_id") is None and not self.context.get("one_cluster", False)
-        if cross_scanner and date_to - date_from > MAX_CROSS_SCANNER_WINDOW + timedelta(days=1):
-            raise serializers.ValidationError(
-                {
-                    "date_from": f"Without `scanner_id`, the window can span at most {MAX_CROSS_SCANNER_WINDOW.days} days."
-                }
             )
         return {**attrs, "window": ClusterWindow(date_from=date_from, date_to=date_to)}
 
@@ -192,10 +184,8 @@ class _ClusterViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     permission_classes = [ReplayVisionCloudOnly]
     throttle_classes = [ReplayVisionClustersBurstRateThrottle, ReplayVisionClustersSustainedRateThrottle]
 
-    def _params(
-        self, serializer_class: type[ClusterQuerySerializer], request: Request, *, one_cluster: bool
-    ) -> dict[str, Any]:
-        context = {"timezone_info": self.team.timezone_info, "now": now(), "one_cluster": one_cluster}
+    def _params(self, serializer_class: type[ClusterQuerySerializer], request: Request) -> dict[str, Any]:
+        context = {"timezone_info": self.team.timezone_info, "now": now()}
         params = serializer_class(data=request.query_params, context=context)
         params.is_valid(raise_exception=True)
         return {**params.validated_data, "now": context["now"]}
@@ -203,12 +193,20 @@ class _ClusterViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def _summarize(
         self, params: dict[str, Any], scanner_id: uuid.UUID | None, cluster_id: uuid.UUID | None = None
     ) -> ClusterPage:
+        window: ClusterWindow = params["window"]
+        # Without a scanner the counts run live across every scanner, so the window stays shorter.
+        if scanner_id is None and window.date_to - window.date_from > MAX_CROSS_SCANNER_WINDOW + timedelta(days=1):
+            raise ValidationError(
+                {
+                    "date_from": f"Without `scanner_id`, the window can span at most {MAX_CROSS_SCANNER_WINDOW.days} days."
+                }
+            )
         return summarize_clusters(
             kind=self.kind,
             team_id=self.team_id,
             access=self.user_access_control,
             scanner_ids=readable_scanner_ids_in_scope(self.user_access_control, self.team_id, scanner_id),
-            window=params["window"],
+            window=window,
             order=ClusterOrder(params.get("order", ClusterOrder.PEOPLE)),
             limit=params.get("limit", 1),
             offset=params.get("offset", 0),
@@ -222,12 +220,12 @@ class _ClusterViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         )
 
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        params = self._params(self.list_query_serializer, request, one_cluster=False)
+        params = self._params(self.list_query_serializer, request)
         page = self._summarize(params, params.get("scanner_id"))
         return Response(ClusterListSerializer({"results": page.results, "has_more": page.has_more}).data)
 
     def retrieve(self, request: Request, *args: Any, pk: str, **kwargs: Any) -> Response:
-        params = self._params(self.query_serializer, request, one_cluster=True)
+        params = self._params(self.query_serializer, request)
         try:
             cluster_id = uuid.UUID(pk)
         except ValueError:

@@ -18,7 +18,7 @@ class ScannerModelOutputField(serializers.JSONField):
     """The validated output an observation stored, one shape per `scanner_type`."""
 
 
-# Documentation only: `scanner_config_error` is the gate, these describe what it accepts per `scanner_type`.
+# Mirrors `core/scanners/` by hand, whose models hide `start_on_launch`; `scanner_config_error` stays the gate.
 class _ScannerConfigSchema(BaseModel):
     # `scanner_config_error` rejects unknown keys, so the schema says so too.
     model_config = ConfigDict(extra="forbid")

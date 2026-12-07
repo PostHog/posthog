@@ -62,13 +62,7 @@ from products.replay_vision.backend.api.schema_fields import ScannerConfigField,
 from products.replay_vision.backend.consent import is_ai_data_processing_approved, require_ai_consent
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
-from products.replay_vision.backend.error_kinds import (
-    ERROR_REASON_HELP_TEXT,
-    ConsentKind,
-    FailureKind,
-    IneligibleSessionKind,
-    parse_error_reason,
-)
+from products.replay_vision.backend.error_kinds import ALL_ERROR_KINDS, ERROR_REASON_HELP_TEXT, parse_error_reason
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
 from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
 from products.replay_vision.backend.highlight_rank.taxonomy import ISSUE_CATEGORIES
@@ -299,7 +293,7 @@ class ObservationStatsQuerySerializer(serializers.Serializer):
 
 # A Choices class names the OpenAPI enum after itself, so it can't collide with another `error_kind` field.
 ObservationErrorKind = models.TextChoices(  # type: ignore[call-overload]
-    "ObservationErrorKind", [(kind.name, kind.value) for kind in (*FailureKind, *IneligibleSessionKind, *ConsentKind)]
+    "ObservationErrorKind", [(kind.name, kind.value) for kind in ALL_ERROR_KINDS]
 )
 
 

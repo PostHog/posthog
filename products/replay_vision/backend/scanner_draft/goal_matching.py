@@ -383,7 +383,7 @@ def readable_entity_kinds(*, team_id: int, subject: Subject, allowed_scopes: lis
         return granted.complete and not granted.excluded and bool(granted.ids)
 
     acl_kinds: tuple[APIScopeObject, ...] = ("survey", "action", "experiment")
-    kinds: set[str] = {kind for kind in acl_kinds if _readable(kind) and scopes_allow_read(allowed_scopes, kind)}
+    kinds: set[str] = {kind for kind in acl_kinds if scopes_allow_read(allowed_scopes, kind) and _readable(kind)}
     # Cohorts are team-scoped only, not in ACCESS_CONTROL_RESOURCES, so they get no resource gate,
     # but a scoped token still must hold cohort:read to receive them.
     if scopes_allow_read(allowed_scopes, "cohort"):

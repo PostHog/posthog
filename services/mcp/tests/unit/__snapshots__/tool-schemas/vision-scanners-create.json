@@ -259,6 +259,7 @@
                         },
                         "prompt": {
                             "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
                             "minLength": 1,
                             "type": "string"
                         },
@@ -290,6 +291,7 @@
                     "properties": {
                         "prompt": {
                             "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
                             "minLength": 1,
                             "type": "string"
                         },
@@ -337,14 +339,17 @@
                         },
                         "prompt": {
                             "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
                             "minLength": 1,
                             "type": "string"
                         },
                         "tags": {
                             "description": "The categories to pick from, unique after slugifying.",
                             "items": {
+                                "maxLength": 100,
                                 "type": "string"
                             },
+                            "maxItems": 100,
                             "minItems": 1,
                             "type": "array"
                         }
@@ -362,6 +367,7 @@
                         },
                         "prompt": {
                             "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
                             "minLength": 1,
                             "type": "string"
                         }
@@ -378,6 +384,7 @@
                         },
                         "prompt": {
                             "description": "What the scanner looks for, in plain language.",
+                            "maxLength": 20000,
                             "minLength": 1,
                             "type": "string"
                         }

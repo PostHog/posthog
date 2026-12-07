@@ -18,6 +18,11 @@ def split_csv(value: str) -> list[str]:
     return [v for v in (v.strip() for v in value.split(",")) if v]
 
 
+def _invalid_choices_error(values: list[str], valid_choices: frozenset[str]) -> str | None:
+    invalid = sorted({v for v in values if v not in valid_choices})
+    return f"Invalid value(s) {invalid}; allowed: {sorted(valid_choices)}." if invalid else None
+
+
 def validate_csv_choices(
     value: str,
     valid_choices: frozenset[str],
@@ -25,11 +30,8 @@ def validate_csv_choices(
 ) -> list[str]:
     """Parse a CSV string and reject any value outside `valid_choices` with a 400."""
     values = split_csv(value)
-    if not values:
-        return values
-    invalid = sorted({v for v in values if v not in valid_choices})
-    if invalid:
-        raise ValidationError({error_key: f"Invalid value(s) {invalid}; allowed: {sorted(valid_choices)}."})
+    if error := _invalid_choices_error(values, valid_choices):
+        raise ValidationError({error_key: error})
     return values
 
 
@@ -42,8 +44,8 @@ class CsvField(serializers.CharField):
 
     def to_internal_value(self, data: Any) -> list[str]:  # type: ignore[override]
         values = split_csv(super().to_internal_value(data))
-        if self._choices is not None and (invalid := sorted({v for v in values if v not in self._choices})):
-            raise serializers.ValidationError(f"Invalid value(s) {invalid}; allowed: {sorted(self._choices)}.")
+        if self._choices is not None and (error := _invalid_choices_error(values, self._choices)):
+            raise serializers.ValidationError(error)
         return values
 
 

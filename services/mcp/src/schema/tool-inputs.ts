@@ -1978,8 +1978,8 @@ export const ScannerEstimateRecordingsFilterSchema = ScannerRecordingsFilterFiel
     'Which recordings to count, as a `RecordingsQuery`. Omit every filter to count every recording. The date range is ignored, because the estimate counts a recent window (`window_days` in the response) and scales it to 30 days.'
 )
 
-// Strict variants, so the union can't strip one type's keys by matching another type's shape first.
-const ScannerConfigPrompt = z.string().min(1).describe('What the scanner looks for, in plain language.')
+// Mirrors `AnyScannerConfig` in products/replay_vision/backend/api/schema_fields.py, strict so no variant strips another's keys.
+const ScannerConfigPrompt = z.string().min(1).max(20000).describe('What the scanner looks for, in plain language.')
 const ScannerSummaryLength = z.enum(['short', 'medium', 'long']).optional().describe('How long the summary runs.')
 
 const ScannerConfigFields = z.union([
@@ -2009,7 +2009,11 @@ const ScannerConfigFields = z.union([
     }),
     z.strictObject({
         prompt: ScannerConfigPrompt,
-        tags: z.array(z.string()).min(1).describe('The categories to pick from, unique after slugifying.'),
+        tags: z
+            .array(z.string().max(100))
+            .min(1)
+            .max(100)
+            .describe('The categories to pick from, unique after slugifying.'),
         multi_label: z.boolean().optional().describe('Allow more than one category per session. Defaults to true.'),
         allow_freeform_tags: z
             .boolean()

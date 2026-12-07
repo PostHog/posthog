@@ -60,9 +60,9 @@ ErrorKind = FailureKind | IneligibleSessionKind | ConsentKind
 # Every kind a row marked INELIGIBLE can carry, so telemetry labels consent aborts instead of calling them unknown.
 INELIGIBLE_KINDS: frozenset[ErrorKind] = frozenset((*IneligibleSessionKind, *ConsentKind))
 
-_KINDS_BY_VALUE: dict[str, ErrorKind] = {
-    kind.value: kind for kind in (*FailureKind, *IneligibleSessionKind, *ConsentKind)
-}
+ALL_ERROR_KINDS: tuple[ErrorKind, ...] = (*FailureKind, *IneligibleSessionKind, *ConsentKind)
+
+_KINDS_BY_VALUE: dict[str, ErrorKind] = {kind.value: kind for kind in ALL_ERROR_KINDS}
 
 
 @frozen
