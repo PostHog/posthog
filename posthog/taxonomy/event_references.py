@@ -14,7 +14,7 @@ from posthog.resource_references.contracts import (
     ResourceReference,
     ResourceReferenceType,
 )
-from posthog.resource_references.creators import resource_creators
+from posthog.resource_references.creators import references_with_creators
 from posthog.resource_references.visibility import visible_to_viewer
 
 from products.actions.backend.facade import api as actions_api
@@ -198,18 +198,6 @@ def find_event_references(
     found = _lookup_all(team, event, types)
     visible = visible_to_viewer([(kind.access_type, found[kind.type]) for kind in _KINDS])
     picked = take_round_robin(visible, REFERENCE_CAP)
-    creators = resource_creators(
-        {resource.created_by_id for group in picked for resource in group if resource.created_by_id is not None}
+    return references_with_creators(
+        (kind.type, kind.url, resource) for kind, group in zip(_KINDS, picked) for resource in group
     )
-    return [
-        ResourceReference(
-            type=kind.type,
-            id=resource.url_id,
-            name=resource.name or "Unnamed",
-            url=kind.url(resource.url_id),
-            created_at=resource.created_at,
-            created_by=creators.get(resource.created_by_id) if resource.created_by_id is not None else None,
-        )
-        for kind, group in zip(_KINDS, picked)
-        for resource in group
-    ]
