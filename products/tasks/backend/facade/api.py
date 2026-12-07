@@ -6648,15 +6648,8 @@ def signal_task_run_user_message(
         )
     except RPCError as e:
         if e.status == RPCStatusCode.NOT_FOUND:
-            if claimed_warm_run:
-                with transaction.atomic():
-                    claimed = TaskRun.objects.select_for_update().get(id=run.id, team_id=team_id)
-                    state = claimed.state or {}
-                    if state.get("await_user_message") and state.get("warm_activation_message_id") == message_id:
-                        state.pop("warm_activation_started", None)
-                        state.pop("warm_activation_message_id", None)
-                        claimed.state = state
-                        claimed.save(update_fields=["state", "updated_at"])
+            if claimed_warm_run and message_id:
+                release_warm_activation_claim(run.id, team_id, message_id)
             if not run.is_terminal and (run.state or {}).get("await_user_message"):
                 raise
             logger.warning("Follow-up signal target workflow gone for task run %s", run.id)
@@ -13388,8 +13381,8 @@ def forward_thread_message(
         if outcome == "ok":
             confirm_thread_message_forward(message, run)
         else:
-            release_warm_activation_claim(run.id, team_id, str(message.id))
-            release_thread_message_forward(message)
+            if release_thread_message_forward(message):
+                release_warm_activation_claim(run.id, team_id, str(message.id))
     if outcome != "ok":
         return outcome, None
     return "ok", _thread_message_to_dto(message)

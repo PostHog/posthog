@@ -1047,26 +1047,31 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
 
     @parameterized.expand(
         [
-            ("temporal_unavailable", [RPCStatusCode.UNAVAILABLE]),
-            ("retry_finds_workflow_gone", [RPCStatusCode.UNAVAILABLE, RPCStatusCode.NOT_FOUND]),
+            ("own_claim_after_temporal_unavailable", {}, status.HTTP_200_OK),
+            (
+                "claim_of_another_message",
+                {"warm_activation_started": True, "warm_activation_message_id": "another-message"},
+                status.HTTP_502_BAD_GATEWAY,
+            ),
         ]
     )
-    def test_send_to_agent_frees_warm_run_after_failed_forward(self, _name: str, codes: list[RPCStatusCode]):
+    def test_send_to_agent_releases_only_its_own_warm_claim(self, _name: str, claim: dict, expected_status: int):
         TaskRun.objects.create(
-            task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state={"await_user_message": True}
+            task=self.task,
+            team=self.team,
+            status=TaskRun.Status.IN_PROGRESS,
+            state={"await_user_message": True, **claim},
         )
         message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
-        url = f"{self._thread_url()}{message_id}/send_to_agent/"
         signal = "products.tasks.backend.temporal.client.signal_task_followup_message"
 
-        for code in codes:
-            with patch(signal, side_effect=RPCError("signal failed", code, b"")):
-                self.author_client.post(url)
+        with patch(signal, side_effect=RPCError("signal failed", RPCStatusCode.UNAVAILABLE, b"")):
+            self.author_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")
 
         other_id = self.peer_client.post(self._thread_url(), {"content": "try Y"}).json()["id"]
         with patch(signal):
             response = self.author_client.post(f"{self._thread_url()}{other_id}/send_to_agent/")
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertEqual(response.status_code, expected_status, response.content)
 
     @parameterized.expand(
         [

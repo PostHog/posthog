@@ -3308,7 +3308,7 @@ facade-no-state	products.tasks.backend.models.TaskPresence	products.tasks.backen
 facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.api	instance-many(exclude)	1
 facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.api	instance-many(filter)	3
 facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.api	instance-single	1
-facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.api	lock	17
+facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.api	lock	16
 facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.api	write(create)	1
 facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.api	write(update)	4
 facade-no-state	products.tasks.backend.models.TaskRun	products.tasks.backend.facade.cancellation	lock	1
