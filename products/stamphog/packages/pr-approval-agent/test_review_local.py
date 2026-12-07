@@ -2,6 +2,7 @@
 
 import sys
 import json
+import subprocess
 from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -1342,20 +1343,18 @@ def test_an_admitted_bot_is_reviewed_only_when_every_file_is_proven(
         assert "bot" in result["reviewer"]["reasoning"].lower()
 
 
-_BOT_FINDING_HINT = "If a reviewer bot's finding is wrong, reply in its thread to say why and resolve the thread."
+def _git_commit(repo, message: str) -> str:
+    env = {"GIT_AUTHOR_NAME": "alice", "GIT_AUTHOR_EMAIL": "alice@example.com"}
+    env |= {"GIT_COMMITTER_NAME": "alice", "GIT_COMMITTER_EMAIL": "alice@example.com", "PATH": "/usr/bin:/bin"}
+    git = ["git", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "add", "-A"], cwd=repo, check=True, env=env)
+    subprocess.run([*git, "commit", "-q", "-m", message], cwd=repo, check=True, env=env)
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
 
 
-def _answer_with_concern(concern: str) -> SimpleNamespace:
-    facts = {
-        "risky_areas": [],
-        "reviews_on_current_head": [],
-        "owning_team_author": False,
-        "strong_familiarity": False,
-        "unresolved_substantive_concerns": [concern],
-        "other_refusal_grounds": [],
-        "reasoning": "An open review concern on src/app.py is not fixed in the current code.",
-        "change_summary": "The handler retries failed sends.",
-    }
+def _model_answer(facts: dict) -> SimpleNamespace:
     usage = SimpleNamespace(
         input_tokens=1,
         input_tokens_details=SimpleNamespace(cached_tokens=0),
@@ -1367,63 +1366,68 @@ def _answer_with_concern(concern: str) -> SimpleNamespace:
     )
 
 
+_RETRY_FINDING = "Retries never stop on a 4xx."
+_REFUSING_FACTS = {
+    "risky_areas": [],
+    "reviews_on_current_head": [],
+    "owning_team_author": False,
+    "strong_familiarity": False,
+    "unresolved_substantive_concerns": [f"@coderabbitai on src/app.py: {_RETRY_FINDING}"],
+    "other_refusal_grounds": [],
+    "reasoning": "CodeRabbit's open concern in src/app.py is not fixed in the current code.",
+    "change_summary": "Failed sends now retry.",
+}
+
+
 @pytest.mark.parametrize(
-    "commenter, is_bot, concern, expect_hint",
+    "changed_path, thread_author, is_bot, is_resolved, expect_verdict, expect_hint",
     [
-        pytest.param(
-            "posthog", True, "@posthog on src/app.py: the retry loop never stops on a 4xx.", True, id="bot-finding"
-        ),
-        pytest.param(
-            "coderabbitai",
-            True,
-            "@coderabbitai on src/app.py: the retry loop never stops on a 4xx.",
-            True,
-            id="other-bot-finding",
-        ),
-        pytest.param(
-            "posthog",
-            True,
-            "@posthog on src/app.py: the token check lets one team read another team's data.",
-            False,
-            id="bot-security-finding",
-        ),
-        pytest.param(
-            "posthog",
-            True,
-            "@posthog on src/app.py: the new migration locks the events table.",
-            False,
-            id="bot-migration-finding",
-        ),
-        pytest.param(
-            "maintainer", False, "@maintainer on src/app.py: the retry loop never stops on a 4xx.", False, id="person"
-        ),
+        pytest.param("src/app.py", "coderabbitai", True, False, "REFUSED", True, id="open-bot-thread"),
+        pytest.param("src/app.py", "coderabbitai", True, True, "REFUSED", False, id="resolved-bot-thread"),
+        pytest.param("src/app.py", "maintainer", False, False, "REFUSED", False, id="open-thread-from-a-person"),
+        pytest.param("docs/app.md", "coderabbitai", True, False, "ESCALATE", False, id="t0-change-escalates"),
     ],
 )
-def test_refusal_over_a_bot_finding_tells_the_author_how_to_settle_a_wrong_one(
-    monkeypatch, tmp_path, commenter: str, is_bot: bool, concern: str, expect_hint: bool
+def test_refusal_with_an_open_bot_thread_tells_the_author_how_to_settle_a_wrong_finding(
+    monkeypatch,
+    tmp_path,
+    changed_path: str,
+    thread_author: str,
+    is_bot: bool,
+    is_resolved: bool,
+    expect_verdict: str,
+    expect_hint: bool,
 ) -> None:
-    monkeypatch.setattr(review_pr, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(review_local, "REPO_ROOT", tmp_path)
+    repo = tmp_path / "repo"
+    changed = repo / changed_path
+    changed.parent.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    changed.write_text("def send():\n    return post()\n")
+    base_sha = _git_commit(repo, "feat: send")
+    changed.write_text("def send():\n    while not post():\n        pass\n")
+    head_sha = _git_commit(repo, "fix: retry failed sends")
+    monkeypatch.setattr(review_pr, "REPO_ROOT", repo)
+    monkeypatch.setattr(review_local, "REPO_ROOT", repo)
     monkeypatch.setattr(review_pr, "_POSTHOG_AVAILABLE", False)
-    monkeypatch.setattr(review_local, "_git_diff_files", lambda *a, **k: [])
-    monkeypatch.setattr(review_local, "pr_provenance", lambda *a, **k: None)
-    diff_path = tmp_path / "change.diff"
-    diff_path.write_text("+change\n")
-    monkeypatch.setattr(review_pr, "write_pr_diff", lambda *a, **k: diff_path)
-    responses = SimpleNamespace(create=lambda **kwargs: _answer_with_concern(concern))
-    monkeypatch.setattr(openai_reviewer.OpenAIReviewer, "_new_client", lambda *a: SimpleNamespace(responses=responses))
-    context = _run_context([_api_file("src/app.py", status="modified")])
-    context["review_threads"] = [
-        {
-            "is_resolved": False,
-            "is_outdated": False,
-            "path": "src/app.py",
-            "line": 3,
-            "comments": [_thread_comment(commenter, "The retry loop never stops on a 4xx.", is_bot=is_bot)],
-        }
-    ]
+    model = SimpleNamespace(responses=SimpleNamespace(create=lambda **kwargs: _model_answer(_REFUSING_FACTS)))
+    monkeypatch.setattr(openai_reviewer.OpenAIReviewer, "_new_client", lambda *args: model)
+    context = {
+        **_run_context([_api_file(changed_path, status="modified")]),
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "merge_base_sha": base_sha,
+        "review_threads": [
+            {
+                "is_resolved": is_resolved,
+                "is_outdated": False,
+                "path": changed_path,
+                "line": 2,
+                "comments": [_thread_comment(thread_author, _RETRY_FINDING, is_bot=is_bot)],
+            }
+        ],
+    }
 
     result = review_local.run(context)
 
-    assert result["final_verdict"] == "REFUSED"
-    assert (_BOT_FINDING_HINT in result["review_body"]) is expect_hint
+    assert result["final_verdict"] == expect_verdict
+    assert (review_pr.BOT_FINDING_HINT in result["review_body"]) is expect_hint

@@ -46,7 +46,6 @@ from attestations import (
     pending_entry,
     pinned_files,
 )
-from bot_findings import bot_finding_hint
 from familiarity import AuthorFamiliarity, compute_familiarity, familiarity_evidence
 from gates import (
     DENY_EXEMPT_AUTHOR_TEAMS,
@@ -88,7 +87,7 @@ from github import (
 )
 from manifest_risk import manifest_script_changes, manifest_script_changes_from_contents
 from policy import Attestation, EffectivePolicy, ScopeBudget, _sanitize_untrusted, repo_root, resolve
-from verdict_rule import facts_summary
+from verdict_rule import InvalidFactsError, ReviewFacts, facts_summary
 from version import STAMPHOG_VERSION
 
 # Gates whose failure a pending attestation can still lift, so the run waits for the check.
@@ -277,6 +276,11 @@ def _awaited_check_names(checks: list[str]) -> str:
 
 
 # ── Pipeline ─────────────────────────────────────────────────────
+
+
+BOT_FINDING_HINT = (
+    "If a reviewer bot's finding is wrong, reply in its thread to say why and ask a teammate to resolve it."
+)
 
 
 class Pipeline:
@@ -1420,14 +1424,21 @@ class Pipeline:
             "| Gate |  | Result |\n|---|---|---|\n" + "\n".join(rows) + "\n\n</details>"
         )
 
-        hint = bot_finding_hint(self._reported_concerns(), self.pr.review_comments)
+        hint = BOT_FINDING_HINT if self._refused_with_an_open_bot_thread() else ""
         parts = [part for part in (reasoning, hint, "\n".join(f"- {b}" for b in bullets) if bullets else "") if part]
         parts.append(details)
         return "\n\n".join(parts)
 
-    def _reported_concerns(self) -> list[str]:
-        concerns = ((self.reviewer_output or {}).get("facts") or {}).get("unresolved_substantive_concerns")
-        return [c for c in concerns if isinstance(c, str)] if isinstance(concerns, list) else []
+    def _refused_with_an_open_bot_thread(self) -> bool:
+        if self.final_verdict != "REFUSED" or self._any_gate_denied():
+            return False
+        try:
+            facts = ReviewFacts.from_output((self.reviewer_output or {}).get("facts") or {})
+        except InvalidFactsError:
+            return False
+        return bool(facts.unresolved_substantive_concerns) and any(
+            comment.get("is_bot") and not comment.get("is_resolved") for comment in self.pr.review_comments
+        )
 
     def to_dict(self) -> dict:
         return {
