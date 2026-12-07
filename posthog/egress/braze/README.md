@@ -25,9 +25,9 @@ No lanes, because nothing is gated.
 
 ## Rate-limit headers
 
-Braze documents `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (UTC epoch seconds) on its responses.
+Braze documents `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (UTC epoch seconds) on its responses, and `X-RateLimit-Retry-After` (seconds) on some 429s.
 Without a scope there is nothing to key a gauge on, so the domain declares no parser.
-The caller reads `X-RateLimit-Reset` to wait out a 429.
+The caller waits out a 429 for `X-RateLimit-Retry-After`, or until `X-RateLimit-Reset` without it.
 The counter is `egress_api_requests_total` with `domain="braze"`.
 
 ## Auth
@@ -41,6 +41,6 @@ That assumes Braze checks the permission before it validates the request, which 
 
 - [API basics](https://www.braze.com/docs/api/basics/): the instance list and REST hosts, bearer auth, and that permissions are only shown in the dashboard.
 - [Errors and responses](https://www.braze.com/docs/api/errors/): 401 for an unknown key or the wrong instance, 403 for missing permissions, 429 when rate limited.
-- [API rate limits](https://www.braze.com/docs/api/api_limits/): 250,000 requests an hour by default, the shared limit of the export, template, content block, email and subscription endpoints, the `/users/export/ids` limits, and the `X-RateLimit-*` headers.
+- [API rate limits](https://www.braze.com/docs/api/api_limits/): 250,000 requests an hour by default, the shared limit of the export, template, content block, email and subscription endpoints, the `/users/export/ids` limits, and the `X-RateLimit-*` headers, including `X-RateLimit-Retry-After`.
 - [Export users by segment](https://www.braze.com/docs/api/endpoints/export/user_data/post_users_segment/): 100 concurrent exports, one export per segment at a time.
 - [Export users by identifier](https://www.braze.com/docs/assets/api/openapi/users_export_ids.yaml): the 401 `Invalid API key` and 403 `Access Denied` bodies.
