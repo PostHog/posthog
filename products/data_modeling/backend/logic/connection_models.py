@@ -1,6 +1,10 @@
+import threading
+import contextlib
 import dataclasses
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
+
+from django.db import transaction
 
 import psycopg
 import structlog
@@ -18,17 +22,23 @@ from posthog.exceptions_capture import capture_exception
 
 from products.data_modeling.backend.facade.contracts import IncrementalConfig, WritePlan
 from products.data_modeling.backend.facade.enums import DataModelingJobRunMode
-from products.data_modeling.backend.logic.incremental import record_incremental_history, set_incremental_state
+from products.data_modeling.backend.logic.incremental import (
+    clear_incremental_state,
+    record_incremental_history,
+    set_incremental_state,
+)
 from products.data_modeling.backend.logic.incremental_filter import apply_incremental_filter
 from products.data_modeling.backend.logic.incremental_plan import resolve_write_plan
-from products.data_modeling.backend.logic.saved_query_dag_sync import link_table_if_materializing
+from products.data_modeling.backend.logic.saved_query_dag_sync import link_table_if_materializing, unlink_table
 from products.data_warehouse.backend.facade.api import DIRECT_POSTGRES_URL_PATTERN, upsert_direct_postgres_table
 from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_SCHEMA_OPTION, DIRECT_POSTGRES_TABLE_OPTION
+from products.warehouse_sources.backend.facade.api import discard_backing_table
 from products.warehouse_sources.backend.facade.models import postgres_columns_to_dwh_columns
-
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceAccessMethod
 
 if TYPE_CHECKING:
+    from posthog.hogql.database.database import Database
+
     from posthog.models.team import Team
     from posthog.models.user import User
 
@@ -43,10 +53,15 @@ INCREMENT_STAGE_TABLE = "posthog_increment"
 POSTGRES_IDENTIFIER_MAX_BYTES = 63
 BUILD_STATEMENT_TIMEOUT_MS = 15 * 60 * 1000
 DROP_STATEMENT_TIMEOUT_MS = 30 * 1000
+SWAP_LOCK_TIMEOUT = "5s"
+SWAP_ATTEMPTS = 3
 TABLE_MISSING_REASON = "table missing"
+SCHEMA_CHANGED_REASON = "schema changed"
 ONLY_POSTGRES_ERROR = "Views can only be saved on a direct Postgres connection for now."
 NOT_BUILDABLE_ERROR = "This view cannot be built on its connection."
 DUPLICATE_UNIQUE_KEY_ERROR = "The new rows hold more than one row per unique key ({keys})."
+NULL_UNIQUE_KEY_ERROR = "The new rows hold a null value in the unique key ({keys})."
+BUILD_CANCELLED_ERROR = "The build was cancelled."
 WRITE_GRANT_ERROR = (
     f"PostHog could not create tables in the {MODELS_SCHEMA} schema of this connection. "
     f"Grant CREATE and USAGE on schema {MODELS_SCHEMA} to the connection's user. "
@@ -58,6 +73,10 @@ class ConnectionModelError(Exception):
     pass
 
 
+class ConnectionBuildCancelledError(Exception):
+    pass
+
+
 @frozen
 class ConnectionMaterialization:
     row_count: int
@@ -65,23 +84,46 @@ class ConnectionMaterialization:
     incremental: bool
 
 
+class ConnectionBuildControl:
+    """Lets the activity stop a build that runs in a worker thread."""
+
+    def __init__(self) -> None:
+        self.cancelled = threading.Event()
+        self.connection: psycopg.Connection | None = None
+
+    def attach(self, connection: psycopg.Connection) -> None:
+        self.connection = connection
+        self.checkpoint()
+
+    def checkpoint(self) -> None:
+        if self.cancelled.is_set():
+            raise ConnectionBuildCancelledError(BUILD_CANCELLED_ERROR)
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+        if self.connection is not None:
+            with contextlib.suppress(psycopg.Error):
+                self.connection.cancel_safe()
+
+
 def compile_connection_view(
-    team: "Team", hogql: str, connection_id: str, *, user: "User | None" = None
+    team: "Team", hogql: str, connection_id: str, *, user: "User | None" = None, database: "Database | None" = None
 ) -> DirectCompilation:
     source = _postgres_connection(team, connection_id, user=user)
-    return compile_for_connection(team, hogql, connection_id, user=user, connection_metadata=source.connection_metadata)
+    return compile_for_connection(
+        team, hogql, connection_id, user=user, connection_metadata=source.connection_metadata, database=database
+    )
 
 
 def materialize_on_connection(
-    saved_query: "DataWarehouseSavedQuery", job: "DataModelingJob"
+    saved_query: "DataWarehouseSavedQuery", job: "DataModelingJob", control: ConnectionBuildControl | None = None
 ) -> ConnectionMaterialization:
+    control = control or ConnectionBuildControl()
     engine = saved_query.engine
     if not engine.is_connection_model or engine.connection_id is None:
         raise ConnectionModelError(engine.can_materialize.reason or NOT_BUILDABLE_ERROR)
     team = saved_query.team
-    table_name = saved_query.normalized_name
-    if len(table_name.encode()) > POSTGRES_IDENTIFIER_MAX_BYTES:
-        raise ConnectionModelError(f"View names longer than {POSTGRES_IDENTIFIER_MAX_BYTES} bytes cannot be built.")
+    table_name = _physical_table_name(saved_query)
     plan = resolve_write_plan(team.pk, saved_query.id)
     if plan.config is not None:
         record_incremental_history(saved_query)
@@ -91,24 +133,23 @@ def materialize_on_connection(
         with PostgresAdapter().open_connection(
             source, team, read_only=False, statement_timeout_ms=BUILD_STATEMENT_TIMEOUT_MS
         ) as connection:
-            plan = _plan_for_existing_table(connection, table_name, plan)
+            connection.commit()
+            connection.autocommit = True
+            control.attach(connection)
+            connection.execute("SELECT pg_advisory_lock(%s)", [saved_query.id.int >> 65])
+            plan, compiled = _plan_and_compile(connection, saved_query, source, table_name, plan)
             _record_run_mode(job, plan)
-            compiled = compile_for_connection(
-                team,
-                _model_query(saved_query, plan),
-                engine.connection_id,
-                user=None,
-                connection_metadata=source.connection_metadata,
-            )
-            written, watermark = _write(connection, compiled, table_name, f"posthog_build_{saved_query.id.hex}", plan)
+            written, watermark = _write(connection, control, compiled, table_name, saved_query.id.hex, plan)
             columns = _table_columns(connection, table_name)
     except (ExposedHogQLError, ResolutionError) as error:
         raise ConnectionModelError(str(error)) from error
     except psycopg.errors.InsufficientPrivilege as error:
         raise ConnectionModelError(WRITE_GRANT_ERROR) from error
 
-    hogql_name = _register_table(saved_query, source, table_name, columns)
-    if plan.config is not None:
+    hogql_name = f"{MODELS_SCHEMA}.{table_name}"
+    if _publish_table(saved_query, source, hogql_name, table_name, columns) and plan.config is not None:
+        if not plan.incremental:
+            clear_incremental_state(saved_query)
         set_incremental_state(
             saved_query, watermark=_storable_watermark(watermark), fingerprint=plan.fingerprint, mode=_run_mode(plan)
         )
@@ -142,6 +183,15 @@ def _built_table_name(table: "DataWarehouseTable") -> str | None:
     return options.get(DIRECT_POSTGRES_TABLE_OPTION)
 
 
+def _physical_table_name(saved_query: "DataWarehouseSavedQuery") -> str:
+    suffix = f"_{saved_query.id.hex}"
+    stored = _built_table_name(saved_query.table) if saved_query.table is not None else None
+    if stored is not None and stored.endswith(suffix):
+        return stored
+    name_bytes = POSTGRES_IDENTIFIER_MAX_BYTES - len(suffix)
+    return saved_query.normalized_name.encode()[:name_bytes].decode(errors="ignore") + suffix
+
+
 def _postgres_connection(team: "Team", connection_id: str, *, user: "User | None" = None) -> "ExternalDataSource":
     source = get_direct_connection_source_none_or_raise(team, connection_id, user=user, error_factory=ExposedHogQLError)
     if (
@@ -154,10 +204,32 @@ def _postgres_connection(team: "Team", connection_id: str, *, user: "User | None
     return source
 
 
-def _plan_for_existing_table(connection: psycopg.Connection, table_name: str, plan: WritePlan) -> WritePlan:
-    if not plan.incremental or _table_exists(connection, table_name):
-        return plan
-    return dataclasses.replace(plan, incremental=False, reason=TABLE_MISSING_REASON)
+def _plan_and_compile(
+    connection: psycopg.Connection,
+    saved_query: "DataWarehouseSavedQuery",
+    source: "ExternalDataSource",
+    table_name: str,
+    plan: WritePlan,
+) -> tuple[WritePlan, DirectCompilation]:
+    if plan.incremental and not _table_exists(connection, table_name):
+        plan = dataclasses.replace(plan, incremental=False, reason=TABLE_MISSING_REASON)
+    compiled = _compile(saved_query, source, plan)
+    if plan.incremental and _query_columns(connection, compiled) != _table_shape(connection, table_name):
+        plan = dataclasses.replace(plan, incremental=False, reason=SCHEMA_CHANGED_REASON)
+        compiled = _compile(saved_query, source, plan)
+    return plan, compiled
+
+
+def _compile(
+    saved_query: "DataWarehouseSavedQuery", source: "ExternalDataSource", plan: WritePlan
+) -> DirectCompilation:
+    return compile_for_connection(
+        saved_query.team,
+        _model_query(saved_query, plan),
+        str(source.pk),
+        user=None,
+        connection_metadata=source.connection_metadata,
+    )
 
 
 def _run_mode(plan: WritePlan) -> DataModelingJobRunMode:
@@ -180,36 +252,57 @@ def _model_query(saved_query: "DataWarehouseSavedQuery", plan: WritePlan) -> str
 
 def _write(
     connection: psycopg.Connection,
+    control: ConnectionBuildControl,
     compiled: DirectCompilation,
     table_name: str,
-    build_table_name: str,
+    build_id: str,
     plan: WritePlan,
 ) -> tuple[int, Any]:
+    control.checkpoint()
     if plan.incremental and plan.config is not None:
         return _merge_into_table(connection, compiled, table_name, plan.config)
-    written = _replace_table(connection, compiled, table_name, build_table_name)
-    if plan.config is None:
-        return written, None
-    return written, _max_key(connection, sql.Identifier(MODELS_SCHEMA, table_name), plan.config.incremental_key)
+    build_table_name = f"posthog_build_{build_id}"
+    written, watermark = _build_table(connection, compiled, build_table_name, plan.config)
+    control.checkpoint()
+    _swap_table(connection, build_table_name, table_name)
+    return written, watermark
 
 
-def _replace_table(
-    connection: psycopg.Connection, compiled: DirectCompilation, table_name: str, build_table_name: str
-) -> int:
-    schema = sql.Identifier(MODELS_SCHEMA)
+def _build_table(
+    connection: psycopg.Connection, compiled: DirectCompilation, build_table_name: str, config: IncrementalConfig | None
+) -> tuple[int, Any]:
     build_table = sql.Identifier(MODELS_SCHEMA, build_table_name)
     with connection.transaction(), psycopg.ClientCursor(connection) as cursor:
         cursor.execute("SELECT 1 FROM pg_namespace WHERE nspname = %s", [MODELS_SCHEMA])
         if cursor.fetchone() is None:
-            cursor.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+            cursor.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(MODELS_SCHEMA)))
         cursor.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(build_table))
         cursor.execute(
             sql.SQL("CREATE TABLE {} AS ").format(build_table) + sql.SQL(compiled.sql), compiled.values or None
         )
-        row_count = cursor.rowcount
-        cursor.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(MODELS_SCHEMA, table_name)))
-        cursor.execute(sql.SQL("ALTER TABLE {} RENAME TO {}").format(build_table, sql.Identifier(table_name)))
-    return row_count
+        written = cursor.rowcount
+        if config is None:
+            return written, None
+        _check_unique_keys(cursor, build_table, config)
+        cursor.execute(sql.SQL("CREATE INDEX ON {} ({})").format(build_table, _key_list(config)))
+        return written, _max_key(connection, build_table, config.incremental_key)
+
+
+def _swap_table(connection: psycopg.Connection, build_table_name: str, table_name: str) -> None:
+    for attempt in range(1, SWAP_ATTEMPTS + 1):
+        try:
+            with connection.transaction():
+                connection.execute(sql.SQL("SET LOCAL lock_timeout = {}").format(sql.Literal(SWAP_LOCK_TIMEOUT)))
+                connection.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(MODELS_SCHEMA, table_name)))
+                connection.execute(
+                    sql.SQL("ALTER TABLE {} RENAME TO {}").format(
+                        sql.Identifier(MODELS_SCHEMA, build_table_name), sql.Identifier(table_name)
+                    )
+                )
+            return
+        except psycopg.errors.LockNotAvailable:
+            if attempt == SWAP_ATTEMPTS:
+                raise
 
 
 def _merge_into_table(
@@ -217,7 +310,6 @@ def _merge_into_table(
 ) -> tuple[int, Any]:
     target = sql.Identifier(MODELS_SCHEMA, table_name)
     stage = sql.Identifier(INCREMENT_STAGE_TABLE)
-    keys = [sql.Identifier(key) for key in config.unique_key]
     with connection.transaction(), psycopg.ClientCursor(connection) as cursor:
         cursor.execute(
             sql.SQL("CREATE TEMP TABLE {} ON COMMIT DROP AS ").format(stage) + sql.SQL(compiled.sql),
@@ -226,12 +318,11 @@ def _merge_into_table(
         written = cursor.rowcount
         if written == 0:
             return 0, None
-        cursor.execute(
-            sql.SQL("SELECT 1 FROM {} GROUP BY {} HAVING count(*) > 1 LIMIT 1").format(stage, sql.SQL(", ").join(keys))
+        _check_unique_keys(cursor, stage, config)
+        cursor.execute(sql.SQL("ANALYZE {}").format(stage))
+        matches = sql.SQL(" AND ").join(
+            sql.SQL("t.{key} = s.{key}").format(key=sql.Identifier(key)) for key in config.unique_key
         )
-        if cursor.fetchone() is not None:
-            raise ConnectionModelError(DUPLICATE_UNIQUE_KEY_ERROR.format(keys=", ".join(config.unique_key)))
-        matches = sql.SQL(" AND ").join(sql.SQL("t.{key} = s.{key}").format(key=key) for key in keys)
         cursor.execute(sql.SQL("DELETE FROM {} t USING {} s WHERE {}").format(target, stage, matches))
         cursor.execute(sql.SQL("SELECT * FROM {} LIMIT 0").format(stage))
         columns = sql.SQL(", ").join(sql.Identifier(column.name) for column in cursor.description or [])
@@ -244,6 +335,23 @@ def _merge_into_table(
     return written, watermark
 
 
+def _check_unique_keys(cursor: psycopg.ClientCursor, relation: sql.Identifier, config: IncrementalConfig) -> None:
+    keys = ", ".join(config.unique_key)
+    any_null = sql.SQL(" OR ").join(sql.SQL("{} IS NULL").format(sql.Identifier(key)) for key in config.unique_key)
+    cursor.execute(sql.SQL("SELECT 1 FROM {} WHERE {} LIMIT 1").format(relation, any_null))
+    if cursor.fetchone() is not None:
+        raise ConnectionModelError(NULL_UNIQUE_KEY_ERROR.format(keys=keys))
+    cursor.execute(
+        sql.SQL("SELECT 1 FROM {} GROUP BY {} HAVING count(*) > 1 LIMIT 1").format(relation, _key_list(config))
+    )
+    if cursor.fetchone() is not None:
+        raise ConnectionModelError(DUPLICATE_UNIQUE_KEY_ERROR.format(keys=keys))
+
+
+def _key_list(config: IncrementalConfig) -> sql.Composed:
+    return sql.SQL(", ").join(sql.Identifier(key) for key in config.unique_key)
+
+
 def _max_key(connection: psycopg.Connection, relation: sql.Identifier, key: str) -> Any:
     row = connection.execute(sql.SQL("SELECT max({}) FROM {}").format(sql.Identifier(key), relation)).fetchone()
     return row[0] if row else None
@@ -253,6 +361,19 @@ def _storable_watermark(value: Any) -> Any:
     if not isinstance(value, Decimal):
         return value
     return int(value) if value == value.to_integral_value() else float(value)
+
+
+def _query_columns(connection: psycopg.Connection, compiled: DirectCompilation) -> list[tuple[str, int]]:
+    with psycopg.ClientCursor(connection) as cursor:
+        cursor.execute(
+            sql.SQL("SELECT * FROM ({}) AS query LIMIT 0").format(sql.SQL(compiled.sql)), compiled.values or None
+        )
+        return [(column.name, column.type_code) for column in cursor.description or []]
+
+
+def _table_shape(connection: psycopg.Connection, table_name: str) -> list[tuple[str, int]]:
+    cursor = connection.execute(sql.SQL("SELECT * FROM {} LIMIT 0").format(sql.Identifier(MODELS_SCHEMA, table_name)))
+    return [(column.name, column.type_code) for column in cursor.description or []]
 
 
 def _table_exists(connection: psycopg.Connection, table_name: str) -> bool:
@@ -271,13 +392,13 @@ def _table_columns(connection: psycopg.Connection, table_name: str) -> list[tupl
     return [(str(name), str(data_type), bool(nullable)) for name, data_type, nullable in rows]
 
 
-def _register_table(
+def _publish_table(
     saved_query: "DataWarehouseSavedQuery",
     source: "ExternalDataSource",
+    hogql_name: str,
     table_name: str,
     columns: list[tuple[str, str, bool]],
-) -> str:
-    hogql_name = f"{MODELS_SCHEMA}.{table_name}"
+) -> bool:
     table = upsert_direct_postgres_table(
         saved_query.table,
         schema_name=hogql_name,
@@ -286,5 +407,10 @@ def _register_table(
         source_schema=MODELS_SCHEMA,
         source_table_name=table_name,
     )
-    link_table_if_materializing(saved_query.team_id, saved_query.id, table.id)
-    return hogql_name
+    with transaction.atomic():
+        if link_table_if_materializing(saved_query.team_id, saved_query.id, table.id):
+            return True
+        unlink_table(saved_query.team_id, saved_query.id, table.id)
+        discard_backing_table(saved_query.team_id, table.id)
+    drop_connection_model_table(table)
+    return False

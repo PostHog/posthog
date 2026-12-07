@@ -9,6 +9,7 @@ import contextlib
 import collections
 import dataclasses
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 from django.conf import settings
 from django.db import transaction
@@ -96,7 +97,7 @@ from products.data_modeling.backend.facade.enums import ViewEngineTarget
 from products.data_modeling.backend.facade.modeling import bounded_resolver_factory_for_view
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
-from products.data_modeling.backend.logic.connection_models import materialize_on_connection
+from products.data_modeling.backend.logic.connection_models import ConnectionBuildControl, materialize_on_connection
 from products.data_modeling.backend.logic.incremental import (
     clear_window_span,
     finish_first_build,
@@ -153,6 +154,12 @@ from . import (
 )
 
 LOGGER = get_logger(__name__)
+
+CONNECTION_BUILD_THREADS = 8
+CONNECTION_CANCEL_RETRY_SECONDS = 1
+_connection_build_executor = ThreadPoolExecutor(
+    max_workers=CONNECTION_BUILD_THREADS, thread_name_prefix="connection-model-build"
+)
 tracer = trace.get_tracer(__name__)
 
 MB_100_IN_BYTES = 100 * 1000 * 1000
@@ -2209,8 +2216,18 @@ def _watermark_table_uri(objects: MatviewInputObjects) -> str:
 async def _materialize_on_connection(
     objects: MatviewInputObjects, logger: FilteringBoundLogger
 ) -> MaterializeViewResult:
+    control = ConnectionBuildControl()
+    build = asyncio.create_task(
+        database_sync_to_async_pool(materialize_on_connection, executor=_connection_build_executor)(
+            objects.saved_query, objects.job, control
+        )
+    )
     async with Heartbeater():
-        built = await database_sync_to_async_pool(materialize_on_connection)(objects.saved_query, objects.job)
+        try:
+            built = await asyncio.shield(build)
+        except asyncio.CancelledError:
+            await _stop_connection_build(build, control)
+            raise
     await logger.ainfo(f"Built {built.table_name} on the view's connection with {built.row_count} rows")
     return MaterializeViewResult(
         node_id=str(objects.node.id),
@@ -2221,6 +2238,14 @@ async def _materialize_on_connection(
         saved_query_id=str(objects.saved_query.id),
         incremental=built.incremental,
     )
+
+
+async def _stop_connection_build(build: asyncio.Task, control: ConnectionBuildControl) -> None:
+    while not build.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.to_thread(control.cancel)
+            await asyncio.wait({build}, timeout=CONNECTION_CANCEL_RETRY_SECONDS)
+    build.exception()
 
 
 @activity.defn
