@@ -1829,7 +1829,6 @@ core-internals	products.revenue_analytics.backend.views.test.data.structure.STRI
 core-internals	products.revenue_analytics.backend.views.test.data.structure.STRIPE_INVOICE_COLUMNS	posthog.hogql.database.schema.test.base	import	1
 core-internals	products.revenue_analytics.backend.views.test.data.structure.STRIPE_SUBSCRIPTION_COLUMNS	posthog.hogql.database.schema.test.base	import	1
 core-internals	products.security.backend.presentation.hub_api.urlpatterns	posthog.urls	import	1
-core-internals	products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet	posthog.api.rest_router	import	1
 core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.test.test_object_media_preview	import	1
 core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.test.test_organization_offboarding	import	1
 core-internals	products.session_replay.backend.models.session_recording.SessionRecording	posthog.hogql.database.schema.test.test_system_tables	import	1
@@ -6290,6 +6289,12 @@ removed:public-surface	dashboards	products.session_replay.backend.api.session_re
 removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.get_replay_listing_throttle_error	1
 removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.list_recordings_from_query	1
 removed:public-surface	dashboards	products.session_replay.backend.api.session_recording_api.run_recordings_list_query	1
+removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.ListingBurstRateThrottle	1
+removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.ListingSustainedRateThrottle	1
+removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.RecordingsListingResult	1
+removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.get_replay_listing_throttle_error	1
+removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.list_recordings_from_query	1
+removed:public-surface	dashboards	products.session_replay.backend.presentation.views.recordings.run_recordings_list_query	1
 removed:public-surface	dashboards	products.session_replay.backend.utils.filter_from_params_to_query	1
 removed:public-surface	dashboards	products.session_replay.backend.utils.recordings_query_has_event_filters	1
 removed:public-surface	demo	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
