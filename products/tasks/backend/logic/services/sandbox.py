@@ -632,6 +632,10 @@ class SandboxBase(ABC):
     def get_by_id(sandbox_id: str) -> SandboxBase: ...
 
     @staticmethod
+    def find_ids_by_tags(tags: dict[str, str]) -> list[str]:
+        raise NotImplementedError("This provider cannot look sandboxes up by tag.")
+
+    @staticmethod
     @abstractmethod
     def delete_snapshot(external_id: str) -> None: ...
 

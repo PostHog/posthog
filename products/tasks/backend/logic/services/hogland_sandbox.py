@@ -332,6 +332,15 @@ class HoglandSandbox(AgentServerLaunchMixin):
         return cls(box=box, config=config)
 
     @staticmethod
+    def find_ids_by_tags(tags: dict[str, str]) -> list[str]:
+        wanted = set(_to_box_tags(tags))
+        return [
+            box.id
+            for box in get_hogland_client().iter_boxes(kind=HOGLAND_TASKS_BOX_KIND)
+            if wanted <= set(box.spec.tags or [])
+        ]
+
+    @staticmethod
     def get_by_id(sandbox_id: str) -> HoglandSandbox:
         try:
             box = get_hogland_client().get(sandbox_id)

@@ -598,6 +598,7 @@ class DockerSandbox(AgentServerLaunchMixin):
                 "--pull=never",
                 "--name",
                 container_name,
+                *[arg for key, value in (config.metadata or {}).items() for arg in ("--label", f"{key}={value}")],
                 *network_args,
                 *cap_args,
                 "-w",
@@ -708,6 +709,12 @@ class DockerSandbox(AgentServerLaunchMixin):
             if host_port.isdigit():
                 return int(host_port)
         return None
+
+    @staticmethod
+    def find_ids_by_tags(tags: dict[str, str]) -> list[str]:
+        filters = [arg for key, value in tags.items() for arg in ("--filter", f"label={key}={value}")]
+        result = DockerSandbox._run(["docker", "ps", "-aq", "--no-trunc", *filters], check=True)
+        return result.stdout.split()
 
     @staticmethod
     def get_by_id(sandbox_id: str) -> DockerSandbox:

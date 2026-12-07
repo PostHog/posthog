@@ -1246,6 +1246,8 @@ class ModalSandbox(AgentServerLaunchMixin):
                 "verbose": True,
                 "readiness_probe": modal.Probe.with_exec("true", interval_ms=READINESS_PROBE_INTERVAL_MS),
             }
+            if config.metadata:
+                create_kwargs["tags"] = dict(config.metadata)
 
             if config.is_vm:
                 create_kwargs["experimental_options"] = {"vm_runtime": True}
@@ -1543,6 +1545,10 @@ class ModalSandbox(AgentServerLaunchMixin):
             )
             return False
         return True
+
+    @staticmethod
+    def find_ids_by_tags(tags: dict[str, str]) -> list[str]:
+        return [sb.object_id for sb in modal.Sandbox.list(tags=tags)]
 
     @staticmethod
     def get_by_id(sandbox_id: str) -> ModalSandbox:
