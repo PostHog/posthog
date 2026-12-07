@@ -44,7 +44,7 @@ class StableChunks:
     imports: dict[str, str]
     preload_js_urls: tuple[str, ...]
     authenticated_preload_js_urls: tuple[str, ...]
-    logged_out_preload_js_urls: tuple[str, ...] = ()
+    logged_out_preload_js_urls: tuple[str, ...]
     # The split eager stylesheets, in link order. Empty for a build that does not split its CSS.
     eager_css_urls: tuple[str, ...] = ()
     # The specifiers a logged-out page can reach. None for a build that does not scope its import map.

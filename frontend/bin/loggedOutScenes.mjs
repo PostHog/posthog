@@ -32,17 +32,19 @@ export const LOGGED_OUT_SCENES = [
 
 // The files that map a scene to its loader, as `[Scene.Name]: () => import('…')` or `Name: () => import('…')`.
 const SCENE_REGISTRIES = ['src/scenes/appScenes.ts', 'src/productScenes.tsx']
-const SCENE_LOADER = /(?:\[Scene\.(\w+)\]|(["']?)(\w+)\2):\s*\(\)\s*=>\s*import\(\s*(["'])([^"']+)\4\s*\)/g
+const SCENE_KEY = String.raw`(?:\[Scene\.(?<enumName>\w+)\]|(?<keyQuote>["']?)(?<key>\w+)\k<keyQuote>):\s*`
+const DYNAMIC_IMPORT = String.raw`import\(\s*(?<quote>["'])(?<specifier>[^"']+)\k<quote>\s*\)`
+const SCENE_LOADER = new RegExp(String.raw`${SCENE_KEY}\(\)\s*=>\s*${DYNAMIC_IMPORT}`, 'g')
+const SCENE_LOADER_HELPER = new RegExp(String.raw`${SCENE_KEY}(?<helper>[A-Za-z_$][\w$]*)\s*[,}]`, 'g')
+
+const sceneName = ({ groups }) => groups.enumName ?? groups.key
 
 /**
  * `[scene, import specifier]` for each loader in a registry's source. A loader this cannot read
  * throws, because a scene missed here lands in the logged-out import map.
  */
 export function sceneLoaders(source, registry) {
-    const loaders = [...source.matchAll(SCENE_LOADER)].map(([, sceneEnumName, , sceneKey, , specifier]) => [
-        sceneEnumName ?? sceneKey,
-        specifier,
-    ])
+    const loaders = [...source.matchAll(SCENE_LOADER)].map((match) => [sceneName(match), match.groups.specifier])
     const importCount = source.match(/import\(/g)?.length ?? 0
     if (loaders.length !== importCount) {
         throw new Error(`stable chunks: read ${loaders.length} of ${importCount} scene loaders in ${registry}`)
@@ -50,22 +52,21 @@ export function sceneLoaders(source, registry) {
     return loaders
 }
 
-const SCENE_LOADER_HELPER = /(?:\[Scene\.(\w+)\]|(["']?)(\w+)\2):\s*([A-Za-z_$][\w$]*)\s*[,}]/g
-
 /** `[scene, module specifier]` for each loader passed by name, as `[Scene.Name]: importName`. */
 export function sceneLoaderHelpers(source, registry) {
-    return [...source.matchAll(SCENE_LOADER_HELPER)].map(([, sceneEnumName, , sceneKey, helper]) => {
+    return [...source.matchAll(SCENE_LOADER_HELPER)].map((match) => {
+        const { helper } = match.groups
         const helperImport = new RegExp(`import\\s*\\{[^}]*\\b${helper}\\b[^}]*\\}\\s*from\\s*(["'])([^"']+)\\1`)
         const specifier = source.match(helperImport)?.[2]
         if (!specifier) {
             throw new Error(`stable chunks: cannot find the module of the scene loader '${helper}' in ${registry}`)
         }
-        return [sceneEnumName ?? sceneKey, specifier]
+        return [sceneName(match), specifier]
     })
 }
 
 function dynamicImports(source) {
-    return [...source.matchAll(/import\(\s*(["'])([^"']+)\1\s*\)/g)].map(([, , specifier]) => specifier)
+    return [...source.matchAll(new RegExp(DYNAMIC_IMPORT, 'g'))].map((match) => match.groups.specifier)
 }
 
 /** A module path relative to the frontend directory, without its extension or a trailing `/index`. */
@@ -100,6 +101,7 @@ function resolveModuleFile(frontendDir, modulePath) {
     return file
 }
 
+// Resolving against the frontend directory folds paths that leave and re-enter it, such as ../../frontend/src/.
 function frontendModuleKey(frontendDir, modulePath) {
     const relativePath = path.relative(frontendDir, path.resolve(frontendDir, modulePath))
     return moduleKey(relativePath.split(path.sep).join('/'))

@@ -111,7 +111,10 @@ class TestStableChunks(SimpleTestCase):
         if cookie:
             request.COOKIES["ph_stable_chunks"] = cookie
         stable = StableChunks(
-            imports={"@c/eAAAA": "static/index-S0000000000.js"}, preload_js_urls=(), authenticated_preload_js_urls=()
+            imports={"@c/eAAAA": "static/index-S0000000000.js"},
+            preload_js_urls=(),
+            authenticated_preload_js_urls=(),
+            logged_out_preload_js_urls=(),
         )
 
         with patch("posthog.stable_chunks._resolve_stable_chunks", return_value=stable):
@@ -175,6 +178,7 @@ class TestStableChunks(SimpleTestCase):
             imports={"@c/eAAAA": "static/index-S0000000000.js"},
             preload_js_urls=(),
             authenticated_preload_js_urls=(),
+            logged_out_preload_js_urls=(),
             eager_css_urls=("static/stylesEagerTailwind-AAAA1111.css", "static/stylesEagerApp-BBBB2222.css"),
         )
 
@@ -194,6 +198,7 @@ class TestStableChunks(SimpleTestCase):
             imports={"@c/eAAAA": "static/index-S0000000000.js", "@c/eBBBB": "static/Insight-S1111111111.js"},
             preload_js_urls=(),
             authenticated_preload_js_urls=(),
+            logged_out_preload_js_urls=(),
             logged_out_specifiers=logged_out_specifiers,
         )
 
@@ -203,7 +208,10 @@ class TestStableChunks(SimpleTestCase):
 
     def test_no_eager_css_urls_keeps_the_single_preload_link(self):
         stable = StableChunks(
-            imports={"@c/eAAAA": "static/index-S0000000000.js"}, preload_js_urls=(), authenticated_preload_js_urls=()
+            imports={"@c/eAAAA": "static/index-S0000000000.js"},
+            preload_js_urls=(),
+            authenticated_preload_js_urls=(),
+            logged_out_preload_js_urls=(),
         )
 
         context = self._context_with_stable_chunks(stable)

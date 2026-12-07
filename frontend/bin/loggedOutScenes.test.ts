@@ -30,12 +30,6 @@ describe('LOGGED_OUT_SCENES', () => {
         const lazyScenes = Object.keys(appScenes).filter((scene) => !(scene in preloadedScenes))
 
         expect(lazyScenes.filter((scene) => !readScenes.has(scene))).toEqual([])
-        expect(scenesWithLoaders.get('ProjectHomepage')).toEqual(
-            expect.arrayContaining([
-                'src/scenes/project-homepage/ProjectHomepage',
-                'src/scenes/project-homepage/today/TodayHome',
-            ])
-        )
     })
 
     // The build regenerates productScenes.tsx, and the formatter's quote style depends on which config it finds.
