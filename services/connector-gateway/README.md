@@ -35,9 +35,10 @@ The worker checks each call in this order:
 
 Then a forkserver runs the call in a new child process (see [Process layout](#process-layout)).
 
-A call that no process started fails with gRPC `UNAVAILABLE` and the detail `<kind>: <message>`, so the router retries it on another worker.
-That covers `busy` (no free call slot), `draining`, and a forkserver that cannot start a child.
-pyarrow has no error for `RESOURCE_EXHAUSTED`, and the router reads only the gRPC status to decide on a retry.
+A call that no process started fails with gRPC `UNAVAILABLE`, the message `<kind>: <message>` and the status details `connector-gateway-refused:<kind>` (pyarrow sends `extra_info` as `grpc-status-details-bin`).
+The router retries a call on another worker only when the status details carry that marker. It counts a plain `UNAVAILABLE` as possibly applied.
+That covers `busy` (no free call slot, or a forkserver at its child limit), `draining`, and `internal` for a forkserver that cannot start a child or that the worker cannot reach.
+pyarrow has no error for `RESOURCE_EXHAUSTED`, so the marker, not the status code alone, tells the router that no work started.
 Any other failure before the handler runs returns an error with `retry_safe: true`.
 A failure in the handler returns `source_error` (the handler raised `ActionFailed`) or `internal` (any other exception), with `retry_safe: false`.
 A child that goes over a limit, crashes or runs past the deadline returns the error kinds in [Limits](#limits).
@@ -131,7 +132,7 @@ The pod's memory limit must hold the Flight process, each forkserver and `CONNEC
 ### Draining
 
 1. SIGTERM reaches the Flight process. `tini` forwards it.
-2. `/_readiness` returns 503, and new calls fail with gRPC `UNAVAILABLE` (`draining: ...`).
+2. `/_readiness` returns 503, and new calls fail with gRPC `UNAVAILABLE` and `connector-gateway-refused:draining`.
 3. The calls in flight finish, or the forkserver kills them at their deadline. The worker waits up to `CONNECTOR_GATEWAY_DRAIN_SECONDS`.
 4. The Flight process sends SIGTERM to each forkserver. A forkserver stops taking calls, waits for its children, and exits.
 5. The Flight process exits with 0.
@@ -175,21 +176,21 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 
 ## Environment variables
 
-| Variable                                     | Default         | What it sets                                                                                            |
-| -------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------- |
-| `CONNECTOR_GATEWAY_JWT_SECRETS`              | none            | Token verification keys, comma-separated, newest first. Required.                                       |
-| `CONNECTOR_GATEWAY_FLIGHT_HOST`              | `0.0.0.0`       | The Flight server's bind address                                                                        |
-| `CONNECTOR_GATEWAY_FLIGHT_PORT`              | `8815`          | The Flight server's port                                                                                |
-| `CONNECTOR_GATEWAY_HTTP_HOST`                | `0.0.0.0`       | The probe server's bind address                                                                         |
-| `CONNECTOR_GATEWAY_HTTP_PORT`                | `8001`          | The probe server's port                                                                                 |
-| `CONNECTOR_GATEWAY_CAPACITY`                 | `4`             | Calls that run at the same time. A call over the limit fails with gRPC `UNAVAILABLE` (`busy: ...`).     |
-| `CONNECTOR_GATEWAY_DRAIN_SECONDS`            | `60`            | How long the worker waits for calls in flight after SIGTERM. The default is the longest action timeout. |
-| `CONNECTOR_GATEWAY_ISOLATION`                | `forkserver`    | `forkserver` runs each call in a child process. `inline` runs it in the Flight process.                 |
-| `CONNECTOR_GATEWAY_FORKSERVERS`              | `1`             | Forkserver processes. Each one loads Django and every source.                                           |
-| `CONNECTOR_GATEWAY_LOAD_SOURCES`             | `true`          | Set up Django and import every source before the first call. Tests turn it off.                         |
-| `CONNECTOR_GATEWAY_WARMUPS`                  | `http,postgres` | Warm-ups that run in the forkserver before the first fork. Empty turns them off.                        |
-| `CONNECTOR_GATEWAY_CHILD_MEMORY_HEADROOM_MB` | `1024`          | Virtual memory a child can map above the forkserver's mapped size                                       |
-| `CONNECTOR_GATEWAY_CHILD_OPEN_FILES`         | `256`           | `RLIMIT_NOFILE` of a child                                                                              |
+| Variable                                     | Default         | What it sets                                                                                                               |
+| -------------------------------------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `CONNECTOR_GATEWAY_JWT_SECRETS`              | none            | Token verification keys, comma-separated, newest first. Required.                                                          |
+| `CONNECTOR_GATEWAY_FLIGHT_HOST`              | `0.0.0.0`       | The Flight server's bind address                                                                                           |
+| `CONNECTOR_GATEWAY_FLIGHT_PORT`              | `8815`          | The Flight server's port                                                                                                   |
+| `CONNECTOR_GATEWAY_HTTP_HOST`                | `0.0.0.0`       | The probe server's bind address                                                                                            |
+| `CONNECTOR_GATEWAY_HTTP_PORT`                | `8001`          | The probe server's port                                                                                                    |
+| `CONNECTOR_GATEWAY_CAPACITY`                 | `4`             | Calls that run at the same time. A call over the limit fails with gRPC `UNAVAILABLE` and `connector-gateway-refused:busy`. |
+| `CONNECTOR_GATEWAY_DRAIN_SECONDS`            | `60`            | How long the worker waits for calls in flight after SIGTERM. The default is the longest action timeout.                    |
+| `CONNECTOR_GATEWAY_ISOLATION`                | `forkserver`    | `forkserver` runs each call in a child process. `inline` runs it in the Flight process.                                    |
+| `CONNECTOR_GATEWAY_FORKSERVERS`              | `1`             | Forkserver processes. Each one loads Django and every source.                                                              |
+| `CONNECTOR_GATEWAY_LOAD_SOURCES`             | `true`          | Set up Django and import every source before the first call. Tests turn it off.                                            |
+| `CONNECTOR_GATEWAY_WARMUPS`                  | `http,postgres` | Warm-ups that run in the forkserver before the first fork. Empty turns them off.                                           |
+| `CONNECTOR_GATEWAY_CHILD_MEMORY_HEADROOM_MB` | `1024`          | Virtual memory a child can map above the forkserver's mapped size                                                          |
+| `CONNECTOR_GATEWAY_CHILD_OPEN_FILES`         | `256`           | `RLIMIT_NOFILE` of a child                                                                                                 |
 
 The forkserver needs a writable temporary directory (`TMPDIR`, `/tmp` by default) for its sockets.
 

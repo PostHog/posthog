@@ -3,8 +3,8 @@
 Each call is a Flight DoAction. The action type is the `ConnectorAction`, the body is an encoded
 `ActionRequest`, and the one result is an encoded `ActionResponse`. A failure is an `ActionResponse` with a
 `GatewayError`, so the caller gets a typed error. The exception is a call that no process started (the worker is
-busy or draining): it fails with gRPC UNAVAILABLE and the detail `<kind>: <message>`, so the router retries it on
-another worker.
+busy or draining): it fails with gRPC UNAVAILABLE and the status details `connector-gateway-refused:<kind>`, so
+the router retries it on another worker.
 
 Run it with `python -m worker.server`, with `services/connector-gateway` and the repo root on `PYTHONPATH`.
 """
@@ -159,7 +159,8 @@ class ConnectorGatewayServer(flight.FlightServerBase):
             response = self._handle(context, action, started, labels)
         except CallBounced as bounced:
             self._record(labels, str(bounced.kind), started)
-            raise flight.FlightUnavailableError(bounced.detail)
+            # pyarrow sends `extra_info` as the gRPC status details, where the router reads the marker.
+            raise flight.FlightUnavailableError(bounced.detail, bounced.marker)
         except _Rejected as rejection:
             response = rejection.response(_elapsed_ms(started))
         except Exception as error:

@@ -268,10 +268,11 @@ def test_deadline_seconds_rejects(header: str, kind: GatewayErrorKind) -> None:
 def test_draining_worker_bounces_calls_as_unavailable(gateway: Gateway, handled: list[ActionRequest]) -> None:
     gateway.state.begin_drain()
 
-    # gRPC UNAVAILABLE is the status the router retries on another worker.
-    with pytest.raises(flight.FlightUnavailableError, match="^draining: "):
+    # The router retries on another worker only a gRPC UNAVAILABLE whose status details carry the marker.
+    with pytest.raises(flight.FlightUnavailableError, match="^draining: ") as bounced:
         gateway.call_request(build_request())
 
+    assert bounced.value.extra_info == b"connector-gateway-refused:draining"
     assert handled == []
 
 
@@ -293,13 +294,14 @@ def test_call_over_capacity_bounces_as_busy() -> None:
         assert entered.wait(timeout=10)
         assert _sample("connector_gateway_in_flight") >= 1
 
-        with pytest.raises(flight.FlightUnavailableError, match="^busy: "):
+        with pytest.raises(flight.FlightUnavailableError, match="^busy: ") as bounced:
             gateway.call_request(replace(build_request(), request_id="req-2"))
     finally:
         release.set()
         thread.join(timeout=10)
         gateway.server.shutdown()
 
+    assert bounced.value.extra_info == b"connector-gateway-refused:busy"
     assert _sample("connector_gateway_busy_total") == busy_before + 1
     assert first[0].ok
     assert gateway.state.in_flight == 0

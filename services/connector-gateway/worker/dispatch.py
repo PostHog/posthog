@@ -48,11 +48,16 @@ logger = structlog.get_logger(__name__)
 DJANGO_SETTINGS_MODULE = "posthog.settings.connector_gateway"
 
 
+# The router retries a call on another worker only when the gRPC status details start with this. A plain
+# UNAVAILABLE could come from a call that ran, so the router counts it as possibly applied.
+REFUSED_MARKER_PREFIX = b"connector-gateway-refused:"
+
+
 class CallBounced(Exception):
     """No process started work on the call, so another worker can take it.
 
-    The server answers it with gRPC UNAVAILABLE, the status the router retries on another worker. Every other
-    failure is an `ActionResponse`.
+    The server answers it with gRPC UNAVAILABLE and `marker` in the status details. Every other failure is an
+    `ActionResponse`.
     """
 
     def __init__(self, kind: GatewayErrorKind, message: str) -> None:
@@ -63,6 +68,10 @@ class CallBounced(Exception):
     @property
     def detail(self) -> str:
         return f"{self.kind}: {self.message}"
+
+    @property
+    def marker(self) -> bytes:
+        return REFUSED_MARKER_PREFIX + str(self.kind).encode()
 
 
 class Dispatcher(Protocol):

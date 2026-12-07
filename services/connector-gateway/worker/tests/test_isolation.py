@@ -275,6 +275,7 @@ def test_forkserver_at_its_child_limit_bounces_as_busy(tmp_path: Path) -> None:
         process.stop(timeout=10)
 
     assert bounced.value.detail.startswith("busy: ")
+    assert bounced.value.marker == b"connector-gateway-refused:busy"
 
 
 def _fake_forkserver(socket_path: Path, reason: ExitReason) -> None:
@@ -314,6 +315,7 @@ def test_call_that_no_child_started_bounces(
         _run(ForkserverDispatcher([endpoint], [ACTION]), "ok")
 
     assert bounced.value.detail.startswith(detail)
+    assert bounced.value.marker == b"connector-gateway-refused:" + detail.split(":")[0].encode()
 
 
 def test_forkserver_with_a_thread_refuses_to_start(tmp_path: Path) -> None:
@@ -417,7 +419,7 @@ def test_sigterm_drains_the_call_in_flight_and_exits_zero(tmp_path: Path) -> Non
 
         worker.send_signal(signal.SIGTERM)
         wait_until(lambda: _readiness(http_port) == 503, message="the worker never started to drain")
-        with pytest.raises(flight.FlightUnavailableError, match="^draining: "):
+        with pytest.raises(flight.FlightUnavailableError, match="^draining: ") as refused:
             _call(client, {"behaviour": "ok"})
         release_file.touch()
         caller.join(timeout=10)
@@ -429,3 +431,4 @@ def test_sigterm_drains_the_call_in_flight_and_exits_zero(tmp_path: Path) -> Non
 
     assert [response.result for response in in_flight] == [{"released": True}]
     assert exit_code == 0
+    assert refused.value.extra_info == b"connector-gateway-refused:draining"
