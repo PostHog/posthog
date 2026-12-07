@@ -594,10 +594,6 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             this.invocationResultsService.invocationResultsRowsService.queueLifecycleRow(invocation, 'running')
         }
 
-        const children: CyclotronV2JobInit[] = notMasked.map((invocation) =>
-            invocationToV2JobInit(this.seal(invocation))
-        )
-
         const newState: BatchResolverState = {
             ...state,
             cursor: page.cursor,
@@ -611,6 +607,10 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
 
         let checkIn: { newJobIds: string[]; cancelRequested?: boolean }
         try {
+            // Sealing throws on a key ring it cannot use, which must release the claims too.
+            const children: CyclotronV2JobInit[] = notMasked.map((invocation) =>
+                invocationToV2JobInit(this.seal(invocation))
+            )
             checkIn = await job.bulkCreateAndCheckIn({
                 newJobs: children,
                 selfDisposition: {
@@ -687,7 +687,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
 
         logger.info(
             '📝',
-            `${this.name} - processed page for batch ${state.batchJobId}: ${children.length} ${isAccountAudience ? 'accounts' : 'persons'} enqueued, ${masked.length} masked (${newState.totalEnqueued} total resolved, ${newState.pagesProcessed} pages)`
+            `${this.name} - processed page for batch ${state.batchJobId}: ${notMasked.length} ${isAccountAudience ? 'accounts' : 'persons'} enqueued, ${masked.length} masked (${newState.totalEnqueued} total resolved, ${newState.pagesProcessed} pages)`
         )
     }
 

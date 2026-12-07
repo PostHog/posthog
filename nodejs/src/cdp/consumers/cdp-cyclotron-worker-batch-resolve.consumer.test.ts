@@ -404,12 +404,22 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             expect(producedRows()).toHaveLength(1)
         })
 
-        it('drops the queued rows and releases the mask claims when the page fails to commit', async () => {
+        it.each([
+            ['the page fails to commit', () => bulkCreateAndCheckIn.mockRejectedValue(new Error('page failed'))],
+            [
+                'sealing a run fails',
+                () => {
+                    ;(consumer as any).seal = () => {
+                        throw new Error('page failed')
+                    }
+                },
+            ],
+        ])('drops the queued rows and releases the mask claims when %s', async (_name, fail) => {
             // The commit is atomic with the cursor advance, so a failure replays the whole page.
             // Rows left queued here would be written twice.
-            bulkCreateAndCheckIn.mockRejectedValue(new Error('postgres is down'))
+            fail()
 
-            await expect(processPage()).rejects.toThrow('postgres is down')
+            await expect(processPage()).rejects.toThrow('page failed')
             await rowsService.flush()
 
             expect(producedRows()).toHaveLength(0)
