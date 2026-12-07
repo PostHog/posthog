@@ -404,7 +404,12 @@ class EndpointMaterializationService:
             bucket_overrides=bucket_overrides,
             user=self.user,
         )
-        starts_a_new_read = not saved_query.is_materialized or saved_query.query != query
+        starts_a_new_read = (
+            not saved_query.is_materialized
+            or saved_query.query != query
+            # New bucketing triggers a refresh even when the query text is unchanged.
+            or (bucket_overrides is not None and bucket_overrides != version.bucket_overrides)
+        )
         saved_query.query = query
         if starts_a_new_read:
             # The refresh runs without the user, so their own property rules would not apply to it.

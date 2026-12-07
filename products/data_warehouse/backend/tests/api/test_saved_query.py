@@ -405,6 +405,69 @@ class TestSavedQuery(APIBaseTest):
 
         self.assertEqual(response.status_code, expected, response.content)
 
+    def test_renaming_a_view_needs_read_access_to_what_it_reads(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        upstream = self._create_view("upstream_view", "select 1 as id")
+        view = self._create_view("reader_view", "select id from upstream_view")
+        editor = self._create_user("editor@example.com")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="warehouse_view",
+            resource_id=upstream["id"],
+            organization_member=OrganizationMembership.objects.get(user=editor, organization=self.organization),
+            access_level="none",
+        )
+        self.client.force_login(editor)
+        url = f"/api/environments/{self.team.id}/warehouse_saved_queries/{view['id']}"
+
+        # The new name can be one a scheduled view reads, which would then publish rows the editor can't read.
+        with patch(
+            "posthog.hogql.database.database.feature_enabled_or_false",
+            side_effect=lambda flag, *_args, **_kwargs: flag == "hogql-warehouse-access-control",
+        ):
+            plan = self.client.post(f"{url}/rename_plan/", {"name": "renamed_reader"}, format="json")
+            response = self.client.post(
+                f"{url}/rename/", {"name": "renamed_reader", "plan_token": plan.json()["plan_token"]}, format="json"
+            )
+
+        self.assertEqual(response.status_code, 403, response.content)
+        self.assertEqual(DataWarehouseSavedQuery.objects.get(pk=view["id"]).name, "reader_view")
+
+    @parameterized.expand([("team_rule", 200), ("own_rule", 403)])
+    def test_turning_incremental_off_follows_property_access(self, rule: str, expected: int) -> None:
+        set_member_property_access(
+            team=self.team,
+            membership=self.organization_membership,
+            access="restricted" if rule == "team_rule" else "granted",
+        )
+        if rule == "own_rule":
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
+        incremental = {"incremental_key": "timestamp", "unique_key": ["event"], "lookback_seconds": 0}
+        view = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="event_times",
+            query={
+                "kind": "HogQLQuery",
+                "query": "SELECT event, max(timestamp) AS timestamp FROM events GROUP BY event",
+            },
+            is_materialized=True,
+            incremental_config={"enabled": True, **incremental},
+        )
+
+        # The next refresh then reads the view's whole history again, without the editor's rules.
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/warehouse_saved_queries/{view.id}",
+            {"incremental": {"enabled": False, **incremental}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected, response.content)
+        view.refresh_from_db()
+        self.assertEqual(view.incremental_config["enabled"], expected != 200)
+
     @parameterized.expand(
         [
             ("team_rule", "flag_on", 200),

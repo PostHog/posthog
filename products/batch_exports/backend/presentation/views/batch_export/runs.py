@@ -9,7 +9,7 @@ from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import filters, mixins, request, response, serializers, status, viewsets
 from rest_framework.exceptions import NotFound, ValidationError
 
-from posthog.api.cdp_permissions import CDPPropertyAccessPermission
+from posthog.api.cdp_permissions import CDPPropertyAccessPermission, has_property_restrictions
 from posthog.api.log_entries import LogEntryMixin
 from posthog.api.pagination import FacadeCursorPagination, facade_cursor_page_response
 from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
@@ -31,6 +31,15 @@ from products.batch_exports.backend.facade.enums import BatchExportRunStatus
 
 class BatchExportRunSerializer(serializers.Serializer):
     """Serializer for a BatchExportRun model."""
+
+    def to_representation(self, instance: Any) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        # A destination's error can echo the exported values back, so it counts as pipeline output.
+        if data.get("latest_error") and request is not None:
+            if has_property_restrictions(request, team_id=self.context["get_team"]().pk):
+                data["latest_error"] = None
+        return data
 
     # TODO: Why aren't all these read only?
     id = serializers.UUIDField(read_only=True)

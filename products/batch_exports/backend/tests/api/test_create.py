@@ -27,7 +27,12 @@ from products.batch_exports.backend.tests.api.conftest import (
     assert_is_weekly_schedule,
     describe_schedule,
 )
-from products.batch_exports.backend.tests.api.fixtures import create_organization
+from products.batch_exports.backend.tests.api.fixtures import (
+    create_batch_export as create_batch_export_fixture,
+    create_destination,
+    create_organization,
+    create_run,
+)
 from products.batch_exports.backend.tests.api.operations import create_batch_export, list_batch_exports_ok
 from products.warehouse_sources.backend.facade.models import DataWarehouseCredential, DataWarehouseTable
 
@@ -395,6 +400,28 @@ def test_restricted_member_cannot_start_or_read_exports_from_sibling_routes(
 
     assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
     assert "property access" in response.json()["detail"].lower()
+
+
+@pytest.mark.parametrize("access,shows_error", [("restricted", False), ("granted", True)])
+def test_run_errors_follow_property_access(
+    client: HttpClient, organization, team, user, access: PropertyAccess, shows_error: bool
+):
+    batch_export = create_batch_export_fixture(team, create_destination())
+    run = create_run(
+        batch_export, "Failed", dt.datetime(2026, 1, 1, tzinfo=dt.UTC), dt.datetime(2026, 1, 1, 1, tzinfo=dt.UTC)
+    )
+    run.latest_error = "HTTP 400: rejected payload with an exported value"
+    run.save()
+    membership = OrganizationMembership.objects.get(organization=organization, user=user)
+    set_member_property_access(team=team, membership=membership, access=access)
+    client.force_login(user)
+
+    runs = client.get(f"/api/projects/{team.pk}/batch_exports/{batch_export.id}/runs/")
+    export = client.get(f"/api/projects/{team.pk}/batch_exports/{batch_export.id}/")
+
+    expected = run.latest_error if shows_error else None
+    assert runs.json()["results"][0]["latest_error"] == expected
+    assert export.json()["latest_runs"][0]["latest_error"] == expected
 
 
 def test_cannot_create_a_batch_export_for_another_organization(client: HttpClient, temporal, organization, user):

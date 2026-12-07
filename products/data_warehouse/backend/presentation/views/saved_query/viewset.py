@@ -978,6 +978,14 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             new_name, context = self._validated_new_name(saved_query, body.validated_data["name"])
             # The new name can be one a materialized view reads, and that refresh runs without the user.
             assert_materializing_keeps_property_rules(self.team_id, cast(User, request.user))
+            try:
+                # That refresh would then publish this view's rows, so the user must be able to read its sources.
+                assert_user_can_read_saved_query(
+                    saved_query, cast(User, request.user), database=context.get("database")
+                )
+            except exceptions.ValidationError:
+                # A view that no longer resolves has no rows to publish.
+                pass
 
             def authorize(plan: ModelRenamePlan) -> None:
                 report.plan = plan

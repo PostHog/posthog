@@ -161,6 +161,31 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         version = endpoint.versions.get()
         self.assertEqual(version.saved_query is not None, expected == status.HTTP_200_OK)
 
+    @parameterized.expand([("team_rule", status.HTTP_200_OK), ("own_rule", status.HTTP_403_FORBIDDEN)])
+    def test_changing_bucket_overrides_follows_property_access(self, rule: str, expected: int) -> None:
+        set_member_property_access(
+            team=self.team,
+            membership=self.organization_membership,
+            access="restricted" if rule == "team_rule" else "granted",
+        )
+        endpoint = create_endpoint_with_version(
+            name="bucketed_endpoint",
+            team=self.team,
+            query=self.sample_hogql_query,
+            created_by=self.user,
+            is_active=True,
+        )
+        url = f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/"
+        self.client.patch(url, {"is_materialized": True}, format="json")
+        if rule == "own_rule":
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
+
+        # Changed bucketing refreshes the table even when the column is unused and the query stays the same.
+        response = self.client.patch(url, {"bucket_overrides": {"unused_column": "hour"}}, format="json")
+
+        self.assertEqual(response.status_code, expected, response.json())
+        self.assertEqual(endpoint.versions.get().bucket_overrides == {"unused_column": "hour"}, expected == 200)
+
     def test_enable_materialization_drops_the_cached_throttle_snapshot(self):
         endpoint = create_endpoint_with_version(
             name="throttle_snapshot_endpoint",

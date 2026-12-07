@@ -850,11 +850,20 @@ class DataWarehouseSavedQuerySerializer(
 
             query_changed = "query" in validated_data and validated_data["query"] != locked_instance.query
             renamed = "name" in validated_data and validated_data["name"] != locked_instance.name
+            # Turning incremental off makes the next refresh read the view's whole history again.
+            incremental_changed = (
+                "incremental_config" in validated_data
+                and validated_data["incremental_config"] != locked_instance.incremental_config
+            )
             # Scheduling a view is the same grant as materializing it. A changed query or a freed name reaches the
             # next refresh of this view or of any materialized view that reads it, and those run without the user.
-            if (query_changed or renamed or (sync_frequency and sync_frequency != "never")) and ViewEngine.from_query(
-                validated_data.get("query", locked_instance.query)
-            ).can_materialize.available:
+            affects_materialization = (
+                query_changed or renamed or incremental_changed or (sync_frequency and sync_frequency != "never")
+            )
+            if (
+                affects_materialization
+                and ViewEngine.from_query(validated_data.get("query", locked_instance.query)).can_materialize.available
+            ):
                 self._assert_can_materialize(locked_instance, validated_data)
 
             if query_changed and not soft_update and locked_instance.query_revision is not None:

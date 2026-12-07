@@ -12,6 +12,14 @@ if TYPE_CHECKING:
     from posthog.models import User
 
 
+def has_property_restrictions(request: "Request", *, team_id: int) -> bool:
+    return bool(
+        access_control_api.get_restricted_properties_with_group_type_index_for_team(
+            team_id=team_id, user=cast("User", request.user)
+        )
+    )
+
+
 class CDPPropertyAccessPermission(BasePermission):
     message = (
         "Your property access permissions do not allow configuring pipelines, running them, or reading their logs. "
@@ -35,9 +43,7 @@ class CDPPropertyAccessPermission(BasePermission):
         if request.method in SAFE_METHODS and team_view.action not in self.sensitive_read_actions:
             return True
 
-        return not access_control_api.get_restricted_properties_with_group_type_index_for_team(
-            team_id=team_view.team_id, user=cast("User", request.user)
-        )
+        return not has_property_restrictions(request, team_id=team_view.team_id)
 
 
 class CDPLogPropertyAccessPermission(CDPPropertyAccessPermission):
