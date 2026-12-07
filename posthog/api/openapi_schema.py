@@ -1,3 +1,4 @@
+import threading
 from typing import Any, ClassVar
 
 from django.http import HttpResponse
@@ -5,9 +6,8 @@ from django.http import HttpResponse
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.views import SCHEMA_KWARGS, SpectacularAPIView
 from rest_framework.request import Request
-from rest_framework.settings import api_settings
 
-from posthog.rate_limit import OpenApiSchemaThrottle
+from posthog.rate_limit import BurstRateThrottle, OpenApiSchemaThrottle, SustainedRateThrottle
 
 
 class CachedSpectacularAPIView(SpectacularAPIView):
@@ -23,18 +23,28 @@ class CachedSpectacularAPIView(SpectacularAPIView):
     values would let each new value hold another copy of the schema in memory.
     """
 
-    throttle_classes = [*api_settings.DEFAULT_THROTTLE_CLASSES, OpenApiSchemaThrottle]
+    throttle_classes = [BurstRateThrottle, SustainedRateThrottle, OpenApiSchemaThrottle]
 
     _rendered: ClassVar[dict[str, bytes]] = {}
+    # Generation fills module-level maps in the documentation hooks and reads them back, so two
+    # generations at once can tag each other's operations. One at a time also means a burst of
+    # requests on a cold process builds the schema once rather than once per request.
+    _generation_lock: ClassVar[threading.Lock] = threading.Lock()
+
+    def _render(self, renderer: Any) -> bytes:
+        with self._generation_lock:
+            content = self._rendered.get(renderer.media_type)
+            if content is not None:
+                return content
+            schema = self.generator_class(urlconf=self.urlconf).get_schema(request=None, public=True)
+            content = renderer.render(schema, renderer.media_type, {})
+            self._rendered[renderer.media_type] = content
+            return content
 
     @extend_schema(**SCHEMA_KWARGS)
     def get(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponse:
         renderer = request.accepted_renderer
-        content = self._rendered.get(renderer.media_type)
-        if content is None:
-            schema = self.generator_class(urlconf=self.urlconf).get_schema(request=None, public=True)
-            content = renderer.render(schema, renderer.media_type, {})
-            self._rendered[renderer.media_type] = content
+        content = self._rendered.get(renderer.media_type) or self._render(renderer)
         content_type = f"{renderer.media_type}; charset={renderer.charset}" if renderer.charset else renderer.media_type
         response = HttpResponse(content, content_type=content_type)
         response["Content-Disposition"] = f'inline; filename="{self._get_filename(request, None)}"'

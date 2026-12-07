@@ -431,6 +431,12 @@ class OpenApiSchemaThrottle(IPThrottle):
     scope = "openapi_schema"
     rate = "30/minute"
 
+    def get_cache_key(self, request, view):
+        # The left-most X-Forwarded-For entry is the client's own claim unless every proxy hop is trusted, so an
+        # untrusted chain counts against the transport peer instead.
+        ident = get_trusted_client_ip(request) or request.META.get("REMOTE_ADDR", "")
+        return self.cache_format % {"scope": self.scope, "ident": ident}
+
 
 class SignupIPThrottle(IPThrottle):
     """

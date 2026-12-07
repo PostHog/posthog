@@ -16,7 +16,6 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.documentation import extend_schema
-from posthog.api.openapi_schema import CachedSpectacularAPIView
 from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
 
 
@@ -297,26 +296,30 @@ class TestAPIDocsSchema(APIBaseTest):
             assert any(param.get("in") == "path" and param.get("name") == "prompt_name" for param in method_params)
             assert not any(param.get("name") == "name" for param in method_params)
 
-    def test_served_schema_is_generated_once_per_format_whatever_the_query(self) -> None:
+    def test_served_schema_is_reused_whatever_the_query_or_caller(self) -> None:
         self.client.logout()
-        CachedSpectacularAPIView._rendered.clear()
+        first = self.client.get("/api/schema/?format=json")
 
-        with mock.patch.object(
-            SchemaGenerator, "get_schema", autospec=True, side_effect=SchemaGenerator.get_schema
-        ) as generate:
-            first = self.client.get("/api/schema/?format=json")
+        with mock.patch.object(SchemaGenerator, "get_schema", side_effect=AssertionError("schema regenerated")):
             again = self.client.get("/api/schema/?format=json&lang=de&version=v9")
             self.client.force_login(self.user)
             as_a_user = self.client.get("/api/schema/?format=json")
-            yaml = self.client.get("/api/schema/")
 
-        assert [r.status_code for r in (first, again, as_a_user, yaml)] == [200, 200, 200, 200]
+        assert [r.status_code for r in (first, again, as_a_user)] == [200, 200, 200]
         assert first.content == again.content == as_a_user.content
-        assert generate.call_count == 2
 
-    def test_schema_downloads_are_throttled_per_ip_without_the_rate_limit_setting(self) -> None:
+    @parameterized.expand([("one_client", False), ("a_new_forwarded_for_each_request", True)])
+    def test_schema_downloads_are_throttled_per_ip_without_the_rate_limit_setting(
+        self, _name: str, rotate_forwarded_for: bool
+    ) -> None:
         self.client.logout()
 
-        statuses = [self.client.get("/api/schema/?format=json").status_code for _ in range(31)]
+        statuses = [
+            self.client.get(
+                "/api/schema/?format=json",
+                **({"HTTP_X_FORWARDED_FOR": f"203.0.113.{i}"} if rotate_forwarded_for else {}),
+            ).status_code
+            for i in range(31)
+        ]
 
         assert statuses == [200] * 30 + [429]
