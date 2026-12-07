@@ -721,10 +721,14 @@ def _refuse_retired_filters(request: Request) -> None:
 
 
 class _TeamAwareFilterBackend(DjangoFilterBackend):
-    """Passes the viewset's team into the filterset so date bounds can use the project timezone."""
+    """Passes the viewset's team and URL scanner into the filterset, for the project timezone and tag spellings."""
 
     def get_filterset_kwargs(self, request: Request, queryset: QuerySet, view: Any) -> dict[str, Any]:
-        return {**super().get_filterset_kwargs(request, queryset, view), "team": getattr(view, "team", None)}
+        return {
+            **super().get_filterset_kwargs(request, queryset, view),
+            "team": getattr(view, "team", None),
+            "scanner": view._scanner_for_url(),
+        }
 
 
 class ReplayObservationFilter(django_filters.FilterSet):
@@ -852,8 +856,11 @@ class ReplayObservationFilter(django_filters.FilterSet):
         model = ReplayObservation
         fields = ["status", "triggered_by", "session_id"]
 
-    def __init__(self, *args: Any, team: Team | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self, *args: Any, team: Team | None = None, scanner: ReplayScanner | None = None, **kwargs: Any
+    ) -> None:
         self._team = team
+        self._scanner = scanner
         super().__init__(*args, **kwargs)
 
     @property
@@ -929,14 +936,9 @@ class ReplayObservationFilter(django_filters.FilterSet):
         tags = [t for t in (t.strip() for t in value.split(",")) if t]
         if not tags:
             return queryset
-        if self._team is None:
-            return queryset.none()
-        # The team's classifiers rather than the queryset's scanners, so resolving spellings reads no observations;
-        # an extra spelling only ever names the same slug.
-        scanners = ReplayScanner.all_origins.filter(team_id=self._team.id, scanner_type=ScannerType.CLASSIFIER).only(
-            "scanner_type", "scanner_config"
-        )
-        return queryset.filter(carries_any_tag_q(tags, fixed_tag_vocabulary(scanners)))
+        # Only the scanner the caller already reached, so a filter result says nothing about other scanners' configs.
+        vocabulary = fixed_tag_vocabulary([self._scanner]) if self._scanner is not None else []
+        return queryset.filter(carries_any_tag_q(tags, vocabulary))
 
     def _filter_theme(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
@@ -1170,7 +1172,11 @@ class ReplayObservationViewSet(
         if not any(self.request.query_params.get(key) for key in ReplayObservationFilter.base_filters):
             return self._unfiltered_neighbors(observation, siblings)
         filterset = ReplayObservationFilter(
-            self.request.query_params, queryset=siblings, request=self.request, team=self.team
+            self.request.query_params,
+            queryset=siblings,
+            request=self.request,
+            team=self.team,
+            scanner=observation.scanner,
         )
         if not filterset.is_valid():
             # Same 400 the list endpoint gives for the identical bad query string.
