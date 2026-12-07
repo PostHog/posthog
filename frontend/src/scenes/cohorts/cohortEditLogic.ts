@@ -93,6 +93,7 @@ import { personsLogic } from 'products/persons/frontend/logics/personsLogic'
 
 import type { UserBasicType } from '../../types'
 import type { PreflightStatus } from '../../types'
+import type { TeamPublicType } from '../../types'
 
 export type CohortLogicProps = {
     id?: CohortType['id']
@@ -129,7 +130,7 @@ const inferStaticCohortMode = (cohort: CohortType): StaticCohortMode =>
 export interface cohortEditLogicValues {
     preflight: PreflightStatus | null // preflightLogic
     currentProjectId: number | string // teamLogic
-    currentTeam: TeamType | null // teamLogic
+    currentTeam: TeamPublicType | TeamType | null // teamLogic
     activeTab: CohortEditTab
     canRemovePersonFromCohort: boolean | undefined
     cohort: CohortType
@@ -582,7 +583,10 @@ export interface cohortEditLogicMeta {
         csvMaxBytes: (preflight: PreflightStatus | null) => number
         hasAddUsersMenu: (cohort: CohortType, staticCohortMode: StaticCohortMode) => boolean
         isCalculatingOrPending: (cohort: CohortType, isPendingCalculation: boolean) => boolean
-        realtimeSwitchAction: (cohort: CohortType, currentTeam: TeamType | null) => CohortRealtimeSwitchAction | null
+        realtimeSwitchAction: (
+            cohort: CohortType,
+            currentTeam: TeamPublicType | TeamType | null
+        ) => CohortRealtimeSwitchAction | null
     }
 }
 
@@ -930,7 +934,7 @@ export const cohortEditLogic = kea<cohortEditLogicType>([
         ],
         realtimeSwitchAction: [
             (s) => [s.cohort, s.currentTeam],
-            (cohort: CohortType, currentTeam: TeamType | null): CohortRealtimeSwitchAction | null => {
+            (cohort: CohortType, currentTeam: TeamPublicType | TeamType | null): CohortRealtimeSwitchAction | null => {
                 switch (cohort.realtime?.state) {
                     case 'off':
                         return canTurnOnRealtime(cohort.realtime) ? 'turn_on' : null
