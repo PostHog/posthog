@@ -392,13 +392,18 @@ def test_experiment_completed_lookup_stores_both_dates(team, redis_servers, comm
             ],
             [("busy", 12, [{"height_percent": 100}])],
         ),
-        (RuntimeError("ClickHouse is down"), [("quiet", None, []), ("busy", None, [])]),
+        (RuntimeError("ClickHouse is down"), None),
         ([], None),
     ],
 )
 def test_generate_error_issue_lookup_takes_new_issues_from_error_tracking(
-    error_tracking_result, expected, team, redis_servers, common_input, digest
-):
+    error_tracking_result: list[dict[str, Any]] | Exception,
+    expected: list[tuple[str, int, list[dict[str, int]]]] | None,
+    team: Team,
+    redis_servers: Any,
+    common_input: CommonInput,
+    digest: Digest,
+) -> None:
     create_issue(
         team_id=team.id, name="TypeError", description="quiet", created_at=digest.period_end - timedelta(hours=1)
     )

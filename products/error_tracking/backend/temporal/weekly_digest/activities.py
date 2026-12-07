@@ -205,10 +205,6 @@ def _send_org_digest(inputs: SendOrgDigestInputs, attempt: int) -> SendOrgDigest
     for team_id in needed_team_ids:
         try:
             data = weekly_digest.build_team_digest_data(all_org_teams[team_id], daily_rows_by_team.get(team_id))
-        except weekly_digest.WeeklyDigestIssueStateError:
-            logger.exception("et_weekly_digest.team_build_failed", team_id=team_id, org_id=org_id)
-            failed_team_ids.append(team_id)
-            continue
         except Exception:
             if not unfiltered_fallback:
                 logger.exception("et_weekly_digest.team_build_failed", team_id=team_id, org_id=org_id)

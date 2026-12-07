@@ -535,17 +535,18 @@ def _generate_error_issue_lookup(input: GenerateDigestDataBatchInput) -> None:
 
     # The Postgres lookup only finds the teams worth a ClickHouse query. Their issues then come from
     # the error tracking digest, so both emails rank and count new issues the same way. A team whose
-    # query fails keeps the Postgres issues without counts, which the email renders without a chart.
+    # query fails must not retain the shortlist, which has not passed the test-account filters.
     # execute_hogql_query reads several team columns, so load the teams in full.
     for team in Team.objects.filter(id__in=issues_by_team.keys()).order_by("id"):
         try:
             counted_issues = ErrorIssueList.model_validate(_query_new_issues_for_team(team))
         except Exception as e:
             logger.warning(
-                f"Failed to count error issue occurrences for team {team.id}, skipping counts...",
+                f"Failed to count error issue occurrences for team {team.id}, skipping error issues...",
                 error=str(e),
                 team_id=team.id,
             )
+            del issues_by_team[team.id]
             continue
         if counted_issues.root:
             issues_by_team[team.id] = counted_issues

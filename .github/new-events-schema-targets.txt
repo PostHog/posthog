@@ -159,3 +159,5 @@ products/web_analytics/backend/test/test_eval_seeders.py
 products/web_analytics/backend/test/test_heatmaps_api.py
 products/web_analytics/backend/test/test_weekly_digest.py
 products/web_analytics/backend/test/test_weekly_digest_activities.py
+
+posthog/temporal/tests/weekly_digest/test_activities.py

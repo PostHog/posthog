@@ -1,22 +1,21 @@
+import time
 import datetime
 from typing import Any
 
 from django.conf import settings
+from django.db import DEFAULT_DB_ALIAS
 from django.utils import timezone
 
 import structlog
 
 from posthog.schema import HogQLFilters
 
-from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.schema.error_tracking_recent_issue_state import RECENT_ISSUE_STATE_HOGQL_CONTEXT_KEY
-
 from posthog.clickhouse.query_tagging import tag_queries
 from posthog.models import Team
 from posthog.schema_enums import ProductKey
 
 from products.error_tracking.backend.facade.contracts import SOURCE_MAPS_DOCS_URL, CrashFreeSummary, ExceptionSummary
-from products.error_tracking.backend.hogql_queries.issue_state_overlay import load_recent_issue_states
+from products.error_tracking.backend.models import ErrorTrackingIssue
 
 logger = structlog.get_logger(__name__)
 
@@ -24,6 +23,8 @@ logger = structlog.get_logger(__name__)
 # join when test-account filters include person properties) legitimately run past 60s. Matches
 # the error_tracking ClickHouse profile's execution ceiling — keep the two in sync.
 DIGEST_MAX_EXECUTION_TIME_SECONDS = 120
+DIGEST_ISSUE_PAGE_SIZE = 100
+DIGEST_MAX_ISSUE_PAGES = 10
 
 
 class WeeklyDigestIssueStateError(Exception):
@@ -285,14 +286,12 @@ def get_daily_exception_counts(team: Team, daily_rows: list | None = None) -> li
 
 
 def _query_issue_rows(team: Team, filter_test_accounts: bool = True) -> list:
-    """Ranked ``(issue_id, occurrence_count, daily_counts, is_new)`` rows for the last 7 days.
+    """Rank issue candidates using filtered events and current Postgres status.
 
-    ``LIMIT 5 BY is_new`` (≤10 rows) feeds both the top-issues and new-issues sections: the overall
-    top 5 is always a subset of the per-group union. ``issue_id`` and ``issue_first_seen`` come
-    from the fingerprint issue state table, so merged issues are attributed and dated like the error
-    tracking UI. Newness is computed in-query — embedding issue ids would make the rendered SQL grow
-    with issue cardinality (ClickHouse caps query text at 1 MiB).
+    Each page contains both new and older issues. Five active issues per group are enough
+    to select both digest lists. Stop when both groups are complete or the query budget expires.
     """
+    from posthog.hogql import ast
     from posthog.hogql.constants import HogQLGlobalSettings
     from posthog.hogql.query import execute_hogql_query
 
@@ -300,67 +299,87 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True) -> list:
     from posthog.clickhouse.workload import Workload
 
     tag_queries(product=ProductKey.ERROR_TRACKING, team_id=team.pk, name="weekly_digest:issue_rows")
-
-    context = HogQLContext(team_id=team.pk, team=team, enable_select_queries=True)
+    active_rows: dict[int, list] = {0: [], 1: []}
+    complete = {0: False, 1: False}
+    deadline = time.monotonic() + DIGEST_MAX_EXECUTION_TIME_SECONDS
     try:
-        recent_issue_states = load_recent_issue_states(team.pk, status_only=True, require_complete=True)
-    except Exception as error:
-        raise WeeklyDigestIssueStateError from error
-    context.data_to_ingest[RECENT_ISSUE_STATE_HOGQL_CONTEXT_KEY] = [
-        state.as_external_table_row() for state in recent_issue_states
-    ]
-
-    response = execute_hogql_query(
-        query="""
-            SELECT
-                issue_id,
-                sum(day_count) AS occurrence_count,
-                arrayMap(x -> tupleElement(x, 2), arraySort(x -> tupleElement(x, 1), groupArray(tuple(day, day_count)))) AS daily_counts,
-                if(min(first_seen) >= toStartOfDay(now()) - INTERVAL 7 DAY, 1, 0) AS is_new
-            FROM (
-                SELECT
-                    e.issue_id AS issue_id,
-                    toDate(e.timestamp) AS day,
-                    count() AS day_count,
-                    min(e.issue_first_seen) AS first_seen
-                FROM events AS e
-                LEFT JOIN posthog.error_tracking_recent_issue_state AS recent_state
-                    ON e.issue_id = recent_state.issue_id
-                WHERE e.event = '$exception'
-                AND e.timestamp >= toStartOfDay(now()) - INTERVAL 7 DAY
-                AND e.timestamp < toStartOfDay(now())
-                AND isNotNull(e.issue_id)
-                AND if(recent_state.is_present, recent_state.issue_status, e.issue_status) = 'active'
-                AND {filters}
-                GROUP BY e.issue_id, day
+        for page in range(DIGEST_MAX_ISSUE_PAGES):
+            remaining = int(deadline - time.monotonic())
+            if remaining <= 0:
+                raise TimeoutError("Weekly digest issue query deadline exceeded")
+            response = execute_hogql_query(
+                query="""
+                    SELECT
+                        issue_id,
+                        sum(day_count) AS occurrence_count,
+                        arrayMap(x -> tupleElement(x, 2), arraySort(x -> tupleElement(x, 1), groupArray(tuple(day, day_count)))) AS daily_counts,
+                        if(min(first_seen) >= toStartOfDay(now()) - INTERVAL 7 DAY, 1, 0) AS is_new
+                    FROM (
+                        SELECT
+                            issue_id,
+                            toDate(timestamp) AS day,
+                            count() AS day_count,
+                            min(issue_first_seen) AS first_seen
+                        FROM events
+                        WHERE event = '$exception'
+                        AND timestamp >= toStartOfDay(now()) - INTERVAL 7 DAY
+                        AND timestamp < toStartOfDay(now())
+                        AND isNotNull(issue_id)
+                        AND {filters}
+                        GROUP BY issue_id, day
+                    )
+                    GROUP BY issue_id
+                    ORDER BY occurrence_count DESC, issue_id DESC
+                    LIMIT {page_size} OFFSET {offset} BY is_new
+                    LIMIT {max_rows}
+                """,
+                team=team,
+                placeholders={
+                    "page_size": ast.Constant(value=DIGEST_ISSUE_PAGE_SIZE),
+                    "offset": ast.Constant(value=page * DIGEST_ISSUE_PAGE_SIZE),
+                    "max_rows": ast.Constant(value=2 * DIGEST_ISSUE_PAGE_SIZE),
+                },
+                filters=HogQLFilters(filterTestAccounts=filter_test_accounts),
+                workload=Workload.OFFLINE,
+                ch_user=ClickHouseUser.ERROR_TRACKING,
+                settings=HogQLGlobalSettings(max_execution_time=remaining),
             )
-            GROUP BY issue_id
-            ORDER BY occurrence_count DESC
-            LIMIT 5 BY is_new
-            LIMIT 10
-        """,
-        team=team,
-        context=context,
-        filters=HogQLFilters(filterTestAccounts=filter_test_accounts),
-        # Weekly batch job: Celery pinned this to the offline cluster process-wide, Temporal does not.
-        workload=Workload.OFFLINE,
-        ch_user=ClickHouseUser.ERROR_TRACKING,
-        settings=HogQLGlobalSettings(max_execution_time=DIGEST_MAX_EXECUTION_TIME_SECONDS),
-    )
-    return response.results or []
+            rows = response.results or []
+            active_ids = {
+                str(issue_id)
+                for issue_id in ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS)
+                .filter(team=team, id__in=[row[0] for row in rows], status=ErrorTrackingIssue.Status.ACTIVE)
+                .values_list("id", flat=True)
+            }
+            for group in (0, 1):
+                if complete[group]:
+                    continue
+                group_rows = [row for row in rows if row[3] == group]
+                active_rows[group].extend(row for row in group_rows if str(row[0]) in active_ids)
+                active_rows[group] = active_rows[group][:5]
+                complete[group] = len(active_rows[group]) == 5 or len(group_rows) < DIGEST_ISSUE_PAGE_SIZE
+            if all(complete.values()):
+                return active_rows[0] + active_rows[1]
+    except Exception as error:
+        raise WeeklyDigestIssueStateError("Weekly digest issue query failed") from error
+    raise WeeklyDigestIssueStateError("Weekly digest issue query page limit exceeded")
 
 
 def _issues_payload(issue_rows: list, team: Team) -> list[dict]:
     """Top 5 of the given ranked rows, hydrated with issue names from Postgres."""
-    from products.error_tracking.backend.models import ErrorTrackingIssue
-
-    ranked = sorted(issue_rows, key=lambda row: row[1], reverse=True)[:5]
+    ranked = sorted(issue_rows, key=lambda row: row[1], reverse=True)
     if not ranked:
         return []
 
     ranked = [(issue_id, occurrence_count, daily_counts) for issue_id, occurrence_count, daily_counts, _ in ranked]
     issue_ids = [row[0] for row in ranked]
-    issues_by_id = {str(issue.id): issue for issue in ErrorTrackingIssue.objects.filter(team=team, id__in=issue_ids)}
+    issues_by_id = {
+        str(issue.id): issue
+        for issue in ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS).filter(
+            team=team, id__in=issue_ids, status=ErrorTrackingIssue.Status.ACTIVE
+        )
+    }
+    ranked = [row for row in ranked if str(row[0]) in issues_by_id][:5]
     return _build_issues_list(ranked, issues_by_id, team)
 
 
@@ -471,14 +490,19 @@ def build_team_digest_data(
     # import the helper at call time so this module doesn't pull the task graph.
     from posthog.tasks.email_utils import compute_week_over_week_change  # noqa: PLC0415
 
-    # Two bounded ClickHouse passes + crash-free: three queries per team instead of five.
     if daily_rows is None:
         daily_rows = query_daily_rows(team, filter_test_accounts)
     counts = get_exception_summary_for_team(team, daily_rows)
     if counts is None or counts.exception_count == 0:
         return None
 
-    issue_rows = _query_issue_rows(team, filter_test_accounts)
+    issue_lists_unavailable = False
+    try:
+        issue_rows = _query_issue_rows(team, filter_test_accounts)
+    except WeeklyDigestIssueStateError:
+        logger.exception("et_weekly_digest.issue_lists_unavailable", team_id=team.pk)
+        issue_rows = []
+        issue_lists_unavailable = True
 
     return {
         "team": team,
@@ -487,6 +511,7 @@ def build_team_digest_data(
             counts.exception_count, counts.prev_exception_count, higher_is_better=False
         ),
         "ingestion_failure_count": counts.ingestion_failure_count,
+        "issue_lists_unavailable": issue_lists_unavailable,
         "top_issues": get_top_issues_for_team(team, issue_rows),
         "new_issues": get_new_issues_for_team(team, issue_rows),
         "daily_counts": get_daily_exception_counts(team, daily_rows),

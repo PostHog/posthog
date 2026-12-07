@@ -6,15 +6,10 @@ from uuid import uuid4
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, _create_person, flush_persons_and_events
 from unittest.mock import patch
 
-from django.db import connection
-from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.hogql.database.schema.error_tracking_recent_issue_state import RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME
-
-from posthog.clickhouse.client import sync_execute
 from posthog.models import Team, User
 from posthog.models.organization import Organization
 from posthog.models.utils import uuid7
@@ -272,7 +267,7 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
                 mock_time.time.return_value = time.time() + 10
                 sync_issues_to_clickhouse(issue_ids=list(active_ids), team_id=self.team.pk)
             ErrorTrackingIssue.objects.filter(team=self.team, id__in=active_ids).update(
-                status=ErrorTrackingIssue.Status.ACTIVE, state_updated_at=timezone.now()
+                status=ErrorTrackingIssue.Status.ACTIVE, state_updated_at=timezone.now() - timedelta(minutes=2)
             )
         inactive_ids = []
         inactive_statuses = [
@@ -284,7 +279,7 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
                 self._create_exception_event(issue_id=issue.id)
             ErrorTrackingIssue.objects.filter(id=issue.id).update(
                 status=inactive_statuses[i % len(inactive_statuses)],
-                state_updated_at=timezone.now() if recent_changes else None,
+                state_updated_at=timezone.now() - timedelta(minutes=2) if recent_changes else None,
             )
             inactive_ids.append(issue.id)
         if not recent_changes:
@@ -293,26 +288,10 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
                 sync_issues_to_clickhouse(issue_ids=inactive_ids, team_id=self.team.pk)
         flush_persons_and_events()
 
-        with (
-            CaptureQueriesContext(connection) as postgres_queries,
-            patch("posthog.hogql.query.sync_execute", wraps=sync_execute) as clickhouse_execute,
-        ):
+        with patch("products.error_tracking.backend.weekly_digest.DIGEST_ISSUE_PAGE_SIZE", 3, create=True):
             result = get_issues(self.team)
         assert len(result) == min(5, active_count)
         assert all(str(issue["id"]) in active_ids for issue in result)
-        external_table = next(
-            table
-            for table in clickhouse_execute.call_args.kwargs["external_tables"]
-            if table["name"] == RECENT_ISSUE_STATE_EXTERNAL_TABLE_NAME
-        )
-        status_fields = {"team_id", "issue_id", "issue_status", "is_present"}
-        assert {name for name, _ in external_table["structure"]} == status_fields
-        assert all(len(row) == len(status_fields) for row in external_table["data"])
-        overlay_sql = next(
-            query["sql"] for query in postgres_queries.captured_queries if '"state_updated_at" >=' in query["sql"]
-        )
-        selected_columns = overlay_sql.partition(" FROM ")[0]
-        assert all(field not in selected_columns for field in ("description", "severity", "name", "assignment"))
 
     def test_get_new_issues_for_team(self):
         new_issue = self._create_issue(name="NewBug")
@@ -529,8 +508,13 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
 
         assert sum(d["count"] for d in result) == 1
 
-    def test_get_top_issues_filters_internal_users(self):
-        self._set_internal_user_filter()
+    @parameterized.expand([("person", False), ("qualified_hogql", True)])
+    def test_get_top_issues_filters_internal_users(self, _name: str, qualified_hogql: bool) -> None:
+        if qualified_hogql:
+            self.team.test_account_filters = [{"type": "hogql", "key": "events.distinct_id != 'internal_user'"}]
+            self.team.save()
+        else:
+            self._set_internal_user_filter()
         issue = self._create_issue()
         self._create_person_with_email("regular_user", "user@external.com")
         self._create_person_with_email("internal_user", "bot@internal.com")
@@ -544,8 +528,13 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
         assert len(result) == 1
         assert result[0]["occurrence_count"] == 1
 
-    def test_get_new_issues_filters_internal_users(self):
-        self._set_internal_user_filter()
+    @parameterized.expand([("person", False), ("qualified_hogql", True)])
+    def test_get_new_issues_filters_internal_users(self, _name: str, qualified_hogql: bool) -> None:
+        if qualified_hogql:
+            self.team.test_account_filters = [{"type": "hogql", "key": "events.distinct_id != 'internal_user'"}]
+            self.team.save()
+        else:
+            self._set_internal_user_filter()
         issue = self._create_issue()
         self._create_person_with_email("regular_user", "user@external.com")
         self._create_person_with_email("internal_user", "bot@internal.com")

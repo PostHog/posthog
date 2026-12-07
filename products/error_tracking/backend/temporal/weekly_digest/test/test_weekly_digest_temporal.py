@@ -425,10 +425,11 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
             ("before_last_two_attempts_no_fallback", _MAX_ATTEMPTS - 2, 0, "filters"),
             ("second_to_last_attempt_falls_back", _MAX_ATTEMPTS - 1, 1, "filters"),
             ("final_attempt_falls_back", _MAX_ATTEMPTS, 1, "filters"),
-            ("second_to_last_attempt_read_failure", _MAX_ATTEMPTS - 1, 0, "read"),
-            ("final_attempt_read_failure", _MAX_ATTEMPTS, 0, "read"),
-            ("second_to_last_attempt_overflow", _MAX_ATTEMPTS - 1, 0, "overflow"),
-            ("final_attempt_overflow", _MAX_ATTEMPTS, 0, "overflow"),
+            ("second_to_last_attempt_read_failure", _MAX_ATTEMPTS - 1, 1, "read"),
+            ("final_attempt_read_failure", _MAX_ATTEMPTS, 1, "read"),
+            ("second_to_last_attempt_overflow", _MAX_ATTEMPTS - 1, 1, "overflow"),
+            ("final_attempt_overflow", _MAX_ATTEMPTS, 1, "overflow"),
+            ("candidate_limit", _MAX_ATTEMPTS - 1, 1, "candidate_limit"),
         ]
     )
     def test_test_account_filter_fallback_depends_on_failure_source(
@@ -445,7 +446,21 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
             else []
         )
         self.team.save()
-        _create_event(distinct_id="user_a", event="$exception", team=self.team, properties={}, timestamp=_days_ago(1))
+        properties = {}
+        if failure_source in {"read", "candidate_limit"}:
+            issue = ErrorTrackingIssue.objects.create(
+                team=self.team,
+                status=ErrorTrackingIssue.Status.RESOLVED
+                if failure_source == "candidate_limit"
+                else ErrorTrackingIssue.Status.ACTIVE,
+            )
+            fingerprint = str(uuid4())
+            ErrorTrackingIssueFingerprintV2.objects.create(team=self.team, issue=issue, fingerprint=fingerprint)
+            sync_issues_to_clickhouse(issue_ids=[issue.id], team_id=self.team.pk)
+            properties = {"$exception_issue_id": str(issue.id), "$exception_fingerprint": fingerprint}
+        _create_event(
+            distinct_id="user_a", event="$exception", team=self.team, properties=properties, timestamp=_days_ago(1)
+        )
         flush_persons_and_events()
 
         self.user.partial_notification_settings = {
@@ -470,7 +485,14 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
             if failure_source == "read"
             else nullcontext()
         )
-        with patch(_WEBHOOK_POST) as mock_post, read_failure:
+        candidate_limit = (
+            patch.multiple(
+                "products.error_tracking.backend.weekly_digest", DIGEST_MAX_ISSUE_PAGES=1, DIGEST_ISSUE_PAGE_SIZE=1
+            )
+            if failure_source == "candidate_limit"
+            else nullcontext()
+        )
+        with patch(_WEBHOOK_POST) as mock_post, read_failure, candidate_limit:
             if expected_sends:
                 result = self._run(attempt=attempt)
                 assert result == SendOrgDigestResult(sent=1, teams_built=1)
@@ -481,7 +503,8 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
         assert mock_post.call_count == expected_sends
         if expected_sends:
             section = mock_post.call_args.kwargs["json"]["digest"]["project_sections"][0]
-            assert section["test_account_filters_skipped"] is True
+            assert section["test_account_filters_skipped"] is (failure_source == "filters")
+            assert section["issue_lists_unavailable"] is (failure_source in {"read", "candidate_limit"})
             assert section["exception_count"] == "1"
 
     def test_first_time_user_auto_select_survives_broken_filter_team(self):
