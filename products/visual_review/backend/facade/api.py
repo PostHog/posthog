@@ -58,6 +58,7 @@ from ..logic import (
     thumbnails,
     toleration,
 )
+from ..models import Run
 from . import contracts
 from .enums import (
     ActorType,
@@ -395,12 +396,12 @@ def _can_finalize(run, head, review: review_decisions.RunReview) -> bool:
 
 
 def _to_run(
-    run,
+    run: Run,
     user_basic_infos: dict[int, contracts.UserBasicInfo] | None = None,
     unresolved: int | None = None,
     stale_approval_identifiers: list[str] | None = None,
     progress: review_decisions.RunProgress | None = None,
-    head=None,
+    head: Run | None = None,
     can_finalize: bool = False,
 ) -> contracts.Run:
     approved_by = (user_basic_infos or {}).get(run.approved_by_id) if run.approved_by_id else None
