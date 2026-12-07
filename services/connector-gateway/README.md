@@ -35,7 +35,10 @@ The worker checks each call in this order:
 
 Then a forkserver runs the call in a new child process (see [Process layout](#process-layout)).
 
-A failure before the handler runs returns an error with `retry_safe: true`.
+A call that no process started fails with gRPC `UNAVAILABLE` and the detail `<kind>: <message>`, so the router retries it on another worker.
+That covers `busy` (no free call slot), `draining`, and a forkserver that cannot start a child.
+pyarrow has no error for `RESOURCE_EXHAUSTED`, and the router reads only the gRPC status to decide on a retry.
+Any other failure before the handler runs returns an error with `retry_safe: true`.
 A failure in the handler returns `source_error` (the handler raised `ActionFailed`) or `internal` (any other exception), with `retry_safe: false`.
 A child that goes over a limit, crashes or runs past the deadline returns the error kinds in [Limits](#limits).
 The worker never logs a request body, a response body or a config value.
@@ -112,7 +115,7 @@ A call whose caller went away gets `timeout` with the message "the caller cancel
 ### Draining
 
 1. SIGTERM reaches the Flight process. `tini` forwards it.
-2. `/_readiness` returns 503, and new calls get `draining`.
+2. `/_readiness` returns 503, and new calls fail with gRPC `UNAVAILABLE` (`draining: ...`).
 3. The calls in flight finish, or the forkserver kills them at their deadline. The worker waits up to `CONNECTOR_GATEWAY_DRAIN_SECONDS`.
 4. The Flight process sends SIGTERM to each forkserver. A forkserver stops taking calls, waits for its children, and exits.
 5. The Flight process exits with 0.
@@ -163,7 +166,7 @@ python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://12
 | `CONNECTOR_GATEWAY_FLIGHT_PORT`              | `8815`          | The Flight server's port                                                                                |
 | `CONNECTOR_GATEWAY_HTTP_HOST`                | `0.0.0.0`       | The probe server's bind address                                                                         |
 | `CONNECTOR_GATEWAY_HTTP_PORT`                | `8001`          | The probe server's port                                                                                 |
-| `CONNECTOR_GATEWAY_CAPACITY`                 | `4`             | Calls that run at the same time. A call over the limit gets `busy`.                                     |
+| `CONNECTOR_GATEWAY_CAPACITY`                 | `4`             | Calls that run at the same time. A call over the limit fails with gRPC `UNAVAILABLE` (`busy: ...`).     |
 | `CONNECTOR_GATEWAY_DRAIN_SECONDS`            | `60`            | How long the worker waits for calls in flight after SIGTERM. The default is the longest action timeout. |
 | `CONNECTOR_GATEWAY_ISOLATION`                | `forkserver`    | `forkserver` runs each call in a child process. `inline` runs it in the Flight process.                 |
 | `CONNECTOR_GATEWAY_FORKSERVERS`              | `1`             | Forkserver processes. Each one loads Django and every source.                                           |

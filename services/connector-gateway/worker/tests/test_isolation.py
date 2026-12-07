@@ -26,7 +26,8 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
 )
 
 from ..actions import Deadline
-from ..dispatch import ForkserverDispatcher, InlineDispatcher
+from ..dispatch import CallBounced, ForkserverDispatcher, InlineDispatcher
+from ..framing import EVENT_EXIT, ExitReason, encode_message
 from ..isolation import ForkserverConfig, ForkserverProcess, StartupError
 from .conftest import ACTION, JWT_KEY, build_request, call_headers
 from .handlers import REGISTRY as HANDLERS
@@ -154,6 +155,41 @@ def test_cancelled_call_kills_the_child(dispatcher: ForkserverDispatcher, tmp_pa
     wait_until(lambda: _gone(pid), message=f"child {pid} is still alive")
 
 
+def _fake_forkserver(socket_path: Path, reason: ExitReason) -> threading.Thread:
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(socket_path))
+    listener.listen(1)
+
+    def answer() -> None:
+        with listener, listener.accept()[0] as connection:
+            connection.recv(1024 * 1024)
+            connection.sendall(encode_message({"event": EVENT_EXIT, "reason": str(reason), "detail": "EAGAIN"}))
+
+    thread = threading.Thread(target=answer, daemon=True)
+    thread.start()
+    return thread
+
+
+@pytest.mark.parametrize(
+    "reason, detail",
+    [
+        (ExitReason.DRAINING, "draining: the forkserver is shutting down"),
+        (ExitReason.FORK_FAILED, "internal: the worker could not start a process for the call: EAGAIN"),
+        (None, "internal: the worker could not reach its forkserver"),
+    ],
+    ids=["forkserver draining", "fork failed", "forkserver unreachable"],
+)
+def test_call_that_no_child_started_bounces(tmp_path: Path, reason: ExitReason | None, detail: str) -> None:
+    socket_path = tmp_path / "forkserver.sock"
+    if reason is not None:
+        _fake_forkserver(socket_path, reason)
+
+    with pytest.raises(CallBounced) as bounced:
+        _run(ForkserverDispatcher([str(socket_path)], [ACTION]), "ok")
+
+    assert bounced.value.detail.startswith(detail)
+
+
 def test_forkserver_with_a_thread_refuses_to_start(tmp_path: Path) -> None:
     process = ForkserverProcess.launch(
         ForkserverConfig(
@@ -248,7 +284,8 @@ def test_sigterm_drains_the_call_in_flight_and_exits_zero(tmp_path: Path) -> Non
 
         worker.send_signal(signal.SIGTERM)
         wait_until(lambda: _readiness(http_port) == 503, message="the worker never started to drain")
-        refused = _call(client, {"behaviour": "ok"})
+        with pytest.raises(flight.FlightUnavailableError, match="^draining: "):
+            _call(client, {"behaviour": "ok"})
         release_file.touch()
         caller.join(timeout=10)
         exit_code = worker.wait(timeout=30)
@@ -257,7 +294,5 @@ def test_sigterm_drains_the_call_in_flight_and_exits_zero(tmp_path: Path) -> Non
         if worker.poll() is None:
             worker.kill()
 
-    assert refused.error is not None
-    assert (refused.error.kind, refused.error.retry_safe) == (GatewayErrorKind.DRAINING, True)
     assert [response.result for response in in_flight] == [{"released": True}]
     assert exit_code == 0

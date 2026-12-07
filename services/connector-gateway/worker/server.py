@@ -1,8 +1,10 @@
 """The connector gateway worker's Arrow Flight server.
 
 Each call is a Flight DoAction. The action type is the `ConnectorAction`, the body is an encoded
-`ActionRequest`, and the one result is an encoded `ActionResponse`. Every failure, a refused call included,
-is an `ActionResponse` with a `GatewayError`, so the caller always gets a typed error.
+`ActionRequest`, and the one result is an encoded `ActionResponse`. A failure is an `ActionResponse` with a
+`GatewayError`, so the caller gets a typed error. The exception is a call that no process started (the worker is
+busy or draining): it fails with gRPC UNAVAILABLE and the detail `<kind>: <message>`, so the router retries it on
+another worker.
 
 Run it with `python -m worker.server`, with `services/connector-gateway` and the repo root on `PYTHONPATH`.
 """
@@ -46,7 +48,14 @@ from products.warehouse_sources.backend.facade.connector_gateway import (
 
 from . import metrics
 from .actions import Deadline
-from .dispatch import Dispatcher, ForkserverDispatcher, InlineDispatcher, encode_or_internal, error_response
+from .dispatch import (
+    CallBounced,
+    Dispatcher,
+    ForkserverDispatcher,
+    InlineDispatcher,
+    encode_or_internal,
+    error_response,
+)
 from .isolation import FORKSERVER_MODULE, ForkserverConfig, ForkserverProcess, load_actions_registry
 from .probes import ProbeServer
 from .settings import WorkerSettings
@@ -145,6 +154,9 @@ class ConnectorGatewayServer(flight.FlightServerBase):
         labels = _CallLabels(action=_action_label(action.type))
         try:
             response = self._handle(context, action, started, labels)
+        except CallBounced as bounced:
+            self._record(labels, str(bounced.kind), started)
+            raise flight.FlightUnavailableError(bounced.detail)
         except _Rejected as rejection:
             response = rejection.response(_elapsed_ms(started))
         except Exception as error:
@@ -170,7 +182,7 @@ class ConnectorGatewayServer(flight.FlightServerBase):
                 f"the request is {action.body.size} bytes, the limit is {MAX_REQUEST_BYTES}",
             )
         if self._state.draining:
-            raise _Rejected(GatewayErrorKind.DRAINING, "the worker is shutting down", expected=True)
+            raise CallBounced(GatewayErrorKind.DRAINING, "the worker is shutting down")
 
         middleware: _HeadersMiddleware = context.get_middleware(_MIDDLEWARE_KEY)
         body = action.body.to_pybytes()
@@ -204,7 +216,7 @@ class ConnectorGatewayServer(flight.FlightServerBase):
     def _dispatch(self, request: ActionRequest, deadline: Deadline) -> ActionResponse:
         if not self._state.try_acquire():
             metrics.BUSY_TOTAL.inc()
-            raise _Rejected(GatewayErrorKind.BUSY, "every call slot of the worker is in use", expected=True)
+            raise CallBounced(GatewayErrorKind.BUSY, "every call slot of the worker is in use")
         metrics.IN_FLIGHT.inc()
         try:
             return self._dispatcher.dispatch(request, deadline)

@@ -47,13 +47,33 @@ logger = structlog.get_logger(__name__)
 DJANGO_SETTINGS_MODULE = "posthog.settings.connector_gateway"
 
 
+class CallBounced(Exception):
+    """No process started work on the call, so another worker can take it.
+
+    The server answers it with gRPC UNAVAILABLE, the status the router retries on another worker. Every other
+    failure is an `ActionResponse`.
+    """
+
+    def __init__(self, kind: GatewayErrorKind, message: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+    @property
+    def detail(self) -> str:
+        return f"{self.kind}: {self.message}"
+
+
 class Dispatcher(Protocol):
     def actions(self) -> Sequence[ConnectorAction]:
         """The actions this dispatcher can run. The server refuses any other action before dispatch."""
         ...
 
     def dispatch(self, request: ActionRequest, deadline: Deadline) -> ActionResponse:
-        """Run one request and return its response. Never raise: map every failure to an error response."""
+        """Run one request and return its response.
+
+        Raise `CallBounced` for a call that no process started. Map every other failure to an error response.
+        """
         ...
 
 
@@ -238,6 +258,8 @@ class ForkserverDispatcher:
                 duration_ms=_elapsed_ms(started),
             )
         except _ForkserverFailed as failure:
+            if failure.retry_safe:
+                raise CallBounced(GatewayErrorKind.INTERNAL, failure.message) from failure
             logger.warning(
                 "connector_gateway_forkserver_call_failed", action=str(request.action), error=failure.message
             )
@@ -347,21 +369,9 @@ def _reply_response(request: ActionRequest, reply: Message, duration_ms: int) ->
                 duration_ms=duration_ms,
             )
         case ExitReason.DRAINING:
-            return error_response(
-                GatewayErrorKind.DRAINING,
-                "the worker is shutting down",
-                retry_safe=True,
-                expected=True,
-                duration_ms=duration_ms,
-            )
+            raise CallBounced(GatewayErrorKind.DRAINING, "the forkserver is shutting down")
         case ExitReason.FORK_FAILED:
-            return error_response(
-                GatewayErrorKind.INTERNAL,
-                f"the worker could not start a process for the call: {detail}",
-                retry_safe=True,
-                expected=False,
-                duration_ms=duration_ms,
-            )
+            raise CallBounced(GatewayErrorKind.INTERNAL, f"the worker could not start a process for the call: {detail}")
         case _:
             return error_response(
                 GatewayErrorKind.INTERNAL,

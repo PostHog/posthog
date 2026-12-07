@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from prometheus_client import REGISTRY
+from pyarrow import flight
 
 from products.warehouse_sources.backend.facade.connector_gateway import (
     CONTRACT_VERSION,
@@ -264,18 +265,17 @@ def test_deadline_seconds_rejects(header: str, kind: GatewayErrorKind) -> None:
     assert rejected.value.kind == kind
 
 
-def test_draining_worker_refuses_calls(gateway: Gateway, handled: list[ActionRequest]) -> None:
+def test_draining_worker_bounces_calls_as_unavailable(gateway: Gateway, handled: list[ActionRequest]) -> None:
     gateway.state.begin_drain()
 
-    response = gateway.call_request(build_request())
+    # gRPC UNAVAILABLE is the status the router retries on another worker.
+    with pytest.raises(flight.FlightUnavailableError, match="^draining: "):
+        gateway.call_request(build_request())
 
-    assert response.error is not None
-    assert response.error.kind == GatewayErrorKind.DRAINING
-    assert response.error.retry_safe
     assert handled == []
 
 
-def test_call_over_capacity_is_busy() -> None:
+def test_call_over_capacity_bounces_as_busy() -> None:
     entered = threading.Event()
     release = threading.Event()
 
@@ -293,15 +293,13 @@ def test_call_over_capacity_is_busy() -> None:
         assert entered.wait(timeout=10)
         assert _sample("connector_gateway_in_flight") >= 1
 
-        second = gateway.call_request(replace(build_request(), request_id="req-2"))
+        with pytest.raises(flight.FlightUnavailableError, match="^busy: "):
+            gateway.call_request(replace(build_request(), request_id="req-2"))
     finally:
         release.set()
         thread.join(timeout=10)
         gateway.server.shutdown()
 
-    assert second.error is not None
-    assert second.error.kind == GatewayErrorKind.BUSY
-    assert second.error.retry_safe
     assert _sample("connector_gateway_busy_total") == busy_before + 1
     assert first[0].ok
     assert gateway.state.in_flight == 0
