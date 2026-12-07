@@ -100,12 +100,15 @@ describe('StepABTestExperiment', () => {
         ).toBeTruthy()
     })
 
-    it('runs the queries the way Experiments does while its synchronous queries are off', async () => {
+    it('runs the queries the way Experiments does while its synchronous queries are off, keeping metrics out of telemetry', async () => {
         jest.mocked(performQuery).mockResolvedValue({} as never)
 
         render(<StepABTestExperiment experimentId={8} />)
 
         await waitFor(() => expect(performQuery).toHaveBeenCalled())
-        expect(jest.mocked(performQuery).mock.calls.map((call) => call[2])).toEqual(['async', 'async'])
+        expect(jest.mocked(performQuery).mock.calls.map((call) => [call[1], call[2]])).toEqual([
+            [{ queryTelemetry: 'metadata' }, 'async'],
+            [{ queryTelemetry: 'metadata' }, 'async'],
+        ])
     })
 })

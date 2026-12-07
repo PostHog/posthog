@@ -398,10 +398,13 @@ def published_ab_test_configs(actions: list) -> dict[str, dict]:
 
 def _arm_actions(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any], index: int) -> list:
     by_id = {action.get("id"): action for action in actions}
+    edges_from: dict[Any, list[dict[str, Any]]] = {}
+    for edge in edges:
+        edges_from.setdefault(edge.get("from"), []).append(edge)
     queue = [
         edge.get("to")
-        for edge in edges
-        if edge.get("from") == step.get("id") and edge.get("type") == "branch" and edge.get("index") == index
+        for edge in edges_from.get(step.get("id"), [])
+        if edge.get("type") == "branch" and edge.get("index") == index
     ]
     seen = {step.get("id")}
     while queue:
@@ -409,7 +412,7 @@ def _arm_actions(actions: list[dict[str, Any]], edges: list[dict[str, Any]], ste
         if action_id in seen or action_id not in by_id:
             continue
         seen.add(action_id)
-        queue += [edge.get("to") for edge in edges if edge.get("from") == action_id]
+        queue += [edge.get("to") for edge in edges_from.get(action_id, [])]
     return [by_id[action_id] for action_id in seen if action_id != step.get("id") and action_id in by_id]
 
 
@@ -426,7 +429,9 @@ def _tracks_clicks(email: dict[str, Any]) -> bool:
 def _refuse_holdout_sends(arm_actions: list[dict[str, Any]], step: dict[str, Any]) -> None:
     if any(_SENDS.match(action.get("type") or "") for action in arm_actions):
         raise serializers.ValidationError(
-            {"actions": f"The holdout arm of '{step['id']}' sends messages. A holdout sends nothing, so remove them."}
+            {
+                "actions": f"The holdout arm of '{step.get('name') or step['id']}' sends messages. A holdout sends nothing, so remove them."
+            }
         )
 
 
@@ -439,12 +444,14 @@ def _refuse_untracked_clicks(actions: list[dict[str, Any]], edges: list[dict[str
     ]
     if not emails:
         raise serializers.ValidationError(
-            {"actions": f"'{step['id']}' measures link clicks, so one of its arms needs an email."}
+            {"actions": f"'{step.get('name') or step['id']}' measures link clicks, so one of its arms needs an email."}
         )
     # The PostHog test sender adds no click tracking.
     if any(action.get("type") == SANDBOX_EMAIL_ACTION_TYPE or not _tracks_clicks(action) for action in emails):
         raise serializers.ValidationError(
-            {"actions": f"An email in an arm of '{step['id']}' has click tracking off. Turn it on to start the test."}
+            {
+                "actions": f"An email in an arm of '{step.get('name') or step['id']}' has click tracking off. Turn it on to start the test."
+            }
         )
 
 
