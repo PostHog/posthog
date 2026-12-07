@@ -466,6 +466,13 @@ describe('RequestStateResolver MCP client contexts', () => {
             exposures: ['card'],
         },
         {
+            caller: 'Cursor on a read-only connection in the text arm',
+            variant: 'text',
+            props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor', readOnly: true },
+            listed: false,
+            exposures: [],
+        },
+        {
             caller: 'Codex through the ChatGPT app in the text arm',
             variant: 'text',
             props: { clientUserAgent: 'openai-mcp/1.0.0 (Codex)', mcpClientName: 'openai-mcp' },

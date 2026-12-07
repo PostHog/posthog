@@ -92,7 +92,8 @@ type GetStartedCaller = Pick<
 >
 
 // The experiment measures signups through the Claude connector and through coding agents that can run the setup
-// prompt, so every other client stays out of every arm. A connection that narrows its tool list gets no extra tool.
+// prompt, so every other client stays out of every arm. A connection that narrows its tool list gets no extra tool, and
+// a read-only connection gets no setup steps, because the steps change files and project settings.
 function isExperimentCaller(caller: GetStartedCaller): boolean {
     const { requestContext } = caller
     return (
@@ -103,6 +104,7 @@ function isExperimentCaller(caller: GetStartedCaller): boolean {
         resolveScopePreset(caller.apiKeyScopes) === MCP_SCOPE_PRESET.USER &&
         (caller.clientProfile.isAnthropicConnector() || caller.clientProfile.shellAccess() === 'yes') &&
         !caller.clientProfile.isArtifactRuntime() &&
+        !requestContext.readOnly &&
         !requestContext.tools?.length &&
         !requestContext.features?.length &&
         !requestContext.excludeTools?.includes(GET_STARTED_TOOL_NAME) &&
