@@ -11,7 +11,7 @@ import posthoganalytics
 from clickhouse_driver.errors import ServerException
 from temporalio.exceptions import CancelledError
 
-from posthog.schema import TrendsQuery
+from posthog.schema import AlertCondition, InsightThreshold, TrendsAlertConfig, TrendsQuery
 
 from posthog.hogql.constants import HogQLGlobalSettings
 
@@ -80,7 +80,6 @@ class ShadowComparison:
     freshly_built: bool = False
     features: tuple[str, ...] = ()
     decision_changed: bool | None = None
-    live_breached: bool | None = None
     decision_unknown: str | None = None
     as_served_buckets: int | None = None
     as_served_split_bucket: bool | None = None
@@ -239,9 +238,9 @@ class RequestedComparison:
         if self.alert_kind != "threshold" or self.alert.threshold is None:
             return None
         return PrecomputeComparisonThreshold(
-            config=self.alert.config or {},
-            condition=self.alert.condition,
-            configuration=self.alert.threshold.configuration,
+            config=TrendsAlertConfig.model_validate(self.alert.config).model_dump(mode="json"),
+            condition=AlertCondition.model_validate(self.alert.condition).model_dump(mode="json"),
+            configuration=InsightThreshold.model_validate(self.alert.threshold.configuration).model_dump(mode="json"),
             evaluation_delay_intervals=self.alert.evaluation_delay_intervals,
         )
 
@@ -356,9 +355,7 @@ def _with_decision(
     except Exception as err:
         _capture(err, team.pk, request.alert_id)
         return replace(comparison, decision_unknown=type(err).__name__)
-    return replace(
-        comparison, decision_changed=decision_changed, live_breached=live.breached if decision_changed else None
-    )
+    return replace(comparison, decision_changed=decision_changed)
 
 
 def _split_without_stored_value(
@@ -515,7 +512,6 @@ def _record(
                 "not_served_reason": not_served_reason,
                 "partly_served": partly_served,
                 "decision_changed": comparison.decision_changed,
-                "live_breached": comparison.live_breached,
                 "decision_unknown": comparison.decision_unknown,
                 "as_served_buckets": comparison.as_served_buckets,
                 "as_served_split_bucket": comparison.as_served_split_bucket,
