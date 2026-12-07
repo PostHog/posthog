@@ -51,6 +51,7 @@ export type CyclotronV2JobInit = z.infer<typeof CyclotronV2JobInitSchema>
 export type CyclotronV2IdempotentJobInit = {
     job: CyclotronV2JobInit & { id: string }
     fingerprint: string
+    alsoMatches?: string[]
     reply?: Record<string, unknown>
 }
 

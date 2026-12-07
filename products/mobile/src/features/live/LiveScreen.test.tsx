@@ -6,6 +6,9 @@ import { useTabHeaderStore } from '@/features/tabs/tabHeaderStore'
 import { EMPTY_LIVE_SNAPSHOT } from '@/model/live'
 import { DEFAULT_LIVE_TRAFFIC_FILTERS } from '@/model/liveTrafficFilters'
 
+import { adaptiveLayout } from '@/ui/adaptiveLayout'
+import * as appLayout from '@/ui/useAppLayout'
+
 import type { LiveFeed } from './hooks'
 import { LiveScreen } from './LiveScreen'
 import { useLivePreference } from './livePreference'
@@ -82,6 +85,22 @@ function screen(chrome: 'tab' | 'stack' = 'tab'): ReactElement {
 }
 
 describe('LiveScreen', () => {
+    test.each([
+        [390, ['live-mobile-metrics', 'live-map', 'live-activity', 'live-events']],
+        [960, ['live-activity', 'live-events', 'live-mobile-metrics', 'live-map']],
+    ] as const)('orders Live cards for a %i-point screen', (width, expectedOrder) => {
+        const layout = jest.spyOn(appLayout, 'useAppLayout').mockReturnValue(adaptiveLayout(width, 650, 0, 0))
+        try {
+            mockFeed = feed()
+            mockFeed.snapshot.profile = { kind: 'mixed' }
+            const view = render(screen())
+            const cards = view.getAllByTestId(/^(live-mobile-metrics|live-map|live-activity|live-events)$/)
+            expect(cards.map((card) => card.props.testID)).toEqual(expectedOrder)
+        } finally {
+            layout.mockRestore()
+        }
+    })
+
     test('edits platform and traffic filters together, cancels edits and clears from an empty result', () => {
         mockFeed = { ...feed(), state: 'quiet' }
         const view = render(screen())

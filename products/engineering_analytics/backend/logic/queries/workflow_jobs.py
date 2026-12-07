@@ -7,7 +7,12 @@ from typing import Any
 
 from posthog.hogql import ast
 
-from products.engineering_analytics.backend.facade.contracts import CIEngine, WorkflowJob, WorkflowJobStep
+from products.engineering_analytics.backend.facade.contracts import (
+    CIEngine,
+    NotFoundError,
+    WorkflowJob,
+    WorkflowJobStep,
+)
 from products.engineering_analytics.backend.logic.cost import (
     billed_elapsed_seconds,
     estimate_job_cost_usd,
@@ -57,7 +62,7 @@ def query_workflow_jobs(
     jobs_source = curated.jobs_source(include_steps=True, scoped=True)
     if jobs_source is None:
         return []
-    # Without an engine, the runs read is also what rejects a run id that two engines share.
+    # The runs read also rejects an unknown run and, without an engine, a run id that two engines share.
     latest_attempt = (
         _latest_run_attempt(curated=curated, run_id=run_id, ci_engine=ci_engine)
         if run_attempt is None or ci_engine is None
@@ -162,11 +167,11 @@ def _latest_run_attempt(*, curated: CuratedGitHubSource, run_id: int, ci_engine:
     rows = response.results or []
     if ci_engine is not None:
         rows = [row for row in rows if row[0] == ci_engine]
+    if not rows:
+        raise NotFoundError("Workflow run not found")
     if len(rows) > 1:
         raise ValueError("Ambiguous run_id; specify ci_engine.")
-    if not rows or rows[0][1] is None:
-        return None
-    return int(rows[0][1])
+    return None if rows[0][1] is None else int(rows[0][1])
 
 
 def _to_job(row: tuple[Any, ...]) -> WorkflowJob:

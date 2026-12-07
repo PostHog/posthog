@@ -25,7 +25,7 @@ from products.error_tracking.backend.facade.contracts import IssueTagColor
 from products.error_tracking.backend.logic import team_flags
 from products.error_tracking.backend.logic.issue_tags import registry, writer
 from products.error_tracking.backend.logic.issue_tags.registry import (
-    ISSUE_TAG_DEFINITIONS,
+    MAX_JEV_RULES_PER_TEAM,
     IssueTagDefinition,
     JevTaggerConfig,
 )
@@ -62,14 +62,19 @@ BLOCKS_CHECKOUT = IssueTagDefinition(
 )
 
 
-class TestIssueTagRegistry(SimpleTestCase):
-    def test_every_jev_tag_fits_one_jev_request(self) -> None:
-        jev_questions = sum(
-            isinstance(tagger, JevTaggerConfig) for definition in ISSUE_TAG_DEFINITIONS for tagger in definition.taggers
-        )
+MANUAL_LABEL_CREATED: dict[str, object] = {
+    "type": "ErrorTrackingIssue",
+    "action": "created",
+    "field": "tag",
+    "before": None,
+    "after": {"key": "blocks_checkout", "value": True, "source": "manual"},
+}
 
+
+class TestIssueTagRegistry(SimpleTestCase):
+    def test_the_jev_rules_of_one_team_fit_one_jev_request(self) -> None:
         # One slot stays free for the severity question, so the tag request and the severity request can merge.
-        assert jev_questions + 1 <= MAX_QUESTIONS_PER_REQUEST
+        assert MAX_JEV_RULES_PER_TEAM + 1 <= MAX_QUESTIONS_PER_REQUEST
 
     def test_tag_colors_match_the_query_schema(self) -> None:
         # Issue list results are validated against the query schema, so a color it lacks fails the issue list.
@@ -94,14 +99,14 @@ class TestIssueTagStorage(BaseTest):
 class TestSetIssueTag(BaseTest):
     @parameterized.expand(
         [
-            ("manual_replaces_jev", Source.JEV, Source.MANUAL, None, True, 2),
+            ("manual_replaces_jev", Source.JEV, Source.MANUAL, None, True, 1),
             ("jev_keeps_manual", Source.MANUAL, Source.JEV, None, False, 1),
-            ("jev_replaces_jev", Source.JEV, Source.JEV, None, True, 2),
-            ("new_tagger_replaces_jev", Source.JEV, NEW_TAGGER, None, True, 2),
-            ("jev_keeps_new_tagger", NEW_TAGGER, Source.JEV, None, False, 1),
+            ("jev_replaces_jev", Source.JEV, Source.JEV, None, True, 0),
+            ("new_tagger_replaces_jev", Source.JEV, NEW_TAGGER, None, True, 0),
+            ("jev_keeps_new_tagger", NEW_TAGGER, Source.JEV, None, False, 0),
             ("new_tagger_keeps_manual", Source.MANUAL, NEW_TAGGER, None, False, 1),
-            ("manual_confirms_jev", Source.JEV, Source.MANUAL, True, True, 2),
-            ("manual_overrules_jev", Source.JEV, Source.MANUAL, False, True, 2),
+            ("manual_confirms_jev", Source.JEV, Source.MANUAL, True, True, 1),
+            ("manual_overrules_jev", Source.JEV, Source.MANUAL, False, True, 1),
         ]
     )
     def test_an_answer_replaces_only_sources_that_rank_no_higher(
@@ -140,8 +145,8 @@ class TestSetIssueTag(BaseTest):
         self, _name: str, question_version: int, expected_statements: list[str], expected_produces: int
     ) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
-        answer = self._answer(Source.JEV, value=True)
-        set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, answer, Source.JEV)
+        answer = self._answer(Source.MANUAL, value=True)
+        set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, answer, Source.MANUAL)
         repeat = dataclasses.replace(answer, question_version=question_version)
         produced: list[dict[str, object]] = []
 
@@ -150,7 +155,7 @@ class TestSetIssueTag(BaseTest):
             self.captureOnCommitCallbacks(execute=True),
             CaptureQueriesContext(connection) as queries,
         ):
-            stored = set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, repeat, Source.JEV)
+            stored = set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, repeat, Source.MANUAL)
 
         tag_statements = [
             query["sql"].split()[0]
@@ -205,33 +210,31 @@ class TestSetIssueTag(BaseTest):
             patch.object(ActivityLog.objects, "create", side_effect=IntegrityError("write timed out")),
             self.assertRaises(IntegrityError),
         ):
-            set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, self._answer(Source.JEV, value=True), Source.JEV)
+            set_issue_tag(
+                self.team.id, issue.id, BLOCKS_CHECKOUT, self._answer(Source.MANUAL, value=True), Source.MANUAL
+            )
 
         assert not ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=issue).exists()
 
-    def test_logs_each_change_on_the_issue_with_the_person_for_a_manual_answer(self) -> None:
+    def test_logs_only_the_answers_of_a_person_and_never_the_tagger_answer_they_replace(self) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team, name="TypeError: cart is undefined")
 
-        set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, self._answer(Source.JEV, value=False), Source.JEV)
-        set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, self._answer(Source.MANUAL, value=True), Source.MANUAL)
+        set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, self._answer(Source.JEV, value=True), Source.JEV)
+        for value in (False, True):
+            set_issue_tag(
+                self.team.id, issue.id, BLOCKS_CHECKOUT, self._answer(Source.MANUAL, value=value), Source.MANUAL
+            )
 
-        changes_by_user = dict(_issue_activity(issue).values_list("user_id", "detail__changes"))
-        jev_answer = {"key": "blocks_checkout", "value": False, "source": "jev"}
-        manual_answer = {"key": "blocks_checkout", "value": True, "source": "manual"}
-        assert changes_by_user == {
-            None: [
-                {"type": "ErrorTrackingIssue", "action": "created", "field": "tag", "before": None, "after": jev_answer}
-            ],
-            self.user.id: [
-                {
-                    "type": "ErrorTrackingIssue",
-                    "action": "changed",
-                    "field": "tag",
-                    "before": jev_answer,
-                    "after": manual_answer,
-                }
-            ],
-        }
+        removal = {"key": "blocks_checkout", "value": False, "source": "manual"}
+        label = {"key": "blocks_checkout", "value": True, "source": "manual"}
+        entries = list(_issue_activity(issue).values_list("user_id", "detail__changes"))
+        assert {user_id for user_id, _ in entries} == {self.user.id}
+        assert sorted(
+            (change for _, changes in entries for change in changes), key=lambda change: change["action"]
+        ) == [
+            {"type": "ErrorTrackingIssue", "action": "changed", "field": "tag", "before": removal, "after": label},
+            {"type": "ErrorTrackingIssue", "action": "created", "field": "tag", "before": None, "after": removal},
+        ]
 
     def test_a_child_environment_issue_keeps_one_answer_across_writes(self) -> None:
         child = Team.objects.create(
@@ -255,34 +258,44 @@ class TestSetIssueTag(BaseTest):
 class TestCarryIssueTagsOnMerge(BaseTest):
     @parameterized.expand(
         [
-            ("tagger_label_moves", None, [(Source.JEV, True)], (Source.JEV, True)),
-            ("manual_removal_on_target_stays", (Source.MANUAL, False), [(Source.JEV, True)], (Source.MANUAL, False)),
-            ("manual_removal_on_source_is_not_carried", None, [(Source.MANUAL, False)], None),
+            ("tagger_label_moves", None, [(Source.JEV, True)], (Source.JEV, True), 0),
+            ("manual_removal_on_target_stays", (Source.MANUAL, False), [(Source.JEV, True)], (Source.MANUAL, False), 0),
+            ("manual_removal_on_source_is_not_carried", None, [(Source.MANUAL, False)], None, 0),
             (
                 "removal_on_one_source_does_not_hide_a_label_on_another",
                 None,
                 [(Source.MANUAL, False), (Source.JEV, True)],
                 (Source.JEV, True),
+                0,
             ),
-            ("manual_label_replaces_tagger_label", (Source.JEV, True), [(Source.MANUAL, True)], (Source.MANUAL, True)),
-            ("tagger_label_replaces_tagger_no", (Source.JEV, False), [(Source.JEV, True)], (Source.JEV, True)),
+            (
+                "manual_label_replaces_tagger_label",
+                (Source.JEV, True),
+                [(Source.MANUAL, True)],
+                (Source.MANUAL, True),
+                1,
+            ),
+            ("tagger_label_replaces_tagger_no", (Source.JEV, False), [(Source.JEV, True)], (Source.JEV, True), 0),
             (
                 "tagger_label_already_on_target_is_left_alone",
                 (Source.JEV, True),
                 [(Source.JEV, True)],
                 (Source.JEV, True),
+                0,
             ),
             (
                 "manual_label_on_a_later_source_replaces_tagger_label",
                 None,
                 [(Source.JEV, True), (Source.MANUAL, True)],
                 (Source.MANUAL, True),
+                1,
             ),
             (
                 "tagger_label_on_a_later_source_does_not_replace_manual_label",
                 None,
                 [(Source.MANUAL, True), (Source.JEV, True)],
                 (Source.MANUAL, True),
+                1,
             ),
         ]
     )
@@ -292,6 +305,7 @@ class TestCarryIssueTagsOnMerge(BaseTest):
         on_target: tuple[ErrorTrackingIssueTag.Source, bool] | None,
         on_sources: list[tuple[ErrorTrackingIssueTag.Source, bool]],
         expected: tuple[ErrorTrackingIssueTag.Source, bool] | None,
+        logs: int,
     ) -> None:
         target = ErrorTrackingIssue.objects.create(team=self.team)
         if on_target is not None:
@@ -303,28 +317,16 @@ class TestCarryIssueTagsOnMerge(BaseTest):
         target.merge([source.id for source in sources])
 
         assert self._target_answer(target) == expected
-        assert _issue_activity(target).count() == int(expected != on_target)
+        assert _issue_activity(target).count() == logs
 
     @parameterized.expand(
         [
             ("rule_label_from_a_source", None, Source.RULE, []),
-            (
-                "manual_label_over_a_rule_label",
-                Source.RULE,
-                Source.MANUAL,
-                [
-                    {
-                        "type": "ErrorTrackingIssue",
-                        "action": "created",
-                        "field": "tag",
-                        "before": None,
-                        "after": {"key": "blocks_checkout", "value": True, "source": "manual"},
-                    }
-                ],
-            ),
+            ("manual_label_over_a_rule_label", Source.RULE, Source.MANUAL, [MANUAL_LABEL_CREATED]),
+            ("manual_label_over_a_jev_label", Source.JEV, Source.MANUAL, [MANUAL_LABEL_CREATED]),
         ]
     )
-    def test_the_activity_log_holds_no_rule_answer_that_a_merge_carries_or_replaces(
+    def test_the_activity_log_holds_no_tagger_answer_that_a_merge_carries_or_replaces(
         self,
         _name: str,
         on_target: ErrorTrackingIssueTag.Source | None,
@@ -344,31 +346,21 @@ class TestCarryIssueTagsOnMerge(BaseTest):
             change for entry in _issue_activity(target) for change in (entry.detail or {}).get("changes", [])
         ] == logged
 
-    def test_a_carried_label_is_logged_on_the_target_and_reaches_clickhouse(self) -> None:
+    def test_a_carried_label_of_a_person_is_logged_on_the_target_and_reaches_clickhouse(self) -> None:
         target = ErrorTrackingIssue.objects.create(team=self.team, name="TypeError: cart is undefined")
         source = ErrorTrackingIssue.objects.create(team=self.team)
-        self._tag(source, Source.JEV, True)
+        self._tag(source, Source.MANUAL, True)
 
         with self.captureOnCommitCallbacks(execute=True):
             target.merge([source.id])
 
-        assert dict(_issue_activity(target).values_list("user_id", "detail__changes")) == {
-            None: [
-                {
-                    "type": "ErrorTrackingIssue",
-                    "action": "created",
-                    "field": "tag",
-                    "before": None,
-                    "after": {"key": "blocks_checkout", "value": True, "source": "jev"},
-                }
-            ],
-        }
+        assert dict(_issue_activity(target).values_list("user_id", "detail__changes")) == {None: [MANUAL_LABEL_CREATED]}
         assert _latest_clickhouse_answer(target)[0] is True
 
     def test_a_failed_activity_log_write_does_not_undo_the_merge(self) -> None:
         target = ErrorTrackingIssue.objects.create(team=self.team)
         source = ErrorTrackingIssue.objects.create(team=self.team)
-        self._tag(source, Source.JEV, True)
+        self._tag(source, Source.MANUAL, True)
 
         with (
             self.settings(TEST=False, ACTIVITY_LOG_TRANSACTION_MANAGEMENT=True),
@@ -377,7 +369,7 @@ class TestCarryIssueTagsOnMerge(BaseTest):
             outcome = target.merge([source.id])
 
         assert outcome.result == ErrorTrackingIssueMergeResult.MERGED
-        assert self._target_answer(target) == (Source.JEV, True)
+        assert self._target_answer(target) == (Source.MANUAL, True)
 
     def test_carries_a_label_between_issues_of_a_child_environment(self) -> None:
         child = Team.objects.create(

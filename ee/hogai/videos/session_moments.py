@@ -11,20 +11,13 @@ import structlog
 from google.genai import Client
 from google.genai.errors import APIError
 from google.genai.types import Blob, Content, Part, VideoMetadata
-from temporalio.common import RetryPolicy, SearchAttributePair, TypedSearchAttributes, WorkflowIDReusePolicy
 
 from posthog.models.user import User
-from posthog.settings.temporal import TEMPORAL_WORKFLOW_MAX_ATTEMPTS
 from posthog.storage import object_storage
 from posthog.sync import database_sync_to_async
-from posthog.temporal.common.client import async_connect
-from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
-from posthog.temporal.session_replay.rasterize_recording.types import (
-    RASTERIZE_WORKFLOW_TIMEOUT,
-    RasterizeRecordingInputs,
-)
 
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.session_replay.backend.facade.temporal_client import render_exported_recording
 
 from ee.hogai.videos.constants import (
     DEFAULT_VIDEO_UNDERSTANDING_MODEL,
@@ -156,22 +149,11 @@ class SessionMomentsLLMAnalyzer:
                 expires_after=expires_after,
                 is_system=True,
             )
-            # Generate a video through Temporal workflow
-            client = await async_connect()
-            await client.execute_workflow(
-                "rasterize-recording",
-                RasterizeRecordingInputs(exported_asset_id=exported_asset.id),
-                id=f"session-moment-video-export_{self.session_id}_{moment.moment_id}_{uuid.uuid4()}",
-                task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-                retry_policy=RetryPolicy(maximum_attempts=int(TEMPORAL_WORKFLOW_MAX_ATTEMPTS)),
-                id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
-                execution_timeout=RASTERIZE_WORKFLOW_TIMEOUT,
-                search_attributes=TypedSearchAttributes(
-                    search_attributes=[
-                        SearchAttributePair(key=POSTHOG_TEAM_ID_KEY, value=self.team_id),
-                        SearchAttributePair(key=POSTHOG_SESSION_RECORDING_ID_KEY, value=self.session_id),
-                    ]
-                ),
+            await render_exported_recording(
+                exported_asset_id=exported_asset.id,
+                team_id=self.team_id,
+                session_id=self.session_id,
+                workflow_id=f"session-moment-video-export_{self.session_id}_{moment.moment_id}_{uuid.uuid4()}",
             )
             # Return the asset ID for later retrieval
             return exported_asset.id

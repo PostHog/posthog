@@ -16,8 +16,9 @@ across a window boundary (``limit`` at :59:59 plus ``limit`` at :00:00).
 from __future__ import annotations
 
 import time
+import functools
 from hashlib import sha256
-from typing import ClassVar, cast
+from typing import TYPE_CHECKING, ClassVar, cast
 from urllib.parse import urlparse
 
 from django.core.cache import cache
@@ -33,6 +34,7 @@ from rest_framework.views import APIView
 from posthog.api.oauth import cimd
 from posthog.models.oauth import OAuthApplication
 from posthog.rate_limit import IPThrottle
+from posthog.utils import get_trusted_client_ip
 
 from ee.api.agentic_provisioning.analytics import capture_provisioning_event
 from ee.api.agentic_provisioning.constants import (
@@ -43,10 +45,23 @@ from ee.api.agentic_provisioning.constants import (
     CLIENT_REGISTRATION_RATE_LIMIT_MAX,
     CLIENT_REGISTRATION_RATE_LIMIT_PREFIX,
     CLIENT_REGISTRATION_RATE_LIMIT_WINDOW_SECONDS,
+    REGION_PROXY_OUTAGE_RATE_LIMIT,
     REGION_PROXY_RATE_LIMIT,
 )
 
+if TYPE_CHECKING:
+    from django.core.cache.backends.base import BaseCache
+
 logger = structlog.get_logger(__name__)
+
+
+@functools.cache
+def process_forwarding_budget() -> BaseCache:
+    """The forwarding cap counts here when Redis fails, so a Redis outage neither stops a forward to the healthy
+    region nor lifts the cap."""
+    from django.core.cache.backends.locmem import LocMemCache
+
+    return LocMemCache("agentic-region-proxy-forwarding", {})
 
 
 def _fixed_window_count(cache_key: str, window_seconds: int) -> int:
@@ -88,7 +103,14 @@ class RegionProxyThrottle(IPThrottle):
 
     scope = "agentic_provisioning_region_proxy"
     rate = REGION_PROXY_RATE_LIMIT
+    outage_rate = REGION_PROXY_OUTAGE_RATE_LIMIT
     error_message: ClassVar[str] = "Too many cross-region requests. Try again later."
+
+    def get_cache_key(self, request: Request, view: APIView) -> str:
+        # The left-most X-Forwarded-For entry is the client's own claim unless every proxy hop is trusted, so an
+        # untrusted chain counts against the transport peer instead.
+        ident = get_trusted_client_ip(request) or request.META.get("REMOTE_ADDR", "")
+        return self.cache_format % {"scope": self.scope, "ident": ident}
 
     def allow_http_request(self, request: HttpRequest) -> bool:
         """Count a request from the proxy's ``dispatch``, where DRF's ``Request`` doesn't exist yet.
@@ -96,7 +118,13 @@ class RegionProxyThrottle(IPThrottle):
         The key comes from the IP alone, so the plain Django request carries
         everything this throttle reads, and the view argument goes unused.
         """
-        return self.allow_request(cast(Request, request), cast(APIView, None))
+        try:
+            return self.allow_request(cast(Request, request), cast(APIView, None))
+        except (RedisError, ConnectionInterrupted):
+            logger.warning("provisioning.proxy.forwarding_budget_cache_unavailable")
+            self.cache = process_forwarding_budget()
+            self.num_requests, self.duration = self.parse_rate(self.outage_rate)
+            return self.allow_request(cast(Request, request), cast(APIView, None))
 
 
 class ClientRegistrationThrottle(BaseThrottle):

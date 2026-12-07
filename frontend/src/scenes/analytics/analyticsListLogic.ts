@@ -262,6 +262,13 @@ export interface analyticsListLogicActions {
     folderCreated: () => {
         value: true
     } // todayAnalyticsLogic
+    folderRenamed: (
+        oldPath: string,
+        newPath: string
+    ) => {
+        newPath: string
+        oldPath: string
+    } // todayAnalyticsLogic
     updateUiConfiguration: (
         configuration: UserUIConfiguration,
         successCallback?: (() => void) | undefined,
@@ -466,7 +473,7 @@ export const analyticsListLogic = kea<analyticsListLogicType>([
             analyticsItemActionsLogic,
             ['itemChanged'],
             todayAnalyticsLogic,
-            ['folderCreated'],
+            ['folderCreated', 'folderRenamed'],
             projectTreeDataLogic,
             ['movesSettled', 'deleteSavedItem', 'restoredItems'],
             dashboardsModel,
@@ -986,6 +993,21 @@ export const analyticsListLogic = kea<analyticsListLogicType>([
             tagsSaved: () => actions.loadList(),
             itemChanged: () => actions.loadList(),
             folderCreated: () => actions.loadList(),
+            // A renamed folder has a new path, so a page inside it follows it there.
+            folderRenamed: ({ oldPath, newPath }) => {
+                const folder = values.filters.folder
+                if (folder && isPathUnder(folder, oldPath)) {
+                    const renamed = joinPath([
+                        ...splitPath(newPath),
+                        ...splitPath(folder).slice(splitPath(oldPath).length),
+                    ])
+                    router.actions.replace(
+                        urls.analyticsList(analyticsListUrlParams({ ...values.filters, folder: renamed }))
+                    )
+                    return
+                }
+                actions.loadList()
+            },
             // Drags and folder deletes go through the project tree, which reports here once they land.
             deleteDashboardSuccess: () => actions.loadList(),
             restoreDashboardSuccess: () => actions.loadList(),

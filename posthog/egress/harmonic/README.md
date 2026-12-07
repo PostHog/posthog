@@ -20,6 +20,7 @@ The default reserve ladder applies, and it matters here, because the lanes carry
 - `BATCH`: the Salesforce enrichment sweep, which yields to them.
 
 The client is `ee/billing/salesforce_enrichment/harmonic_client.py`.
+Every caller passes its lane. A call to `harmonic_request` without one gets `NORMAL`, so it can be shed.
 The bulk sweep paces with `pace_seconds_harmonic` and `admission_interval_harmonic` rather than getting denied.
 It keeps up to 24 company lookups in flight while each request draws from the shared budget.
 It paces every request, the `www.` fallback included, at 80% of the `BATCH` share.

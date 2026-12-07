@@ -7,6 +7,7 @@ import { lazyWithRetry } from 'lib/utils/retryImport'
 import { exceptionCardLogic } from '../exceptionCardLogic'
 import { NoTraceNotice } from './NoTraceNotice'
 import { TabSpinner } from './TabSpinner'
+import { TraceNotSampledNotice } from './TraceNotSampledNotice'
 
 // The trace view is large, and most cards never open this tab.
 const TraceEmbed = lazyWithRetry(() =>
@@ -17,10 +18,11 @@ export interface TraceTabProps {
     eventId?: string
     traceId: string | null
     spanId: string | null
+    traceSampled?: boolean
     timestamp?: string
 }
 
-export function TraceTab({ eventId, traceId, spanId, timestamp }: TraceTabProps): JSX.Element {
+export function TraceTab({ eventId, traceId, spanId, traceSampled, timestamp }: TraceTabProps): JSX.Element {
     const { loading } = useValues(exceptionCardLogic)
 
     return (
@@ -29,6 +31,8 @@ export function TraceTab({ eventId, traceId, spanId, timestamp }: TraceTabProps)
                 <TabSpinner />
             ) : !traceId ? (
                 <NoTraceNotice />
+            ) : traceSampled === false ? (
+                <TraceNotSampledNotice />
             ) : (
                 <Suspense fallback={<TabSpinner />}>
                     <TraceEmbed

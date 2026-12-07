@@ -23,6 +23,7 @@ import { insightLogic } from 'scenes/insights/insightLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import { annotationsModel } from '~/models/annotationsModel'
+import type { TrendsFilter } from '~/queries/schema/schema-general'
 import { AnnotationType, DatedAnnotationType, IntervalType } from '~/types'
 
 import { annotationModalLogic, annotationScopeToName } from 'products/annotations/frontend/logics/annotationModalLogic'
@@ -86,12 +87,28 @@ export interface AnnotationsOverlayProps {
      *  collide. Used by compare-against-previous bar charts to show one overlay per period. */
     kind?: string
     annotationsScope?: AnnotationsOverlayLogicProps['annotationsScope']
+    annotationsStyle?: TrendsFilter['annotationsStyle']
 }
 
 interface AnnotationsOverlayCSSProperties extends React.CSSProperties {
     '--annotations-overlay-chart-area-left': `${string}px`
     '--annotations-overlay-chart-area-height': `${string}px`
     '--annotations-overlay-chart-width': `${string}px`
+    '--annotations-overlay-plot-height': `${string}px`
+}
+
+function getReferenceLineClusters(
+    clusters: AnnotationBadgeCluster[],
+    annotationsStyle: AnnotationsOverlayProps['annotationsStyle'],
+    activeDateKey: string | undefined
+): AnnotationBadgeCluster[] {
+    if (annotationsStyle === 'lines') {
+        return clusters
+    }
+    if (annotationsStyle === 'hover') {
+        return clusters.filter((c) => c.date.toISOString() === activeDateKey)
+    }
+    return []
 }
 
 export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
@@ -101,6 +118,7 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
     insightNumericId,
     kind,
     annotationsScope,
+    annotationsStyle,
 }: AnnotationsOverlayProps): JSX.Element {
     const { insightProps } = useValues(insightLogic)
     const { tickIntervalPx, firstTickLeftPx, getDataPointX } = useAnnotationsPositioning(geometry)
@@ -129,7 +147,8 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
         annotationsScope,
     }
     const logic = annotationsOverlayLogic(annotationsOverlayLogicProps)
-    const { activeDate, tickDates, annotationBadgeDataIndices, groupedAnnotations, readOnly } = useValues(logic)
+    const { activeDate, isPopoverShown, tickDates, annotationBadgeDataIndices, groupedAnnotations, readOnly } =
+        useValues(logic)
     const { closePopover, deactivateDate } = useActions(logic)
     const { closeModal } = useActions(annotationModalLogic)
     const { isModalOpen } = useValues(annotationModalLogic)
@@ -192,6 +211,12 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
         return m
     }, [clusters])
 
+    const referenceLineClusters = getReferenceLineClusters(
+        clusters,
+        annotationsStyle,
+        isPopoverShown ? activeDate?.toISOString() : undefined
+    )
+
     const activeBadgeElement = activeDate ? badgeRefs.current.get(activeDate.toISOString()) : undefined
     const activeCluster = activeDate ? clusterByKey.get(activeDate.toISOString()) : undefined
 
@@ -205,10 +230,19 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
                         '--annotations-overlay-chart-area-left': `${chartAreaLeft}px`,
                         '--annotations-overlay-chart-area-height': `${geometry.plotBottom}px`,
                         '--annotations-overlay-chart-width': `${chartWidth}px`,
+                        '--annotations-overlay-plot-height': `${geometry.plotBottom - geometry.plotTop}px`,
                     } as AnnotationsOverlayCSSProperties
                 }
                 ref={overlayRef}
             >
+                {referenceLineClusters.map((cluster) => (
+                    <div
+                        key={`line-${cluster.date.toISOString()}`}
+                        className="AnnotationsReferenceLine"
+                        // eslint-disable-next-line react/forbid-dom-props
+                        style={{ marginLeft: cluster.leftPx }}
+                    />
+                ))}
                 {/* Tick badges are only targets for adding an annotation. */}
                 {(readOnly ? [] : tickDates).map((date, index) => {
                     const leftPx = index * tickIntervalPx + firstTickLeftPx - chartAreaLeft

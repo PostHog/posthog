@@ -194,3 +194,29 @@ class OrganizationWalletUnavailable(Exception):
     def __init__(self, detail: str) -> None:
         super().__init__(detail)
         self.detail = detail
+
+
+@dataclass(frozen=True)
+class ProductPricingRule:
+    kind: str
+    # Basis points on cost when `kind` is "percentage". None for a kind with no rate.
+    rate_bps: int | None
+
+
+@dataclass(frozen=True)
+class ProductUsage:
+    # None for usage the gateway recorded with no product.
+    product: str | None
+    pricing_rule: ProductPricingRule | None
+    # What customers were charged.
+    price_usd: Decimal
+    # The usage at list price.
+    cost_usd: Decimal
+
+
+class ProductUsageUnavailable(Exception):
+    """The report could not be read: the gateway's internal API is not set up in this region, or a call failed."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
