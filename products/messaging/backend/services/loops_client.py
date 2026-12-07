@@ -27,7 +27,7 @@ DEFAULT_TIMEOUT_SECONDS = 30
 
 
 class LoopsAPIError(Exception):
-    def __init__(self, message: str, status_code: int | None = None):
+    def __init__(self, message: str, status_code: int | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
 
@@ -65,7 +65,7 @@ class LoopsClient:
         api_key: str,
         timeout: int = DEFAULT_TIMEOUT_SECONDS,
         max_rate_limit_waits: int = MAX_RATE_LIMIT_WAITS,
-    ):
+    ) -> None:
         self._api_key = api_key
         self._timeout = timeout
         self._max_rate_limit_waits = max_rate_limit_waits
