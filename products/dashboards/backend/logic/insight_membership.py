@@ -109,7 +109,7 @@ def lock_dashboards_with_hidden_tiles_of(insight_ids: Collection[int]) -> None:
 def tile_queries_as_rendered(
     *, team_id: int, dashboard_id: int, insight_ids: Collection[int]
 ) -> list[dict[str, JsonValue]]:
-    from posthog.api.query_access_check import dashboard_tile_query
+    from posthog.api.query_access_check import dashboard_tile_queries
 
     dashboard = (
         Dashboard.objects_including_soft_deleted.select_related("team").filter(team_id=team_id, pk=dashboard_id).first()
@@ -120,10 +120,10 @@ def tile_queries_as_rendered(
         dashboard=dashboard, insight_id__in=list(insight_ids), insight__deleted=False
     ).values_list("insight__query", "filters_overrides")
     return [
-        cast(
-            dict[str, JsonValue],
-            dashboard_tile_query(dashboard.team, query, dashboard.filters, overrides, dashboard.variables),
-        )
+        cast(dict[str, JsonValue], tile_query)
         for query, overrides in rows
         if isinstance(query, dict)
+        for tile_query in dashboard_tile_queries(
+            dashboard.team, query, dashboard.filters, overrides, dashboard.variables
+        )
     ]

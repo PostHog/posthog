@@ -16,7 +16,7 @@ from rest_framework import serializers
 from posthog.hogql.escape_sql import backquote_escape_chars_map
 
 from posthog.api.property_filter_access_gate import table_blocking_property_filters
-from posthog.api.query_access_check import dashboard_tile_query, denied_query_resources
+from posthog.api.query_access_check import dashboard_tile_queries, denied_query_resources
 from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 from posthog.models.sharing_configuration import SharingConfiguration
@@ -134,12 +134,12 @@ def check_can_add_insight_to_dashboard(
     exposure = dashboard_shared_or_subscribed(dashboard)
     if exposure is None:
         return
-    tile_query = (
-        dashboard_tile_query(team, query, dashboard.filters, tile_overrides, dashboard.variables)
+    tile_queries = (
+        dashboard_tile_queries(team, query, dashboard.filters, tile_overrides, dashboard.variables)
         if isinstance(query, dict)
-        else None
+        else []
     )
-    denied_resources = denied_query_resources(user, team, [tile_query]) if tile_query is not None else []
+    denied_resources = denied_query_resources(user, team, tile_queries)
     if table := table_blocking_property_filters(user, team, dashboard_filter_leaves(tile_overrides)):
         denied_resources = sorted({*denied_resources, table})
     if denied_resources:
@@ -168,9 +168,10 @@ def denied_resources_in_dashboard(user: User, team: Team, dashboard: Any) -> lis
     check did not apply."""
     tiles = list(dashboard.tiles.exclude(insight__deleted=True).values_list("insight__query", "filters_overrides"))
     queries = [
-        dashboard_tile_query(team, query, dashboard.filters, overrides, dashboard.variables)
+        tile_query
         for query, overrides in tiles
         if isinstance(query, dict)
+        for tile_query in dashboard_tile_queries(team, query, dashboard.filters, overrides, dashboard.variables)
     ]
     denied_resources = denied_query_resources(user, team, queries)
     leaves = dashboard_filter_leaves(dashboard.filters)

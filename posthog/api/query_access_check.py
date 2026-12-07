@@ -93,3 +93,12 @@ def dashboard_tile_query(
         # Filters that don't apply fail the render too; the filter-leaf check still covers them.
         return query
     return tile_query
+
+
+def dashboard_tile_queries(
+    team: Team, query: dict[str, Any], dashboard_filters: Any, tile_overrides: Any, dashboard_variables: Any
+) -> list[dict[str, Any]]:
+    """The tile's query as rendered, plus the insight's own query. A render that can't apply an
+    override, and a subscription snapshot, both run the insight's own query, so a check must cover it too."""
+    tile_query = dashboard_tile_query(team, query, dashboard_filters, tile_overrides, dashboard_variables)
+    return [tile_query] if tile_query == query else [tile_query, query]
