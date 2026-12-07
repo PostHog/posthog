@@ -1,5 +1,9 @@
 import io
+import os
+import sys
+import signal
 import zipfile
+import subprocess
 
 import pytest
 from posthog.test.base import APIBaseTest
@@ -349,6 +353,16 @@ class TestParseFileSecurity:
     def test_pdf_page_over_resource_limit_rejects_file(self, _name: str, error: Exception) -> None:
         with patch.object(PageObject, "extract_text", side_effect=error):
             assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024) == {"error": ERROR_LIMIT_REACHED}
+
+    def test_child_ends_at_wall_clock_deadline_without_parent_timeout(self) -> None:
+        script = (
+            "import sys, signal; sys.path.insert(0, sys.argv[1]); import file_extract; "
+            "file_extract.CPU_LIMIT_SECONDS = 1; file_extract._limit_own_resources(); signal.pause()"
+        )
+        process = subprocess.run(
+            [sys.executable, "-I", "-c", script, os.path.dirname(file_extract.__file__)], timeout=20, check=False
+        )
+        assert process.returncode == -signal.SIGALRM
 
     def test_unreadable_pdf_reports_exception_type_only(self) -> None:
         with patch.object(file_extract, "PdfReader", side_effect=ValueError("text quoted from the document")):

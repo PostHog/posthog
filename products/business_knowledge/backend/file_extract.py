@@ -4,8 +4,8 @@ Text extraction for uploaded files that runs in a child process.
 pypdf, python-docx and the csv module can spend unbounded CPU time and memory
 on some files, and the web process cannot stop a parser call that it started
 in its own thread. file_parse runs this file as a script with a wall-clock
-timeout, and the script limits its own CPU time and address space before it
-reads the file. The web process buffers everything the script writes, so the
+timeout, and the script limits its own run time, CPU time and address space
+before it reads the file. The web process buffers everything the script writes, so the
 script also caps the size of its output and writes nothing to stderr.
 
 The limits bound what a parse can cost. They do not isolate the parser from
@@ -21,6 +21,7 @@ import io
 import csv
 import sys
 import json
+import signal
 import logging
 import zipfile
 import resource
@@ -208,6 +209,9 @@ _EXTRACTORS: dict[str, Callable[..., ExtractResult]] = {
 
 
 def _limit_own_resources() -> None:
+    # The CPU limit does not count time spent blocked, and the timeout in the web process ends with
+    # that process. SIGALRM ends this one at a wall-clock deadline even when its parent is gone.
+    signal.alarm(CPU_LIMIT_SECONDS)
     # SIGXCPU at the CPU limit writes a core dump unless the core size limit is zero.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))
