@@ -94,6 +94,6 @@ There is no workflow tool to promote or stop a test. Use the experiment tools, a
 - **Don't stop it with `experiment-end` alone.** It ends the experiment but leaves people split between the branches, and the test never ships.
 - **Pause it:** `experiment-pause` sends every new person down control until it resumes, and the hourly check skips it.
 
-After a winner ships, the step keeps routing new people to the winning branch. To tidy the workflow, the user can remove the losing branch later and publish again.
+After a winner ships, the step keeps routing every new person to the winning branch. Leave the step and both branches in place.
 
 When the hourly check finds a winner it can't ship, such as when the experiment needs approval or its creator left the project, it notifies the workflow's creator. Ship it by hand with `experiment-ship-variant` once the user agrees.
