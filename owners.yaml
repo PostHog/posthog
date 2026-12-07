@@ -45,10 +45,10 @@ teams:
     # PostHog Desktop's channel kept the name it was created under.
     team-posthog-desktop:
         slack: '#team-desktop'
-    # The derived '#team-replay' is right; the entry exists only to drop the daily
-    # stamphog digest, which the team reads on the PRs themselves.
+    # The daily stamphog digest is dropped because the team reads it on the PRs themselves.
     team-replay:
         notifications:
+            mcp_tool_health: '#team-replay-bots'
             stamphog: false
     team-managed-warehouse:
         notifications:
