@@ -28,6 +28,7 @@ from ee.api.organization_billing import (
     SelfBuildCostFlagNeed,
     SelfBuildCostProduct,
     SelfBuildCostRequestSerializer,
+    SelfBuildCostThrottle,
 )
 from ee.api.test.base import APILicensedTest
 from ee.billing.grants import BillingEntitlement, EffectiveBillingGrants, entitlements_for
@@ -1260,6 +1261,19 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
             self.assertEqual(
                 jwt.decode(token, options={"verify_signature": False})["org_id"], str(self.organization.id)
             )
+
+    @patch.object(SelfBuildCostThrottle, "rate", "1/minute")
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_estimates_past_the_limit_never_reach_billing(self, mock_get: MagicMock) -> None:
+        mock_get.side_effect = _billing_reads
+
+        first = self.client.post(self._url("self_build_cost/"), {}, format="json")
+        reads = mock_get.call_count
+        second = self.client.post(self._url("self_build_cost/"), {}, format="json")
+
+        self.assertEqual(first.status_code, status.HTTP_200_OK, first.content)
+        self.assertEqual(second.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(mock_get.call_count, reads)
 
     @parameterized.expand(
         [

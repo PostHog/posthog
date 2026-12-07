@@ -27,6 +27,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import SimpleRateThrottle
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -520,6 +521,17 @@ class SelfBuildCostInputSource(models.TextChoices):
     AGENT = "agent", "Passed in the call"
     ORGANIZATION = "organization", "Read from the organization's billing"
     DEFAULT = "default", "Build-vs-buy guide default"
+
+
+class SelfBuildCostThrottle(SimpleRateThrottle):
+    """Each estimate makes three uncached reads from billing, so every caller in one organization shares one
+    budget. Throttles run after the permission checks, so the organization on the view is the caller's own."""
+
+    scope = "billing_self_build_cost"
+    rate = "20/minute"
+
+    def get_cache_key(self, request: Request, view: Any) -> str:
+        return self.cache_format % {"scope": self.scope, "ident": str(view.organization.id)}
 
 
 class SelfBuildCostRequestSerializer(serializers.Serializer):
@@ -1531,7 +1543,12 @@ class OrganizationBillingViewSet(BillingReadViewSet):
         description="Runs PostHog's build-vs-buy cost model on the organization's own usage, bill and price tiers. "
         "It reads only, despite the POST.",
     )
-    @action(methods=["POST"], detail=False, url_path="self_build_cost")
+    @action(
+        methods=["POST"],
+        detail=False,
+        url_path="self_build_cost",
+        throttle_classes=[BillingReadBurstRateThrottle, BillingReadSustainedRateThrottle, SelfBuildCostThrottle],
+    )
     def self_build_cost(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         organization = self.organization
         grants = self._grants(request, organization)
