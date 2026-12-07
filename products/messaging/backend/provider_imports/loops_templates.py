@@ -530,7 +530,10 @@ def _convert(message: Mapping[str, Any], kind: EmailKind) -> ConvertedEmail:
             notes.append("This email's blocks are nested too deeply for PostHog to read. Copy it from Loops by hand.")
         if root is not None:
             style = root.find("Style")
-            body = renderer.blocks(root)
+            try:
+                body = renderer.blocks(root)
+            except _TooLarge:
+                notes.append(TOO_LARGE_NOTE)
     _render_notes(renderer, variables, kind, notes)
     return ConvertedEmail(
         subject=subject,

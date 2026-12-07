@@ -2,7 +2,7 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.messaging.backend.provider_imports.loops_templates import EmailKind, convert_email
+from products.messaging.backend.provider_imports.loops_templates import TOO_LARGE_NOTE, EmailKind, convert_email
 
 
 class TestLmxToLiquid(SimpleTestCase):
@@ -165,3 +165,16 @@ class TestLmxToLiquid(SimpleTestCase):
         )
 
         assert converted.subject == "Tom & Jerry <3 {{ variables.name | default: 'you' }}"
+
+    def test_a_body_too_large_to_convert_keeps_the_subject(self) -> None:
+        converted = convert_email(
+            {
+                "subject": "Your receipt",
+                "lmx": "<Paragraph>" + "{data.big}" * 5000 + "</Paragraph>",
+                "dataVariablesFallbacks": {"big": "a" * 1000},
+            },
+            "transactional",
+        )
+
+        assert (converted.subject, converted.html) == ("Your receipt", "")
+        assert TOO_LARGE_NOTE in converted.notes
