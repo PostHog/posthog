@@ -913,7 +913,7 @@ class TestSQLV2Run(APIBaseTest):
                 "key_narrowed_while_kernel_holds_traces",
                 ["notebook:write", "query:read", "tracing:read"],
                 "narrow_cached",
-                {"tracing"},
+                None,
                 403,
             ),
             ("key_deleted_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "delete", None, 403),
