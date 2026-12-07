@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any
 from posthog.schema import (
     CachedRecordingsQueryResponse,
     DashboardFilter,
+    FilterLogicalOperator,
     RecordingsQuery,
     RecordingsQueryResponse,
     SessionRecordingType,
@@ -156,7 +157,13 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
         if dashboard_filter.date_to:
             self.query.date_to = dashboard_filter.date_to
         if dashboard_filter.properties:
-            self._dashboard_properties = tuple(dashboard_filter.properties)
+            scope = self.query.scope
+            if self.query.operand == FilterLogicalOperator.OR_ and not (scope and scope.saved_filter):
+                # Appended to a match-any list they would widen it instead of narrowing it.
+                self._dashboard_properties = tuple(dashboard_filter.properties)
+            else:
+                # Kept on the query so they survive a caller that applies filters and then rebuilds the runner.
+                self.query.properties = (self.query.properties or []) + dashboard_filter.properties
         self.__dict__.pop("_scoped", None)
 
     def _add_emails(self, results: list[SessionRecordingType]) -> None:
