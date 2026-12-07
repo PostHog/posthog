@@ -70,6 +70,7 @@ FAKE_SECRETS = [
     '{\\"api_key\\": \\"' + "q" * 32 + '\\"}',
     'DB_PASSWORD = "' + "p@ss!w0rd" + '"',
     "Authorization: " + "Basic " + "dXNlcjpwYXNzd29yZA==",
+    "DefaultEndpointsProtocol=https;AccountName=app;AccountKey=" + "s" * 40 + ";",
     "headers: {'Authorization': '" + "Bearer " + "r" * 20 + "'}",
 ]
 
