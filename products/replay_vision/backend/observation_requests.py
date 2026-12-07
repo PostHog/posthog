@@ -46,7 +46,6 @@ from products.replay_vision.backend.scan_outcomes import OBSERVED_OUTCOMES, Scan
 from products.replay_vision.backend.scanner_access import (
     can_read_observation,
     can_read_targeted_experiment,
-    can_scan_with,
     recording_viewer_access,
 )
 from products.replay_vision.backend.scanning import run_inline_scan, scan_existing_scanner
@@ -353,7 +352,9 @@ def _creator_still_allowed(request: ReplayObservationRequest) -> bool:
     if access is None:
         return False
     if request.scanner is not None:
-        return can_scan_with(access, team.id, request.scanner)
+        return access.check_access_level_for_object(request.scanner, "editor") is True and can_read_targeted_experiment(
+            access, team.id, request.scanner
+        )
     return access.check_access_level_for_resource("replay_scanner", required_level="editor")
 
 

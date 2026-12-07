@@ -237,12 +237,6 @@ def can_read_targeted_experiment(access: UserAccessControl, team_id: int, scanne
     return is_experiment_accessible(access, team_id, experiment_id)
 
 
-def can_scan_with(access: UserAccessControl, team_id: int, scanner: ReplayScanner) -> bool:
-    """Whether the caller may start scans with a saved scanner: edit access to it, and to its experiment if it targets one."""
-    editor = access.check_access_level_for_object(scanner, "editor")  # nosemgrep: authorization-through-sdk
-    return bool(editor) and can_read_targeted_experiment(access, team_id, scanner)
-
-
 def scanner_for_reading_observations(team_id: int, scanner_id: "str | uuid.UUID") -> ReplayScanner | None:
     """Resolve one scanner by id for reading its observations. See `scanners_for_reading_observations`."""
     if not is_uuid(str(scanner_id)):
