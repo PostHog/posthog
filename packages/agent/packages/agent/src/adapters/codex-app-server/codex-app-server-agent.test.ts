@@ -2278,6 +2278,11 @@ describe("CodexAppServerAgent", () => {
       "never",
       { type: "readOnly", networkAccess: false },
     ]);
+    const threadStart = stub.requests.find((r) => r.method === "thread/start");
+    expect(
+      (threadStart?.params as { developerInstructions?: string })
+        .developerInstructions ?? "",
+    ).not.toContain("write_stdin");
   });
 
   it("applies a read-only sandboxPolicy + approvalPolicy when the picker is Plan", async () => {
