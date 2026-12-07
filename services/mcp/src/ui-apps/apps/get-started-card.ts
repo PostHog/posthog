@@ -1,3 +1,4 @@
+import type { App } from '@modelcontextprotocol/ext-apps'
 import { ErrorCode } from '@modelcontextprotocol/sdk/types.js'
 
 import type { ShellAccess } from '../../lib/client-detection'
@@ -11,7 +12,7 @@ export interface GetStartedCardData {
     issued_at: string
     shell_access: ShellAccess
     hog_prompt: string
-    hog_setup_message: string
+    hog_setup_message?: string
     github_connect_url: string | null
     snippet: string
     conversation_id: string | null
@@ -49,6 +50,11 @@ export function cardActions(
     const hog: CardAction =
         card.shell_access === 'yes' && canSendMessages && card.hog_setup_message ? 'run_hog_setup' : 'copy_hog_prompt'
     return [hog, ...github, 'copy_snippet']
+}
+
+export async function sendToChat(app: Pick<App, 'sendMessage'> | null, text: string): Promise<boolean> {
+    const result = await app?.sendMessage({ role: 'user', content: [{ type: 'text', text }] }).catch(() => undefined)
+    return result !== undefined && !result.isError
 }
 
 // The window runs from when the server built the card, so a card that a reopened chat shows again does not restart it.

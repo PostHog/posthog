@@ -24,6 +24,7 @@ import {
     firstEventCheckCall,
     FirstEventWatch,
     type GetStartedCardData,
+    sendToChat,
 } from '../apps/get-started-card'
 import { parseToolResultContent } from '../hooks/useToolResult'
 import magnifyingGlassHedgehog from '../images/hedgehogs/magnifying-glass.png?inline'
@@ -161,7 +162,7 @@ export function GetStartedCard({
             shell_access: initial.shell_access,
             has_events: initial.has_events,
             checking: initialCheck.state === 'checking',
-            actions,
+            actions: initialCheck.state === 'received' ? [] : actions,
         })
     }, [track, initial.shell_access, initial.has_events, initialCheck, actions])
 
@@ -245,14 +246,15 @@ export function GetStartedCard({
     const actionButton = (action: CardAction, emphasis: Emphasis): ReactNode => {
         const variant = emphasis === 'lead' ? 'primary' : 'outline'
         const size = emphasis === 'other' ? 'xs' : 'sm'
-        if (action === 'run_hog_setup') {
+        const hogSetupMessage = initial.hog_setup_message
+        if (action === 'run_hog_setup' && hogSetupMessage) {
             return (
                 <ChatButton
                     state={chatSends.run_hog_setup}
                     variant={variant}
                     size={size}
                     icon={<Terminal />}
-                    onClick={() => void sendInChat('run_hog_setup', initial.hog_setup_message)}
+                    onClick={() => void sendInChat('run_hog_setup', hogSetupMessage)}
                 >
                     Ask Claude to run hog setup
                 </ChatButton>
@@ -516,11 +518,6 @@ function useFirstEventWatch({
     }, [app, projectId, conversationId, issuedAt, initialCheck, onFirstEvent, onStop])
 
     return useCallback(() => watchRef.current?.checkAgain(), [])
-}
-
-async function sendToChat(app: App | null, text: string): Promise<boolean> {
-    const result = await app?.sendMessage({ role: 'user', content: [{ type: 'text', text }] }).catch(() => undefined)
-    return result !== undefined && !result.isError
 }
 
 async function checkFirstEvent(app: App, conversationId: string | null): Promise<CheckAnswer> {

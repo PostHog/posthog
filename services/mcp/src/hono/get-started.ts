@@ -51,7 +51,7 @@ const CLOUDS = [
 
 const SETUP_PROMPT = 'Set up PostHog with https://posthog.com/install.sh'
 const EU_SETUP_PROMPT = `${SETUP_PROMPT}. My PostHog account is on the EU cloud.`
-const HOG_SETUP_MESSAGE = 'Run `hog setup` to add PostHog to this app. Use my PostHog project {project_id}{cloud}.'
+const HOG_SETUP_MESSAGE = 'Run `hog setup` to add PostHog to this app. Use my PostHog project {project_id}{cloud_note}.'
 
 const NO_EVENTS = 'PostHog project {project_id} has no events yet.'
 const FIRST_EVENT = 'PostHog project {project_id} received its first event, so event queries can return rows.'
@@ -302,7 +302,7 @@ function hogSetupMessage(project: CachedProject): string {
     const cloud = projectCloud(project)
     return formatPrompt(HOG_SETUP_MESSAGE, {
         project_id: String(project.id),
-        cloud: cloud ? ` on ${cloud.label}` : '',
+        cloud_note: cloud ? ` on ${cloud.label}` : '',
     })
 }
 
