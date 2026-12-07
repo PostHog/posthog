@@ -916,9 +916,12 @@ def _materialize_frame(inputs: FrameMaterializeInputs) -> str:
     manager = QueryStatusManager(inputs.query_id, inputs.team_id)
     team = Team.objects.get(id=inputs.team_id)
     user = User.objects.filter(id=inputs.user_id).first() if inputs.user_id else None
-    key = frame_store.build_frame_key(inputs.team_id, inputs.notebook_short_id, inputs.query_hash)
-
     attempt = activity.info().attempt if activity.in_activity() else 1
+    # A zombie attempt that outlives its deadline keeps writing after a retry has finalized,
+    # so the attempt number is part of the key, not only the query id.
+    key = frame_store.build_frame_key(
+        inputs.team_id, inputs.notebook_short_id, inputs.query_hash, f"{inputs.query_id}-{attempt}"
+    )
     started_at = dt.datetime.now(dt.UTC)
     activity_started = time.perf_counter()
 
@@ -927,7 +930,8 @@ def _materialize_frame(inputs: FrameMaterializeInputs) -> str:
         if status.complete:
             if status.error:
                 raise exceptions.ApplicationError("Materialization already failed", non_retryable=True)
-            return key  # a previous attempt already finished (e.g. retry after a lost ack)
+            # A previous attempt already finished (e.g. retry after a lost ack), so its key is the frame.
+            return str((status.results or {}).get("object_key", key))
         status.pickup_time = started_at
         manager.store_query_status(status)
     except QueryNotFoundError:
@@ -996,9 +1000,6 @@ def _materialize_frame(inputs: FrameMaterializeInputs) -> str:
                         headers_received = time.perf_counter()
                         # A torn stream aborts the multipart upload (upload_fileobj), so no
                         # partial object is ever left behind — nothing to clean up on failure.
-                        # The key is deterministic per (team, notebook, user, query), so we must
-                        # NOT delete it on generic error: that would destroy an object an earlier
-                        # successful run's still-live status/presigned URL points at.
                         relay = _ArrowTailReader(response.raw)
                         # boto3's upload_fileobj duck-types read(); the relay is not a full IO[bytes].
                         object_bytes = frame_store.write_stream(key, cast("IO[bytes]", relay))
@@ -1006,8 +1007,7 @@ def _materialize_frame(inputs: FrameMaterializeInputs) -> str:
                         if relay.tail != _ARROW_STREAM_EOS_MARKER:
                             # ClickHouse failed mid-stream but closed the body cleanly (or an
                             # intermediary truncated it at a batch boundary): the bytes we just
-                            # stored are corrupt and, at a deterministic key, could be served to
-                            # an earlier status's presigned fetch — remove them before failing.
+                            # stored are corrupt, so remove them before failing.
                             with suppress(ObjectStorageError):
                                 frame_store.delete_frame(key)
                             raise MidStreamQueryError("ClickHouse stream ended without the Arrow end-of-stream marker")
@@ -1295,9 +1295,8 @@ def enqueue_frame_materialization(
     The hash folds in `user_id`: the printed SQL applies the enqueuing user's access
     controls, so two differently-permissioned users in one team must NOT share a job or an
     object — otherwise a restricted user could join a privileged user's in-flight job and
-    read rows their own access controls would deny (and their objects would collide on the
-    same key). Scoping the hash by user keeps both the dedup mapping and the object key
-    per-user within the team.
+    read rows their own access controls would deny. Scoping the hash by user keeps the
+    dedup mapping per-user within the team.
     """
     denied = sorted(credential_denied_scopes)
     # A key's denials narrow what the printed SQL reads, so a narrower run must not join a wider one.

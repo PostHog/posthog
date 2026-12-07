@@ -20,24 +20,25 @@ class TestFrameKeys(SimpleTestCase):
     def test_key_is_namespaced_under_the_team_prefix(self):
         # The team prefix is the tenant isolation unit: presign_get's cross-tenant check
         # relies on every built key starting with it.
-        key = frame_store.build_frame_key(42, "nb42abc", "deadbeef01")
-        self.assertEqual(key, "notebooks/frames/team_42/nb42abc/deadbeef01.arrow")
+        key = frame_store.build_frame_key(42, "nb42abc", "deadbeef01", "q1-1")
+        self.assertEqual(key, "notebooks/frames/team_42/nb42abc/deadbeef01/q1-1.arrow")
         self.assertTrue(key.startswith(frame_store.team_prefix(42)))
 
     @parameterized.expand(
         [
-            ("path_traversal", "../team_1", "deadbeef"),
-            ("separator_in_short_id", "a/b", "deadbeef"),
-            ("empty_short_id", "", "deadbeef"),
-            ("separator_in_hash", "nb1", "dead/beef"),
-            ("whitespace", "nb 1", "deadbeef"),
+            ("path_traversal", "../team_1", "deadbeef", "q1-1"),
+            ("separator_in_short_id", "a/b", "deadbeef", "q1-1"),
+            ("empty_short_id", "", "deadbeef", "q1-1"),
+            ("separator_in_hash", "nb1", "dead/beef", "q1-1"),
+            ("whitespace", "nb 1", "deadbeef", "q1-1"),
+            ("separator_in_write_id", "nb1", "deadbeef", "../q1"),
         ]
     )
-    def test_rejects_unsafe_key_segments(self, _name, short_id, query_hash):
+    def test_rejects_unsafe_key_segments(self, _name, short_id, query_hash, write_id):
         # A segment with a path separator could place an object outside the team prefix,
         # defeating the tenant check at presign time.
         with self.assertRaises(frame_store.FrameStoreError):
-            frame_store.build_frame_key(1, short_id, query_hash)
+            frame_store.build_frame_key(1, short_id, query_hash, write_id)
 
     def test_presign_refuses_keys_outside_the_team_prefix(self):
         # Last line of defense: a poisoned stored key must never presign across tenants.
