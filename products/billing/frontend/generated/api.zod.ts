@@ -505,6 +505,15 @@ export const billingSelfBuildCostCreateBodySamplingRateMax = 1
 export const billingSelfBuildCostCreateBodyDropEventsShareMin = 0
 export const billingSelfBuildCostCreateBodyDropEventsShareMax = 0.99
 
+export const billingSelfBuildCostCreateBodyEventsShareReplacedMin = 0.01
+export const billingSelfBuildCostCreateBodyEventsShareReplacedMax = 1
+
+export const billingSelfBuildCostCreateBodyPersonProcessingExtraFteMin = 0
+export const billingSelfBuildCostCreateBodyPersonProcessingExtraFteMax = 100
+
+export const billingSelfBuildCostCreateBodyPersonProcessingExtraBuildMonthsMin = 0
+export const billingSelfBuildCostCreateBodyPersonProcessingExtraBuildMonthsMax = 600
+
 export const BillingSelfBuildCostCreateBody = /* @__PURE__ */ zod
     .object({
         products_replaced: zod
@@ -650,6 +659,36 @@ export const BillingSelfBuildCostCreateBody = /* @__PURE__ */ zod
             .optional()
             .describe(
                 "Share of events the user could stop sending because nobody uses them. Used to price that reduction on the organization's own tiers."
+            ),
+        events_share_replaced: zod
+            .number()
+            .min(billingSelfBuildCostCreateBodyEventsShareReplacedMin)
+            .max(billingSelfBuildCostCreateBodyEventsShareReplacedMax)
+            .optional()
+            .describe(
+                "Share of events the build would take over, between 0.01 and 1, when the user keeps the rest on PostHog. Defaults to 1. The build is sized for that share, and the events left on PostHog are priced on the organization's tiers."
+            ),
+        person_processing: zod
+            .boolean()
+            .optional()
+            .describe(
+                'Whether the build needs person processing: identified users, person properties, and joining anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. True prices identified events at twice the compute and keeps them on the PostHog side. False leaves persons out of both sides.'
+            ),
+        person_processing_extra_fte: zod
+            .number()
+            .min(billingSelfBuildCostCreateBodyPersonProcessingExtraFteMin)
+            .max(billingSelfBuildCostCreateBodyPersonProcessingExtraFteMax)
+            .optional()
+            .describe(
+                "The team's estimate of extra ongoing headcount for person processing. Has no default, so the estimate leaves it out when omitted. Ask the team."
+            ),
+        person_processing_extra_build_months: zod
+            .number()
+            .min(billingSelfBuildCostCreateBodyPersonProcessingExtraBuildMonthsMin)
+            .max(billingSelfBuildCostCreateBodyPersonProcessingExtraBuildMonthsMax)
+            .optional()
+            .describe(
+                "The team's estimate of extra engineer-months to build person processing. Has no default. Ask the team."
             ),
     })
     .describe(

@@ -1427,6 +1427,26 @@ export interface SelfBuildCostRequestApi {
      * @maximum 0.99
      */
     drop_events_share?: number
+    /**
+     * Share of events the build would take over, between 0.01 and 1, when the user keeps the rest on PostHog. Defaults to 1. The build is sized for that share, and the events left on PostHog are priced on the organization's tiers.
+     * @minimum 0.01
+     * @maximum 1
+     */
+    events_share_replaced?: number
+    /** Whether the build needs person processing: identified users, person properties, and joining anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. True prices identified events at twice the compute and keeps them on the PostHog side. False leaves persons out of both sides. */
+    person_processing?: boolean
+    /**
+     * The team's estimate of extra ongoing headcount for person processing. Has no default, so the estimate leaves it out when omitted. Ask the team.
+     * @minimum 0
+     * @maximum 100
+     */
+    person_processing_extra_fte?: number
+    /**
+     * The team's estimate of extra engineer-months to build person processing. Has no default. Ask the team.
+     * @minimum 0
+     * @maximum 600
+     */
+    person_processing_extra_build_months?: number
 }
 
 export interface SelfBuildCostBySalaryApi {
@@ -1505,7 +1525,7 @@ export interface SelfBuildCostBuildApi {
     engineer_cost_per_year_usd: SelfBuildCostBySalaryApi
     /** Engineer-months to build or set up the alternative: the team's figure, or the middle of the guide's range. */
     build_engineer_months: number
-    /** Ongoing full-time engineers, including on-call, that the self-build cost uses: the team's figure, or typical_headcount_for_volume. */
+    /** Ongoing full-time engineers, including on-call, that the self-build cost uses: the team's figure, or typical_headcount_for_volume, plus person_processing_extra_fte when given. */
     maintenance_fte: number
     one_time_usd: SelfBuildCostBySalaryApi
     yearly_usd: SelfBuildCostBySalaryApi
@@ -1526,6 +1546,8 @@ export interface SelfBuildCostPostHogApi {
     total_over_horizon_usd: number
     /** Monthly cost per bill line. */
     lines: SelfBuildCostPostHogApiLines
+    /** What stays on the PostHog bill when only part of the events move, from events_share_replaced. 0 when every event moves. */
+    kept_on_posthog_monthly_usd: number
 }
 
 /**

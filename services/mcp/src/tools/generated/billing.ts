@@ -390,6 +390,18 @@ const billingSelfBuildCostGet = (): ToolBase<
         if (params.drop_events_share !== undefined) {
             body['drop_events_share'] = params.drop_events_share
         }
+        if (params.events_share_replaced !== undefined) {
+            body['events_share_replaced'] = params.events_share_replaced
+        }
+        if (params.person_processing !== undefined) {
+            body['person_processing'] = params.person_processing
+        }
+        if (params.person_processing_extra_fte !== undefined) {
+            body['person_processing_extra_fte'] = params.person_processing_extra_fte
+        }
+        if (params.person_processing_extra_build_months !== undefined) {
+            body['person_processing_extra_build_months'] = params.person_processing_extra_build_months
+        }
         const result = await context.api.request<Schemas.SelfBuildCost>({
             method: 'POST',
             path: `/api/organizations/${encodeURIComponent(String(orgId))}/billing/self_build_cost/`,

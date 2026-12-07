@@ -4,7 +4,10 @@ from typing import Any
 import pytest
 
 from posthog.billing.self_build_cost import (
-    PERSON_PROCESSING_CAVEAT,
+    PERSON_PROCESSING_OFF_CAVEAT,
+    PERSON_PROCESSING_PRICED_CAVEAT,
+    PERSON_PROCESSING_SELF_HOST_CAVEAT,
+    PERSON_PROCESSING_UNPRICED_CAVEAT,
     BySalary,
     Estimate,
     EstimateRequest,
@@ -147,9 +150,8 @@ def test_reductions_reprice_on_the_org_tiers_and_add_up() -> None:
     # Sampling: 100M -> 50M saves 50M x 0.00005 = $2,500 at list. Dropping 20%: 50M -> 40M saves $500.
     assert savings["sampling"] == 2_000
     assert savings["drop_unused_events"] == 400
-    assert savings["person_processing_off"] == 1_600
     assert result.posthog_current.monthly_usd == 9_600
-    assert result.posthog_after_reductions.monthly_usd == 9_600 - 2_000 - 400 - 1_600
+    assert result.posthog_after_reductions.monthly_usd == 9_600 - 2_000 - 400
 
 
 def test_an_existing_billing_limit_is_reported_as_already_applied() -> None:
@@ -175,7 +177,7 @@ def test_missing_inputs_are_filled_and_labelled_by_where_they_came_from() -> Non
     for name in ("option", "engineer_cost_per_year_usd", "maintenance_fte", "infra_monthly_usd"):
         assert sources[name] == "default", name
     assert set(result.defaulted_inputs).isdisjoint(result.agent_supplied_inputs)
-    assert result.org_sourced_inputs == ["products_replaced", "events_per_month"]
+    assert result.org_sourced_inputs == ["products_replaced", "events_per_month", "person_processing"]
     assert "maintenance_fte" in result.summary
 
 
@@ -199,8 +201,71 @@ def test_no_usage_on_the_bill_falls_back_to_the_floor_and_says_so() -> None:
     assert "bill is $5,808 a month short" in result.summary
 
 
-def test_analytics_estimates_always_carry_the_person_processing_caveat() -> None:
-    assert PERSON_PROCESSING_CAVEAT in estimate(EstimateRequest(), _billing()).caveats
+@pytest.mark.parametrize(
+    "billing_kwargs,request_kwargs,infra,posthog_monthly,caveat,staffing",
+    [
+        # No identified events on the bill: anonymous on both sides.
+        ({}, {}, 1_400, 10_000, PERSON_PROCESSING_OFF_CAVEAT, (1, 9)),
+        # 40M of 100M events identified: their compute doubles and the PostHog side keeps the line.
+        ({"identified_amount": "2000"}, {}, 1_960, 12_000, PERSON_PROCESSING_UNPRICED_CAVEAT, (1, 9)),
+        # The user needs no person processing: both sides leave identified events out.
+        (
+            {"identified_amount": "2000"},
+            {"person_processing": False},
+            1_400,
+            10_000,
+            PERSON_PROCESSING_OFF_CAVEAT,
+            (1, 9),
+        ),
+        # The user needs it but the bill shows none: every event is priced as identified.
+        ({}, {"person_processing": True}, 2_800, 10_000, PERSON_PROCESSING_UNPRICED_CAVEAT, (1, 9)),
+        (
+            {"identified_amount": "2000"},
+            {"person_processing_extra_fte": 0.5, "person_processing_extra_build_months": 3},
+            1_960,
+            12_000,
+            PERSON_PROCESSING_PRICED_CAVEAT,
+            (1.5, 12),
+        ),
+        # Self-hosting runs PostHog's own identity merging, so the team's extra headcount does not apply.
+        (
+            {"identified_amount": "2000"},
+            {"option": "self_host", "person_processing_extra_fte": 0.5},
+            1_960,
+            12_000,
+            PERSON_PROCESSING_SELF_HOST_CAVEAT,
+            (0.5, 1.5),
+        ),
+    ],
+)
+def test_person_processing_prices_both_sides_alike(
+    billing_kwargs: dict[str, Any],
+    request_kwargs: dict[str, Any],
+    infra: float,
+    posthog_monthly: float,
+    caveat: str,
+    staffing: tuple[float, float],
+) -> None:
+    result = estimate(EstimateRequest(**request_kwargs), _billing(**billing_kwargs))
+
+    assert _input(result, "infra_monthly_usd").value == pytest.approx(infra)
+    assert result.posthog_current.monthly_usd == posthog_monthly
+    assert caveat in result.caveats
+    assert (result.self_build.maintenance_fte, result.self_build.build_engineer_months) == staffing
+
+
+def test_moving_part_of_the_events_sizes_the_build_and_keeps_the_rest_on_posthog() -> None:
+    billing = _billing()
+    result = estimate(EstimateRequest(events_share_replaced=0.6), billing)
+    sixty_million = estimate(EstimateRequest(events_per_month=60_000_000), billing)
+
+    assert _input(result, "events_per_month").value == 100_000_000
+    assert result.self_build == sixty_million.self_build
+    # The 40M left behind sit on the cheaper tiers: 100M costs 5,000 and 40M costs 2,000 on them, so moving 60%
+    # of events takes $3,000 off the $10,000 line and $7,000 stays.
+    assert result.posthog_current.monthly_usd == 3_000
+    assert result.posthog_current.kept_on_posthog_monthly_usd == 7_000
+    assert "$7,000 a month on top of the build" in result.summary
 
 
 def test_replay_and_flags_count_people_only_and_add_up_for_a_build() -> None:
@@ -230,7 +295,7 @@ def test_replay_and_flags_count_people_only_and_add_up_for_a_build() -> None:
     assert (result.self_build.maintenance_fte, result.self_build.build_engineer_months) == (3.15, 27)
     assert _input(result, "infra_monthly_usd").value == 0
     assert result.posthog_current.monthly_usd == 5_000
-    assert PERSON_PROCESSING_CAVEAT not in result.caveats
+    assert not {PERSON_PROCESSING_OFF_CAVEAT, PERSON_PROCESSING_UNPRICED_CAVEAT} & set(result.caveats)
 
 
 def test_the_default_scope_is_every_product_with_spend_on_the_bill() -> None:

@@ -637,6 +637,35 @@ class SelfBuildCostRequestSerializer(serializers.Serializer):
         help_text="Share of events the user could stop sending because nobody uses them. Used to price that "
         "reduction on the organization's own tiers.",
     )
+    events_share_replaced = serializers.FloatField(
+        min_value=0.01,
+        max_value=1,
+        required=False,
+        help_text="Share of events the build would take over, between 0.01 and 1, when the user keeps the rest on "
+        "PostHog. Defaults to 1. The build is sized for that share, and the events left on PostHog are priced on the "
+        "organization's tiers.",
+    )
+    person_processing = serializers.BooleanField(
+        required=False,
+        help_text="Whether the build needs person processing: identified users, person properties, and joining "
+        "anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. "
+        "True prices identified events at twice the compute and keeps them on the PostHog side. False leaves persons "
+        "out of both sides.",
+    )
+    person_processing_extra_fte = serializers.FloatField(
+        min_value=0,
+        max_value=100,
+        required=False,
+        help_text="The team's estimate of extra ongoing headcount for person processing. Has no default, so the "
+        "estimate leaves it out when omitted. Ask the team.",
+    )
+    person_processing_extra_build_months = serializers.FloatField(
+        min_value=0,
+        max_value=600,
+        required=False,
+        help_text="The team's estimate of extra engineer-months to build person processing. Has no default. Ask "
+        "the team.",
+    )
 
 
 class SelfBuildCostBySalarySerializer(serializers.Serializer):
@@ -690,6 +719,9 @@ class SelfBuildCostPostHogSerializer(serializers.Serializer):
     yearly_usd = serializers.FloatField()
     total_over_horizon_usd = serializers.FloatField()
     lines = serializers.DictField(child=serializers.FloatField(), help_text="Monthly cost per bill line.")
+    kept_on_posthog_monthly_usd = serializers.FloatField(
+        help_text=SELF_BUILD_COST_DEFINITIONS["kept_on_posthog_monthly_usd"]
+    )
 
 
 class SelfBuildCostReductionSerializer(serializers.Serializer):
@@ -1510,6 +1542,10 @@ class OrganizationBillingViewSet(BillingReadViewSet):
                 flag_needs=tuple(flag_needs) if flag_needs else None,
                 sampling_rate=data.get("sampling_rate"),
                 drop_events_share=data.get("drop_events_share"),
+                events_share_replaced=data.get("events_share_replaced"),
+                person_processing=data.get("person_processing"),
+                person_processing_extra_fte=data.get("person_processing_extra_fte"),
+                person_processing_extra_build_months=data.get("person_processing_extra_build_months"),
             ),
             billing,
         )

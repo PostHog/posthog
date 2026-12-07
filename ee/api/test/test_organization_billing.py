@@ -1227,7 +1227,9 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
         self.assertEqual(properties["intent"], "Comparing a ClickHouse build with PostHog")
         self.assertEqual(properties["inputs_supplied"], {"engineer_location": "united_states", "sampling_rate": 0.5})
         self.assertIn("maintenance_fte", properties["defaulted_inputs"])
-        self.assertEqual(properties["org_sourced_inputs"], ["products_replaced", "events_per_month"])
+        self.assertEqual(
+            properties["org_sourced_inputs"], ["products_replaced", "events_per_month", "person_processing"]
+        )
         self.assertEqual(properties["posthog_monthly_usd_after_reductions"], 4000)
         self.assertEqual(
             properties["headcount_to_beat_current_bill"], body["headcount"]["headcount_to_beat_current_bill"]

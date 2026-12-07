@@ -39,6 +39,12 @@
             "minimum": 0,
             "type": "number"
         },
+        "events_share_replaced": {
+            "description": "Share of events the build would take over, between 0.01 and 1, when the user keeps the rest on PostHog. Defaults to 1. The build is sized for that share, and the events left on PostHog are priced on the organization's tiers.",
+            "maximum": 1,
+            "minimum": 0.01,
+            "type": "number"
+        },
         "feature_flag_requests_per_month": {
             "description": "Feature flag requests a month. Omit to use the projected requests from the bill.",
             "minimum": 0,
@@ -73,6 +79,22 @@
             "description": "build: replace PostHog with their own system. self_host: run PostHog on their own infrastructure. Defaults to build. Use self_host only when the user asks about self-hosting.\n\n* `build` - Build their own\n* `self_host` - Self-host PostHog",
             "enum": ["build", "self_host"],
             "type": "string"
+        },
+        "person_processing": {
+            "description": "Whether the build needs person processing: identified users, person properties, and joining anonymous activity to logged-in users. Ask the user. Omit to use the share of identified events on the bill. True prices identified events at twice the compute and keeps them on the PostHog side. False leaves persons out of both sides.",
+            "type": "boolean"
+        },
+        "person_processing_extra_build_months": {
+            "description": "The team's estimate of extra engineer-months to build person processing. Has no default. Ask the team.",
+            "maximum": 600,
+            "minimum": 0,
+            "type": "number"
+        },
+        "person_processing_extra_fte": {
+            "description": "The team's estimate of extra ongoing headcount for person processing. Has no default, so the estimate leaves it out when omitted. Ask the team.",
+            "maximum": 100,
+            "minimum": 0,
+            "type": "number"
         },
         "products_replaced": {
             "description": "The PostHog products the build or self-host would replace. Omit to use every product with spend on the organization's current bill. Pass it when the user asks about fewer products.",

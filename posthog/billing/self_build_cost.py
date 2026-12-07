@@ -68,11 +68,26 @@ VOLUME_INPUT_NAMES: dict[ProductKey, str] = {
     "feature_flags": "feature_flag_requests_per_month",
 }
 
-PERSON_PROCESSING_CAVEAT = (
-    "Every event is treated as anonymous. Person processing (merging anonymous and identified users, and "
-    "keeping person and group properties current) is the most expensive part of an analytics pipeline to run "
-    "and the hardest to rebuild, so a build with person profiles needs more infrastructure and headcount than "
-    "this estimate shows. The extra is not priced here."
+# An identified event is assumed to need twice the compute of an anonymous one. A planning figure, not a benchmark.
+PERSON_PROCESSING_COMPUTE_FACTOR = 2.0
+PERSON_PROCESSING_UNPRICED_CAVEAT = (
+    "Person processing is on, and its compute is priced at twice an anonymous event. The engineering to build it "
+    "is not priced: merging anonymous and identified users and keeping person properties current is the hardest "
+    "part of an ingestion pipeline to get right, so this build cost is too low. Ask the team how much extra "
+    "headcount and build time it needs, and pass person_processing_extra_fte and person_processing_extra_build_months."
+)
+PERSON_PROCESSING_PRICED_CAVEAT = (
+    "Person processing is on. Its compute is priced at twice an anonymous event, and its engineering uses the "
+    "team's own figures."
+)
+PERSON_PROCESSING_SELF_HOST_CAVEAT = (
+    "Person processing is on, and its compute is priced at twice an anonymous event. Headcount does not change, "
+    "because PostHog's own code already merges identities."
+)
+PERSON_PROCESSING_OFF_CAVEAT = (
+    "Priced without person processing on both sides: the build handles anonymous events only, and the PostHog "
+    "bill leaves out identified events. Without it there are no per-user funnels or retention, no cohorts, and no "
+    "joining anonymous activity to logged-in users."
 )
 
 
@@ -227,6 +242,10 @@ class EstimateRequest:
     flag_needs: Optional[tuple[FlagNeed, ...]] = None
     sampling_rate: Optional[float] = None
     drop_events_share: Optional[float] = None
+    events_share_replaced: Optional[float] = None
+    person_processing: Optional[bool] = None
+    person_processing_extra_fte: Optional[float] = None
+    person_processing_extra_build_months: Optional[float] = None
 
 
 InputValue = float | str | list[str] | dict[str, float] | None
@@ -296,6 +315,7 @@ class PostHogCost:
     yearly_usd: float
     total_over_horizon_usd: float
     lines: Mapping[str, float]
+    kept_on_posthog_monthly_usd: float
 
 
 DEFINITIONS: dict[str, str] = {
@@ -313,8 +333,15 @@ DEFINITIONS: dict[str, str] = {
     "build_engineer_months": "Engineer-months to build or set up the alternative: the team's figure, or the middle "
     "of the guide's range.",
     "maintenance_fte": "Ongoing full-time engineers, including on-call, that the self-build cost uses: the team's "
-    "figure, or typical_headcount_for_volume.",
-    "posthog_after_reductions": "The PostHog bill with every reduction marked estimated applied.",
+    "figure, or typical_headcount_for_volume, plus person_processing_extra_fte when given.",
+    "posthog_current": "What the organization pays PostHog today for the part of the bill the build would replace.",
+    "posthog_after_reductions": "The same, with every reduction marked estimated applied.",
+    "kept_on_posthog_monthly_usd": "What stays on the PostHog bill when only part of the events move, from "
+    "events_share_replaced. 0 when every event moves.",
+    "events_share_replaced": "The share of events the build takes over. The build is sized for that share, and "
+    "the rest stays on PostHog, priced on the organization's tiers.",
+    "person_processing": "Whether the build processes persons. When on, identified events cost twice the compute "
+    "of anonymous ones and the PostHog bill keeps its identified events line. When off, both sides leave persons out.",
     "monthly_left_for_engineers_usd": "The current PostHog bill minus the alternative's infrastructure and its "
     "one-off build cost spread over the horizon. This is what is left each month to pay the engineers who run it. "
     "Below 0, the bill does not cover those costs even before anyone runs it.",
@@ -644,6 +671,96 @@ def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> _Enginee
     return _EngineerCost(cost=cost, location=location, basis=basis)
 
 
+@frozen
+class _PersonProcessing:
+    identified_share: float
+    extra_fte: Optional[float]
+    extra_build_months: Optional[float]
+
+
+_NO_PERSON_PROCESSING = _PersonProcessing(identified_share=0.0, extra_fte=None, extra_build_months=None)
+
+
+def _billed_identified_share(billing: OrgBilling) -> float:
+    identified, events = billing.lines.get("enhanced_persons"), billing.lines.get("product_analytics")
+    if identified is None or events is None or not identified.projected_usage or not events.projected_usage:
+        return 0.0
+    return min(identified.projected_usage / events.projected_usage, 1.0)
+
+
+def _resolve_person_processing(
+    log: _InputLog, request: EstimateRequest, billing: OrgBilling, products: Sequence[ProductKey], option: Option
+) -> _PersonProcessing:
+    if "product_analytics" not in products:
+        return _NO_PERSON_PROCESSING
+    billed = _billed_identified_share(billing)
+    if request.person_processing is None:
+        share = billed
+        note = (
+            f"{billed:.0%} of events are identified on the current bill, so person processing is priced for them. "
+            "Ask the user whether the build needs it."
+            if billed
+            else "No identified events on the current bill, so every event is priced as anonymous."
+        )
+        log.inputs.append(ResolvedInput(name="person_processing", value=bool(billed), source="organization", note=note))
+    elif request.person_processing:
+        share = billed or 1.0
+        note = (
+            f"Priced for the {billed:.0%} of events identified on the current bill."
+            if billed
+            else "The bill has no identified events, so every event is priced as identified."
+        )
+        log.inputs.append(ResolvedInput(name="person_processing", value=True, source="agent", note=note))
+    else:
+        share = 0.0
+        log.inputs.append(
+            ResolvedInput(
+                name="person_processing",
+                value=False,
+                source="agent",
+                note="The PostHog bill leaves out identified events too, so both sides compare anonymous events.",
+            )
+        )
+    if not share:
+        return _NO_PERSON_PROCESSING
+    if option == "self_host":
+        return _PersonProcessing(identified_share=share, extra_fte=None, extra_build_months=None)
+    not_priced = "Not priced: the guide has no default. Ask the team."
+    return _PersonProcessing(
+        identified_share=share,
+        extra_fte=log.resolve(
+            "person_processing_extra_fte", request.person_processing_extra_fte, None, "default", not_priced
+        ),
+        extra_build_months=log.resolve(
+            "person_processing_extra_build_months",
+            request.person_processing_extra_build_months,
+            None,
+            "default",
+            not_priced,
+        ),
+    )
+
+
+def _resolve_events_share(log: _InputLog, request: EstimateRequest, products: Sequence[ProductKey]) -> float:
+    if "product_analytics" not in products:
+        return 1.0
+    return float(
+        log.resolve(
+            "events_share_replaced", request.events_share_replaced, 1.0, "default", "Every event moves to the build."
+        )
+    )
+
+
+def _with_person_processing_staff(staffing: _Staffing, person_processing: _PersonProcessing) -> _Staffing:
+    return replace(
+        staffing,
+        fte=staffing.fte.plus(Span.exact(person_processing.extra_fte or 0)),
+        one_off_engineer_months=staffing.one_off_engineer_months.plus(
+            Span.exact(person_processing.extra_build_months or 0)
+        ),
+    )
+
+
 def _product_defaults(
     log: _InputLog,
     request: EstimateRequest,
@@ -721,20 +838,21 @@ def _resolve_staffing(log: _InputLog, request: EstimateRequest, defaults: _Staff
 
 
 def _resolve_infra(
-    log: _InputLog, request: EstimateRequest, per_product: Mapping[ProductKey, _ProductDefaults]
+    log: _InputLog,
+    request: EstimateRequest,
+    per_product: Mapping[ProductKey, _ProductDefaults],
+    identified_share: float,
 ) -> float:
     if request.infra_monthly_usd is not None:
         return float(log.resolve("infra_monthly_usd", request.infra_monthly_usd, None, "agent"))
     analytics = per_product.get("product_analytics")
     if analytics is not None and analytics.infra_monthly_usd is not None:
+        factor = 1 + (PERSON_PROCESSING_COMPUTE_FACTOR - 1) * identified_share
+        note = "Doc default for a production ClickHouse Cloud build, anonymous events, interpolated by volume."
+        if identified_share:
+            note += f" Doubled for the {identified_share:.0%} of events with person processing."
         return float(
-            log.resolve(
-                "infra_monthly_usd",
-                None,
-                _round(analytics.infra_monthly_usd),
-                "default",
-                "Doc default for a production ClickHouse Cloud build, anonymous events, interpolated by volume.",
-            )
+            log.resolve("infra_monthly_usd", None, _round(analytics.infra_monthly_usd * factor), "default", note)
         )
     return float(log.resolve("infra_monthly_usd", None, 0, "default", "No doc default for this product."))
 
@@ -801,8 +919,11 @@ class _Reductions:
     """Applies the reductions in order, so each saving is measured on the bill the earlier ones left."""
 
     def __init__(self, scope: Sequence[BilledLine], discount: float) -> None:
+        self.lines = {line.key: line for line in scope}
         self.current = {line.key: line.projected_amount_usd for line in scope}
         self.reduced = dict(self.current)
+        self.current_units = {line.key: float(line.projected_usage or 0) for line in scope}
+        self.reduced_units = dict(self.current_units)
         self.discount = discount
         self.options: list[ReductionOption] = []
 
@@ -836,14 +957,13 @@ def _sampling(r: _Reductions, volume_lines: Sequence[BilledLine], sampling: Opti
         return
     amounts = {}
     for line in volume_lines:
-        units = float(line.projected_usage or 0)
+        units = r.reduced_units[line.key]
         amounts[line.key] = _reprice(line, r.reduced[line.key], units, units * sampling)
+        r.reduced_units[line.key] = units * sampling
     r.apply("sampling", _SAMPLING_LABEL, "estimated", f"Keeps {sampling:.0%} of volume, priced on your tiers.", amounts)
 
 
-def _drop_unused(
-    r: _Reductions, analytics_line: Optional[BilledLine], drop_share: Optional[float], sampling: Optional[float]
-) -> None:
+def _drop_unused(r: _Reductions, analytics_line: Optional[BilledLine], drop_share: Optional[float]) -> None:
     if analytics_line is None:
         return
     if drop_share is None:
@@ -854,8 +974,9 @@ def _drop_unused(
             "Pass drop_events_share after finding unused events with billing-usage-get and event definitions.",
         )
         return
-    units = float(analytics_line.projected_usage or 0) * (sampling if sampling is not None else 1.0)
+    units = r.reduced_units[analytics_line.key]
     amount = _reprice(analytics_line, r.reduced[analytics_line.key], units, units * (1 - drop_share))
+    r.reduced_units[analytics_line.key] = units * (1 - drop_share)
     r.apply(
         "drop_unused_events",
         _DROP_LABEL,
@@ -865,17 +986,23 @@ def _drop_unused(
     )
 
 
-def _person_processing_off(r: _Reductions, identified: Optional[BilledLine]) -> None:
-    if identified is None or identified.projected_amount_usd <= 0:
-        return
-    r.apply(
-        "person_processing_off",
-        "Turn off person processing for events that don't need it",
-        "estimated",
-        "The most this saves: it removes the identified events line. Events sent without person processing "
-        "lose per-user funnels and retention, cohorts, and joining anonymous activity to logged-in users.",
-        {identified.key: 0.0},
-    )
+def _replaced_part(
+    r: _Reductions, amounts: Mapping[str, float], units: Mapping[str, float], share: float
+) -> dict[str, float]:
+    """The part of each analytics line the build takes over. The events left behind keep the cheapest per-unit
+    tiers, so moving a share of events saves less than that share of the line."""
+    replaced = dict(amounts)
+    if share >= 1:
+        return replaced
+    for key in SCOPE_LINES["product_analytics"]:
+        if key not in replaced:
+            continue
+        if units[key] > 0:
+            kept = _reprice(r.lines[key], replaced[key], units[key], units[key] * (1 - share))
+        else:
+            kept = replaced[key] * (1 - share)
+        replaced[key] -= kept
+    return replaced
 
 
 def _billing_limit(r: _Reductions, scope: Sequence[BilledLine]) -> None:
@@ -898,9 +1025,14 @@ def _billing_limit(r: _Reductions, scope: Sequence[BilledLine]) -> None:
 
 
 def _reductions(
-    log: _InputLog, request: EstimateRequest, billing: OrgBilling, products: Sequence[ProductKey]
+    log: _InputLog,
+    request: EstimateRequest,
+    billing: OrgBilling,
+    products: Sequence[ProductKey],
+    person_processing: _PersonProcessing,
 ) -> _Reductions:
-    scope = [billing.lines[k] for p in products for k in SCOPE_LINES[p] if k in billing.lines]
+    left_out = set() if person_processing.identified_share else {"enhanced_persons"}
+    scope = [billing.lines[k] for p in products for k in SCOPE_LINES[p] if k in billing.lines and k not in left_out]
     r = _Reductions(scope, billing.discount_factor)
     sampling = log.resolve(
         "sampling_rate", request.sampling_rate, None, "default", "Share of events or recordings kept. Not applied."
@@ -910,8 +1042,7 @@ def _reductions(
     )
     analytics = "product_analytics" in products
     _sampling(r, [line for line in scope if any(line.key in VOLUME_LINES[p] for p in products)], sampling)
-    _drop_unused(r, billing.lines.get("product_analytics") if analytics else None, drop_share, sampling)
-    _person_processing_off(r, billing.lines.get("enhanced_persons") if analytics else None)
+    _drop_unused(r, billing.lines.get("product_analytics") if analytics else None, drop_share)
     _billing_limit(r, scope)
     if "feature_flags" in products:
         r.unpriced(
@@ -923,7 +1054,7 @@ def _reductions(
     return r
 
 
-def _posthog_cost(amounts: Mapping[str, float], discount: float) -> PostHogCost:
+def _posthog_cost(amounts: Mapping[str, float], discount: float, kept: float = 0.0) -> PostHogCost:
     list_total = sum(amounts.values())
     monthly = list_total * discount
     return PostHogCost(
@@ -932,6 +1063,7 @@ def _posthog_cost(amounts: Mapping[str, float], discount: float) -> PostHogCost:
         yearly_usd=_round(monthly * 12),
         total_over_horizon_usd=_round(monthly * HORIZON_MONTHS),
         lines={key: _round(value * discount) for key, value in amounts.items()},
+        kept_on_posthog_monthly_usd=_round(kept * discount),
     )
 
 
@@ -950,13 +1082,26 @@ def _headcount(
     )
 
 
+def _person_processing_caveat(person_processing: _PersonProcessing, option: Option) -> str:
+    if not person_processing.identified_share:
+        return PERSON_PROCESSING_OFF_CAVEAT
+    if option == "self_host":
+        return PERSON_PROCESSING_SELF_HOST_CAVEAT
+    if person_processing.extra_fte is None and person_processing.extra_build_months is None:
+        return PERSON_PROCESSING_UNPRICED_CAVEAT
+    return PERSON_PROCESSING_PRICED_CAVEAT
+
+
 def _caveats(
     products: Sequence[ProductKey],
     option: Option,
     request: EstimateRequest,
     per_product: Mapping[ProductKey, _ProductDefaults],
+    person_processing: _PersonProcessing,
 ) -> tuple[str, ...]:
-    caveats: list[str] = [PERSON_PROCESSING_CAVEAT] if "product_analytics" in products else []
+    caveats: list[str] = (
+        [_person_processing_caveat(person_processing, option)] if "product_analytics" in products else []
+    )
     for defaults in per_product.values():
         caveats.extend(defaults.notes)
     if option == "self_host" and len(products) > 1:
@@ -981,6 +1126,12 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
     products = _resolve_products(log, request, billing)
     option: Option = log.resolve("option", request.option, "build", "default")
     volumes = {product: _resolve_volume(log, request, billing, product) for product in products}
+    events_share = _resolve_events_share(log, request, products)
+    person_processing = _resolve_person_processing(log, request, billing, products, option)
+    built_volumes = {
+        product: volume * events_share if product == "product_analytics" else volume
+        for product, volume in volumes.items()
+    }
     log.resolve(
         "retention_months",
         request.retention_months,
@@ -990,16 +1141,22 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
     )
     engineer = _resolve_engineer_cost(log, request)
     engineer_cost = engineer.cost
-    per_product = _product_defaults(log, request, products, volumes, option)
+    per_product = _product_defaults(log, request, products, built_volumes, option)
     typical = _combine(per_product, option)
-    staffing = _resolve_staffing(log, request, typical)
-    infra = _resolve_infra(log, request, per_product)
+    staffing = _with_person_processing_staff(_resolve_staffing(log, request, typical), person_processing)
+    infra = _resolve_infra(log, request, per_product, person_processing.identified_share)
     storage = float(
         log.resolve("storage_monthly_usd", request.storage_monthly_usd, 0, "default", "Counted inside infrastructure.")
     )
-    reductions = _reductions(log, request, billing, products)
-    current = _posthog_cost(reductions.current, billing.discount_factor)
-    after = _posthog_cost(reductions.reduced, billing.discount_factor)
+    reductions = _reductions(log, request, billing, products, person_processing)
+    current_part = _replaced_part(reductions, reductions.current, reductions.current_units, events_share)
+    after_part = _replaced_part(reductions, reductions.reduced, reductions.reduced_units, events_share)
+    current = _posthog_cost(
+        current_part, billing.discount_factor, sum(reductions.current.values()) - sum(current_part.values())
+    )
+    after = _posthog_cost(
+        after_part, billing.discount_factor, sum(reductions.reduced.values()) - sum(after_part.values())
+    )
 
     running = infra + storage
     months = staffing.one_off_engineer_months.mid
@@ -1034,7 +1191,7 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
                 location: _by_salary(cost, lambda value: value) for location, cost in ENGINEER_COST_BY_LOCATION.items()
             },
             inputs=tuple(log.inputs),
-            caveats=_caveats(products, option, request, per_product),
+            caveats=_caveats(products, option, request, per_product, person_processing),
             summary="",
         )
     )
@@ -1074,6 +1231,11 @@ def _with_summary(result: Estimate) -> Estimate:
         f"PostHog costs ${result.posthog_current.monthly_usd:,.0f} a month for the same scope, "
         f"or ${result.posthog_after_reductions.monthly_usd:,.0f} a month after the reductions priced here.",
     ]
+    if result.posthog_current.kept_on_posthog_monthly_usd:
+        lines.append(
+            f"The rest of the events stay on PostHog, at ${result.posthog_current.kept_on_posthog_monthly_usd:,.0f} "
+            "a month on top of the build."
+        )
     left = hc.monthly_left_for_engineers_usd
     if max(left.min_location_salary, left.max_location_salary) < 0:
         shortfall = BySalary(
