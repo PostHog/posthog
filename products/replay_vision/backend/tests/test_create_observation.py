@@ -7,6 +7,7 @@ import pytest
 import time_machine
 from unittest.mock import patch
 
+from django.conf import settings
 from django.db import IntegrityError, OperationalError, connections, transaction
 from django.utils import timezone
 
@@ -18,6 +19,7 @@ from temporalio.testing import ActivityEnvironment
 
 from posthog.models import Organization, Team
 from posthog.models.user import User
+from posthog.redis import get_client
 from posthog.test.waiting import wait_until
 
 from products.exports.backend.models.exported_asset import ExportedAsset
@@ -50,6 +52,7 @@ from products.replay_vision.backend.temporal.errors import (
     SCANNER_ADMISSION_BUSY_ERROR_TYPE,
     ConsentWithdrawnError,
 )
+from products.replay_vision.backend.temporal.state import StateActivitiesEnum, generate_state_key
 from products.replay_vision.backend.temporal.types import (
     CallScannerProviderInputs,
     CreateObservationInputs,
@@ -1045,6 +1048,9 @@ class TestCreateObservationActivity:
         ReplayObservationView.objects.for_team(scanner.team_id).create(
             observation=existing, team=scanner.team, user=viewer
         )
+        stash = get_client(settings.REPLAY_VISION_REDIS_URL)
+        events_key = generate_state_key(StateActivitiesEnum.SESSION_EVENTS, str(existing.id))
+        stash.set(events_key, b"stale")
 
         with unsynced_allowance(credit_limit=1_000_000):
             result = create_observation_activity(
@@ -1071,6 +1077,9 @@ class TestCreateObservationActivity:
         assert (
             ReplayObservationView.objects.unscoped().filter(observation_id=existing.id).exists() is not expect_retaken
         )
+        # The fetch step skips a stashed key, so the failed attempt's events would be scanned again.
+        assert bool(stash.exists(events_key)) is not expect_retaken
+        stash.delete(events_key)
 
     @parameterized.expand([("scanner_cap", True), ("org_limit", False)])
     def test_retry_near_the_cap_reclaims_its_own_pending_row(self, _name: str, scanner_capped: bool) -> None:

@@ -64,6 +64,7 @@ from products.replay_vision.backend.temporal.metrics import (
 )
 from products.replay_vision.backend.temporal.query_budget import bounded_queries
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot, ScannerSnapshot
+from products.replay_vision.backend.temporal.state import clear_observation_state
 from products.replay_vision.backend.temporal.types import CreateObservationInputs, CreateObservationOutput
 
 # One event per scanner and reason per hour. Without a gate, an org past its limit emits one event
@@ -322,6 +323,8 @@ def _clear_prior_attempt(observation: ReplayObservation) -> None:
         VisionAlertMatch,
     ):
         model.objects.unscoped().filter(observation_id=observation.id).delete()
+    # The fetch activities skip a stashed key, so the earlier attempt's events would be scanned again.
+    transaction.on_commit(lambda: clear_observation_state(str(observation.id)))
 
 
 _RETAKE_KEEPS = frozenset({"id", "scanner", "team", "session_id"})
