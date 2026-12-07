@@ -79,6 +79,7 @@ from products.data_warehouse.backend.presentation.views.saved_query.editing impo
 )
 from products.data_warehouse.backend.presentation.views.saved_query.rename_reporting import RenameReport, rename_outcome
 from products.data_warehouse.backend.presentation.views.saved_query.viewset import (
+    MAX_RESUME_SCHEDULES_VIEW_IDS,
     DataWarehouseSavedQueryViewSet,
     SavedQueryMaterializeSerializer,
     SavedQueryResumeSchedulesRequestSerializer,
@@ -4002,6 +4003,10 @@ class TestResumeSchedulesRequestBody(SimpleTestCase):
             # a malformed id must be rejected before it reaches the id__in filter
             ("view_id_not_a_uuid", {"view_ids": ["not-a-uuid"]}),
             ("body_is_a_list", []),
+            (
+                "too_many_view_ids",
+                {"view_ids": [str(uuid.uuid4()) for _ in range(MAX_RESUME_SCHEDULES_VIEW_IDS + 1)]},
+            ),
         ]
     )
     def test_rejected_body(self, _name, payload):

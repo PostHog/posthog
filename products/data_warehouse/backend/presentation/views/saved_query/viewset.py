@@ -133,12 +133,16 @@ class SavedQueryResumeSerializer(serializers.Serializer):
     resumed = serializers.BooleanField(help_text="False when the query's materialization was not suspended.")
 
 
+MAX_RESUME_SCHEDULES_VIEW_IDS = 100
+
+
 class SavedQueryResumeSchedulesRequestSerializer(serializers.Serializer):
     """Body of the `resume_schedules` action."""
 
     view_ids = serializers.ListField(
         child=serializers.UUIDField(),
         allow_empty=False,
+        max_length=MAX_RESUME_SCHEDULES_VIEW_IDS,
         help_text=(
             "Ids of the saved queries to resume. An id is ignored when it is not in this project, "
             "has been deleted, or you cannot edit it."
@@ -702,7 +706,11 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
         Accepts a list of view IDs in the request body: {"view_ids": ["id1", "id2", ...]}
         This endpoint is idempotent - calling it on models that are already running is safe.
         """
-        from products.data_modeling.backend.facade.api import assert_user_can_read_saved_query, unsuspend_saved_query
+        from products.data_modeling.backend.facade.api import (
+            assert_user_can_read_saved_query,
+            suspension_state_for_saved_query,
+            unsuspend_saved_query,
+        )
 
         serializer = SavedQueryResumeSchedulesRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -716,11 +724,19 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             ).exclude(deleted=True)
         )
         self.user_access_control.preload_object_access_controls(cast(list[Model], candidates))
+        editable = []
         for saved_query in candidates:
-            if not self.user_access_control.check_access_level_for_object(saved_query, "editor"):
-                continue
+            if self.user_access_control.check_access_level_for_object(saved_query, "editor"):
+                editable.append(saved_query)
+        suspended = [saved_query for saved_query in editable if suspension_state_for_saved_query(saved_query)]
+        if not suspended:
+            return response.Response(status=status.HTTP_202_ACCEPTED)
+
+        user = cast(User, request.user)
+        database = Database.create_for(team_id=self.team_id, user=user, trigger="saved_query_resume")
+        for saved_query in suspended:
             try:
-                assert_user_can_read_saved_query(saved_query, cast(User, request.user))
+                assert_user_can_read_saved_query(saved_query, user, database=database)
             except (exceptions.PermissionDenied, exceptions.ValidationError):
                 continue
             unsuspend_saved_query(saved_query)
