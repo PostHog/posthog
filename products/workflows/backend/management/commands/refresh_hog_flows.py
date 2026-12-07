@@ -11,6 +11,7 @@ import structlog
 
 from posthog.hogql.compiler.bytecode_signing import (
     count_unsigned_programs,
+    current_signing_keys,
     sign_compiled_bytecode,
     signing_is_configured,
     verify_bytecode,
@@ -44,7 +45,7 @@ def _secret_values(secrets: dict[str, dict[str, Any]]) -> dict[str, dict[str, An
     }
 
 
-def _goal_is_signed(team_id: int, goal: Any) -> bool:
+def _goal_is_signed(team_id: int, goal: Any, keys: list[str] | None = None) -> bool:
     if not isinstance(goal, dict):
         return False
     pairs = []
@@ -53,7 +54,7 @@ def _goal_is_signed(team_id: int, goal: Any) -> bool:
     signatures = goal.get("events_sigs") or []
     for index, bytecode in enumerate(goal.get("events") or []):
         pairs.append((bytecode, signatures[index] if index < len(signatures) else None))
-    return all(verify_bytecode(team_id, bytecode, signature) for bytecode, signature in pairs)
+    return all(verify_bytecode(team_id, bytecode, signature, keys) for bytecode, signature in pairs)
 
 
 def _signed_goals(team: Team, conversions: list[Any]) -> dict[str, dict]:
@@ -114,7 +115,7 @@ class Command(BaseCommand):
 
         if not dry_run and not signing_is_configured():
             # Without a key the refresh stores recompiled bytecode with no signature, and Node refuses it.
-            raise CommandError("HOG_BYTECODE_SIGNING_KEYS is not set, so the refresh cannot sign. Use --dry-run.")
+            raise CommandError("HOG_BYTECODE_SIGNING_KEYS is not set, so the refresh cannot sign the code it saves.")
 
         self.stdout.write("Starting HogFlow refresh..." + (" (dry run, nothing is saved)" if dry_run else ""))
 
@@ -324,7 +325,7 @@ class Command(BaseCommand):
         )
         by_flow: dict[Any, list[HogFlowConversionGoal]] = {}
         for row in rows.iterator():
-            if not _goal_is_signed(row.team_id, row.goal):
+            if not _goal_is_signed(row.team_id, row.goal, current_signing_keys()):
                 by_flow.setdefault(row.hog_flow_id, []).append(row)
         for flow_id, goal_rows in by_flow.items():
             flow = HogFlow.objects.filter(id=flow_id).select_related("team").first()

@@ -564,6 +564,24 @@ class TestRefreshHogFlows(BaseTest):
         assert "Conversion goals left unsigned: 1" in out.getvalue()
 
     @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
+    def test_re_signs_stored_goals_signed_with_a_retired_key(self, mock_reload):
+        flow = self.archived_flow
+        conversion = self._unsigned_conversion("purchase")
+        HogFlow.objects.filter(pk=flow.pk).update(conversion=conversion)
+        with override_settings(HOG_BYTECODE_SIGNING_KEYS=["old-key"]):
+            record_conversion_goals(flow.team_id, flow.id, [conversion])
+            call_command("refresh_hog_flows", hog_flow_id=str(flow.id), stdout=StringIO())
+
+        with override_settings(HOG_BYTECODE_SIGNING_KEYS=["new-key", "old-key"]):
+            call_command("refresh_hog_flows", hog_flow_id=str(flow.id), stdout=StringIO())
+
+        row = HogFlowConversionGoal.objects.unscoped().get(hog_flow=flow)
+        programs = [row.goal["properties"], *row.goal["events"]]
+        signatures = [row.goal["properties_sig"], *row.goal["events_sigs"]]
+        for program, signature in zip(programs, signatures, strict=True):
+            assert verify_bytecode(flow.team_id, program, signature, keys=["new-key"]), row.goal
+
+    @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
     def test_refuses_to_save_without_a_signing_key(self, mock_reload):
         with override_settings(HOG_BYTECODE_SIGNING_KEYS=[]):
             with self.assertRaises(CommandError):

@@ -128,7 +128,7 @@ def _refresh_store(
 def _set_signature(team_id: int, item: dict[str, Any]) -> None:
     try:
         signature = sign_bytecode(team_id, item["bytecode"])
-    except ValueError:
+    except (ValueError, RecursionError):
         signature = None
     if signature:
         item["bytecode_sig"] = signature
@@ -297,7 +297,7 @@ def refresh_hog_functions(
 
     if not dry_run and not signing_is_configured():
         # Without a key the refresh stores recompiled bytecode with no signature, and the CDP services refuse it.
-        raise RefreshCannotSign("HOG_BYTECODE_SIGNING_KEYS is not set, so the refresh cannot sign. Use --dry-run.")
+        raise RefreshCannotSign("HOG_BYTECODE_SIGNING_KEYS is not set, so the refresh cannot sign the code it saves.")
 
     out.info("Starting HogFunction refresh..." + (" (dry run, nothing is saved)" if dry_run else ""))
 
