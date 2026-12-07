@@ -1261,8 +1261,16 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       );
       forkId = result?.thread?.id;
       if (!forkId || !owns()) return false;
-      await recordCodexSessionThread(this.codexHome, sessionId, forkId);
-      if (!owns()) return false;
+      if (
+        !(await recordCodexSessionThread(
+          this.codexHome,
+          sessionId,
+          forkId,
+          owns,
+        ))
+      ) {
+        return false;
+      }
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
       adopted = true;

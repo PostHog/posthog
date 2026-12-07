@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { constants, type Dir } from "node:fs";
+import { constants, type Dir, type Stats } from "node:fs";
 import {
   type FileHandle,
   lstat,
@@ -7,6 +7,7 @@ import {
   open,
   opendir,
   rename,
+  rm,
   writeFile,
 } from "node:fs/promises";
 import os from "node:os";
@@ -89,18 +90,43 @@ export async function recordCodexSessionThread(
   home: string | undefined,
   sessionId: string,
   threadId: string,
-): Promise<void> {
+  owns: () => boolean = () => true,
+): Promise<boolean> {
   if (!THREAD_ID_PATTERN.test(sessionId) || !THREAD_ID_PATTERN.test(threadId)) {
     throw new Error("Invalid codex thread id");
   }
   const dir = sessionThreadDir(home);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  if (!(await isRealDirectory(dir))) {
-    throw new Error("Successor folder is not a directory");
+  if (!(await isPrivateDirectory(dir))) {
+    throw new Error("Successor folder is not private");
   }
+  const record = path.join(dir, sessionId);
+  const previous = await readThreadId(record);
+  if (!(await publish(dir, sessionId, threadId, owns))) return false;
+  if (owns()) return true;
+  if (THREAD_ID_PATTERN.test(previous)) {
+    await publish(dir, sessionId, previous, () => true);
+  } else {
+    await rm(record, { force: true });
+  }
+  return false;
+}
+
+async function publish(
+  dir: string,
+  sessionId: string,
+  threadId: string,
+  owns: () => boolean,
+): Promise<boolean> {
   const staging = path.join(dir, `.${sessionId}.${randomUUID()}`);
-  await writeFile(staging, threadId, { mode: 0o600 });
-  await rename(staging, path.join(dir, sessionId));
+  try {
+    await writeFile(staging, threadId, { mode: 0o600, flag: "wx" });
+    if (!owns()) return false;
+    await rename(staging, path.join(dir, sessionId));
+    return true;
+  } finally {
+    await rm(staging, { force: true });
+  }
 }
 
 export async function resolveCodexSessionThread(
@@ -108,8 +134,9 @@ export async function resolveCodexSessionThread(
   sessionId: string,
 ): Promise<string> {
   const dir = sessionThreadDir(home);
-  if (!(await isRealDirectory(dir))) return sessionId;
+  if (!(await isPrivateDirectory(dir))) return sessionId;
   const sessions = path.join(home || codexHome(), "sessions");
+  const archived = path.join(home || codexHome(), "archived_sessions");
   const budget = sessionScanBudget();
   const seen = new Set<string>();
   let threadId = sessionId;
@@ -121,18 +148,24 @@ export async function resolveCodexSessionThread(
     seen.add(threadId);
     const next = await readThreadId(path.join(dir, threadId));
     if (!THREAD_ID_PATTERN.test(next)) break;
-    if (!(await isLive(sessions, threadId, budget))) break;
+    if (!(await hasRollout(sessions, threadId, budget))) break;
+    if (
+      !(await hasRollout(sessions, next, budget)) &&
+      !(await hasRollout(archived, next, budget))
+    ) {
+      break;
+    }
     threadId = next;
   }
   return threadId;
 }
 
-async function isLive(
-  sessions: string,
+async function hasRollout(
+  dir: string,
   threadId: string,
   budget: SessionScanBudget,
 ): Promise<boolean> {
-  return findCodexRollout(sessions, threadId, budget).then(
+  return findCodexRollout(dir, threadId, budget).then(
     (rollout) => rollout !== undefined,
     () => false,
   );
@@ -145,7 +178,8 @@ async function readThreadId(file: string): Promise<string> {
       file,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
-    if (!(await handle.stat()).isFile()) return "";
+    const stat = await handle.stat();
+    if (!stat.isFile() || !isPrivate(stat)) return "";
     const buffer = Buffer.alloc(128);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     return buffer.toString("utf8", 0, bytesRead).trim();
@@ -156,9 +190,14 @@ async function readThreadId(file: string): Promise<string> {
   }
 }
 
-async function isRealDirectory(dir: string): Promise<boolean> {
+async function isPrivateDirectory(dir: string): Promise<boolean> {
   return lstat(dir).then(
-    (stat) => stat.isDirectory(),
+    (stat) => stat.isDirectory() && isPrivate(stat),
     () => false,
   );
+}
+
+function isPrivate(stat: Stats): boolean {
+  const uid = process.getuid?.();
+  return uid === undefined || (stat.uid === uid && (stat.mode & 0o022) === 0);
 }

@@ -3095,15 +3095,12 @@ describe("CodexAppServerAgent", () => {
             vi.advanceTimersByTime(600_000);
             return new Promise(() => {});
           }
-          return {
-            thread: {
-              id: forkId,
-              path: path.join(
-                sessionsDir,
-                `rollout-2026-01-01T00-00-01-${forkId}.jsonl`,
-              ),
-            },
-          };
+          const forkRollout = path.join(
+            sessionsDir,
+            `rollout-2026-01-01T00-00-01-${forkId}.jsonl`,
+          );
+          fs.writeFileSync(forkRollout, "");
+          return { thread: { id: forkId, path: forkRollout } };
         },
       });
       const { client, extNotifications } = makeFakeClient();
@@ -3236,7 +3233,7 @@ describe("CodexAppServerAgent", () => {
         stub.requests
           .filter((r) => r.method === "thread/delete")
           .map((r) => r.params);
-      if (fork === "cancelled") {
+      if (["cancelled", "unrecorded", "new session"].includes(fork)) {
         const copyId = path.basename(forkPath).slice(-42, -6);
         await vi.waitFor(() =>
           expect(deletes()).toEqual([

@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
 import {
   access,
+  chmod,
   mkdir,
   mkdtemp,
+  readdir,
   rm,
   stat,
   symlink,
@@ -172,6 +174,15 @@ describe("resolveCodexSessionThread", () => {
         ["b", "c"],
       ],
       deleted: ["b"],
+      expected: "a",
+    },
+    {
+      scenario: "a missing successor after a live fork",
+      links: [
+        ["a", "b"],
+        ["b", "c"],
+      ],
+      deleted: ["c"],
       expected: "b",
     },
   ])(
@@ -195,8 +206,58 @@ describe("resolveCodexSessionThread", () => {
     },
   );
 
+  it.each([
+    ["the folder", ""],
+    ["the record", "a"],
+  ])(
+    "ignores a successor index when %s is writable by others",
+    async (_case, entry) => {
+      await writeRollout("sessions", "a");
+      await writeRollout("sessions", "b");
+      await recordCodexSessionThread(codexHome, "a", "b");
+      await chmod(
+        join(codexHome, "sessions", "posthog-thread-successors", entry),
+        entry ? 0o622 : 0o722,
+      );
+      await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe(
+        "a",
+      );
+    },
+  );
+
+  it.each([
+    ["before it publishes", 0],
+    ["while it publishes", 1],
+  ])(
+    "keeps the earlier record when the attempt loses ownership %s",
+    async (_case, ownedChecks) => {
+      await writeRollout("sessions", "a");
+      await writeRollout("sessions", "b");
+      await writeRollout("sessions", "c");
+      await recordCodexSessionThread(codexHome, "a", "b");
+      let checks = 0;
+
+      await expect(
+        recordCodexSessionThread(
+          codexHome,
+          "a",
+          "c",
+          () => checks++ < ownedChecks,
+        ),
+      ).resolves.toBe(false);
+
+      await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe(
+        "b",
+      );
+      expect(
+        await readdir(join(codexHome, "sessions", "posthog-thread-successors")),
+      ).toEqual(["a"]);
+    },
+  );
+
   it("stops at a successor entry that is not a regular file", async () => {
     await writeRollout("sessions", "a");
+    await writeRollout("sessions", "b");
     await recordCodexSessionThread(codexHome, "a", "b");
     execFileSync("mkfifo", [
       join(codexHome, "sessions", "posthog-thread-successors", "b"),
