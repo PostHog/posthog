@@ -544,14 +544,36 @@ def _expect_bare(tokens: Sequence[_Token], keyword: str) -> None:
 
 
 def _parse_pipeline(tokens: list[_Token], depth: int, context: str | None = None) -> _Pipeline:
+    return _parse_span(tokens, 0, len(tokens), depth, _paired_parentheses(tokens), context)
+
+
+def _paired_parentheses(tokens: Sequence[_Token]) -> dict[int, int]:
+    # One pass, so a deeply nested group does not rescan its inner tokens once for each level around it.
+    closing: dict[int, int] = {}
+    opened: list[int] = []
+    for position, token in enumerate(tokens):
+        if token.kind == "(":
+            opened.append(position)
+        elif token.kind == ")":
+            if not opened:
+                raise TemplateError("A template has an unmatched `)`.")
+            closing[opened.pop()] = position
+    if opened:
+        raise TemplateError("A template has an unclosed `(`.")
+    return closing
+
+
+def _parse_span(
+    tokens: list[_Token], start: int, end: int, depth: int, closing: Mapping[int, int], context: str | None = None
+) -> _Pipeline:
     if depth > _MAX_NESTING:
         raise TemplateError("A template nests too deeply.")
-    if not tokens:
+    if start == end:
         raise TemplateError(f"`{{{{ {context} }}}}` needs a condition." if context else "A template is empty.")
     commands: list[_Command] = []
     operands: list[_Operand] = []
-    position = 0
-    while position < len(tokens):
+    position = start
+    while position < end:
         token = tokens[position]
         if token.kind == "|":
             if not operands:
@@ -560,12 +582,10 @@ def _parse_pipeline(tokens: list[_Token], depth: int, context: str | None = None
             operands = []
             position += 1
             continue
-        if token.kind == ")":
-            raise TemplateError("A template has an unmatched `)`.")
         if token.kind == "(":
-            end = _closing_parenthesis(tokens, position)
-            operands.append(_Parenthesized(pipeline=_parse_pipeline(tokens[position + 1 : end], depth + 1)))
-            position = end + 1
+            group_end = closing[position]
+            operands.append(_Parenthesized(pipeline=_parse_span(tokens, position + 1, group_end, depth + 1, closing)))
+            position = group_end + 1
             continue
         operands.append(_operand(token))
         position += 1
@@ -573,18 +593,6 @@ def _parse_pipeline(tokens: list[_Token], depth: int, context: str | None = None
         raise TemplateError("A pipe `|` has nothing after it.")
     commands.append(_command(operands, stage=len(commands)))
     return _Pipeline(commands=tuple(commands))
-
-
-def _closing_parenthesis(tokens: list[_Token], start: int) -> int:
-    depth = 0
-    for position in range(start, len(tokens)):
-        if tokens[position].kind == "(":
-            depth += 1
-        elif tokens[position].kind == ")":
-            depth -= 1
-            if depth == 0:
-                return position
-    raise TemplateError("A template has an unclosed `(`.")
 
 
 def _operand(token: _Token) -> _Operand:
