@@ -234,6 +234,16 @@ describe("sanitizeAgentErrorCause", () => {
       "upstream_request_rejected",
       "x".repeat(200),
     ],
+    [
+      "Stream error: a prompt with private details was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+      "Request flagged for potentially high-risk cyber activity",
+    ],
+    [
+      '{"error":{"message":"private prompt text was flagged for potentially high-risk cyber activity"}}',
+      "upstream_request_rejected",
+      "Request flagged for potentially high-risk cyber activity",
+    ],
     ["agent process exited", "agent_error", "agent process exited"],
   ] as const)("sanitizes %j as %j", (message, classification, expected) => {
     expect(sanitizeAgentErrorCause(message, classification)).toBe(expected);
