@@ -38,7 +38,7 @@ CODE_FENCE_PATTERN = re.compile(r"^\s*(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 SOURCE_DIFF_ATTACHMENT_NAME = "knowledge-writer-source.diff"
 SOURCE_FILE_HEADER = "==> {path} <=="
 SOURCE_FILE_HEADER_PATTERN = re.compile(r"^==> [^\n]+ <==$", re.MULTILINE)
-STATED_VERSION_PATTERN = re.compile(r"\bv?(\d+\.\d+\.\d+(?:[.+-]?[0-9A-Za-z]+)*)")
+STATED_VERSION_PATTERN = re.compile(r"\bv?(\d+\.\d+\.\d+(?:[.+-]?[0-9A-Za-z]+)*+)")
 HARNESS_FOLDER = ".posthog"
 START_ARGUMENT = "start"
 WRITER_QUOTES_PATH = ".git/writer-quotes.json"
