@@ -18,6 +18,7 @@ from products.visual_review.backend.logic import (
     approvals,
     baseline_approvals,
     baseline_resolution,
+    ci_status,
     errors,
     gating,
     github_api,
@@ -651,6 +652,29 @@ class TestReopen:
             == states
         )
 
+    def test_a_merge_that_starts_before_the_fence_refuses_the_reopen_and_keeps_its_approvals(
+        self, repo, git, flow, finalize, reopen
+    ) -> None:
+        git.open_pull_request(1, git.commit("p1a", SEED))
+        run = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
+        finalize(run)
+
+        def merge_while_the_fence_posts(repo, commit_sha, *, context, state, description, target_url):
+            if description == reopen_logic.FENCE_DESCRIPTION:
+                assert (commit_sha, state) == ("p1a", "failure")
+                git.merge(1, "m1")
+            return ci_status.StatusPost.POSTED
+
+        flow.statuses.side_effect = merge_while_the_fence_posts
+
+        with pytest.raises(errors.DecisionRefusedError) as refused:
+            reopen(run)
+
+        assert refused.value.code == "pr_closed"
+        assert _last_status(flow, "p1a") == ("success", "Visual changes approved")
+        ledger_advance.advance(repo)
+        assert _ledger(repo)["Button"] == "b1"
+
     @pytest.mark.parametrize(
         ("setup", "code"),
         [
@@ -666,6 +690,7 @@ class TestReopen:
             ("shadow_mode", "not_ledger_mode"),
             ("ci_job_gate", "not_status_gate"),
             ("github_silent", "github_unavailable"),
+            ("fence_refused", "github_unavailable"),
         ],
     )
     def test_reopen_refuses_where_the_approvals_may_already_be_landing(
@@ -698,6 +723,8 @@ class TestReopen:
             set_baseline_mode(repo, BaselineMode.LEDGER, status_gate=False)
         elif setup == "github_silent":
             git.pull_requests.pop(1)
+        elif setup == "fence_refused":
+            flow.statuses.return_value = ci_status.StatusPost.REFUSED
         states = list(rows.values_list("state", flat=True))
 
         with pytest.raises(errors.DecisionRefusedError) as refused:

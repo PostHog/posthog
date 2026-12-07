@@ -3,7 +3,9 @@
 Reopen takes back what a finalize wrote: the run's approval rows close, and the run needs a finalize
 again. The decisions stay as they are, so a finalize right after a reopen records the same change.
 Reopen refuses wherever the approval rows may already be on their way into the baseline: a merged
-or closed pull request, a merge-queue test of it, or a ledger entry for it.
+or closed pull request, a merge-queue test of it, or a ledger entry for it. Before it reads the pull
+request for the last time, it sets the run's check to failing, so the pull request cannot merge while
+the reopen runs. A reopen that refuses after that publishes the run's real status again.
 
 A reopened run whose only accepted changes are on quarantined snapshots passes its check without a
 finalize, because quarantined snapshots do not gate the run. Its approval rows stay closed, so those
@@ -35,6 +37,8 @@ from . import baseline_approvals, comments, commit_status, errors, github_api, l
 logger = structlog.get_logger(__name__)
 
 METADATA_KEY = "reopened"
+
+FENCE_DESCRIPTION = "Reopening this run. The check updates when the reopen is done"
 
 
 def _refused(code: str, detail: str, *, conflict: bool = True) -> errors.DecisionRefusedError:
@@ -192,4 +196,17 @@ def reopen_run(run_id: UUID, user_id: int, team_id: int, via: DecisionChannel) -
     run = run_queries.get_run(run_id, team_id=team_id)
     _require_reopenable_kind(run)
     _require_open_pull_request_at_run(run)
-    return _reopen(run, user_id, via)
+    # A merge between the read above and the commit below would land without the approvals this
+    # reopen closes. The failing check stops a merge from here on, and the read after it confirms
+    # that none started before it.
+    if not commit_status.post_blocking_status(run, FENCE_DESCRIPTION):
+        raise _refused(
+            "github_unavailable",
+            "GitHub did not accept the check that holds the pull request during the reopen. Try again in a minute.",
+        )
+    try:
+        _require_open_pull_request_at_run(run)
+        return _reopen(run, user_id, via)
+    except Exception:
+        commit_status.publish(run.repo, run.commit_sha, run.run_type)
+        raise
