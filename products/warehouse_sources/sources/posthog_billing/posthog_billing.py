@@ -1,6 +1,6 @@
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -48,6 +48,8 @@ class PosthogBillingResumeConfig:
     # The timeseries window to read next (yyyy-mm-dd), and the page cursor within it or within the invoices.
     window_start: str | None = None
     cursor: str | None = None
+    window_end: str | None = None
+    complete: bool = False
 
 
 def normalize_organization_id(organization_id: str) -> str:
@@ -63,7 +65,7 @@ def _headers(api_key: str) -> dict[str, str]:
 
 
 def make_session(api_key: str) -> requests.Session:
-    session = make_tracked_session(redact_values=(api_key,), allow_redirects=False)
+    session = make_tracked_session(redact_values=(api_key,), allow_redirects=False, capture=False)
     session.headers.update(_headers(api_key))
     return session
 
@@ -76,24 +78,29 @@ def _fetch(session: requests.Session, url: str, params: dict[str, Any] | None = 
     return response.json()
 
 
-def next_cursor(next_url: Any) -> str | None:
+def next_cursor(next_url: Any, current: str | None = None) -> str | None:
     # The `next` link carries the host the API saw, so only its cursor is read.
     if not isinstance(next_url, str) or not next_url:
         return None
     values = parse_qs(urlparse(next_url).query).get("cursor")
-    return values[0] if values else None
+    cursor = values[0] if values else None
+    if cursor is not None and cursor == current:
+        raise PosthogBillingResponseError("PostHog billing returned a next page that repeats the current page")
+    return cursor
 
 
-def timeseries_rows(results: Any, config: PosthogBillingEndpointConfig) -> list[dict[str, Any]]:
+def timeseries_rows(
+    results: Any, config: PosthogBillingEndpointConfig, keep_zeros: bool = False
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for series in results or []:
         breakdown = series.get("breakdown_value")
         if not isinstance(breakdown, list) or len(breakdown) != 2:
             # A row without its project would merge into the wrong key, so a changed shape stops the sync.
             raise PosthogBillingResponseError(
-                f"PostHog billing returned a {config.name} series without a product and project breakdown"
+                f"PostHog billing returned a {config.name} series without a usage type and project breakdown"
             )
-        type_key, project = breakdown
+        usage_type, project = breakdown
         try:
             project_id = int(project)
         except (TypeError, ValueError):
@@ -103,13 +110,15 @@ def timeseries_rows(results: Any, config: PosthogBillingEndpointConfig) -> list[
         label = series.get("label") or ""
         _project, separator, product_label = label.partition("::")
         for day, value in zip(series.get("dates") or [], series.get("data") or [], strict=False):
-            # Most products are idle on most days in most projects. Zero rows would dominate the table.
-            if not value:
+            # Most products are idle on most days in most projects, so a first load leaves zeros out. An
+            # incremental run keeps them: the merge only replaces keys it receives, and a day billing
+            # corrects to zero would otherwise keep its old amount.
+            if not value and not keep_zeros:
                 continue
             rows.append(
                 {
                     "date": date.fromisoformat(day),
-                    config.type_column: type_key,
+                    "usage_type": usage_type,
                     "project_id": project_id,
                     "product": product_label if separator else label,
                     config.value_column: value,
@@ -153,6 +162,18 @@ def windows_from(start: date, end: date) -> Iterator[DateWindow]:
         start = window_end + timedelta(days=1)
 
 
+def _resumed_windows(
+    start: date, end: date, resume: PosthogBillingResumeConfig | None
+) -> tuple[Iterable[DateWindow], str | None]:
+    if resume is None or not resume.window_start:
+        return windows_from(start, end), None
+    start = date.fromisoformat(resume.window_start)
+    if not (resume.cursor and resume.window_end):
+        return windows_from(start, end), resume.cursor
+    first = DateWindow(start=start, end=date.fromisoformat(resume.window_end))
+    return [first, *windows_from(first.end + timedelta(days=1), end)], resume.cursor
+
+
 def _load_resume(manager: ResumableSourceManager[PosthogBillingResumeConfig]) -> PosthogBillingResumeConfig | None:
     return manager.load_state() if manager.can_resume() else None
 
@@ -164,14 +185,10 @@ def _timeseries_items(
     start: date,
     end: date,
     manager: ResumableSourceManager[PosthogBillingResumeConfig],
+    keep_zeros: bool = False,
 ) -> Iterator[list[dict[str, Any]]]:
-    resume = _load_resume(manager)
-    cursor: str | None = None
-    if resume is not None and resume.window_start:
-        start = date.fromisoformat(resume.window_start)
-        cursor = resume.cursor
-
-    for window in windows_from(start, end):
+    windows, cursor = _resumed_windows(start, end, _load_resume(manager))
+    for window in windows:
         window_start, window_end = window.start, window.end
         while True:
             params: dict[str, Any] = {
@@ -184,11 +201,15 @@ def _timeseries_items(
             if cursor:
                 params["cursor"] = cursor
             data = _fetch(session, url, params)
-            rows = timeseries_rows(data.get("results"), config)
-            cursor = next_cursor(data.get("next"))
+            rows = timeseries_rows(data.get("results"), config, keep_zeros)
+            cursor = next_cursor(data.get("next"), cursor)
 
             if cursor:
-                manager.save_state(PosthogBillingResumeConfig(window_start=window_start.isoformat(), cursor=cursor))
+                manager.save_state(
+                    PosthogBillingResumeConfig(
+                        window_start=window_start.isoformat(), window_end=window_end.isoformat(), cursor=cursor
+                    )
+                )
             elif window_end < end:
                 next_start = window_end + timedelta(days=1)
                 manager.save_state(PosthogBillingResumeConfig(window_start=next_start.isoformat()))
@@ -208,6 +229,8 @@ def _invoice_items(
     manager: ResumableSourceManager[PosthogBillingResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
     resume = _load_resume(manager)
+    if resume is not None and resume.complete:
+        return
     cursor = resume.cursor if resume is not None else None
     while True:
         params: dict[str, Any] = {"limit": INVOICE_PAGE_SIZE}
@@ -215,9 +238,8 @@ def _invoice_items(
             params["cursor"] = cursor
         data = _fetch(session, url, params)
         rows = data.get("results") or []
-        cursor = next_cursor(data.get("next"))
-        if cursor:
-            manager.save_state(PosthogBillingResumeConfig(cursor=cursor))
+        cursor = next_cursor(data.get("next"), cursor)
+        manager.save_state(PosthogBillingResumeConfig(cursor=cursor, complete=cursor is None))
 
         if rows:
             yield rows
@@ -257,7 +279,8 @@ def posthog_billing_source(
         session = make_session(api_key)
         if config.kind == "timeseries":
             start = series_start(should_use_incremental_field, db_incremental_field_last_value)
-            yield from _timeseries_items(session, url, config, start, _today(), resumable_source_manager)
+            keep_zeros = should_use_incremental_field and db_incremental_field_last_value is not None
+            yield from _timeseries_items(session, url, config, start, _today(), resumable_source_manager, keep_zeros)
         elif config.kind == "invoices":
             yield from _invoice_items(session, url, resumable_source_manager)
         elif config.kind == "forecast":

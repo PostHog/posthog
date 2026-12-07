@@ -16,7 +16,12 @@ from products.warehouse_sources.sources.posthog_billing.posthog_billing import (
 )
 from products.warehouse_sources.sources.posthog_billing.settings import POSTHOG_BILLING_ENDPOINTS
 from products.warehouse_sources.sources.posthog_billing.source import PosthogBillingSource
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    ScriptedResponse,
+    SourceDriver,
+    build_default_schemas,
+    scripted_network,
+)
 
 ORG_ID = "018f1234-5678-7abc-def0-123456789abc"
 API_KEY = "phx_test_key"
@@ -36,14 +41,14 @@ def _driver(region: Literal["us", "eu"] = "eu") -> SourceDriver:
     )
 
 
-def _series(product_key: str, project: str, label: str, dates: list[str], data: list[float]) -> dict[str, Any]:
+def _series(usage_type: str, project: str, label: str, dates: list[str], data: list[float]) -> dict[str, Any]:
     return {
         "id": 0,
         "label": label,
         "dates": dates,
         "data": data,
         "breakdown_type": "multiple",
-        "breakdown_value": [product_key, project],
+        "breakdown_value": [usage_type, project],
     }
 
 
@@ -57,9 +62,9 @@ class TestTimeseries:
         result = _driver().run(
             "spend_daily",
             [
-                _page([_series("product_analytics", "1", "Web::Events", ["2025-01-01"], [2.5])], cursor="c2"),
-                _page([_series("session_replay", "2", "App::Recordings", ["2025-01-02"], [1.0])]),
-                _page([_series("product_analytics", "1", "Web::Events", ["2025-07-01"], [3.0])]),
+                _page([_series("event_count_in_period", "1", "Web::Events", ["2025-01-01"], [2.5])], cursor="c2"),
+                _page([_series("recording_count_in_period", "2", "App::Recordings", ["2025-01-02"], [1.0])]),
+                _page([_series("event_count_in_period", "1", "Web::Events", ["2025-07-01"], [3.0])]),
             ],
             incremental_field="date",
             db_incremental_field_last_value=date(2025, 1, 1),
@@ -73,7 +78,7 @@ class TestTimeseries:
         assert result.params("cursor") == [None, "c2", None]
         assert result.params("breakdowns") == ['["type", "team"]'] * 3
         assert result.saved_states == [
-            PosthogBillingResumeConfig(window_start="2025-01-01", cursor="c2"),
+            PosthogBillingResumeConfig(window_start="2025-01-01", window_end="2025-06-29", cursor="c2"),
             PosthogBillingResumeConfig(window_start="2025-06-30"),
         ]
         assert [row["date"] for row in result.rows] == [date(2025, 1, 1), date(2025, 1, 2), date(2025, 7, 1)]
@@ -107,18 +112,44 @@ class TestTimeseries:
         assert result.params("start_date") == ["2025-06-30"]
         assert result.params("cursor") == ["c9"]
 
-    def test_a_page_is_committed_only_with_the_cursor_after_it(self) -> None:
+    def test_a_resumed_cursor_keeps_the_window_end_it_was_issued_for(self) -> None:
+        result = _driver().run(
+            "usage_daily",
+            [_page([]), _page([])],
+            resume_state=PosthogBillingResumeConfig(window_start="2025-06-20", window_end="2025-06-30", cursor="c9"),
+            incremental_field="date",
+            db_incremental_field_last_value=date(2025, 6, 20),
+        )
+
+        assert result.raised is None
+        assert result.params("start_date") == ["2025-06-20", "2025-07-01"]
+        assert result.params("end_date") == ["2025-06-30", "2025-07-01"]
+        assert result.params("cursor") == ["c9", None]
+
+    def test_a_next_page_that_repeats_the_cursor_stops_the_sync(self) -> None:
         result = _driver().run(
             "spend_daily",
-            [
-                _page([_series("product_analytics", "1", "Web::Events", ["2025-06-30"], [1.0])], cursor="c2"),
-                _page([_series("product_analytics", "1", "Web::Events", ["2025-07-01"], [1.0])]),
-            ],
+            [_page([], cursor="c2"), _page([], cursor="c2")],
             incremental_field="date",
             db_incremental_field_last_value=date(2025, 6, 30),
         )
 
-        assert result.committed_states[0] == PosthogBillingResumeConfig(window_start="2025-06-30", cursor="c2")
+        assert isinstance(result.raised, PosthogBillingResponseError)
+        assert result.params("cursor") == [None, "c2"]
+
+    def test_an_incremental_run_writes_zero_days_so_a_correction_to_zero_replaces_the_old_amount(self) -> None:
+        series = _series("event_count_in_period", "1", "Web::Events", ["2025-06-30", "2025-07-01"], [0, 2.0])
+        result = _driver().run(
+            "spend_daily",
+            [_page([series])],
+            incremental_field="date",
+            db_incremental_field_last_value=date(2025, 6, 30),
+        )
+
+        assert [(row["date"], row["amount_usd"]) for row in result.rows] == [
+            (date(2025, 6, 30), 0),
+            (date(2025, 7, 1), 2.0),
+        ]
 
 
 class TestRowShaping:
@@ -151,9 +182,9 @@ class TestRowShaping:
     @pytest.mark.parametrize(
         "breakdown_value",
         [
-            "product_analytics",
-            ["product_analytics"],
-            ["product_analytics", "__other__"],
+            "event_count_in_period",
+            ["event_count_in_period"],
+            ["event_count_in_period", "__other__"],
             None,
         ],
     )
@@ -207,6 +238,28 @@ class TestOtherTables:
         assert {request.origin for request in result.requests} == {"https://us.posthog.com"}
         assert result.params("cursor") == [None, "in_2"]
         assert [row["id"] for row in result.rows] == ["in_1", "in_2"]
+        assert result.committed_states[-1] == PosthogBillingResumeConfig(complete=True)
+
+    def test_a_retry_after_the_last_invoice_page_reads_nothing_again(self) -> None:
+        result = _driver("us").run("invoices", [], resume_state=PosthogBillingResumeConfig(complete=True))
+
+        assert result.raised is None
+        assert result.requests == []
+        assert result.rows == []
+
+    def test_tables_that_need_full_billing_access_start_off(self) -> None:
+        source = PosthogBillingSource()
+        config = PosthogBillingSourceConfig(region="eu", personal_api_key=API_KEY, organization_id=ORG_ID)
+
+        defaults = build_default_schemas(source.get_schemas(config, 1))
+
+        assert {schema["name"]: schema["should_sync"] for schema in defaults} == {
+            "spend_daily": True,
+            "usage_daily": True,
+            "invoices": False,
+            "forecast": False,
+            "projects": True,
+        }
 
     def test_a_billing_denial_raises_the_status_error_the_source_maps(self) -> None:
         result = _driver().run(

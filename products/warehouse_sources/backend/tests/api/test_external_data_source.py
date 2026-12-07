@@ -8494,6 +8494,46 @@ class TestExternalDataSource(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("organization", {"organization_id": "0190aaaa-0000-7000-8000-000000000002"}),
+            ("region", {"region": "us"}),
+        ]
+    )
+    @patch(
+        "products.warehouse_sources.sources.posthog_billing.source.PosthogBillingSource.validate_credentials",
+        return_value=(True, None),
+    )
+    def test_update_posthog_billing_target_change_requires_the_key_again(
+        self, _name: str, incoming_job_inputs: dict[str, Any], mock_validate_credentials: MagicMock
+    ) -> None:
+        stored_job_inputs = {
+            "region": "eu",
+            "personal_api_key": "phx_stored",
+            "organization_id": "0190aaaa-0000-7000-8000-000000000001",
+        }
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="PosthogBilling",
+            created_by=self.user,
+            prefix="test_posthog_billing_target",
+            job_inputs=stored_job_inputs,
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+            data={"job_inputs": incoming_job_inputs},
+        )
+
+        assert response.status_code == 400, response.json()
+        assert "re-entering your credentials" in str(response.json())
+        source.refresh_from_db()
+        assert {key: SourceInputsStore.load(source)[key] for key in stored_job_inputs} == stored_job_inputs
+        mock_validate_credentials.assert_not_called()
+
+    @parameterized.expand(
+        [
             ("blank_for_a_target_field_never_stored", {"tenant": "12345", "account_id": ""}, None),
             ("stored_value_arriving_as_a_number", {"tenant": 12345}, None),
             ("same_target_value", {"tenant": "12345"}, False),

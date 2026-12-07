@@ -11,6 +11,7 @@ from products.warehouse_sources.sources.posthog_billing.settings import (
     ENDPOINTS,
     INCREMENTAL_FIELDS,
     INCREMENTAL_LOOKBACK_SECONDS,
+    POSTHOG_BILLING_ENDPOINTS,
 )
 from products.warehouse_sources.sources.sdk import (
     NOT_DETECTABLE,
@@ -46,6 +47,10 @@ class PosthogBillingSource(ResumableSource[PosthogBillingSourceConfig, PosthogBi
     api_docs_url = "https://posthog.com/docs/api"
 
     @property
+    def connection_host_fields(self) -> list[str]:
+        return ["region", "organization_id"]
+
+    @property
     def source_type(self) -> SourceKey:
         return source_key(SOURCE_KEY)
 
@@ -57,11 +62,11 @@ class PosthogBillingSource(ResumableSource[PosthogBillingSourceConfig, PosthogBi
             keywords=["posthog", "billing", "invoices", "usage", "spend", "cost"],
             label="PostHog billing",
             releaseStatus=ReleaseStatus.BETA,
-            caption="""Pull your PostHog organization's daily usage and spend per product and project, its invoices and the forecast for the current billing period into the PostHog Data warehouse.
+            caption="""Pull your PostHog organization's daily usage and spend per usage type and project, its invoices and the forecast for the current billing period into the PostHog Data warehouse.
 
 In PostHog, go to Settings, User, Personal API keys and create a key with the `billing:read` scope and access to the organization. Find the organization ID under Settings, Organization, General.
 
-The usage, spend and project tables need a user who can see billing usage and spend. The invoice and forecast tables need full billing access, which organization owners have.
+The usage, spend and project tables need a user who can see billing usage and spend. The invoice and forecast tables need full billing access, which organization owners have. They are off by default.
 """,
             iconPath="/static/warehouse-sources/posthog_billing/icon.png",
             docsUrl="https://posthog.com/docs/cdp/sources/posthog-billing",
@@ -136,6 +141,9 @@ The usage, spend and project tables need a user who can see billing usage and sp
             INCREMENTAL_FIELDS,
             names,
             merge_only=tuple(INCREMENTAL_LOOKBACK_SECONDS),
+            should_sync_default={
+                name: False for name, config in POSTHOG_BILLING_ENDPOINTS.items() if config.needs_full_access
+            },
             default_incremental_lookback_seconds=INCREMENTAL_LOOKBACK_SECONDS,
         )
 

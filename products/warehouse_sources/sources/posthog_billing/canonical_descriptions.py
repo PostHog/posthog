@@ -4,18 +4,18 @@ _DOCS_URL = "https://posthog.com/docs/api"
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "spend_daily": {
-        "description": "What the PostHog organization spent each day, per product and project, in US dollars. Days with no spend are left out.",
+        "description": "What the PostHog organization spent each day, per billed usage type and project, in US dollars. A first sync leaves out days with no spend. Later syncs write zero for the recent days they read again.",
         "docs_url": _DOCS_URL,
         "columns": {
             "date": "Usage day (UTC) that the spend is for.",
-            "product_key": "Key of the billed PostHog product, such as product_analytics or session_replay.",
+            "usage_type": "Billed resource the spend is for, such as event_count_in_period or recording_count_in_period. This is a usage type, not a product key, so it does not match the key column of the forecast table.",
             "project_id": "ID of the PostHog project that the spend comes from. Join to the projects table for its name.",
-            "product": "Readable name of the product.",
-            "amount_usd": "Spend for the day, product and project, in US dollars.",
+            "product": "Readable name of the usage type.",
+            "amount_usd": "Spend for the day, usage type and project, in US dollars.",
         },
     },
     "usage_daily": {
-        "description": "How much of each billed PostHog resource the organization used each day, per project. Days with no usage are left out.",
+        "description": "How much of each billed PostHog resource the organization used each day, per project. A first sync leaves out days with no usage. Later syncs write zero for the recent days they read again.",
         "docs_url": _DOCS_URL,
         "columns": {
             "date": "Usage day (UTC).",

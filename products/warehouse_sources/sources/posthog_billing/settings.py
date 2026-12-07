@@ -26,8 +26,6 @@ class PosthogBillingEndpointConfig:
     partition_key: str | None = None
     # Full billing access only: members never read these, whatever the organization allows them.
     needs_full_access: bool = False
-    # Timeseries only: the column for the series' type breakdown and the column for its values.
-    type_column: str = ""
     value_column: str = ""
 
 
@@ -36,10 +34,9 @@ POSTHOG_BILLING_ENDPOINTS: dict[str, PosthogBillingEndpointConfig] = {
         name="spend_daily",
         kind="timeseries",
         path="spend/timeseries/",
-        primary_keys=["date", "product_key", "project_id"],
+        primary_keys=["date", "usage_type", "project_id"],
         incremental_fields=[incremental_field("date", IncrementalFieldType.Date)],
         partition_key="date",
-        type_column="product_key",
         value_column="amount_usd",
     ),
     "usage_daily": PosthogBillingEndpointConfig(
@@ -49,7 +46,6 @@ POSTHOG_BILLING_ENDPOINTS: dict[str, PosthogBillingEndpointConfig] = {
         primary_keys=["date", "usage_type", "project_id"],
         incremental_fields=[incremental_field("date", IncrementalFieldType.Date)],
         partition_key="date",
-        type_column="usage_type",
         value_column="usage",
     ),
     "invoices": PosthogBillingEndpointConfig(
