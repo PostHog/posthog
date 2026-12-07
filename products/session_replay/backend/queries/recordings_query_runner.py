@@ -196,7 +196,8 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
             self.team,
             placeholders={key: ast.Constant(value=value) for key, value in placeholders.items()},
             limit_context=LimitContext.QUERY,
-            workload=Workload.ONLINE,
+            # Follows the caller, like the list query: an API-key or background run stays off the online cluster.
+            workload=Workload.DEFAULT,
         ).results
 
     def to_query(self):
