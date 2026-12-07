@@ -1,9 +1,12 @@
+import type { JSONContent } from '@tiptap/core'
+
 import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
 import { renderEmailHtml } from './renderEmailHtml'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 jest.mock('./components/EmailHtmlBlockView', () => ({ EmailHtmlBlockView: () => null }))
 jest.mock('./components/EmailImageBlockView', () => ({ EmailImageBlockView: () => null }))
+jest.mock('./components/EmailMenuBlockView', () => ({ EmailMenuBlockView: () => null }))
 jest.mock('./components/EmailVariableChip', () => ({ EmailVariableChip: () => null }))
 
 const content = (type: string, values: Record<string, any>, extra: Record<string, any> = {}): Record<string, any> => ({
@@ -60,6 +63,18 @@ describe('unlayerToEmailDocument', () => {
 
         expect(document).toBeNull()
         expect(unsupported).toHaveLength(1)
+    })
+
+    it('keeps plain text the person owns when an edit elsewhere left only that mark of the old document', () => {
+        const marked = {
+            ...design([content('text', { text: '<p>x</p>' })]),
+            emailDocument: { doc: { attrs: { ownPlainText: true } } },
+        }
+
+        expect(unlayerToEmailDocument(marked).document?.doc.attrs?.ownPlainText).toBe(true)
+        expect(
+            unlayerToEmailDocument(design([content('text', { text: '<p>x</p>' })])).document?.doc.attrs?.ownPlainText
+        ).toBeUndefined()
     })
 
     it('uses the background every row shares as the page, so the band around the email survives', () => {
@@ -153,51 +168,192 @@ describe('unlayerToEmailDocument', () => {
         ])
     })
 
-    it('keeps a social footer looking the same, as an HTML block whose icons wrap on a narrow screen', () => {
-        const { document } = unlayerToEmailDocument(
-            design([
-                content('social', {
-                    iconSize: 15,
-                    icons: { iconType: 'circle-black', icons: [{ name: 'GitHub', url: 'https://example.com/gh' }] },
-                }),
-            ])
-        )
-
-        const node = document?.doc.content?.[0]
-        expect(node?.type).toEqual('emailHtml')
-        expect(node?.attrs?.html).toContain('social/icons/circle-black/github.png')
-        expect(node?.attrs?.html).toContain('href="https://example.com/gh"')
-        expect(node?.attrs?.html).toContain('style="display:inline-table;')
-    })
-
-    it('keeps a menu looking the same, as an HTML block, and an empty one as the space it took', () => {
-        const link = (href: string): Record<string, any> => ({ name: 'web', values: { href, target: '_blank' } })
-        const menu = (items: Record<string, any>[]): Record<string, any> | undefined =>
+    it('turns a social footer into social icons we host, and keeps one with a network we lack as the old html', () => {
+        const social = (icons: Record<string, any>[]): JSONContent | undefined =>
             unlayerToEmailDocument(
                 design([
-                    content('menu', {
-                        menu: { items },
-                        separator: '|',
-                        linkColor: '#1d4aff',
-                        padding: '5px 15px',
-                        containerPadding: '10px',
+                    content('social', {
+                        iconSize: 24,
+                        spacing: 6,
+                        align: 'left',
+                        containerPadding: '12px',
+                        icons: { iconType: 'squared-black', icons },
                     }),
                 ])
             ).document?.doc.content?.[0]
 
-        const html = menu([
-            { text: 'Blog', link: link('https://example.com/blog') },
-            { text: 'A <b>"quote"</b>', link: link('https://example.com/?a=1&b="x"') },
-        ])?.attrs?.html
+        expect(
+            social([
+                { name: 'LinkedIn', url: 'https://example.com/in' },
+                { name: 'Email', url: 'hello@example.com' },
+            ])
+        ).toEqual({
+            type: 'emailSocial',
+            attrs: {
+                icons: [
+                    { network: 'linkedin', url: 'https://example.com/in' },
+                    { network: 'email', url: 'hello@example.com' },
+                ],
+                iconStyle: 'squared-black',
+                iconSize: 24,
+                spacing: 6,
+                emailStyle: { textAlign: 'left', padding: { top: 12, right: 12, bottom: 12, left: 12 } },
+            },
+        })
 
-        expect(html).toContain('<a href="https://example.com/blog" target="_blank" style="padding:5px 15px;')
-        expect(html).toContain('color:#1d4aff')
-        expect(html).toContain(
-            '</a> <span class="hide-mobile" style="padding:5px 15px;display:inline-block;font-size:14px;color:#444444">|</span> <a'
+        const unknown = social([{ name: 'Snapchat', url: 'https://example.com/snap' }])
+        expect(unknown?.type).toEqual('emailHtml')
+        expect(unknown?.attrs?.html).toContain('href="https://example.com/snap"')
+        expect(unknown?.attrs?.html).toContain('style="display:inline-table;')
+    })
+
+    it('converts a menu to the native menu block, and an empty one to the space it took', () => {
+        const link = (href: string): Record<string, any> => ({ name: 'web', values: { href, target: '_blank' } })
+        const menuValues = (items: Record<string, any>[]): Record<string, any> => ({
+            menu: { items },
+            separator: '|',
+            textColor: '#444444',
+            linkColor: '#1d4aff',
+            fontSize: '15px',
+            fontWeight: 700,
+            align: 'center',
+            padding: '5px 15px',
+            containerPadding: '12px 10px',
+        })
+        const items = [
+            { text: 'Shop', link: link('https://example.com/shop') },
+            { text: 'Blog', link: link('https://example.com/blog') },
+        ]
+        // The old editor's export of that menu, cut down to what the converter reads.
+        const exported = `<body class="u_body"><div class="u-row-container"><div class="u-row"><table><tbody><tr><td style="overflow-wrap:break-word;word-break:break-word;padding:12px 10px;" align="left"><div class="menu" style="text-align:center"><a href="https://example.com/shop" target="_blank" style="padding:5px 15px;display:inline-block;color:#1d4aff">Shop</a><span class="hide-mobile" style="padding:5px 15px;display:inline-block;color:#444444">|</span><a href="https://example.com/blog" target="_blank" style="padding:5px 15px;display:inline-block;color:#1d4aff">Blog</a></div></td></tr></tbody></table></div></div></body>`
+
+        const converted = unlayerToEmailDocument(design([content('menu', menuValues(items))]), exported)
+
+        expect(converted.keptAsHtml).toEqual([])
+        expect(converted.document?.doc.content).toEqual([
+            {
+                type: 'emailMenu',
+                attrs: {
+                    items: [
+                        { text: 'Shop', url: 'https://example.com/shop' },
+                        { text: 'Blog', url: 'https://example.com/blog' },
+                    ],
+                    layout: 'horizontal',
+                    separator: '|',
+                    emailStyle: {
+                        fontSize: 15,
+                        fontWeight: 700,
+                        color: '#444444',
+                        linkColor: '#1d4aff',
+                        textAlign: 'center',
+                        innerPaddingX: 15,
+                        innerPaddingY: 5,
+                        padding: { top: 12, right: 10, bottom: 12, left: 10 },
+                    },
+                },
+            },
+        ])
+        expect(
+            unlayerToEmailDocument(design([content('menu', { ...menuValues([]), containerPadding: '10px' })])).document
+                ?.doc.content
+        ).toEqual([{ type: 'emailSpacer', attrs: { height: 20 } }])
+    })
+
+    it.each([
+        {
+            name: 'a link without its scheme',
+            values: {
+                menu: { items: [{ text: 'Shop', link: { name: 'web', values: { href: 'example.com/shop' } } }] },
+            },
+        },
+        {
+            name: 'a link that opens in the same tab',
+            values: {
+                menu: {
+                    items: [
+                        {
+                            text: 'Shop',
+                            link: { name: 'web', values: { href: 'https://example.com/shop', target: '_self' } },
+                        },
+                    ],
+                },
+            },
+        },
+        {
+            name: 'item padding that differs on each side',
+            values: {
+                padding: '5px 10px 8px 20px',
+                menu: {
+                    items: [{ text: 'Shop', link: { name: 'web', values: { href: 'https://example.com/shop' } } }],
+                },
+            },
+        },
+    ])("keeps a menu with $name as the old editor's html, so only that row isn't rebuilt", ({ values }) => {
+        const exported = `<body class="u_body"><div class="u-row-container"><div class="u-row"><table><tbody><tr><td style="overflow-wrap:break-word;word-break:break-word;padding:10px;" align="left"><a href="${values.menu.items[0].link.values.href}">Shop</a></td></tr></tbody></table></div></div></body>`
+
+        const conversion = unlayerToEmailDocument(design([content('menu', values)]), exported)
+
+        expect(conversion.keptAsHtml).toEqual(['menus the new block would send differently'])
+        expect(conversion.document?.doc.content?.[0]).toMatchObject({ type: 'emailHtml' })
+        expect(conversion.document?.doc.content?.[0].attrs?.html).toContain(
+            `href="${values.menu.items[0].link.values.href}"`
         )
-        expect(html).toContain('href="https://example.com/?a=1&amp;b=&quot;x&quot;"')
-        expect(html).toContain('A &lt;b&gt;&quot;quote&quot;&lt;/b&gt;')
-        expect(menu([])).toEqual({ type: 'emailSpacer', attrs: { height: 20 } })
+        // With no html to keep, nothing sent could differ, so the menu is rebuilt.
+        expect(unlayerToEmailDocument(design([content('menu', values)])).document?.doc.content?.[0].type).toBe(
+            'emailMenu'
+        )
+    })
+
+    it('counts an emoji separator by characters, so a short one is rebuilt whole', () => {
+        const values = {
+            separator: '🌟🌟🌟🌟🌟🌟',
+            menu: {
+                items: [
+                    { text: 'Shop', link: { name: 'web', values: { href: 'https://example.com/shop' } } },
+                    { text: 'Blog', link: { name: 'web', values: { href: 'https://example.com/blog' } } },
+                ],
+            },
+        }
+        const exported = `<body class="u_body"><div class="u-row-container"><div class="u-row"><table><tbody><tr><td style="overflow-wrap:break-word;word-break:break-word;padding:10px;" align="left"><a href="https://example.com/shop">Shop</a> 🌟🌟🌟🌟🌟🌟 <a href="https://example.com/blog">Blog</a></td></tr></tbody></table></div></div></body>`
+
+        const block = unlayerToEmailDocument(design([content('menu', values)]), exported).document?.doc.content?.[0]
+
+        expect(block).toMatchObject({ type: 'emailMenu', attrs: { separator: '🌟🌟🌟🌟🌟🌟' } })
+        expect(renderEmailHtml({ type: 'doc', content: [block!] })).toContain('🌟🌟🌟🌟🌟🌟')
+    })
+
+    it('hands a menu to the old editor as its own menu and gets the same block back', () => {
+        const menu = {
+            type: 'emailMenu',
+            attrs: {
+                items: [
+                    { text: 'Contact', url: 'example.com/contact' },
+                    { text: 'Write to us', url: 'mailto:hello@example.com' },
+                ],
+                layout: 'vertical',
+                separator: '',
+                emailStyle: { linkColor: '#e8590c', textAlign: 'right', innerPaddingX: 4, innerPaddingY: 2 },
+            },
+        }
+        const old = emailDocumentToUnlayer({ type: 'doc', attrs: { page: {} }, content: [menu] })
+        const oldMenu = old.body.rows[0].columns[0].contents[0]
+
+        expect(oldMenu.type).toEqual('menu')
+        // A bare domain goes over as the link the new editor sends, not as a relative link.
+        expect(oldMenu.values.menu.items[0].link.values.href).toEqual('https://example.com/contact')
+
+        const back = unlayerToEmailDocument(old).document?.doc.content?.[0]
+        expect(back).toMatchObject({
+            type: 'emailMenu',
+            attrs: {
+                items: [
+                    { text: 'Contact', url: 'https://example.com/contact' },
+                    { text: 'Write to us', url: 'mailto:hello@example.com' },
+                ],
+                layout: 'vertical',
+                emailStyle: { linkColor: '#e8590c', textAlign: 'right', innerPaddingX: 4, innerPaddingY: 2 },
+            },
+        })
     })
 
     it('expands the unsubscribe block', () => {
@@ -852,6 +1008,23 @@ describe('unlayerToEmailDocument', () => {
                         },
                     ],
                 },
+                {
+                    type: 'emailSocial',
+                    attrs: {
+                        icons: [
+                            { network: 'x', url: 'https://example.com/x' },
+                            { network: 'youtube', url: '' },
+                        ],
+                        iconStyle: 'rounded',
+                        iconSize: 40,
+                        spacing: 12,
+                        emailStyle: {
+                            textAlign: 'right',
+                            padding: { top: 4, right: 0, bottom: 4, left: 0 },
+                            backgroundColor: '#eeeeff',
+                        },
+                    },
+                },
             ],
         }
 
@@ -870,7 +1043,17 @@ describe('unlayerToEmailDocument', () => {
             'emailColumns',
             'emailHtml',
             'emailColumns',
+            'emailSocial',
         ])
+        // The page's padding moves onto the blocks next to it in the old editor, as it does for every block.
+        expect(back?.content?.[11].attrs).toEqual({
+            ...doc.content[11].attrs,
+            emailStyle: {
+                textAlign: 'right',
+                padding: { top: 4, right: 24, bottom: 28, left: 24 },
+                backgroundColor: '#eeeeff',
+            },
+        })
         expect(back?.content?.[10].attrs?.emailVisibility).toMatchObject(doc.content[10].attrs?.emailVisibility)
         expect(back?.attrs?.page.bodyBackgroundColor).toEqual('#fafafa')
         expect(back?.content?.[6].attrs).toEqual({ height: 16 })

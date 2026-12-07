@@ -501,10 +501,6 @@ class TestOpenSandboxMessage(APIBaseTest):
         self._attach_task(task)
 
         with (
-            patch(
-                "products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload",
-                return_value={"posthog_ai": "enforce"},
-            ),
             patch(f"{ROUTING}.dispatch_task_processing_workflow") as m_workflow,
             patch.object(PromptService, "build", return_value=SYS_PROMPT),
         ):

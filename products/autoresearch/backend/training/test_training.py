@@ -6,6 +6,8 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 
 from posthog.models.organization import Organization
@@ -32,6 +34,7 @@ from products.autoresearch.backend.training.realized_context import (
     build_realized_context,
 )
 from products.autoresearch.backend.training.runner import UNTRUSTED_DATA_TAG, build_agent_description, run_training
+from products.tasks.backend.facade.profiles import GithubAccess, GithubResolution, NetworkAccess, get_task_profile
 
 _UNSCORABLE = UnscorableChampion(failure_kind="limit_exceeded", onset=date(2026, 9, 2))
 
@@ -340,6 +343,17 @@ class TestBuildAgentDescription(TeamScopedTestMixin, BaseTest):
         assert "| date |" not in prompt
 
 
+class TestTrainingProfile(SimpleTestCase):
+    def test_registered_profile_limits_network_and_attaches_no_github(self) -> None:
+        profile = get_task_profile(TRAINING.key)
+
+        assert profile.network.levels == (NetworkAccess.CUSTOM,)
+        assert profile.network.allowed_domains == ()
+        assert profile.github_resolution == GithubResolution.NEVER
+        assert profile.github_access == GithubAccess.NONE
+        assert profile.create_pr is False
+
+
 @patch("products.autoresearch.backend.training.runner.tasks_facade")
 class TestRunTraining(TeamScopedTestMixin, BaseTest):
     def setUp(self) -> None:
@@ -464,10 +478,17 @@ class TestRunTraining(TeamScopedTestMixin, BaseTest):
             # A stub's score is a placeholder that any candidate replaces, so a refit of it sets no bar.
             ("stub_champion", {"anchor_alignment": "utc_day", "stub": True}, False),
             ("no_champion", None, False),
+            ("refresh_run", {"anchor_alignment": "utc_day"}, True, "refresh"),
+            ("refresh_run_with_no_champion_to_refit", None, False, "refresh"),
         ]
     )
     def test_dispatch_asks_for_a_baseline_only_when_the_champion_sets_a_bar(
-        self, facade: MagicMock, _name: str, champion_metrics: dict[str, Any] | None, expected: bool
+        self,
+        facade: MagicMock,
+        _name: str,
+        champion_metrics: dict[str, Any] | None,
+        expected: bool,
+        kickoff_reason: str = AutoresearchTrainingRun.KickoffReason.MANUAL,
     ) -> None:
         self._dispatched(facade)
         champion_id = "none"
@@ -482,10 +503,12 @@ class TestRunTraining(TeamScopedTestMixin, BaseTest):
             )
             champion_id = str(champion.pk)
 
-        run_training(self.pipeline, iteration_budget=5, user_id=self.user.id)
+        run_training(self.pipeline, iteration_budget=5, user_id=self.user.id, kickoff_reason=kickoff_reason)
 
         description = facade.create_and_run_task.call_args.kwargs["description"]
         assert (f'`baseline_of_model = "{champion_id}"`' in description) is expected
+        # A refresh run only refits the champion, so it needs the baseline to refit.
+        assert ("**This is a refresh run.**" in description) is (expected and kickoff_reason == "refresh")
 
     def test_a_task_run_that_ended_at_dispatch_fails_the_training_run(self, facade: MagicMock) -> None:
         self._dispatched(facade)

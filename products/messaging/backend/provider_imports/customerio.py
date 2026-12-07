@@ -65,7 +65,6 @@ logger = logging.getLogger(__name__)
 SUPPRESSION_TYPE_ORDER = tuple(CUSTOMERIO_SUPPRESSION_TYPES)
 # The key check runs on the request path and tries both regions, so it gets a shorter timeout than the import steps.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
-CONTACTS_FLAG = "workflows-customerio-contacts-import"
 CONTACT_OPT_OUT_STEPS = ("categories", "suppressions", "opt_outs")
 MAX_SEGMENTS = 500
 # Each membership is stored again for its segment's cohort.
@@ -140,10 +139,8 @@ class CustomerIOImportProvider(ImportProvider):
             requires_fresh=True,
             needs=CONTACT_OPT_OUT_STEPS,
             counts_as_events=True,
-            feature_flag=CONTACTS_FLAG,
-            hidden_note="People and most segments stay in Customer.io.",
         ),
-        new_people_step("Customer.io", CONTACTS_FLAG),
+        new_people_step("Customer.io"),
         TRANSACTIONAL_STEP,
     )
 

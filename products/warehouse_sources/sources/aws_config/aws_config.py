@@ -50,6 +50,8 @@ _TIMESTAMP_COLUMNS = {
     "first_activated_time",
     "last_deactivated_time",
     "last_debug_log_delivery_time",
+    "expiration_time",
+    "last_update_time",
 }
 
 # Config reads use POST, so the transport must retry this method for transient HTTP failures.

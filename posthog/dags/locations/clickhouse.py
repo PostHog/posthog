@@ -17,10 +17,11 @@ from posthog.dags import (
     person_pg_cleanup_drain,
     postgres_to_clickhouse_etl,
     property_definitions,
-    replay_metadata_purge,
     warehouse_object_reads_daily,
 )
 from posthog.dags.common import deletion_run_log
+
+from products.session_replay.dags import replay_metadata_purge
 
 from . import loggers, resources
 
@@ -53,6 +54,7 @@ defs = dagster.Definitions(
         replay_metadata_purge.replay_metadata_purge_job,
         replay_metadata_purge.apply_replay_deleted_mask_job,
         data_deletion_requests.data_deletion_request_event_removal,
+        data_deletion_requests.data_deletion_request_deferred_event_removal,
         data_deletion_requests.data_deletion_request_property_removal,
         data_deletion_requests.verify_queued_deletion_requests_job,
         data_deletion_requests.auto_approve_deletion_requests_job,

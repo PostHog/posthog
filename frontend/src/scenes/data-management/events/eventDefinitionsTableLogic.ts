@@ -1,6 +1,7 @@
 import { MakeLogicType, actions, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 import { actionToUrl, combineUrl, router, urlToAction } from 'kea-router'
+import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
 import { lemonToast } from '@posthog/lemon-ui'
@@ -20,6 +21,7 @@ import {
     eventDefinitionsBulkUpdateHiddenCreate,
     eventDefinitionsBulkUpdateVerifiedCreate,
 } from 'products/event_definitions/frontend/generated/api'
+import { EventDefinitionsListIncludeItem } from 'products/event_definitions/frontend/generated/api.schemas'
 import type {
     EventDefinitionBulkUpdateHiddenResponseApi,
     EventDefinitionBulkUpdateVerifiedResponseApi,
@@ -52,6 +54,8 @@ export interface Filters {
     ordering?: string
     tags?: string[]
     verified?: boolean
+    /** Only events last seen more than 30 days ago. */
+    only_stale?: boolean
 }
 
 export interface BulkVerifiedResult extends EventDefinitionBulkUpdateVerifiedResponseApi {
@@ -71,6 +75,7 @@ const DEFAULT_FILTERS: Filters = {
     ordering: 'event',
     tags: undefined,
     verified: undefined,
+    only_stale: undefined,
 }
 
 // Event properties are untrusted input of any size, so the example is capped before the table renders it.
@@ -157,7 +162,7 @@ function toastBulkResult(doneLabel: string, updatedCount: number, skippedCount: 
 }
 
 function filtersFromSearchParams(searchParams: Record<string, any>): Filters {
-    const { event, event_type, ordering, tags, verified } = searchParams
+    const { event, event_type, ordering, tags, verified, only_stale } = searchParams
     return {
         ...DEFAULT_FILTERS,
         ...(event !== undefined && { event }),
@@ -165,6 +170,7 @@ function filtersFromSearchParams(searchParams: Record<string, any>): Filters {
         ...(ordering !== undefined && { ordering }),
         ...(parseTagsFilter(tags) !== undefined && { tags: parseTagsFilter(tags) }),
         ...(verified !== undefined && { verified: verified === 'true' || verified === true }),
+        ...((only_stale === 'true' || only_stale === true) && { only_stale: true }),
     }
 }
 
@@ -214,7 +220,9 @@ export interface eventDefinitionsTableLogicValues {
     eventPropertiesCacheMapLoading: boolean
     filters: Filters
     paramsFromFilters: Record<string, any>
+    queryUsageRequested: boolean
     showBulkHide: boolean
+    showQueryUsage: boolean
     showVerifiedFilter: boolean
 }
 
@@ -517,7 +525,9 @@ export interface eventDefinitionsTableLogicMeta {
         showVerifiedFilter: (eventDefinitions: EventDefinitionsPaginatedResponse, filters: Filters) => boolean
         bulkEditLoading: (bulkVerifiedResultLoading: boolean, bulkHiddenResultLoading: boolean) => boolean
         showBulkHide: (showVerifiedFilter: boolean, featureFlags: FeatureFlagsSet) => boolean
-        paramsFromFilters: (filters: Filters) => Record<string, any>
+        showQueryUsage: (featureFlags: FeatureFlagsSet) => boolean
+        queryUsageRequested: (eventDefinitions: EventDefinitionsPaginatedResponse) => boolean
+        paramsFromFilters: (filters: Filters, showQueryUsage: boolean) => Record<string, any>
     }
 }
 
@@ -841,20 +851,41 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
             (showVerifiedFilter: boolean, featureFlags: FeatureFlagsSet): boolean =>
                 showVerifiedFilter && !!featureFlags[FEATURE_FLAGS.EVENT_DEFINITIONS_BULK_HIDE],
         ],
+        showQueryUsage: [
+            (s) => [s.featureFlags],
+            (featureFlags: FeatureFlagsSet): boolean => !!featureFlags[FEATURE_FLAGS.DEFINITION_USAGE_SECTION],
+        ],
+        // A page loaded before the flags resolved holds no counts, and its null usage is not a failed load.
+        queryUsageRequested: [
+            (s) => [s.eventDefinitions],
+            (eventDefinitions: EventDefinitionsPaginatedResponse): boolean =>
+                !!eventDefinitions.current &&
+                String(combineUrl(eventDefinitions.current).searchParams.include ?? '')
+                    .split(',')
+                    .includes(EventDefinitionsListIncludeItem.QueryUsage),
+        ],
         // Convert filters to API params
         paramsFromFilters: [
-            (s) => [s.filters],
-            (filters: Filters) => {
+            (s) => [s.filters, s.showQueryUsage],
+            (filters: Filters, showQueryUsage: boolean) => {
                 const params: Record<string, any> = {
                     search: filters.event,
-                    ordering: filters.ordering,
+                    // Sorting by query usage is part of the flagged column, so an old URL can't turn it on.
+                    ordering:
+                        !showQueryUsage && filters.ordering?.includes('query_usage') ? undefined : filters.ordering,
                     event_type: filters.event_type,
+                }
+                if (showQueryUsage) {
+                    params.include = EventDefinitionsListIncludeItem.QueryUsage
                 }
                 if (filters.tags && filters.tags.length > 0) {
                     params.tags = JSON.stringify(filters.tags)
                 }
                 if (filters.verified !== undefined) {
                     params.verified = filters.verified
+                }
+                if (showQueryUsage && filters.only_stale) {
+                    params.only_stale = true
                 }
                 return params
             },
@@ -932,6 +963,14 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
                     error: error ?? 'There was an unknown error fetching nested property definitions.',
                 })
                 cache.propertiesStartTime = undefined
+            }
+        },
+    })),
+    subscriptions(({ actions }) => ({
+        showQueryUsage: (showQueryUsage: boolean, wasShowing: boolean | undefined) => {
+            // Flags can resolve after the first list request, which then asked for no counts.
+            if (showQueryUsage && wasShowing === false) {
+                actions.loadEventDefinitions()
             }
         },
     })),

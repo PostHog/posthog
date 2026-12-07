@@ -37,6 +37,7 @@ export const SECTIONS = [
     { id: 'playwright-snapshots', title: 'Playwright snapshots' },
     { id: 'backend-snapshots', title: 'Backend snapshots' },
     { id: 'backend-coverage', title: 'Backend coverage' },
+    { id: 'test-time', title: 'Test time' },
     { id: 'quarantined-failures', title: 'Quarantined failures' },
     { id: 'mcp-snapshots', title: 'MCP snapshots' },
     { id: 'django-migration-sql', title: 'Django migration SQL' },

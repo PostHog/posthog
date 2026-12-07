@@ -9,10 +9,15 @@ const brand = (domain: string, mentioning: number, isTarget = false): AEOPromptS
     domain,
     name: domain.split('.')[0],
     is_target: isTarget,
+    brand_id: null,
     answers_mentioning: mentioning,
     visibility: 0.99,
     previous_visibility: null,
+    sentiment_scored: 0,
     positive_share: null,
+    neutral_share: null,
+    negative_share: null,
+    head_to_head: null,
 })
 
 const overviewOf = (checks: number, failed: number, mentioned: number, cited: number): AEOPromptSetOverviewApi =>

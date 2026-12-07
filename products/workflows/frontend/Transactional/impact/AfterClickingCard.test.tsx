@@ -96,7 +96,12 @@ function finished(scan: ObservationRequestApi, answer: string): ObservationReque
                 ...scan.sessions[0],
                 state: 'succeeded',
                 scanner_result: {
-                    model_output: { scanner_type: 'monitor', verdict: 'inconclusive', reasoning: answer },
+                    model_output: {
+                        scanner_type: 'monitor',
+                        confidence: 0.9,
+                        verdict: 'inconclusive',
+                        reasoning: answer,
+                    },
                     signals_count: 0,
                 },
             },
@@ -318,7 +323,7 @@ describe('AfterClickingCard', () => {
             replayVision ? [FEATURE_FLAGS.WORKFLOWS_EMAIL_IMPACT_REPLAY_VISION] : [],
             { [FEATURE_FLAGS.WORKFLOWS_EMAIL_IMPACT_REPLAY_VISION]: replayVision }
         )
-        render(<EmailImpactTab workflowId={WORKFLOW_ID} alwaysSensitive={false} />)
+        render(<EmailImpactTab workflowId={WORKFLOW_ID} />)
     }
 
     async function scan(user: Pick<typeof userEvent, 'click'> = userEvent): Promise<void> {

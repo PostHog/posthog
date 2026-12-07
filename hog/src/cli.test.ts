@@ -187,6 +187,7 @@ describe('hog', () => {
             'mcp add',
             'error-tracking inject',
             'error-tracking clone',
+            'error-tracking bundle',
             'error-tracking upload',
             'error-tracking process',
             'error-tracking release',
@@ -204,6 +205,7 @@ describe('hog', () => {
             'config check',
             'config schema',
             'commands',
+            'completion',
             'upgrade',
             'feedback',
         ])

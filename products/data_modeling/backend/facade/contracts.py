@@ -11,8 +11,8 @@ surface is intentionally small and grows as consumers migrate to data reads.
 """
 
 import dataclasses
-from datetime import datetime, timedelta
-from typing import Any, Literal, Optional
+from datetime import date, datetime, timedelta
+from typing import Any, Literal, Optional, Protocol
 from uuid import UUID
 
 from pydantic.dataclasses import dataclass
@@ -80,6 +80,70 @@ class Dependent:
     saved_query_id: str | None = None
     created_by_id: int | None = None
     lineage_node_id: str | None = None
+
+
+@frozen
+class ModelRenameRewrite:
+    """A model whose query reads the renamed model, with its query before and after the rename."""
+
+    saved_query_id: UUID
+    name: str
+    before: str
+    after: str
+
+
+@frozen
+class ModelRenameBlocked:
+    """A model whose query cannot be rewritten for a rename, and why."""
+
+    saved_query_id: UUID
+    name: str
+    reason: str
+
+
+@frozen
+class ModelRenameJoin:
+    """A saved join that names the renamed model on either side, with its table names before and after the rename."""
+
+    join_id: UUID
+    field_name: str
+    source_table_name_before: str
+    source_table_name_after: str
+    joining_table_name_before: str
+    joining_table_name_after: str
+
+
+@frozen
+class ModelRenamePlan:
+    """What a rename changes in the models that read the renamed model and in the joins that name it.
+
+    The token identifies the queries and joins the plan was computed from. A rename applies only the plan it was shown.
+    """
+
+    rewrites: tuple[ModelRenameRewrite, ...]
+    blocked: tuple[ModelRenameBlocked, ...]
+    joins: tuple[ModelRenameJoin, ...]
+    token: str
+
+
+class ModelRenameBlockedError(Exception):
+    """A model that reads the renamed model cannot be rewritten, so the rename changes nothing."""
+
+    def __init__(self, plan: ModelRenamePlan) -> None:
+        super().__init__("A model that reads this model cannot be rewritten.")
+        self.plan = plan
+
+
+class ModelRenamePlanStaleError(Exception):
+    """The models that read the renamed model changed after the plan was computed."""
+
+
+class ModelRenameRefusedError(Exception):
+    """The model is not one a person renames: what made it owns its name. The message says why."""
+
+
+class ModelRenameTooLargeError(ModelRenameRefusedError):
+    """Checking the rewrites ran out of the plan's compilation budget, so nothing about the rename is known."""
 
 
 @frozen
@@ -463,6 +527,9 @@ class SchedulingUnavailableError(Exception):
 
 DEFAULT_LOOKBACK_SECONDS = 0
 
+# A value of an incremental key: the watermark, or a window bound.
+IncrementalKeyValue = datetime | date | int | float | str
+
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
 class IncrementalConfig:
@@ -497,6 +564,25 @@ class IncrementalState:
     last_run_mode: Optional[str] = None
     has_incremental_history: bool = False
     table_uri: Optional[str] = None
+    # Set while a first build runs in windows, so a retry that finds the saved watermark knows it is
+    # finishing that build and not running an ordinary update.
+    first_build_in_progress: bool = False
+    # An integer key has no "now" to stop at, so an integer first build saves its end and span.
+    backfill_until: Optional[int] = None
+    backfill_span: Optional[int] = None
+    # The size of the window a timed-out window was halved to, in seconds for a temporal key and in key
+    # values for an integer key. A retry or the next job starts from it, so it does not repeat the
+    # windows that timed out.
+    window_span: Optional[int] = None
+    # The job that last moved the watermark forward. A failed job that did is partly done, not stuck.
+    progress_job_id: Optional[str] = None
+
+
+class IncrementalStateOwner(Protocol):
+    """What the incremental state functions take: a saved query, which keeps its state in a column."""
+
+    pk: UUID
+    incremental_state: dict[str, object] | None
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
@@ -648,3 +734,29 @@ class ViewCadenceSnapshot:
 
     team_id: int
     cadences_by_dag: dict[str, dict[str, timedelta | None]]
+
+
+class LineageResyncOutcome(LabeledStrEnum):
+    CHANGED = "changed", "Changed"
+    SKIPPED_SUSPENDED = "skipped_suspended", "Skipped, suspended"
+    FAILED = "failed", "Failed"
+
+
+@frozen
+class LineageResyncLine:
+    saved_query_id: UUID
+    saved_query_name: str
+    outcome: LineageResyncOutcome
+    detail: str
+
+
+@frozen
+class TeamLineageResync:
+    team_id: int
+    checked: int
+    lines: tuple[LineageResyncLine, ...]
+    load_error: str | None = None
+    reconcile_error: str | None = None
+
+    def count(self, outcome: LineageResyncOutcome) -> int:
+        return sum(1 for line in self.lines if line.outcome == outcome)

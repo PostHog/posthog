@@ -525,9 +525,9 @@ export const editorSceneLogic = kea<editorSceneLogicType>([
 
                 if (editorSource === 'view') {
                     const forceBackTo: Breadcrumb = {
-                        key: 'models',
-                        name: 'Models',
-                        path: urls.models(),
+                        key: 'DataCatalogTables',
+                        name: 'Tables & views',
+                        path: urls.dataCatalog('tables'),
                         iconType: 'sql_editor',
                     }
 

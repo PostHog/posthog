@@ -119,6 +119,7 @@ class Feature(StrEnum):
     DATA_DELETION = "data_deletion"
     DATA_QUALITY_CHECK = "data_quality_check"  # one data quality check assertion against its subject
     BATCH_RUN_OUTCOME = "batch_run_outcome"  # a workflow batch run checks whether its sends errored
+    MESSAGING_FAILURE_NOTICES = "messaging_failure_notices"  # the sweep for workflows whose runs keep failing
     ENRICHMENT = "enrichment"  # background tasks that derive/sync data (not customer-facing)
     EVENT_FILTERS = "event_filters"
     SCHEMA_INTROSPECTION = "schema_introspection"
@@ -511,6 +512,22 @@ class QueryTags(BaseModel):
     # Why a web analytics read that tried the dimensional tables fell back: a `DimensionalIneligibleReason` value.
     web_analytics_dimensional_ineligible_reason: Optional[str] = None
     web_analytics_dimensional_top_k: Optional[str] = None
+    # True when a live web analytics read restricted its sessions side to the sessions the events side matched, and
+    # False when the restriction flag is on but the preflight declined, so query_log can compare the two.
+    web_analytics_sessions_restricted: Optional[bool] = None
+    # The session counts and wall time of the preflight that decided `web_analytics_sessions_restricted`, set on
+    # restricted and declined reads alike, so query_log can relate the speed-up to the share of sessions matched.
+    web_analytics_session_restriction_matching_sessions: Optional[int] = None
+    web_analytics_session_restriction_sessions_in_range: Optional[int] = None
+    web_analytics_session_restriction_preflight_ms: Optional[int] = None
+    # True when the counts came from the cache or from a concurrent read's preflight, so query_log can tell those
+    # reads apart from the ones that ran the preflight query.
+    web_analytics_session_restriction_preflight_cached: Optional[bool] = None
+    # Why a read declined without counting: "small_range" when the team's cached sessions per day put the range
+    # under half of the restriction's minimum, "matching_over_cap" when its cached web sessions per day put an
+    # unfiltered range over one and a half times the cap on matching sessions, "count_in_flight" when another
+    # read was still counting the same key after the wait.
+    web_analytics_session_restriction_preflight_skipped: Optional[str] = None
     entity_math: Optional[list[str]] = None
 
     # replays

@@ -248,7 +248,7 @@ class TestObservationSearchAction(_VisionAPITestCase):
             resp = self.client.get(f"{self.search_url}?q=anything")
         self.assertEqual(resp.status_code, 503)
 
-    @patch("products.replay_vision.backend.api.observations.is_ai_data_processing_approved", return_value=False)
+    @patch("products.replay_vision.backend.consent.is_ai_data_processing_approved", return_value=False)
     def test_search_returns_400_when_ai_consent_is_off(self, _mock_consent: MagicMock) -> None:
         resp = self.client.get(f"{self.search_url}?q=anything")
         self.assertEqual(resp.status_code, 400)

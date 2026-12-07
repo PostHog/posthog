@@ -16,7 +16,6 @@ import { TodayShellSkeleton } from '../../today/skeleton/TodayShellSkeleton'
 import { TodayTopBarSkeleton } from '../../today/skeleton/TodayTopBarSkeleton'
 import { TODAY_BOOT_LAYOUT_DEFAULT, readTodayBootLayout } from '../../today/todayBootLayout'
 import { todayShellLogic } from '../../today/todayShellLogic'
-import { TODAY_RAIL_WIDTH } from '../../today/todayShellSizes'
 import { FullLayoutFrame } from '../components/FullLayoutFrame'
 import { MainContentColumn } from '../components/MainContentColumn'
 
@@ -39,7 +38,7 @@ export function TodayFramedLayout({
 }): JSX.Element {
     const { mobileLayout } = useValues(navigationLogic)
     const { isLayoutNavCollapsed, navbarWidth, sidePanelWidth } = useValues(panelLayoutLogic)
-    const { dockedSidebarWidth, leftNavWidth, onAiPage, sidebarVisible } = useValues(todayShellLogic)
+    const { dockedSidebarWidth, leftNavWidth, onAiPage, railWidth, sidebarVisible } = useValues(todayShellLogic)
     const [railShape] = useState(() => readTodayBootLayout() ?? TODAY_BOOT_LAYOUT_DEFAULT)
 
     const drawerOpen = mobileLayout && sidebarVisible
@@ -62,7 +61,7 @@ export function TodayFramedLayout({
                     '--scene-layout-background': 'var(--color-bg-primary)',
                     '--side-panel-width': sidePanelWidth + 'px',
                     '--project-navbar-width': !mobileLayout && !isLayoutNavCollapsed ? `${navbarWidth}px` : undefined,
-                    '--today-rail-width': `${TODAY_RAIL_WIDTH}px`,
+                    '--today-rail-width': `${railWidth}px`,
                     '--left-nav-width': `${leftNavWidth}px`,
                 } as CSSProperties
             }

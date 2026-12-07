@@ -14,7 +14,6 @@ import {
     createHashlessEntrypoints,
     isDev,
     reportTopChunks,
-    runExclusiveHeavy,
     startDevServer,
 } from '@posthog/esbuilder'
 import { minifySeparately } from '@posthog/esbuilder/minify.mjs'
@@ -90,7 +89,8 @@ async function buildWorkers() {
             })
         )
     )
-    return hashedFileNames
+    // Workers finish in any order, and unsorted keys would rename the app chunks that inline this define.
+    return Object.fromEntries(Object.entries(hashedFileNames).sort(([a], [b]) => a.localeCompare(b)))
 }
 
 // lib/utils/createWorker.ts loads each worker by its hashed name, so the app bundles need the names at build time.
@@ -114,6 +114,7 @@ await buildInParallel(
             format: 'esm',
             outdir: path.resolve(__dirname, 'dist'),
             heavy: true,
+            entryStylesheetsOnly: true,
             ...appBundle,
             // minifyAppChunks minifies the identifiers of each chunk on its own, after the build.
             ...(isDev ? {} : { minify: false, minifyWhitespace: true, minifySyntax: true }),
@@ -128,6 +129,7 @@ await buildInParallel(
             format: 'esm',
             outdir: path.resolve(__dirname, 'dist'),
             heavy: true,
+            entryStylesheetsOnly: true,
             ...appBundle,
         },
         {
@@ -136,6 +138,7 @@ await buildInParallel(
             entryPoints: ['src/render-query/index.tsx'],
             format: 'iife',
             outfile: path.resolve(__dirname, 'dist', 'render-query.js'),
+            heavy: true,
             ...appBundle,
         },
         {
@@ -167,8 +170,8 @@ await buildInParallel(
                     console.error('Could not get entrypoint for bundle "PostHog App."')
                     throw new Error('Could not get entrypoint for bundle "PostHog App."')
                 }
-                // onBuildComplete runs outside the heavy-build lock, and this work runs esbuild over every chunk.
-                const stable = isDev ? null : await runExclusiveHeavy(() => finishAppBuild(buildResponse))
+                // Outside the heavy-build lock, so the minify uses the cores the next bundle's link step leaves idle.
+                const stable = isDev ? null : await finishAppBuild(buildResponse)
                 writeIndexHtml(chunks, entrypoints, stable)
             }
 

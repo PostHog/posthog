@@ -12,7 +12,3 @@ rules:
           - '/tests/test_flag_evaluations_backfill.py'
           - '/tests/test_hogql_event_deletion_flag_calls.py'
       owners: team-feature-flags
-    - match:
-          - '/replay_metadata_purge.py'
-          - '/tests/test_replay_metadata_purge.py'
-      owners: team-replay

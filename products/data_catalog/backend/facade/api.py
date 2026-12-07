@@ -27,7 +27,13 @@ from ..logic.metric_reads import (
     metric_names_for_ids,
     metric_reads_for_ids,
 )
-from ..logic.metric_search import SEARCH_DEFAULT_LIMIT, MetricSearchHit, MetricSearchResult, search_catalog
+from ..logic.metric_search import (
+    MAX_SEARCH_PHRASINGS,
+    SEARCH_DEFAULT_LIMIT,
+    MetricSearchHit,
+    MetricSearchResult,
+    search_catalog,
+)
 from ..logic.metrics import (
     BULK_SKIP_NOT_FOUND,
     METRIC_BULK_MAX,
@@ -62,6 +68,7 @@ from ..logic.usage_snapshots import (
     usage_reader,
     usage_snapshot_history,
 )
+from ..logic.usage_suggested_metrics import SHOWN_SUGGESTED_METRICS, suggested_metrics_page
 from ..logic.validation import DESCRIPTION_TOO_LONG_MESSAGE, MAX_DESCRIPTION_LENGTH, validate_metric_definition
 from ..models import METRIC_NAME_MAX_LENGTH
 from .contracts import (
@@ -87,7 +94,9 @@ __all__ = [
     "METRIC_NAME_MAX_LENGTH",
     "MetricSearchHit",
     "MetricSearchResult",
+    "MAX_SEARCH_PHRASINGS",
     "SEARCH_DEFAULT_LIMIT",
+    "SHOWN_SUGGESTED_METRICS",
     "search_catalog",
     "HogQLMetricDefinition",
     "Metric",
@@ -139,6 +148,7 @@ __all__ = [
     "run_metric",
     "soft_delete_metric",
     "start_usage_scan",
+    "suggested_metrics_page",
     "update_metric",
     "upsert_metric",
     "usage_reader",
