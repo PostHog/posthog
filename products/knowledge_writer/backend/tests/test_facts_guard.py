@@ -365,6 +365,7 @@ def test_facts_guard_shares_code_regex_and_imports_zero_django() -> None:
         text=True,
         check=False,
         timeout=10,
+        cwd=Path(__file__).resolve().parents[4],
     )
     assert proc.returncode == 0, proc.stderr
 
