@@ -179,7 +179,8 @@ def prepare(
             team_id=project.pk,
             defaults={
                 "source_team_ids": list(
-                    Team.objects.filter(Q(pk=project.pk) | Q(parent_team_id=project.pk))
+                    Team.objects.using(_WRITER_DB)
+                    .filter(Q(pk=project.pk) | Q(parent_team_id=project.pk))
                     .order_by("pk")
                     .values_list("pk", flat=True)
                 ),
