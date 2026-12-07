@@ -1,6 +1,7 @@
 """Tests for experiment error handling decorator and error message mapping."""
 
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from posthog.test.base import BaseTest
@@ -8,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
-from rest_framework.exceptions import ErrorDetail, ValidationError
+from rest_framework.exceptions import APIException, ErrorDetail, ValidationError
 
 from posthog.hogql.direct_sql.adapter import DirectQueryTimeoutError, DirectQueryUnavailableError
 from posthog.hogql.errors import ExposedHogQLError
@@ -16,6 +17,8 @@ from posthog.hogql.errors import ExposedHogQLError
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.errors import CHQueryErrorNotAnAggregate
 from posthog.exceptions import ClickHouseAtCapacity, ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
+from posthog.hogql_queries.query_failure_handling import build_failure_exception
+from posthog.query_cache.failures import FailureKind, QueryFailureRecord
 
 from products.experiments.backend.hogql_queries.error_handling import (
     ERROR_TYPE_TO_CODE,
@@ -42,6 +45,19 @@ def _record_captures():
         _fake_scoped_capture,
     ):
         yield captured
+
+
+def _breaker_replay(kind: FailureKind) -> APIException:
+    now = datetime.now(UTC)
+    return build_failure_exception(
+        QueryFailureRecord(
+            kind=kind,
+            detail="The query failed.",
+            consecutive_failures=1,
+            last_failed_at=now,
+            open_until=now + timedelta(hours=1),
+        )
+    )
 
 
 class TestExperimentErrorHandling(BaseTest):
@@ -206,6 +222,11 @@ class TestExperimentErrorHandling(BaseTest):
             ("wrapped_oom", ClickHouseQueryMemoryLimitExceeded(), "out_of_memory"),
             ("ch_memory_limit_code", ServerException("memory limit", code=241), "out_of_memory"),
             ("ch_too_many_bytes_code", ServerException("too many bytes", code=307), "byte_limit"),
+            ("breaker_replay_too_many_bytes", _breaker_replay("too_many_bytes"), "byte_limit"),
+            ("breaker_replay_memory_limit", _breaker_replay("memory_limit"), "out_of_memory"),
+            ("breaker_replay_timeout", _breaker_replay("timeout"), "timeout"),
+            ("breaker_replay_too_slow", _breaker_replay("too_slow"), "timeout"),
+            ("breaker_replay_query_size", _breaker_replay("query_size"), "server_error"),
             ("wrapped_at_capacity", ClickHouseAtCapacity(), "rate_limited"),
             ("app_concurrency_limit", ConcurrencyLimitExceeded("app:query:per-org"), "rate_limited"),
             ("ch_too_many_queries_code", ServerException("too many queries", code=202), "rate_limited"),

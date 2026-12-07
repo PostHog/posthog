@@ -21,6 +21,7 @@ from posthog.schema import (
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import tag_queries
+from posthog.exceptions import ClickHouseBytesLimitExceeded
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
@@ -80,6 +81,14 @@ def _build_metric_validated(
         return build_metric(metric_dict)
     except PydanticValidationError as e:
         raise ValidationError(str(e)) from e
+
+
+def _is_permanent_failure(error: Exception) -> bool:
+    """Whether every retry fails the same way, so the activity returns the failure instead of raising it."""
+    # While the query failure breaker is open, it replays a byte-limit failure on every retry and runs no query.
+    return classify_experiment_query_error(error) == "validation_error" or isinstance(
+        error, ClickHouseBytesLimitExceeded
+    )
 
 
 def _queued_calculation_config(
@@ -330,7 +339,7 @@ def _calculate_experiment_regular_metric_sync(
     except Exception as e:
         # A broken metric config fails deterministically: return it (not raise) so Temporal
         # doesn't retry and the worker interceptor doesn't report it to error tracking.
-        is_permanent = classify_experiment_query_error(e) == "validation_error"
+        is_permanent = _is_permanent_failure(e)
 
         record_daily_metric_failure(
             experiment_id,
@@ -637,7 +646,7 @@ def _calculate_experiment_saved_metric_sync(
     except Exception as e:
         # A broken metric config fails deterministically: return it (not raise) so Temporal
         # doesn't retry and the worker interceptor doesn't report it to error tracking.
-        is_permanent = classify_experiment_query_error(e) == "validation_error"
+        is_permanent = _is_permanent_failure(e)
 
         record_daily_metric_failure(
             experiment_id,
