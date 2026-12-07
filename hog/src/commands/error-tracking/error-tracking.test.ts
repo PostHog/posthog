@@ -757,19 +757,36 @@ describe('hog error-tracking upload', () => {
     })
 
     test.each([
-        ['HEAD names a branch outside .git', { '.git/HEAD': 'ref: refs/heads/../../../notes.txt\n' }, {}],
-        ['the branch file holds no commit ID', { '.git/refs/heads/main': 'NOTES_SECRET\n' }, {}],
+        ['HEAD names a branch outside .git', { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/../../../notes.txt\n' }, {}],
+        ['the branch file holds no commit ID', { ...GIT_REPO, '.git/refs/heads/main': 'NOTES_SECRET\n' }, {}],
         [
             'the packed branch holds no commit ID',
-            { '.git/HEAD': 'ref: refs/heads/packed\n', '.git/packed-refs': 'NOTES_SECRET refs/heads/packed\n' },
+            {
+                ...GIT_REPO,
+                '.git/HEAD': 'ref: refs/heads/packed\n',
+                '.git/packed-refs': 'NOTES_SECRET refs/heads/packed\n',
+            },
             {},
         ],
-        ['HEAD names a branch called HEAD-detached', { '.git/HEAD': 'ref: refs/heads/HEAD-detached\n' }, {}],
-        ['the branch file links outside .git', {}, { '.git/refs/heads/main': 'hex-notes.txt' }],
-        ['HEAD links outside .git', {}, { '.git/HEAD': 'hex-notes.txt' }],
+        [
+            'HEAD names a branch called HEAD-detached',
+            { ...GIT_REPO, '.git/HEAD': 'ref: refs/heads/HEAD-detached\n' },
+            {},
+        ],
+        ['the branch file links outside .git', GIT_REPO, { '.git/refs/heads/main': 'hex-notes.txt' }],
+        ['HEAD links outside .git', GIT_REPO, { '.git/HEAD': 'hex-notes.txt' }],
+        [
+            'a worktree branch file links outside its git folder',
+            {
+                '.git': 'gitdir: gitdata\n',
+                'gitdata/HEAD': 'ref: refs/heads/main\n',
+                'gitdata/commondir': '..\n',
+                'gitdata/refs/heads/main': `${'c0ffee00'.repeat(5)}\n`,
+            },
+            { 'gitdata/refs/heads/main': 'hex-notes.txt' },
+        ],
     ])('--dry-run fails without reading a release version when %s', async (_name, git, links) => {
         const folder = project({
-            ...GIT_REPO,
             ...git,
             'notes.txt': 'NOTES_SECRET\n',
             'hex-notes.txt': `${HEX_NOTES}\n`,

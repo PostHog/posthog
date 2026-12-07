@@ -528,14 +528,11 @@ fn get_commit_sha(paths: &GitRepositoryPaths, branch: &str) -> Result<String> {
     }
 
     // Try to read the commit from the branch reference (loose ref)
-    for ref_path in branch_ref_paths(paths, branch) {
+    for (dir, ref_path) in branch_ref_paths(paths, branch) {
         if !ref_path.exists() {
             continue;
         }
-        if ![&paths.git_dir, &paths.common_dir]
-            .iter()
-            .any(|dir| stays_in(dir, &ref_path))
-        {
+        if !stays_in(dir, &ref_path) {
             anyhow::bail!("The branch reference links outside the git directory");
         }
 
@@ -568,11 +565,17 @@ fn is_commit_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn branch_ref_paths(paths: &GitRepositoryPaths, branch: &str) -> Vec<PathBuf> {
-    let mut ref_paths = vec![paths.git_dir.join("refs/heads").join(branch)];
+fn branch_ref_paths<'a>(paths: &'a GitRepositoryPaths, branch: &str) -> Vec<(&'a Path, PathBuf)> {
+    let mut ref_paths = vec![(
+        paths.git_dir.as_path(),
+        paths.git_dir.join("refs/heads").join(branch),
+    )];
 
     if paths.common_dir != paths.git_dir {
-        ref_paths.push(paths.common_dir.join("refs/heads").join(branch));
+        ref_paths.push((
+            paths.common_dir.as_path(),
+            paths.common_dir.join("refs/heads").join(branch),
+        ));
     }
 
     ref_paths

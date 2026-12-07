@@ -205,11 +205,23 @@ fn test_get_git_info_fails_when_a_git_file_links_outside_the_git_directory() {
     let hex_notes = "feedface".repeat(5);
 
     let mut accepted = Vec::new();
-    for link in ["HEAD", "refs/heads/main"] {
+    for (link, commondir) in [
+        ("HEAD", None),
+        ("refs/heads/main", None),
+        ("refs/heads/main", Some("..")),
+    ] {
         let temp_root =
             std::env::temp_dir().join(format!("posthog_cli_git_link_test_{}", Uuid::now_v7()));
-        let git_dir = temp_root.join(".git");
+        let git_dir = temp_root.join(if commondir.is_some() {
+            "gitdata"
+        } else {
+            ".git"
+        });
         fs::create_dir_all(&git_dir).expect("failed to create git directory");
+        if let Some(commondir) = commondir {
+            fs::write(temp_root.join(".git"), "gitdir: gitdata\n").expect("failed to write .git");
+            fs::write(git_dir.join("commondir"), commondir).expect("failed to write commondir");
+        }
         write_head(&git_dir, "main");
         write_loose_ref(&git_dir, "main", "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00");
         fs::write(temp_root.join("hex-notes.txt"), format!("{hex_notes}\n"))
@@ -221,7 +233,7 @@ fn test_get_git_info_fails_when_a_git_file_links_outside_the_git_directory() {
         let result = get_git_info(Some(temp_root.clone()));
         let _ = fs::remove_dir_all(&temp_root);
         if result.is_ok() {
-            accepted.push(format!("{link}: {result:?}"));
+            accepted.push(format!("{link} (commondir {commondir:?}): {result:?}"));
         }
     }
     assert!(accepted.is_empty(), "{accepted:#?}");

@@ -351,13 +351,11 @@ function commitSha(paths: RepositoryPaths, branch: string): string {
     if (branch === 'HEAD-detached') {
         return (readText(join(paths.gitDir, 'HEAD')) ?? '').trim()
     }
-    const loose = [join(paths.gitDir, 'refs/heads', branch)]
-    if (paths.commonDir !== paths.gitDir) {
-        loose.push(join(paths.commonDir, 'refs/heads', branch))
-    }
-    for (const path of loose) {
+    const looseDirs = paths.commonDir === paths.gitDir ? [paths.gitDir] : [paths.gitDir, paths.commonDir]
+    for (const dir of looseDirs) {
+        const path = join(dir, 'refs/heads', branch)
         if (existsSync(path)) {
-            if (![paths.gitDir, paths.commonDir].some((dir) => staysIn(dir, path))) {
+            if (!staysIn(dir, path)) {
                 throw new GitError(
                     'Failed to determine commit sha: the branch reference links outside the git directory'
                 )
