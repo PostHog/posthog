@@ -279,6 +279,13 @@ class SandboxCleanupError(ProcessTaskTransientError):
     pass
 
 
+class SandboxCreationAttemptTimedOutError(ProcessTaskTransientError, NonReportableError):
+    def __init__(self, context: dict[str, Any]) -> None:
+        ProcessTaskError.__init__(
+            self, "Sandbox creation finished after its attempt timed out", context, None, capture=False
+        )
+
+
 class SnapshotCreationError(ProcessTaskTransientError):
     """Failed to create snapshot."""
 

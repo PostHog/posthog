@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
+from uuid import UUID
 
 from django.conf import settings
 from django.utils import timezone
@@ -37,6 +38,7 @@ from products.tasks.backend.exceptions import (
     RepositoryAccessError,
     RepositoryCloneError,
     ResumeSnapshotCredentialScrubError,
+    SandboxCreationAttemptTimedOutError,
     SandboxNetworkPolicyError,
     TaskInvalidStateError,
     TaskNotFoundError,
@@ -70,7 +72,7 @@ from products.tasks.backend.logic.services.sandbox import (
     workload_for_origin_product,
 )
 from products.tasks.backend.logic.services.sandbox_usage import enforce_active_session_cap
-from products.tasks.backend.models import SandboxSnapshot, Task, TaskRun
+from products.tasks.backend.models import SandboxSession, SandboxSnapshot, Task, TaskRun
 from products.tasks.backend.state_accessors import OwnershipVersion
 from products.tasks.backend.temporal.metrics import (
     StepTimer,
@@ -123,6 +125,7 @@ from products.tasks.backend.temporal.process_task.utils import (
     run_gateway_env_vars,
 )
 
+from .cleanup_sandbox import CleanupSandboxInput, cleanup_sandbox_now
 from .get_task_processing_context import CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY, TaskProcessingContext
 from .persist_agent_memory import MemoryEventIdentity, restore_agent_memory_into_sandbox
 
@@ -979,6 +982,33 @@ def _persist_sandbox_agent_version(
         logger.warning("Failed to persist sandbox agent version", extra={"run_id": run_id}, exc_info=True)
 
 
+def _discard_abandoned_sandbox(run_id: str, sandbox_id: str) -> None:
+    logger.info("sandbox_creation_discarding_abandoned_sandbox", extra={"run_id": run_id, "sandbox_id": sandbox_id})
+    cleanup_sandbox_now(CleanupSandboxInput(sandbox_id=sandbox_id))
+    TaskRun.clear_sandbox_connection_state_atomic(run_id, sandbox_id)
+
+
+def _discard_sandboxes_from_earlier_attempts(ctx: TaskProcessingContext) -> None:
+    if not activity.in_activity() or activity.info().attempt == 1:
+        return
+    first_attempt_scheduled_at = activity.info().scheduled_time
+    abandoned = SandboxSession.objects.for_team(ctx.team_id).filter(
+        task_run_id=UUID(ctx.run_id), ended_at__isnull=True, created_at__gte=first_attempt_scheduled_at
+    )
+    for sandbox_id in abandoned.values_list("sandbox_id", flat=True):
+        _discard_abandoned_sandbox(ctx.run_id, sandbox_id)
+
+
+def _discard_sandbox_if_attempt_timed_out(ctx: TaskProcessingContext, sandbox: SandboxBase) -> None:
+    if not activity.in_activity():
+        return
+    info = activity.info()
+    if info.start_to_close_timeout is None or timezone.now() < info.started_time + info.start_to_close_timeout:
+        return
+    _discard_abandoned_sandbox(ctx.run_id, sandbox.id)
+    raise SandboxCreationAttemptTimedOutError({"run_id": ctx.run_id, "sandbox_id": sandbox.id})
+
+
 @asyncify
 @posthoganalytics.scoped(fresh=True, capture_exceptions=False)
 def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> CreateSandboxForRepositoryOutput:
@@ -990,6 +1020,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
         image_source=prepared.image_source,
         **ctx.to_log_context(),
     ):
+        _discard_sandboxes_from_earlier_attempts(ctx)
         with StepTimer("organization_execution_check"):
             check_organization_execution(ctx.team_id)
         if not (ctx.state or {}).get("await_user_message"):
@@ -1113,6 +1144,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     "sandbox_creation_with_policy_request", runtime, "modal_requested", "failure"
                 )
             raise
+        _discard_sandbox_if_attempt_timed_out(ctx, sandbox)
         custom_image_fallback_reason: str | None = None
         if (
             config.custom_image_name
@@ -1209,6 +1241,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     ),
                 )
 
+        _discard_sandbox_if_attempt_timed_out(ctx, sandbox)
         log_with_activity_context(f"Sandbox provisioned: {sandbox.id}", run_id=ctx.run_id)
         activity.logger.info(f"Created sandbox {sandbox.id} (used_snapshot={actual_used_snapshot})")
 
