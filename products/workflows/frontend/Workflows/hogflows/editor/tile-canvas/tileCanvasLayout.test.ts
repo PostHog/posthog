@@ -342,7 +342,18 @@ describe('layoutTileCanvas', () => {
         expect(stopIfStale).toHaveBeenCalledTimes(1)
     })
 
-    it('draws an empty arm to the right of an open arm before it', async () => {
+    it.each([
+        ['an empty second arm, stored in path order', 1, false],
+        ['an empty second arm, stored out of path order', 1, true],
+        ['an empty first arm, stored in path order', 0, false],
+        ['an empty first arm, stored out of path order', 0, true],
+    ])('keeps the arms of a split in path order with %s beside an open arm', async (_, emptyIndex, reversed) => {
+        const arms: HogFlowEdge[] = [0, 1].map((index) => ({
+            from: 'ab',
+            to: index === emptyIndex ? 'exit' : 'a1',
+            type: 'branch',
+            index,
+        }))
         const abTest: FlowGraph = {
             actions: [
                 step('trigger', 'trigger'),
@@ -353,17 +364,18 @@ describe('layoutTileCanvas', () => {
             ] as HogFlowAction[],
             edges: [
                 { from: 'trigger', to: 'ab', type: 'continue' },
-                { from: 'ab', to: 'a1', type: 'branch', index: 0 },
-                { from: 'ab', to: 'exit', type: 'branch', index: 1 },
+                ...(reversed ? [...arms].reverse() : arms),
                 { from: 'a1', to: 'a2', type: 'continue' },
                 { from: 'a2', to: 'exit', type: 'continue' },
             ],
         }
         const abGroups = computePathGroups(abTest)
-        const { layout } = await layOut(abTest, abGroups, [abGroups[0].id])
-        const startX = (edgeId: string): number => layout.edges[edgeId].points[0].x
+        const { layout, edges } = await layOut(abTest, abGroups, [abGroups[0].id])
+        const startX = (index: number): number =>
+            layout.edges[edges.find((edge) => edge.source === 'ab' && edge.id.includes(`branch ${index}`))!.id]
+                .points[0].x
 
-        expect(startX('ab->a1 branch 0')).toBeLessThan(startX('ab->exit branch 1'))
+        expect(startX(0)).toBeLessThan(startX(1))
     })
 
     it('gives a path no more room for a name longer than its label shows', () => {

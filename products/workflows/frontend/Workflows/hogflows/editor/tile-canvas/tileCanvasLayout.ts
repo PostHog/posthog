@@ -278,7 +278,8 @@ function buildElkGraph(sizes: Record<string, NodeSize>, edges: VisibleEdge[], fr
         id: 'root',
         layoutOptions: elkRootOptions(frames.length > 0),
         children: [],
-        edges: edges.map(elkEdge),
+        // Model order follows the edge array, so the arrows out of a split go in path order.
+        edges: [...edges].sort((a, b) => a.portIndex - b.portIndex).map(elkEdge),
     }
     assignFrameChildren(root, sizes, edges, frames)
     return root

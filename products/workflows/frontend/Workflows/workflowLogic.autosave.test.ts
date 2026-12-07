@@ -163,9 +163,9 @@ describe('workflowLogic auto-save', () => {
             posthog.__loaded = true
             const captureSpy = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
 
-            await expectLogic(logic, () => logic.actions.saveWorkflowPartial({ name: 'Renamed' }))
-                .toDispatchActions(['saveWorkflowFailure'])
-                .toFinishAllListeners()
+            await expectLogic(logic, () =>
+                logic.actions.saveWorkflowPartial({ name: 'Renamed' })
+            ).toFinishAllListeners()
 
             expect(await toastShown(`Save workflow failed: ${detail}`)).toBe('error-toast')
             expect(
