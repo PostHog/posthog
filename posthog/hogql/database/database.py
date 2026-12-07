@@ -909,7 +909,7 @@ def _build_read_scopes(saved_query_id: str, view_names: Collection[str], team: T
         latest = last_full_refresh.get(view_id)
         since_full_refresh |= Q(saved_query_id=view_id, **({"created_at__gte": latest} if latest else {}))
     recorded = completed.filter(since_full_refresh, read_scopes__isnull=False).values_list("read_scopes", flat=True)
-    return frozenset(scope for scopes in recorded.distinct() for scope in scopes)
+    return frozenset(scope for scopes in recorded.distinct() if scopes is not None for scope in scopes)
 
 
 def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
