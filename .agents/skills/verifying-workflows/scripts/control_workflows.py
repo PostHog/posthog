@@ -1030,7 +1030,14 @@ def cmd_api(args: argparse.Namespace) -> int:
     django = own_django(run_dir())
     status, response = http(args.method, f"{django}{args.path}", body, state["api_key"], INVOCATION_TIMEOUT_S)
     name = args.name or f"api-{stamp()}"
-    record = {"method": args.method, "path": args.path, "request": body, "status": status, "response": response}
+    record = {
+        "method": args.method,
+        "path": args.path,
+        "status": status,
+        "request_fields": sorted(body) if isinstance(body, dict) else None,
+        "response_fields": sorted(response) if isinstance(response, dict) else None,
+        "id": response.get("id") if isinstance(response, dict) else None,
+    }
     path = write_evidence(f"{name}.json", record)
     print(json.dumps(response, indent=2))
     print(f"HTTP {status}, evidence: {path}")

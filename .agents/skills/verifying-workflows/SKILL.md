@@ -89,16 +89,16 @@ Every command except `doctor` takes a lock, so a second `launch`, `send` or `che
 Every artifact goes to `~/.local/state/verify-workflows/runs/<run id>/evidence/`, and cleanup keeps it.
 The state directory and each run directory are private to your user (mode 0700), since they hold the API key and the captured mail.
 
-| File                                        | Shows                                                                                                  |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `doctor-<time>.json`                        | The stack's health at that moment                                                                      |
-| `seed-provision.json`, `seed-workflow.json` | The test sender and the workflow the run drove                                                         |
-| `send-<n>.json`                             | Send number n: the API request's status and the test result, logs included                             |
-| `ses-standin.jsonl`                         | Every SES `SendEmail` the stand-in accepted: message id, mode, whether it relayed, recipients, subject |
-| `check-<n>.json`, `check-ses-<id>.json`     | The verdict for send n, or for a `--subject` check by SES message id, joining submission and mail      |
-| `mail-<n>.eml`, `mail-ses-<id>.eml`         | The delivered message's full source, with its `X-SES-Message-ID` header                                |
-| `delivery-<action>-<time>.json`             | When delivery was broken or restored                                                                   |
-| `api-<time>.json`, `<name>.json`            | A `control api` call: method, path, request body, status and answer                                    |
+| File                                        | Shows                                                                                                                                                                                                                                             |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `doctor-<time>.json`                        | The stack's health at that moment                                                                                                                                                                                                                 |
+| `seed-provision.json`, `seed-workflow.json` | The test sender and the workflow the run drove                                                                                                                                                                                                    |
+| `send-<n>.json`                             | Send number n: the API request's status and the test result, logs included                                                                                                                                                                        |
+| `ses-standin.jsonl`                         | Every SES `SendEmail` the stand-in accepted: message id, mode, whether it relayed, recipients, subject                                                                                                                                            |
+| `check-<n>.json`, `check-ses-<id>.json`     | The verdict for send n, or for a `--subject` check by SES message id, joining submission and mail                                                                                                                                                 |
+| `mail-<n>.eml`, `mail-ses-<id>.eml`         | The delivered message's full source, with its `X-SES-Message-ID` header                                                                                                                                                                           |
+| `delivery-<action>-<time>.json`             | When delivery was broken or restored                                                                                                                                                                                                              |
+| `api-<time>.json`, `<name>.json`            | A `control api` call: method, path, status, the field names of the request and the answer, and the answer's `id`. The command prints the full answer, and the evidence keeps no field value, so a credential sent through the API stays out of it |
 
 Proof standards:
 

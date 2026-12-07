@@ -439,6 +439,20 @@ def test_api_sends_the_key_only_to_this_runs_django(
     assert keys == (["Bearer phx_seeded_key"] if key_sent else [])
 
 
+def test_api_keeps_no_field_value_in_its_evidence(control: ModuleType, start_django: Any) -> None:
+    _seed_state(control)
+    answer = {"id": 5, "config": {"account_sid": "AC-example", "auth_token": "example-token"}}
+    start_django({"POST /api/projects/7/integrations/": [201, answer]})
+    data = json.dumps({"kind": "twilio", "config": answer["config"]})
+    call = argparse.Namespace(method="POST", path="/api/projects/7/integrations/", data=data, name="twilio")
+
+    assert control.cmd_api(call) == 0
+
+    evidence = json.loads((control.evidence_dir() / "twilio.json").read_text())
+    assert "example-token" not in json.dumps(evidence) and "AC-example" not in json.dumps(evidence)
+    assert (evidence["status"], evidence["request_fields"], evidence["id"]) == (201, ["config", "kind"], 5)
+
+
 @pytest.fixture
 def standin(tmp_path: Path) -> Iterator[tuple[Any, str]]:
     module = _load("ses_standin")
