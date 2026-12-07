@@ -1233,7 +1233,9 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       dirname(parentPath),
       parentFile.replace(parentId, copyId),
     );
-    let keepCopy = false;
+    let ownsCopy = true;
+    let forkId: string | undefined;
+    let adopted = false;
     try {
       await writeRolloutWithoutReasoning(
         parentPath,
@@ -1257,24 +1259,47 @@ export class CodexAppServerAgent extends BaseAcpAgent {
           ...(this.threadConfig ? { config: this.threadConfig } : {}),
         },
       );
-      const forkId = result?.thread?.id;
-      if (!forkId) return false;
-      keepCopy = true;
-      if (!owns()) return false;
+      forkId = result?.thread?.id;
+      if (!forkId || !owns()) return false;
       await recordCodexSessionThread(this.codexHome, sessionId, forkId);
       if (!owns()) return false;
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
+      adopted = true;
       return { parentId, goalRevision: this.goalRevision };
     } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") keepCopy = true;
+      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") ownsCopy = false;
       this.logger.warn("Forking the thread without reasoning items failed", {
         error: String(error),
       });
       return false;
     } finally {
-      if (!keepCopy) await rm(copyPath, { force: true }).catch(() => undefined);
+      if (forkId && !adopted) void this.discardFork(forkId, copyId, copyPath);
+      else if (!forkId && ownsCopy) {
+        await rm(copyPath, { force: true }).catch(() => undefined);
+      }
     }
+  }
+
+  private async discardFork(
+    forkId: string,
+    copyId: string,
+    copyPath: string,
+  ): Promise<void> {
+    try {
+      await this.rpc.request(APP_SERVER_METHODS.THREAD_DELETE, {
+        threadId: forkId,
+      });
+    } catch (error) {
+      this.logger.warn("Discarding an unused fork failed", {
+        error: String(error),
+      });
+      return;
+    }
+    await this.rpc
+      .request(APP_SERVER_METHODS.THREAD_DELETE, { threadId: copyId })
+      .catch(() => undefined);
+    await rm(copyPath, { force: true }).catch(() => undefined);
   }
 
   private async handleGoalCommand(command: GoalCommand): Promise<void> {
