@@ -28,7 +28,9 @@ import { ReportStageProse } from './ReportStageProse'
 type BadgeVariant = 'default' | 'info' | 'success' | 'completed' | 'destructive'
 
 function parseCardPullRequestUrl(url: string): ParsedPrUrlParts | null {
-    return parsePrUrlParts(url.replace(/^https?:\/\/(?:www\.)?github\.com\//i, 'https://github.com/'))
+    // The attachment's status describes the PR in the stored path, before the browser normalizes it.
+    const path = /^https?:\/\/(?:www\.)?github\.com(\/[\w-]+\/[\w.-]+\/pull\/\d+)(?:[/?#]|$)/i.exec(url)?.[1]
+    return path ? parsePrUrlParts(`https://github.com${path}`) : null
 }
 
 function workState(
@@ -106,9 +108,8 @@ export function ReportActionCard({
     const [detailsOpen, setDetailsOpen] = useState(false)
     const pullRequest = reportPullRequests(report).length > 0 ? selectedPullRequest : null
     const pullRequestParts = pullRequest ? parseCardPullRequestUrl(pullRequest.url) : null
-    const pullRequestUrl = pullRequestParts
-        ? `https://github.com/${pullRequestParts.repoSlug}/pull/${pullRequestParts.number}`
-        : null
+    const pullRequestUrl =
+        pullRequestParts && `https://github.com/${pullRequestParts.repoSlug}/pull/${pullRequestParts.number}`
     const commits = pullRequestCommits(report, artefacts, pullRequest) ?? []
     const firstCommit = commits.length > 0 ? (commits[0].content as CommitContent) : null
     const solution =
@@ -116,17 +117,18 @@ export function ReportActionCard({
     const state = workState(report, pullRequest)
     const repository = pullRequestParts?.repoSlug.toLowerCase() ?? report.repo_slug
     // A commit subject starts in lower case by convention, and this line is a heading.
-    const changeTitle = displayConventionalCommitTitle(firstCommit?.message ?? report.title, 'Untitled report')
-    const title = changeTitle.charAt(0).toUpperCase() + changeTitle.slice(1)
+    const title = displayConventionalCommitTitle(firstCommit?.message ?? report.title, 'Untitled report')
+    const titleText = title.charAt(0).toUpperCase() + title.slice(1)
     const aboveLink = cn({ 'relative z-10': pullRequestUrl })
 
-    function pullRequestClickHandlers(
-        trigger: 'card' | 'button'
-    ): Pick<LinkPrimitiveProps, 'onClickCapture' | 'onAuxClick'> {
+    function pullRequestLinkProps(trigger: 'card' | 'button'): LinkPrimitiveProps {
         const trackOpenPullRequest = (): void =>
             captureInboxReportAction({ report, actionType: 'open_pr', surface: 'detail_pane', extra: { trigger } })
 
         return {
+            to: pullRequestUrl ?? undefined,
+            target: '_blank',
+            className: 'ph-no-capture',
             onClickCapture: trackOpenPullRequest,
             onAuxClick: (event) => {
                 if (event.button === 1) {
@@ -152,19 +154,27 @@ export function ReportActionCard({
                         {state.label}
                     </Badge>
                 </Text>
-                <ItemTitle className="text-sm">
+                <ItemTitle
+                    className="text-sm"
+                    onDragStartCapture={
+                        pullRequestUrl
+                            ? (event) => {
+                                  event.preventDefault()
+                                  event.stopPropagation()
+                              }
+                            : undefined
+                    }
+                >
                     {pullRequestUrl ? (
                         <LinkPrimitive
-                            to={pullRequestUrl}
-                            target="_blank"
+                            {...pullRequestLinkProps('card')}
                             className="ph-no-capture text-inherit after:absolute after:inset-0 after:rounded-sm after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
-                            {...pullRequestClickHandlers('card')}
                             data-attr="inbox-report-action-card-open-pr"
                         >
-                            {title}
+                            {titleText}
                         </LinkPrimitive>
                     ) : (
-                        title
+                        titleText
                     )}
                 </ItemTitle>
                 {solution && (
@@ -195,14 +205,7 @@ export function ReportActionCard({
                 <ItemActions className="relative z-10 self-start">
                     <Button
                         variant="outline"
-                        render={
-                            <LinkPrimitive
-                                to={pullRequestUrl}
-                                target="_blank"
-                                className="ph-no-capture"
-                                {...pullRequestClickHandlers('button')}
-                            />
-                        }
+                        render={<LinkPrimitive {...pullRequestLinkProps('button')} />}
                         data-attr="inbox-report-action-open-pr"
                     >
                         Open pull request

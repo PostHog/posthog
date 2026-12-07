@@ -42,6 +42,7 @@ describe('ReportActionCard', () => {
         expect(buttonLink).toHaveAttribute('href', pullRequestUrl)
         expect(titleLink).toHaveClass('ph-no-capture')
         expect(buttonLink).toHaveClass('ph-no-capture')
+        expect(fireEvent.dragStart(titleLink)).toBe(false)
         activate(titleLink)
         activate(buttonLink)
         expect(capture).toHaveBeenNthCalledWith(
