@@ -112,6 +112,7 @@ async def test_request_gates_before_sending_and_records_the_response() -> None:
     acquire.assert_awaited_once_with(Priority.CRITICAL, "test")
     session.request.assert_awaited_once()
     assert session.request.call_args.kwargs["headers"]["apikey"] == "secret"
+    assert session.request.call_args.kwargs["allow_redirects"] is False
     record_response.assert_called_once_with(
         201, {"X-Ratelimit-Remaining-Second": "9"}, source="test", scope="default", method="POST", endpoint="/graphql"
     )

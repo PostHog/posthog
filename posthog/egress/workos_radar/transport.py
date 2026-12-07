@@ -49,14 +49,13 @@ _check_client = WorkosRadarCheckClient()
 _report_client = WorkosRadarReportClient()
 
 
-def workos_radar_check(
-    path: str, *, api_key: str, source: str, timeout: float, json: dict[str, str]
-) -> requests.Response:
-    """Send a check to ``https://api.workos.com/radar`` + ``path`` and record it. A check is never shed,
-    because a shed check lets the attempt through."""
+def workos_radar_check(*, api_key: str, source: str, timeout: float, json: dict[str, str]) -> requests.Response:
+    """Send a check (``POST /radar/attempts``) and record it. A check is never shed, because a shed
+    check lets the attempt through."""
     return _check_client.request(
         "POST",
-        api_url(_API_URL, path),
+        api_url(_API_URL, "/attempts"),
+        allow_redirects=False,
         source=source,
         headers={"Authorization": f"Bearer {api_key}"},
         scope=API_KEY_SCOPE_ID,
@@ -66,12 +65,13 @@ def workos_radar_check(
     )
 
 
-def workos_radar_report(path: str, *, api_key: str, timeout: float, json: dict[str, str]) -> requests.Response:
-    """Send a success report to ``https://api.workos.com/radar`` + ``path`` against the report budget.
+def workos_radar_report(attempt_id: str, *, api_key: str, timeout: float, json: dict[str, str]) -> requests.Response:
+    """Send a success report (``PUT /radar/attempts/{attempt_id}``) against the report budget.
     Raises WorkosRadarEgressBudgetExhausted when it is spent."""
     return _report_client.request(
         "PUT",
-        api_url(_API_URL, path),
+        api_url(_API_URL, f"/attempts/{attempt_id}"),
+        allow_redirects=False,
         source="success_report",
         headers={"Authorization": f"Bearer {api_key}"},
         scope=API_KEY_SCOPE_ID,

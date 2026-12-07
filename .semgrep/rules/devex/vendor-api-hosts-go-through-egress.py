@@ -82,3 +82,23 @@ def ok_incoming_webhook():
 def ok_host_outside_the_list():
     # ok: vendor-api-hosts-go-through-egress
     return requests.get("https://api.example.com/v1/items")
+
+
+def ok_lookalike_hosts():
+    # ok: vendor-api-hosts-go-through-egress
+    lookalike_host = "https://api.notion.com.example.org/v1/pages"
+    # ok: vendor-api-hosts-go-through-egress
+    lookalike_path = "https://slack.com/apiary"
+    return lookalike_host, lookalike_path
+
+
+def flagged_host_boundaries(path: str):
+    # ruleid: vendor-api-hosts-go-through-egress
+    bare_path_prefix = "https://slack.com/api"
+    # ruleid: vendor-api-hosts-go-through-egress
+    with_port = "https://api.notion.com:443/v1/pages"
+    # ruleid: vendor-api-hosts-go-through-egress
+    with_query = "https://api.vercel.com?teamId=team_1"
+    # ruleid: vendor-api-hosts-go-through-egress
+    joined_in_f_string = f"https://api.notion.com{path}"
+    return bare_path_prefix, with_port, with_query, joined_in_f_string

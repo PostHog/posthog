@@ -13,6 +13,7 @@ from prometheus_client import REGISTRY
 from posthog.egress.vercel.observability import normalize_vercel_endpoint
 
 from ee.api.vercel.crypto import encrypt_payload
+from ee.api.vercel.test.base import VERCEL_OAUTH_TOKEN_URL
 from ee.vercel.client import (
     INSTALLATION_TOKEN_CACHE_PREFIX,
     INSTALLATION_TOKEN_CACHE_SALT,
@@ -22,8 +23,6 @@ from ee.vercel.client import (
     get_installation_access_token,
     token_cache,
 )
-
-VERCEL_OAUTH_TOKEN_URL = "https://api.vercel.com/v2/oauth/access_token"
 
 
 class TestVercelAPIClient:
@@ -90,7 +89,7 @@ class TestVercelAPIClient:
         result = callable_func(*args)
 
         assert result == expected_result
-        expected_kwargs: dict = {"headers": {}, "timeout": 30, "data": None, "auth": None}
+        expected_kwargs: dict = {"headers": {}, "timeout": 30, "data": None, "auth": None, "allow_redirects": False}
         if "json" in kwargs:
             expected_kwargs.update(headers={"Content-Type": "application/json"}, data=json.dumps(kwargs["json"]))
         mock_request.assert_called_once_with(method, url, **expected_kwargs)
@@ -380,6 +379,7 @@ class TestVercelAPIClient:
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             timeout=30,
             auth=None,
+            allow_redirects=False,
         )
 
     @pytest.mark.parametrize(

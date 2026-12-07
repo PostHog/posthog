@@ -171,11 +171,16 @@ Response handling, such as what to do on a 403 or 429, stays with the caller.
 The `vendor-api-hosts-go-through-egress` semgrep rule in `.semgrep/rules/devex/` fails CI on any string outside `posthog/egress/` that names the API host of a domain, whatever client would send it.
 So the host lives only in a private constant in the domain's `transport.py`, such as `_API_URL`, and a `<domain>_request` helper takes a path, such as `/v1/search`.
 The helper joins the two with `api_url` from `transport/transport.py`, which refuses a path that does not start with `/` or that names a host.
-Tests and `products/warehouse_sources/**` are excluded, because warehouse sources keep their own clients.
+Tests and `products/warehouse_sources/sources/**` are excluded, because standalone warehouse sources run on the customer's credentials and keep their own clients.
 `test/test_domains.py` fails a domain whose host constant the rule does not match.
 GitHub has its own rule pair, `github-api-calls-go-through-egress`, until `github_request` takes a path.
 `slack-api-calls-go-through-egress` also fails a plain Slack SDK `WebClient`, because the SDK builds the URL itself.
 No rule covers another language.
+
+The rule reads literal strings only.
+It does not see a host that comes from settings, from a URL in a vendor response, or from an SDK default.
+What it does guarantee is the first hop: a domain helper builds it from its private base and a checked path.
+The helpers also refuse redirects, so a credentialed call never follows a `Location` to another host, unless the domain's transport says why it allows them (logo.dev images, Slack files through their host allowlist).
 
 ## The one identity rule
 

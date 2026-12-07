@@ -21,7 +21,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import requests
 from opentelemetry import trace
@@ -78,15 +78,33 @@ def _refuse_unless_unscoped_calls_skip_gate(*, egress_domain: str, unscoped_call
     )
 
 
+def _is_safe_api_path(path: str) -> bool:
+    if not path.startswith("/") or path.startswith("//"):
+        return False
+    if "#" in path or "\\" in path:
+        return False
+    if any(character.isspace() or ord(character) < 0x20 or ord(character) == 0x7F for character in path):
+        return False
+    path_part = path.split("?", 1)[0]
+    return all(unquote(segment) not in (".", "..") for segment in path_part.split("/"))
+
+
 def api_url(base_url: str, path: str) -> str:
-    """Join a domain's private host constant and a caller's path, such as ``/v1/search``.
+    """Join a domain's private host constant and a caller's path, such as ``/v1/search?q=x``.
 
     A domain helper takes a path and calls this, so the vendor host stays inside the domain package,
-    where the ``vendor-api-hosts-go-through-egress`` semgrep rule allows it. A path that names a host
-    would send the caller's credentials to that host, so it raises ``ValueError`` before any request.
+    where the ``vendor-api-hosts-go-through-egress`` semgrep rule allows it. The single leading ``/``
+    keeps the host fixed. The other checks refuse what could still change where the request goes or
+    what it carries: a ``.`` or ``..`` segment that climbs out of a base path such as ``/radar``, a
+    fragment, a backslash, whitespace and control characters. A query string is allowed.
+
+    The error does not repeat the path, because a rejected path can carry a token.
     """
-    if not path.startswith("/") or "://" in path:
-        raise ValueError(f"Egress helpers take an API path that starts with '/', got {path!r}")
+    if not _is_safe_api_path(path):
+        raise ValueError(
+            "Egress helpers take an API path that starts with a single '/' and has no '.' or '..' "
+            "segment, fragment, backslash, whitespace or control character"
+        )
     return f"{base_url}{path}"
 
 

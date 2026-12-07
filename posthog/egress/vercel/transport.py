@@ -41,6 +41,7 @@ def vercel_request(
     return _vercel_client.request(
         method,
         api_url(_API_URL, path),
+        allow_redirects=False,
         source=source,
         headers=headers,
         scope=installation_id,

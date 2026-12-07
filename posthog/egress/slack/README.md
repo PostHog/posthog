@@ -19,7 +19,7 @@ No lanes, because nothing is gated.
 - Slack SDK calls use `SlackWebClient` or `SlackAsyncWebClient` from `client.py` and `async_client.py`. A retry handler records every HTTP attempt, including each retry.
 - `SlackIntegration(integration, source=...)` sets the `source` label on the clients it builds. A flow that posts on its own, such as an alert, a digest, or a subscription, passes its own name, so its calls and 429s are separate from other callers. A caller that passes no name records as `integration`.
 - Direct Web API calls, such as OAuth code exchanges in `posthog/models/integration/oauth.py`, use `slack_request` with a method path such as `/oauth.v2.access`.
-- File downloads in `products/slack_app/backend/temporal/attachments.py` use `slack_file_request`, which takes the full file URL, because Slack returns a different URL for each file on file hosts that redirect. The caller checks each host against its allowlist.
+- File downloads in `products/slack_app/backend/temporal/attachments.py` use `slack_file_request`, which takes the full file URL, because Slack returns a different URL for each file on file hosts that redirect. It follows redirects itself and refuses any hop that is not https on a Slack file host, because the bot token goes with each hop.
 - MCP Store token exchanges and refreshes record their responses with `record_slack_api_response`, because they send through an SSRF-pinned `httpx` client that `slack_request` cannot carry.
 
 The `slack-api-calls-go-through-egress` semgrep rule fails CI on a bare `WebClient`, and `vendor-api-hosts-go-through-egress` fails any string outside `posthog/egress/` that names `slack.com/api`.

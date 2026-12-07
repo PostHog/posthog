@@ -70,6 +70,10 @@ def logodev_request(
     return _logodev_client.request(
         method,
         api_url(_HOST_URLS[host], path),
+        # The Search API call carries the secret key, so it never follows a redirect. An image call carries
+        # only the publishable key in its own query string, which a redirect to another host does not
+        # repeat, so it keeps following redirects in case the image service sends one.
+        allow_redirects=host is LogoDevHost.IMG,
         source=source,
         scope=ACCOUNT_SCOPE_ID,
         priority=priority,
