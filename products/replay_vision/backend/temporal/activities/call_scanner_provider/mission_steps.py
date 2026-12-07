@@ -31,6 +31,15 @@ _MAX_LLM_ATTEMPTS = 2  # one initial call + one re-prompt with the validation er
 
 
 @dataclass(frozen=True)
+class _Rejection:
+    """Why an answer was rejected: `message` goes back to the model, `kind` alone goes to the logs, because a message
+    can quote the model's answer and with it the session's content."""
+
+    kind: str
+    message: str
+
+
+@dataclass(frozen=True)
 class _StepResult:
     """One mission step's outcome: the validated output, or, when exhausted, whether the provider refused to answer."""
 
@@ -170,7 +179,7 @@ async def _run_step(
             posthog_properties={"$ai_span_name": step.name},
         )
 
-    last_error: str | None = None
+    last_error: _Rejection | None = None
     # Whether the final attempt came back with no candidate at all, which reads as a provider refusal rather
     # than a schema problem. Tracked on the last attempt only: that is the state we ended up reporting.
     last_was_empty = False
@@ -184,7 +193,7 @@ async def _run_step(
                 raise
             # The SDK parses the JSON answer inside `generate_content`, so a number the model never stopped writing
             # raises here instead of reaching validation. It is bad output, so re-prompt rather than re-run inline.
-            last_error = "a number in the response had thousands of digits"
+            last_error = _Rejection("runaway_number", "a number in the response had thousands of digits")
             last_was_empty = False
             record_provider_call(**metric_labels, outcome="validation_failed", seconds=time.monotonic() - started)
             logger.warning("replay_vision.call_scanner_provider.runaway_number", step=step.name, attempt=attempt + 1)
@@ -197,7 +206,7 @@ async def _run_step(
 
         if not response.candidates:
             # No candidate (safety filter / content policy): record a failed attempt and retry without indexing [0].
-            last_error = "model returned no candidates"
+            last_error = _Rejection("no_candidates", "model returned no candidates")
             last_was_empty = True
             record_provider_call(**metric_labels, outcome="validation_failed", seconds=time.monotonic() - started)
             logger.warning("replay_vision.call_scanner_provider.empty_response", step=step.name, attempt=attempt + 1)
@@ -210,7 +219,9 @@ async def _run_step(
         if capped:
             # The cap counts thoughts, so the usual "respond with raw JSON" correction would only re-run the
             # same reasoning into the same wall. Name the cause so the re-prompt asks for less thinking.
-            error = "the response ran out of output tokens before the JSON was complete; reason more briefly"
+            error = _Rejection(
+                "output_cap", "the response ran out of output tokens before the JSON was complete; reason more briefly"
+            )
         answer = response.candidates[0].content
         if parsed is not None and _has_control_chars(parsed.model_dump(mode="json")):
             if attempt < _MAX_LLM_ATTEMPTS - 1:
@@ -237,8 +248,8 @@ async def _run_step(
             "replay_vision.call_scanner_provider.invalid_response",
             step=step.name,
             attempt=attempt + 1,
-            error=last_error,
-            response_preview=text[:500] if text else None,
+            failure=last_error.kind,
+            response_chars=len(text),
         )
         if attempt < _MAX_LLM_ATTEMPTS - 1:
             # Keep turn roles alternating on retry: the model's rejected answer is a model turn, then our
@@ -251,7 +262,7 @@ async def _run_step(
             convo.append(
                 types.Part(
                     text=(
-                        f"\n\nYour previous attempt failed: {last_error}\n"
+                        f"\n\nYour previous attempt failed: {last_error.message}\n"
                         "Respond with raw JSON only — no markdown fences, no commentary."
                     )
                 )
@@ -261,7 +272,7 @@ async def _run_step(
         "replay_vision.call_scanner_provider.step_exhausted",
         step=step.name,
         required=step.required,
-        error=last_error,
+        failure=last_error.kind if last_error else None,
         provider_refused=last_was_empty,
     )
     return _StepResult(output=None, provider_refused=last_was_empty)
@@ -281,9 +292,10 @@ def _is_runaway_number(exc: ValueError) -> bool:
 # Tab, newline and carriage return are left out because a real answer can contain them.
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
-_CONTROL_CHARS_ERROR = (
+_CONTROL_CHARS_ERROR = _Rejection(
+    "control_chars",
     "the answer contains control characters where letters belong; write accented and non-English letters "
-    "directly, never as \\u escapes"
+    "directly, never as \\u escapes",
 )
 
 
@@ -322,16 +334,16 @@ def _step_config(step: MissionStep, cache_name: str | None) -> types.GenerateCon
     return types.GenerateContentConfig(**kwargs)
 
 
-def _parse_and_validate(step: MissionStep, text: str) -> tuple[BaseModel | None, str | None]:
+def _parse_and_validate(step: MissionStep, text: str) -> tuple[BaseModel | None, _Rejection | None]:
     """Parse `text` against the step schema and run its semantic check; return (parsed, None) or (None, error)."""
     if not text:
-        return None, "Empty response from model"
+        return None, _Rejection("empty", "Empty response from model")
     try:
         parsed = step.response_model.model_validate_json(text)
     except ValidationError as e:
-        return None, f"Schema validation failed: {e}"
+        return None, _Rejection("schema", f"Schema validation failed: {e}")
     if step.validate is not None:
         semantic_error = step.validate(parsed)
         if semantic_error is not None:
-            return None, f"Semantic validation failed: {semantic_error}"
+            return None, _Rejection("semantic", f"Semantic validation failed: {semantic_error}")
     return parsed, None
