@@ -35,6 +35,7 @@ This skill does not repeat them. Read the one the task needs:
    ```
 
 3. Load `http://localhost:6006/iframe.html?viewMode=story&id=<story-id>&globals=theme:<light|dark>` in a headless browser. The first load after a start compiles the dependencies and can take a few minutes, so give it a page load timeout of a few minutes.
+   A story that renders the whole app follows the mocked user's theme, not the `theme` global, outside the snapshot runner. Setting `body[theme]` by hand switches the CSS, but not a component that reads `themeLogic.isDarkModeOn`, such as a chart.
 4. Take screenshots with a Playwright script kept outside the repo, for example in your scratch directory. Use `deviceScaleFactor: 2`, so a screenshot in a PR doesn't look soft.
 5. Check the light and dark themes, and the narrow widths the root `AGENTS.md` asks for. Compare before and after.
 
