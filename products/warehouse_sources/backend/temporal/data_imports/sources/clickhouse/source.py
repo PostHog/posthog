@@ -24,6 +24,7 @@ from products.warehouse_sources.backend.models.ssh_tunnel import (
     SSHGatewayClosedBeforeBannerError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.clickhouse import (
+    INVALID_ARROW_STREAM_RESPONSE,
     NOT_A_CLICKHOUSE_HTTP_RESPONSE,
     BypassEnvProxy,
     ClickHouseConnectionError,
@@ -462,6 +463,7 @@ class ClickHouseSource(SimpleSource[ClickHouseSourceConfig], SSHTunnelMixin, Val
             # interface, so retrying replays the identical failure. We match the stable phrase
             # from the wrapped message, not the volatile per-request URL or host.
             "did not return a valid ClickHouse response": NOT_A_CLICKHOUSE_HTTP_RESPONSE,
+            "ArrowStream data that failed validation": INVALID_ARROW_STREAM_RESPONSE,
             # MEMORY_LIMIT_EXCEEDED — the source ClickHouse server (per-query
             # `max_memory_usage` budget or a server-wide OvercommitTracker kill)
             # ran out of memory running our extraction query. We already stream

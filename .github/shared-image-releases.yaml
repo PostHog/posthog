@@ -1968,8 +1968,7 @@ filters:
         - '!products/session_replay/backend/queries/test/**'
         - products/session_replay/backend/data_retention.py
         - products/session_replay/backend/playlist_filters.py
-        - products/session_replay/backend/api/session_recording_api.py
-        - products/session_replay/backend/api/session_recording_playlist_api.py
+        - 'products/session_replay/backend/presentation/**'
         - products/session_replay/backend/utils.py
         - products/session_replay/backend/models/metadata.py
         - products/session_replay/backend/models/__init__.py
@@ -1981,7 +1980,7 @@ filters:
         - products/session_replay/backend/recordings/recording_api_jwt.py
         - products/session_replay/backend/recordings/replay_blocks_jwt.py
         - products/session_replay/backend/recordings/replay_proxy_jwt.py
-        - posthog/helpers/session_recording_playlist_templates.py
+        - products/session_replay/backend/playlist_templates.py
         - products/exports/backend/analytics.py
         - products/exports/backend/source_authentication.py
         - products/exports/backend/tasks/failure_handler.py
@@ -2346,9 +2345,10 @@ filters:
         - 'products/warehouse_sources/backend/models/**'
         - 'products/session_replay/backend/queries/**'
         - '!products/session_replay/backend/queries/test/**'
-        - products/session_replay/backend/api/session_recording_playlist_api.py
+        - products/session_replay/backend/logic/playlists.py
+        - products/session_replay/backend/logic/playlist_counts.py
         - products/session_replay/backend/models/session_recording_playlist.py
-        - posthog/helpers/session_recording_playlist_templates.py
+        - products/session_replay/backend/playlist_templates.py
         - posthog/email.py
         - posthog/helpers/email_utils.py
         - posthog/celery_queues.py

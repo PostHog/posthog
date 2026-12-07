@@ -68,16 +68,6 @@ const EXAMPLE_PROMPT: AEOPromptApi = {
             search_queries: [],
             checked_at: '2026-09-29T09:00:00Z',
         },
-        {
-            engine: 'claude-no-search',
-            mode: 'no_search',
-            cited: false,
-            mentioned: true,
-            check_failed: false,
-            target_best_position: null,
-            search_queries: [],
-            checked_at: '2026-09-29T09:00:00Z',
-        },
     ],
 }
 
@@ -614,7 +604,10 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 1012,
         visibility: 0.41,
         previous_visibility: 0.371,
+        sentiment_scored: 804,
         positive_share: 0.82,
+        neutral_share: 0.15,
+        negative_share: 0.03,
         head_to_head: null,
     },
     {
@@ -625,7 +618,10 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 457,
         visibility: 0.185,
         previous_visibility: 0.158,
-        positive_share: null,
+        sentiment_scored: 212,
+        positive_share: 0.34,
+        neutral_share: 0.52,
+        negative_share: 0.14,
         head_to_head: {
             shared_answers: 214,
             own_first: 92,
@@ -682,7 +678,10 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 425,
         visibility: 0.172,
         previous_visibility: 0.154,
+        sentiment_scored: 0,
         positive_share: null,
+        neutral_share: null,
+        negative_share: null,
         head_to_head: {
             shared_answers: 133,
             own_first: 101,
@@ -723,7 +722,10 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
         answers_mentioning: 306,
         visibility: 0.124,
         previous_visibility: 0.141,
+        sentiment_scored: 0,
         positive_share: null,
+        neutral_share: null,
+        negative_share: null,
         head_to_head: null,
     },
 ]
@@ -1196,10 +1198,6 @@ export const EXAMPLE_KEYWORD_MODIFIERS: AEOKeywordModifierReportApi = {
 export const EXAMPLE_ENGINE_SETTINGS: AEOEngineSettingApi[] = [
     { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
     { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-    { engine: 'perplexity-web-search', mode: 'web_search', available: false, enabled: true, frequency: 'daily' },
-    { engine: 'exa-answer', mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
-    { engine: 'claude-no-search', mode: 'no_search', available: true, enabled: true, frequency: 'weekly' },
-    { engine: 'openai-no-search', mode: 'no_search', available: true, enabled: false, frequency: 'daily' },
 ]
 
 // Rows the overview's two HogQL tiles read. Rates follow a fixed pattern, so every render draws the same chart.

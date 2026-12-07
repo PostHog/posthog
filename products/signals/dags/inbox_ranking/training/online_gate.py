@@ -3,8 +3,10 @@
 `training/promotion.py` grades a candidate only against the served model of its own `model_name`, on
 a holdout, so it cannot judge another recipe and never reads the online layer. This module does both.
 Every day it compares each challenger recipe the serving manifest names with the served recipe, on
-the reports both scored on their birth day, and records a verdict. It changes nothing about serving:
-no step reads the verdict yet.
+the reports both scored on their birth day, and records a verdict. It changes nothing about serving.
+The automatic promotion step of the serving publish reads the record, and switches to a recipe that
+passed only when the `inbox-ranking-auto-promotion` flag lists it (`recipe_switch_order` in
+`promotion.py`).
 
 - **Cohort.** The newborn rows of `inbox_ranking_served_scores` that both recipes scored, pooled
   across daily versions by `model_name`, without the internal team's reports. The evidence window
@@ -12,15 +14,15 @@ no step reads the verdict yet.
 - **Fixed-age outcomes.** A head is graded on "outcome within N days of birth", read from the dt=B+N
   labels of births at least N days old, for every N in `head_ages`. Every report then gets the same
   observation time, so an early read is final and two days' reads are comparable.
-- **Metric.** The team-macro within-team AUC, challenger minus served, with a team-bootstrap interval
-  (`team_interval`, fixed seed), next to each side's AUC and online calibration error.
+- **Metric.** The team-macro within-team AUC, challenger minus served, with an 80% and a 95%
+  team-bootstrap interval (`team_interval`, fixed seed), next to each side's AUC and online
+  calibration error. The bar reads the 80% interval; the 95% one is recorded for comparison.
 - **The bar.** The constants below. A change to the bar is a change to this file, so it is reviewed.
 
 Pure functions over frames, so they are testable without S3. The asset at the bottom owns the S3 and
 telemetry plumbing.
 """
 
-import enum
 import datetime
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -34,7 +36,6 @@ from posthog.dataclasses import frozen
 
 from products.signals.backend.ranking.serving_manifest import CHALLENGER_ROLE, SERVED_ROLE
 from products.signals.dags.inbox_ranking.common import (
-    DATASET_VERSION,
     dataset_bucket,
     partition_object_key,
     read_parquet_if_exists,
@@ -50,6 +51,7 @@ from products.signals.dags.inbox_ranking.training.dag import (
     _read_json_if_exists,
     load_snapshots,
 )
+from products.signals.dags.inbox_ranking.training.gate_record import GateVerdict, online_gate_object_key
 from products.signals.dags.inbox_ranking.training.heads import HEADS, Head
 from products.signals.dags.inbox_ranking.training.telemetry import (
     TrainingEvent,
@@ -69,8 +71,6 @@ from products.signals.dags.inbox_ranking.training.unseen import (
 from products.signals.dags.inbox_ranking.training.within_team import group_aucs, summarize_groups, team_interval
 
 ONLINE_GATE_ASSET = "inbox_ranking_online_gate"
-ONLINE_GATE_TABLE = "inbox_ranking_online_gate"
-ONLINE_GATE_FILE = "gate.json"
 
 EVIDENCE_WINDOW_DAYS = 30
 # The outcome ages every head is read at, next to its own full horizon.
@@ -81,19 +81,16 @@ FIXED_AGES_DAYS = (1, 3, 7)
 READ_AGE_DAYS: Mapping[str, int] = {"open": 3, "action": 7, "fixed": 7}
 FALLBACK_AGE_DAYS = 3
 MIN_BIRTH_DAYS = 7
-MIN_GRADED_TEAMS = 300
-MIN_POSITIVES = 500
+MIN_GRADED_TEAMS = 100
+MIN_POSITIVES = 300
+# The win and flat rules read the lower bound of this 80% team-bootstrap interval. One-sided, a lower
+# bound above zero is about 90% confidence that the challenger is better.
+BAR_INTERVAL_PERCENTILES = (10.0, 90.0)
 WIN_MIN_DELTA = 0.015
 FLAT_MIN_DELTA = -0.01
 FLAT_MIN_INTERVAL_LOW = -0.03
 ECE_MAX_EXCESS = 0.02
 STABLE_DAYS = 3
-
-
-class GateVerdict(enum.StrEnum):
-    PASS = "pass"
-    FAIL = "fail"
-    NOT_ENOUGH_EVIDENCE = "not_enough_evidence"
 
 
 def head_ages(head: Head) -> tuple[int, ...]:
@@ -117,8 +114,11 @@ class AgeRead:
     challenger_auc: float | None
     served_auc: float | None
     delta: float | None
+    # The 95% interval, recorded next to the 80% one the bar reads.
     interval_low: float | None
     interval_high: float | None
+    bar_interval_low: float | None
+    bar_interval_high: float | None
     challenger_ece: float | None
     served_ece: float | None
 
@@ -142,6 +142,8 @@ class AgeRead:
             "delta": self.delta,
             "interval_low": self.interval_low,
             "interval_high": self.interval_high,
+            "bar_interval_low": self.bar_interval_low,
+            "bar_interval_high": self.bar_interval_high,
             "challenger_ece": self.challenger_ece,
             "served_ece": self.served_ece,
             "meets_floors": self.meets_floors(),
@@ -254,11 +256,16 @@ def age_read(paired: pd.DataFrame, head: str, age_days: int) -> AgeRead:
     served = summarize_groups(served_groups)
     delta = None
     interval: dict[str, Any] = {"low": None, "high": None}
+    bar_interval: dict[str, Any] = {"low": None, "high": None}
     if challenger_groups is not None and served_groups is not None and not challenger_groups.empty:
         per_team = challenger_groups["u"] / challenger_groups["pairs"] - served_groups["u"] / served_groups["pairs"]
         delta = float(per_team.mean())
         team_ids = challenger_groups.index
-        interval = team_interval([challenger_groups], [served_groups], pd.Series(team_ids, index=team_ids))
+        group_teams = pd.Series(team_ids, index=team_ids)
+        interval = team_interval([challenger_groups], [served_groups], group_teams)
+        bar_interval = team_interval(
+            [challenger_groups], [served_groups], group_teams, percentiles=BAR_INTERVAL_PERCENTILES
+        )
     return AgeRead(
         head=head,
         age_days=age_days,
@@ -271,6 +278,8 @@ def age_read(paired: pd.DataFrame, head: str, age_days: int) -> AgeRead:
         delta=delta,
         interval_low=interval["low"],
         interval_high=interval["high"],
+        bar_interval_low=bar_interval["low"],
+        bar_interval_high=bar_interval["high"],
         challenger_ece=expected_calibration_error(calibration_buckets(outcomes, challenger_scores)),
         served_ece=expected_calibration_error(calibration_buckets(outcomes, served_scores)),
     )
@@ -309,18 +318,18 @@ def decide_bar(reads: Mapping[str, Mapping[int, AgeRead]]) -> BarResult:
         for name, read in at_read_age.items()
         if read is not None
         and read.delta is not None
-        and read.interval_low is not None
+        and read.bar_interval_low is not None
         and read.delta >= WIN_MIN_DELTA
-        and read.interval_low > 0
+        and read.bar_interval_low > 0
     )
     reasons_list: list[str] = [] if winning else ["no head wins at its read age"]
     judged = {name: read for name, read in decided.items() if read is not None}
     for name, read in judged.items():
         if read.delta is None or read.delta < FLAT_MIN_DELTA:
             reasons_list.append(f"{name}: delta {read.delta} below {FLAT_MIN_DELTA} at {read.age_days} days")
-        if read.interval_low is None or read.interval_low < FLAT_MIN_INTERVAL_LOW:
+        if read.bar_interval_low is None or read.bar_interval_low < FLAT_MIN_INTERVAL_LOW:
             reasons_list.append(
-                f"{name}: interval low {read.interval_low} below {FLAT_MIN_INTERVAL_LOW} at {read.age_days} days"
+                f"{name}: interval low {read.bar_interval_low} below {FLAT_MIN_INTERVAL_LOW} at {read.age_days} days"
             )
         if (
             read.challenger_ece is None
@@ -386,6 +395,7 @@ def bar_constants() -> dict[str, object]:
         "min_birth_days": MIN_BIRTH_DAYS,
         "min_graded_teams": MIN_GRADED_TEAMS,
         "min_positives": MIN_POSITIVES,
+        "bar_interval_percentiles": list(BAR_INTERVAL_PERCENTILES),
         "win_min_delta": WIN_MIN_DELTA,
         "flat_min_delta": FLAT_MIN_DELTA,
         "flat_min_interval_low": FLAT_MIN_INTERVAL_LOW,
@@ -464,10 +474,6 @@ def gate_record(
 
 def _plain_read(read: AgeRead) -> dict[str, object]:
     return {key: value.item() if isinstance(value, np.generic) else value for key, value in read.as_dict().items()}
-
-
-def online_gate_object_key(prefix: str, partition_key: str) -> str:
-    return f"{prefix}/{ONLINE_GATE_TABLE}/{DATASET_VERSION}/dt={partition_key}/{ONLINE_GATE_FILE}"
 
 
 def gate_events(*, run_id: str, served_model_name: str, gates: Sequence[ChallengerGate]) -> list[TrainingEvent]:

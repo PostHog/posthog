@@ -1,6 +1,6 @@
 import type { AEOPromptSetOverviewApi } from '../generated/api.schemas'
 import { EXAMPLE_PROMPT_SET_OVERVIEW } from './contentAutopilotStoryFixtures'
-import { engineTopicGrid, overviewTiles, promptsOverviewHasChecks } from './promptsOverview'
+import { engineTopicGrid, overviewScreen, overviewTiles, promptsOverviewHasChecks } from './promptsOverview'
 
 const overview = (
     current: Partial<AEOPromptSetOverviewApi['current']>,
@@ -12,6 +12,16 @@ const overview = (
 })
 
 describe('promptsOverview', () => {
+    it.each([
+        ['failed', 'website', 'wizard'],
+        ['failed', null, 'error'],
+        ['forbidden', 'website', 'disabled'],
+        [null, 'review', 'wizard'],
+        [null, null, 'report'],
+    ] as const)('with overview error %s and wizard step %s, the overview tab shows the %s', (error, step, expected) => {
+        expect(overviewScreen(error, step)).toBe(expected)
+    })
+
     it.each([
         [
             'shares of the answered checks',

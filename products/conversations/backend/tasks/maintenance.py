@@ -36,6 +36,7 @@ from products.conversations.backend.models import (
 from products.conversations.backend.models.constants import Status
 from products.conversations.backend.models.ticket import TICKET_HARD_DELETE_AFTER, Ticket
 from products.conversations.backend.services.attachments import CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
+from products.conversations.backend.services.team_attachments import TEAM_DOCUMENT_PURPOSES, sweep_unsent_team_documents
 from products.conversations.backend.services.widget_attachments import sweep_abandoned_widget_uploads
 
 logger = structlog.get_logger(__name__)
@@ -129,6 +130,13 @@ _UPLOADED_MEDIA_RE = re.compile(
 )
 
 
+# A private document is linked through the ticket API, not through the public media route.
+_PRIVATE_ATTACHMENT_RE = re.compile(
+    r"/conversations/tickets/[0-9a-fA-F-]{36}/attachments/"
+    r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+)
+
+
 def _comment_media_ids(comments: list[Comment]) -> set[str]:
     found: set[str] = set()
     for comment in comments:
@@ -136,6 +144,7 @@ def _comment_media_ids(comments: list[Comment]) -> set[str]:
         if comment.rich_content is not None:
             blob += json.dumps(comment.rich_content)
         found.update(_UPLOADED_MEDIA_RE.findall(blob))
+        found.update(_PRIVATE_ATTACHMENT_RE.findall(blob))
     return found
 
 
@@ -144,12 +153,18 @@ def _ticket_owned_media(*, team_id: int, ticket_id: str, media_ids: set[str]) ->
 
     Only files that a support channel re-hosted are candidates. Any other team file can be
     linked from a message, so a ticket comment that names it must not delete it. A re-hosted
-    file that another comment also references stays too.
+    file that another comment also references stays too. A private document is served only from
+    a message that its uploader wrote, so only such a message keeps it. Otherwise anyone who
+    pastes its link into another ticket would keep the file in storage.
     """
     if not media_ids:
         return []
     candidates = list(
-        UploadedMedia.objects.filter(team_id=team_id, id__in=media_ids, purpose=CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE)
+        UploadedMedia.objects.filter(
+            team_id=team_id,
+            id__in=media_ids,
+            purpose__in=(CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE, *TEAM_DOCUMENT_PURPOSES),
+        )
     )
     if not candidates:
         return []
@@ -160,10 +175,19 @@ def _ticket_owned_media(*, team_id: int, ticket_id: str, media_ids: set[str]) ->
         Comment.objects.filter(team_id=team_id)
         .filter(mentions_candidate)
         .exclude(item_id=ticket_id, scope__in=_TICKET_COMMENT_SCOPES)
-        .only("content", "rich_content")
+        .only("content", "rich_content", "created_by_id")
     )
-    shared = {media_id.lower() for media_id in _comment_media_ids(other_comments)}
-    return [media for media in candidates if str(media.id) not in shared]
+    shared: set[tuple[str, int | None]] = set()
+    for comment in other_comments:
+        for media_id in _comment_media_ids([comment]):
+            shared.add((media_id.lower(), None))
+            shared.add((media_id.lower(), comment.created_by_id))
+    owned = []
+    for media in candidates:
+        author = media.created_by_id if media.purpose in TEAM_DOCUMENT_PURPOSES else None
+        if (str(media.id), author) not in shared:
+            owned.append(media)
+    return owned
 
 
 def _delete_uploaded_media(media: list[UploadedMedia]) -> None:
@@ -352,3 +376,4 @@ def purge_deleted_tickets() -> None:
 )
 def sweep_abandoned_widget_uploads_task() -> None:
     sweep_abandoned_widget_uploads()
+    sweep_unsent_team_documents()

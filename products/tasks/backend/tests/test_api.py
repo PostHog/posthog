@@ -33,6 +33,7 @@ from rest_framework.exceptions import APIException
 from rest_framework.response import Response
 from rest_framework.test import APIClient
 from rest_framework.views import APIView
+from structlog.testing import capture_logs
 from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.clickhouse.query_tagging import get_query_tags
@@ -122,7 +123,6 @@ from products.tasks.backend.logic.stream.redis_stream import (
 )
 from products.tasks.backend.models import (
     ENDED_BY_STALE_SWEEP_STATE_KEY,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
     Channel,
     ChannelMembership,
     SandboxCustomImage,
@@ -148,6 +148,7 @@ from products.tasks.backend.presentation.serializers import (
 )
 from products.tasks.backend.presentation.views import api as views_api
 from products.tasks.backend.redis import get_tasks_cache, get_tasks_stream_redis_sync
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.temporal.process_task.utils import get_cached_github_user_token
 
 from ee.billing.quota_limiting import QuotaResource
@@ -3778,6 +3779,8 @@ class TestTaskAPI(BaseTaskAPITest):
         [
             # a live implementation claims the report's one slot, and the message says it is live
             ("created_never_run", [], False, status.HTTP_429_TOO_MANY_REQUESTS, "already in progress"),
+            # a first run that never started stops holding the slot once its grace period ends
+            ("created_never_run_past_grace", [], False, status.HTTP_201_CREATED, None, timedelta(minutes=3)),
             (
                 "run_in_progress",
                 [("in_progress", None)],
@@ -3810,12 +3813,13 @@ class TestTaskAPI(BaseTaskAPITest):
         ]
     )
     def test_second_implementation_task_per_report_gated_on_prior_state(
-        self, _name, run_specs, prior_deleted, expected_status, expected_detail
+        self, _name, run_specs, prior_deleted, expected_status, expected_detail, prior_age=timedelta(0)
     ):
         from products.signals.backend.models import SignalReport
 
         report = SignalReport.objects.create(team=self.team)
-        self._create_implementation_task_with_runs(report, run_specs, deleted=prior_deleted)
+        prior = self._create_implementation_task_with_runs(report, run_specs, deleted=prior_deleted)
+        Task.objects.filter(id=prior.id).update(created_at=django_timezone.now() - prior_age)
 
         response = self._post_signal_report_task(report.id, "implementation")
 
@@ -8908,6 +8912,32 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert response.status_code == status.HTTP_200_OK
         assert run.state.get(ENDED_BY_STALE_SWEEP_STATE_KEY) == kept
 
+    @parameterized.expand(
+        [
+            ("a_listed_client_key", {"fast_mode": True}, 0, []),
+            ("a_key_nobody_lists", {"made_up_key": 1}, 1, [["made_up_key"]]),
+            ("a_protected_key_dropped_before_the_count", {"sandbox_id": "sb-other"}, 0, []),
+            ("a_key_that_is_not_a_plain_name", {"someone@example.com": 1}, 1, [[]]),
+        ]
+    )
+    @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
+    def test_patch_counts_and_logs_state_keys_outside_the_listed_set(
+        self, _name, state, expected_count, expected_logged_keys, _mock_publish
+    ):
+        run = TaskRun.objects.create(task=self.create_task(), team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        metric, sample = "posthog_tasks_run_state_patch_unlisted_keys_total", {"caller": "client"}
+        before = REGISTRY.get_sample_value(metric, sample) or 0
+
+        with capture_logs() as logs:
+            response = self.client.patch(
+                f"/api/projects/@current/tasks/{run.task_id}/runs/{run.id}/", {"state": state}, format="json"
+            )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert (REGISTRY.get_sample_value(metric, sample) or 0) - before == expected_count
+        logged_keys = [entry["keys"] for entry in logs if entry["event"] == "task_run_state_patch_unlisted_keys"]
+        assert logged_keys == expected_logged_keys
+
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     def test_patch_cannot_mutate_protected_credential_state_keys(self, _mock_publish):
         trial_context = {"version": 1, "launch_id": "synthetic-launch"}
@@ -13271,20 +13301,25 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         mock_signal.assert_called_once()
         assert mock_signal.call_args.args[0].status == TaskRun.Status.QUEUED
 
+    @parameterized.expand([("cancel", False), ("warm_release", True)])
     @patch("products.tasks.backend.models.posthoganalytics.capture")
     @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
     @patch("products.tasks.backend.facade.api.send_cancel")
     @patch("products.tasks.backend.facade.cancellation._signal_complete_task", return_value="signaled")
     def test_cancel_interrupts_turn_then_signals_workflow(
-        self, mock_signal, mock_send_cancel, _mock_token, mock_capture
+        self, _name, warm_release, mock_signal, mock_send_cancel, _mock_token, mock_capture
     ):
         task = self.create_task()
-        run = self._create_run(task)
+        run = self._create_run(task, state={"await_user_message": warm_release})
         order = MagicMock()
         order.attach_mock(mock_send_cancel, "send_cancel")
         order.attach_mock(mock_signal, "signal")
 
-        response = self.client.post(self._cancel_url(task, run), {"reason": "changed my mind"}, format="json")
+        response = self.client.post(
+            self._cancel_url(task, run),
+            {"reason": "changed my mind", "only_if_awaiting_first_message": warm_release},
+            format="json",
+        )
 
         self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
         direct_calls = [name for name, _args, _kwargs in order.mock_calls if name in ("send_cancel", "signal")]
@@ -13301,6 +13336,7 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         cancel_events = [c for c in mock_capture.call_args_list if c.kwargs.get("event") == "task_run_cancel_requested"]
         self.assertEqual(len(cancel_events), 1)
         self.assertEqual(cancel_events[0].kwargs["properties"]["cancel_source"], "api")
+        self.assertIs(cancel_events[0].kwargs["properties"]["warm_release"], warm_release)
 
     @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
     @patch("products.tasks.backend.facade.api.send_cancel")

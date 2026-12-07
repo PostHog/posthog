@@ -49,7 +49,6 @@ import type { RedisLike } from './cache/RedisCache'
 import {
     getEnv,
     MCP_EXEC_SKILLS_FEATURE_FLAG,
-    MCP_SERVED_SKILLS_LIST_FLAG,
     MCP_SKILLS_EXTENSION_FLAG,
 } from './constants'
 import { GuidanceEngine } from './guidance/engine'
@@ -601,11 +600,9 @@ class McpDispatcher {
     }
 
     // On top of its own flag, the extension keeps the `learn` gate, so both surfaces serve one set of skills to one audience.
-    // It also needs the served-list flag, since without it `learn` serves the raw catalog, internal skills included.
     private skillsExtensionEnabled(state: ResolvedState): boolean {
         return (
             state.toolFeatureFlags?.[MCP_SKILLS_EXTENSION_FLAG] === true &&
-            state.toolFeatureFlags?.[MCP_SERVED_SKILLS_LIST_FLAG] === true &&
             this.instructionsBuilder.execSkillsEnabled(state)
         )
     }
@@ -613,7 +610,7 @@ class McpDispatcher {
     private servedSkillsFor(state: ResolvedState): { catalog: SkillCatalog; isServed: SkillPredicate } | undefined {
         const catalog = this.skillCatalogService.getCatalog()
         const isServed = servedSkillFilter(state, this.skillCatalogService.getServedSkills())
-        return catalog && isServed && this.skillsExtensionEnabled(state) ? { catalog, isServed } : undefined
+        return catalog && this.skillsExtensionEnabled(state) ? { catalog, isServed } : undefined
     }
 
     private capabilitiesFor(state: ResolvedState): InitializeResult['capabilities'] {

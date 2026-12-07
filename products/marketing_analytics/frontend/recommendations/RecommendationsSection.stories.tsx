@@ -304,6 +304,23 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
             },
         ],
     }),
+    recommendation({
+        rule: 'search_settings',
+        level: 'campaign',
+        subject: 'Search - Generic',
+        action: 'Turn off search partners',
+        reason: 'Its ads on search partners cost $180 per Google Ads conversion ($900 for 5 conversions), against $60 on Google Search.',
+        impact: 600,
+        steps: [
+            {
+                text: 'In Google Ads, open Campaigns and search for this campaign.',
+                copyValue: 'Search - Generic',
+                url: 'https://ads.google.com/aw/campaigns',
+                linkText: 'Campaigns',
+            },
+            { text: 'Open its settings, expand Networks, clear Include Google search partners, and save.' },
+        ],
+    }),
 ]
 
 const QUERY_URL = '/api/environments/:team_id/query/MarketingAnalyticsRecommendationsQuery/'

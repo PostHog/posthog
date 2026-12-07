@@ -29,7 +29,9 @@ from products.replay_vision.backend.core.constants import APPLY_SCANNER_WORKFLOW
 from products.replay_vision.backend.error_kinds import encode_error_reason
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.temporal.activities.bump_stuck_counter import bump_stuck_counter_activity
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
+    call_scanner_provider_activity,
+)
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
 from products.replay_vision.backend.temporal.activities.observation_state import (

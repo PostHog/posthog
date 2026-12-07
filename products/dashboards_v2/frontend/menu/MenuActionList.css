@@ -80,3 +80,8 @@
     flex-shrink: 0;
     font-size: 1rem;
 }
+
+/* Lines the form up with the menu's entries. */
+.MenuActionList__form {
+    padding: 0 0.5rem 0.25rem;
+}
