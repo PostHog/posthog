@@ -14,15 +14,16 @@ export const ContentAutopilotMethodPopover = (): JSX.Element => (
         <PopoverContent align="end" className="w-96 max-w-[calc(100vw-2rem)] gap-2">
             <Text size="sm" render={<p />}>
                 We send your active prompts to each engine you turned on, on the schedule set in Settings. Engines with
-                web search look the question up before they answer. Each answer is one check.
+                web search can look the question up before they answer. Each answer is one check.
             </Text>
             <Text size="sm" render={<p />}>
                 Visibility is the share of answers that name your brand or link to your site. Cited counts only the
                 answers that link to it.
             </Text>
             <Text size="sm" render={<p />}>
-                A brand counts when an answer names it, one of its other names or its domain, or links to its site.
-                Failed checks are left out of every share.
+                On the Overview, your brand counts as named when an answer has your domain's name, such as posthog for
+                posthog.com. On Rankings, every brand counts when an answer names it, one of its other names or its
+                domain, or links to its site. Failed checks are left out of every share.
             </Text>
             <Text size="sm" variant="muted" render={<p />}>
                 An answer you get in the ChatGPT or Claude app can differ, because the app uses your memory, history and
