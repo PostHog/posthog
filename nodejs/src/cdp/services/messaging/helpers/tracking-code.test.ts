@@ -350,10 +350,7 @@ describe('email tracking code', () => {
             expect(new EmailTrackingCodeSigner(linkKey, TRACKING_URL).parse(signer.generate(invocation))).not.toBeNull()
             expect(signer.parse(signedWith(oldSaltKey))).not.toBeNull()
             expect(signer.parse(signedWith(newSaltKey))).toBeNull()
-            const unsetRing = new EmailTrackingCodeSigner(emailLinkSigningKeys(' , ', newSaltKey), TRACKING_URL)
-            expect(
-                new EmailTrackingCodeSigner(newSaltKey, TRACKING_URL).parse(unsetRing.generate(invocation))
-            ).not.toBeNull()
+            expect(emailLinkSigningKeys(' , ', newSaltKey)).toBe(newSaltKey)
         })
 
         it('trims whitespace around keys in the rotation list', () => {

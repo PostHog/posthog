@@ -62,8 +62,7 @@ export type CdpConfig = ClickhouseConfig & {
     // Keys for email tracking and preferences links only, kept apart from ENCRYPTION_SALT_KEYS because links in sent
     // emails outlive a salt key rotation. Comma-separated, newest first. Empty signs with ENCRYPTION_SALT_KEYS.
     // Every pod must verify links any pod signed: seed it as a copy of ENCRYPTION_SALT_KEYS, and change neither setting
-    // until every CDP pod reads it. Then add each new key last, deploy, and only then move it first. Keep a retired key
-    // for 60 days after it stops signing, because preferences links stay valid that long.
+    // until every CDP pod reads it. Then add each new key last, deploy, and only then move it first.
     CDP_LINK_SIGNING_KEYS: string
 
     CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: string
