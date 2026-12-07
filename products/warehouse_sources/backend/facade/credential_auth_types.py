@@ -434,6 +434,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "email-octopus": "token",
     "emarsys": "credentials",
     "embrace": "credentials",
+    "emergent": "credentials",
     "emplifi": "credentials",
     "employment-hero": "credentials",
     "encharge": "credentials",
