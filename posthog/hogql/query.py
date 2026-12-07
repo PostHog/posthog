@@ -1128,12 +1128,18 @@ class HogQLQueryExecutor:
             if table_workload is not None and table_workload != Workload.DEFAULT and workload in MAIN_CLUSTER_WORKLOADS:
                 workload = table_workload
 
-            def run_on_clickhouse(sql: str, *, with_column_types: bool, **execution_budget: Any) -> Any:
+            def run_on_clickhouse(
+                sql: str,
+                *,
+                with_column_types: bool,
+                settings: dict[str, Any] | None = None,
+                **execution_budget: Any,
+            ) -> Any:
                 with events_route_scope(printed_events_route):
                     return sync_execute(
                         sql,
                         clickhouse_context.values,
-                        settings=clickhouse_context.execution_only_settings or None,
+                        settings={**clickhouse_context.execution_only_settings, **(settings or {})} or None,
                         with_column_types=with_column_types,
                         workload=workload,
                         team_id=self.team.pk,
