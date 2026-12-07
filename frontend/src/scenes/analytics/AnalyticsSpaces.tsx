@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { IconBox, IconPlus, IconSearch } from '@posthog/icons'
+import { IconBox, IconPencil, IconPlus, IconSearch } from '@posthog/icons'
 import {
     Button,
     Empty,
@@ -30,11 +30,13 @@ import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
-import { todayAnalyticsLogic } from '~/layout/today/todayAnalyticsLogic'
-import { TodayAnalyticsNewFolderDialog } from '~/layout/today/TodayAnalyticsNewFolderDialog'
+import { SidebarPinButton } from '~/layout/today/sidebar/SidebarPinButton'
+
+import { todayAnalyticsLogic } from 'products/today/frontend/analytics/todayAnalyticsLogic'
+import { TodayAnalyticsNewFolderDialog } from 'products/today/frontend/analytics/TodayAnalyticsNewFolderDialog'
+import { TodayAnalyticsRenameFolderDialog } from 'products/today/frontend/analytics/TodayAnalyticsRenameFolderDialog'
 
 import { AnalyticsCreateModals } from './AnalyticsCreateModals'
-import { AnalyticsPinButton } from './AnalyticsPinButton'
 import { AnalyticsSearchInput } from './AnalyticsSearchInput'
 import { AnalyticsSpaceGlyph } from './AnalyticsSpaceGlyph'
 import { AnalyticsSpace, analyticsSpacesLogic } from './analyticsSpacesLogic'
@@ -76,6 +78,7 @@ function SpaceCounts({ space, className }: { space: AnalyticsSpace; className?: 
 }
 
 function SpaceRow({ space }: { space: AnalyticsSpace }): JSX.Element {
+    const { openRenameFolder } = useActions(todayAnalyticsLogic)
     return (
         <Item
             variant="outline"
@@ -108,7 +111,16 @@ function SpaceRow({ space }: { space: AnalyticsSpace }): JSX.Element {
             </ItemContent>
             <SpaceCounts space={space} className="hidden shrink-0 @3xl/analytics:flex" />
             <ItemActions className="relative z-10 shrink-0 self-center">
-                <AnalyticsPinButton
+                <Button
+                    size="icon"
+                    aria-label={`Rename ${space.name}`}
+                    tooltip="Rename collection"
+                    onClick={() => openRenameFolder(space.path)}
+                    data-attr="analytics-space-rename"
+                >
+                    <IconPencil />
+                </Button>
+                <SidebarPinButton
                     target={{ type: 'folder', ref: space.path, name: space.name }}
                     size="icon"
                     // pinned: tracking API, do not rename.
@@ -225,6 +237,7 @@ function AnalyticsSpacesContent(): JSX.Element {
             </div>
             <AnalyticsCreateModals />
             <TodayAnalyticsNewFolderDialog />
+            <TodayAnalyticsRenameFolderDialog />
         </SceneContent>
     )
 }

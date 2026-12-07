@@ -5,8 +5,13 @@ import { AddToStaticCohortConfiguration } from './components/AddToStaticCohortCo
 import { AiTaskInstructionsCompare } from './components/AiTaskInstructionsCompare'
 import { HogFlowFunctionConfiguration } from './components/HogFlowFunctionConfiguration'
 import { OptOutOfMessagesConfiguration } from './components/OptOutOfMessagesConfiguration'
+import { SlackRecipientModeConfiguration } from './components/SlackRecipientModeConfiguration'
 import { StepSchemaErrors } from './components/StepSchemaErrors'
+import { SurveyResponseWaitConfiguration } from './components/SurveyResponseWaitConfiguration'
+import { SandboxSenderChoiceProvider } from './email/SandboxSenderChoiceProvider'
 import { StepFunctionNode } from './hogFunctionStepLogic'
+import { slackRecipientMode } from './slackRecipientMode'
+import { SHOW_SURVEY_TEMPLATE_ID } from './surveyResponseWait'
 
 export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }): JSX.Element {
     const { actionValidationErrorsById } = useValues(workflowLogic)
@@ -16,11 +21,27 @@ export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }):
     const validationResult = actionValidationErrorsById[node.id]
     const inputs = node.data.config.inputs
     const mappings = 'mappings' in node.data.config ? node.data.config.mappings : undefined
+    const slackMode = slackRecipientMode(templateId)
+
+    const functionConfiguration = (
+        <HogFlowFunctionConfiguration
+            key={`${node.id}:${templateId}`}
+            templateId={templateId}
+            inputs={inputs}
+            setInputs={(inputs) => partialSetWorkflowActionConfig(node.id, { inputs })}
+            mappings={mappings}
+            setMappings={(mappings) => partialSetWorkflowActionConfig(node.id, { mappings })}
+            errors={validationResult?.errors}
+            warnings={validationResult?.warnings}
+            emailFieldErrors={validationResult?.emailErrors}
+        />
+    )
 
     return (
         <>
             <StepSchemaErrors />
             {templateId === 'template-posthog-create-task' && <AiTaskInstructionsCompare actionId={node.id} />}
+            {slackMode && <SlackRecipientModeConfiguration actionId={node.id} mode={slackMode} />}
             {templateId === 'template-posthog-opt-out-of-messages' && (
                 <OptOutOfMessagesConfiguration
                     inputs={inputs}
@@ -34,19 +55,15 @@ export function StepFunctionConfiguration({ node }: { node: StepFunctionNode }):
                     setInputs={(inputs) => partialSetWorkflowActionConfig(node.id, { inputs })}
                     error={validationResult?.errors?.cohort_id}
                 />
+            ) : node.data.type === 'function_email' ? (
+                <SandboxSenderChoiceProvider actionId={node.id}>{functionConfiguration}</SandboxSenderChoiceProvider>
             ) : (
-                <HogFlowFunctionConfiguration
-                    // Remount per node: the input renderer snapshots its values on mount, so switching to
-                    // another step of the same template must remount to show the newly selected node's inputs.
-                    key={node.id}
-                    templateId={templateId}
-                    inputs={inputs}
-                    setInputs={(inputs) => partialSetWorkflowActionConfig(node.id, { inputs })}
-                    mappings={mappings}
-                    setMappings={(mappings) => partialSetWorkflowActionConfig(node.id, { mappings })}
-                    errors={validationResult?.errors}
-                    warnings={validationResult?.warnings}
-                    emailFieldErrors={validationResult?.emailErrors}
+                functionConfiguration
+            )}
+            {templateId === SHOW_SURVEY_TEMPLATE_ID && (
+                <SurveyResponseWaitConfiguration
+                    actionId={node.id}
+                    surveyId={typeof inputs?.survey_id?.value === 'string' ? inputs.survey_id.value : null}
                 />
             )}
         </>

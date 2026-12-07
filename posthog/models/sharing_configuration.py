@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Any, cast
 if TYPE_CHECKING:
     from posthog.models.share_password import SharePassword
 
+    from products.access_control.backend.facade.contracts import ObjectAccessRef
+
 from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
@@ -28,7 +30,7 @@ class SharingConfiguration(models.Model):
     dashboard = models.ForeignKey("dashboards.Dashboard", on_delete=models.CASCADE, null=True)
     insight = models.ForeignKey("product_analytics.Insight", on_delete=models.CASCADE, null=True)
     recording = models.ForeignKey(
-        "SessionRecording",
+        "replay.SessionRecording",
         related_name="sharing_configurations",
         on_delete=models.CASCADE,
         to_field="session_id",
@@ -50,6 +52,16 @@ class SharingConfiguration(models.Model):
         blank=True,
     )
 
+    shared_by = models.ForeignKey(
+        "posthog.User",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        db_constraint=False,
+        db_index=False,
+    )
+
     created_at = models.DateTimeField(auto_now_add=True, blank=True)
 
     enabled = models.BooleanField(default=False)
@@ -69,6 +81,9 @@ class SharingConfiguration(models.Model):
 
     password_required = models.BooleanField(default=False)
 
+    class Meta:
+        indexes = [models.Index(fields=["shared_by"], name="sharingconfig_shared_by_idx")]
+
     @classmethod
     def shareable_resource_fields(cls) -> frozenset[str]:
         """The FK fields that point at a shareable resource - every relation except the team tenant FK.
@@ -77,7 +92,9 @@ class SharingConfiguration(models.Model):
         time, so a newly added shareable resource cannot ship without an explicit access-control decision.
         """
         return frozenset(
-            field.name for field in cls._meta.fields if field.is_relation and field.many_to_one and field.name != "team"
+            field.name
+            for field in cls._meta.fields
+            if field.is_relation and field.many_to_one and field.name not in {"team", "shared_by"}
         )
 
     @classmethod
@@ -161,7 +178,7 @@ class SharingConfiguration(models.Model):
 
             return keep
 
-    def _lock_resource_for_rotation(self) -> None:
+    def lock_resource(self) -> None:
         # Resolve each parent model from its own FK instead of importing it. This keeps the module
         # free of product imports.
         for field_name in ("dashboard", "insight", "notebook", "recording", "interviewee_context"):
@@ -192,7 +209,7 @@ class SharingConfiguration(models.Model):
         resource_lookup = self._resource_lookup_for_instance()
 
         with transaction.atomic():
-            self._lock_resource_for_rotation()
+            self.lock_resource()
 
             active_configs = list(
                 SharingConfiguration.objects.select_for_update()
@@ -225,6 +242,7 @@ class SharingConfiguration(models.Model):
                 notebook=source.notebook,
                 interviewee_context=source.interviewee_context,
                 enabled=source.enabled,
+                shared_by_id=source.shared_by_id,
                 settings=source.settings,
                 password_required=source.password_required,
             )
@@ -267,6 +285,15 @@ class SharingConfiguration(models.Model):
             expiry_delta=timedelta(hours=24),  # 24-hour session duration
             audience=PosthogJwtAudience.SHARING_PASSWORD_PROTECTED,
         )
+
+    def can_access_ref(self, ref: "ObjectAccessRef") -> bool:
+        """Whether the share covers a record a view read through a facade, named by its access reference.
+
+        Only a shared recording is read that way, so any other resource is refused.
+        """
+        if ref.team_id != self.team_id or ref.resource != "session_recording" or self.recording is None:
+            return False
+        return str(self.recording.pk) == ref.id
 
     def can_access_object(self, obj: models.Model):
         if obj.team_id != self.team_id:  # type: ignore

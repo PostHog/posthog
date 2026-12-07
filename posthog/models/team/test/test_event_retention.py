@@ -1,9 +1,10 @@
 from datetime import timedelta
 from typing import cast
+from uuid import UUID
 
 from posthog.test.base import BaseTest
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -14,8 +15,19 @@ from posthog.models.team.event_retention import (
     events_retention_months_for_team,
     parse_events_feature_to_months,
     reconcile_organization_events_retention,
+    should_delete_past_default_period,
 )
 from posthog.models.team.team import Team
+
+
+class TestShouldDeletePastDefaultPeriod(SimpleTestCase):
+    @parameterized.expand([("exempt_team", [7], False), ("other_team", [8], True)])
+    @override_settings(EVENTS_DATA_RETENTION_ENFORCED=True)
+    def test_an_exempt_team_never_deletes(self, _name: str, exempt_team_ids: list[int], expected: bool) -> None:
+        team = Team(id=7, organization_id=UUID(int=0), event_retention_months=12)
+
+        with override_settings(EVENTS_DELETION_EXEMPT_TEAM_IDS=exempt_team_ids):
+            assert should_delete_past_default_period(team) is expected
 
 
 class TestParseEventsFeatureToMonths:
@@ -87,19 +99,21 @@ class TestReconcileOrganizationEventsRetention(BaseTest):
 class TestEventsRetentionMonthsForTeam(BaseTest):
     @parameterized.expand(
         [
-            ("plan_window_only", None, 24),
-            ("shorter_set_window", 12, 12),
-            ("set_window_longer_than_a_downgraded_plan", 36, 24),
+            ("plan_period_only", 24, None, 24),
+            ("shorter_set_period", 24, 12, 12),
+            ("set_period_longer_than_a_downgraded_plan", 24, 36, 24),
+            ("set_period_on_a_plan_past_the_standard_default", 84, 36, 36),
         ]
     )
     def test_takes_the_shorter_of_the_plan_and_the_set_window(
-        self, _name: str, set_months: int | None, expected: int
+        self, _name: str, plan_months: int, set_months: int | None, expected: int
     ) -> None:
-        self.team.event_retention_months = 24
+        self.team.event_retention_months = plan_months
         self.team.save()
         if set_months is not None:
             TeamEventsRetentionConfig.objects.create(team=self.team, events_retention_months=set_months)
 
-        assert events_retention_months_for_team(self.team, self.team.id) == expected
+        with self.assertNumQueries(1):
+            assert events_retention_months_for_team(self.team, self.team.id) == expected
         with self.assertNumQueries(0):
             assert events_retention_months_for_team(self.team, self.team.id) == expected

@@ -7,8 +7,12 @@ from typing import TYPE_CHECKING, Any
 
 from posthog.dataclasses import frozen
 
+from products.tasks.backend.constants import DEFAULT_RESUME_SNAPSHOT_TTL_DAYS, DEFAULT_TRUSTED_DOMAINS
+
 if TYPE_CHECKING:
     from posthog.temporal.oauth import PosthogMcpScopes
+
+TRUSTED_DOMAINS: tuple[str, ...] = tuple(DEFAULT_TRUSTED_DOMAINS)
 
 
 class Read(StrEnum):
@@ -19,12 +23,6 @@ class Read(StrEnum):
 class DrivePolicy(StrEnum):
     OWNER = "owner"
     AUDIENCE = "audience"
-    NONE = "none"
-
-
-class AccessGate(StrEnum):
-    DESKTOP_CODE = "desktop_code"
-    INBOX = "inbox"
     NONE = "none"
 
 
@@ -48,6 +46,7 @@ class PrAuthorship(StrEnum):
 class WarmQuota(StrEnum):
     NONE = "none"
     AI_CREDITS = "ai_credits"
+    POSTHOG_AI = "posthog_ai"
 
 
 class GithubAccess(StrEnum):
@@ -56,9 +55,37 @@ class GithubAccess(StrEnum):
     WRITE = "write"
 
 
+class NetworkAccess(StrEnum):
+    TRUSTED = "trusted"
+    FULL = "full"
+    CUSTOM = "custom"
+
+
+class RunOptionsCaller(StrEnum):
+    SERVER = "server"
+    PUBLIC = "public"
+
+
+class ContractCheck(StrEnum):
+    PUBLIC_OPTIONS = "public_options"
+    RUNTIMES = "runtimes"
+    SANDBOX_TEMPLATES = "sandbox_templates"
+    MCP_SCOPES = "mcp_scopes"
+    GITHUB_ACCESS = "github_access"
+    IDLE_MINUTES = "idle_minutes"
+    DRIVE = "drive"
+
+
 class SourceKind(StrEnum):
     SIGNAL_REPORT = "signal_report"
     HOG_FLOW = "hog_flow"
+    LOOP = "loop"
+
+
+class EndsRun(StrEnum):
+    AGENT = "agent"
+    ON_REQUEST = "on_request"
+    CALLER = "caller"
 
 
 @frozen
@@ -79,6 +106,34 @@ class WarmPolicy:
     per_org_cap: int
     # Feature flag checked for the user and their organization before warming. None warms for every user.
     feature_flag: str | None
+
+
+@frozen
+class NetworkPolicy:
+    levels: tuple[NetworkAccess, ...]
+    allowed_domains: tuple[str, ...] = ()
+    include_default_domains: bool = False
+    # False drops the shared `*.posthog.com` and direct provider hosts, keeping only the run's own endpoints.
+    shared_infrastructure: bool = True
+    # A picked environment sets only the network access, never its variables or image.
+    picked_environment_network_only: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.levels:
+            raise TaskProfileError("A network policy needs at least one level")
+
+
+@frozen
+class AgentPolicy:
+    ends_run: EndsRun = EndsRun.AGENT
+    finish_report_required: bool = False
+    report_activity_tool: bool = False
+    pr_thread_link: bool = False
+    # Browser session auth records no client, so such a task counts as created in the web app.
+    web_client_by_default: bool = False
+    expects_system_prompt: bool = False
+    # MCP tools only, with no commands or local file writes. The agent refuses any runtime but codex.
+    tool_only: bool = False
 
 
 @frozen
@@ -120,9 +175,6 @@ class TaskProfile:
     # AUDIENCE means anyone who can read the task, such as the people in a Slack thread.
     # NONE means nobody, for tasks that finish on their own.
     drive: DrivePolicy
-    # A check on the person that runs at create and again on every wake. DESKTOP_CODE requires
-    # PostHog Code access in the organization. INBOX requires inbox access. NONE runs no check.
-    access_gate: AccessGate
     # The most queued or running tasks one person may have on this profile at once. Create and
     # wake refuse at the cap. None means no cap.
     max_live_per_user: int | None
@@ -133,6 +185,8 @@ class TaskProfile:
     runtimes: tuple[str, ...]
     # The sandbox templates a task may boot from. The first one is the default.
     sandbox_templates: tuple[str, ...]
+    # A user-picked sandbox environment overrides this, so it covers internal environments and runs without one.
+    network: NetworkPolicy
     # True applies the creator's and the team's default model settings to each run.
     inherit_user_defaults: bool
     # True also installs the creator's personal MCP servers. It has no effect when
@@ -148,6 +202,7 @@ class TaskProfile:
     # True installs the team's MCP store servers in the sandbox. False installs none, personal
     # servers included.
     mcp_store_servers: bool
+    mcp_exclude_tools: tuple[str, ...]
     # The OAuth application that mints the sandbox's PostHog tokens. The LLM gateway pins billing
     # products per application, so a token from a shared application is valid for every product on
     # it. A product with its own billing needs its own application.
@@ -156,16 +211,19 @@ class TaskProfile:
     # attaches it only when the task has a repository. NEVER attaches none. Use NEVER for tasks
     # that read text members wrote, because a token there turns planted text into repository access.
     github_resolution: GithubResolution
+    github_access: GithubAccess
     # True lets runs open pull requests as the creator through their personal GitHub installation.
     # A creator without a usable installation falls back to the bot. False always uses the bot.
     user_authorable_prs: bool
     # Who authors pull requests when the run does not set TaskRunOptions.pr_authorship_mode.
     default_pr_authorship: PrAuthorship
+    # True lets a run open a pull request when it finishes. A caller can still turn it off for one
+    # run. False means runs never open one, whatever the caller passes.
+    create_pr: bool
     # True gives the agent a finish tool that moves the task to done.
     finish_tool: bool
-    # True moves the task to done when a turn closes, including a failed turn. Use it for work that
-    # nobody replies to, such as loops, workflow steps and scouts, so idle tasks don't pile up.
     done_on_turn_close: bool
+    done_when_pull_requests_close: bool
 
     # How long the sandbox stays up after a turn closes, in case someone replies. After that the
     # task snapshots, releases the sandbox and goes idle. TaskRunOptions.idle_minutes can lower it.
@@ -193,6 +251,10 @@ class TaskProfile:
     # True lets a running wake finish when the organization runs out of credit. False stops the
     # wake and snapshots the task.
     finish_in_flight: bool
+
+    agent_policy: AgentPolicy = AgentPolicy()
+    enforced_checks: frozenset[ContractCheck] = frozenset()
+    resume_snapshot_ttl_days: int = DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
 
 
 @frozen
@@ -274,22 +336,51 @@ _ORIGIN_SCOPED_FIELDS = (
     "read_without_channel",
     "drive",
     "api_visible",
-    "access_gate",
     "idle_minutes",
     "max_wake_minutes",
     "warm",
 )
 
+MAX_MCP_EXCLUDE_TOOLS = 32
+
 _profiles: dict[str, TaskProfile] = {}
 
 
+def _check_tool_only_profile(profile: TaskProfile) -> None:
+    """A tool-only run pre-approves its PostHog MCP calls, so only the token's scopes bound them."""
+    from posthog.temporal.oauth import MCP_WRITE_SCOPES, resolve_scopes  # noqa: PLC0415
+
+    if not profile.agent_policy.tool_only:
+        return
+    if profile.mcp_store_servers or profile.personal_mcp:
+        raise TaskProfileError(
+            f"Task profile {profile.key!r} is tool-only and cannot mount Store or personal MCP servers"
+        )
+    writes = set(resolve_scopes(profile.mcp_scopes, include_internal_scopes=False)) & set(MCP_WRITE_SCOPES)
+    if writes:
+        raise TaskProfileError(f"Task profile {profile.key!r} is tool-only and cannot take MCP write scopes")
+
+
 def register_task_profile(profile: TaskProfile) -> None:
+    if len(profile.mcp_exclude_tools) > MAX_MCP_EXCLUDE_TOOLS:
+        raise TaskProfileError(f"Task profile {profile.key!r} hides more than {MAX_MCP_EXCLUDE_TOOLS} MCP tools")
+    if profile.resume_snapshot_ttl_days < 1:
+        raise TaskProfileError(f"Task profile {profile.key!r} must keep resume snapshots for at least one day")
+    _check_tool_only_profile(profile)
     existing = _profiles.get(profile.key)
     if existing is not None and existing != profile:
         raise TaskProfileError(f"Task profile {profile.key!r} is already registered with different values")
+    if (profile.github_access == GithubAccess.NONE) != (profile.github_resolution == GithubResolution.NEVER):
+        raise TaskProfileError(
+            f"Task profile {profile.key!r} must set github_access to none exactly when github_resolution is never"
+        )
     for other in _profiles.values():
         if other.key == profile.key or other.origin_product != profile.origin_product:
             continue
+        if other.public and profile.public:
+            raise TaskProfileError(
+                f"Task profiles {other.key!r} and {profile.key!r} are both public on origin {profile.origin_product!r}"
+            )
         for name in _ORIGIN_SCOPED_FIELDS:
             if getattr(other, name) != getattr(profile, name):
                 raise TaskProfileError(
@@ -311,27 +402,26 @@ def get_task_profile(key: str) -> TaskProfile:
         raise TaskProfileError(f"Unknown task profile {key!r}") from None
 
 
+def find_task_profile(key: str | None) -> TaskProfile | None:
+    return _profiles.get(key) if key else None
+
+
+def public_profile_for_origin(origin_product: str) -> TaskProfile | None:
+    return next(
+        (profile for profile in _profiles.values() if profile.public and profile.origin_product == origin_product),
+        None,
+    )
+
+
 def task_profiles() -> tuple[TaskProfile, ...]:
     return tuple(_profiles.values())
 
 
-def resolve_task_origin(
-    *, profile: TaskProfile | None, origin_product: str | None, internal: bool | None
-) -> TaskOrigin:
-    if profile is None:
-        if not origin_product:
-            raise TaskProfileError("Pass a task profile or an origin product")
-        return TaskOrigin(origin_product=origin_product, internal=bool(internal), profile_key=None)
-    if origin_product is not None and origin_product != profile.origin_product:
-        raise TaskProfileError(f"Origin {origin_product!r} does not match task profile {profile.key!r}")
-    if internal is not None and internal == profile.listed:
-        raise TaskProfileError(f"internal={internal} does not match task profile {profile.key!r}")
+def resolve_task_origin(profile: TaskProfile) -> TaskOrigin:
     return TaskOrigin(origin_product=profile.origin_product, internal=not profile.listed, profile_key=profile.key)
 
 
-def check_task_source(*, profile: TaskProfile | None, source: TaskSource | None) -> None:
-    if profile is None:
-        return
+def check_task_source(*, profile: TaskProfile, source: TaskSource | None) -> None:
     kind = source.kind if source is not None else None
     if kind != profile.source_kind:
         raise TaskSourceError(f"Task profile {profile.key!r} takes source {profile.source_kind}, got {kind}")

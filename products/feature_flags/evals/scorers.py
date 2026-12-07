@@ -671,6 +671,8 @@ FLAG_MUTATION_TOOLS = frozenset(
     {
         "feature-flag-archive",
         "feature-flag-unarchive",
+        "feature-flag-restore",
+        "feature-flag-restore-version",
         "feature-flag-disable",
         "feature-flag-enable",
         "feature-flag-rules-update",
@@ -682,6 +684,7 @@ FLAG_MUTATION_TOOLS = frozenset(
         "feature-flags-bulk-delete-create",
         "feature-flags-bulk-update-tags-create",
         "feature-flags-copy-flags-create",
+        "feature-flag-delete-in-projects",
         "scheduled-changes-create",
         "scheduled-changes-update",
         "scheduled-changes-delete",

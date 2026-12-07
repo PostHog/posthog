@@ -16,6 +16,8 @@ import type {
     BackfillWindowApi,
     BulkObserveRequestApi,
     BulkObserveResponseApi,
+    ClusterApi,
+    ClusterListApi,
     CreateObservationRequestApi,
     CreateTaskFromObservationResponseApi,
     DraftScannerRequestApi,
@@ -47,11 +49,13 @@ import type {
     ReplayScannerApi,
     ReplayScannerBackfillApi,
     RetryResponseApi,
+    ScannerBreakdownReadoutApi,
     ScannerCreatorsResponseApi,
     ScannerDashboardResponseApi,
     ScannerImpactApi,
     ScannerScoutCreateApi,
     ScannerScoutCreateResponseApi,
+    ScannerScoutTemplateApi,
     ScannerSelfDrivingStatsApi,
     ScannerStatsResponseApi,
     ScoutReportApi,
@@ -64,12 +68,15 @@ import type {
     VisionAlertDestinationResponseApi,
     VisionAlertsEventsListParams,
     VisionAlertsListParams,
+    VisionGroupsListParams,
+    VisionGroupsRetrieveParams,
     VisionObservationsListParams,
     VisionObservationsRetrieveParams,
     VisionObservationsSearchRetrieveParams,
     VisionObservationsSearchSuggestionsRetrieveParams,
     VisionObservationsThumbnailRetrieveParams,
     VisionQuotaApi,
+    VisionRequestsListParams,
     VisionScannersBackfillsListParams,
     VisionScannersHighlightFeedRetrieveParams,
     VisionScannersImpactRetrieveParams,
@@ -80,6 +87,8 @@ import type {
     VisionScannersObservationsStatsRetrieveParams,
     VisionScannersObservationsThumbnailRetrieveParams,
     VisionSpendSeriesApi,
+    VisionThemesListParams,
+    VisionThemesRetrieveParams,
 } from './api.schemas'
 
 // https://stackoverflow.com/questions/49579094/typescript-conditional-types-filter-out-readonly-properties-pick-only-requir/49579497#49579497
@@ -296,6 +305,67 @@ export const visionAlertsResetCreate = async (
     })
 }
 
+export const getVisionGroupsListUrl = (projectId: string, params?: VisionGroupsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/vision/groups/?${stringifiedParams}`
+        : `/api/projects/${projectId}/vision/groups/`
+}
+
+/**
+ * Groups of near-duplicate issue observations, each one scanner's sessions that tell the same story, such as one bug many people hit. Narrower than themes. Use it to find the issues that reach the most people.
+ */
+export const visionGroupsList = async (
+    projectId: string,
+    params?: VisionGroupsListParams,
+    options?: RequestInit
+): Promise<ClusterListApi> => {
+    return apiMutator<ClusterListApi>(getVisionGroupsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getVisionGroupsRetrieveUrl = (projectId: string, id: string, params?: VisionGroupsRetrieveParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/vision/groups/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/vision/groups/${id}/`
+}
+
+/**
+ * One group's counts and examples over the window.
+ */
+export const visionGroupsRetrieve = async (
+    projectId: string,
+    id: string,
+    params?: VisionGroupsRetrieveParams,
+    options?: RequestInit
+): Promise<ClusterApi> => {
+    return apiMutator<ClusterApi>(getVisionGroupsRetrieveUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getVisionObservationsListUrl = (projectId: string, params: VisionObservationsListParams) => {
     const normalizedParams = new URLSearchParams()
 
@@ -463,7 +533,7 @@ export const getVisionObservationsRetryCreateUrl = (projectId: string, id: strin
 }
 
 /**
- * Delete a failed or ineligible observation and re-run its scanner on the same recording. Returns 202 with the workflow handle.
+ * Re-run the scanner on a failed or ineligible observation's recording, in place. Returns 202 with the workflow handle.
  */
 export const visionObservationsRetryCreate = async (
     projectId: string,
@@ -662,6 +732,36 @@ export const environmentVisionQuotaSpendSeriesRetrieve = async (
     options?: RequestInit
 ): Promise<VisionSpendSeriesApi> => {
     return apiMutator<VisionSpendSeriesApi>(getEnvironmentVisionQuotaSpendSeriesRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getVisionRequestsListUrl = (projectId: string, params: VisionRequestsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/vision/requests/?${stringifiedParams}`
+        : `/api/projects/${projectId}/vision/requests/`
+}
+
+/**
+ * The requests made with one `reference`, newest first, so a caller can find them again by its own id.
+ */
+export const visionRequestsList = async (
+    projectId: string,
+    params: VisionRequestsListParams,
+    options?: RequestInit
+): Promise<ObservationRequestApi[]> => {
+    return apiMutator<ObservationRequestApi[]>(getVisionRequestsListUrl(projectId, params), {
         ...options,
         method: 'GET',
     })
@@ -1117,6 +1217,24 @@ export const visionScannersBackfillsEstimateCreate = async (
     })
 }
 
+export const getVisionScannersBreakdownListUrl = (projectId: string, scannerId: string) => {
+    return `/api/projects/${projectId}/vision/scanners/${scannerId}/breakdown/`
+}
+
+/**
+ * Breakdown for a scanner whose scope labels the sessions it watches: observation counts and distinct people per label, plus the aggregate for the scanner's own answer format. A monitor reports its verdict mix, a classifier its tag shares, a scorer its score spread, and a summarizer none, because prose is compared by its scout rather than counted.
+ */
+export const visionScannersBreakdownList = async (
+    projectId: string,
+    scannerId: string,
+    options?: RequestInit
+): Promise<ScannerBreakdownReadoutApi> => {
+    return apiMutator<ScannerBreakdownReadoutApi>(getVisionScannersBreakdownListUrl(projectId, scannerId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getVisionScannersObservationsListUrl = (
     projectId: string,
     scannerId: string,
@@ -1315,7 +1433,7 @@ export const getVisionScannersObservationsRetryCreateUrl = (projectId: string, s
 }
 
 /**
- * Delete a failed or ineligible observation and re-run its scanner on the same recording. Returns 202 with the workflow handle.
+ * Re-run the scanner on a failed or ineligible observation's recording, in place. Returns 202 with the workflow handle.
  */
 export const visionScannersObservationsRetryCreate = async (
     projectId: string,
@@ -1521,12 +1639,30 @@ export const visionScannersScoutsCreate = async (
     })
 }
 
+export const getVisionScannersScoutsTemplatesListUrl = (projectId: string, scannerId: string) => {
+    return `/api/projects/${projectId}/vision/scanners/${scannerId}/scouts/templates/`
+}
+
+/**
+ * The scout templates this scanner offers, rendered for it, in the order the picker shows them.
+ */
+export const visionScannersScoutsTemplatesList = async (
+    projectId: string,
+    scannerId: string,
+    options?: RequestInit
+): Promise<ScannerScoutTemplateApi[]> => {
+    return apiMutator<ScannerScoutTemplateApi[]>(getVisionScannersScoutsTemplatesListUrl(projectId, scannerId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getVisionScannersVariantsListUrl = (projectId: string, scannerId: string) => {
     return `/api/projects/${projectId}/vision/scanners/${scannerId}/variants/`
 }
 
 /**
- * Per-variant readout for an experiment scanner: observation counts, distinct people, median session length, sampling rate and latest observations per variant, read live, plus the digests and differences of the scanner's variant analysis scout.
+ * Per-variant readout for a scanner that watches an experiment: observation counts, distinct people, median session length, sampling rate and latest observations per variant, read live, plus the digests and differences of the scanner's variant analysis scout.
  */
 export const visionScannersVariantsList = async (
     projectId: string,
@@ -1688,6 +1824,67 @@ export const visionScannersStatsRetrieve = async (
     options?: RequestInit
 ): Promise<ScannerStatsResponseApi> => {
     return apiMutator<ScannerStatsResponseApi>(getVisionScannersStatsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getVisionThemesListUrl = (projectId: string, params?: VisionThemesListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/vision/themes/?${stringifiedParams}`
+        : `/api/projects/${projectId}/vision/themes/`
+}
+
+/**
+ * Recurring kinds of issue in replay observations, each a broad cluster of one scanner's issue observations with a short model-written name. Use it to see what comes up often and what is growing.
+ */
+export const visionThemesList = async (
+    projectId: string,
+    params?: VisionThemesListParams,
+    options?: RequestInit
+): Promise<ClusterListApi> => {
+    return apiMutator<ClusterListApi>(getVisionThemesListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getVisionThemesRetrieveUrl = (projectId: string, id: string, params?: VisionThemesRetrieveParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/vision/themes/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/vision/themes/${id}/`
+}
+
+/**
+ * One search theme's counts and examples over the window.
+ */
+export const visionThemesRetrieve = async (
+    projectId: string,
+    id: string,
+    params?: VisionThemesRetrieveParams,
+    options?: RequestInit
+): Promise<ClusterApi> => {
+    return apiMutator<ClusterApi>(getVisionThemesRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })

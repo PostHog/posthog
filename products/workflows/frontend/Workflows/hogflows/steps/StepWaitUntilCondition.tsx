@@ -8,11 +8,12 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonInput } from 'lib/lemon-ui/LemonInput'
 
 import { workflowLogic } from '../../workflowLogic'
-import { HogFlowEventFilters, HogFlowPropertyFilters } from '../filters/HogFlowFilters'
+import { HogFlowPropertyFilters } from '../filters/HogFlowFilters'
 import { HogFlowAction } from '../types'
 import { joinCohortMembershipEntry, splitCohortMembershipEntry } from './components/cohortMembershipEvent'
 import { CohortMembershipEventPicker } from './components/CohortMembershipEventPicker'
 import { HogFlowDuration } from './components/HogFlowDuration'
+import { HogFlowEventEntriesFilters } from './components/HogFlowEventEntriesFilters'
 import { StepSchemaErrors } from './components/StepSchemaErrors'
 import { useDebouncedNameInput } from './utils'
 
@@ -32,7 +33,6 @@ export function StepWaitUntilConditionConfiguration({
 
     const cohortConditionsEnabled = useFeatureFlag('WORKFLOWS_COHORT_CONDITIONS')
     const { eventEntries, cohort } = splitCohortMembershipEntry(events)
-    const eventFilters = eventEntries[0]?.filters ?? {}
 
     return (
         <>
@@ -46,12 +46,11 @@ export function StepWaitUntilConditionConfiguration({
                 <span className="text-xs text-muted">
                     The workflow continues on the matched path when any of these events fire.
                 </span>
-                <HogFlowEventFilters
-                    filtersKey={`wait-until-events-${action.id}`}
-                    filters={eventFilters}
-                    setFilters={(newFilters) =>
+                <HogFlowEventEntriesFilters
+                    entries={eventEntries}
+                    onChange={(nextEventEntries) =>
                         partialSetWorkflowActionConfig(action.id, {
-                            events: joinCohortMembershipEntry(newFilters ? [{ filters: newFilters }] : [], cohort),
+                            events: joinCohortMembershipEntry(nextEventEntries, cohort),
                         })
                     }
                     typeKey="workflow-wait-until-event"
@@ -75,7 +74,7 @@ export function StepWaitUntilConditionConfiguration({
                         </span>
                         <span className="text-xs text-muted">
                             The workflow continues on the matched path when the person joins or leaves this cohort. Only
-                            realtime cohorts report these changes.
+                            real-time cohorts report these changes.
                         </span>
                         <CohortMembershipEventPicker
                             value={cohort}

@@ -5,6 +5,7 @@ import { HogFlowAction } from '~/cdp/schema/hogflow'
 import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '~/cdp/types'
 import { logger } from '~/common/utils/logger'
 
+import { TRANSACTIONAL_EMAIL_EVENT } from './hogflow-sensitivity'
 import { actionIdForLogging } from './hogflow-utils'
 
 // Deliberately unlabelled: the metric answers "how common are variable misses fleet-wide" (it
@@ -28,6 +29,12 @@ const histogramVariableScanDuration = new Histogram({
 const DOT_REFERENCE_REGEX = /\bvariables\.([A-Za-z_$][A-Za-z0-9_$]*)/g
 // Whitespace allowed around the brackets and quotes - liquid accepts `variables[ 'x' ]`
 const BRACKET_REFERENCE_REGEX = /\bvariables\s*\[\s*['"]([^'"\]]+)['"]\s*\]/g
+const VARIABLE_REFERENCE_REGEXES = [DOT_REFERENCE_REGEX, BRACKET_REFERENCE_REGEX]
+
+// An imported email reads a variable in a send through the API and the person's property in any other run, so the
+// variable in that branch is never missing. Bounded, so a template of unclosed branches scans in linear time.
+const TRANSACTIONAL_BRANCH_REGEX =
+    /\{% if event\.event == (?:"|&quot;)\$transactional_email(?:"|&quot;)[^%]{0,300} %\}[^]{0,1000}?\{% else %\}/g
 
 // Compiled hog output carried alongside the template strings. Never scanned: it's by far the
 // bulkiest part of a config (hundreds of elements per input), references in it are stored as
@@ -36,23 +43,29 @@ const BRACKET_REFERENCE_REGEX = /\bvariables\s*\[\s*['"]([^'"\]]+)['"]\s*\]/g
 // template, not from that constant.
 const SKIPPED_KEYS = new Set(['bytecode', 'transpiled'])
 
-const collectReferences = (value: unknown, into: Set<string>): void => {
+export const collectTemplateReferences = (
+    value: unknown,
+    regexes: RegExp[],
+    into: Set<string>,
+    ignored?: RegExp
+): void => {
     if (typeof value === 'string') {
-        for (const regex of [DOT_REFERENCE_REGEX, BRACKET_REFERENCE_REGEX]) {
-            for (const match of value.matchAll(regex)) {
+        const scanned = ignored ? value.replace(ignored, '') : value
+        for (const regex of regexes) {
+            for (const match of scanned.matchAll(regex)) {
                 into.add(match[1])
             }
         }
         return
     }
     if (Array.isArray(value)) {
-        value.forEach((item) => collectReferences(item, into))
+        value.forEach((item) => collectTemplateReferences(item, regexes, into, ignored))
         return
     }
     if (value && typeof value === 'object') {
         Object.entries(value).forEach(([key, item]) => {
             if (!SKIPPED_KEYS.has(key)) {
-                collectReferences(item, into)
+                collectTemplateReferences(item, regexes, into, ignored)
             }
         })
     }
@@ -67,11 +80,13 @@ const collectReferences = (value: unknown, into: Set<string>): void => {
  */
 export function findMissingVariableReferences(
     config: { inputs?: unknown; mappings?: unknown },
-    variables: Record<string, any> | undefined
+    variables: Record<string, any> | undefined,
+    triggerEvent?: string
 ): string[] {
     const referenced = new Set<string>()
-    collectReferences(config.inputs, referenced)
-    collectReferences(config.mappings, referenced)
+    const ignored = triggerEvent === TRANSACTIONAL_EMAIL_EVENT ? undefined : TRANSACTIONAL_BRANCH_REGEX
+    collectTemplateReferences(config.inputs, VARIABLE_REFERENCE_REGEXES, referenced, ignored)
+    collectTemplateReferences(config.mappings, VARIABLE_REFERENCE_REGEXES, referenced, ignored)
 
     const available = variables ?? {}
     return [...referenced].filter((name) => !(name in available)).sort()
@@ -89,7 +104,8 @@ export function observeMissingVariableReferences(
     const stopTimer = histogramVariableScanDuration.startTimer()
     const missing = findMissingVariableReferences(
         action.config as { inputs?: unknown; mappings?: unknown },
-        invocation.state.variables
+        invocation.state.variables,
+        invocation.state.event?.event
     )
     stopTimer()
     if (missing.length === 0) {

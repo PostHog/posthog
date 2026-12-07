@@ -181,22 +181,17 @@ describe('MetricsViewer', () => {
             </Provider>
         )
 
-        fireEvent.click(screen.getByText('Add to dashboard'))
+        fireEvent.click(screen.getByText('Save'))
+        fireEvent.click(await screen.findByText('Add to dashboard'))
 
         fireEvent.click(await screen.findByText('Add to a new dashboard'))
 
         expect(await screen.findByText('Create a dashboard')).toBeInTheDocument()
     })
 
-    // The facet rail ships with the metrics product, so the product flag alone gates it.
-    it.each([
-        ['shows', true],
-        ['hides', false],
-    ])('%s the facet rail toggle when the metrics flag is %s', (_, metricsEnabled) => {
-        featureFlagLogic.actions.setFeatureFlags([], {
-            [FEATURE_FLAGS.METRICS_DASHBOARD_PANELS]: true,
-            ...(metricsEnabled ? { [FEATURE_FLAGS.METRICS]: true } : {}),
-        })
+    // The facet rail ships with the metrics product, so no flag gates it.
+    it('shows the facet rail toggle in the builder', () => {
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.METRICS_DASHBOARD_PANELS]: true })
 
         render(
             <Provider>
@@ -204,7 +199,7 @@ describe('MetricsViewer', () => {
             </Provider>
         )
 
-        expect(document.querySelector('[data-attr="metrics-facet-rail-toggle"]') !== null).toBe(metricsEnabled)
+        expect(document.querySelector('[data-attr="metrics-facet-rail-toggle"]')).not.toBeNull()
     })
 
     // Request windows resolve in the project timezone at fetch time, so a timezone change must

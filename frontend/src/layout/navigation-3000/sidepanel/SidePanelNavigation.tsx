@@ -4,7 +4,7 @@ import { useActions, useValues } from 'kea'
 import { IconSparkles, IconX } from '@posthog/icons'
 import { Tooltip } from '@posthog/lemon-ui'
 
-import { RenderKeybind } from 'lib/components/Shortcuts/ShortcutMenu'
+import { RenderKeybind } from 'lib/components/Shortcuts/RenderKeybind'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
 import { ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
 import { cn } from 'lib/utils/css-classes'
@@ -91,6 +91,7 @@ export function SidePanelNavigation({ activeTab, onTabChange, children }: SidePa
                         </Tooltip>
                     )
                 })}
+                {/* oxlint-disable-next-line react-doctor/no-transition-all */}
                 <Tabs.Indicator className="transform-gpu absolute top-1/2 left-0 z-[-1] h-[33px] w-[var(--active-tab-width)] translate-x-[var(--active-tab-left)] -translate-y-1/2 rounded bg-[var(--color-bg-fill-button-tertiary-active)] transition-all duration-200 ease-in-out" />
 
                 <ButtonPrimitive

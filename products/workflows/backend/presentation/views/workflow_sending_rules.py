@@ -9,8 +9,10 @@ from rest_framework.response import Response
 
 from posthog.api.project import update_team_workflows_config
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.models.organization import OrganizationMembership
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action
 from products.workflows.backend.facade.enums import EMAIL_TRACKING_CONSENT_MODE_CHOICES
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
 
@@ -41,6 +43,15 @@ class WorkflowSendingRulesSerializer(serializers.Serializer):
         max_value=30,
         help_text="The length of the rolling frequency cap window, in days. Set it together with "
         "marketing_frequency_cap_max_messages, or set both to null to turn the cap off.",
+    )
+    marketing_frequency_cap_hold_hours = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=1,
+        max_value=168,
+        help_text="How many hours a marketing message over the frequency cap waits for a free slot before it is "
+        "skipped. Null skips it right away. A held message sends as soon as one of the person's earlier messages "
+        "leaves the window.",
     )
     email_tracking_consent_mode = serializers.ChoiceField(
         choices=EMAIL_TRACKING_CONSENT_MODE_CHOICES,
@@ -76,8 +87,7 @@ class WorkflowSendingRulesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     @current.mapping.patch
     def update_current(self, request: Request, **kwargs: Any) -> Response:
         # Matches the admin-only rule on workflows_config in project settings.
-        level = self.user_permissions.team(self.team).effective_membership_level
-        if level is None or level < OrganizationMembership.Level.ADMIN:
+        if not authorization.check(resource=Resource.project(self.team.id), action=Action.EDIT):
             raise PermissionDenied("Only project admins can change sending rules.")
         payload = WorkflowSendingRulesSerializer(data=request.data, partial=True)
         payload.is_valid(raise_exception=True)

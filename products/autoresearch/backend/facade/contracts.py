@@ -45,6 +45,82 @@ class AutoresearchConflict(ValueError):
     """
 
 
+class TrainingRunCapReached(Exception):
+    """The project has used its daily limit of sandbox training runs.
+
+    The viewset maps it to a 429, so the message is user-facing copy.
+    """
+
+    def __init__(self, *, used: int, limit: int, next_slot_at: datetime | None) -> None:
+        self.used = used
+        self.limit = limit
+        self.next_slot_at = next_slot_at
+        if limit == 0 or next_slot_at is None:
+            message = "Training runs are turned off for this project. Contact support to turn them on."
+        else:
+            message = (
+                f"This project has used {used} of its daily limit of {limit} training runs. "
+                f"The next run can start after {next_slot_at:%H:%M} UTC."
+            )
+        super().__init__(message)
+
+
+class TrainingBudgetReached(Exception):
+    """The project has used its monthly training budget.
+
+    The viewset maps it to a 429, so the message is user-facing copy.
+    """
+
+    code = "training_budget_reached"
+
+    def __init__(self, *, spent_usd: float, limit_usd: int, resets_at: datetime) -> None:
+        self.spent_usd = spent_usd
+        self.limit_usd = limit_usd
+        self.resets_at = resets_at
+        if limit_usd == 0:
+            message = "Training runs are turned off for this project. Contact support to turn them on."
+        else:
+            message = (
+                f"This project has used ${spent_usd:,.2f} of its ${limit_usd:,} monthly training budget. "
+                f"Training can start again on {resets_at:%B} {resets_at.day} (UTC)."
+            )
+        super().__init__(message)
+
+
+class LivePipelineCapReached(AutoresearchConflict):
+    """The project already has its limit of live pipelines, so another cannot go live.
+
+    An ``AutoresearchConflict``, so the viewsets map it to a 400 with the message as-is, and the
+    message is user-facing copy.
+    """
+
+    def __init__(self, *, used: int, limit: int) -> None:
+        self.used = used
+        self.limit = limit
+        if limit == 0:
+            message = "Active models are turned off for this project. Contact support to turn them on."
+        else:
+            message = (
+                f"This project has reached its limit of {limit} active models. Pause or delete one to start another."
+            )
+        super().__init__(message)
+
+
+class TrainingSpendCapAboveCeiling(AutoresearchConflict):
+    """The project asked for a training spend cap above the staff ceiling.
+
+    An ``AutoresearchConflict``, so the viewset maps it to a 400 with the message as-is, and the
+    message is user-facing copy.
+    """
+
+    def __init__(self, *, ceiling_usd: int) -> None:
+        self.ceiling_usd = ceiling_usd
+        super().__init__(
+            f"The monthly training budget can be at most ${ceiling_usd} for this project. "
+            "Contact support to raise this limit."
+        )
+
+
 class InvalidTarget(ValueError):
     """The target names something the labeler cannot honor.
 
@@ -72,6 +148,14 @@ class ArtifactStorageUnavailable(RuntimeError):
 
 
 @dataclass(frozen=True)
+class ActionTarget:
+    id: int
+    name: str
+    team_id: int
+    created_by_id: int | None
+
+
+@dataclass(frozen=True)
 class TrainingTrendPoint:
     iteration_number: int
     best_holdout_score: float
@@ -82,6 +166,9 @@ class LiveTrainingRun:
     """Progress of the pipeline's pending or running training run, read from its live iteration rows."""
 
     id: UUID
+    task_id: UUID | None
+    task_run_id: UUID | None
+    task_url: str | None
     iteration_budget: int
     experiment_count: int
     best_holdout_score: float | None
@@ -139,6 +226,12 @@ class Pipeline:
     effective_agent_reasoning_effort: str | None
     training_phase: str
     next_research_at: datetime | None
+    research_backoff_failed_runs: int | None
+    research_mode: str
+    research_mode_source: str | None
+    research_mode_reason: str | None
+    research_mode_changed_at: datetime | None
+    not_promoted_reason: str | None
     success_auc: float | None
     plateau_iterations: int
     output_person_property: str
@@ -221,12 +314,23 @@ class TrainingRunSummary:
     horizon_days: int
     best_holdout_score: float | None
     champion_promoted: bool
+    champion_refreshed: bool
     champion_model_class: str
     kept_ladder: list[TrainingRunSummaryLadderItem]
     dead_ends: list[TrainingRunSummaryLadderItem]
     recommended_next: str
     distillation: str
     report_notebook_short_id: str
+
+
+@dataclass(frozen=True)
+class ResearchEvidence:
+    """Facts the backend computed about the pipeline's research when the run completed."""
+
+    research_runs_since_gain: int
+    champion_validated_dates: int
+    first_outcome_due: date | None
+    consecutive_failed_runs: int
 
 
 @dataclass(frozen=True)
@@ -251,6 +355,11 @@ class TrainingRun:
     reader_summary: str | None
     headline: str | None
     next_steps: list[str] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
+    verdict_applied: bool | None
+    research_evidence: ResearchEvidence | None
     iterations: list[IterationTrailEntry]
     error: str
     started_at: datetime | None
@@ -277,6 +386,7 @@ class Iteration:
     headline: str | None
     agent_confidence: float | None
     parent_suggestion: UUID | None
+    baseline_of_model: UUID | None
     created_at: datetime
 
 
@@ -340,6 +450,30 @@ class AgentModelOptions:
     models: list[AgentModelOption]
 
 
+@dataclass(frozen=True)
+class ProjectLimits:
+    """The project's autoresearch limits, and how much of each it is using now."""
+
+    max_training_runs_per_day: int
+    training_runs_used: int
+    # When the next training run can start, while the project is at its daily limit.
+    next_slot_at: datetime | None
+    max_iterations_per_run: int
+    max_live_pipelines: int
+    live_pipelines: int
+    max_training_spend_usd_per_month: int
+    # The staff ceiling on max_training_spend_usd_per_month, in whole US dollars.
+    training_spend_ceiling_usd_per_month: int
+    # Token plus compute cost of this UTC calendar month's sandbox training runs, in US dollars.
+    training_spend_usd: float
+    training_spend_resets_at: datetime
+    # Where each limit came from: project, default, code or project_setting.
+    max_training_runs_per_day_source: str
+    max_iterations_per_run_source: str
+    max_live_pipelines_source: str
+    max_training_spend_usd_per_month_source: str
+
+
 # ── Write contracts ────────────────────────────────────────────────────────
 
 
@@ -366,6 +500,7 @@ class PipelineWrite:
     research_interval_days: int | None = 7
     agent_model: str | None = None
     agent_reasoning_effort: str | None = None
+    research_mode: str = "search"
     success_auc: float | None = None
     plateau_iterations: int = 10
     output_person_property: str = ""
@@ -395,6 +530,8 @@ class PipelineValidation:
     inference_population_size: int | None
     warnings: list[ValidationWarning]
     error: str | None
+    # One of VALIDATION_ERROR_CODE_CHOICES when `error` is set.
+    error_code: str | None
 
 
 @dataclass(frozen=True)
@@ -439,6 +576,9 @@ class TrainingRunHistoryEntry:
     iteration_count: int
     completed_at: datetime | None
     summary: dict[str, Any] | None
+    verdict: str | None
+    verdict_reason: str | None
+    verdict_next_run_in_days: int | None
     iterations: list[IterationTrailEntry]
 
 

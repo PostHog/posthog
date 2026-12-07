@@ -1,5 +1,6 @@
-import uuid
+import re
 import asyncio
+import hashlib
 import contextlib
 import dataclasses
 from collections.abc import Sequence
@@ -8,8 +9,11 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any, Optional, Union
 
+from django.core.cache import cache
+
 import structlog
 from openai.lib._pydantic import to_strict_json_schema
+from pydantic import BaseModel
 
 from posthog.schema import AssistantHogQLQuery
 
@@ -19,7 +23,11 @@ from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 from posthog.ph_client import ph_background_capture
-from posthog.security.llm_prompt_sanitization import sanitize_user_text, strip_llm_framing_markers
+from posthog.security.llm_prompt_sanitization import (
+    sanitize_core_memory_text,
+    sanitize_user_text,
+    strip_llm_framing_markers,
+)
 from posthog.slo.context import SloSpec, slo_operation
 from posthog.slo.types import SloArea, SloOperation
 from posthog.sync import database_sync_to_async
@@ -37,6 +45,7 @@ from products.subscriptions.backend.temporal.ai_subscription.charts import (
     validate_chart,
 )
 from products.subscriptions.backend.temporal.ai_subscription.prompts import (
+    AI_SUBSCRIPTION_SYNTHESIS_MEMORY_PROMPT,
     AI_SUBSCRIPTION_SYNTHESIS_PROMPT,
     HOGQL_FIX_PROMPT,
     HOGQL_FIX_PROMPT_NAME,
@@ -62,12 +71,15 @@ from products.subscriptions.backend.temporal.ai_subscription.spec_generator impo
     COMPARE_WINDOW_START_PLACEHOLDER,
     DEFAULT_PLANNER_MODEL,
     DEFAULT_SYNTHESIS_MODEL,
+    LLM_REASONING_EFFORT,
     WINDOW_BOUND_PLACEHOLDERS,
     WINDOW_FILTER_PLACEHOLDERS,
     WINDOW_PLACEHOLDERS,
     WINDOW_START_PLACEHOLDER,
     ReportWindow,
     StoredPlanInvalidError,
+    ai_subscription_llm_trace,
+    ai_subscription_llm_tracing,
     build_enriched_prompt,
     build_frozen_prompt,
     get_ai_query_plan_status,
@@ -88,10 +100,26 @@ from ee.hogai.tool_errors import MaxToolRetryableError
 
 logger = structlog.get_logger(__name__)
 
+_PROMPT_DATE_BOUND_RE = re.compile(
+    r"\b(?:today|yesterday|now)\s*\(\s*\)|[-+]\s*INTERVAL\s+\d+\s+(?:SECOND|MINUTE|HOUR|DAY|WEEK|MONTH|QUARTER|YEAR)S?\b",
+    re.IGNORECASE,
+)
+
+
+def _prompt_sets_own_date_bounds(prompt: Optional[str]) -> bool:
+    return prompt is not None and _PROMPT_DATE_BOUND_RE.search(prompt) is not None
+
+
 # Wall-clock bounds for the in-band LLM + HogQL pipeline. The caller's outer deadline (Temporal
 # activity timeout for scheduled, request timeout for ad-hoc) is the ultimate cap; these prevent a
 # single slow upstream from soaking it.
 _SYNTHESIS_LLM_TIMEOUT_SECONDS = 90.0
+# Kept memory notes past this size still pulled synthesis off the user's output template in evals.
+SYNTHESIS_MEMORY_CHAR_LIMIT = 1500
+_SYNTHESIS_MEMORY_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
+_SYNTHESIS_MEMORY_LOCK_TTL_SECONDS = 120
+_SYNTHESIS_MEMORY_LOCK_POLL_SECONDS = 2
+_CORE_MEMORY_BLOCK = re.compile(r"\n*<core_memory>\n(.*?)\n</core_memory>", re.DOTALL)
 _SYNTHESIS_SOURCE_URL_CHAR_BUDGET = 60_000
 _HOGQL_STEP_TIMEOUT_SECONDS = 60.0
 # Backstop length cap on a single step's formatted results before they enter the synthesis prompt.
@@ -288,16 +316,19 @@ async def generate_ai_report(
 
     initial_query_plan_status = get_ai_query_plan_status(ai_query_plan)
 
-    with slo_operation(
-        spec=SloSpec(
-            distinct_id=str(user.distinct_id),
-            area=SloArea.ANALYTIC_PLATFORM,
-            operation=SloOperation.AI_SUBSCRIPTION_PROMPT_GENERATION,
-            team_id=team.id,
-            resource_id=str(trace_correlation_id) if trace_correlation_id is not None else None,
-        ),
-        properties={"window_start": window.start_literal, "window_end": window.end_literal},
-    ) as slo:
+    with (
+        ai_subscription_llm_trace(),
+        slo_operation(
+            spec=SloSpec(
+                distinct_id=str(user.distinct_id),
+                area=SloArea.ANALYTIC_PLATFORM,
+                operation=SloOperation.AI_SUBSCRIPTION_PROMPT_GENERATION,
+                team_id=team.id,
+                resource_id=str(trace_correlation_id) if trace_correlation_id is not None else None,
+            ),
+            properties={"window_start": window.start_literal, "window_end": window.end_literal},
+        ) as slo,
+    ):
         try:
             # A stored plan that no longer validates self-heals by re-planning live.
             if ai_query_plan is not None:
@@ -405,6 +436,8 @@ async def generate_ai_report(
             trace_correlation_id=trace_correlation_id,
             chart_failure_count=chart_spec_failures,
             no_rows_count=execution.no_rows_count,
+            coverage_complete=spec.coverage_complete,
+            prompt_sets_own_date_bounds=_prompt_sets_own_date_bounds(prompt),
         )
         query_plan_status = resolve_ai_query_plan_status(
             initial_status=initial_query_plan_status,
@@ -448,6 +481,8 @@ def _plan_to_freeze(
     trace_correlation_id: Optional[Union[int, str]],
     chart_failure_count: int = 0,
     no_rows_count: int = 0,
+    coverage_complete: bool = True,
+    prompt_sets_own_date_bounds: bool = False,
 ) -> Optional[dict]:
     # Steps already carry their final HogQL by this point — see the write-back in `run_step`.
     # Never freeze a plan the next delivery is better off re-planning: a plan with any failed step would
@@ -475,6 +510,12 @@ def _plan_to_freeze(
             trace_correlation_id=trace_correlation_id,
             total_steps=total_steps,
         )
+        return None
+    if prompt_sets_own_date_bounds:
+        logger.warning("ai_report.prompt_sets_own_date_bounds_not_frozen", trace_correlation_id=trace_correlation_id)
+        return None
+    if not coverage_complete:
+        logger.warning("ai_report.plan_coverage_incomplete_not_frozen", trace_correlation_id=trace_correlation_id)
         return None
     if chart_failure_count:
         logger.warning(
@@ -554,13 +595,10 @@ async def _synthesize(
     trace_correlation_id: Optional[Union[int, str]],
     source_urls: tuple[str, ...] = (),
 ) -> str:
-    posthog_properties: dict[str, Union[str, int]] = {
-        "feature": "ai_subscription",
-        "stage": "synthesis",
-        "trace_id": str(uuid.uuid4()),
-    }
-    if trace_correlation_id is not None:
-        posthog_properties["subscription_id"] = trace_correlation_id
+    # The privacy-mode flag check can make a blocking HTTP request.
+    posthog_properties, llm_config = await database_sync_to_async(ai_subscription_llm_tracing, thread_sensitive=False)(
+        team=team, user=user, stage="synthesis", trace_correlation_id=trace_correlation_id
+    )
 
     report_schema = to_strict_json_schema(ReportDocument)
     allowed_urls: list[str] = []
@@ -578,6 +616,7 @@ async def _synthesize(
         report_schema["$defs"]["ReportText"]["properties"]["items"]["items"] = {"$ref": "#/$defs/ReportTextItem"}
     chat = MaxChatOpenAI(
         model=DEFAULT_SYNTHESIS_MODEL,
+        reasoning_effort=LLM_REASONING_EFFORT,
         timeout=_SYNTHESIS_LLM_TIMEOUT_SECONDS,
         user=user,
         team=team,
@@ -599,12 +638,16 @@ section headings for related findings, and subsection headings only for a meanin
 Headings are topic labels, not sentences or findings. Put every result, value, date, and explanation
 in a finding under its heading. Each finding becomes one bullet. Do not put heading or bullet
 markers inside finding text. Use visuals for tables, code, or other Markdown blocks when useful.
+Put a whole table in one visual: header, separator, and every row, with one newline between rows.
 Leave unused lists empty. Do not add empty sections or repeat findings to create hierarchy.
 Use custom_layout only when the user explicitly requests a fixed template; otherwise leave it empty.
 """
     )
 
-    human_message = _compose_synthesis_human_message(spec, rendered_results)
+    synthesis_spec = spec.model_copy(
+        update={"context_blob": await _synthesis_context(spec.context_blob, team, user, trace_correlation_id)}
+    )
+    human_message = _compose_synthesis_human_message(synthesis_spec, rendered_results)
 
     try:
         # database_sync_to_async (not to_thread): MaxChatOpenAI reads billing/quota from the ORM
@@ -613,6 +656,7 @@ Use custom_layout only when the user explicitly requests a fixed template; other
                 ("system", synthesis_prompt),
                 ("human", human_message),
             ],
+            config=llm_config,
         )
         result = ReportDocument.model_validate(response)
     except Exception as exc:
@@ -620,15 +664,116 @@ Use custom_layout only when the user explicitly requests a fixed template; other
     return result.render()
 
 
+class _SynthesisMemoryNotes(BaseModel):
+    notes: str
+
+
+def _cap_lines(text: str, limit: int) -> str:
+    kept: list[str] = []
+    size = 0
+    for line in text.splitlines():
+        if size + len(line) > limit:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    return "\n".join(kept)
+
+
+def _note_key(line: str) -> str:
+    return line.strip().lstrip("-*• ").strip()
+
+
+def _lines_from_memory(notes: str, memory: str) -> str:
+    # The filter may only select saved notes, so a note in memory can't steer it into writing a new claim.
+    saved = {_note_key(line) for line in memory.splitlines()}
+    return "\n".join(line for line in notes.splitlines() if _note_key(line) and _note_key(line) in saved)
+
+
+async def _synthesis_memory_notes(
+    memory: str, team: Team, user: User, trace_correlation_id: Optional[Union[int, str]]
+) -> str:
+    # Memory changes rarely, so one filter call per memory version keeps a team's reports consistent.
+    cache_key = f"ai_subscription:synthesis_memory:{team.pk}:{hashlib.sha256(memory.encode()).hexdigest()}"
+    lock_key = f"{cache_key}:lock"
+    try:
+        cached = await asyncio.to_thread(cache.get, cache_key)
+        if isinstance(cached, str):
+            return cached
+        if not await asyncio.to_thread(cache.add, lock_key, 1, _SYNTHESIS_MEMORY_LOCK_TTL_SECONDS):
+            # Another report is filtering this memory version; reuse its result, not a second billable call.
+            for _ in range(_SYNTHESIS_MEMORY_LOCK_TTL_SECONDS // _SYNTHESIS_MEMORY_LOCK_POLL_SECONDS):
+                await asyncio.sleep(_SYNTHESIS_MEMORY_LOCK_POLL_SECONDS)
+                lock_released = await asyncio.to_thread(cache.get, lock_key) is None
+                cached = await asyncio.to_thread(cache.get, cache_key)
+                if isinstance(cached, str):
+                    return cached
+                if lock_released:
+                    break
+            return ""
+        try:
+            posthog_properties, llm_config = await database_sync_to_async(
+                ai_subscription_llm_tracing, thread_sensitive=False
+            )(team=team, user=user, stage="synthesis_memory", trace_correlation_id=trace_correlation_id)
+            chat = MaxChatOpenAI(
+                model=DEFAULT_SYNTHESIS_MODEL,
+                reasoning_effort=LLM_REASONING_EFFORT,
+                timeout=_SYNTHESIS_LLM_TIMEOUT_SECONDS,
+                max_completion_tokens=4096,
+                user=user,
+                team=team,
+                billable=True,
+                inject_context=False,
+                posthog_properties=posthog_properties,
+            ).with_structured_output(_SynthesisMemoryNotes, method="json_schema", strict=True)
+            response = await database_sync_to_async(chat.invoke, thread_sensitive=False)(
+                [("system", AI_SUBSCRIPTION_SYNTHESIS_MEMORY_PROMPT), ("human", memory)],
+                config=llm_config,
+            )
+            notes = _cap_lines(
+                _lines_from_memory(
+                    sanitize_core_memory_text(_SynthesisMemoryNotes.model_validate(response).notes),
+                    sanitize_core_memory_text(memory),
+                ),
+                SYNTHESIS_MEMORY_CHAR_LIMIT,
+            )
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(cache.set, cache_key, notes, _SYNTHESIS_MEMORY_CACHE_TTL_SECONDS)
+            return notes
+        finally:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(cache.delete, lock_key)
+    except Exception as exc:
+        # The report stays correct without memory; it only loses background for explaining changes.
+        logger.warning("ai_report.synthesis_memory_filter_failed", team_id=team.pk, error_type=type(exc).__name__)
+        return ""
+
+
+async def _synthesis_context(
+    context_blob: str, team: Team, user: User, trace_correlation_id: Optional[Union[int, str]]
+) -> str:
+    """Swap the full core memory for the notes that can explain or word a report.
+
+    The full memory is mostly notes on writing queries. In synthesis those notes made the model drop
+    the user's output template for the default report layout, so only the planner sees all of it.
+    """
+    match = _CORE_MEMORY_BLOCK.search(context_blob)
+    if match is None:
+        return context_blob
+    notes = await _synthesis_memory_notes(match.group(1), team, user, trace_correlation_id)
+    replacement = f"\n\n<core_memory>\n{notes}\n</core_memory>" if notes else ""
+    return context_blob[: match.start()] + replacement + context_blob[match.end() :]
+
+
 def _compose_synthesis_human_message(spec: EnrichedPromptSpec, rendered_results: list[str]) -> str:
     results_block = "\n".join(rendered_results) if rendered_results else "_No query results were available._"
     # planner output from user-controlled context — strip framing markers so it can't inject
     safe_intent = strip_llm_framing_markers(spec.plan.overall_intent, max_len=500)
+    # The user's prompt goes last, nearest the answer, so the context above can't crowd out its template.
     return (
-        f"<user_prompt>\n{spec.cleaned_prompt}\n</user_prompt>\n\n"
         f"<project_context>\n{spec.context_blob}\n</project_context>\n\n"
         f"<plan_intent>\n{safe_intent}\n</plan_intent>\n\n"
-        f"<query_results>\n{results_block}\n</query_results>"
+        f"<query_results>\n{results_block}\n</query_results>\n\n"
+        f"<user_prompt>\n{spec.cleaned_prompt}\n</user_prompt>"
     )
 
 
@@ -819,12 +964,14 @@ async def _arequest_hogql_fix(
     user: User,
     trace_correlation_id: Optional[Union[int, str]],
 ) -> Optional[str]:
-    posthog_properties: dict[str, Union[str, int]] = {"feature": "ai_subscription", "stage": "query_fix"}
-    if trace_correlation_id is not None:
-        posthog_properties["subscription_id"] = trace_correlation_id
+    # The privacy-mode flag check can make a blocking HTTP request.
+    posthog_properties, llm_config = await database_sync_to_async(ai_subscription_llm_tracing, thread_sensitive=False)(
+        team=team, user=user, stage="query_fix", trace_correlation_id=trace_correlation_id
+    )
 
     llm = MaxChatOpenAI(
         model=DEFAULT_PLANNER_MODEL,
+        reasoning_effort=LLM_REASONING_EFFORT,
         timeout=_FIX_LLM_TIMEOUT_SECONDS,
         user=user,
         team=team,
@@ -846,7 +993,9 @@ async def _arequest_hogql_fix(
     rendered = f"{rendered}\n\n{_fix_project_context_block(context_blob)}"
 
     try:
-        result = await database_sync_to_async(llm.invoke, thread_sensitive=False)([("system", rendered)])
+        result = await database_sync_to_async(llm.invoke, thread_sensitive=False)(
+            [("system", rendered)], config=llm_config
+        )
     except Exception as exc:
         logger.warning(
             "ai_report.query_fix_llm_failed",

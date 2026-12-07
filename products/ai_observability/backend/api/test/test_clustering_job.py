@@ -46,14 +46,15 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["results"], [])
 
-    def test_list_returns_jobs_ordered_by_created_at(self):
+    def test_list_returns_supported_jobs_ordered_by_created_at(self):
         self._create_job(name="First")
-        self._create_job(name="Second")
+        self._create_job(name="Default - evaluations", analysis_level="evaluation")
+        self._create_job(name="Second", analysis_level="generation")
         response = self.client.get(self._url())
         names = [j["name"] for j in response.json()["results"]]
         self.assertEqual(names, ["First", "Second"])
 
-    def test_create_job(self):
+    def test_create_job(self) -> None:
         response = self.client.post(
             self._url(),
             {"name": "Prod Traffic", "analysis_level": "trace", "event_filters": [], "enabled": True},
@@ -98,8 +99,9 @@ class TestClusteringJobViewSet(APIBaseTest):
         )
         self.assertEqual(response.status_code, expected_status)
 
-    def test_create_job_with_filters(self):
-        filters = [{"key": "$ai_model", "value": "gpt-4", "operator": "exact", "type": "event"}]
+    @parameterized.expand([("model", "gpt-4"), ("null_value", None)])
+    def test_create_job_with_filters(self, _name, value):
+        filters = [{"key": "$ai_model", "value": value, "label": None, "operator": "exact", "type": "event"}]
         response = self.client.post(
             self._url(),
             {"name": "GPT-4 Only", "analysis_level": "generation", "event_filters": filters, "enabled": True},
@@ -111,10 +113,18 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.assertEqual(job.analysis_level, "generation")
 
     def test_create_enforces_max_jobs_per_team(self):
-        from products.ai_observability.backend.api.clustering_job import MAX_JOBS_PER_TEAM
+        from products.ai_observability.backend.logic.clustering.constants import MAX_JOBS_PER_TEAM
 
-        for i in range(MAX_JOBS_PER_TEAM):
+        self._create_job(name="Default - evaluations", analysis_level="evaluation")
+        for i in range(MAX_JOBS_PER_TEAM - 1):
             self._create_job(name=f"Job {i}")
+
+        response = self.client.post(
+            self._url(),
+            {"name": "Last Available Slot", "analysis_level": "generation"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
         response = self.client.post(
             self._url(),
@@ -125,7 +135,7 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.assertIn("Maximum", response.json()["detail"])
 
     def test_create_enforces_unique_name_per_team(self):
-        self._create_job(name="Duplicate")
+        self._create_job(name="Duplicate", analysis_level="generation")
         response = self.client.post(
             self._url(),
             {"name": "Duplicate", "analysis_level": "trace"},
@@ -188,10 +198,11 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.json()["analysis_level"], level)
 
-    def test_create_rejects_invalid_analysis_level(self):
+    @parameterized.expand([("invalid",), ("evaluation",)])
+    def test_create_rejects_invalid_analysis_level(self, level):
         response = self.client.post(
             self._url(),
-            {"name": "Bad Level", "analysis_level": "invalid"},
+            {"name": "Bad Level", "analysis_level": level},
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -351,35 +362,16 @@ class TestClusteringJobSerializerValidation(SimpleTestCase):
         assert not serializer.is_valid()
         assert "event_filters" in serializer.errors
 
-    def test_accepts_event_filter_with_null_value_and_label(self) -> None:
-        # A non-cohort filter never dereferences the team, so a stub get_team keeps
-        # this DB-free while still reaching field validation of the null values.
-        filters = [{"key": "$ai_model", "operator": "exact", "type": "event", "value": None, "label": None}]
-        serializer = ClusteringJobSerializer(
-            data={"event_filters": filters}, partial=True, context={"get_team": lambda: None}
-        )
-        assert serializer.is_valid(), serializer.errors
-        assert serializer.validated_data["event_filters"] == filters
-
 
 class TestDefaultClusteringJobsOnTeamCreate(APIBaseTest):
-    """Exercises the post_save signal in models/clustering_job.py that seeds the three
-    Default - <level> rows when a new Team is created."""
-
-    def test_creates_defaults_for_all_three_levels_on_team_create(self):
+    def test_does_not_enable_clustering_on_team_create(self):
         from posthog.models import Organization, Project, Team
 
         org = Organization.objects.create(name="signal-test")
         project = Project.objects.create(id=Team.objects.increment_id_sequence(), organization=org)
         team = Team.objects.create(id=project.id, project=project, organization=org)
 
-        jobs = ClusteringJob.objects.filter(team=team).order_by("analysis_level")
-        specs = {(j.name, j.analysis_level, j.enabled, tuple(j.event_filters)) for j in jobs}
-        assert specs == {
-            ("Default - evaluations", "evaluation", True, ()),
-            ("Default - generations", "generation", True, ()),
-            ("Default - traces", "trace", True, ()),
-        }
+        assert not ClusteringJob.objects.filter(team=team).exists()
 
     def test_no_extra_rows_on_team_update(self):
         from posthog.models import Organization, Project, Team
@@ -441,12 +433,14 @@ class TestClusteringRunWithJobId(APIBaseTest):
         self.assertEqual(workflow_inputs.analysis_level, "generation")
         self.assertEqual(workflow_inputs.event_filters, filters)
 
+    @parameterized.expand([("unknown",), ("evaluation",)])
     @patch("posthoganalytics.feature_enabled", return_value=True)
     @patch("products.ai_observability.backend.api.clustering.sync_connect")
-    def test_invalid_clustering_job_id_returns_404(self, mock_connect, _mock_flag):
+    def test_unavailable_clustering_job_id_returns_404(self, target, mock_connect, _mock_flag):
+        job_id = self._create_job(analysis_level=target).id if target == "evaluation" else uuid.uuid4()
         response = self.client.post(
             self._run_url(),
-            self._minimal_run_payload(clustering_job_id=str(uuid.uuid4())),
+            self._minimal_run_payload(clustering_job_id=str(job_id)),
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)

@@ -5,13 +5,18 @@ import { LemonButton, LemonInput, LemonModal, LemonSkeleton, LemonTag, Tooltip }
 
 import { BillingUpgradeCTA } from 'lib/components/BillingUpgradeCTA'
 import { LemonField } from 'lib/lemon-ui/LemonField'
-import { currencyFormatter } from 'scenes/billing/billing-utils'
+import { humanFriendlyCurrency } from 'lib/utils/numbers'
 import { billingProductLogic } from 'scenes/billing/billingProductLogic'
 import { paymentEntryLogic } from 'scenes/billing/paymentEntryLogic'
+import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { BillingProductV2Type } from '~/types'
 
 import { InboxUsageStatus, inboxUsageLogic } from '../../logics/inboxUsageLogic'
+import { selfDrivingTrialLogic } from '../../logics/selfDrivingTrialLogic'
+import { formatCredits, usdToCredits } from '../../utils/credits'
+import { SelfDrivingTrialUsage } from './SelfDrivingTrialUsage'
 
 // Usage-bar fill colour by status. Main-app semantic Tailwind classes (not quill `--*` tokens —
 // those only resolve inside `[data-quill]` subtrees).
@@ -72,55 +77,82 @@ function UpgradeButton({ product }: { product: BillingProductV2Type }): JSX.Elem
     )
 }
 
+function prBreakdown(freePrs: number, billablePrs: number): string {
+    if (billablePrs === 0) {
+        return 'Within the free tier'
+    }
+    const billable = `${billablePrs.toLocaleString()} billable`
+    return freePrs > 0 ? `${freePrs} free + ${billable}` : billable
+}
+
 function EditLimitModal(): JSX.Element {
-    const { isModalOpen, freePrs, pricePerPrUsd, estimatedBudgetUsd, limitForm, isLimitFormSubmitting } =
-        useValues(inboxUsageLogic)
+    const {
+        isModalOpen,
+        freePrs,
+        pricePerPrUsd,
+        estimatedPrs,
+        usageBasedProduct,
+        usageBasedStartDate,
+        isLimitFormSubmitting,
+    } = useValues(inboxUsageLogic)
     const { closeModal, submitLimitForm } = useActions(inboxUsageLogic)
 
-    const billablePrs = Math.max(0, (limitForm.prs ?? 0) - freePrs)
+    const billablePrs = estimatedPrs != null ? estimatedPrs - freePrs : 0
+    const pricePerPr =
+        pricePerPrUsd != null ? humanFriendlyCurrency(pricePerPrUsd, Number.isInteger(pricePerPrUsd) ? 0 : 2) : null
 
     return (
         <LemonModal
             isOpen={isModalOpen}
             onClose={closeModal}
-            title="PR limit"
-            description="How many pull requests agents can open each month before pausing."
+            title="Billing limit"
+            description="Agents pause new work once spending this month reaches the limit."
             width={460}
             footer={
                 <>
                     <LemonButton type="secondary" onClick={closeModal}>
                         Cancel
                     </LemonButton>
-                    <LemonButton type="primary" onClick={submitLimitForm} loading={isLimitFormSubmitting}>
+                    <LemonButton
+                        type="primary"
+                        onClick={submitLimitForm}
+                        loading={isLimitFormSubmitting}
+                        data-attr="inbox-usage-save-limit"
+                    >
                         Save
                     </LemonButton>
                 </>
             }
         >
             <Form logic={inboxUsageLogic} formKey="limitForm" className="flex flex-col gap-3">
-                <LemonField name="prs" label="Monthly limit (PRs)">
-                    <LemonInput type="number" min={0} step={1} autoFocus />
+                <LemonField name="usd" label="Monthly limit">
+                    <LemonInput type="number" min={0} step={1} prefix={<b>$</b>} autoFocus />
                 </LemonField>
                 <div className="flex flex-col gap-2 text-xs">
-                    {freePrs > 0 && pricePerPrUsd != null && (
+                    {pricePerPr != null && (
                         <span className="text-secondary">
-                            The first {freePrs} PRs each month are free, then {currencyFormatter(pricePerPrUsd)} per PR.
+                            {freePrs > 0
+                                ? `The first ${freePrs} PRs each month are free, then ${pricePerPr} per PR.`
+                                : `${pricePerPr} per PR.`}
                         </span>
                     )}
-                    {estimatedBudgetUsd != null && pricePerPrUsd != null && (
+                    {estimatedPrs != null && (
                         <div className="flex flex-col gap-0.5 rounded bg-surface-secondary px-2 py-1.5">
                             <div className="flex items-center justify-between">
-                                <span className="text-default">Estimated monthly budget</span>
+                                <span className="text-default">PRs before agents pause</span>
                                 <span className="font-semibold text-default tabular-nums">
-                                    {currencyFormatter(estimatedBudgetUsd)}
+                                    {estimatedPrs.toLocaleString()}
                                 </span>
                             </div>
-                            <span className="text-tertiary">
-                                {billablePrs > 0
-                                    ? `${billablePrs} billable PRs × ${currencyFormatter(pricePerPrUsd)}`
-                                    : 'Within the free tier'}
-                            </span>
+                            <span className="text-tertiary">{prBreakdown(freePrs, billablePrs)}</span>
                         </div>
+                    )}
+                    {usageBasedProduct && (
+                        <span className="text-secondary">
+                            {usageBasedStartDate
+                                ? `From ${usageBasedStartDate.format('MMMM D')}, usage-based pricing replaces per-PR pricing and keeps this limit.`
+                                : 'Usage-based pricing keeps this limit when it replaces per-PR pricing.'}
+                        </span>
                     )}
                 </div>
             </Form>
@@ -129,7 +161,7 @@ function EditLimitModal(): JSX.Element {
 }
 
 /**
- * Compact PR-usage meter for the inbox agents rail: a status-coloured usage bar with USD spent so far
+ * Compact PR-usage meter for the inbox agents rail: a status-coloured usage bar with credits used so far
  * alongside it, then `X / Y PRs used across your organization` on the left and `Resets <date>` on
  * the right. That count is org-wide, uncapped, and net of refunds, on the same basis as the quota
  * check. When refunds exist, a line under it names the gross count the billing page shows. On a paid
@@ -139,8 +171,12 @@ function EditLimitModal(): JSX.Element {
  * autonomy throttles in SelfDrivingSection, so a self-imposed cap never reads as a plan limit.
  */
 export function InboxUsageWidget(): JSX.Element | null {
+    const { currentTeamId } = useValues(teamLogic)
+    const { trial, trialEnabled } = useValues(selfDrivingTrialLogic({ teamId: currentTeamId! }))
     const {
         product,
+        spendProduct,
+        spendCredits,
         isLoading,
         isSubscribed,
         canAccessBilling,
@@ -157,12 +193,46 @@ export function InboxUsageWidget(): JSX.Element | null {
     } = useValues(inboxUsageLogic)
     const { openModal } = useActions(inboxUsageLogic)
 
+    const paidContinuation = trial?.grant_status === 'exhausted' && !!spendProduct?.subscribed
+    if (trialEnabled && trial?.enabled && trial.grant_status !== 'not_claimed' && !paidContinuation) {
+        return <SelfDrivingTrialUsage />
+    }
+
     // The server-truth pause (quotaLimited) can lead the widget's own usage math (billing data
     // lags), so the raise-the-limit affordances escalate on either signal.
     const atLimit = status === 'limit' || quotaLimited
 
     if (isLoading) {
         return <UsageCardSkeleton />
+    }
+    if (spendProduct) {
+        return (
+            <>
+                {trialEnabled && trial?.enabled && paidContinuation && <SelfDrivingTrialUsage />}
+                <div className="flex flex-col items-start gap-2">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <span className="text-[13px] font-semibold">AI credits used</span>
+                        {quotaLimited && <LemonTag type="warning">Spending limit reached</LemonTag>}
+                    </div>
+                    {spendCredits != null && (
+                        <span className="text-xs tabular-nums" translate="no">
+                            {formatCredits(spendCredits)}
+                        </span>
+                    )}
+                    {quotaLimited && (
+                        <span className="text-xs text-secondary">
+                            New work is paused. Work already underway will finish.
+                            {!canAccessBilling && ' Ask an organization admin to change the limit.'}
+                        </span>
+                    )}
+                    {canAccessBilling && (
+                        <LemonButton size="small" type="secondary" to={urls.organizationBilling()}>
+                            View usage and limits
+                        </LemonButton>
+                    )}
+                </div>
+            </>
+        )
     }
     if (!product) {
         return null
@@ -183,6 +253,7 @@ export function InboxUsageWidget(): JSX.Element | null {
                             type="button"
                             onClick={openModal}
                             className="text-xs text-link hover:underline cursor-pointer bg-transparent border-0 p-0"
+                            data-attr="inbox-usage-edit-limit"
                         >
                             Edit
                         </button>
@@ -196,7 +267,7 @@ export function InboxUsageWidget(): JSX.Element | null {
                     </Tooltip>
                     {spentUsd != null && (
                         <span className="text-xs font-medium text-default tabular-nums">
-                            {currencyFormatter(spentUsd)}
+                            {formatCredits(usdToCredits(spentUsd))}
                         </span>
                     )}
                 </div>
@@ -221,8 +292,7 @@ export function InboxUsageWidget(): JSX.Element | null {
                 )}
                 {quotaLimited && (
                     <span className="text-xs font-medium text-danger">
-                        Agents are paused. They won't write new reports or open pull requests until the limit is raised
-                        or usage resets.
+                        New work is paused until the limit is raised or usage resets. Work already underway will finish.
                     </span>
                 )}
                 {canAccessBilling ? (
@@ -230,7 +300,14 @@ export function InboxUsageWidget(): JSX.Element | null {
                         <UpgradeButton product={product} />
                     ) : (
                         atLimit && (
-                            <LemonButton type="primary" size="small" fullWidth center onClick={openModal}>
+                            <LemonButton
+                                type="primary"
+                                size="small"
+                                fullWidth
+                                center
+                                onClick={openModal}
+                                data-attr="inbox-usage-increase-limit"
+                            >
                                 Increase limit
                             </LemonButton>
                         )

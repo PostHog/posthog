@@ -1,4 +1,5 @@
 from datetime import datetime
+from functools import cached_property
 from typing import Any, cast
 
 from django.db.models import QuerySet
@@ -8,19 +9,24 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.serializers import BaseSerializer
 
 from posthog.api.mixins import ValidatedRequest, validated_request
+from posthog.api.pagination import BoundedLimitOffsetPagination, page_link, previous_offset
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
+from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.permissions import PostHogFeatureFlagPermission
+from posthog.permissions import PostHogFeatureFlagPermission, get_authenticator_scoped_team_ids, request_subject
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.mcp_analytics.backend import logic
 from products.mcp_analytics.backend.facade import api, contracts, enums
-from products.mcp_analytics.backend.models import MCPAnalyticsSubmission
+from products.mcp_analytics.backend.models import MCPAnalyticsSubmission, MCPCustomHarness
 
 from .serializers import (
     MCP_SESSION_LIST_DEFAULT_LIMIT,
@@ -28,6 +34,7 @@ from .serializers import (
     MCPActivityOverviewQuerySerializer,
     MCPActivityOverviewSerializer,
     MCPAnalyticsSubmissionSerializer,
+    MCPCustomHarnessSerializer,
     MCPFeedbackCreateSerializer,
     MCPIntentClusterSnapshotSerializer,
     MCPIntentDigestSerializer,
@@ -37,6 +44,7 @@ from .serializers import (
     MCPSessionSerializer,
     MCPSessionToolCallsQuerySerializer,
     MCPToolCallSerializer,
+    MCPWrappedResponseSerializer,
 )
 
 
@@ -49,13 +57,13 @@ def _parse_detail_date_from(raw: str | None) -> datetime | None:
     return parse_datetime(raw) if raw else None
 
 
-class MCPAnalyticsPagination(LimitOffsetPagination):
+class MCPAnalyticsPagination(BoundedLimitOffsetPagination):
     default_limit = 100
     max_limit = 500
 
 
-class MCPSessionPagination(LimitOffsetPagination):
-    """Returns ``{results, has_next}`` instead of a count-based envelope. The list is an
+class MCPSessionPagination(BoundedLimitOffsetPagination):
+    """Returns ``{next, previous, results, has_next}`` without a ``count``. The list is an
     on-the-fly ClickHouse aggregate with no cheap total, so ``has_next`` comes from the
     logic layer over-fetching one row rather than a count query.
     """
@@ -63,14 +71,33 @@ class MCPSessionPagination(LimitOffsetPagination):
     default_limit = MCP_SESSION_LIST_DEFAULT_LIMIT
     max_limit = MCP_SESSION_LIST_MAX_LIMIT
 
-    def get_paginated_response(self, data: Any, *, has_next: bool = False) -> Response:
-        return Response({"results": data, "has_next": has_next})
+    def get_page_response(self, request: Request, data: Any, *, offset: int, limit: int, has_next: bool) -> Response:
+        return Response(
+            {
+                "next": page_link(request, self.offset_query_param, offset + limit) if has_next else None,
+                "previous": page_link(request, self.offset_query_param, previous_offset(offset, limit)),
+                "results": data,
+                "has_next": has_next,
+            }
+        )
 
     def get_paginated_response_schema(self, schema: dict) -> dict:
         return {
             "type": "object",
-            "required": ["results", "has_next"],
+            "required": ["next", "previous", "results", "has_next"],
             "properties": {
+                "next": {
+                    "type": "string",
+                    "format": "uri",
+                    "nullable": True,
+                    "description": "URL of the next page, or null on the last page.",
+                },
+                "previous": {
+                    "type": "string",
+                    "format": "uri",
+                    "nullable": True,
+                    "description": "URL of the previous page, or null on the first page.",
+                },
                 "results": schema,
                 "has_next": {
                     "type": "boolean",
@@ -191,14 +218,17 @@ class MCPSessionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             date_from=params.get("date_from") or None,
             date_to=params.get("date_to") or None,
             has_errors=params["has_errors"],
+            feedback_only=params["feedback_only"],
             properties=params["properties"],
             filter_test_accounts=params["filter_test_accounts"],
             user=cast(User, request.user),
         )
         serializer = self.get_serializer(page.results, many=True)
         # Instantiate the concrete class (not self.pagination_class()) so the typed
-        # get_paginated_response(has_next=...) is visible to the type checker.
-        return MCPSessionPagination().get_paginated_response(serializer.data, has_next=page.has_next)
+        # get_page_response(...) is visible to the type checker.
+        return MCPSessionPagination().get_page_response(
+            request, serializer.data, offset=params["offset"], limit=params["limit"], has_next=page.has_next
+        )
 
     @validated_request(
         query_serializer=MCPSessionToolCallsQuerySerializer,
@@ -215,12 +245,15 @@ class MCPSessionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             limit=params["limit"],
             offset=params["offset"],
             date_from=params.get("date_from"),
+            date_to=params.get("date_to"),
             properties=params["properties"],
             filter_test_accounts=params["filter_test_accounts"],
             user=cast(User, request.user),
         )
         serializer = MCPToolCallSerializer(page.results, many=True)
-        return MCPSessionPagination().get_paginated_response(serializer.data, has_next=page.has_next)
+        return MCPSessionPagination().get_page_response(
+            request, serializer.data, offset=params["offset"], limit=params["limit"], has_next=page.has_next
+        )
 
     @extend_schema(
         operation_id="mcp_analytics_sessions_generate_intent",
@@ -293,7 +326,8 @@ class MCPSessionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         description=(
             "Aggregate counters, top tools, agent clients, and the most recent tool calls for the last 30 days, "
             "computed in one request. Powers the dashboard's activity view. Results are cached for up to 5 minutes, "
-            "or 20 seconds when the caller has property restrictions. An empty result is never cached."
+            "or 20 seconds when the caller has property restrictions. An empty result is never cached. "
+            "Pass refresh to skip the cache."
         ),
     )
     @action(detail=False, methods=["get"], url_path="activity_overview", pagination_class=None)
@@ -304,6 +338,7 @@ class MCPSessionViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             properties=params["properties"],
             filter_test_accounts=params["filter_test_accounts"],
             user=cast(User, request.user),
+            refresh=params["refresh"],
         )
         return Response(MCPActivityOverviewSerializer(overview).data)
 
@@ -346,7 +381,9 @@ class MCPIntentClusterViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         responses={200: MCPIntentClusterSnapshotSerializer},
     )
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        snapshot = api.get_intent_cluster_snapshot(self.team, tool=request.query_params.get("tool") or None)
+        snapshot = api.get_intent_cluster_snapshot(
+            self.team, user=cast(User, request.user), tool=request.query_params.get("tool") or None
+        )
         serializer = self.get_serializer(snapshot)
         return Response(serializer.data)
 
@@ -362,7 +399,7 @@ class MCPIntentClusterViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @action(detail=False, methods=["post"], url_path="recompute")
     def recompute(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         api.trigger_intent_cluster_recompute(self.team, cast(User, request.user))
-        snapshot = api.get_intent_cluster_snapshot(self.team)
+        snapshot = api.get_intent_cluster_snapshot(self.team, user=cast(User, request.user))
         serializer = self.get_serializer(snapshot)
         return Response(serializer.data, status=status.HTTP_202_ACCEPTED)
 
@@ -398,3 +435,85 @@ class MCPMissingCapabilityViewSet(BaseMCPAnalyticsSubmissionViewSet):
     )
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         return self._list_response(request, enums.SubmissionKind.MISSING_CAPABILITY)
+
+
+class MCPCustomHarnessViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
+    """A team's own harness names, shown in place of "Other" in MCP analytics."""
+
+    serializer_class = MCPCustomHarnessSerializer
+    scope_object = "mcp_analytics"
+    queryset = MCPCustomHarness.objects.unscoped()
+    pagination_class = None
+
+    def safely_get_queryset(self, queryset: QuerySet[MCPCustomHarness]) -> QuerySet[MCPCustomHarness]:
+        # Rows save under the parent team (`TeamScopedRootMixin.save()`), so a child environment filters on it too.
+        return queryset.filter(team_id=self.team.parent_team_id or self.team.pk)
+
+    def _should_skip_parents_filter(self) -> bool:
+        # The default parent-lookup filter adds the raw URL team id, which hides the rows a child environment
+        # saved under its parent. safely_get_queryset already scopes every read.
+        return True
+
+    def perform_create(self, serializer: BaseSerializer[Any]) -> None:
+        super().perform_create(serializer)
+        api.invalidate_custom_harness_rules(self.team)
+
+    def perform_update(self, serializer: BaseSerializer[Any]) -> None:
+        super().perform_update(serializer)
+        api.invalidate_custom_harness_rules(self.team)
+
+    def perform_destroy(self, instance: MCPCustomHarness) -> None:
+        super().perform_destroy(instance)
+        api.invalidate_custom_harness_rules(self.team)
+
+
+class MCPWrappedViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+    serializer_class = MCPWrappedResponseSerializer
+    scope_object = "mcp_analytics"
+    scope_object_read_actions = ["current"]
+    scope_object_write_actions: list[str] = []
+    posthog_feature_flag = contracts.MCP_ANALYTICS_WRAPPED_FEATURE_FLAG
+    permission_classes = [PostHogFeatureFlagPermission]
+    pagination_class = None
+
+    def dangerously_get_queryset(self) -> QuerySet:
+        # The wrap is read through the facade; this satisfies GenericViewSet plumbing.
+        return MCPAnalyticsSubmission.objects.none()
+
+    @cached_property
+    def data_team(self) -> Team:
+        """The team that owns the wrap: the parent project when the URL names one of its environments."""
+        return self.team.parent_team or self.team
+
+    def _can_read_data_team(self, request: Request) -> bool:
+        # The view's own checks ran on the URL's team, whose access rules are its own. A child environment's
+        # grant must not open data its parent denies, so the parent's project and `mcp_analytics` rules apply too.
+        if self.data_team.id == self.team.id:
+            return True
+        scoped_team_ids = get_authenticator_scoped_team_ids(request.successful_authenticator)
+        if scoped_team_ids and self.data_team.id not in scoped_team_ids:
+            return False
+        subject = request_subject(request)
+        return all(
+            authorization.check(resource=resource, action=Action.VIEW, subject=subject)
+            for resource in (
+                Resource.project(self.data_team.pk),
+                Resource(type=ResourceType.MCP_ANALYTICS, project_id=self.data_team.pk),
+            )
+        )
+
+    @extend_schema(
+        operation_id="mcp_analytics_wrapped_retrieve",
+        description=(
+            "Return the project's MCP Wrapped: a yearly story of its MCP tool calls. The wrap is returned for 14 days "
+            "after it is computed, and `wrapped` is null outside that window or when the project has none."
+        ),
+        responses={200: MCPWrappedResponseSerializer},
+    )
+    @action(detail=False, methods=["get"], url_path="current")
+    def current(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        wrapped = (
+            api.get_fresh_wrapped(self.team, cast(User, request.user)) if self._can_read_data_team(request) else None
+        )
+        serializer = self.get_serializer({"wrapped": wrapped})
+        return Response(serializer.data)

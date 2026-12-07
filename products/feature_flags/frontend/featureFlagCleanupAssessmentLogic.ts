@@ -19,13 +19,14 @@ import {
     FEATURE_FLAG_CLEANUP_ASSESSMENT_PROMPT,
     featureFlagCleanupAssessmentContextItems,
 } from 'scenes/feature-flags/featureFlagAiContext'
-import { MAX_SIDE_PANEL_ID } from 'scenes/max/components/PhaiSidePanelChat'
-import { PhaiViewMode, maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
+import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 
+import { MAX_SIDE_PANEL_ID, type PhaiViewMode } from '~/layout/ai/aiPanelIds'
+import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { SidePanelTab } from '~/types'
 
-import { composerSeedLogic, runnerPanelLogic, type ComposerSeed } from 'products/posthog_ai/frontend/api/logics'
+import { composerSeedLogic, type ComposerSeed } from 'products/posthog_ai/frontend/api/logics'
 
 export interface FeatureFlagCleanupAssessmentLogicProps {
     id: number
@@ -37,7 +38,7 @@ export interface featureFlagCleanupAssessmentLogicValues {
     featureFlags: FeatureFlagsSet // enabledFeaturesLogic
     dataProcessingAccepted: boolean // maxGlobalLogic
     effectivePhaiView: PhaiViewMode // maxGlobalLogic
-    isMaxAvailable: boolean // maxGlobalLogic
+    isTaskRunnerAvailable: boolean // maxGlobalLogic
     assessmentStarted: boolean
     isCleanupAvailable: boolean
 }
@@ -83,7 +84,7 @@ export interface featureFlagCleanupAssessmentLogicMeta {
     key: number
     __keaTypeGenInternalSelectorTypes: {
         isCleanupAvailable: (
-            isMaxAvailable: boolean,
+            isTaskRunnerAvailable: boolean,
             effectivePhaiView: PhaiViewMode,
             featureFlags: FeatureFlagsSet
         ) => boolean
@@ -105,7 +106,7 @@ export const featureFlagCleanupAssessmentLogic = kea<featureFlagCleanupAssessmen
     connect(() => ({
         values: [
             maxGlobalLogic,
-            ['isMaxAvailable', 'effectivePhaiView', 'dataProcessingAccepted'],
+            ['isTaskRunnerAvailable', 'effectivePhaiView', 'dataProcessingAccepted'],
             enabledFeaturesLogic,
             ['featureFlags'],
             composerSeedLogic({ panelId: MAX_SIDE_PANEL_ID }),
@@ -141,9 +142,9 @@ export const featureFlagCleanupAssessmentLogic = kea<featureFlagCleanupAssessmen
         // Scoped to the new sandbox view: legacy Max chat does not run in the agent sandbox, so the
         // cleanup skill bundled into that image is not present there.
         isCleanupAvailable: [
-            (s) => [s.isMaxAvailable, s.effectivePhaiView, s.featureFlags],
-            (isMaxAvailable: boolean, effectivePhaiView: PhaiViewMode, featureFlags: FeatureFlagsSet): boolean =>
-                isMaxAvailable &&
+            (s) => [s.isTaskRunnerAvailable, s.effectivePhaiView, s.featureFlags],
+            (isTaskRunnerAvailable: boolean, effectivePhaiView: PhaiViewMode, featureFlags: FeatureFlagsSet): boolean =>
+                isTaskRunnerAvailable &&
                 effectivePhaiView === 'new' &&
                 !!featureFlags[FEATURE_FLAGS.FEATURE_FLAG_CLEANUP_ASSESSMENT],
         ],

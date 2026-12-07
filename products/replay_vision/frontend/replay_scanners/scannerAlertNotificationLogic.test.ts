@@ -4,9 +4,13 @@ import api from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 
 import { initKeaTests } from '~/test/init'
-import type { IntegrationType } from '~/types'
+import type { HogFunctionType, IntegrationType } from '~/types'
 
-import { visionAlertsDestinationsCreate } from 'products/replay_vision/frontend/generated/api'
+import {
+    visionAlertsDestinationsCreate,
+    visionAlertsDestinationsDeleteCreate,
+    visionAlertsRetrieve,
+} from 'products/replay_vision/frontend/generated/api'
 
 import { scannerAlertNotificationLogic } from './scannerAlertNotificationLogic'
 import { VISION_ALERT_NOTIFICATION_TYPE_SLACK } from './scannerAlertUtils'
@@ -24,6 +28,7 @@ jest.mock('products/replay_vision/frontend/generated/api', () => ({
     __esModule: true,
     visionAlertsDestinationsCreate: jest.fn(),
     visionAlertsDestinationsDeleteCreate: jest.fn(),
+    visionAlertsRetrieve: jest.fn(),
 }))
 
 jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
@@ -44,6 +49,7 @@ describe('scannerAlertNotificationLogic', () => {
         jest.clearAllMocks()
         logic = undefined
         ;(mockApi.hogFunctions.list as jest.Mock).mockResolvedValue({ results: [] })
+        ;(visionAlertsRetrieve as jest.Mock).mockResolvedValue({ destinations: [] })
     })
 
     afterEach(() => {
@@ -125,6 +131,56 @@ describe('scannerAlertNotificationLogic', () => {
             selectedSlackIntegration: firstWorkspace,
             pendingNotifications: [{ type: 'webhook', webhookUrl: 'https://example.com/hook' }],
         })
+    })
+
+    it('shows and removes a webhook as one destination when the API returns its URL without a value', async () => {
+        const webhookFunction = (id: string, kind: string): HogFunctionType =>
+            ({
+                id,
+                name: `Replay vision alert — Checkout (${kind}) → Webhook example.com`,
+                enabled: true,
+                template_id: 'template-webhook',
+                inputs: { url: { value: { secret: true } } },
+            }) as unknown as HogFunctionType
+        ;(mockApi.hogFunctions.list as jest.Mock).mockResolvedValue({
+            results: [webhookFunction('hf-firing', 'firing'), webhookFunction('hf-resolved', 'resolved')],
+        })
+        ;(visionAlertsRetrieve as jest.Mock).mockResolvedValue({
+            destinations: [{ type: 'webhook', enabled: true, hog_function_ids: ['hf-firing', 'hf-resolved'] }],
+        })
+        logic = scannerAlertNotificationLogic({ alertId: 'alert-1' })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.destinationGroups.map(({ label, hogFunctions }) => [label, hogFunctions.length])).toEqual([
+            ['Webhook example.com', 2],
+        ])
+
+        logic.actions.deleteExistingDestination(logic.values.destinationGroups[0])
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(visionAlertsDestinationsDeleteCreate).toHaveBeenCalledWith(expect.anything(), 'alert-1', {
+            hog_function_ids: ['hf-firing', 'hf-resolved'],
+        })
+    })
+
+    it('creates each destination once when a second is added before the first finishes', async () => {
+        let finishFirst: (value: unknown) => void = () => {}
+        mockCreate.mockReturnValueOnce(new Promise((resolve) => (finishFirst = resolve)) as any)
+        mockCreate.mockResolvedValue({} as any)
+        logic = scannerAlertNotificationLogic({ alertId: 'alert-1' })
+        logic.mount()
+
+        logic.actions.addPendingNotification({ type: 'webhook', webhookUrl: 'https://example.com/first' })
+        logic.actions.addPendingNotification({ type: 'webhook', webhookUrl: 'https://example.com/second' })
+        finishFirst({})
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockCreate.mock.calls.map(([, , payload]) => payload.webhook_url)).toEqual([
+            'https://example.com/first',
+            'https://example.com/second',
+        ])
+        expect(logic.values.pendingNotifications).toEqual([])
     })
 
     it.each([

@@ -4,17 +4,24 @@ import math
 from dataclasses import replace
 from typing import Any
 
-from drf_spectacular.utils import extend_schema_field, extend_schema_serializer
+import structlog
+from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 from rest_framework.fields import empty
 from rest_framework.request import Request
 from rest_framework_dataclasses.serializers import DataclassSerializer
 
 from posthog.api.shared import UserBasicSerializer
+from posthog.models import User
+from posthog.models.integer_field_bounds import INTEGER_FIELD_MAX, INTEGER_FIELD_MIN
 from posthog.permissions import get_authenticator_scopes
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.autoresearch.backend.facade import api
 from products.autoresearch.backend.facade.contracts import (
+    ActionTarget,
     AgentModelOption,
     AgentModelOptions,
     AgentReasoningEffortOption,
@@ -26,12 +33,16 @@ from products.autoresearch.backend.facade.contracts import (
     Pipeline,
     PipelineWrite,
     PredictionCoverage,
+    ProjectLimits,
     RealizedAucPoint,
+    ResearchEvidence,
     Run,
     Suggestion,
     TrainingRun,
     TrainingTrendPoint,
 )
+
+logger = structlog.get_logger(__name__)
 
 POPULATION_KINDS = api.POPULATION_KINDS
 
@@ -40,14 +51,19 @@ POPULATION_KINDS = api.POPULATION_KINDS
 PIPELINE_STATUS_CHOICES = api.PIPELINE_STATUS_CHOICES
 TEMPLATE_KEY_CHOICES = api.TEMPLATE_KEY_CHOICES
 VALIDATION_WARNING_CODES = api.VALIDATION_WARNING_CODES
+VALIDATION_ERROR_CODE_CHOICES = api.VALIDATION_ERROR_CODE_CHOICES
 MODEL_ROLE_CHOICES = api.MODEL_ROLE_CHOICES
 RUN_STATUS_CHOICES = api.RUN_STATUS_CHOICES
 RUN_TYPE_CHOICES = api.RUN_TYPE_CHOICES
 BASE_RATE_SOURCE_CHOICES = api.BASE_RATE_SOURCE_CHOICES
+LIMIT_SOURCE_CHOICES = api.LIMIT_SOURCE_CHOICES
 TRAINING_RUN_STATUS_CHOICES = api.TRAINING_RUN_STATUS_CHOICES
 KICKOFF_REASON_CHOICES = api.KICKOFF_REASON_CHOICES
+TRAINING_RUN_VERDICT_CHOICES = api.TRAINING_RUN_VERDICT_CHOICES
 RESEARCH_INTERVAL_DAYS_CHOICES = api.RESEARCH_INTERVAL_DAYS_CHOICES
 TRAINING_PHASE_CHOICES = api.TRAINING_PHASE_CHOICES
+RESEARCH_MODE_CHOICES = api.RESEARCH_MODE_CHOICES
+RESEARCH_MODE_SOURCE_CHOICES = api.RESEARCH_MODE_SOURCE_CHOICES
 ITERATION_STATUS_CHOICES = api.ITERATION_STATUS_CHOICES
 SUGGESTION_PRIORITY_CHOICES = api.SUGGESTION_PRIORITY_CHOICES
 SUGGESTION_STATUS_CHOICES = api.SUGGESTION_STATUS_CHOICES
@@ -58,6 +74,8 @@ AGENT_DESCRIPTION_MAX_LENGTH = 2000
 ITERATION_SUMMARY_MAX_LENGTH = 300
 RUN_READER_SUMMARY_MAX_LENGTH = 600
 HEADLINE_MAX_LENGTH = 60
+VERDICT_REASON_MAX_LENGTH = 300
+VERDICT_NEXT_RUN_IN_DAYS_MAX = 365
 NEXT_STEPS_MAX_ITEMS = 5
 NEXT_STEP_MAX_LENGTH = 80
 OBJECT_JSON_MAX_BYTES = 64 * 1024
@@ -110,12 +128,33 @@ def require_action_scope(request: Request | None) -> None:
         raise serializers.ValidationError({"target_definition": "An action target needs the action:read scope."})
 
 
+def _require_action_viewer_access(request: Request | None, action: ActionTarget) -> None:
+    if request is None or not isinstance(request.user, User):
+        return
+    if not authorization.check(
+        resource=Resource(
+            type=ResourceType.ACTION,
+            id=str(action.id),
+            project_id=action.team_id,
+            created_by_id=action.created_by_id,
+        ),
+        action=Action.VIEW,
+        subject=Subject(user_id=request.user.id),
+    ):
+        raise serializers.ValidationError(
+            {
+                "target_definition": "You need viewer access to this action to predict it. Ask for access or pick another action."
+            }
+        )
+
+
 def resolve_target(
     *,
     team: Any,
     target_event: str,
     target_definition: dict[str, Any] | None,
     request: Request | None = None,
+    stored_action_id: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """
     Validate and normalize a prediction target, returning (target_event, target_definition).
@@ -150,12 +189,14 @@ def resolve_target(
             )
         require_action_scope(request)
         try:
-            action_name, action_id = api.resolve_action_target(team.project_id, action_id)
+            action = api.resolve_action_target(team.project_id, action_id)
         except (api.PipelineNotFound, api.InvalidTarget) as exc:
             raise serializers.ValidationError({"target_definition": str(exc)}) from exc
-        resolved_event = target_event or action_name or f"action_{action_id}"
+        if action.id != stored_action_id:
+            _require_action_viewer_access(request, action)
+        resolved_event = target_event or action.name or f"action_{action.id}"
         _validate_target_event_value(resolved_event, error_key="target_event" if target_event else "target_definition")
-        return resolved_event, {"type": "action", "action_id": int(action_id)}
+        return resolved_event, {"type": "action", "action_id": action.id}
 
     if not target_event:
         raise serializers.ValidationError(
@@ -226,10 +267,11 @@ class FiniteFloatField(serializers.FloatField):
         return value
 
 
-class HeadlineField(serializers.CharField):
-    """A one-line headline. Collapses whitespace and cuts to length, so a long headline never fails a run."""
+class CutTextField(serializers.CharField):
+    """Optional one-line text. Collapses whitespace and cuts to `cut_length`, so long text never fails a run."""
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, *, cut_length: int, **kwargs: Any) -> None:
+        self.cut_length = cut_length
         kwargs.setdefault("required", False)
         kwargs.setdefault("allow_null", True)
         kwargs.setdefault("allow_blank", True)
@@ -237,7 +279,55 @@ class HeadlineField(serializers.CharField):
 
     def to_internal_value(self, data: Any) -> str:
         value = " ".join(super().to_internal_value(data).split())
-        return value[:HEADLINE_MAX_LENGTH].rstrip()
+        return value[: self.cut_length].rstrip()
+
+
+class HeadlineField(CutTextField):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(cut_length=HEADLINE_MAX_LENGTH, **kwargs)
+
+
+class DropInvalidMixin(serializers.Field):
+    """Reads an invalid value as null instead of rejecting the request, so a bad verdict never fails a run."""
+
+    def to_internal_value(self, data: Any) -> Any:
+        try:
+            return super().to_internal_value(data)
+        except serializers.ValidationError:
+            logger.info("autoresearch_verdict_field_dropped", field=self.field_name)
+            return None
+
+
+class VerdictField(DropInvalidMixin, serializers.ChoiceField):
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("allow_null", True)
+        super().__init__(choices=TRAINING_RUN_VERDICT_CHOICES, **kwargs)
+
+    def to_internal_value(self, data: Any) -> Any:
+        return super().to_internal_value(data.strip().lower() if isinstance(data, str) else data)
+
+
+class VerdictReasonField(DropInvalidMixin, CutTextField):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(cut_length=VERDICT_REASON_MAX_LENGTH, **kwargs)
+
+
+class VerdictNextRunInDaysField(DropInvalidMixin, serializers.IntegerField):
+    """Days until the next run is worth it. Below 1 reads as null, and a longer interval is cut to the maximum."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("allow_null", True)
+        super().__init__(**kwargs)
+
+    def to_internal_value(self, data: Any) -> int | None:
+        if isinstance(data, bool):
+            return None
+        value = super().to_internal_value(data)
+        if value is None or value < 1:
+            return None
+        return min(value, VERDICT_NEXT_RUN_IN_DAYS_MAX)
 
 
 @extend_schema_field(
@@ -530,6 +620,24 @@ class TrainingTrendPointSerializer(DataclassSerializer):
 @extend_schema_serializer(component_name="AutoresearchLiveTrainingRun")
 class LiveTrainingRunSerializer(DataclassSerializer):
     id = serializers.UUIDField(read_only=True, help_text="Unique UUID of the live training run.")
+    task_id = serializers.UUIDField(
+        read_only=True,
+        allow_null=True,
+        help_text="Parent Task ID of the run's sandbox. Null for a run that an external agent opened.",
+    )
+    task_run_id = serializers.UUIDField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Task run ID of the run's sandbox, which holds its log, cost and failure reason. "
+            "Null for a run that an external agent opened."
+        ),
+    )
+    task_url = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text="Relative URL to the run's Task detail page. Null for a run that an external agent opened.",
+    )
     iteration_budget = serializers.IntegerField(read_only=True, help_text="Maximum experiments allowed for this run.")
     experiment_count = serializers.IntegerField(
         read_only=True, help_text="Experiments the agent has recorded so far in this run."
@@ -558,6 +666,9 @@ class LiveTrainingRunSerializer(DataclassSerializer):
         dataclass = LiveTrainingRun
         fields = [
             "id",
+            "task_id",
+            "task_run_id",
+            "task_url",
             "iteration_budget",
             "experiment_count",
             "best_holdout_score",
@@ -641,14 +752,14 @@ class AutoresearchPipelineSerializer(DataclassSerializer):
         help_text='Resolved target definition: {"type": "event"} or {"type": "action", "action_id": N}.'
     )
     horizon_days = serializers.IntegerField(
-        min_value=-2147483648,
-        max_value=2147483647,
+        min_value=INTEGER_FIELD_MIN,
+        max_value=INTEGER_FIELD_MAX,
         required=False,
         help_text="Prediction horizon in days. The model predicts whether the target event occurs within this window.",
     )
     training_lookback_days = serializers.IntegerField(
-        min_value=-2147483648,
-        max_value=2147483647,
+        min_value=INTEGER_FIELD_MIN,
+        max_value=INTEGER_FIELD_MAX,
         required=False,
         help_text="How far back to look for training examples. Larger windows give more data but may include stale behavior.",
     )
@@ -659,14 +770,14 @@ class AutoresearchPipelineSerializer(DataclassSerializer):
         help_text="Population scored daily. Typically broader than the training population."
     )
     cadence_days = serializers.IntegerField(
-        min_value=-2147483648,
-        max_value=2147483647,
+        min_value=INTEGER_FIELD_MIN,
+        max_value=INTEGER_FIELD_MAX,
         required=False,
         help_text="Re-score the inference population every N days.",
     )
     iteration_budget = serializers.IntegerField(
-        min_value=-2147483648,
-        max_value=2147483647,
+        min_value=INTEGER_FIELD_MIN,
+        max_value=INTEGER_FIELD_MAX,
         required=False,
         help_text="Deprecated: scheduled training no longer reads it. Use iterations_per_run.",
     )
@@ -728,14 +839,64 @@ class AutoresearchPipelineSerializer(DataclassSerializer):
             "Null when research_interval_days is null."
         ),
     )
+    research_backoff_failed_runs = serializers.IntegerField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "How many research runs in a row failed, when they push next_research_at back. From the second failed "
+            "run, each failure doubles the gap to the next scheduled run, up to 28 days. A completed run ends the "
+            "backoff. Null when the schedule is not backing off."
+        ),
+    )
+    research_mode = serializers.ChoiceField(
+        choices=RESEARCH_MODE_CHOICES,
+        read_only=True,
+        help_text=(
+            "What the next scheduled research run is. search: the agent's full search, on the explore and "
+            "maintain schedule. refresh: a run that only refits the champion on fresh data, with 1 iteration, "
+            "every research_interval_days. waiting_for_outcomes: no scheduled research until the champion has "
+            "realized results. needs_attention: no scheduled research until a person looks. In every mode a live "
+            "pipeline keeps scoring, and a champion that cannot score still gets a rescue run."
+        ),
+    )
+    research_mode_source = serializers.ChoiceField(
+        choices=RESEARCH_MODE_SOURCE_CHOICES,
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Who set research_mode: agent (a training run's verdict, which the backend's evidence supported), "
+            "backend (PostHog moved the pipeline back to search) or person. Null until the mode first changes."
+        ),
+    )
+    research_mode_reason = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Why research_mode was set: the agent's verdict reason, or the backend's reason for moving back to "
+            "search. Null when a person set it, or before the mode first changed."
+        ),
+    )
+    research_mode_changed_at = serializers.DateTimeField(
+        read_only=True,
+        allow_null=True,
+        help_text="When research_mode last changed. Null before the mode first changed.",
+    )
+    not_promoted_reason = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Why the best model of the newest completed training run did not go live, for example a failed fit "
+            "or a failed scorability check. Set only while the pipeline is bootstrapping with no champion."
+        ),
+    )
     success_auc = serializers.FloatField(
         required=False,
         allow_null=True,
         help_text="Target AUC threshold. Training stops early if this score is reached.",
     )
     plateau_iterations = serializers.IntegerField(
-        min_value=-2147483648,
-        max_value=2147483647,
+        min_value=INTEGER_FIELD_MIN,
+        max_value=INTEGER_FIELD_MAX,
         required=False,
         help_text="Stop training if no AUC improvement is seen in this many consecutive iterations.",
     )
@@ -864,6 +1025,12 @@ class AutoresearchPipelineSerializer(DataclassSerializer):
             "effective_agent_reasoning_effort",
             "training_phase",
             "next_research_at",
+            "research_backoff_failed_runs",
+            "research_mode",
+            "research_mode_source",
+            "research_mode_reason",
+            "research_mode_changed_at",
+            "not_promoted_reason",
             "success_auc",
             "plateau_iterations",
             "output_person_property",
@@ -987,6 +1154,17 @@ class AutoresearchPipelineCreateSerializer(DataclassSerializer):
             "autoresearch default, medium. Higher effort costs more per training run."
         ),
     )
+    research_mode = serializers.ChoiceField(
+        choices=RESEARCH_MODE_CHOICES,
+        required=False,
+        help_text=(
+            "Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs "
+            "a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration "
+            "per run) or 'needs_attention' (no scheduled research until a person changes it). "
+            "'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by "
+            "PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run."
+        ),
+    )
     success_auc = serializers.FloatField(
         required=False,
         allow_null=True,
@@ -997,7 +1175,7 @@ class AutoresearchPipelineCreateSerializer(DataclassSerializer):
     plateau_iterations = serializers.IntegerField(
         required=False,
         min_value=1,
-        max_value=2147483647,
+        max_value=INTEGER_FIELD_MAX,
         help_text="Stop training if no improvement in this many consecutive iterations (at least 1). Default: 10.",
     )
     output_person_property = serializers.CharField(
@@ -1038,6 +1216,7 @@ class AutoresearchPipelineCreateSerializer(DataclassSerializer):
             "research_interval_days",
             "agent_model",
             "agent_reasoning_effort",
+            "research_mode",
             "success_auc",
             "plateau_iterations",
             "output_person_property",
@@ -1051,6 +1230,16 @@ class AutoresearchPipelineCreateSerializer(DataclassSerializer):
     @property
     def _pipeline_id(self) -> Any:
         return self.context.get("pipeline_id")
+
+    def validate_research_mode(self, value: str) -> str:
+        if self._pipeline_id is None:
+            raise serializers.ValidationError("Set the research mode on an existing pipeline. A new pipeline searches.")
+        if value == api.RESEARCH_MODE_NOT_SETTABLE_BY_PERSON:
+            raise serializers.ValidationError(
+                "Only the agent's verdict, checked against realized results, can set waiting_for_outcomes. "
+                "Choose search, refresh or needs_attention."
+            )
+        return value
 
     def validate_output_person_property(self, value: str) -> str:
         if value and not _OUTPUT_PERSON_PROPERTY_RE.fullmatch(value):
@@ -1139,11 +1328,17 @@ class AutoresearchPipelineCreateSerializer(DataclassSerializer):
         is_update = self._pipeline_id is not None
         target_supplied = self._supplied(data, "target_event") or self._supplied(data, "target_definition")
         if not is_update or target_supplied:
+            stored_target = (
+                api.get_pipeline_definition(team.pk, self._pipeline_id).target_definition
+                if self._pipeline_id is not None
+                else None
+            )
             target_event, target_definition = resolve_target(
                 team=team,
                 target_event=self._value(data, "target_event", ""),
                 target_definition=self._value(data, "target_definition"),
                 request=self.context.get("request"),
+                stored_action_id=(stored_target or {}).get("action_id"),
             )
             updates["target_event"] = target_event
             updates["target_definition"] = target_definition
@@ -1308,7 +1503,18 @@ class TrainingRunSummarySerializer(serializers.Serializer):
     horizon_days = serializers.IntegerField(help_text="Prediction horizon, in days.")
     best_holdout_score = serializers.FloatField(allow_null=True, help_text="Best holdout AUC achieved in the run.")
     champion_promoted = serializers.BooleanField(
-        help_text="Whether this run's best model was promoted to champion (vs kept as challenger)."
+        help_text=(
+            "Whether this run found a better model and promoted it to champion. False when the run only "
+            "refreshed the champion or kept it."
+        )
+    )
+    champion_refreshed = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Whether this run made the champion's own recipe, refit on this run's data, the new champion, "
+            "because no candidate beat it by the promotion margin."
+        ),
     )
     champion_model_class = serializers.CharField(allow_blank=True, help_text="Model class of the run's best model.")
     kept_ladder = TrainingRunSummaryLadderItemSerializer(
@@ -1338,7 +1544,9 @@ class IterationTrailSerializer(DataclassSerializer):
     """Compact, read-only view of one iteration for the cross-run history feed and the Training tab."""
 
     iteration_number = serializers.IntegerField(
-        min_value=-2147483648, max_value=2147483647, help_text="Order of this attempt within its run (0-based)."
+        min_value=INTEGER_FIELD_MIN,
+        max_value=INTEGER_FIELD_MAX,
+        help_text="Order of this attempt within its run (0-based).",
     )
     status = serializers.ChoiceField(
         choices=ITERATION_STATUS_CHOICES,
@@ -1395,6 +1603,40 @@ class IterationTrailWithRecipeSerializer(IterationTrailSerializer):
         fields = [*IterationTrailSerializer.Meta.fields, "recipe_snapshot"]
 
 
+@extend_schema_serializer(component_name="AutoresearchResearchEvidence")
+class ResearchEvidenceSerializer(DataclassSerializer):
+    """Facts the backend computed from its own rows when the run completed, to check the agent's verdict against."""
+
+    research_runs_since_gain = serializers.IntegerField(
+        help_text=(
+            "Completed research runs since the last run that promoted a model that beat the champion, this run "
+            "included. A run that only refreshed the champion is not a gain. Rescue runs do not count."
+        )
+    )
+    champion_validated_dates = serializers.IntegerField(
+        help_text="Prediction dates with a realized result for the champion after this run."
+    )
+    first_outcome_due = serializers.DateField(
+        allow_null=True,
+        help_text=(
+            "UTC date on which the champion's first prediction date matures and can be checked against real "
+            "outcomes. Null once the champion has a validated date."
+        ),
+    )
+    consecutive_failed_runs = serializers.IntegerField(
+        help_text="Failed research runs in a row just before this run. Rescue runs do not count."
+    )
+
+    class Meta:
+        dataclass = ResearchEvidence
+        fields = [
+            "research_runs_since_gain",
+            "champion_validated_dates",
+            "first_outcome_due",
+            "consecutive_failed_runs",
+        ]
+
+
 @extend_schema_serializer(component_name="AutoresearchTrainingRun")
 class AutoresearchTrainingRunSerializer(DataclassSerializer):
     id = serializers.UUIDField(read_only=True, help_text="Unique UUID of this training run.")
@@ -1423,7 +1665,8 @@ class AutoresearchTrainingRunSerializer(DataclassSerializer):
         allow_null=True,
         help_text=(
             "Why the run started: explore (the first burst of daily runs), scheduled (the research interval), "
-            "rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs."
+            "refresh (the pipeline's research mode is refresh, so the run only refits the champion), rescue (the "
+            "champion cannot score) or manual (a person or an agent asked). Null for older runs."
         ),
     )
     agent_runtime_adapter = serializers.CharField(
@@ -1447,8 +1690,8 @@ class AutoresearchTrainingRunSerializer(DataclassSerializer):
         help_text="Reasoning effort the training agent ran at. Null for older runs, runs with no task, and models with no effort setting.",
     )
     iteration_budget = serializers.IntegerField(
-        min_value=-2147483648,
-        max_value=2147483647,
+        min_value=INTEGER_FIELD_MIN,
+        max_value=INTEGER_FIELD_MAX,
         required=False,
         help_text="Maximum iterations allowed for this run.",
     )
@@ -1478,6 +1721,44 @@ class AutoresearchTrainingRunSerializer(DataclassSerializer):
         read_only=True,
         allow_null=True,
         help_text="Short plain-language next steps for people, at most 5. Null if not written.",
+    )
+    verdict = serializers.ChoiceField(
+        choices=TRAINING_RUN_VERDICT_CHOICES,
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "The training agent's advice on what the pipeline's research should do next: continue, refresh_only, "
+            "wait_for_outcomes or needs_attention. Advice: completion applies it to the pipeline's research mode "
+            "only when the backend's evidence supports it (see verdict_applied). Null when the agent gave none."
+        ),
+    )
+    verdict_reason = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text="The agent's short reason for its verdict. Null when the agent gave none.",
+    )
+    verdict_next_run_in_days = serializers.IntegerField(
+        read_only=True,
+        allow_null=True,
+        help_text="Days until the next research run, as the agent suggested it. Advice only. Null when not given.",
+    )
+    verdict_applied = serializers.BooleanField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Whether completion applied the verdict to the pipeline's research mode. False when the run was "
+            "started by hand or by an external agent (advice only), when a person set the mode, or when the "
+            "backend's evidence did not support the verdict. Null when the run has no verdict, or completed "
+            "before verdicts were applied."
+        ),
+    )
+    research_evidence = ResearchEvidenceSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Facts the backend computed about the pipeline's research when this run completed. Null until the run "
+            "completes, and for runs completed before the evidence existed or whose evidence could not be computed."
+        ),
     )
     iterations = IterationTrailSerializer(
         many=True,
@@ -1515,6 +1796,11 @@ class AutoresearchTrainingRunSerializer(DataclassSerializer):
             "reader_summary",
             "headline",
             "next_steps",
+            "verdict",
+            "verdict_reason",
+            "verdict_next_run_in_days",
+            "verdict_applied",
+            "research_evidence",
             "iterations",
             "error",
             "started_at",
@@ -1529,8 +1815,8 @@ class AutoresearchIterationSerializer(DataclassSerializer):
     pipeline = serializers.UUIDField()
     training_run = serializers.UUIDField()
     iteration_number = serializers.IntegerField(
-        min_value=-2147483648,
-        max_value=2147483647,
+        min_value=INTEGER_FIELD_MIN,
+        max_value=INTEGER_FIELD_MAX,
     )
     recipe_hash = serializers.CharField(max_length=64)
     recipe_snapshot = IterationRecipeField(
@@ -1559,6 +1845,11 @@ class AutoresearchIterationSerializer(DataclassSerializer):
         allow_null=True,
         help_text="UUID of the steering suggestion this iteration was spawned from, if any.",
     )
+    baseline_of_model = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        help_text="UUID of the champion whose unchanged recipe this iteration refits on the run's data, if any.",
+    )
     created_at = serializers.DateTimeField(read_only=True)
 
     class Meta:
@@ -1579,6 +1870,7 @@ class AutoresearchIterationSerializer(DataclassSerializer):
             "headline",
             "agent_confidence",
             "parent_suggestion",
+            "baseline_of_model",
             "created_at",
         ]
 
@@ -1604,6 +1896,21 @@ class TrainingRunHistoryEntrySerializer(serializers.Serializer):
     summary = TrainingRunSummarySerializer(
         allow_null=True,
         help_text="Distilled tier-1 summary of this run — read this first to orient. Null for older runs without one.",
+    )
+    verdict = serializers.ChoiceField(
+        choices=TRAINING_RUN_VERDICT_CHOICES,
+        allow_null=True,
+        help_text=(
+            "The verdict this run's agent gave on what research should do next: continue, refresh_only, "
+            "wait_for_outcomes or needs_attention. Null when it gave none."
+        ),
+    )
+    verdict_reason = serializers.CharField(
+        allow_null=True, help_text="Why this run's agent chose its verdict. Null when it gave none."
+    )
+    verdict_next_run_in_days = serializers.IntegerField(
+        allow_null=True,
+        help_text="Days until the next research run, as this run's agent suggested it. Null when not given.",
     )
     iterations = IterationTrailWithRecipeSerializer(
         many=True,
@@ -1861,8 +2168,8 @@ class AutoresearchRunSerializer(DataclassSerializer):
         help_text="Run status: pending, running, completed, or failed.",
     )
     rows_scored = serializers.IntegerField(
-        min_value=-2147483648,
-        max_value=2147483647,
+        min_value=INTEGER_FIELD_MIN,
+        max_value=INTEGER_FIELD_MAX,
         required=False,
         allow_null=True,
         help_text="Number of users scored in this inference run.",
@@ -2011,15 +2318,171 @@ class ValidatePipelineResponseSerializer(serializers.Serializer):
             "is passed through; any other failure is a generic message and the detail is logged."
         ),
     )
+    error_code = serializers.ChoiceField(
+        choices=VALIDATION_ERROR_CODE_CHOICES,
+        allow_null=True,
+        help_text=(
+            "Why validation did not run, or null when it did. 'invalid_definition': a query error in the "
+            "definition, so fix it before retrying. 'too_expensive': the counts ran out of time or memory on this "
+            "project's data, so a retry fails the same way; narrow the population, for example to people who "
+            "performed a specific event, or shorten training_lookback_days. 'unavailable': anything else, worth "
+            "a retry."
+        ),
+    )
 
 
 class StartTrainingRequestSerializer(serializers.Serializer):
     iteration_budget = serializers.IntegerField(
         required=False,
         min_value=1,
-        max_value=500,
-        help_text="Iterations for this training run. Defaults to the pipeline's iterations_per_run.",
+        max_value=50,
+        help_text=(
+            "Iterations for this training run. Defaults to the pipeline's iterations_per_run. "
+            "The project's iteration limit per run can lower it."
+        ),
     )
+
+
+class TrainingRunCapReachedSerializer(serializers.Serializer):
+    detail = serializers.CharField(help_text="Why the run did not start.")
+    used = serializers.IntegerField(
+        help_text="Sandbox training runs the project started that count against its daily limit, across all its pipelines."
+    )
+    limit = serializers.IntegerField(help_text="The project's daily limit of sandbox training runs.")
+    next_slot_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text="When the next training run can start. Null when training runs are turned off for the project.",
+    )
+
+
+class TrainingBudgetReachedSerializer(serializers.Serializer):
+    detail = serializers.CharField(help_text="Why the run did not start.")
+    code = serializers.CharField(
+        help_text="Always 'training_budget_reached'. Tells this refusal apart from the daily limit, which has no code."
+    )
+    spent_usd = serializers.FloatField(
+        help_text=(
+            "Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar "
+            "month, across all its pipelines. A run whose cost is not recorded yet counts as 0."
+        )
+    )
+    limit_usd = serializers.IntegerField(
+        help_text="The project's monthly training budget, in whole US dollars. 0 means training is turned off."
+    )
+    resets_at = serializers.DateTimeField(help_text="When the budget resets: the start of the next UTC calendar month.")
+
+
+START_TRAINING_REFUSED_SERIALIZER = PolymorphicProxySerializer(
+    component_name="StartTrainingRefused",
+    serializers=[TrainingRunCapReachedSerializer, TrainingBudgetReachedSerializer],
+    resource_type_field_name=None,
+)
+
+
+def _limit_source_field(limit: str) -> serializers.ChoiceField:
+    return serializers.ChoiceField(
+        choices=LIMIT_SOURCE_CHOICES,
+        help_text=(
+            f"Where {limit} comes from. project: an override for this project. default: the fleet-wide default. "
+            "code: the built-in default, because no override is set or no override was readable. "
+            "project_setting: the training spend cap this project chose, below the staff ceiling."
+        ),
+    )
+
+
+class ProjectLimitsSerializer(DataclassSerializer):
+    max_training_runs_per_day = serializers.IntegerField(
+        help_text="The project's daily limit of sandbox training runs, across all its pipelines. 0 means training is turned off."
+    )
+    training_runs_used = serializers.IntegerField(
+        help_text="Sandbox training runs the project started that count against its daily limit, across all its pipelines."
+    )
+    next_slot_at = serializers.DateTimeField(
+        allow_null=True,
+        help_text=(
+            "When the next training run can start, while the project is at its daily limit. "
+            "Null while a run can start now, and when training is turned off."
+        ),
+    )
+    max_iterations_per_run = serializers.IntegerField(
+        help_text="Most experiments any one training run gets. A pipeline's iterations_per_run above this is lowered to it."
+    )
+    max_live_pipelines = serializers.IntegerField(
+        help_text=(
+            "Most pipelines the project may have live (bootstrapping, running or converged, or a draft with an open "
+            "training run, which goes live when the run promotes). Starting a draft's first training run or "
+            "resuming a paused pipeline is refused at this limit."
+        )
+    )
+    live_pipelines = serializers.IntegerField(
+        help_text=("Pipelines that count against max_live_pipelines now. Can exceed it if the limit was lowered.")
+    )
+    max_training_spend_usd_per_month = serializers.IntegerField(
+        help_text=(
+            "The project's monthly training budget, in whole US dollars. A training run is refused once "
+            "training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off."
+        )
+    )
+    training_spend_ceiling_usd_per_month = serializers.IntegerField(
+        help_text=(
+            "The most the project can set max_training_spend_usd_per_month to, in whole US dollars. "
+            "Only staff can change it."
+        )
+    )
+    training_spend_usd = serializers.FloatField(
+        help_text=(
+            "Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar "
+            "month, a run in progress included. A run whose cost is not recorded yet counts as 0."
+        )
+    )
+    training_spend_resets_at = serializers.DateTimeField(
+        help_text="When training_spend_usd resets to 0: the start of the next UTC calendar month."
+    )
+    max_training_runs_per_day_source = _limit_source_field("max_training_runs_per_day")
+    max_iterations_per_run_source = _limit_source_field("max_iterations_per_run")
+    max_live_pipelines_source = _limit_source_field("max_live_pipelines")
+    max_training_spend_usd_per_month_source = _limit_source_field("max_training_spend_usd_per_month")
+
+    class Meta:
+        dataclass = ProjectLimits
+        fields = [
+            "max_training_runs_per_day",
+            "training_runs_used",
+            "next_slot_at",
+            "max_iterations_per_run",
+            "max_live_pipelines",
+            "live_pipelines",
+            "max_training_spend_usd_per_month",
+            "training_spend_ceiling_usd_per_month",
+            "training_spend_usd",
+            "training_spend_resets_at",
+            "max_training_runs_per_day_source",
+            "max_iterations_per_run_source",
+            "max_live_pipelines_source",
+            "max_training_spend_usd_per_month_source",
+        ]
+
+
+class ProjectLimitsUpdateSerializer(serializers.Serializer):
+    max_training_spend_usd_per_month = serializers.IntegerField(
+        min_value=0,
+        allow_null=True,
+        help_text=(
+            "The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: "
+            "at the budget a new training run is refused, a run in progress finishes, and scoring continues. "
+            "Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. "
+            "Null clears the project's budget, so the ceiling applies."
+        ),
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        # The other limits are staff-only, so naming one is refused rather than silently ignored.
+        staff_only = sorted(set(self.initial_data) - set(self.fields))
+        if staff_only:
+            raise serializers.ValidationError(
+                dict.fromkeys(staff_only, "Only staff can change this limit. Contact support to change it.")
+            )
+        return attrs
 
 
 # ── Agent-recorded training serializers ────────────────────────────────────
@@ -2041,7 +2504,7 @@ class RecordIterationSerializer(serializers.Serializer):
 
     iteration_number = serializers.IntegerField(
         min_value=0,
-        max_value=2147483647,
+        max_value=INTEGER_FIELD_MAX,
         help_text="Zero-based index of this iteration within the run. Re-sending the same number updates that iteration (idempotent).",
     )
     recipe_snapshot = IterationRecipeField(
@@ -2108,6 +2571,16 @@ class RecordIterationSerializer(serializers.Serializer):
             "UUID of the steering suggestion this iteration was spawned from, if any. Set it whenever the "
             "iteration acts on a pending suggestion — it links the iteration back to the suggestion for "
             "attribution and advances the suggestion to 'acted_on'."
+        ),
+    )
+    baseline_of_model = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this "
+            "run's materialization. Completion compares every other iteration with this iteration's holdout_score "
+            "instead of the champion's stored score. Only the current champion is accepted, and only one "
+            "iteration per run. Omit it on every other iteration."
         ),
     )
 
@@ -2212,6 +2685,30 @@ class CompleteTrainingRunSerializer(serializers.Serializer):
         help_text=(
             "Short id of the report notebook you built for this run. Stored in the run summary only if the "
             "notebook exists in this project; an unknown id is dropped and does not fail the completion."
+        ),
+    )
+    verdict = VerdictField(
+        help_text=(
+            "Your advice on what this pipeline's research should do next: 'continue' (the search still finds "
+            "gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with "
+            "retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or "
+            "'needs_attention' (the data or the definition has a problem that training cannot fix). The backend "
+            "checks it against its own data and sets the pipeline's research mode only when the data supports it, "
+            "and never on a run started by hand or by an external agent. An unknown value is dropped and does not "
+            "fail the completion."
+        ),
+    )
+    verdict_reason = VerdictReasonField(
+        help_text=(
+            f"One or two plain sentences on why you chose the verdict, at most {VERDICT_REASON_MAX_LENGTH} "
+            "characters. Longer text is cut, not rejected. Ignored without a verdict."
+        ),
+    )
+    verdict_next_run_in_days = VerdictNextRunInDaysField(
+        help_text=(
+            "Optional: in how many days the next research run is worth starting. A suggestion the backend "
+            f"clamps; a value below 1 is dropped and one above {VERDICT_NEXT_RUN_IN_DAYS_MAX} is cut. "
+            "Ignored without a verdict."
         ),
     )
 

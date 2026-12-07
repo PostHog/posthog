@@ -3,8 +3,9 @@ import { createHash, createPrivateKey, X509Certificate } from 'node:crypto'
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { basename, dirname, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { parseArgs } from 'node:util'
+import { isDeepStrictEqual, parseArgs } from 'node:util'
 
 import {
     compareVersions,
@@ -18,6 +19,7 @@ import {
     validateRequest,
     validateUpdates,
 } from './policy.mjs'
+import { receiptAssetName, renderReleaseNotes } from './receipt.mjs'
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const repoRoot = resolve(appRoot, '../..')
@@ -25,6 +27,7 @@ const requestRoot = join(appRoot, 'releases/requests')
 const config = JSON.parse(readFileSync(join(appRoot, 'releases/config.json'), 'utf8'))
 const repo = 'PostHog/posthog'
 const pointerRef = 'tags/mobile-production'
+let releaseInventory
 
 function run(command, args, options = {}) {
     return (
@@ -42,12 +45,18 @@ function git(...args) {
     return run('git', args, { cwd: repoRoot })
 }
 
-function api(path, data, method = data ? 'POST' : 'GET') {
+function api(path, data, method = data ? 'POST' : 'GET', token) {
     const args = ['api', `repos/${repo}/${path}`, '--method', method]
     if (data) {
         args.push('--input', '-')
     }
-    return JSON.parse(run('gh', args, { input: data ? JSON.stringify(data) : undefined, stdio: 'pipe' }) || 'null')
+    return JSON.parse(
+        run('gh', args, {
+            input: data ? JSON.stringify(data) : undefined,
+            stdio: 'pipe',
+            ...(token ? { env: { ...process.env, GH_TOKEN: token } } : {}),
+        }) || 'null'
+    )
 }
 
 function optionalApi(path) {
@@ -213,27 +222,54 @@ async function nativeFingerprints(expoRequire) {
     return fingerprints
 }
 
-async function loadProductionEnvironment() {
+async function fetchProductionEnvironment() {
     const fields = 'name type visibility value valueWithFileContent: value(includeFileContent: true)'
-    const response = await fetch('https://api.expo.dev/graphql', {
+    const options = {
         method: 'POST',
         headers: { Authorization: `Bearer ${process.env.EXPO_TOKEN}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
             query: `query MobileNativeEnvironment($appId: String!, $environment: EnvironmentVariableEnvironment) { app { byId(appId: $appId) { environmentVariablesIncludingSensitive(environment: $environment) { ${fields} } ownerAccount { environmentVariablesIncludingSensitive(environment: $environment) { ${fields} linkedEnvironments(appId: $appId) } } } } }`,
             variables: { appId: config.projectId, environment: 'production' },
         }),
-        signal: AbortSignal.timeout(30000),
-    })
-    const payload = await response.json()
+    }
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        let failure = 'network failure'
+        let retryable = true
+        try {
+            const response = await fetch('https://api.expo.dev/graphql', {
+                ...options,
+                signal: AbortSignal.timeout(30000),
+            })
+            if (response.ok) {
+                return await response.json()
+            }
+            failure = `HTTP ${response.status}`
+            retryable = [408, 429, 500, 502, 503, 504].includes(response.status)
+            await response.body?.cancel()
+        } catch (error) {
+            if (error instanceof SyntaxError) {
+                failure = 'invalid JSON response'
+                retryable = false
+            }
+        }
+        if (!retryable || attempt === 3) {
+            throw new Error(`Cannot read the EAS production environment after ${attempt} attempt(s): ${failure}`)
+        }
+        console.error(`EAS production environment read failed (${failure}); retrying (${attempt}/3)`)
+        await delay(attempt * 1000)
+    }
+}
+
+async function loadProductionEnvironment() {
+    const payload = await fetchProductionEnvironment()
     const app = payload.data?.app?.byId
     if (
-        !response.ok ||
         payload.errors ||
         !app ||
         !Array.isArray(app.environmentVariablesIncludingSensitive) ||
         !Array.isArray(app.ownerAccount?.environmentVariablesIncludingSensitive)
     ) {
-        throw new Error('Cannot audit the EAS production environment; no release was claimed')
+        throw new Error('Cannot audit the EAS production environment; publication stopped')
     }
     const shared = app.ownerAccount.environmentVariablesIncludingSensitive.filter((variable) =>
         variable.linkedEnvironments?.includes('production')
@@ -295,9 +331,78 @@ function releaseTag(id) {
     return `mobile-release/${id}`
 }
 
+function releaseTagCommit(id) {
+    const ref = optionalApi(`git/ref/tags/${releaseTag(id)}`)
+    if (!ref) {
+        return null
+    }
+    let target = ref.object
+    while (target.type === 'tag') {
+        target = api(`git/tags/${target.sha}`).object
+    }
+    if (target.type !== 'commit') {
+        throw new Error('The mobile release tag must point to a commit')
+    }
+    return target.sha
+}
+
+function assertReleaseTag(id, commit) {
+    if (releaseTagCommit(id) !== commit) {
+        throw new Error('The mobile release tag does not match the tested commit')
+    }
+}
+
+function downloadReceipt(id) {
+    return JSON.parse(
+        run('gh', [
+            'release',
+            'download',
+            releaseTag(id),
+            '--repo',
+            repo,
+            '--pattern',
+            receiptAssetName,
+            '--output',
+            '-',
+        ])
+    )
+}
+
 function releaseReceipt(id) {
-    const release = optionalApi(`releases/tags/${encodeURIComponent(releaseTag(id))}`)
-    return release ? { release, receipt: JSON.parse(release.body) } : null
+    if (!releaseInventory) {
+        const inventory = []
+        for (let page = 1; ; page++) {
+            const releases = api(`releases?per_page=100&page=${page}`)
+            inventory.push(...releases.filter(({ tag_name }) => tag_name.startsWith('mobile-release/')))
+            if (releases.length < 100) {
+                break
+            }
+        }
+        releaseInventory = [...new Map(inventory.map((release) => [release.id, release])).values()]
+    }
+    const matches = releaseInventory.filter(({ tag_name }) => tag_name === releaseTag(id))
+    if (matches.length > 1) {
+        throw new Error(
+            `Multiple GitHub receipts for ${id}; reconcile release IDs ${matches.map(({ id }) => id).join(', ')} before retrying`
+        )
+    }
+    const [release] = matches
+    if (!release) {
+        return null
+    }
+    const attached = !release.draft && release.assets?.some(({ name }) => name === receiptAssetName)
+    return { release, receipt: attached ? downloadReceipt(id) : JSON.parse(release.body) }
+}
+
+function isAbandonedNativeClaim({ release, receipt }, request) {
+    return (
+        release.draft === true &&
+        !release.assets?.length &&
+        request.kind === 'native' &&
+        receipt.state === 'abandoned' &&
+        isDeepStrictEqual(receipt.request, request) &&
+        !('staged' in receipt || 'stagingDeployment' in receipt || 'result' in receipt)
+    )
 }
 
 function productionState() {
@@ -344,7 +449,7 @@ function advancePointer(receipt) {
 }
 
 function saveReceipt(receipt) {
-    const output = join(process.env.RUNNER_TEMP, 'mobile-release-receipt.json')
+    const output = join(process.env.RUNNER_TEMP, receiptAssetName)
     writeFileSync(output, `${JSON.stringify(receipt, null, 2)}\n`)
     return output
 }
@@ -353,15 +458,53 @@ function deploymentStatus(id, state) {
     api(`deployments/${id}/statuses`, { state, log_url: process.env.MOBILE_RELEASE_RUN_URL, auto_inactive: false })
 }
 
-async function publish() {
+function hostedRequest() {
     assertHosted()
-    checkRequests()
     const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'))
     const requestPath = plan(event.before, process.env.GITHUB_SHA)
     if (!requestPath) {
         throw new Error('The triggering push did not add a release request')
     }
-    const request = readRequest(join(repoRoot, requestPath))
+    return readRequest(join(repoRoot, requestPath))
+}
+
+function reportPublication(request, commit) {
+    appendFileSync(
+        process.env.GITHUB_STEP_SUMMARY,
+        `Published mobile ${request.kind} request **${request.id}** from \`${commit}\`. [Receipt](https://github.com/${repo}/releases/tag/${releaseTag(request.id)})\n`
+    )
+}
+
+function finalize() {
+    const request = hostedRequest()
+    const commit = process.env.GITHUB_SHA
+    const existing = releaseReceipt(request.id)
+    if (
+        !existing ||
+        existing.release.draft ||
+        existing.receipt.state !== 'complete' ||
+        existing.receipt.commit !== commit ||
+        !isDeepStrictEqual(existing.receipt.request, request)
+    ) {
+        throw new Error('Finalization requires a completed GitHub release for the exact request and commit')
+    }
+    finalizeReceipt(request, existing.receipt)
+}
+
+function finalizeReceipt(request, receipt) {
+    assertReleaseTag(request.id, receipt.commit)
+    const current = productionState()
+    if (!current || current.request.id === request.previousRelease || current.request.id === request.id) {
+        advancePointer(receipt)
+    }
+    reportPublication(request, receipt.commit)
+}
+
+async function publish(deferFinalization) {
+    const claimToken = process.env.MOBILE_RELEASE_CLAIM_TOKEN
+    delete process.env.MOBILE_RELEASE_CLAIM_TOKEN
+    const request = hostedRequest()
+    checkRequests()
     const commit = process.env.GITHUB_SHA
     const existing = releaseReceipt(request.id)
     if (
@@ -369,9 +512,8 @@ async function publish() {
         existing.receipt.commit === commit &&
         JSON.stringify(existing.receipt.request) === JSON.stringify(request)
     ) {
-        const current = productionState()
-        if (!current || current.request.id === request.previousRelease || current.request.id === request.id) {
-            advancePointer(existing.receipt)
+        if (!deferFinalization) {
+            finalizeReceipt(request, existing.receipt)
         }
         saveReceipt(existing.receipt)
         console.log('Release already completed; no EAS publication repeated')
@@ -382,14 +524,17 @@ async function publish() {
             'Request already claimed or bound to other source. Reconcile its EAS results before retrying; see RELEASING.md'
         )
     }
+    if (!claimToken) {
+        throw new Error('Creating a mobile release requires the Releaser App token')
+    }
     const previous = productionState()
     for (const name of requestFiles()) {
         const sibling = readRequest(join(requestRoot, name))
-        if (
-            sibling.id !== request.id &&
-            sibling.previousRelease === request.previousRelease &&
-            releaseReceipt(sibling.id)
-        ) {
+        if (sibling.id === request.id || sibling.previousRelease !== request.previousRelease) {
+            continue
+        }
+        const claimed = releaseReceipt(sibling.id)
+        if (claimed && !isAbandonedNativeClaim(claimed, sibling)) {
             throw new Error(
                 'Another request sharing this predecessor already has a release receipt. Reconcile its EAS results or repair the production pointer before creating a successor'
             )
@@ -425,35 +570,47 @@ async function publish() {
         eas.build.production.environment !== 'production' ||
         eas.build.production.env.APP_VARIANT !== 'production' ||
         eas.build.production.env.EXPO_PUBLIC_SIGNUP_LINK !== '0' ||
+        !config.ascAppId ||
+        eas.submit.production.ios?.ascAppId !== config.ascAppId ||
         eas.submit.production.android.track !== 'internal'
     ) {
-        throw new Error('Release profiles must target production builds and the Play internal track')
+        throw new Error(
+            'Release profiles must target production builds, the configured App Store Connect app and the Play internal track'
+        )
     }
     const receipt = { schemaVersion: 1, state: 'claimed', request, commit, runUrl: process.env.MOBILE_RELEASE_RUN_URL }
     const message = `mobile-release:${request.id}@${commit}`
     let deployment
+    let releaseId
     try {
         await publishOnce({
             existing: null,
             commit,
             request,
             claim: () => {
-                const path = saveReceipt(receipt)
-                run('gh', [
-                    'release',
-                    'create',
-                    releaseTag(request.id),
-                    '--repo',
-                    repo,
-                    '--target',
-                    commit,
-                    '--draft',
-                    '--prerelease',
-                    '--title',
-                    `Mobile ${request.id}`,
-                    '--notes-file',
-                    path,
-                ])
+                const tag = releaseTag(request.id)
+                const existingCommit = releaseTagCommit(request.id)
+                if (existingCommit === null) {
+                    api('git/refs', { ref: `refs/tags/${tag}`, sha: commit }, 'POST', claimToken)
+                    assertReleaseTag(request.id, commit)
+                } else if (existingCommit !== commit) {
+                    throw new Error('The mobile release tag does not match the tested commit')
+                }
+                saveReceipt(receipt)
+                const release = api(
+                    'releases',
+                    {
+                        tag_name: tag,
+                        target_commitish: commit,
+                        draft: true,
+                        prerelease: true,
+                        name: `Mobile ${request.id}`,
+                        body: JSON.stringify(receipt, null, 2),
+                    },
+                    'POST',
+                    claimToken
+                )
+                releaseId = release.id
             },
             stage: async () => {
                 deployment = api('deployments', {
@@ -515,19 +672,17 @@ async function publish() {
                 }
                 receipt.staged = staged
                 receipt.stagingDeployment = deployment.id
-                run('gh', [
-                    'release',
-                    'edit',
-                    releaseTag(request.id),
-                    '--repo',
-                    repo,
-                    '--notes-file',
-                    saveReceipt(receipt),
-                ])
+                saveReceipt(receipt)
+                api(
+                    `releases/${releaseId}`,
+                    { tag_name: releaseTag(request.id), body: JSON.stringify(receipt, null, 2) },
+                    'PATCH'
+                )
                 deploymentStatus(deployment.id, 'success')
                 return staged
             },
             publish: (staged) => {
+                assertReleaseTag(request.id, commit)
                 if (request.kind === 'native') {
                     for (const build of staged.builds) {
                         run(
@@ -572,25 +727,31 @@ async function publish() {
                     request.kind === 'native'
                         ? { commit, runtimeVersion: request.runtimeVersion, fingerprints, certificateFingerprint }
                         : previous.native
-                run('gh', [
-                    'release',
-                    'edit',
-                    releaseTag(request.id),
-                    '--repo',
-                    repo,
-                    '--draft=false',
-                    '--prerelease',
-                    '--notes-file',
-                    saveReceipt(receipt),
-                ])
-                advancePointer(receipt)
+                const receiptPath = saveReceipt(receipt)
+                run('gh', ['release', 'upload', releaseTag(request.id), receiptPath, '--repo', repo])
+                if (!isDeepStrictEqual(downloadReceipt(request.id), receipt)) {
+                    throw new Error('Uploaded release receipt differs; reconcile the draft before retrying')
+                }
+                assertReleaseTag(request.id, commit)
+                api(
+                    `releases/${releaseId}`,
+                    {
+                        tag_name: releaseTag(request.id),
+                        draft: false,
+                        prerelease: true,
+                        body: renderReleaseNotes(receipt, repo),
+                    },
+                    'PATCH'
+                )
+                if (!deferFinalization) {
+                    advancePointer(receipt)
+                }
                 return receipt
             },
         })
-        appendFileSync(
-            process.env.GITHUB_STEP_SUMMARY,
-            `Published mobile ${request.kind} request **${request.id}** from \`${commit}\`. [Receipt](https://github.com/${repo}/releases/tag/${releaseTag(request.id)})\n`
-        )
+        if (!deferFinalization) {
+            reportPublication(request, commit)
+        }
     } catch (error) {
         if (deployment && !receipt.staged) {
             deploymentStatus(deployment.id, 'failure')
@@ -609,6 +770,7 @@ async function main() {
             initial: { type: 'boolean' },
             base: { type: 'string' },
             head: { type: 'string' },
+            'defer-finalization': { type: 'boolean' },
         },
     })
     const [command, kind] = positionals
@@ -641,7 +803,9 @@ async function main() {
         const { expoRequire } = expoConfig()
         console.log(JSON.stringify(await nativeFingerprints(expoRequire), null, 2))
     } else if (command === 'publish') {
-        await publish()
+        await publish(values['defer-finalization'])
+    } else if (command === 'finalize') {
+        finalize()
     } else {
         throw new Error(
             'Use release:request, release:check, release:fingerprint or release:test. Publishing is hosted by Mobile Release'

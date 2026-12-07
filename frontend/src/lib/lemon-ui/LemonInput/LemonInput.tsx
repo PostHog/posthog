@@ -5,11 +5,12 @@ import clsx from 'clsx'
 import React, { useRef, useState } from 'react'
 
 import { IconEye, IconSearch, IconX } from '@posthog/icons'
-import { Tooltip } from '@posthog/lemon-ui'
 
 import { IconEyeHidden } from 'lib/lemon-ui/icons'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonTag } from 'lib/lemon-ui/LemonTag'
+import { Tooltip } from 'lib/lemon-ui/Tooltip'
+import { isFirefox } from 'lib/utils/dom'
 
 import { RawInputAutosize } from './RawInputAutosize'
 
@@ -298,6 +299,14 @@ export const LemonInput = React.forwardRef<HTMLDivElement, LemonInputProps>(func
                         setFocused(false)
                         setNumberDraftEmpty(false)
                         onBlur?.(event)
+                    }}
+                    onWheel={(event) => {
+                        // Chrome steps a focused number input on wheel instead of scrolling the page.
+                        // Blurring first lets the page scroll and leaves the typed value alone. Firefox
+                        // scrolls by default, so keep focus there and leave an unfinished edit alone.
+                        if (type === 'number' && !isFirefox() && document.activeElement === event.currentTarget) {
+                            event.currentTarget.blur()
+                        }
                     }}
                     onKeyDown={(event) => {
                         if (stopPropagation) {

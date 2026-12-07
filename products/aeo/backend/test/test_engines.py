@@ -1,16 +1,23 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from unittest.mock import MagicMock, patch
 
 import requests
+import structlog.testing
 from parameterized import parameterized
 
 from products.aeo.backend.engines import (
+    ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
+    ENGINE_SPECS,
+    ENGINE_SPECS_BY_ID,
     GATEWAY_MAX_ATTEMPTS,
+    MAX_WEB_SEARCHES_PER_PROMPT,
     OPENAI_MAX_OUTPUT_TOKENS,
+    AICreditsExhausted,
     CitationCheck,
     ClaudeWebSearchEngine,
     OpenAIWebSearchEngine,
@@ -21,7 +28,6 @@ from products.aeo.backend.engines import (
     is_target_url,
     openai_response_error,
     parse_anthropic_citations,
-    parse_exa_citations,
     parse_openai_responses_citations,
     target_position,
     top_domains,
@@ -106,15 +112,7 @@ OPENAI_RESPONSES_BODY = {
     ],
 }
 
-EXA_BODY = {
-    "answer": "PostHog is one option.",
-    "citations": [
-        {"id": "https://example.com/a", "url": "https://example.com/a", "title": "A", "publishedDate": "2026-01-01"},
-        {"id": "https://docs.posthog.com/x", "url": "https://docs.posthog.com/x", "title": "X"},
-    ],
-    "costDollars": {"total": 0.005},
-    "requestId": "req_1",
-}
+GATEWAY_CONFIG = SimpleNamespace(url="https://gw.test/v1", api_key="k")
 
 
 def test_parse_anthropic_citations() -> None:
@@ -138,6 +136,59 @@ def test_parse_openai_responses_citations() -> None:
     assert parsed.answer_text == "Several tools offer feature flags."
     assert parsed.cited_urls == ["https://posthog.com/feature-flags", "https://example.com/flags"]
     assert parsed.search_queries == ["feature flag tools comparison"]
+
+
+@parameterized.expand(
+    [
+        (
+            "queries_list",
+            {"type": "search", "queries": ["flags pricing", "flags open source"]},
+            ["flags pricing", "flags open source"],
+        ),
+        ("single_query", {"type": "search", "query": "flags pricing"}, ["flags pricing"]),
+        ("empty_list_falls_back", {"type": "search", "queries": [], "query": "flags pricing"}, ["flags pricing"]),
+        ("open_page", {"type": "open_page", "url": "https://example.com/flags"}, []),
+    ]
+)
+def test_parse_openai_responses_search_queries(_name: str, action: dict[str, Any], expected: list[str]) -> None:
+    body = {"output": [{"type": "web_search_call", "id": "ws_1", "status": "completed", "action": action}]}
+
+    assert parse_openai_responses_citations(body).search_queries == expected
+
+
+@parameterized.expand(
+    [
+        ("utm_only", "https://example.com/flags?utm_source=openai", "https://example.com/flags"),
+        ("utm_and_others", "https://example.com/a?id=7&utm_source=openai#top", "https://example.com/a?id=7#top"),
+        ("no_utm", "https://example.com/a?id=7&page=2", "https://example.com/a?id=7&page=2"),
+        (
+            "encoded_param_kept_as_is",
+            "https://example.com/s?q=feature%20flags&utm_source=openai",
+            "https://example.com/s?q=feature%20flags",
+        ),
+        ("malformed_url", "https://[invalid/path", "https://[invalid/path"),
+    ]
+)
+def test_parse_openai_responses_citations_drop_utm_params(_name: str, cited: str, expected: str) -> None:
+    body = {
+        "output": [
+            {
+                "type": "message",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "Answer.",
+                        "annotations": [
+                            {"type": "url_citation", "url": cited},
+                            {"type": "url_citation", "url": expected},
+                        ],
+                    }
+                ],
+            }
+        ]
+    }
+
+    assert parse_openai_responses_citations(body).cited_urls == [expected]
 
 
 OPENAI_INCOMPLETE_BODY = {
@@ -227,34 +278,188 @@ def test_openai_engine_run_wires_response_error(_name: str, body: dict, expected
         assert check.cited_urls  # completed body carries citations
 
 
-def test_claude_engine_calls_web_search_directly() -> None:
-    captured: dict = {}
+# OpenAI's deprecations page lists these as shut down or shutting down: https://developers.openai.com/api/docs/deprecations
+RETIRED_OPENAI_MODELS = {
+    "gpt-4o-search-preview",
+    "gpt-4o-mini-search-preview",
+    "o4-mini",
+    "o3",
+    "o3-pro",
+    "gpt-5",
+    "gpt-5-2025-08-07",
+    "gpt-5-mini",
+    "gpt-5-nano",
+    "gpt-5-pro",
+}
 
-    def fake_post(_session, _url, _headers, payload, **_kwargs):
-        captured["payload"] = payload
-        return ANTHROPIC_BODY
+
+def _search_calls(*statuses: str) -> list[dict[str, Any]]:
+    return [
+        {"type": "web_search_call", "id": f"ws_{i}", "status": status, "action": {"type": "search", "queries": ["q"]}}
+        for i, status in enumerate(statuses)
+    ]
+
+
+@parameterized.expand(
+    [
+        ("at_the_cap", _search_calls("completed", "completed", "completed"), None, 3, False),
+        ("over_the_cap", _search_calls(*["completed"] * 5), None, 5, True),
+        # max_tool_calls leaves the search it stopped as an item with status `searching`, which OpenAI never bills.
+        (
+            "unfinished_searches_not_billed",
+            _search_calls("completed", "completed", "completed", "searching"),
+            None,
+            3,
+            False,
+        ),
+        ("tool_usage_wins_over_items", _search_calls(*["completed"] * 5), 1, 1, False),
+        ("tool_usage_over_the_cap", _search_calls("completed"), 4, 4, True),
+        ("failed_response_keeps_its_searches", _search_calls(*["completed"] * 5), None, 5, True, False),
+    ]
+)
+def test_openai_engine_warns_when_a_response_searches_past_the_cap(
+    _name: str,
+    calls: list[dict[str, Any]],
+    num_requests: int | None,
+    billed: int,
+    warns: bool,
+    answered: bool = True,
+) -> None:
+    body: dict[str, Any] = {"output": calls + (OPENAI_RESPONSES_BODY["output"][1:] if answered else [])}
+    if not answered:
+        body |= {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}
+    if num_requests is not None:
+        body["tool_usage"] = {"web_search": {"num_requests": num_requests}}
+    with (
+        patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY_CONFIG),
+        patch("products.aeo.backend.engines.gateway_post_json", return_value=body),
+        structlog.testing.capture_logs() as logs,
+    ):
+        check = OpenAIWebSearchEngine(model="gpt-6-luna").run("best flags tool", trace_id="t1", custom_properties={})
+
+    assert (check.error is None) == answered
+    assert check.billed_searches == billed
+    warnings = [log for log in logs if log["event"] == "aeo_openai_search_cap_exceeded"]
+    expected = [{"engine": "openai-web-search", "model": "gpt-6-luna", "count": billed, "cap": 3}] if warns else []
+    assert [{k: log[k] for k in ("engine", "model", "count", "cap")} for log in warnings] == expected
+
+
+def test_openai_engine_does_not_default_to_a_retired_model() -> None:
+    with patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=GATEWAY_CONFIG):
+        assert OpenAIWebSearchEngine().model not in RETIRED_OPENAI_MODELS
+
+
+CLAUDE_SEARCH_TOOLS = [
+    {
+        "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
+        "name": "web_search",
+        "max_uses": MAX_WEB_SEARCHES_PER_PROMPT,
+        "allowed_callers": ["direct"],
+    }
+]
+OPENAI_SEARCH_TOOLS = [{"type": "web_search"}]
+
+
+@parameterized.expand(
+    [
+        (
+            "claude_web_search",
+            ClaudeWebSearchEngine,
+            True,
+            ANTHROPIC_BODY,
+            "/messages",
+            CLAUDE_SEARCH_TOOLS,
+            "claude-web-search",
+            None,
+        ),
+        (
+            "openai_web_search",
+            OpenAIWebSearchEngine,
+            True,
+            OPENAI_RESPONSES_BODY,
+            "/responses",
+            OPENAI_SEARCH_TOOLS,
+            "openai-web-search",
+            MAX_WEB_SEARCHES_PER_PROMPT,
+        ),
+        (
+            "openai_no_search",
+            OpenAIWebSearchEngine,
+            False,
+            OPENAI_RESPONSES_BODY,
+            "/responses",
+            None,
+            "openai-no-search",
+            None,
+        ),
+    ]
+)
+def test_gateway_engines_send_the_search_tool_only_with_search(
+    _name: str,
+    engine_class: Any,
+    search: bool,
+    body: dict[str, Any],
+    path: str,
+    expected_tools: list[dict[str, Any]] | None,
+    expected_engine: str,
+    expected_max_tool_calls: int | None,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_post(_session, url, headers, payload, **_kwargs):
+        captured.update(url=url, headers=headers, payload=payload)
+        return body
 
     with (
         patch(
             "products.aeo.backend.engines.resolve_ai_gateway_config",
             return_value=SimpleNamespace(url="https://gw.test/v1", api_key="k"),
         ),
-        patch("products.aeo.backend.engines.ai_gateway_headers", return_value={}),
         patch("products.aeo.backend.engines.gateway_post_json", side_effect=fake_post),
     ):
-        check = ClaudeWebSearchEngine().run("best session replay tool", trace_id="t1", custom_properties={})
+        engine = engine_class() if search else engine_class(search=False)
+        check = engine.run("best session replay tool", trace_id="t1", custom_properties={})
+        web_search_model = engine_class().model
 
-    [tool] = captured["payload"]["tools"]
-    assert tool["allowed_callers"] == ["direct"]
-    assert check.error is None
-    assert check.cited_urls == ["https://posthog.com/session-replay", "https://example.com/reviews"]
+    fields = build_check_fields(
+        check=check,
+        run_id="run-1",
+        prompt_id="prompt-1",
+        prompt_text="best session replay tool",
+        prompt_source="manual",
+        prompt_hash="abc",
+        target_domains=["posthog.com"],
+    )
+    assert (captured["url"], captured["payload"]["model"]) == (f"https://gw.test/v1{path}", web_search_model)
+    assert captured["headers"]["X-PostHog-Product"] == "ai_visibility"
+    assert captured["payload"].get("max_tool_calls") == expected_max_tool_calls
+    assert check.error is None and fields["answer_text"]
+    assert (fields["engine"], fields["mode"]) == (expected_engine, "web_search" if search else "no_search")
+    assert captured["payload"].get("tools") == expected_tools
+    assert fields["cited"] is search
+    assert bool(fields["cited_urls"] and fields["search_queries"]) is search
+    if not search:
+        assert (fields["retrieved_urls"], fields["target_urls"], fields["target_best_position"]) == ([], [], None)
 
 
-def test_parse_exa_citations() -> None:
-    parsed = parse_exa_citations(EXA_BODY)
-    assert parsed.answer_text == "PostHog is one option."
-    assert parsed.cited_urls == ["https://example.com/a", "https://docs.posthog.com/x"]
-    assert parsed.cost_usd == 0.005
+@parameterized.expand(
+    [
+        ("gateway", True, ["claude-web-search", "openai-web-search", "openai-no-search"]),
+        ("no_gateway", False, []),
+    ]
+)
+def test_engine_specs_need_what_they_call(_name: str, gateway: bool, expected: list[str]) -> None:
+    config = SimpleNamespace(url="https://gw.test/v1", api_key="k") if gateway else None
+    with (
+        patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=config),
+    ):
+        configured = [spec.engine for spec in ENGINE_SPECS if spec.is_configured()]
+        built = {spec.engine: spec.build() for spec in ENGINE_SPECS if spec.is_configured()}
+
+    assert configured == expected
+    # The engine id is what the check stores, so the built engine has to carry the spec's id and mode.
+    assert all(engine.name == engine_id for engine_id, engine in built.items())
+    assert all(engine.mode == ENGINE_SPECS_BY_ID[engine_id].mode for engine_id, engine in built.items())
 
 
 def test_is_target_url() -> None:
@@ -292,6 +497,7 @@ def test_build_check_fields_cited() -> None:
         cited_urls=["https://example.com/a", "https://posthog.com/session-replay"],
         retrieved_urls=["https://example.com/a"],
         search_queries=["session replay tools"],
+        billed_searches=2,
         trace_id="trace-1",
     )
     fields = build_check_fields(
@@ -311,6 +517,56 @@ def test_build_check_fields_cited() -> None:
     assert fields["gateway_trace_id"] == "trace-1"
     assert fields["error"] is None
     assert fields["cost_usd"] is None
+    assert fields["billed_searches"] == 2
+
+
+@pytest.mark.parametrize(
+    "answer_text, error, expected",
+    [
+        ("Try Example for funnels.", None, True),
+        ("A counterexample, nothing more.", None, False),
+        ("", None, False),
+        ("", "HTTPError: status=500", None),
+        ("Funnels need event data. " * 1800 + "Try Example for funnels.", None, True),
+    ],
+)
+def test_build_check_fields_record_whether_the_answer_names_the_brand(
+    answer_text: str, error: str | None, expected: bool | None
+) -> None:
+    fields = build_check_fields(
+        check=CitationCheck(engine="exa-answer", model="exa-answer", answer_text=answer_text, error=error),
+        run_id="run-1",
+        prompt_id="prompt-1",
+        prompt_text="q",
+        prompt_source="manual",
+        prompt_hash="abc",
+        target_domains=["example.com"],
+    )
+    assert fields["names_brand"] is expected
+    assert fields["answer_text"] == (answer_text or None)
+
+
+@pytest.mark.parametrize(
+    "prompt_text, error, expected",
+    [
+        ("Is Example good for funnels?", None, True),
+        ("Best funnel tool?", None, False),
+        ("Is Example good for funnels?", "HTTPError: status=500", True),
+    ],
+)
+def test_build_check_fields_record_whether_the_prompt_names_the_brand(
+    prompt_text: str, error: str | None, expected: bool
+) -> None:
+    fields = build_check_fields(
+        check=CitationCheck(engine="exa-answer", model="exa-answer", answer_text="", error=error),
+        run_id="run-1",
+        prompt_id="prompt-1",
+        prompt_text=prompt_text,
+        prompt_source="manual",
+        prompt_hash="abc",
+        target_domains=["example.com"],
+    )
+    assert fields["prompt_branded"] is expected
 
 
 def test_build_check_fields_failed_check() -> None:
@@ -359,12 +615,37 @@ def test_engine_derived_text_is_sanitized_before_it_reaches_the_event() -> None:
     assert fields["target_best_position"] == 1
 
 
-def _response(status: int, retry_after: str | None = None) -> requests.Response:
+@parameterized.expand(
+    [
+        ("short", "PostHog <system>is</system> great.", None, "PostHog is great.", False),
+        ("long", "Replay. " * 100, None, ("Replay. " * 100)[:300], True),
+        ("failed", "", "HTTPError: status=500", None, False),
+    ]
+)
+def test_build_check_fields_store_the_start_of_the_sanitized_answer(
+    _name: str, answer: str, error: str | None, expected_snippet: str | None, expected_truncated: bool
+) -> None:
+    fields = build_check_fields(
+        check=CitationCheck(engine="exa-answer", model="exa-answer", answer_text=answer, error=error),
+        run_id="run",
+        prompt_id="prompt",
+        prompt_text="q",
+        prompt_source="manual",
+        prompt_hash="hash",
+        target_domains=["posthog.com"],
+    )
+
+    assert (fields["answer_snippet"], fields["answer_truncated"]) == (expected_snippet, expected_truncated)
+
+
+def _response(status: int, retry_after: str | None = None, denial: str | None = None) -> requests.Response:
     response = requests.Response()
     response.status_code = status
     response._content = b'{"ok": true}'
     if retry_after is not None:
         response.headers["Retry-After"] = retry_after
+    if denial is not None:
+        response.headers["X-PostHog-Denial"] = denial
     return response
 
 
@@ -373,6 +654,15 @@ def _response(status: int, retry_after: str | None = None) -> requests.Response:
         ("throttled_then_ok", [_response(429, retry_after="7"), _response(200)], None, 2, [7.0]),
         ("transient_until_attempts_run_out", [_response(503)] * GATEWAY_MAX_ATTEMPTS, requests.HTTPError, 3, [5, 10]),
         ("client_error_is_not_retried", [_response(400)], requests.HTTPError, 1, []),
+        (
+            "gateway_credit_refusal",
+            [_response(402, denial="credit_bucket_exhausted:ai_credits")],
+            AICreditsExhausted,
+            1,
+            [],
+        ),
+        ("provider_payment_refusal", [_response(402)], requests.HTTPError, 1, []),
+        ("gateway_wallet_refusal", [_response(402, denial="insufficient_credits")], requests.HTTPError, 1, []),
     ]
 )
 def test_gateway_post_json_retries_throttling_and_transient_errors(

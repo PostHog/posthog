@@ -9,6 +9,9 @@ import { initKeaTests } from '~/test/init'
 import type { TicketStatus } from '../../types'
 import { MessageInput } from './MessageInput'
 
+// What the fake editor holds: one line of text, so sending has something to send after the blank lines are trimmed.
+const mockHelloDoc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'hello' }] }] }
+
 // The real SupportEditor pulls in tiptap, mentions, and uploads; the behavior under test is
 // MessageInput's own wiring, which only needs an editor exposing getJSON().
 jest.mock('../Editor', () => {
@@ -29,12 +32,17 @@ jest.mock('../Editor', () => {
         }) => {
             React.useEffect(() => {
                 const el = document.querySelector('[data-attr="support-editor"]') as HTMLElement | null
+                const recorded = (globalThis as { __messageInputEditor?: MessageInputEditorMock }).__messageInputEditor
                 const editor = {
-                    getJSON: () => ({ type: 'doc' }),
-                    clear: () => {},
-                    setContent: () => {},
-                    isEmpty: () => false,
-                    focus: () => el?.focus(),
+                    getJSON: () => recorded?.getJSON?.() ?? mockHelloDoc,
+                    clear: () => recorded?.clear?.(),
+                    setContent: (content: unknown) => recorded?.setContent?.(content),
+                    insertContent: (content: unknown) => recorded?.insertContent?.(content),
+                    isEmpty: () => recorded?.isEmpty?.() ?? false,
+                    focus: () => {
+                        recorded?.focus?.()
+                        el?.focus()
+                    },
                 }
                 onCreate(editor)
                 if (autoFocus) {
@@ -53,9 +61,18 @@ jest.mock('../Editor', () => {
                 )
             )
         },
-        serializeToMarkdown: (): string => 'hello',
+        serializeToMarkdown: () => 'hello',
     }
 })
+
+interface MessageInputEditorMock {
+    setContent?: (content: unknown) => void
+    insertContent?: (content: unknown) => void
+    isEmpty?: () => boolean
+    getJSON?: () => { type: string }
+    clear?: () => void
+    focus?: () => void
+}
 
 const SEND_AND_SET_STATUS_OPTIONS: { value: TicketStatus; statusLabel: string }[] = [
     { value: 'pending', statusLabel: 'pending' },
@@ -126,7 +143,7 @@ describe('MessageInput', () => {
 
         await userEvent.click(screen.getByText(`${verb} and set pending`))
         expect(onSendMessage).toHaveBeenCalledTimes(1)
-        expect(onSendMessage).toHaveBeenCalledWith('hello', { type: 'doc' }, isPrivate, expect.any(Function), 'pending')
+        expect(onSendMessage).toHaveBeenCalledWith('hello', mockHelloDoc, isPrivate, expect.any(Function), 'pending')
     })
 
     describe('simplified replies', () => {
@@ -169,13 +186,7 @@ describe('MessageInput', () => {
             expect(await screen.findByText('This will send to the linked Slack thread')).toBeInTheDocument()
 
             await userEvent.click(screen.getByText('Send and set resolved'))
-            expect(onSendMessage).toHaveBeenCalledWith(
-                'hello',
-                { type: 'doc' },
-                false,
-                expect.any(Function),
-                'resolved'
-            )
+            expect(onSendMessage).toHaveBeenCalledWith('hello', mockHelloDoc, false, expect.any(Function), 'resolved')
         })
 
         test.each<[string, string, TicketStatus | undefined]>([
@@ -191,7 +202,7 @@ describe('MessageInput', () => {
 
             await userEvent.keyboard(keys)
             expect(onSendMessage).toHaveBeenCalledTimes(1)
-            expect(onSendMessage).toHaveBeenCalledWith('hello', { type: 'doc' }, false, expect.any(Function), status)
+            expect(onSendMessage).toHaveBeenCalledWith('hello', mockHelloDoc, false, expect.any(Function), status)
         })
 
         it('Enter on a focused menu row sends with that row, not the default', async () => {
@@ -203,13 +214,7 @@ describe('MessageInput', () => {
             screen.getByText('Send and set resolved').closest('button')?.focus()
             await userEvent.keyboard('{Enter}')
             expect(onSendMessage).toHaveBeenCalledTimes(1)
-            expect(onSendMessage).toHaveBeenCalledWith(
-                'hello',
-                { type: 'doc' },
-                false,
-                expect.any(Function),
-                'resolved'
-            )
+            expect(onSendMessage).toHaveBeenCalledWith('hello', mockHelloDoc, false, expect.any(Function), 'resolved')
         })
 
         test.each<[string, string]>([
@@ -353,5 +358,49 @@ describe('MessageInput editing mode', () => {
 
         const checkbox = screen.getByRole('checkbox')
         expect(checkbox).toBeDisabled()
+    })
+})
+
+describe('MessageInput macro insert', () => {
+    beforeEach(() => {
+        initKeaTests()
+    })
+
+    afterEach(() => {
+        delete (globalThis as { __messageInputEditor?: unknown }).__messageInputEditor
+        cleanup()
+    })
+
+    test.each<[string, boolean]>([
+        ['replaces an empty draft', true],
+        ['inserts into an existing draft', false],
+    ])('%s', async (_name, empty) => {
+        const setContent = jest.fn()
+        const insertContent = jest.fn()
+        ;(globalThis as { __messageInputEditor?: MessageInputEditorMock }).__messageInputEditor = {
+            isEmpty: () => empty,
+            setContent,
+            insertContent,
+            getJSON: () => ({ type: 'doc' }),
+        }
+
+        render(
+            <Provider>
+                <MessageInput
+                    onSendMessage={jest.fn()}
+                    messageSending={false}
+                    composerInsertAt={1}
+                    composerInsertContent="<p>Hi Jane</p>"
+                />
+            </Provider>
+        )
+
+        await waitFor(() => {
+            if (empty) {
+                expect(setContent).toHaveBeenCalledWith('<p>Hi Jane</p>')
+            } else {
+                expect(insertContent).toHaveBeenCalledWith('<p>Hi Jane</p>')
+            }
+        })
     })
 })

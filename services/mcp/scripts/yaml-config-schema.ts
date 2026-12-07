@@ -7,8 +7,6 @@
  */
 import { z } from 'zod'
 
-import { INGESTED_DATA_KINDS } from '../src/lib/no-data-guard'
-
 export const ToolConfigSchema = z
     .object({
         operation: z.string(),
@@ -48,6 +46,7 @@ export const ToolConfigSchema = z
          * Example: "Time series, aggregations, formulas, comparisons"
          */
         system_prompt_hint: z.string().optional(),
+        search_keywords: z.array(z.string().trim().min(1)).optional(),
         /**
          * Brief work-protocol guidance appended to the tool's *response* as `_agentNote`,
          * so the agent sees it at point of use instead of it growing the always-loaded tool
@@ -107,11 +106,15 @@ export const ToolConfigSchema = z
                          *   unchanged so zod still rejects with its honest error.
                          * - `'boolean-string'` — casts a boolean to `"true"` / `"false"` for a
                          *   string param that reads as a boolean to an agent (e.g. `enabled`).
+                         * - `'sync-frequency'` — maps common spellings of a warehouse sync frequency
+                         *   (`daily`, `60min`, `1h`) to the canonical enum value.
                          *
                          * Mutually exclusive with `input_schema` and `schema_ref` (those
                          * fully replace the schema; cast composes with the existing one).
                          */
-                        cast: z.enum(['string-int', 'boolean-string', 'object-json-string']).optional(),
+                        cast: z
+                            .enum(['string-int', 'boolean-string', 'object-json-string', 'sync-frequency'])
+                            .optional(),
                         /**
                          * Alternate key names accepted for this param and normalized to it
                          * before validation — for identifier params agents guess different
@@ -214,8 +217,6 @@ export const ToolConfigSchema = z
          */
         /** Hide the tool whenever this flag is on, independent of `feature_flag`; see `hidden_when_flag_on` in toolDefinitions. */
         hidden_when_flag_on: z.string().optional(),
-        /** Ingested data the tool reads. A project without events gets install guidance from these tools. */
-        reads_ingested_data: z.enum(INGESTED_DATA_KINDS).optional(),
         superseded_by: z.array(z.string()).optional(),
         /** Extra guidance appended to the successor message, for a redirect a bare tool name cannot carry. */
         redirect_hint: z.string().optional(),
@@ -247,6 +248,13 @@ export const ToolConfigSchema = z
                  */
                 strip_nulls: z.boolean().optional(),
                 /**
+                 * Dot-path patterns of response fields to remove unless the caller asks for them. Codegen adds
+                 * an optional `expand` request param constrained to these paths. Use it on a detail tool where
+                 * a few fields dominate the payload but an agent needs them only for some tasks.
+                 * Incompatible with `include`, and with a path `exclude` also lists.
+                 */
+                expandable: z.array(z.string()).optional(),
+                /**
                  * Dot-path allowlist for the compact text projection the model reads, applied to each item in
                  * `results`. The structured payload stays whole, so a UI app still renders every field. Use it
                  * on a list tool whose rows are far larger than what a reader needs to choose between them —
@@ -267,6 +275,13 @@ export const ToolConfigSchema = z
             .strict()
             .refine((data) => !(data.include?.length && data.exclude?.length), {
                 message: 'response.include and response.exclude are mutually exclusive',
+            })
+            .refine((data) => !(data.expandable?.length && data.include?.length), {
+                message:
+                    'response.expandable removes fields by default, so it cannot be combined with response.include',
+            })
+            .refine((data) => !data.expandable?.some((path) => data.exclude?.includes(path)), {
+                message: 'response.exclude always removes its paths, so `expand` could never restore them',
             })
             .refine((data) => !(data.selectable && !data.include?.length), {
                 message: 'response.selectable requires response.include (the allowlist to select from)',
@@ -414,6 +429,7 @@ const DetailUiAppSchema = z
         view_component: z.string().optional(),
         /** Prop name to bind the host's `openLink(url)` callback to. Omit if the view has no inline external links. */
         link_prop: z.string().optional(),
+        resource_domains: z.array(z.string()).optional(),
     })
     .strict()
 
@@ -470,6 +486,8 @@ const CustomUiAppSchema = z
         description: z.string(),
         /** Additional CSP resource sources required by this app. */
         resource_domains: z.array(z.string()).optional(),
+        /** Asks the host to let the app write to the clipboard (MCP Apps `permissions.clipboardWrite`). */
+        clipboard_write: z.boolean().optional(),
         /** Reusable view component that lets the render-ui umbrella app mount this custom app. */
         render_ui: z
             .object({
@@ -505,6 +523,7 @@ export interface ResolvedDetailUiApp {
     data_type: string
     view_component: string
     link_prop?: string
+    resource_domains?: string[]
 }
 
 /** List config with all fields resolved (after convention defaults are applied). */
@@ -529,6 +548,7 @@ export interface ResolvedCustomUiApp {
     app_name: string
     description: string
     resource_domains?: string[]
+    clipboard_write?: boolean
     render_ui?: {
         component_import: string
         view_component: string
@@ -562,8 +582,10 @@ export const FEATURE_NAME_PATTERN = /^[a-z][a-z0-9_]*$/
 
 export const QueryWrapperToolConfigSchema = z
     .object({
-        /** Name of the definition in schema.json (e.g. "AssistantTrendsQuery") */
-        schema_ref: z.string(),
+        /** Name of the definition in schema.json (e.g. "AssistantTrendsQuery"). Set this or `combines`. */
+        schema_ref: z.string().optional(),
+        /** Enabled query wrappers, from any product, to run as one tool. Set this or `schema_ref`. */
+        combines: z.array(z.string()).min(2).optional(),
         enabled: z.boolean(),
         scopes: z.array(z.string()).optional(),
         annotations: z
@@ -584,6 +606,7 @@ export const QueryWrapperToolConfigSchema = z
          * Example: "Time series, aggregations, formulas, comparisons"
          */
         system_prompt_hint: z.string().optional(),
+        search_keywords: z.array(z.string().trim().min(1)).optional(),
         ui_resource_uri: z.string().optional(),
         /** Properties to exclude from the generated Zod schema */
         exclude_properties: z.array(z.string()).optional(),
@@ -633,8 +656,6 @@ export const QueryWrapperToolConfigSchema = z
          */
         /** Hide the tool whenever this flag is on, independent of `feature_flag`; see `hidden_when_flag_on` in toolDefinitions. */
         hidden_when_flag_on: z.string().optional(),
-        /** Ingested data the tool reads. A project without events gets install guidance from these tools. */
-        reads_ingested_data: z.enum(INGESTED_DATA_KINDS).optional(),
         superseded_by: z.array(z.string()).optional(),
         /** Extra guidance appended to the successor message, for a redirect a bare tool name cannot carry. */
         redirect_hint: z.string().optional(),
@@ -647,13 +668,20 @@ export const QueryWrapperToolConfigSchema = z
         message: '`feature_flag_variant` requires `feature_flag` to be set',
         path: ['feature_flag_variant'],
     })
+    .refine((data) => (data.schema_ref === undefined) !== (data.combines === undefined), {
+        message: 'set exactly one of `schema_ref` and `combines`',
+    })
 
 export type QueryWrapperToolConfig = z.infer<typeof QueryWrapperToolConfigSchema>
 
-export type EnabledQueryWrapperToolConfig = Omit<QueryWrapperToolConfig, 'scopes' | 'annotations'> & {
+type EnabledWrapperBase = Omit<QueryWrapperToolConfig, 'scopes' | 'annotations' | 'schema_ref' | 'combines'> & {
     scopes: string[]
     annotations: { readOnly: boolean; destructive: boolean; idempotent: boolean }
 }
+
+export type EnabledQueryWrapperToolConfig = EnabledWrapperBase & { schema_ref: string }
+
+export type EnabledCombinedQueryWrapperConfig = EnabledWrapperBase & { combines: string[] }
 
 export const QueryWrappersConfigSchema = z
     .object({

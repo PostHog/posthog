@@ -50,10 +50,11 @@ import {
     TaxonomicFilterGroupType,
     TaxonomicFilterLogicProps,
     TaxonomicFilterValue,
+    isHiddenEventStandIn,
     isQuickFilterItem,
 } from 'lib/components/TaxonomicFilter/types'
 import { fuzzyEventSearchEnabled } from 'lib/components/TaxonomicFilter/utils/fuzzyEventSearch'
-import { hiddenEventNames } from 'lib/components/TaxonomicFilter/utils/hiddenEvents'
+import { hiddenEventNames, hiddenEventStandInsMatchingSearch } from 'lib/components/TaxonomicFilter/utils/hiddenEvents'
 import {
     MCP_TOOL_CALL_EVENT,
     MCP_TOOL_CALL_SUGGESTED_PROPERTIES,
@@ -87,7 +88,7 @@ import {
     getProductEventFilterOptions,
     getProductEventPropertyFilterOptions,
 } from 'scenes/hog-functions/filters/productEventFilterOptions'
-import { MaxContextTaxonomicFilterOption } from 'scenes/max/maxTypes'
+import type { MaxContextTaxonomicFilterOption } from 'scenes/max/maxTypes'
 import { NotebookType } from 'scenes/notebooks/types'
 import { projectLogic } from 'scenes/projectLogic'
 import { SavedFiltersTaxonomicGroup } from 'scenes/session-recordings/filters/SavedFiltersTaxonomicGroup'
@@ -578,6 +579,7 @@ export interface taxonomicFilterLogicValues {
         allowNonCapturedEvents: boolean
         excludedProperties: TaxonomicFilterGroupValueMap
         includeHiddenEvents: boolean | undefined
+        offerHiddenEventStandIns: boolean | undefined
         propertyAllowList: TaxonomicFilterGroupValueMap | undefined
         showNumericalPropsOnly: boolean | undefined
     }
@@ -595,9 +597,7 @@ export interface taxonomicFilterLogicValues {
     taxonomicFilterLogicKey: string
     taxonomicGroupTypes: TaxonomicFilterGroupType[]
     taxonomicGroups: TaxonomicFilterGroup[]
-    topMatchItems: (TaxonomicDefinitionTypes & {
-        group: TaxonomicFilterGroupType
-    })[]
+    topMatchItems: TopMatchItem[]
     topMatchItemsWithSkeletons: (SkeletonItem | TopMatchItem)[]
     value: any
 }
@@ -607,15 +607,6 @@ export interface taxonomicFilterLogicActions {
     ensureLoadedForEvents: (eventNames: string[]) => {
         eventNames: string[]
     } // primaryEventPropertiesModel
-    appendTopMatches: (
-        items: (TaxonomicDefinitionTypes & {
-            group: TaxonomicFilterGroupType
-        })[]
-    ) => {
-        items: (TaxonomicDefinitionTypes & {
-            group: TaxonomicFilterGroupType
-        })[]
-    }
     enableMouseInteractions: () => {
         value: true
     }
@@ -706,11 +697,13 @@ export interface taxonomicFilterLogicMeta {
             propertyAllowList: TaxonomicFilterGroupValueMap | undefined,
             arg: any,
             arg2: any,
+            arg3: any,
             allowNonCapturedEvents: boolean
         ) => {
             allowNonCapturedEvents: boolean
             excludedProperties: TaxonomicFilterGroupValueMap
             includeHiddenEvents: boolean | undefined
+            offerHiddenEventStandIns: boolean | undefined
             propertyAllowList: TaxonomicFilterGroupValueMap | undefined
             showNumericalPropsOnly: boolean | undefined
         }
@@ -757,6 +750,7 @@ export interface taxonomicFilterLogicMeta {
                 allowNonCapturedEvents: boolean
                 excludedProperties: TaxonomicFilterGroupValueMap
                 includeHiddenEvents: boolean | undefined
+                offerHiddenEventStandIns: boolean | undefined
                 propertyAllowList: TaxonomicFilterGroupValueMap | undefined
                 showNumericalPropsOnly: boolean | undefined
             },
@@ -793,17 +787,18 @@ export interface taxonomicFilterLogicMeta {
         groupAnalyticsTaxonomicGroupNames: (
             groupTypes: Map<GroupTypeIndex, GroupType>,
             currentTeamId: number | null,
-            aggregationLabel: (groupTypeIndex: number | null | undefined, deferToUserWording?: boolean) => Noun // groupsModel
+            aggregationLabel: (groupTypeIndex: number | null | undefined, deferToUserWording?: boolean) => Noun
         ) => TaxonomicFilterGroup[]
         groupAnalyticsTaxonomicGroups: (
             groupTypes: Map<GroupTypeIndex, GroupType>,
             currentProjectId: number | null,
-            aggregationLabel: (groupTypeIndex: number | null | undefined, deferToUserWording?: boolean) => Noun // groupsModel
+            aggregationLabel: (groupTypeIndex: number | null | undefined, deferToUserWording?: boolean) => Noun
         ) => TaxonomicFilterGroup[]
         infiniteListLogics: (
             taxonomicGroupTypes: TaxonomicFilterGroupType[],
             arg: any
         ) => Record<string, BuiltLogic<infiniteListLogicType>>
+        topMatchItems: (arg: TopMatchItem[]) => TopMatchItem[]
         anyGroupLoading: (arg: boolean) => boolean
         anyGroupStale: (arg: boolean) => boolean
         loadingGroupTypes: (arg: string) => TaxonomicFilterGroupType[]
@@ -832,9 +827,7 @@ export interface taxonomicFilterLogicMeta {
             intentPromotedGroupType: TaxonomicFilterGroupType | null
         ) => TaxonomicFilterGroupType[]
         redistributedTopMatchItems: (
-            topMatchItems: (TaxonomicDefinitionTypes & {
-                group: TaxonomicFilterGroupType
-            })[],
+            topMatchItems: TopMatchItem[],
             suggestedFilterGroupOrder: TaxonomicFilterGroupType[]
         ) => TopMatchItem[]
         topMatchItemsWithSkeletons: (
@@ -912,9 +905,6 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
             groupType,
             results,
         }),
-        appendTopMatches: (items: (TaxonomicDefinitionTypes & { group: TaxonomicFilterGroupType })[]) => ({
-            items,
-        }),
         openRevealBarrier: true,
         setIncludeStaleEvents: (includeStaleEvents: boolean) => ({ includeStaleEvents }),
         setIntentPromotedGroupType: (groupType: TaxonomicFilterGroupType | null) => ({ groupType }),
@@ -960,22 +950,6 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                 setActiveTab: () => true,
                 selectItem: () => true,
                 markUserInteraction: () => true,
-            },
-        ],
-        topMatchItems: [
-            [] as (TaxonomicDefinitionTypes & { group: TaxonomicFilterGroupType })[],
-            {
-                setSearchQuery: () => [],
-                appendTopMatches: (
-                    state: (TaxonomicDefinitionTypes & { group: TaxonomicFilterGroupType })[],
-                    { items }: { items: (TaxonomicDefinitionTypes & { group: TaxonomicFilterGroupType })[] }
-                ) => {
-                    const incomingGroup = items[0]?.group
-                    if (!incomingGroup) {
-                        return state
-                    }
-                    return [...state.filter((i) => i.group !== incomingGroup), ...items]
-                },
             },
         ],
         revealBarrierOpen: [
@@ -1111,6 +1085,7 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                 s.excludedProperties,
                 s.propertyAllowList,
                 (_, props) => props.includeHiddenEvents,
+                (_, props) => props.offerHiddenEventStandIns,
                 (_, props) => props.showNumericalPropsOnly,
                 s.allowNonCapturedEvents,
             ],
@@ -1120,12 +1095,14 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                     | import('lib/components/TaxonomicFilter/types').TaxonomicFilterGroupValueMap
                     | undefined,
                 includeHiddenEvents: boolean | undefined,
+                offerHiddenEventStandIns: boolean | undefined,
                 showNumericalPropsOnly: boolean | undefined,
                 allowNonCapturedEvents: boolean
             ) => ({
                 excludedProperties,
                 propertyAllowList,
                 includeHiddenEvents,
+                offerHiddenEventStandIns,
                 showNumericalPropsOnly,
                 allowNonCapturedEvents,
             }),
@@ -1217,6 +1194,7 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                         | undefined
                     allowNonCapturedEvents: boolean
                     includeHiddenEvents: boolean | undefined
+                    offerHiddenEventStandIns: boolean | undefined
                     showNumericalPropsOnly: boolean | undefined
                 },
                 {
@@ -1248,6 +1226,7 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                     excludedProperties,
                     propertyAllowList,
                     includeHiddenEvents,
+                    offerHiddenEventStandIns,
                     showNumericalPropsOnly,
                     allowNonCapturedEvents,
                 } = propertyFilters
@@ -1267,8 +1246,19 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                         }).url,
                         excludedProperties: [
                             ...(excludedProperties?.[TaxonomicFilterGroupType.Events]?.filter(isString) ?? []),
-                            ...hiddenEventNames(currentTeam?.flag_evaluations_mode, includeHiddenEvents),
+                            ...hiddenEventNames(
+                                currentTeam?.flag_evaluations_mode,
+                                includeHiddenEvents,
+                                offerHiddenEventStandIns
+                            ),
                         ],
+                        hiddenEventStandIns: offerHiddenEventStandIns
+                            ? (searchQuery: string) =>
+                                  hiddenEventStandInsMatchingSearch(
+                                      searchQuery,
+                                      excludedProperties?.[TaxonomicFilterGroupType.Events]
+                                  )
+                            : undefined,
                         ...withKeywordShortcuts<Record<string, any>>(
                             {
                                 getName: (eventDefinition) => eventDefinition.name,
@@ -1524,7 +1514,7 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                         },
                         getValue: (option: PropertyDefinition) => option.id,
                         valuesEndpoint: (key) => {
-                            return `api/event/values/?key=${encodeURIComponent(key)}&is_column=true`
+                            return `api/projects/${teamId}/events/values/?key=${encodeURIComponent(key)}&is_column=true`
                         },
                         getPopoverHeader: () => 'Event metadata',
                     },
@@ -1750,6 +1740,7 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                         searchPlaceholder: 'attributes',
                         type: TaxonomicFilterGroupType.MetricAttributes,
                         endpoint: combineUrl(`api/projects/${projectId}/metrics/attributes`, {
+                            search_values: 'true',
                             ...endpointFilters,
                         }).url,
                         valuesEndpoint: (key) =>
@@ -2420,6 +2411,24 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                     ])
                 ),
         ],
+        topMatchItems: [
+            (s) => [
+                (state, props): TopMatchItem[] => {
+                    const logics = s.infiniteListLogics(state, props)
+                    const meta = s.metaGroupTypes(state, props)
+                    return Object.entries(logics).flatMap(([groupType, logic]) =>
+                        !meta.has(groupType) && logic.isMounted()
+                            ? logic.selectors
+                                  .topMatchesForQuery(state, logic.props)
+                                  .filter(Boolean)
+                                  .map((item) => ({ ...item, group: groupType as TaxonomicFilterGroupType }))
+                            : []
+                    )
+                },
+            ],
+            (items: TopMatchItem[]): TopMatchItem[] => items,
+            { resultEqualityCheck: objectsEqual },
+        ],
         anyGroupLoading: [
             (s) => [
                 (state, props) => {
@@ -2719,6 +2728,7 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                     wasFromPinnedList,
                     wasFromRecents,
                     wasQuickFilter,
+                    wasHiddenEventStandIn: isHiddenEventStandIn(item),
                     hadSearchInput,
                     position: meta?.position,
                     query: values.searchQuery || undefined,
@@ -2745,7 +2755,7 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                 const isPropertyFilterLogicGroup =
                     PROPERTY_TAXONOMIC_GROUP_TYPES.has(sourceGroupType) ||
                     SHORTCUT_TO_PROPERTY_FILTER_GROUP_TYPES.has(sourceGroupType) ||
-                    sourceGroupType.startsWith(TaxonomicFilterGroupType.GroupsPrefix)
+                    sourceGroupType?.startsWith(TaxonomicFilterGroupType.GroupsPrefix)
                 const recordHereNow = props.selectingKeyOnly || hasCompletePropertyFilter || !isPropertyFilterLogicGroup
 
                 if (recordHereNow && !isQuickFilterItem(item)) {
@@ -2932,18 +2942,6 @@ export const taxonomicFilterLogic = kea<taxonomicFilterLogicType>([
                     time_to_see_data_ms: results.loadDurationMs,
                     resultCount: results.count,
                 })
-            }
-
-            if (groupType && !values.metaGroupTypes.has(groupType)) {
-                const subLogic = values.infiniteListLogics[groupType]
-                if (subLogic?.isMounted()) {
-                    const matches = subLogic.values.topMatchesForQuery
-                        .filter(Boolean)
-                        .map((m) => ({ ...m, group: groupType }))
-                    if (matches.length > 0) {
-                        actions.appendTopMatches(matches)
-                    }
-                }
             }
 
             // Update app-wide cached property metadata

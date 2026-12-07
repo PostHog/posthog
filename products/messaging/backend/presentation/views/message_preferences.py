@@ -6,16 +6,20 @@ from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_sche
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.pagination import PageNumberPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.documentation import _FallbackSerializer
 from posthog.api.mixins import ValidatedRequest, validated_request
+from posthog.api.pagination import BoundedPageNumberPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import streaming_response
+from posthog.permissions import REQUIRED_LEVEL_ACTIONS
 from posthog.plugins import plugin_server_api
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import ResourceType
 from products.messaging.backend.facade.preferences import (
     MessageCategoryNotFound,
     OptOutRequest,
@@ -31,7 +35,7 @@ MAX_BULK_OPT_OUT_ENTRIES = 1000
 UNSAFE_FILENAME_CHARACTERS = re.compile(r"[^A-Za-z0-9_-]+")
 
 
-class OptOutsPagination(PageNumberPagination):
+class OptOutsPagination(BoundedPageNumberPagination):
     page_size = 20
     page_size_query_param = "page_size"
     max_page_size = 100
@@ -159,6 +163,7 @@ class BulkAddOptOutsResultSerializer(serializers.Serializer):
     )
 
 
+@extend_schema(extensions={"x-swagger-tag": "email_subscriptions"})
 class MessagePreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """
     Per-team messaging preferences for recipients.
@@ -183,7 +188,10 @@ class MessagePreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # hog_flow object access. These endpoints act on team-wide data with no per-workflow
         # object, so require project-wide hog_flow access — otherwise a member granted access to
         # a single workflow could read or rewrite the whole team's opt-out list.
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", required_level):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id),
+            action=REQUIRED_LEVEL_ACTIONS[required_level],
+        ):
             raise PermissionDenied(message)
 
     @validated_request(

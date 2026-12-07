@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 import { SDK_DEFAULTS_DATE } from './_snippets/sdkDefaults'
@@ -22,7 +25,7 @@ export const getSentrySteps = (ctx: OnboardingComponentsContext): StepDefinition
                                 language: 'bash',
                                 file: 'Terminal',
                                 code: dedent`
-                                npm install --save posthog-js @sentry/browser
+                                npm install --save posthog-js@1 @sentry/browser
                             `,
                             },
                         ]}

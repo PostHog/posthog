@@ -1,5 +1,3 @@
-"""Current default-branch CI verdict over the fixed recent-health window."""
-
 from datetime import datetime
 
 from posthog.hogql import ast
@@ -9,6 +7,7 @@ from products.engineering_analytics.backend.logic.queries._curated import Curate
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     LATEST_COMPLETED_RUN_FAILED,
     UNPAGED_SCAN_LIMIT,
+    default_branch_predicate,
 )
 
 _FAILING_NAME_LIMIT = 20
@@ -19,7 +18,7 @@ _SELECT = f"""
         countIf(status = 'completed') AS completed_count,
         {LATEST_COMPLETED_RUN_FAILED} AS latest_failed
     FROM __RUNS_SOURCE__ AS r
-    WHERE run_started_at >= {{date_from}} AND head_branch = {{branch}}
+    WHERE run_started_at >= {{date_from}} AND {default_branch_predicate("{branch}")}
     GROUP BY workflow_name
     LIMIT {UNPAGED_SCAN_LIMIT}
 """
@@ -29,7 +28,7 @@ def query_current_branch_health(
     *, curated: CuratedGitHubSource, date_from: datetime, branch: str
 ) -> CurrentBranchHealth:
     response = curated.run(
-        _SELECT.replace("__RUNS_SOURCE__", curated.run_source()),
+        _SELECT.replace("__RUNS_SOURCE__", curated.run_source(live=True)),
         query_type="engineering_analytics.current_branch_health",
         placeholders={
             "date_from": ast.Constant(value=date_from),
@@ -40,7 +39,7 @@ def query_current_branch_health(
     settled_workflows = 0
     failing_workflow_names: list[str] = []
     for workflow_name, completed_count, latest_failed in response.results or []:
-        # Nothing completed yet: not settled, and LATEST_COMPLETED_RUN_FAILED's 0 default would read as passing.
+        # With no completed run, LATEST_COMPLETED_RUN_FAILED's 0 default would read as passing.
         if not completed_count:
             continue
         settled_workflows += 1

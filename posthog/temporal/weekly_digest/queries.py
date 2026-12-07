@@ -1,21 +1,20 @@
+import dataclasses
 from collections.abc import Collection
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Q, QuerySet
 
-from posthog.helpers.session_recording_playlist_templates import DEFAULT_PLAYLIST_NAMES
 from posthog.models import Organization
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 
-from products.dashboards.backend.models.dashboard import Dashboard
 from products.error_tracking.backend.facade.api import query_new_error_issues as query_new_error_issues
 from products.event_definitions.backend.models.event_definition import EventDefinition
-from products.experiments.backend.models.experiment import Experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.growth.backend.models import ProductPushCampaign
+from products.session_replay.backend.facade import api as session_replay_api
 from products.surveys.backend.models import Survey
 from products.warehouse_sources.backend.facade.models import ExternalDataSource
 
@@ -69,41 +68,13 @@ def query_org_members(organization: Organization) -> QuerySet:
     return (
         OrganizationMembership.objects.filter(organization_id=organization.id)
         .select_related("user")
-        .only("id", "user__distinct_id", "user__first_name", "user__email")
+        .only("id", "user__distinct_id", "user__first_name", "user__email", "user__uuid")
     ).order_by("id")
-
-
-def query_new_dashboards(period_start: datetime, period_end: datetime) -> QuerySet:
-    return (
-        Dashboard.objects.filter(created_at__gt=period_start, created_at__lte=period_end)
-        .exclude(name__contains="Generated Dashboard")
-        .values("team_id", "name", "id")
-    )
 
 
 def query_new_event_definitions(period_start: datetime, period_end: datetime) -> QuerySet:
     return EventDefinition.objects.filter(created_at__gt=period_start, created_at__lte=period_end).values(
         "team_id", "name", "id"
-    )
-
-
-def query_experiments_launched(period_start: datetime, period_end: datetime) -> QuerySet:
-    return (
-        Experiment.objects.filter(
-            start_date__gt=period_start,
-            start_date__lte=period_end,
-        )
-        .exclude(
-            end_date__gt=period_start,
-            end_date__lte=period_end,
-        )
-        .values("team_id", "name", "id", "start_date")
-    )
-
-
-def query_experiments_completed(period_start: datetime, period_end: datetime) -> QuerySet:
-    return Experiment.objects.filter(end_date__gt=period_start, end_date__lte=period_end).values(
-        "team_id", "name", "id", "start_date", "end_date"
     )
 
 
@@ -131,33 +102,15 @@ def query_new_feature_flags(period_start: datetime, period_end: datetime) -> Que
     )
 
 
-def query_saved_filters(period_start: datetime, period_end: datetime) -> QuerySet:
-    return (
-        SessionRecordingPlaylist.objects.exclude(
-            (Q(name__isnull=True) | Q(name="Unnamed") | Q(name=""))
-            & (
-                Q(derived_name__isnull=True)
-                | Q(derived_name="(Untitled)")
-                | Q(derived_name="Unnamed")
-                | Q(derived_name="")
-            )
+def query_saved_filters(
+    period_start: datetime, period_end: datetime, *, team_id_start: int | None = None, team_id_end: int | None = None
+) -> list[dict[str, Any]]:
+    return [
+        dataclasses.asdict(row)
+        for row in session_replay_api.saved_filter_view_counts(
+            period_start, period_end, team_id_start=team_id_start, team_id_end=team_id_end
         )
-        .exclude(deleted=True)
-        .exclude(name__in=DEFAULT_PLAYLIST_NAMES)
-        .exclude(type="collection")
-        .exclude(type__isnull=True)
-        .annotate(
-            view_count=Count(
-                "sessionrecordingplaylistviewed",
-                filter=(
-                    Q(sessionrecordingplaylistviewed__viewed_at__gt=period_start)
-                    & Q(sessionrecordingplaylistviewed__viewed_at__lte=period_end)
-                ),
-            ),
-        )
-        .values("team_id", "name", "short_id", "view_count")
-        .order_by("-view_count")
-    )
+    ]
 
 
 def query_product_push_campaigns_for_organizations(

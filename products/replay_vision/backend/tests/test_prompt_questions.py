@@ -5,11 +5,10 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
-
-from posthog.models.team import Team
 
 from products.replay_vision.backend.built_in_scans import BUILT_IN_SCANS, BuiltInScanKey
 from products.replay_vision.backend.inline_scan import create_inline_scanner
@@ -28,8 +27,8 @@ from products.replay_vision.backend.prompt_questions import (
     MAX_MODEL_CALLS_PER_TEAM_PER_HOUR,
     MAX_QUESTION_CHARS,
     _budget_key,
-    backfill_prompt_questions,
     condense_prompt,
+    question_for_snapshot,
     scanner_question,
 )
 from products.replay_vision.backend.tests.helpers import snapshot_for
@@ -51,7 +50,7 @@ class TestPromptQuestions(APIBaseTest):
         super().setUp()
         self.organization.is_ai_data_processing_approved = True
         self.organization.save()
-        estimate = patch("products.replay_vision.backend.api.scanners.refresh_scanner_estimate")
+        estimate = patch("products.replay_vision.backend.api.scanners.lifecycle.refresh_scanner_estimate")
         estimate.start()
         self.addCleanup(estimate.stop)
         client = patch("products.replay_vision.backend.prompt_questions.gemini_text_models")
@@ -261,72 +260,6 @@ class TestPromptQuestions(APIBaseTest):
         assert self.client.get(url).json()["prompt_question"] is None
         assert self.client.get(url).json()["prompt_valence"] is None
 
-    def test_backfill_fills_only_stale_questions_without_touching_the_scanner_version(self) -> None:
-        stale = self._scanner(name="stale")
-        copy = self._scanner(name="copy")
-        ReplayScanner.objects.filter(pk__in=[stale.pk, copy.pk]).update(prompt_question="", prompt_question_source="")
-        fresh = self._scanner(name="fresh")
-        ReplayScanner.objects.filter(pk=fresh.pk).update(
-            prompt_question="Kept as is?", prompt_question_source=prompt_fingerprint(PROMPT), prompt_valence="good"
-        )
-        unjudged = self._scanner(name="unjudged")
-        ReplayScanner.objects.filter(pk=unjudged.pk).update(
-            prompt_question="Judged before valence?", prompt_question_source=prompt_fingerprint(PROMPT)
-        )
-        version = ReplayScanner.objects.get(pk=stale.pk).scanner_version
-
-        dry = backfill_prompt_questions(team_id=self.team.id, dry_run=True)
-        assert (dry.checked, dry.written) == (4, 3)
-        assert ReplayScanner.objects.get(pk=stale.pk).prompt_question == ""
-        self.client_mock.return_value.generate_content.reset_mock()
-
-        result = backfill_prompt_questions(team_id=self.team.id)
-
-        assert result.written == 3
-        # The copy shares the stale scanner's call; the unjudged scanner sends its kept question.
-        calls = self.client_mock.return_value.generate_content.call_args_list
-        assert ["Judged before valence?" in call.kwargs["contents"] for call in calls] == [False, True]
-        assert ReplayScanner.objects.get(pk=copy.pk).prompt_question == "Did the user struggle at checkout?"
-        stale.refresh_from_db()
-        assert stale.prompt_question == "Did the user struggle at checkout?"
-        assert stale.prompt_question_source == prompt_fingerprint(PROMPT)
-        assert stale.scanner_version == version
-        assert ReplayScanner.objects.get(pk=fresh.pk).prompt_question == "Kept as is?"
-        unjudged.refresh_from_db()
-        assert (unjudged.prompt_question, unjudged.prompt_valence) == ("Judged before valence?", "bad")
-
-    def test_backfill_never_shares_an_answer_across_teams(self) -> None:
-        other_team = Team.objects.create(organization=self.organization, name="Other team")
-        scale = {"min": 0, "max": 10, "label": "checkout friction"}
-        ours = self._scanner(scanner_type=ScannerType.SCORER, scanner_config={"prompt": PROMPT, "scale": scale})
-        theirs = self._scanner(
-            team=other_team, scanner_type=ScannerType.SCORER, scanner_config={"prompt": PROMPT, "scale": scale}
-        )
-        ReplayScanner.all_origins.filter(pk__in=[ours.pk, theirs.pk]).update(
-            prompt_question="", prompt_question_source=""
-        )
-
-        backfill_prompt_questions()
-
-        assert self.client_mock.return_value.generate_content.call_count == 2
-
-    def test_backfill_retries_the_model_for_each_scanner_after_a_failed_call(self) -> None:
-        unjudged = self._scanner(name="unjudged")
-        retried = self._scanner(name="retried")
-        ReplayScanner.objects.filter(pk__in=[unjudged.pk, retried.pk]).update(
-            prompt_question="Judged before valence?", prompt_question_source=prompt_fingerprint(PROMPT)
-        )
-        reply = MagicMock(text=json.dumps({"question": "Did the user struggle at checkout?", "valence": "bad"}))
-        self.client_mock.return_value.generate_content.side_effect = [RuntimeError("provider down"), reply]
-
-        result = backfill_prompt_questions(team_id=self.team.id)
-
-        assert result.written == 1
-        unjudged.refresh_from_db()
-        retried.refresh_from_db()
-        assert (unjudged.prompt_question, unjudged.prompt_valence) == ("Judged before valence?", "")
-        assert (retried.prompt_question, retried.prompt_valence) == ("Judged before valence?", "bad")
-
     def test_inline_scanners_only_ever_get_a_built_in_question(self) -> None:
         self.client_mock.return_value.generate_content.reset_mock()
         summarize = create_inline_scanner(
@@ -344,11 +277,65 @@ class TestPromptQuestions(APIBaseTest):
             model=ScannerModel.GEMINI_3_8_FLASH,
         )
         assert (summarize.prompt_question, custom.prompt_question) == (SUMMARY.question, "")
-        ReplayScanner.all_origins.filter(pk=summarize.pk).update(prompt_question="", prompt_question_source="")
-
-        result = backfill_prompt_questions(team_id=self.team.id, include_inline=True)
-
-        assert result.written == 1
-        assert ReplayScanner.all_origins.get(pk=summarize.pk).prompt_question == SUMMARY.question
-        assert ReplayScanner.all_origins.get(pk=custom.pk).prompt_question == ""
         self.client_mock.return_value.generate_content.assert_not_called()
+
+
+class TestPromptQuestionSourceFingerprint(SimpleTestCase):
+    # Every stored question is matched against this text, so changing it for any stored shape regenerates questions.
+    @parameterized.expand(
+        [
+            ("monitor", {"prompt": "Did checkout fail?", "allow_inconclusive": True}, "Did checkout fail?"),
+            ("classifier", {"prompt": "Which step?", "tags": ["a", "b"], "multi_label": False}, "Which step?"),
+            ("summarizer", {"prompt": "Summarize it", "length": "short"}, "Summarize it"),
+            ("experiment", {"prompt": "Compare", "experiment_id": 7, "variants": ["control"]}, "Compare"),
+            (
+                "scorer_int_scale",
+                {"prompt": "How frustrated?", "scale": {"min": 1, "max": 5, "label": "frustration"}},
+                "How frustrated?\n\nScale: 1 to 5, measuring frustration",
+            ),
+            (
+                "scorer_float_scale",
+                {"prompt": "How fast?", "scale": {"min": 0.5, "max": 2.5}},
+                "How fast?\n\nScale: 0.5 to 2.5",
+            ),
+            (
+                "scorer_whole_float_scale",
+                {"prompt": "How fast?", "scale": {"min": 1.0, "max": 10.0, "label": "speed"}},
+                "How fast?\n\nScale: 1.0 to 10.0, measuring speed",
+            ),
+            ("scorer_missing_scale", {"prompt": "How fast?"}, "How fast?"),
+            (
+                "scorer_scale_with_extra_keys",
+                {"prompt": "How hard?", "scale": {"min": 1, "max": 5, "label": "effort", "step": 1}},
+                "How hard?\n\nScale: 1 to 5, measuring effort",
+            ),
+            ("scorer_scale_not_a_dict", {"prompt": "How hard?", "scale": "1-5"}, "How hard?"),
+            ("scorer_scale_missing_min", {"prompt": "How hard?", "scale": {"max": 5}}, "How hard?\n\nScale: None to 5"),
+            (
+                "scorer_scale_text_bounds",
+                {"prompt": "How hard?", "scale": {"min": "1", "max": "5", "label": 3}},
+                "How hard?\n\nScale: 1 to 5, measuring 3",
+            ),
+            (
+                "scorer_scale_empty_label",
+                {"prompt": "How hard?", "scale": {"min": 1, "max": 5, "label": ""}},
+                "How hard?\n\nScale: 1 to 5",
+            ),
+            (
+                "monitor_carrying_a_scale",
+                {"prompt": "Did it work?", "scale": {"min": 1, "max": 3}},
+                "Did it work?\n\nScale: 1 to 3",
+            ),
+            ("missing_prompt", {"scale": {"min": 1, "max": 5}}, "\n\nScale: 1 to 5"),
+            ("prompt_not_a_string", {"prompt": 5}, ""),
+            ("config_none", None, ""),
+            ("config_a_list", ["Did checkout fail?"], ""),
+        ]
+    )
+    def test_source_fingerprints_stored_config_shapes(self, _name: str, config: Any, fingerprinted_text: str) -> None:
+        assert (
+            question_for_snapshot(
+                snapshot_config=config, question="Kept?", source=prompt_fingerprint(fingerprinted_text)
+            )
+            == "Kept?"
+        )

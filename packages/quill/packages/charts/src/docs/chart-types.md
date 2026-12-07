@@ -13,6 +13,8 @@ Prop-level docs live on each chart's props and config interfaces.
 Derived series: trend lines and moving averages are `overlay: true`, so they are excluded from stacking and from the baseline calculation and a projection cannot drag the axis below zero.
 Confidence bands are not overlays; they represent real uncertainty whose range should still influence the axis.
 Hiding a series through the legend hides everything derived from it.
+Moving averages use a centered window by default. Set `alignment: 'trailing'` to average finite values from the current and preceding points, including partial windows at the start.
+Point labels appear on the source series when a moving average is visible.
 
 ## ScatterChart
 
@@ -20,7 +22,7 @@ Takes `series: ScatterSeries[]`, each `{ key, label, points: { x, y, label?, rad
 
 - `config.xAxis` and `config.yAxis` are symmetric `ScatterAxisConfig`s (`scaleType`, `domain`, `label`, `tickFormatter`, `hide`, `startAtZero`). Both axes float to their data range by default, because forcing either to zero squashes the correlation into a corner.
 - On a log axis, points with a non-positive coordinate are dropped. A pinned `domain` narrows the chart rather than the viewport: points outside it are dropped too, so nothing piles onto the plot edge at a value it does not have.
-- `shape` (`circle | square | triangle | cross`) separates series without relying on color. Markers fill at `config.fillOpacity` (0.7) over an opaque outline so a dense cloud reads as density.
+- `shape` (`circle | square | triangle | cross`) separates series without relying on color. Marker fills multiply the point color's alpha by `config.fillOpacity` (0.7); outlines preserve the color's alpha. Translucent colors dim both parts of the marker.
 - Hit-testing is 2D and edge-based: the tooltip resolves the marker nearest the cursor in both axes (a large marker the cursor sits inside beats a small one whose center is nearer), and empty plot area resolves to nothing rather than to the nearest column.
 - `config.isPointHighlighted` draws selection halos without replacing series or rebuilding geometry. Keep the callback stable until the selection changes.
 - `onPointClick` and the `tooltip` render prop receive the resolved `ScatterPointDatum` (with its series and `meta`), not a data index. `config.tooltip` takes `enabled`, `placement`, `labelFormatter`, `xFormatter`, `yFormatter`. The default tooltip labels its two rows from the axis titles, falling back to the hovered point's series label for y and to `X` for x; a header that would repeat the y row is dropped.
@@ -105,6 +107,20 @@ The tooltip receives a `BoxPlotTooltipContext`; `BoxPlotTooltip` is the default.
 `config.tooltip.valueFormatter` formats each statistic in the default tooltip, so it can match `yTickFormatter`.
 Boxes have a light tint of the series color, a thick median line, and whiskers in the axis color. Set `config.boxCornerRadius: 0` for square corners.
 
+## ViolinPlot
+
+The distribution of the raw observations behind each label: `{ values: number[] }` per label, so the chart derives the shape, the median and the mean itself.
+The outline is a Gaussian kernel density estimate with Silverman's bandwidth, scaled so every violin is as wide as its slot allows, so shapes compare by spread rather than by count.
+Each violin also shows one marker per observation (`config.showPoints: false` hides them), a median tick and a mean marker.
+The outline extends two bandwidths past the extreme values and is clipped at the edge of the plot.
+With `yScaleType: 'log'` the density is estimated on log10 of the values and values that are not positive are left out.
+The estimate uses at most 1,000 values per violin and draws at most 500 markers, thinned evenly, so a large group stays cheap.
+Supports `config.legend` for grouped series. The value axis is always vertical.
+The default tooltip lists the count and the statistics; `config.tooltip.valueFormatter` formats the statistics but not the count. On a log axis the count and statistics cover the positive values only, matching what is drawn.
+The tooltip receives a `ViolinPlotTooltipContext`; `ViolinPlotTooltip` is the default.
+The shape of every violin is computed once per data change, in data values, so a resize, a legend toggle or a hover only converts it to pixels. Do not change a datum's `values` in place; pass a new datum.
+Use `BoxPlot` instead when you only have pre-aggregated percentiles.
+
 ## Heatmap
 
 A 2D density grid: `xLabels` by `yLabels` (row 0 at the bottom), `cells[row][col]` counts mapped to color intensity on one accent.
@@ -117,6 +133,21 @@ Each label takes light or dark text from the cell fill behind it, and is dropped
 `config.cellStyle` overrides single cells: `color` ramps that cell from a second accent (a summary row), `outlined` draws a dashed outline and no fill (a period still in progress), `filled` fills a 0 cell at the lightest step (a real zero, not missing data).
 `config.highlightedColumns` draws a band behind the named columns, for a column the consumer selected or is hovering.
 The consumer owns the column header, so it owns the click and hover that set those indices.
+
+## ChoroplethMap
+
+A world map with each area shaded by its value on one accent, using the same `colorScale` ramp as `Heatmap`.
+`geography: 'countries'` keys `data` by ISO 3166-1 alpha-2 code (`US`), and `'regions'` by ISO 3166-2 subdivision code (`US-CA`), the codes GeoIP returns.
+A code with no shape on the map is ignored. Antarctica is left out.
+An area with no entry, or a value of 0 or less, draws as plain land. Its tooltip says "No data" when it has no entry.
+An area too small to see at the chart's size, such as Singapore or a city region, draws as a dot when it has a value, and the dot is its hover and click target.
+The region map draws borders between countries over the region borders.
+The default tooltip is `DefaultTooltip` with one row: the area name and its value through `config.valueFormatter`. `datum.label` replaces the map's name for an area.
+`onAreaClick` fires for any area with a code, with `value: null` when `data` has no entry for it.
+
+The shapes load on mount as a separate chunk: about 200 KB for countries and 1 MB for regions, before compression.
+Until they arrive the canvas stays `pending` for snapshot runners.
+They come from Natural Earth's admin-1 file: `pnpm map:generate` merges each country from its regions, simplifies the borders and writes `charts/ChoroplethMap/geo/`.
 
 ## SankeyChart
 
@@ -154,16 +185,96 @@ There is no `series` or `labels`.
   It does not validate its input: the checks above run in `computeSankeyLayout`, so a host that calls the engine directly validates its own graph.
   Links resolve their endpoints by array index by default; for links that name string node ids, call `sankeyLayout().nodeId((node) => node.id)` first.
 
+## Gauge
+
+One value between a min and a max, as an arc on a track: Apdex, error budget, CPU.
+Takes `value`, `min`, `max`, and `thresholds`, not `series`, and fills its container at a fixed aspect ratio.
+
+```tsx
+<Gauge
+  value={0.91}
+  min={0}
+  max={1}
+  thresholds={[
+    { value: 0, color: 'var(--danger)', label: 'Poor' },
+    { value: 0.85, color: 'var(--success)', label: 'Good' },
+  ]}
+  target={{ value: 0.94, label: 'SLO' }}
+  label="Apdex"
+  theme={theme}
+/>
+```
+
+- `null` draws an empty track and a dash. It never reads as 0.
+- A threshold colors values from its `value` upward, and the lowest one also colors everything below it. Order does not matter. The arc and the value text take the color of the band the value is in, and with two or more thresholds the bands draw as a thin ring outside the track (`showThresholdBands`). Threshold colors may be `var(--…)`; the gauge resolves them, and an unresolvable one falls back to `color`.
+- A missing `min` is the lowest threshold, else 0. A value or target below it widens the range to 0, or to the value when it is negative, so a healthy value under an alert ladder does not read empty. A missing `max` is the highest threshold, else the larger of `min + 1` and 0, and grows to contain the value and the target, so the max label always agrees with where the arc ends. `resolveGaugeBounds` exports the same rule for a host that formats the bounds itself. An explicit range clamps the arc but the number still prints as-is. Inverted bounds swap, and `min === max` reads empty below the value and full at or above it.
+- `config.valueFormatter` formats the value, the min and max labels, and the tooltip. `buildYTickFormatter` builds one from the axis format options (`duration`, `duration_ms`, `percentage`, `currency`, prefix, suffix, decimals).
+- `config.sweepAngle` runs from 180 (a half circle) to 360 (a ring that starts at 12 o'clock); default 240. `config.thickness` is a fraction of the radius, so the look holds from 80px to 400px wide.
+- Text sizes with the radius. The value shrinks to fit the inner circle and truncates only below 9px. The label drops out when it no longer fits under the value, and the min and max labels hide when they would overlap or the sweep passes 300°. The full text stays in the tooltip and the canvas `aria-label`.
+- A value change eases over `config.animationMs` (default 500), and the arc color follows the bands as it passes them. The first render, `animationMs: 0`, and reduced motion snap.
+- The tooltip shows the value, the range, the threshold band (its `label`, else its range), and the target. A `tooltip` render prop receives `GaugeTooltipContext`: the `TooltipContext` plus the value, the range, the band, and the target. `formatGaugeBand` formats a band the way the default tooltip does.
+
+## FlameGraph
+
+A call tree drawn as nested rectangles on canvas: profiles, aggregated span trees, LLM agent runs.
+`data` is one root or an array of roots, each `{ name, value, children?, baselineValue?, count?, baselineCount?, group?, color?, id?, meta? }`.
+There is no `series` or `labels`.
+
+```tsx
+<FlameGraph data={root} theme={theme} config={{ valueFormatter: formatMs }} />
+```
+
+- `value` is the **total** (inclusive) value: the node plus everything under it.
+  The chart derives self value as `value` minus the children's values, floored at 0.
+  Children that add up to more than their parent (concurrent spans in a trace) scale down to fit inside it, and the parent's self value is then 0.
+  Widths use the larger of `value` and `baselineValue`, so a node present in only one window still gets room.
+- Ids default to the path of names from the root (`main/parse/lex`), with `#2`, `#3` appended to repeated sibling names.
+  A `/`, `#` or `\` inside a name is escaped with `\`, so `src/app.ts` under `main` has the id `main/src\/app.ts`.
+  Set `id` when names repeat and the host needs a stable key, for `defaultFocusedId` or its own state.
+  Only the first node with a given `id` keeps it, and later ones fall back to their path, so a key that repeats under several callers still zooms to the node clicked.
+  The focus is kept by id, so it survives a data update that still has the node.
+  A node object reached twice is skipped, which also guards against cyclic input.
+- Colors follow the data: `diff` colors when any node has a `baselineValue`, else one color per `group` when any node has a `group`, else one color per name.
+  Groups and names get palette colors in first-seen order, blended toward the background so labels stay readable in both themes.
+  `config.groupColors` sets the color of named groups, so a host can match its other views; groups it leaves out take palette colors.
+  A node's `color` fills that node alone, for example to flag an error, and leaves the legend as it is. Diff colors ignore both.
+  A legend below the graph shows each group's share of total self value, largest first. Its rows list colors, not series, so they are not clickable.
+  `diff` colors by `value / baselineValue` on a red (slower) to blue (faster) scale whose strength grows with the change, full at 2× or ½×.
+  The two colors are `theme.colors[4]` and `theme.colors[0]`; a palette with fewer than five colors, or with the same color in both places, uses the default palette's.
+  A change within `diff.threshold` (default 0.1) is neutral, and so is a node with fewer than `diff.minCount` samples in `count` or `baselineCount`.
+  A node with no baseline, or a baseline of 0, is new and gets a dashed outline; a node with a baseline but no value is gone and draws faded.
+  Slower uses the palette's red (`theme.colors[4]`) and faster its blue (`theme.colors[0]`).
+- Labels use a monospace font and truncate with an ellipsis; a node scrolled off the left edge keeps its label at the edge.
+  Nodes narrower than 3px merge with their narrow siblings into one "+N more" cell, and the children of a narrow node are not drawn.
+  Two or more children under 1% of their parent move to the end of the row, so they sit together and merge into one cell.
+- Hover shows the shared `DefaultTooltip`: the name, one row with the value (labeled with the group when there is one), and a baseline row when comparing.
+  A `tooltip` render prop replaces the content and receives `FlameTooltipContext`: `hit` is either `{ kind: 'node', node }` or `{ kind: 'bundle', bundle }`, plus `valueFormatter`, `comparing` and `canFocus`.
+- Click zooms into a node: it spans the full width, its ancestors stay above it at full width and fade, and its siblings leave the view.
+  A "+N more" cell zooms to just the bundled nodes.
+  The breadcrumb row above the graph shows the path with a reset button, and Escape zooms out one level while the graph has keyboard focus.
+  `defaultFocusedId` zooms into a node on mount only and scrolls its row to the top of the viewport; to open on another node, give the chart a new `key`.
+  `onFocusChange` receives the newly zoomed `FlameHit`, or null after a reset, on each click, breadcrumb, Escape or reset that changes the zoom. `defaultFocusedId` does not call it.
+- `search` is a case-insensitive substring matched against names.
+  Matches keep their color, everything else turns a neutral gray, and the breadcrumb row shows the match count and the share of the graph's width they cover, counting a match nested in another match once.
+  The host renders the search input.
+- The graph grows with the deepest row in view up to `config.maxHeight` (480px), then scrolls vertically.
+  Only the rows in the scroll viewport are drawn, and only the nodes inside the zoom window, so a 50,000-node tree stays smooth.
+- Memoize `data`: a new reference rebuilds the flattened tree, which takes tens of milliseconds at 50,000 nodes.
+
 ## Sparkline
 
 An axis-less preset over `LineChart` (default, gradient-filled line) or stacked bars via `type: 'bar'`.
 Takes a flat `number[]` plus `color`, or full `series` for multi-series, and `height` and `width` props instead of filling its container.
 The tooltip is off by default; opt in with a `tooltip` render prop.
 Bars use `hitArea: 'band'`.
+Bars stand on a baseline at half the strength of the theme's axis line color, so a zero-value bucket reads as an empty day and sparse data does not look like stray marks.
 `onHoverIndexChange` lets a consumer drive a hover-following headline without subscribing to `useChartHover` itself.
 `minBarSize` is not exposed.
 
 ## MetricCard
+
+Deprecated: use `Metric` from `@posthog/quill-components/metric`.
+`MetricCard` stays only so apps that pin an older version can upgrade without a break.
 
 A left-aligned tile: headline number, change pill, sparkline.
 
@@ -177,6 +288,5 @@ A left-aligned tile: headline number, change pill, sparkline.
 - `changeTooltip` shows a styled hover tooltip on the change pill, using the host's tooltip surface tokens with chart-surface fallbacks.
 - `change.value` is a percent, so `8` reads as +8%. Its sign sets the pill's direction, and `goodDirection` decides whether that direction is good. `change.label` replaces the formatted text, for example `+1.1 pts` for a change in percentage points.
 
-The composable form is `Metric` in `@posthog/quill-components` (it needs `Card` and `Badge` from primitives, which charts cannot depend on).
+`Metric` lives in `@posthog/quill-components` because it needs `Card` and `Badge` from primitives, which charts cannot depend on.
 It is built on `Sparkline` plus the headless helpers this package exports: `resolveDelta` and `computeFallbackChangePercent` (delta math), `useAnimatedNumber` (count-up headline), `useHoverIntent` (hover dwell), and the `MetricChange` and `ResolvedDelta` types.
-Reach for `Metric` for a custom layout; use `MetricCard` for the default self-contained tile.

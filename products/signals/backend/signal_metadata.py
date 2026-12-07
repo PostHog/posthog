@@ -15,6 +15,7 @@ from datetime import datetime
 from posthog.schema import EmbeddingModelName
 
 from posthog.hogql import ast
+from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.query import execute_hogql_query
@@ -56,6 +57,7 @@ def _deduped_signals_subquery(
     include_content: bool = True,
     extra_where: str | None = None,
     candidate_document_filter: str | None = None,
+    candidate_document_limit: int | None = None,
 ) -> str:
     """Build the shared signal dedup subquery with an optional extra document_embeddings filter.
 
@@ -66,6 +68,8 @@ def _deduped_signals_subquery(
     NOT restrict which versions feed the argMax, so "latest version wins" is preserved and the caller's
     own outer filter stays authoritative. Use it for re-groupable fields like `report_id`; use
     `extra_where` only for fields that are stable across a document's versions (e.g. `source_id`).
+    `candidate_document_limit` caps that slice by the most recently inserted matching version,
+    before aggregating full content and metadata across each candidate's versions.
 
     `include_content=False` skips the heavy `content` column for callers that only aggregate metadata.
 
@@ -74,6 +78,8 @@ def _deduped_signals_subquery(
     """
     if extra_where and candidate_document_filter:
         raise ValueError("_deduped_signals_subquery: extra_where and candidate_document_filter are mutually exclusive")
+    if candidate_document_limit is not None and (not candidate_document_filter or candidate_document_limit < 1):
+        raise ValueError("candidate_document_limit requires a candidate filter and a positive limit")
     selected_columns = ["document_id"]
     if include_content:
         selected_columns.append("argMax(content, inserted_at) as content")
@@ -116,14 +122,22 @@ def _deduped_signals_subquery(
 
     candidate_bound = ""
     if candidate_document_filter:
+        candidate_selection = "SELECT DISTINCT document_id"
+        candidate_ordering = ""
+        if candidate_document_limit is not None:
+            candidate_selection = "SELECT document_id"
+            candidate_ordering = (
+                f"GROUP BY document_id ORDER BY max(inserted_at) DESC, document_id LIMIT {candidate_document_limit}"
+            )
         candidate_bound = f"""
           AND document_id IN (
-              SELECT DISTINCT document_id
+              {candidate_selection}
               FROM document_embeddings
               WHERE model_name = {{model_name}}
                 AND product = 'signals'
                 AND document_type = 'signal'
                 AND {candidate_document_filter}
+              {candidate_ordering}
           )"""
 
     return f"""
@@ -153,6 +167,8 @@ def fetch_source_products_for_reports(
     report_ids: list[str],
     *,
     ch_user: ClickHouseUser = ClickHouseUser.DEFAULT,
+    workload: Workload = Workload.DEFAULT,
+    max_execution_time: int | None = None,
 ) -> dict[str, ReportSignalMeta]:
     """Return a mapping of report_id -> `ReportSignalMeta` (distinct source_products + authoring scout).
 
@@ -210,6 +226,7 @@ def fetch_source_products_for_reports(
     tag_queries(product=Product.SIGNALS, feature=Feature.QUERY)
     result = execute_hogql_query(
         ch_user=ch_user,
+        workload=workload,
         query_type="SignalsFetchSourceProductsForReports",
         query=ch_query,
         team=team,
@@ -218,6 +235,11 @@ def fetch_source_products_for_reports(
             "model_name": ast.Constant(value=EMBEDDING_MODEL.value),
             "report_ids": ast.Tuple(exprs=[ast.Constant(value=rid) for rid in report_ids]),
         },
+        settings=(
+            HogQLGlobalSettings(max_execution_time=max_execution_time, timeout_overflow_mode="throw")
+            if max_execution_time
+            else None
+        ),
     )
 
     return {
@@ -457,7 +479,11 @@ def fetch_origin_sources_for_report(team: Team, report_id: str) -> list[OriginSo
 
 
 def _signals_for_report_query(
-    *, include_deleted: bool = False, limit: int | None = None, newest_first: bool = False
+    *,
+    include_deleted: bool = False,
+    limit: int | None = None,
+    newest_first: bool = False,
+    prioritize_signal_ids: bool = False,
 ) -> str:
     """Build a HogQL query that fetches signal rows for a single report.
 
@@ -466,9 +492,11 @@ def _signals_for_report_query(
             Used by soft-delete which intentionally re-processes already-deleted rows.
         limit: Optional row cap appended as a LIMIT clause.
         newest_first: Order by newest timestamp first, so a limit keeps the newest rows.
+        prioritize_signal_ids: Keep the IDs in the priority_signal_ids placeholder before applying the cap.
     """
     deleted_filter = "" if include_deleted else "\n          AND NOT JSONExtractBool(metadata, 'deleted')"
     limit_clause = "" if limit is None else f"\n        LIMIT {limit}"
+    priority_order = "document_id IN {priority_signal_ids} DESC, " if prioritize_signal_ids else ""
 
     return f"""
         SELECT
@@ -479,7 +507,7 @@ def _signals_for_report_query(
             latest_inserted_at
         FROM ({_deduped_signals_subquery(candidate_document_filter="JSONExtractString(metadata, 'report_id') = {report_id}")})
         WHERE JSONExtractString(metadata, 'report_id') = {{report_id}}{deleted_filter}
-        ORDER BY timestamp {"DESC" if newest_first else "ASC"}{limit_clause}
+        ORDER BY {priority_order}timestamp {"DESC" if newest_first else "ASC"}{limit_clause}
     """
 
 

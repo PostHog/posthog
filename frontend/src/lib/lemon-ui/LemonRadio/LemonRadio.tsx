@@ -8,6 +8,7 @@ export interface LemonRadioOption<T extends React.Key> {
     description?: string | JSX.Element
     value: T
     disabledReason?: string
+    tooltip?: string
     'data-attr'?: string
     'aria-label'?: string
 }
@@ -21,6 +22,8 @@ export interface LemonRadioProps<T extends React.Key> {
     orientation?: 'vertical' | 'horizontal'
     /** Accessible name for the radio group, announced by screen readers. */
     'aria-label'?: string
+    /** Native radio group name. Pass the same name to several `LemonRadio`s to make them one keyboard group. */
+    name?: string
     'data-attr'?: string
 }
 
@@ -34,9 +37,11 @@ export function LemonRadio<T extends React.Key>({
     orientation = 'vertical',
     'aria-label': ariaLabel,
     'data-attr': dataAttr,
+    name,
 }: LemonRadioProps<T>): JSX.Element {
     // A shared name makes the inputs one native radio group, so arrow keys move between them.
-    const groupName = useId()
+    const generatedName = useId()
+    const groupName = name ?? generatedName
     return (
         <div
             role="radiogroup"
@@ -48,7 +53,7 @@ export function LemonRadio<T extends React.Key>({
                 className
             )}
         >
-            {options.map(({ value, label, disabledReason, description, ...optionProps }) => {
+            {options.map(({ value, label, disabledReason, tooltip, description, ...optionProps }) => {
                 const content = (
                     <label
                         key={value}
@@ -86,9 +91,9 @@ export function LemonRadio<T extends React.Key>({
                     </label>
                 )
 
-                if (disabledReason) {
+                if (disabledReason || tooltip) {
                     return (
-                        <Tooltip key={value} title={disabledReason}>
+                        <Tooltip key={value} title={disabledReason || tooltip}>
                             {content}
                         </Tooltip>
                     )

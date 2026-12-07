@@ -1,5 +1,3 @@
-import ipaddress
-
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
@@ -7,6 +5,8 @@ from django.conf import settings
 from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
+
+from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 
 from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
@@ -20,8 +20,6 @@ from products.warehouse_sources.backend.models.util import (
     validate_warehouse_table_url_pattern,
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType
-
-PUBLIC_IP = {ipaddress.ip_address("93.184.216.34")}
 
 
 class TestReconstructOrderedColumns(SimpleTestCase):
@@ -133,6 +131,42 @@ class TestValidateWarehouseTableUrlPattern(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("bracketed_hostname", "https://[bucket.example.com]/data.csv"),
+            ("unclosed_bracket", "https://[::1/data.csv"),
+            ("unopened_bracket", "https://bucket.example.com]/data.csv"),
+        ]
+    )
+    def test_rejects_a_url_that_urlparse_cannot_parse(self, _name: str, url_pattern: str) -> None:
+        is_valid, error_message = validate_warehouse_table_url_pattern(url_pattern)
+
+        assert not is_valid
+        assert error_message == "URL pattern is not a valid URL."
+
+    @parameterized.expand(
+        [
+            ("username", "https://reader@files.example.com/data.csv"),
+            ("password", "https://reader:password@files.example.com/data.csv"),
+            ("empty_userinfo", "https://@files.example.com/data.csv"),
+            ("encoded_slash", "https://files.example.com%2F/data.csv"),
+            ("encoded_slash_lowercase", "https://files.example.com%2f/data.csv"),
+            ("encoded_question_mark", "https://files.example.com%3F/data.csv"),
+            ("encoded_hash", "https://files.example.com%23/data.csv"),
+            ("encoded_at", "https://files.example.com%40/data.csv"),
+            ("encoded_separator", "https://files.example.com%2F@storage.googleapis.com/exports/data.csv"),
+        ]
+    )
+    def test_rejects_invalid_authority(self, _name: str, url_pattern: str) -> None:
+        with (
+            patch("posthog.security.url_validation.is_dev_mode", return_value=True),
+            patch("socket.getaddrinfo", side_effect=AssertionError("Unexpected DNS lookup")),
+        ):
+            is_valid, error_message = validate_warehouse_table_url_pattern(url_pattern)
+
+        assert not is_valid
+        assert error_message
+
+    @parameterized.expand(
+        [
             ("brace_expansion", "https://s3.us-east-1.amazonaws.com/{ph-warehouse,acme}/x.csv"),
             ("wildcard", "https://s3.us-east-1.amazonaws.com/ph-*/x.csv"),
         ]
@@ -153,12 +187,14 @@ class TestValidateWarehouseTableUrlPattern(SimpleTestCase):
             # Percent-encoding is fine in the object key, only the bucket segment of a path-style
             # URL rejects it.
             ("percent_encoding_in_the_key", "https://s3.us-east-1.amazonaws.com/acme-exports/my%20file.csv"),
+            ("encoded_separators_in_key", "https://files.example.com/exports/a%2Fb%3Fc%23d%40e.csv"),
+            ("at_in_key", "https://files.example.com/exports/reader@example.com.csv"),
         ]
     )
     def test_allows_a_customers_own_bucket(self, _name: str, url_pattern: str) -> None:
         with (
             patch("posthog.security.url_validation.is_dev_mode", return_value=False),
-            patch("posthog.security.url_validation.resolve_host_ips", return_value=PUBLIC_IP),
+            mock_anti_ssrf_dns_lookup(),
         ):
             is_valid, error_message = validate_warehouse_table_url_pattern(url_pattern)
 
@@ -209,7 +245,7 @@ class TestValidateWarehouseTableUrlPattern(SimpleTestCase):
         # dot must not be caught by the same check.
         with (
             patch("posthog.security.url_validation.is_dev_mode", return_value=False),
-            patch("posthog.security.url_validation.resolve_host_ips", return_value=PUBLIC_IP),
+            mock_anti_ssrf_dns_lookup(),
         ):
             is_valid, error_message = validate_warehouse_table_url_pattern(
                 "https://s3.us-east-1.amazonaws.com/acme-exports/reports/q1.2026/data.csv"
@@ -252,10 +288,7 @@ class TestValidateWarehouseTableUrlPattern(SimpleTestCase):
         # than one supplied as a literal.
         with (
             patch("posthog.security.url_validation.is_dev_mode", return_value=False),
-            patch(
-                "posthog.security.url_validation.resolve_host_ips",
-                return_value={ipaddress.ip_address("10.0.0.5")},
-            ),
+            mock_anti_ssrf_dns_lookup(resolves_to=["10.0.0.5"]),
         ):
             is_valid, error_message = validate_warehouse_table_url_pattern("https://internal-alias.example/x.csv")
 

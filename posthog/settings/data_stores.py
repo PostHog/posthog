@@ -32,6 +32,8 @@ PERSON_TABLE_NAME: str = os.getenv("PERSON_TABLE_NAME", "posthog_person")
 # Database
 # https://docs.djangoproject.com/en/2.2/ref/settings/#databases
 
+POSTGRES_ENGINE = "posthog.db_backends.postgresql"
+
 
 def postgres_config(host: str) -> dict:
     """Generate the config map we need for a postgres database.
@@ -46,7 +48,7 @@ def postgres_config(host: str) -> dict:
     """
 
     return {
-        "ENGINE": "django.db.backends.postgresql_psycopg2",
+        "ENGINE": POSTGRES_ENGINE,
         "NAME": get_from_env("POSTHOG_DB_NAME"),
         "USER": os.getenv("POSTHOG_DB_USER", "postgres"),
         "PASSWORD": os.getenv("POSTHOG_DB_PASSWORD", ""),
@@ -85,7 +87,7 @@ else:
 
 if DATABASE_URL:
     DATABASES: dict[str, dict[str, Any]] = {
-        "default": dict(dj_database_url.config(default=DATABASE_URL, conn_max_age=0))
+        "default": dict(dj_database_url.config(default=DATABASE_URL, engine=POSTGRES_ENGINE, conn_max_age=0))
     }
 
     if DISABLE_SERVER_SIDE_CURSORS:
@@ -304,6 +306,11 @@ CLICKHOUSE_TEST_DB: str = "posthog" + SUFFIX
 CLICKHOUSE_HOST: str = os.getenv("CLICKHOUSE_HOST", "clickhouse")
 CLICKHOUSE_LOGS_HOST: str = os.getenv("CLICKHOUSE_LOGS_HOST", "clickhouse")
 CLICKHOUSE_OFFLINE_CLUSTER_HOST: str | None = os.getenv("CLICKHOUSE_OFFLINE_CLUSTER_HOST", None)
+# Where queries from projects on the native events table connect. Unset keeps them on the hosts above.
+CLICKHOUSE_EVENTS_ONLINE_HOST: str | None = os.getenv("CLICKHOUSE_EVENTS_ONLINE_HOST", None)
+CLICKHOUSE_EVENTS_OFFLINE_HOST: str | None = os.getenv("CLICKHOUSE_EVENTS_OFFLINE_HOST", None)
+# Where batch exports that read events_recent or distributed_events_recent connect. Unset keeps them on the hosts above.
+CLICKHOUSE_BATCH_EXPORTS_HOST: str | None = os.getenv("CLICKHOUSE_BATCH_EXPORTS_HOST", None)
 # Workload that Workload.DEFAULT resolves to in this process. Celery tasks switch to OFFLINE per task.
 # Temporal workers and Dagster set OFFLINE so background queries are tagged with where they run.
 CLICKHOUSE_DEFAULT_WORKLOAD: str = os.getenv("CLICKHOUSE_DEFAULT_WORKLOAD", "ONLINE")
@@ -336,6 +343,12 @@ CLICKHOUSE_AI_EVENTS_CLUSTER: str = os.getenv("CLICKHOUSE_AI_EVENTS_CLUSTER", "a
 # registry can say where a storage table lives; whether a given deployment can reach it is
 # decided by probing the hosts, not by comparing this against the handle's cluster.
 CLICKHOUSE_EVENTS_CLUSTER: str = os.getenv("CLICKHOUSE_EVENTS_CLUSTER", "events")
+# The cluster behind CLICKHOUSE_BATCH_EXPORTS_HOST. A client connected to that host names it in ON CLUSTER and
+# clusterAllReplicas lookups, because the nodes of that cluster do not run queries of the main cluster.
+CLICKHOUSE_BATCH_EXPORTS_CLUSTER: str = os.getenv("CLICKHOUSE_BATCH_EXPORTS_CLUSTER", "batch_exports")
+# The cluster that stores sharded_flag_evaluations. The deletion registry builds a handle for it, like the events
+# cluster above. Probing the hosts decides whether a deployment can reach it.
+CLICKHOUSE_FLAGS_CLUSTER: str = os.getenv("CLICKHOUSE_FLAGS_CLUSTER", "flags")
 # CI uses this to run the test suite against both schemas. Production reads use the instance settings.
 CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA: bool = TEST and get_from_env(
     "CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA", False, type_cast=str_to_bool
@@ -343,6 +356,8 @@ CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA: bool = TEST and get_from_env(
 # query_log_archive's single data table lives on the OPS cluster; every cluster's
 # Distributed read/write tables route to it via this cluster name.
 CLICKHOUSE_OPS_CLUSTER: str = os.getenv("CLICKHOUSE_OPS_CLUSTER", "ops")
+# In deployed cloud, the live raw_sessions_v3 MergeTree is on this satellite cluster.
+CLICKHOUSE_SESSIONS_CLUSTER: str = os.getenv("CLICKHOUSE_SESSIONS_CLUSTER", "sessions")
 # Opt-in flag for the multinode ClickHouse smoke-test stack. When true, migrations
 # respect their declared NodeRole(s) instead of being collapsed to NodeRole.ALL,
 # so a per-cluster topology can actually exercise routing.
@@ -382,20 +397,46 @@ CLICKHOUSE_ALLOW_PER_SHARD_EXECUTION: bool = get_from_env(
     "CLICKHOUSE_ALLOW_PER_SHARD_EXECUTION", False, type_cast=str_to_bool
 )
 
+CLICKHOUSE_METRICS_CLUSTER: str = os.getenv("CLICKHOUSE_METRICS_CLUSTER", "metrics")
 CLICKHOUSE_LOGS_CLUSTER: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER", "posthog_single_shard")
 # The name the logs cluster answers to from the ingestion-events nodes, which host the logs Kafka
 # table and the Distributed front that writes into it. Cloud names it the same from both sides, so it
 # defaults to CLICKHOUSE_LOGS_CLUSTER; the local multinode stack does not, and sets this explicitly.
 CLICKHOUSE_LOGS_WRITE_CLUSTER: str = os.getenv("CLICKHOUSE_LOGS_WRITE_CLUSTER", CLICKHOUSE_LOGS_CLUSTER)
+
+
+def password_file_from_env(name: str, inherited: str) -> str:
+    # A token file wins over a password, so a connection that sets its own password inherits no file.
+    return os.getenv(name, "" if name.removesuffix("_FILE") in os.environ else inherited)
+
+
 CLICKHOUSE_LOGS_CLUSTER_HOST: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_HOST", "localhost")
 CLICKHOUSE_LOGS_CLUSTER_PORT: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_PORT", "9000")
 CLICKHOUSE_LOGS_CLUSTER_USER: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_USER", "default")
 CLICKHOUSE_LOGS_CLUSTER_PASSWORD: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_PASSWORD", "")
+CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE: str = os.getenv("CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE", "")
 CLICKHOUSE_LOGS_CLUSTER_DATABASE: str = (
     CLICKHOUSE_TEST_DB if TEST else os.getenv("CLICKHOUSE_LOGS_DATABASE", CLICKHOUSE_DATABASE)
 )
 CLICKHOUSE_LOGS_CLUSTER_SECURE: bool = get_from_env(
     "CLICKHOUSE_LOGS_CLUSTER_SECURE", not TEST and not DEBUG, type_cast=str_to_bool
+)
+# The metrics cluster serves Workload.METRICS reads. Every setting falls back to the logs cluster's, which holds the
+# same metrics4 tables, so reads stay on the logs cluster until a deployment sets CLICKHOUSE_METRICS_CLUSTER_HOST.
+CLICKHOUSE_METRICS_CLUSTER_HOST: str = os.getenv("CLICKHOUSE_METRICS_CLUSTER_HOST", CLICKHOUSE_LOGS_CLUSTER_HOST)
+CLICKHOUSE_METRICS_CLUSTER_PORT: str = os.getenv("CLICKHOUSE_METRICS_CLUSTER_PORT", CLICKHOUSE_LOGS_CLUSTER_PORT)
+CLICKHOUSE_METRICS_CLUSTER_USER: str = os.getenv("CLICKHOUSE_METRICS_CLUSTER_USER", CLICKHOUSE_LOGS_CLUSTER_USER)
+CLICKHOUSE_METRICS_CLUSTER_PASSWORD: str = os.getenv(
+    "CLICKHOUSE_METRICS_CLUSTER_PASSWORD", CLICKHOUSE_LOGS_CLUSTER_PASSWORD
+)
+CLICKHOUSE_METRICS_CLUSTER_PASSWORD_FILE: str = password_file_from_env(
+    "CLICKHOUSE_METRICS_CLUSTER_PASSWORD_FILE", CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE
+)
+CLICKHOUSE_METRICS_CLUSTER_DATABASE: str = (
+    CLICKHOUSE_TEST_DB if TEST else os.getenv("CLICKHOUSE_METRICS_DATABASE", CLICKHOUSE_LOGS_CLUSTER_DATABASE)
+)
+CLICKHOUSE_METRICS_CLUSTER_SECURE: bool = get_from_env(
+    "CLICKHOUSE_METRICS_CLUSTER_SECURE", CLICKHOUSE_LOGS_CLUSTER_SECURE, type_cast=str_to_bool
 )
 CLICKHOUSE_LOGS_ENABLE_STORAGE_POLICY: bool = get_from_env(
     "CLICKHOUSE_LOGS_ENABLE_STORAGE_POLICY", False, type_cast=str_to_bool
@@ -407,14 +448,23 @@ CLICKHOUSE_LOGS_ENABLE_STORAGE_POLICY: bool = get_from_env(
 SNUFFLE_APM_URL: str = os.getenv("SNUFFLE_APM_URL", "")
 SNUFFLE_APM_USER: str = os.getenv("SNUFFLE_APM_USER", CLICKHOUSE_LOGS_CLUSTER_USER)
 SNUFFLE_APM_PASSWORD: str = os.getenv("SNUFFLE_APM_PASSWORD", CLICKHOUSE_LOGS_CLUSTER_PASSWORD)
+SNUFFLE_APM_PASSWORD_FILE: str = password_file_from_env(
+    "SNUFFLE_APM_PASSWORD_FILE", CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE
+)
 SNUFFLE_APM_TIMEOUT_SECONDS: int = get_from_env("SNUFFLE_APM_TIMEOUT_SECONDS", 60, type_cast=int)
+# PromQL goes to the Snuffle next to the metrics cluster. Each setting falls back to the logs Snuffle's, which
+# reads the same metrics4 tables, so PromQL stays there until a deployment sets SNUFFLE_METRICS_URL.
+SNUFFLE_METRICS_URL: str = os.getenv("SNUFFLE_METRICS_URL", SNUFFLE_APM_URL)
+SNUFFLE_METRICS_USER: str = os.getenv("SNUFFLE_METRICS_USER", SNUFFLE_APM_USER)
+SNUFFLE_METRICS_PASSWORD: str = os.getenv("SNUFFLE_METRICS_PASSWORD", SNUFFLE_APM_PASSWORD)
+SNUFFLE_METRICS_PASSWORD_FILE: str = password_file_from_env("SNUFFLE_METRICS_PASSWORD_FILE", SNUFFLE_APM_PASSWORD_FILE)
+# The Prometheus API's upstream timeout. It stays below Grafana's default 30s data source timeout, so a slow query
+# returns the proxy's 504 instead of being aborted by the client.
+SNUFFLE_METRICS_TIMEOUT_SECONDS: int = get_from_env("SNUFFLE_METRICS_TIMEOUT_SECONDS", 25, type_cast=int)
 
 CLICKHOUSE_KAFKA_NAMED_COLLECTION: str = os.getenv("CLICKHOUSE_KAFKA_NAMED_COLLECTION", "msk_cluster")
 CLICKHOUSE_KAFKA_WARPSTREAM_INGESTION_NAMED_COLLECTION: str = os.getenv(
     "CLICKHOUSE_KAFKA_WARPSTREAM_INGESTION_NAMED_COLLECTION", "warpstream_ingestion"
-)
-CLICKHOUSE_KAFKA_WARPSTREAM_CALCULATED_EVENTS_NAMED_COLLECTION: str = os.getenv(
-    "CLICKHOUSE_KAFKA_WARPSTREAM_CALCULATED_EVENTS_NAMED_COLLECTION", "warpstream_calculated_events"
 )
 CLICKHOUSE_KAFKA_WARPSTREAM_REPLAY_NAMED_COLLECTION: str = os.getenv(
     "CLICKHOUSE_KAFKA_WARPSTREAM_REPLAY_NAMED_COLLECTION", "warpstream_replay"
@@ -475,6 +525,22 @@ if TEST or DEBUG or os.getenv("CLICKHOUSE_OFFLINE_CLUSTER_HOST", None) is None:
     # Also in EU, there is no offline cluster.
     CLICKHOUSE_OFFLINE_HTTP_URL = CLICKHOUSE_HTTP_URL
 
+CLICKHOUSE_EVENTS_ONLINE_HTTP_URL: str | None = (
+    f"{_clickhouse_http_protocol}{CLICKHOUSE_EVENTS_ONLINE_HOST}:{_clickhouse_http_port}/"
+    if CLICKHOUSE_EVENTS_ONLINE_HOST
+    else None
+)
+CLICKHOUSE_EVENTS_OFFLINE_HTTP_URL: str | None = (
+    f"{_clickhouse_http_protocol}{CLICKHOUSE_EVENTS_OFFLINE_HOST}:{_clickhouse_http_port}/"
+    if CLICKHOUSE_EVENTS_OFFLINE_HOST
+    else None
+)
+CLICKHOUSE_BATCH_EXPORTS_HTTP_URL: str | None = (
+    f"{_clickhouse_http_protocol}{CLICKHOUSE_BATCH_EXPORTS_HOST}:{_clickhouse_http_port}/"
+    if CLICKHOUSE_BATCH_EXPORTS_HOST
+    else None
+)
+
 READONLY_CLICKHOUSE_USER: str | None = os.getenv("READONLY_CLICKHOUSE_USER", None)
 READONLY_CLICKHOUSE_PASSWORD: str | None = os.getenv("READONLY_CLICKHOUSE_PASSWORD", None)
 
@@ -517,9 +583,6 @@ if get_from_env("POSTHOG_REPLAY_VISION_REDIS_HOST", ""):
         os.getenv("POSTHOG_REPLAY_VISION_REDIS_PORT", "6379"),
     )
 
-# The LLM gateway caches per-team quota state in its own Redis (llm_gateway/services/quota_resolver.py).
-# The central-Redis default only suits single-Redis setups; cloud must point this at the gateway's instance.
-LLM_GATEWAY_REDIS_URL = os.getenv("LLM_GATEWAY_REDIS_URL", REDIS_URL)
 
 if not REDIS_URL:
     raise ImproperlyConfigured(
@@ -557,7 +620,7 @@ CDP_API_URL = get_from_env("CDP_API_URL", "")
 
 if not CDP_API_URL:
     CDP_API_URL = (
-        "http://localhost:6738" if DEBUG else "http://ingestion-cdp-api.posthog.svc.cluster.local"
+        "http://localhost:6738" if DEBUG or TEST else "http://ingestion-cdp-api.posthog.svc.cluster.local"
     )  # localhost is correct — plugin server runs on host in dev
 
 # Shared secret for internal API authentication between Django and Node.js services.
@@ -616,6 +679,12 @@ WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRETS = get_list(
     )
 )
 
+# Scoped JWT keys for the plugin server's Liquid validation route. Empty outside dev skips the check, and
+# tests leave it empty so a save makes no network call. The dev value must match the plugin server's default.
+CDP_LIQUID_VALIDATE_JWT_SECRETS = get_list(
+    get_from_env("CDP_LIQUID_VALIDATE_JWT_SECRET", "local-dev-cdp-liquid-validate-jwt" if DEBUG and not TEST else "")
+)
+
 # Signs the tokens a workflow's "Create AI task" action calls back with. The dev/test value
 # must match the plugin server's minting default so local workflows work with no setup.
 TASKS_CREATE_JWT_SECRETS = get_list(
@@ -659,6 +728,15 @@ WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRETS = get_list(
     )
 )
 
+# Signs the tokens a workflow's "Message team member on Slack" step calls back with. The dev/test
+# value must match the plugin server's minting default.
+WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRETS = get_list(
+    get_from_env(
+        "WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET",
+        "local-dev-workflow-slack-dm-team-member-jwt" if DEBUG or TEST else "",
+    )
+)
+
 # Verifies the scoped JWTs the CDP worker's conversations ticket actions send to the internal
 # ticket route (the worker mints, Django verifies; products/conversations/backend/api/internal.py).
 # Comma-separated, newest first. Empty outside dev/test, so the internal route rejects every
@@ -688,6 +766,9 @@ if not EMBEDDING_API_URL:
 # This allows feature-flags service to have dedicated Redis for better resource isolation
 FLAGS_REDIS_URL = os.getenv("FLAGS_REDIS_URL", None)
 
+QUOTA_LIMITING_REDIS_URL = os.getenv("QUOTA_LIMITING_REDIS_URL", None)
+QUOTA_LIMITING_REDIS_CLUSTER_ENABLED = get_from_env("QUOTA_LIMITING_REDIS_CLUSTER_ENABLED", True, type_cast=str_to_bool)
+
 # Dedicated Redis for ai-gateway HyperCache reads. In local dev defaults to the
 # sibling ai-gateway's valkey (host port 6381) so the gateway-credential blob is
 # published where the gateway reads it — zero config for the gateway e2e
@@ -699,12 +780,6 @@ TASKS_REDIS_URL = os.getenv("TASKS_REDIS_URL", None)
 # Rust feature flags service URL
 # This is used to proxy flag evaluation requests to the Rust feature flags service
 FEATURE_FLAGS_SERVICE_URL = os.getenv("FEATURE_FLAGS_SERVICE_URL", "http://localhost:3001")
-HOGQL_LANGUAGE_SERVICE_URL = get_from_env(
-    "HOGQL_LANGUAGE_SERVICE_URL", "http://localhost:8091" if DEBUG and not TEST else ""
-)
-HOGQL_LANGUAGE_SERVICE_SIGNING_KEYS = get_list(
-    get_from_env("HOGQL_LANGUAGE_SERVICE_SIGNING_KEYS", "local-development-key" if DEBUG and not TEST else "")
-)
 
 MCP_SERVER_URL: str = get_from_env("MCP_SERVER_URL", "http://localhost:8787/mcp" if DEBUG and not TEST else "")
 
@@ -730,7 +805,7 @@ LLM_PROMPTS_CACHE_MISS_TTL = int(os.getenv("LLM_PROMPTS_CACHE_MISS_TTL", str(60 
 # staleness when a cache fill races an invalidation (signals stay the fast path).
 LLM_PROMPTS_LABEL_CACHE_TTL = int(os.getenv("LLM_PROMPTS_LABEL_CACHE_TTL", str(60)))  # 1 minute
 
-CACHES = {
+CACHES: dict[str, dict[str, Any]] = {
     "default": {
         # IMPORTANT: If any of these settings change, make sure the
         # feature-flags crate is updated accordingly.
@@ -746,6 +821,27 @@ CACHES = {
         "KEY_PREFIX": "posthog",
     }
 }
+
+WAREHOUSE_SOURCE_CATALOG_CACHE_CONFIG = {
+    **CACHES["default"],
+    "OPTIONS": {
+        **CACHES["default"]["OPTIONS"],
+        "CONNECTION_FACTORY": "products.warehouse_sources.backend.cache.WarehouseSourceCatalogConnectionFactory",
+        "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
+        "SOCKET_CONNECT_TIMEOUT": 0.2,
+        "SOCKET_TIMEOUT": 0.2,
+    },
+}
+CACHES["warehouse_source_catalog"] = WAREHOUSE_SOURCE_CATALOG_CACHE_CONFIG
+
+WORKFLOWS_EMAIL_INFRASTRUCTURE_HEALTH_CACHE_CONFIG = {
+    **CACHES["default"],
+    "OPTIONS": {
+        **CACHES["default"]["OPTIONS"],
+        "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
+    },
+}
+CACHES["workflows_email_infrastructure_health"] = WORKFLOWS_EMAIL_INFRASTRUCTURE_HEALTH_CACHE_CONFIG
 
 # Authorization cache reads must use the writer. Reading membership versions and values from
 # different replicas can otherwise make a revoked membership appear valid after invalidation.
@@ -775,11 +871,149 @@ CACHES["task_artifact_preview"] = {
     "LOCATION": REDIS_URL,
 }
 
+# Survey site snapshot polls must read the render claim and asset pointer they wrote, or they start duplicate renders.
+CACHES["survey_site_snapshot"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+}
+
+# Destination replay claims must read what they wrote: a replica that still serves an
+# expired or released claim would let a second sender queue the same replay.
+CACHES["cdp_invocation_replay"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+}
+
+# The signup throttle reads its per-IP history, changes it and writes it back under a lock. A lagging
+# replica would hand it a stale history, and the write-back would erase another request's reservation.
+CACHES["signup_throttle"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+}
+
 # Metrics dashboard tiles wait for one loader to write the variable options and hold a lock while it runs.
 # A replica that lags would hide the result and the lock, so another tile would run the same query again.
 CACHES["metrics_variable_options"] = {
     **CACHES["default"],
     "LOCATION": REDIS_URL,
+}
+
+# Prometheus API usage is deduplicated with SETNX after a query has already succeeded. Short socket
+# deadlines keep a stalled Redis from holding the query response; the event is skipped instead.
+CACHES["metrics_prometheus_usage"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+    "OPTIONS": {
+        **CACHES["default"]["OPTIONS"],
+        "SOCKET_CONNECT_TIMEOUT": 0.2,
+        "SOCKET_TIMEOUT": 0.2,
+    },
+}
+
+# Warehouse destination connect tokens are polled right after they are written, and completion claims a
+# token with SETNX. A lagging replica would report a fresh token as expired, so read from the writer.
+CACHES["warehouse_destination_connect"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+}
+
+# A PostHog Admin result is read once, right after the operation stores it. A lagging replica would report it
+# as already shown, and a result can hold a password that the control plane returns only once.
+CACHES["admin_console_results"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+}
+
+# The Distinct ID usage report caches ClickHouse rows that staff reload during incidents. JSON, so a read never
+# unpickles a value someone with Redis write access placed under the key.
+CACHES["distinct_id_usage_report"] = {
+    **CACHES["default"],
+    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SERIALIZER": "django_redis.serializers.json.JSONSerializer"},
+}
+
+# A data deletion stats fetch holds a lease with an owner token. The worker must read the lease the console just
+# wrote, and a lagging replica would make it skip a valid fetch as superseded.
+CACHES["data_deletion_stats"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SERIALIZER": "django_redis.serializers.json.JSONSerializer"},
+}
+
+# AEO prompt suggestion jobs are polled right after the job is created. A lagging replica would report a new
+# job as unknown, and the client treats that as expired, so read from the writer.
+CACHES["aeo_prompt_suggestions"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+}
+
+
+# Anonymous requests read the provisioning caches one small key at a time, so a stalled Redis must fail them in
+# about a second instead of holding a worker for the central client's blocking-read deadline.
+PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS = 1.0
+
+
+def provisioning_caches(default: dict[str, Any], primary_location: str) -> dict[str, dict[str, Any]]:
+    # Provisioning reads these caches before authentication, so the serializer refuses classes. Other aliases on
+    # the same URL set other socket deadlines, so the factory keeps these on pools with their own deadlines.
+    options = {
+        **default.get("OPTIONS", {}),
+        "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer",
+        "CONNECTION_FACTORY": "posthog.caching.deadline_keyed_connection_factory.DeadlineKeyedConnectionFactory",
+        "SOCKET_CONNECT_TIMEOUT": PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS,
+        "SOCKET_TIMEOUT": PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS,
+    }
+    return {
+        # A partner redeems an auth code, a consent state or a deep link within seconds of the mint. A lagging
+        # replica reports it as missing, which fails the request or forwards it to the other region, so read from
+        # the writer.
+        "provisioning": {**default, "LOCATION": primary_location, "OPTIONS": options},
+        # A replica miss on the bearer memo only costs a database lookup, so it keeps default's replica reads.
+        "provisioning_memo": {**default, "OPTIONS": options},
+    }
+
+
+CACHES.update(provisioning_caches(CACHES["default"], REDIS_URL))
+
+# Batch reservations and the transactional email throttles read and write throttle history here. A read from
+# a lagging replica would miss the units that an earlier send charged and let a batch past its limit.
+# Keep default's key prefix and primary: other throttles count single requests through default and must see
+# the units their batches reserved here.
+CACHES["throttle_history"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+}
+
+# The `@current` dedupe runs inside the request, so a stalled Redis must drop an event, not hold a worker.
+CACHES["current_alias_usage"] = {
+    **CACHES["default"],
+    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.1, "SOCKET_TIMEOUT": 0.1},
+}
+
+# A Slack frustration GIF is optional, so a stalled Redis must not hold the thread reply.
+CACHES["slack_app_frustration_gif"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.2, "SOCKET_TIMEOUT": 0.2},
+}
+
+# A pending WorkOS Radar login attempt is read when the session signs in, seconds after the password step wrote it.
+# Read from the writer, and give up fast, so the optional report never holds a login.
+CACHES["radar_login_attempt"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.2, "SOCKET_TIMEOUT": 0.2},
+}
+
+# Vercel installation tokens only save a token request, so a stalled Redis must cost that request, not hold the call.
+# The entry is an encrypted string, so JSON keeps pickle out of the read.
+CACHES["vercel_installation_tokens"] = {
+    **CACHES["default"],
+    "OPTIONS": {
+        **CACHES["default"]["OPTIONS"],
+        "SERIALIZER": "django_redis.serializers.json.JSONSerializer",
+        "SOCKET_CONNECT_TIMEOUT": 0.2,
+        "SOCKET_TIMEOUT": 0.2,
+    },
 }
 
 # Dedicated cache for the feature flags service (if configured)
@@ -843,12 +1077,29 @@ else:
 
 if TEST:
     CACHES["default"] = {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
+    CACHES["warehouse_source_catalog"] = CACHES["default"]
+    CACHES["workflows_email_infrastructure_health"] = CACHES["default"]
     CACHES["query_cache"] = CACHES["default"]
     CACHES["organization_access"] = CACHES["default"]
     CACHES["cohort_dependencies"] = CACHES["default"]
     CACHES["ingress_dedup"] = CACHES["default"]
     CACHES["task_artifact_preview"] = CACHES["default"]
+    CACHES["cdp_invocation_replay"] = CACHES["default"]
+    CACHES["survey_site_snapshot"] = CACHES["default"]
     CACHES["metrics_variable_options"] = CACHES["default"]
+    CACHES["warehouse_destination_connect"] = CACHES["default"]
+    CACHES["aeo_prompt_suggestions"] = CACHES["default"]
+    CACHES["signup_throttle"] = CACHES["default"]
+    CACHES["throttle_history"] = CACHES["default"]
+    CACHES["provisioning"] = CACHES["default"]
+    CACHES["provisioning_memo"] = CACHES["default"]
+    CACHES["admin_console_results"] = CACHES["default"]
+    CACHES["distinct_id_usage_report"] = CACHES["default"]
+    CACHES["data_deletion_stats"] = CACHES["default"]
+    CACHES["current_alias_usage"] = CACHES["default"]
+    CACHES["slack_app_frustration_gif"] = CACHES["default"]
+    CACHES["vercel_installation_tokens"] = CACHES["default"]
+    CACHES["radar_login_attempt"] = CACHES["default"]
 
 # Cache timeout for materialized columns metadata (in seconds)
 MATERIALIZED_COLUMNS_CACHE_TIMEOUT: int = get_from_env("MATERIALIZED_COLUMNS_CACHE_TIMEOUT", 900, type_cast=int)
@@ -864,6 +1115,12 @@ PATCH_EVENT_LIST_MAX_OFFSET_PER_TEAM: set[int] = get_from_env(
 )
 
 CLICKHOUSE_EVENT_LIST_MAX_THREADS: int = get_from_env("CLICKHOUSE_EVENT_LIST_MAX_THREADS", 50, type_cast=int)
+
+CLICKHOUSE_ACCOUNT_USERS_MAX_THREADS: int | None = get_from_env(
+    "CLICKHOUSE_ACCOUNT_USERS_MAX_THREADS", optional=True, type_cast=int
+)
+if CLICKHOUSE_ACCOUNT_USERS_MAX_THREADS is not None and CLICKHOUSE_ACCOUNT_USERS_MAX_THREADS <= 0:
+    raise ImproperlyConfigured("CLICKHOUSE_ACCOUNT_USERS_MAX_THREADS must be a positive integer.")
 
 WAREHOUSE_SOURCES_QUEUE_PARTITION_DATABASE_URL: str = os.getenv("WAREHOUSE_SOURCES_QUEUE_PARTITION_DATABASE_URL", "")
 WAREHOUSE_SOURCES_QUEUE_PARTITION_SLACK_WEBHOOK_URL: str = os.getenv(

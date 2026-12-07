@@ -14,57 +14,66 @@ from rest_framework import status
 
 from posthog.schema import RecordingsQuery
 
-from posthog.models import EventDefinition, PersonalAPIKey
+from posthog.models import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import AIBurstRateThrottle
 
-from products.actions.backend.models.action import Action
+from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
-from products.experiments.backend.models.experiment import Experiment
+from products.event_definitions.backend.models import EventDefinition
+from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.posthog_ai.backend.models.assistant import CoreMemory
-from products.replay_vision.backend.billing import FREE_TIER_MONTHLY_CREDITS
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.queries.scanner_candidate_query import MIN_SAMPLING_RATE
 from products.replay_vision.backend.queries.scanner_volume_estimate import ScannerVolumeEstimate
 from products.replay_vision.backend.queries.visited_paths import VisitedPath
-from products.replay_vision.backend.scanner_draft import (
-    _MAX_BASELINE_EVENTS,
-    _MAX_OUTPUT_TOKENS,
+from products.replay_vision.backend.scanner_draft.draft_result import (
     DraftError,
+    UnrepresentableChosenScopeError,
     UnwatchableExperimentError,
-    _build_user_content,
-    _business_context,
-    _CandidateEvent,
-    _draft_query,
-    _events_for_goal,
-    _existing_scanners,
-    _ExistingScanner,
+)
+from products.replay_vision.backend.scanner_draft.drafted_config import _drafted_targeting
+from products.replay_vision.backend.scanner_draft.drafting import (
+    _MAX_OUTPUT_TOKENS,
     _finalize,
     _generate,
+    _run_concurrently,
+    _start_in_background,
+    draft_scanner_from_goal,
+)
+from products.replay_vision.backend.scanner_draft.goal_matching import (
+    _MAX_BASELINE_EVENTS,
+    _CandidateEvent,
+    _events_for_goal,
     _goal_entity_matches,
     _goal_terms,
     _live_actions,
-    _LlmDraft,
-    _LlmEventPropertyFilter,
     _MatchedAction,
     _MatchedCohort,
     _MatchedExperiment,
     _MatchedSurvey,
     _measured_events,
-    _run_concurrently,
-    _solve_budget,
-    _start_in_background,
-    draft_scanner_from_goal,
 )
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.scanner_draft.llm_prompt import (
+    _build_user_content,
+    _LlmDraft,
+    _LlmEventPropertyFilter,
+)
+from products.replay_vision.backend.scanner_draft.recording_filters import _draft_query
+from products.replay_vision.backend.scanner_draft.sampling_budget import _solve_budget
+from products.replay_vision.backend.scanner_draft.team_context import (
+    _business_context,
+    _existing_scanners,
+    _ExistingScanner,
+)
+from products.replay_vision.backend.tests.helpers import TEST_FREE_CREDITS, _VisionAPITestCase
 from products.surveys.backend.models import Survey
 
-_GENERATE_PATH = "products.replay_vision.backend.scanner_draft._generate"
+_GENERATE_PATH = "products.replay_vision.backend.scanner_draft.drafting._generate"
 _MODULE = "products.replay_vision.backend.scanner_draft"
-_API_MODULE = "products.replay_vision.backend.api.scanners"
-_CORE_MEMORY_FLAG_PATH = "products.replay_vision.backend.scanner_draft.is_core_memory_disabled"
+_CORE_MEMORY_FLAG_PATH = "products.replay_vision.backend.scanner_draft.team_context.is_core_memory_disabled"
 
 
 def _access_control(*, allow: bool) -> MagicMock:
@@ -348,49 +357,74 @@ class TestGenerate:
         return generate
 
     @parameterized.expand([("quick_blip", 0.5, 2), ("slow_timeout", 60.0, 1)])
-    @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
+    @patch("products.replay_vision.backend.scanner_draft.drafting.gemini_text_models")
     def test_retries_only_a_quick_failure(self, _name, failure_seconds, expected_calls, mock_client_cls):
         response = MagicMock(text=_draft().model_dump_json())
         generate = self._mock_client(mock_client_cls, [RuntimeError("blip"), response])
 
-        with patch(f"{_MODULE}.time.monotonic", side_effect=[0.0, failure_seconds]):
+        with patch(f"{_MODULE}.drafting.time.monotonic", side_effect=[0.0, failure_seconds]):
             if expected_calls == 1:
                 with pytest.raises(DraftError):
-                    _generate(user_content="goal", team_id=1, distinct_id="u")
+                    _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
             else:
-                assert _generate(user_content="goal", team_id=1, distinct_id="u").name == "Billing give-up"
+                assert (
+                    _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False).name
+                    == "Billing give-up"
+                )
 
         assert generate.call_count == expected_calls
 
-    @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
+    @patch("products.replay_vision.backend.scanner_draft.drafting.gemini_text_models")
     def test_gives_up_after_the_second_failure(self, mock_client_cls):
         generate = self._mock_client(mock_client_cls, [RuntimeError("blip"), RuntimeError("blip")])
 
         with pytest.raises(DraftError):
-            _generate(user_content="goal", team_id=1, distinct_id="u")
+            _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert generate.call_count == 2
 
-    @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
+    @patch("products.replay_vision.backend.scanner_draft.drafting.gemini_text_models")
     def test_caps_output_tokens(self, mock_client_cls):
         response = MagicMock(text=_draft().model_dump_json())
         generate = self._mock_client(mock_client_cls, [response])
 
-        _generate(user_content="goal", team_id=1, distinct_id="u")
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert generate.call_args.kwargs["config"].max_output_tokens == _MAX_OUTPUT_TOKENS
         assert generate.call_args.kwargs["config"].thinking_config is None
 
-    @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
+    @patch("products.replay_vision.backend.scanner_draft.drafting.gemini_text_models")
+    def test_the_scope_flag_picks_which_prompt_the_model_sees(self, mock_client_cls):
+        # With a scope carrying the experiment, the prompt must stop telling the model to answer
+        # with the retired type. `_answer_format` would rewrite it to a summarizer, discarding the
+        # scale or vocabulary a scored or classified goal asked for.
+        response = MagicMock(text=_draft().model_dump_json())
+        generate = self._mock_client(mock_client_cls, [response, response])
+
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=True)
+        scoped = generate.call_args.kwargs["config"].system_instruction
+
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
+        legacy = generate.call_args.kwargs["config"].system_instruction
+
+        assert "Pick it whenever you set filter_experiment" in legacy
+        assert "Pick it whenever you set filter_experiment" not in scoped
+        assert "does not change which type you pick" in scoped
+        # The filter's own rule has to move with the type paragraph, or the scoped prompt tells the
+        # model both that the filter picks the type and that it does not.
+        assert "Setting it means scanner_type is" in legacy
+        assert "Setting it means scanner_type is" not in scoped
+
+    @patch("products.replay_vision.backend.scanner_draft.drafting.gemini_text_models")
     def test_a_thinking_budget_reaches_the_model_config(self, mock_client_cls):
         response = MagicMock(text=_draft().model_dump_json())
         generate = self._mock_client(mock_client_cls, [response])
 
-        _generate(user_content="goal", team_id=1, distinct_id="u", thinking_budget=512)
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False, thinking_budget=512)
 
         assert generate.call_args.kwargs["config"].thinking_config.thinking_budget == 512
 
-    @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
+    @patch("products.replay_vision.backend.scanner_draft.drafting.gemini_text_models")
     def test_output_cut_off_by_the_token_budget_is_its_own_failure(self, mock_client_cls):
         # Thinking shares the output budget, so a truncated draft is our cap's fault, not a bad
         # model response — the two used to be indistinguishable as "invalid_response".
@@ -401,7 +435,7 @@ class TestGenerate:
         self._mock_client(mock_client_cls, [truncated])
 
         with pytest.raises(DraftError) as caught:
-            _generate(user_content="goal", team_id=1, distinct_id="u")
+            _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert caught.value.reason == "output_truncated"
 
@@ -435,7 +469,7 @@ class TestRunConcurrently:
             ran.append(1)
             return 42
 
-        with patch(f"{_MODULE}._BACKGROUND_SLOTS", threading.BoundedSemaphore(1)) as slots:
+        with patch(f"{_MODULE}.drafting._BACKGROUND_SLOTS", threading.BoundedSemaphore(1)) as slots:
             slots.acquire()
             get = _start_in_background(work)
             assert ran == []
@@ -451,12 +485,13 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
         super().setUp()
         # The drafter's ClickHouse reads are covered by TestDraftScannerFromGoal; these tests cover the endpoint.
         targets: list[tuple[str, dict[str, Any]]] = [
-            ("fetch_visited_paths", {"return_value": ()}),
-            ("recent_event_sessions", {"return_value": {}}),
+            ("drafting.fetch_visited_paths", {"return_value": ()}),
+            ("goal_matching.recent_event_sessions", {"return_value": {}}),
             (
-                "estimate_scanner_session_volume",
+                "sampling_budget.estimate_scanner_session_volume",
                 {"return_value": ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30)},
             ),
+            ("drafting.has_recent_matching_recording", {"return_value": True}),
         ]
         for target, kwargs in targets:
             patcher = patch(f"{_MODULE}.{target}", **kwargs)
@@ -513,12 +548,175 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
             },
             "rationale": "A classifier fits because you want the mix of visit intents, not a single yes/no.",
             "query": {"kind": "RecordingsQuery", "filter_test_accounts": True},
-            "sampling_mode": "comprehensive",
+            "query_additions": None,
             "sampling_rate": 1.0,
             "model": "gemini-3-flash-preview",
             "estimated_monthly_observations": 300,
+            "scope": None,
             **expected_spend,
         }
+
+    @patch(_GENERATE_PATH)
+    def test_a_chosen_query_reaches_the_draft_without_its_date_range(self, mock_generate):
+        mock_generate.return_value = _draft()
+        chosen = {"kind": "RecordingsQuery", "filter_test_accounts": False}
+
+        resp = self.client.post(
+            self.draft_url,
+            data={"goal": "find rage clicks", "free_only": True, "query": {**chosen, "date_from": "-7d"}},
+            format="json",
+        )
+
+        assert resp.status_code == status.HTTP_200_OK, resp.json()
+        assert resp.json()["query"] == chosen
+        assert '"filter_test_accounts":false' in mock_generate.call_args.kwargs["user_content"]
+
+    @parameterized.expand(
+        [
+            (
+                "comment search",
+                {
+                    "kind": "RecordingsQuery",
+                    "comment_text": {
+                        "type": "recording",
+                        "key": "comment_text",
+                        "value": "checkout",
+                        "operator": "icontains",
+                    },
+                },
+                {},
+                "comment_text",
+            ),
+            (
+                "hide viewed recordings",
+                {"kind": "RecordingsQuery", "hide_viewed_recordings": "current-user"},
+                {},
+                "hide_viewed_recordings",
+            ),
+            (
+                "in-session exposure",
+                {"kind": "RecordingsQuery", "experiment_exposure": {"experiment_id": 1, "in_session": True}},
+                {},
+                "in-session",
+            ),
+            ("not an object", ["kind", "RecordingsQuery"], {}, "JSON object"),
+            (
+                "unloadable cohort",
+                {
+                    "kind": "RecordingsQuery",
+                    "properties": [{"type": "cohort", "key": "id", "value": 999999, "operator": "in"}],
+                },
+                {},
+                "cohort 999999",
+            ),
+            (
+                "conflicting experiment",
+                {"kind": "RecordingsQuery", "experiment_exposure": {"experiment_id": 1}},
+                {"experiment_id": 2},
+                "not the experiment",
+            ),
+            ("exposure without an experiment", {"kind": "RecordingsQuery", "experiment_exposure": {}}, {}, "invalid"),
+            ("exposure that is not an object", {"kind": "RecordingsQuery", "experiment_exposure": "x"}, {}, "invalid"),
+            (
+                "exposure with an empty variant list",
+                {"kind": "RecordingsQuery", "experiment_exposure": {"experiment_id": 1, "variants": []}},
+                {},
+                "at least one variant",
+            ),
+            (
+                "exposure with both variant forms",
+                {
+                    "kind": "RecordingsQuery",
+                    "experiment_exposure": {"experiment_id": 1, "variant": "test", "variants": ["control"]},
+                },
+                {},
+                "not both",
+            ),
+        ]
+    )
+    @patch(_GENERATE_PATH)
+    def test_a_chosen_query_the_scanner_cannot_keep_is_refused(self, _name, query, extra, named, mock_generate):
+        resp = self.client.post(
+            self.draft_url,
+            data={"goal": "find rage clicks", "free_only": True, "query": query, **extra},
+            format="json",
+        )
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST, resp.json()
+        assert named in str(resp.json())
+        mock_generate.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("action", {"actions": [{"id": 999999, "type": "actions"}]}),
+            ("cohort", {"properties": [{"type": "cohort", "key": "id", "value": 999999, "operator": "in"}]}),
+        ]
+    )
+    @patch(_GENERATE_PATH)
+    def test_a_chosen_query_naming_entities_the_token_cannot_read_is_refused(self, kind, filters, mock_generate):
+        # Refused before anything resolves, so a token without the scope learns nothing about which ids exist.
+        key = self._personal_api_key(["replay_scanner:write", "session_recording:read"])
+
+        resp = self.client.post(
+            self.draft_url,
+            data={"goal": "find rage clicks", "free_only": True, "query": {"kind": "RecordingsQuery", **filters}},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {key}",
+        )
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST, resp.json()
+        assert f"uses {kind}s" in str(resp.json())
+        assert "999999" not in str(resp.json())
+        mock_generate.assert_not_called()
+
+    @patch(_GENERATE_PATH)
+    def test_a_chosen_query_scoped_to_an_experiment_keeps_its_variant(self, mock_generate):
+        experiment_id = _launched_experiment(self.team, self.user, "Billing upgrade prompt")
+        mock_generate.return_value = _draft(
+            filter_experiment="Billing upgrade prompt", filter_experiment_variant="test"
+        )
+
+        resp = self.client.post(
+            self.draft_url,
+            data={
+                "goal": "find rage clicks",
+                "free_only": True,
+                "query": {
+                    "kind": "RecordingsQuery",
+                    "experiment_exposure": {"experiment_id": experiment_id, "variant": "control"},
+                },
+            },
+            format="json",
+        )
+
+        assert resp.status_code == status.HTTP_200_OK, resp.json()
+        assert resp.json()["scanner_type"] == "experiment"
+        assert resp.json()["scanner_config"]["experiment_id"] == experiment_id
+        assert resp.json()["scanner_config"]["variants"] == ["control"]
+        assert "experiment_exposure" not in resp.json()["query"]
+
+    # An empty name must be checked as a variant, or the scanner would widen to every variant.
+    @parameterized.expand([("unknown name", "holdout"), ("empty name", "")])
+    @patch(_GENERATE_PATH)
+    def test_a_chosen_variant_the_experiment_lacks_is_refused(self, _name, variant, mock_generate):
+        experiment_id = _launched_experiment(self.team, self.user, "Billing upgrade prompt")
+        mock_generate.return_value = _draft(filter_experiment="Billing upgrade prompt")
+
+        resp = self.client.post(
+            self.draft_url,
+            data={
+                "goal": "find rage clicks",
+                "free_only": True,
+                "query": {
+                    "kind": "RecordingsQuery",
+                    "experiment_exposure": {"experiment_id": experiment_id, "variant": variant},
+                },
+            },
+            format="json",
+        )
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST, resp.json()
+        assert resp.json()["detail"] == f"The experiment has no variant named {variant!r}."
 
     @parameterized.expand(
         [
@@ -579,8 +777,8 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
 
     @parameterized.expand(
         [
-            ("free_credits_left", FREE_TIER_MONTHLY_CREDITS - 1, 200),
-            ("free_credits_used", FREE_TIER_MONTHLY_CREDITS, 400),
+            ("free_credits_left", TEST_FREE_CREDITS - 1, 200),
+            ("free_credits_used", TEST_FREE_CREDITS, 400),
         ]
     )
     @patch(_GENERATE_PATH)
@@ -611,7 +809,7 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
         assert "model down" not in resp.content.decode()
 
     @patch(
-        "products.replay_vision.backend.scanner_draft.gemini_text_models",
+        "products.replay_vision.backend.scanner_draft.drafting.gemini_text_models",
         side_effect=ValueError("Missing key inputs argument!"),
     )
     def test_client_construction_failure_is_a_clean_503(self, _mock):
@@ -626,7 +824,7 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
         resp = self._post()
 
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
-        assert "allow AI analysis" in resp.content.decode()
+        assert resp.json()["code"] == "ai_data_processing_not_approved"
 
     @patch(_CORE_MEMORY_FLAG_PATH, return_value=False)
     @patch(_GENERATE_PATH)
@@ -694,7 +892,7 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
         else:
             experiment_id = _launched_experiment(
                 self.team, self.user, "Checkout test", launched=case == "token_without_experiment_read"
-            ).id
+            )
         if case == "token_without_experiment_read":
             headers["HTTP_AUTHORIZATION"] = (
                 f"Bearer {self._personal_api_key(['replay_scanner:write', 'session_recording:read'])}"
@@ -778,7 +976,7 @@ class TestEventsForGoal(_VisionAPITestCase):
         assert events[0] == "cta hit"
 
 
-def _launched_experiment(team, user, name: str, *, launched: bool = True):
+def _launched_experiment(team, user, name: str, *, launched: bool = True) -> int:
     flag = FeatureFlag.objects.create(
         team=team,
         key=name.lower().replace(" ", "-"),
@@ -793,11 +991,11 @@ def _launched_experiment(team, user, name: str, *, launched: bool = True):
             }
         },
     )
-    return Experiment.objects.create(
-        team=team,
+    return create_experiment(
+        team_id=team.id,
         name=name,
-        feature_flag=flag,
-        created_by=user,
+        feature_flag_id=flag.id,
+        created_by_id=user.id,
         start_date=timezone.now() if launched else None,
         exposure_criteria={},
     )
@@ -810,14 +1008,14 @@ class TestGoalEntityMatches(_VisionAPITestCase):
     def test_an_experiment_named_in_the_goal_comes_back_with_its_variants(self):
         # Who a change was shown to is not in the taxonomy: no page or event filter separates the
         # participants who got the new experience from everyone else who reached the same screen.
-        experiment = _launched_experiment(self.team, self.user, "Onboarding checklist")
+        experiment_id = _launched_experiment(self.team, self.user, "Onboarding checklist")
 
         matches = _goal_entity_matches(
             self.team, "summarize sessions in the onboarding checklist experiment", _access_control(allow=True)
         )
 
         assert [(e.name, e.experiment_id, e.variants) for e in matches.experiments] == [
-            ("Onboarding checklist", experiment.id, ("control", "test"))
+            ("Onboarding checklist", experiment_id, ("control", "test"))
         ]
 
     def test_an_experiment_the_exposure_filter_would_refuse_never_reaches_the_briefing(self):
@@ -846,7 +1044,7 @@ class TestGoalEntityMatches(_VisionAPITestCase):
     def test_an_action_named_in_the_goal_comes_back_with_its_id(self):
         # An action is the team's own curated definition of a behavior, so a goal naming one is the
         # sharpest filter available and must come back with the id the query needs.
-        action = Action.objects.create(team=self.team, name="Completed checkout")
+        action = create_action(team=self.team, name="Completed checkout")
 
         matches = _goal_entity_matches(
             self.team, "sessions where someone completed checkout", _access_control(allow=True)
@@ -857,7 +1055,7 @@ class TestGoalEntityMatches(_VisionAPITestCase):
     def test_an_entity_the_caller_cannot_read_is_never_named_back(self):
         # Surveys and actions are access-controlled, so naming one back would leak its existence.
         self._survey("Pricing feedback")
-        Action.objects.create(team=self.team, name="Pricing feedback click")
+        create_action(team=self.team, name="Pricing feedback click")
 
         matches = _goal_entity_matches(self.team, "the pricing feedback survey", _access_control(allow=False))
         assert (matches.surveys, matches.actions, matches.cohorts) == ([], [], [])
@@ -880,7 +1078,7 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         # A token with scanner and recording scopes but not survey:read must not learn a survey's
         # name or id through the draft. RBAC alone would allow it; the scope gate is what stops it.
         self._survey("Pricing feedback")
-        Action.objects.create(team=self.team, name="Pricing feedback click")
+        create_action(team=self.team, name="Pricing feedback click")
         Cohort.objects.create(team=self.team, name="Pricing feedback cohort")
 
         matches = _goal_entity_matches(
@@ -901,7 +1099,7 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         # result, with a traceback logged on every draft.
         self._survey("Pricing feedback")
 
-        with patch(f"{_MODULE}.search_entities") as search:
+        with patch(f"{_MODULE}.goal_matching.search_entities") as search:
             matches = _goal_entity_matches(
                 self.team,
                 "the pricing feedback survey",
@@ -917,7 +1115,7 @@ class TestGoalEntityMatches(_VisionAPITestCase):
         # the recordings query drops a cohort filter it cannot resolve, so the scan widens to every
         # session while the rationale still describes an audience.
         Cohort.objects.create(team=self.team, name="Power users", deleted=True)
-        Action.objects.create(team=self.team, name="Power users click", deleted=True)
+        create_action(team=self.team, name="Power users click", deleted=True)
 
         matches = _goal_entity_matches(self.team, "what do power users struggle with", _access_control(allow=True))
 
@@ -946,7 +1144,7 @@ class TestLiveActions(_VisionAPITestCase):
         live = _MatchedAction(name="Completed checkout", action_id=1)
         dead = _MatchedAction(name="Clicked the old button", action_id=2)
 
-        with patch(f"{_MODULE}.recent_action_sessions", return_value={1: 42, 2: 0}):
+        with patch(f"{_MODULE}.goal_matching.recent_action_sessions", return_value={1: 42, 2: 0}):
             kept = _live_actions(self.team, [live, dead])
 
         assert [(a.name, a.recent_sessions) for a in kept] == [("Completed checkout", 42)]
@@ -955,7 +1153,7 @@ class TestLiveActions(_VisionAPITestCase):
         # Losing the counts must cost the ranking hint, not the actions themselves.
         actions = [_MatchedAction(name="Completed checkout", action_id=1)]
 
-        with patch(f"{_MODULE}.recent_action_sessions", side_effect=Exception("clickhouse down")):
+        with patch(f"{_MODULE}.goal_matching.recent_action_sessions", side_effect=Exception("clickhouse down")):
             assert _live_actions(self.team, actions) == actions
 
 
@@ -963,7 +1161,7 @@ class TestMeasuredEvents(_VisionAPITestCase):
     def test_every_candidate_carries_its_session_count(self):
         # A definition lookup ranks a name that fired twice yesterday with one that fires in every
         # session. Without the counts the model picks the dead name and the scanner never runs.
-        with patch(f"{_MODULE}.recent_event_sessions", return_value={"scanner_created": 42}):
+        with patch(f"{_MODULE}.goal_matching.recent_event_sessions", return_value={"scanner_created": 42}):
             measured = _measured_events(self.team, ["scanner_created", "old_flow_started"])
 
         assert measured == [
@@ -974,7 +1172,7 @@ class TestMeasuredEvents(_VisionAPITestCase):
     def test_a_count_returned_in_another_casing_still_reaches_its_candidate(self):
         # The query keys its result by the stored casing, which the hardcoded survey names do not
         # match. A missed lookup would measure zero, and a zero now drops the event as dead.
-        with patch(f"{_MODULE}.recent_event_sessions", return_value={"Survey Sent": 7}):
+        with patch(f"{_MODULE}.goal_matching.recent_event_sessions", return_value={"Survey Sent": 7}):
             measured = _measured_events(self.team, ["survey sent"])
 
         assert measured == [_CandidateEvent(name="survey sent", sessions=7)]
@@ -983,7 +1181,7 @@ class TestMeasuredEvents(_VisionAPITestCase):
         # Definitions are unique on the name itself, so both can be real, live events. Folding them
         # together would credit the retired one with the live one's volume -- and which one won
         # would depend on the order ClickHouse happened to emit the rows in.
-        with patch(f"{_MODULE}.recent_event_sessions", return_value={"Signup": 0, "signup": 500}):
+        with patch(f"{_MODULE}.goal_matching.recent_event_sessions", return_value={"Signup": 0, "signup": 500}):
             measured = _measured_events(self.team, ["Signup", "signup"])
 
         assert measured == [
@@ -994,7 +1192,7 @@ class TestMeasuredEvents(_VisionAPITestCase):
     def test_a_failed_measurement_keeps_every_candidate_uncounted(self):
         # Losing the counts must cost the ranking hint, not the grounding: a briefing with no
         # events sends the model back to drafting filters it invents.
-        with patch(f"{_MODULE}.recent_event_sessions", side_effect=Exception("clickhouse down")):
+        with patch(f"{_MODULE}.goal_matching.recent_event_sessions", side_effect=Exception("clickhouse down")):
             measured = _measured_events(self.team, ["scanner_created"])
 
         assert measured == [_CandidateEvent(name="scanner_created", sessions=None)]
@@ -1213,7 +1411,7 @@ class TestFinalizeExperiments:
     _EXPERIMENT = _MatchedExperiment(name="AI creation flow", experiment_id=11, variants=("control", "test"))
     _OTHER = _MatchedExperiment(name="Pricing page test", experiment_id=12, variants=("control", "cheaper"))
 
-    def _finalize(self, pinned=None, **overrides):
+    def _finalize(self, pinned=None, scope_enabled=False, **overrides):
         return _finalize(
             _draft(**overrides),
             allowed_pages=[],
@@ -1221,6 +1419,7 @@ class TestFinalizeExperiments:
             team_id=1,
             allowed_experiments=[self._EXPERIMENT, self._OTHER],
             pinned_experiment=pinned,
+            scope_enabled=scope_enabled,
         )
 
     @parameterized.expand(
@@ -1277,6 +1476,215 @@ class TestFinalizeExperiments:
         assert draft.scanner_type == "experiment"
         assert draft.scanner_config["experiment_id"] == 11
         assert draft.scanner_config["variants"] == variants
+
+
+class TestFinalizeExperimentsUnderScope:
+    _EXPERIMENT = _MatchedExperiment(name="AI creation flow", experiment_id=11, variants=("control", "test"))
+
+    def _finalize(self, pinned=None, pinned_variants=None, **overrides):
+        return _finalize(
+            _draft(**overrides),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[self._EXPERIMENT],
+            pinned_experiment=pinned,
+            pinned_variants=pinned_variants,
+            scope_enabled=True,
+        )
+
+    def test_a_chosen_experiment_the_scope_cannot_hold_is_refused_rather_than_widened(self):
+        # The filter gave up its exposure clause for the scope to carry, so a dropped scope leaves
+        # nothing holding the scan to the experiment the person picked.
+        wide = _MatchedExperiment(name="Wide", experiment_id=12, variants=tuple(f"v{i}" for i in range(200)))
+        with pytest.raises(UnrepresentableChosenScopeError) as refused:
+            _finalize(
+                _draft(filter_experiment="Wide"),
+                allowed_pages=[],
+                allowed_events=[],
+                team_id=1,
+                allowed_experiments=[wide],
+                pinned_experiment=wide,
+                scope_enabled=True,
+            )
+
+        assert refused.value.experiment_name == "Wide"
+
+    def test_a_chosen_experiment_is_watched_even_when_its_name_is_padded(self):
+        # A name is stored verbatim and the grounding lookup strips it, so re-reading the person's
+        # own pick by name would drop it and the draft would watch every session.
+        padded = _MatchedExperiment(name=" Checkout ", experiment_id=14, variants=("control", "test"))
+        draft = _finalize(
+            _draft(filter_experiment="something else"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[padded],
+            pinned_experiment=padded,
+            scope_enabled=True,
+        )
+
+        assert draft.scope is not None
+        assert draft.scope["experiment_id"] == 14
+
+    def test_an_experiment_the_model_chose_still_widens(self):
+        # Nobody asked for this one by name, so an unsavable wizard is the worse outcome.
+        wide = _MatchedExperiment(name="Wide", experiment_id=12, variants=tuple(f"v{i}" for i in range(200)))
+        draft = _finalize(
+            _draft(filter_experiment="Wide"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[wide],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
+
+    @parameterized.expand(
+        [
+            ("monitor", "monitor", {}),
+            ("classifier", "classifier", {"tags": ["Browsing", "Purchasing"], "multi_label": False}),
+            ("scorer", "scorer", {"scale_min": 1, "scale_max": 5, "scale_label": "Effort"}),
+            ("summarizer", "summarizer", {"length": "medium"}),
+            # Not an answer format: it named a sweep, which the scope now names instead.
+            ("experiment", "summarizer", {}),
+        ]
+    )
+    def test_a_grounded_experiment_keeps_the_answer_format_and_moves_to_a_scope(self, scanner_type, expected, config):
+        # The create API refuses the experiment type with the flag on, so a draft that still picked
+        # it would open the wizard on a scanner the save rejects.
+        draft = self._finalize(scanner_type=scanner_type, filter_experiment="AI creation flow", **config)
+
+        assert draft.scanner_type == expected
+        assert "experiment_id" not in draft.scanner_config
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["control", "test"],
+            "variants_source": "all_at_creation",
+        }
+
+    def test_a_narrowed_list_is_not_the_full_variant_set(self):
+        # `variants_source` describes the list, which is what the API documents it as: only a list
+        # that was the full set is extended on launch. A guessed subset labelled that way would be
+        # widened past the variants the draft was costed against.
+        draft = self._finalize(filter_experiment="AI creation flow", filter_experiment_variant="test")
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["test"],
+            "variants_source": "user",
+        }
+
+    def test_a_variant_a_person_pinned_stays_theirs(self):
+        draft = self._finalize(pinned=self._EXPERIMENT, pinned_variants=("test",))
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["test"],
+            "variants_source": "user",
+        }
+
+    def test_a_pinned_experiment_with_no_picked_variant_watches_every_variant(self):
+        draft = self._finalize(pinned=self._EXPERIMENT, pinned_variants=())
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["control", "test"],
+            "variants_source": "all_at_creation",
+        }
+
+    @parameterized.expand(
+        [
+            # A variant key comes from the flag's JSONB filters, where nothing bounds its length.
+            ("key_too_long", ("control", "x" * 401)),
+            ("too_many_variants", tuple(f"v{i}" for i in range(129))),
+            # The flag stores a key verbatim and the scope serializer trims it, so these save as a
+            # key the experiment does not define, or as blank.
+            ("padded_key", ("control", " test ")),
+            ("blank_key", ("control", "   ")),
+        ]
+    )
+    def test_a_scope_the_api_would_refuse_widens_to_every_session(self, _name, variants):
+        # Opening the wizard on a scanner the save rejects is worse than watching every session and
+        # still asking the goal's question.
+        experiment = _MatchedExperiment(name="Wide", experiment_id=13, variants=variants)
+        draft = _finalize(
+            _draft(filter_experiment="Wide"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[experiment],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
+
+    def test_a_refused_scope_puts_a_dead_event_back_rather_than_scanning_everything(self):
+        # The refused scope leaves no store narrowing to the experiment, so dropping the dead event
+        # inverts the query exactly as it does with no experiment at all.
+        experiment = _MatchedExperiment(name="Wide", experiment_id=15, variants=tuple(f"v{i}" for i in range(200)))
+        with patch(f"{_MODULE}.drafting.logger.warning") as warn:
+            draft = _finalize(
+                _draft(filter_experiment="Wide", filter_events=["billing_limit_set"]),
+                allowed_pages=[],
+                allowed_events=[],
+                team_id=1,
+                allowed_experiments=[experiment],
+                excluded_events={"billing_limit_set"},
+                scope_enabled=True,
+            )
+
+        assert draft.scope is None
+        assert draft.query is not None
+        assert [e["id"] for e in draft.query["events"]] == ["billing_limit_set"]
+        assert warn.call_args.kwargs["scans_every_session"] is False
+
+    def test_a_variant_the_flag_repeats_is_watched_once(self):
+        # Nothing makes a flag's variant keys unique, and the API refuses a repeat, so a duplicate
+        # would open the wizard on a scope the save rejects.
+        experiment = _MatchedExperiment(name="Dupes", experiment_id=14, variants=("control", "test", "control"))
+        draft = _finalize(
+            _draft(filter_experiment="Dupes"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[experiment],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is not None
+        assert draft.scope["variants"] == ["control", "test"]
+
+    def test_costing_reads_the_experiment_off_the_scope(self):
+        # The budget is solved against the sessions the scanner will watch. Reading targeting from
+        # `scanner_config`, which no longer carries it under the flag, would size the scanner
+        # against every session the filters match.
+        draft = self._finalize(filter_experiment="AI creation flow")
+
+        assert _drafted_targeting(draft) == {"experiment_id": 11, "variants": ["control", "test"]}
+
+    def test_no_grounded_experiment_leaves_the_draft_without_a_scope(self):
+        draft = self._finalize(scanner_type="monitor", filter_experiment="Some other test")
+
+        assert draft.scanner_type == "monitor"
+        assert draft.scope is None
+
+    def test_an_experiment_with_no_variants_widens_rather_than_drafting_a_refused_scope(self):
+        draft = _finalize(
+            _draft(filter_experiment="Variantless"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[_MatchedExperiment(name="Variantless", experiment_id=12, variants=())],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
 
 
 class TestFinalize:
@@ -1480,72 +1888,46 @@ class TestFinalize:
     def test_a_grounded_page_that_cannot_narrow_warns_it_scans_everything(self):
         # "/x" is a real page and grounds, but its filter value is too short to narrow, so the query
         # widens to every session. The warning must report that, even though nothing was dropped.
-        with patch(f"{_MODULE}.logger.warning") as warn:
+        with patch(f"{_MODULE}.drafting.logger.warning") as warn:
             draft = _finalize(_draft(filter_pages=["/x"]), allowed_pages=["/x"], allowed_events=[], team_id=1)
 
         assert draft.query is not None
         assert "properties" not in draft.query
         assert warn.call_args.kwargs["scans_every_session"] is True
 
-    def test_carries_the_models_sampling_mode_without_costing(self):
-        draft = _finalize(_draft(sampling_mode="focused"), allowed_pages=[], allowed_events=[], team_id=1)
-
-        assert draft.sampling_mode == "focused"
-        assert draft.sampling_rate is None
-        assert draft.estimated_monthly_observations is None
-
 
 class TestSolveBudget(_VisionAPITestCase):
-    def _solve(self, *, budget, model_mode="focused", monthly_by_mode=None, credits_per_observation=1):
-        # Counting is ClickHouse's job with its own tests; these assert the dial arithmetic.
-        monthly_by_mode = monthly_by_mode or {}
-
-        def fake_estimate(*, sampling_mode, **kwargs):
-            matched = monthly_by_mode[str(sampling_mode)]
-            return ScannerVolumeEstimate(matched_sessions=matched, effective_window_days=30)
-
-        with patch(f"{_MODULE}.estimate_scanner_session_volume", side_effect=fake_estimate):
+    def _solve(self, *, budget, monthly, credits_per_observation=1):
+        # Counting is ClickHouse's job with its own tests; these assert the rate arithmetic.
+        with patch(
+            f"{_MODULE}.sampling_budget.estimate_scanner_session_volume",
+            return_value=ScannerVolumeEstimate(matched_sessions=monthly, effective_window_days=30),
+        ):
             return _solve_budget(
                 team=self.team,
                 user=self.user,
                 query=None,
                 # Default 1 credit per observation, so the credit budget equals the recording budget
-                # and these assertions stay about the dial arithmetic, not the price conversion.
+                # and these assertions stay about the rate arithmetic, not the price conversion.
                 monthly_credit_budget=budget,
                 credits_per_observation=credits_per_observation,
-                model_mode=model_mode,
             )
 
     def test_a_budget_that_covers_everything_opens_the_floodgates(self):
-        # The user asked for more than exists, so nothing is filtered: a quality mode would only
-        # hide sessions the budget could have paid for — even when the model chose one.
-        solution = self._solve(budget=1000, model_mode="focused", monthly_by_mode={"comprehensive": 50})
+        solution = self._solve(budget=1000, monthly=50)
 
-        assert solution.sampling_mode == "comprehensive"
         assert solution.sampling_rate == 1.0
         assert solution.estimated_monthly_observations == 50
 
-    def test_a_budget_below_the_volume_keeps_the_models_mode_and_solves_the_rate(self):
-        solution = self._solve(
-            budget=1_000, model_mode="focused", monthly_by_mode={"comprehensive": 100_000, "focused": 69_000}
-        )
+    def test_a_budget_below_the_volume_solves_the_rate(self):
+        solution = self._solve(budget=1_000, monthly=69_000)
 
-        assert solution.sampling_mode == "focused"
         # Floored to the rate precision, never rounded up: up would overspend the stated budget.
         assert solution.sampling_rate == 0.0144
         assert solution.estimated_monthly_observations <= 1_000
 
-    def test_a_mode_that_already_fits_the_budget_needs_no_sampling(self):
-        solution = self._solve(
-            budget=1_000, model_mode="focused", monthly_by_mode={"comprehensive": 5_000, "focused": 800}
-        )
-
-        assert solution.sampling_mode == "focused"
-        assert solution.sampling_rate == 1.0
-        assert solution.estimated_monthly_observations == 800
-
     def test_a_tiny_budget_clamps_at_the_minimum_rate(self):
-        solution = self._solve(budget=1, model_mode="comprehensive", monthly_by_mode={"comprehensive": 10_000_000})
+        solution = self._solve(budget=1, monthly=10_000_000)
 
         assert solution.sampling_rate == MIN_SAMPLING_RATE
         # The rate cannot go below the floor, so the projection lands above the budget rather than on
@@ -1556,11 +1938,8 @@ class TestSolveBudget(_VisionAPITestCase):
     def test_a_pricier_model_buys_fewer_recordings_for_the_same_budget(self):
         # 1000 credits at 5 credits/observation buys 200 recordings; the matched pool is larger, so
         # the rate solves down to fit the 200 the budget can actually pay for.
-        solution = self._solve(
-            budget=1_000, credits_per_observation=5, model_mode="comprehensive", monthly_by_mode={"comprehensive": 800}
-        )
+        solution = self._solve(budget=1_000, credits_per_observation=5, monthly=800)
 
-        assert solution.sampling_mode == "comprehensive"
         assert solution.sampling_rate < 1.0
         assert solution.estimated_monthly_observations <= 200
 
@@ -1569,15 +1948,18 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
     def _run(self, *, pages=(), generate=None, estimate_error=False):
         fake_pages = tuple(VisitedPath(pathname=p, sessions=10) for p in pages)
         estimate_patch = (
-            patch(f"{_MODULE}.estimate_scanner_session_volume", side_effect=RuntimeError("clickhouse down"))
+            patch(
+                f"{_MODULE}.sampling_budget.estimate_scanner_session_volume",
+                side_effect=RuntimeError("clickhouse down"),
+            )
             if estimate_error
             else patch(
-                f"{_MODULE}.estimate_scanner_session_volume",
+                f"{_MODULE}.sampling_budget.estimate_scanner_session_volume",
                 return_value=ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30),
             )
         )
         with (
-            patch(f"{_MODULE}.fetch_visited_paths", return_value=fake_pages),
+            patch(f"{_MODULE}.drafting.fetch_visited_paths", return_value=fake_pages),
             patch(_GENERATE_PATH, return_value=generate or _draft()),
             estimate_patch,
         ):
@@ -1596,7 +1978,6 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
         draft = self._run(estimate_error=True)
 
         assert draft.name
-        assert draft.sampling_mode is None
         assert draft.sampling_rate is None
         assert draft.estimated_monthly_observations is None
         # The credit cap and model are the guardrail, so they survive a costing failure.
@@ -1605,10 +1986,10 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
 
     def test_a_pages_query_failure_still_drafts_from_events(self):
         with (
-            patch(f"{_MODULE}.fetch_visited_paths", side_effect=RuntimeError("clickhouse down")),
+            patch(f"{_MODULE}.drafting.fetch_visited_paths", side_effect=RuntimeError("clickhouse down")),
             patch(_GENERATE_PATH, return_value=_draft(filter_pages=["/billing"])) as gen,
             patch(
-                f"{_MODULE}.estimate_scanner_session_volume",
+                f"{_MODULE}.sampling_budget.estimate_scanner_session_volume",
                 return_value=ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30),
             ),
         ):
@@ -1626,23 +2007,30 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
         assert draft.query == {"kind": "RecordingsQuery", "filter_test_accounts": True}
 
     def _estimate_by_query(self, dead_when):
-        def estimate(*, team, query, user, sampling_mode, budget):
+        def estimate(*, team, query, user, budget):
             matched = 0 if dead_when(query) else 300
             return ScannerVolumeEstimate(matched_sessions=matched, effective_window_days=30)
 
         return estimate
 
-    def _drafted_with(self, generate, estimate, experiment_id=None):
+    def _drafted_with(
+        self, generate, estimate, experiment_id=None, chosen_query=None, experiment_variants=None, has_match=None
+    ):
         with (
-            patch(f"{_MODULE}.fetch_visited_paths", return_value=(VisitedPath(pathname="/billing", sessions=10),)),
+            patch(
+                f"{_MODULE}.drafting.fetch_visited_paths", return_value=(VisitedPath(pathname="/billing", sessions=10),)
+            ),
             # Measure every candidate live, so these tests exercise the estimate-based fallback rather
             # than the earlier measured-dead drop, which would remove the event before it is reached.
             patch(
-                f"{_MODULE}._measured_events",
+                f"{_MODULE}.goal_matching._measured_events",
                 side_effect=lambda team, names: [_CandidateEvent(name=n, sessions=100) for n in names],
             ),
             patch(_GENERATE_PATH, return_value=generate),
-            patch(f"{_MODULE}.estimate_scanner_session_volume", side_effect=estimate),
+            patch(f"{_MODULE}.sampling_budget.estimate_scanner_session_volume", side_effect=estimate),
+            patch(
+                f"{_MODULE}.drafting.has_recent_matching_recording", side_effect=has_match or (lambda **kwargs: True)
+            ),
         ):
             return draft_scanner_from_goal(
                 team=self.team,
@@ -1651,6 +2039,8 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 monthly_credit_budget=10_000,
                 user_access_control=_access_control(allow=True),
                 experiment_id=experiment_id,
+                experiment_variants=experiment_variants,
+                chosen_query=chosen_query,
             )
 
     def test_an_event_filter_that_matches_nothing_falls_back_to_the_pages(self):
@@ -1705,6 +2095,73 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
         assert [e["id"] for e in draft.query["events"]] == ["billing_limit_set"]
         assert draft.estimated_monthly_observations == 0
 
+    _CHOSEN = {
+        "kind": "RecordingsQuery",
+        "properties": [{"type": "recording", "key": "visited_page", "value": "/billing", "operator": "icontains"}],
+    }
+
+    @parameterized.expand(
+        [
+            ("adds a narrowing filter", _CHOSEN, ["billing_limit_set"], True, True, None),
+            ("drops additions that match nothing", _CHOSEN, ["billing_limit_set"], False, False, "matched_nothing"),
+            ("drops additions it could not check", _CHOSEN, ["billing_limit_set"], None, False, "unverified"),
+            (
+                "drops additions to an OR filter",
+                {**_CHOSEN, "operand": "OR"},
+                ["billing_limit_set"],
+                True,
+                False,
+                "or_operand",
+            ),
+            # The query builder reads a null operand as OR too.
+            (
+                "drops additions to a null-operand filter",
+                {**_CHOSEN, "operand": None},
+                ["billing_limit_set"],
+                True,
+                False,
+                "or_operand",
+            ),
+            ("keeps a chosen filter with nothing proposed", _CHOSEN, [], True, False, None),
+        ]
+    )
+    def test_a_chosen_query_is_the_starting_point(self, _name, chosen, drafted_events, matched, extended, refusal):
+        EventDefinition.objects.create(team=self.team, name="billing_limit_set", last_seen_at=timezone.now())
+        checked: list[RecordingsQuery] = []
+        estimated: list[RecordingsQuery] = []
+
+        def has_match(*, team, user, query):
+            checked.append(query)
+            if matched is None:
+                raise RuntimeError("clickhouse timeout")
+            return matched
+
+        def estimate(*, team, query, user, budget):
+            estimated.append(query)
+            return ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30)
+
+        draft = self._drafted_with(
+            _draft(filter_events=drafted_events, rationale="Watches billing sessions."),
+            estimate,
+            chosen_query=chosen,
+            has_match=has_match,
+        )
+
+        assert draft.narrowing_refusal == refusal
+        if extended:
+            assert draft.query is not None
+            assert draft.query["properties"] == chosen["properties"]
+            assert [e["id"] for e in draft.query["events"]] == ["billing_limit_set"]
+            assert draft.query_additions is not None
+            assert [e["id"] for e in draft.query_additions["events"]] == ["billing_limit_set"]
+        else:
+            assert draft.query == chosen
+            assert draft.query_additions is None
+        assert draft.rationale.endswith("This watches the recordings you picked.") == (refusal is not None)
+        assert len(checked) == (1 if drafted_events and refusal != "or_operand" else 0)
+        assert len(estimated) == 1
+        assert bool(estimated[0].events) == extended
+
     def test_a_measured_dead_event_is_dropped_before_it_can_zero_the_scan(self):
         # billing_limit_set is a real definition, so grounding's definition-lookup fallback would
         # re-admit it even after it leaves the briefing. Measured at zero sessions it is dead, and one
@@ -1713,14 +2170,19 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
         EventDefinition.objects.create(team=self.team, name="billing_limit_set", last_seen_at=timezone.now())
 
         with (
-            patch(f"{_MODULE}.fetch_visited_paths", return_value=(VisitedPath(pathname="/billing", sessions=10),)),
-            patch(f"{_MODULE}._measured_events", return_value=[_CandidateEvent(name="billing_limit_set", sessions=0)]),
+            patch(
+                f"{_MODULE}.drafting.fetch_visited_paths", return_value=(VisitedPath(pathname="/billing", sessions=10),)
+            ),
+            patch(
+                f"{_MODULE}.goal_matching._measured_events",
+                return_value=[_CandidateEvent(name="billing_limit_set", sessions=0)],
+            ),
             patch(
                 _GENERATE_PATH,
                 return_value=_draft(filter_pages=["/billing"], filter_events=["billing_limit_set"]),
             ),
             patch(
-                f"{_MODULE}.estimate_scanner_session_volume",
+                f"{_MODULE}.sampling_budget.estimate_scanner_session_volume",
                 return_value=ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30),
             ),
         ):
@@ -1744,9 +2206,9 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
         survey = Survey.objects.create(team=self.team, name="Pricing feedback", created_by=self.user)
 
         with (
-            patch(f"{_MODULE}.fetch_visited_paths", return_value=()),
+            patch(f"{_MODULE}.drafting.fetch_visited_paths", return_value=()),
             patch(
-                f"{_MODULE}._measured_events",
+                f"{_MODULE}.goal_matching._measured_events",
                 return_value=[_CandidateEvent(name=name, sessions=0) for name in ("survey sent", "survey shown")],
             ),
             patch(
@@ -1759,7 +2221,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 ),
             ),
             patch(
-                f"{_MODULE}.estimate_scanner_session_volume",
+                f"{_MODULE}.sampling_budget.estimate_scanner_session_volume",
                 return_value=ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30),
             ),
         ):
@@ -1791,11 +2253,11 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
             return [_CandidateEvent(name=name, sessions=0) for name in names]
 
         with (
-            patch(f"{_MODULE}.fetch_visited_paths", return_value=()),
-            patch(f"{_MODULE}._measured_events", side_effect=measure),
+            patch(f"{_MODULE}.drafting.fetch_visited_paths", return_value=()),
+            patch(f"{_MODULE}.goal_matching._measured_events", side_effect=measure),
             patch(_GENERATE_PATH, return_value=_draft(filter_events=["Survey Sent"])),
             patch(
-                f"{_MODULE}.estimate_scanner_session_volume",
+                f"{_MODULE}.sampling_budget.estimate_scanner_session_volume",
                 return_value=ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30),
             ),
         ):
@@ -1822,10 +2284,10 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
 
         with (
             patch(
-                f"{_MODULE}.fetch_visited_paths",
+                f"{_MODULE}.drafting.fetch_visited_paths",
                 return_value=(VisitedPath(pathname="/pricing", sessions=10),),
             ),
-            patch(f"{_MODULE}.recent_event_sessions", return_value={}),
+            patch(f"{_MODULE}.goal_matching.recent_event_sessions", return_value={}),
             patch(
                 _GENERATE_PATH,
                 return_value=_draft(
@@ -1837,7 +2299,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 ),
             ),
             patch(
-                f"{_MODULE}.estimate_scanner_session_volume",
+                f"{_MODULE}.sampling_budget.estimate_scanner_session_volume",
                 return_value=ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30),
             ),
         ):
@@ -1857,36 +2319,41 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
 
     @parameterized.expand(
         [
-            ("named_in_the_goal", {"filter_experiment": "Billing upgrade prompt"}, False),
-            ("picked_by_the_user", {}, True),
+            ("named_in_the_goal", {"filter_experiment": "Billing upgrade prompt"}, False, None, ["test"]),
+            ("picked_by_the_user", {}, True, None, ["test"]),
+            ("scoped_by_the_chosen_filter", {}, True, ["control"], ["control"]),
         ]
     )
-    def test_the_watched_experiment_becomes_an_experiment_scanner_and_is_counted(self, _name, overrides, picked):
+    def test_the_watched_experiment_becomes_an_experiment_scanner_and_is_counted(
+        self, _name, overrides, picked, chosen_variants, expected_variants
+    ):
         # The projection has to count that experiment's participants, not every session the pages
         # match, while the query the wizard saves stays the exposure-free blob the API accepts.
-        experiment = _launched_experiment(self.team, self.user, "Billing upgrade prompt")
+        experiment_id = _launched_experiment(self.team, self.user, "Billing upgrade prompt")
         counted: list[RecordingsQuery] = []
 
-        def estimate(*, team, query, user, sampling_mode, budget):
+        def estimate(*, team, query, user, budget):
             counted.append(query)
             return ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30)
 
         draft = self._drafted_with(
             _draft(filter_pages=["/billing"], filter_experiment_variant="test", **overrides),
             estimate,
-            experiment_id=experiment.id if picked else None,
+            experiment_id=experiment_id if picked else None,
+            experiment_variants=chosen_variants,
+            chosen_query={"kind": "RecordingsQuery"} if chosen_variants else None,
         )
 
         assert draft.scanner_type == "experiment"
-        assert draft.scanner_config["experiment_id"] == experiment.id
-        assert draft.scanner_config["variants"] == ["test"]
+        assert draft.scanner_config["experiment_id"] == experiment_id
+        assert draft.scanner_config["variants"] == expected_variants
         assert draft.query is not None and "experiment_exposure" not in draft.query
         assert counted[0].experiment_exposure is not None
-        assert counted[0].experiment_exposure.experiment_id == experiment.id
-        assert counted[0].experiment_exposure.variants == ["test"]
+        assert counted[0].experiment_exposure.experiment_id == experiment_id
+        assert counted[0].experiment_exposure.variants == expected_variants
 
     def test_a_picked_experiment_that_never_launched_is_refused_before_the_model_runs(self):
-        experiment = _launched_experiment(self.team, self.user, "Billing upgrade prompt", launched=False)
+        experiment_id = _launched_experiment(self.team, self.user, "Billing upgrade prompt", launched=False)
 
         with patch(_GENERATE_PATH) as generate, pytest.raises(UnwatchableExperimentError):
             draft_scanner_from_goal(
@@ -1895,15 +2362,14 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
                 goal="track my experiment",
                 monthly_credit_budget=10_000,
                 user_access_control=_access_control(allow=True),
-                experiment_id=experiment.id,
+                experiment_id=experiment_id,
             )
         generate.assert_not_called()
 
-    def test_solved_dials_reach_the_draft(self):
+    def test_solved_rate_reaches_the_draft(self):
         draft = self._run(pages=("/billing",), generate=_draft(filter_pages=["/billing"]))
 
         assert draft.query is not None
-        assert draft.sampling_mode == "comprehensive"
         assert draft.sampling_rate == 1.0
         assert draft.estimated_monthly_observations == 300
 
@@ -1916,11 +2382,11 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
     def _briefing_under_scopes(self, allowed_scopes):
         EventDefinition.objects.create(team=self.team, name="billing_limit_set", last_seen_at=timezone.now())
         with (
-            patch(f"{_MODULE}.fetch_visited_paths", return_value=()),
-            patch(f"{_MODULE}.recent_event_sessions", return_value={"billing_limit_set": 42}) as volume,
+            patch(f"{_MODULE}.drafting.fetch_visited_paths", return_value=()),
+            patch(f"{_MODULE}.goal_matching.recent_event_sessions", return_value={"billing_limit_set": 42}) as volume,
             patch(_GENERATE_PATH, return_value=_draft()) as generate,
             patch(
-                f"{_MODULE}.estimate_scanner_session_volume",
+                f"{_MODULE}.sampling_budget.estimate_scanner_session_volume",
                 return_value=ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30),
             ),
         ):

@@ -25,21 +25,27 @@ jobs:
         outputs:
             parser-release-needed: ${{ steps.version.outputs.parser-release-needed }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
-                  fetch-depth: 0 # Fetching all for comparison since last push (not just last commit)
-                  filter: blob:none
+                  sparse-checkout: |
+                      .github/actions/paths-filter
+                      common/hogql_parser
+                      .github/scripts/post-reminder-section.mjs
+                      frontend/bin/ci-report
+                  sparse-checkout-cone-mode: false
 
             - name: Check if common/hogql_parser/ or the workflow has changed
               id: changed-files
               if: github.event_name == 'pull_request'
-              uses: step-security/changed-files@2e07db73e5ccdb319b9a6c7766bd46d39d304bad # v47.0.5
+              uses: ./.github/actions/paths-filter
               with:
-                  files_yaml: |
+                  filters: |
                       parser:
-                      - common/hogql_parser/**
+                        - 'common/hogql_parser/**'
                       workflow:
-                      - .github/workflows/build-hogql-parser.yml
+                        - '.github/workflows/build-hogql-parser.yml'
+                      all:
+                        - '**'
 
             - name: Check if version was bumped
               shell: bash
@@ -48,8 +54,9 @@ jobs:
                   GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   # A manual dispatch is already a release decision, so it checks the version
                   # without asking which files changed.
-                  PARSER_CHANGED: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.changed-files.outputs.parser_any_changed }}
-                  WORKFLOW_CHANGED: ${{ steps.changed-files.outputs.workflow_any_changed }}
+                  # The PR files API caps its list at 3,000 paths, so large PRs must run both checks.
+                  PARSER_CHANGED: ${{ github.event_name == 'workflow_dispatch' || steps.changed-files.outputs.all_count >= 3000 || steps.changed-files.outputs.parser == 'true' }}
+                  WORKFLOW_CHANGED: ${{ steps.changed-files.outputs.all_count >= 3000 || steps.changed-files.outputs.workflow == 'true' }}
                   IS_FORK: ${{ github.event.pull_request.head.repo.full_name != 'PostHog/posthog' }}
               run: |
                   parser_release_needed='false'
@@ -112,11 +119,14 @@ jobs:
                       MACOSX_DEPLOYMENT_TARGET: ''
 
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-            - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
-                  python-version: '3.14.7'
+                  sparse-checkout: common/hogql_parser/
+                  sparse-checkout-cone-mode: false
+
+            - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+              with:
+                  python-version: '3.14.10'
 
             - name: Build sdist
               if: matrix.os == 'ubuntu-22.04' # Only build the sdist once
@@ -164,6 +174,6 @@ jobs:
                   path: dist
 
             - name: Publish package to PyPI
-              uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+              uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
               with:
                   skip-existing: true

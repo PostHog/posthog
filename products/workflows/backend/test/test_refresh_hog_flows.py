@@ -14,7 +14,10 @@ from posthog.models import Team
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.filters import RUNTIME_CONTRACT
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, fake_liquid_validate_api
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+
+from common.hogvm.python.execute import execute_bytecode
 
 
 class TestRefreshHogFlows(BaseTest):
@@ -106,7 +109,8 @@ class TestRefreshHogFlows(BaseTest):
         """Test refreshing all HogFlows across all teams."""
 
         out = StringIO()
-        call_command("refresh_hog_flows", stdout=out)
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command("refresh_hog_flows", stdout=out)
 
         # Should have refreshed all 4 flows (including archived)
         assert mock_reload.call_count == 4
@@ -122,7 +126,8 @@ class TestRefreshHogFlows(BaseTest):
         """Test refreshing HogFlows for a specific team."""
 
         out = StringIO()
-        call_command("refresh_hog_flows", team_id=self.team.id, stdout=out)
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command("refresh_hog_flows", team_id=self.team.id, stdout=out)
 
         # Should have refreshed flows from team1 (hog_flow1, hog_flow2, archived_flow)
         assert mock_reload.call_count == 3
@@ -137,7 +142,8 @@ class TestRefreshHogFlows(BaseTest):
         """Test refreshing a specific HogFlow by ID."""
 
         out = StringIO()
-        call_command("refresh_hog_flows", hog_flow_id=str(self.hog_flow1.id), stdout=out)
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command("refresh_hog_flows", hog_flow_id=str(self.hog_flow1.id), stdout=out)
 
         # Should have refreshed only the specific flow
         assert mock_reload.call_count == 1
@@ -152,7 +158,8 @@ class TestRefreshHogFlows(BaseTest):
         """Test handling of nonexistent team ID."""
 
         out = StringIO()
-        call_command("refresh_hog_flows", team_id=99999, stdout=out)
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command("refresh_hog_flows", team_id=99999, stdout=out)
 
         assert mock_reload.call_count == 0
 
@@ -167,7 +174,8 @@ class TestRefreshHogFlows(BaseTest):
         out = StringIO()
         # Use a valid UUID format that doesn't exist
         nonexistent_uuid = "00000000-0000-0000-0000-000000000000"
-        call_command("refresh_hog_flows", hog_flow_id=nonexistent_uuid, stdout=out)
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command("refresh_hog_flows", hog_flow_id=nonexistent_uuid, stdout=out)
 
         assert mock_reload.call_count == 0
 
@@ -181,7 +189,8 @@ class TestRefreshHogFlows(BaseTest):
 
         out = StringIO()
         # Set page size to 2, should process all flows but in multiple pages
-        call_command("refresh_hog_flows", page_size=2, stdout=out)
+        with self.captureOnCommitCallbacks(execute=True):
+            call_command("refresh_hog_flows", page_size=2, stdout=out)
 
         # Should still refresh all 4 flows
         assert mock_reload.call_count == 4
@@ -224,17 +233,18 @@ class TestRefreshHogFlows(BaseTest):
             self.assertIn("Errors: 1", output)  # 1 failure
             self.assertIn("Check logs for details on 1 errors encountered", output)
 
-    @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
-    def test_keeps_an_edit_made_to_a_workflow_while_the_run_is_in_progress(self, mock_reload):
+    def test_keeps_an_edit_made_to_a_workflow_while_the_run_is_in_progress(self):
         first_saved: list[str] = []
+        save = HogFlow.save
 
-        def turn_off_the_rest_once(team_id: int, hog_flow_ids: list[str]) -> None:
+        def turn_off_the_rest_once(flow: HogFlow, *args: Any, **kwargs: Any) -> None:
+            save(flow, *args, **kwargs)
             if not first_saved:
-                first_saved.extend(hog_flow_ids)
-                HogFlow.objects.exclude(id__in=hog_flow_ids).update(status=HogFlow.State.DRAFT)
+                first_saved.append(str(flow.id))
+                HogFlow.objects.exclude(id=flow.id).update(status=HogFlow.State.DRAFT)
 
-        mock_reload.side_effect = turn_off_the_rest_once
-        call_command("refresh_hog_flows", stdout=StringIO())
+        with patch.object(HogFlow, "save", turn_off_the_rest_once):
+            call_command("refresh_hog_flows", stdout=StringIO())
 
         statuses = set(HogFlow.objects.exclude(id__in=first_saved).values_list("status", flat=True))
         assert statuses == {HogFlow.State.DRAFT}
@@ -435,3 +445,43 @@ class TestRefreshHogFlows(BaseTest):
         }
         assert live_values == {"action_1": {"api_key": "fake-live-key"}}
         assert flow.draft_encrypted_inputs == draft_secrets
+
+    @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
+    def test_refreshes_a_live_workflow_whose_stored_liquid_is_broken(self, mock_reload):
+        trigger_config = {"type": "event", "filters": {"events": [{"id": "$pageview", "type": "events"}]}}
+        flow = HogFlow.objects.create(
+            team=self.team,
+            name="Stored broken liquid",
+            status=HogFlow.State.ACTIVE,
+            trigger=trigger_config,
+            edges=[{"from": "trigger_node", "to": "action_1", "type": "continue"}],
+            actions=[
+                {"id": "trigger_node", "name": "trigger", "type": "trigger", "config": trigger_config},
+                {
+                    "id": "action_1",
+                    "name": "webhook",
+                    "type": "function",
+                    "config": {
+                        "template_id": "template-webhook",
+                        "inputs": {
+                            "url": {"value": "https://example.com/{event.event}"},
+                            "body": {"value": {"event": BROKEN_LIQUID}, "templating": "liquid"},
+                        },
+                    },
+                },
+            ],
+        )
+        sync_template_to_db(MOCK_NODE_TEMPLATES[0])
+
+        out = StringIO()
+        with fake_liquid_validate_api() as api:
+            call_command("refresh_hog_flows", hog_flow_id=str(flow.id), stdout=out)
+
+        assert "Updated: 1" in out.getvalue()
+        assert api.received == []
+        flow.refresh_from_db()
+        refreshed_url = execute_bytecode(
+            flow.actions[1]["config"]["inputs"]["url"]["bytecode"],
+            {"event": {"event": "$pageview"}},
+        ).result
+        assert refreshed_url == "https://example.com/$pageview"

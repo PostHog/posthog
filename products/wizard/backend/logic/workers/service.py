@@ -1,3 +1,4 @@
+import json
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -7,6 +8,7 @@ from django.conf import settings
 from django.utils import timezone
 
 import structlog
+from pydantic import JsonValue
 
 from posthog.dataclasses import frozen
 from posthog.models.user import User
@@ -23,6 +25,7 @@ from products.tasks.backend.facade.sandbox import (
     sandbox_repo_path,
 )
 from products.wizard.backend.logic.artifacts.config import (
+    MAX_RESULT_FILE_BYTES,
     PULL_REQUEST_BODY,
     PULL_REQUEST_COMMIT_MESSAGE,
     PULL_REQUEST_TITLE,
@@ -31,11 +34,14 @@ from products.wizard.backend.logic.workers.commands import (
     bound_command_output,
     build_git_diff_command,
     build_local_wizard_preparation_command,
+    build_read_discovery_command,
     build_read_handoff_command,
+    build_read_result_command,
     build_sanitize_repository_remote_command,
     build_wizard_command,
     pull_request_branch,
     wizard_handoff_output_path,
+    wizard_result_output_path,
 )
 from products.wizard.backend.logic.workers.config import (
     LOCAL_WIZARD_ARCHIVE_PATH,
@@ -46,6 +52,7 @@ from products.wizard.backend.logic.workers.config import (
     SANDBOX_MEMORY_GB,
     SANDBOX_TEMPLATE_BASE,
     SANDBOX_TTL_SECONDS,
+    WIZARD_APP_DISCOVERY_TIMEOUT_SECONDS,
     WIZARD_ERROR_DETAIL_LENGTH,
     WIZARD_TIMEOUT_EXIT_CODE,
 )
@@ -80,6 +87,7 @@ class WizardWorkerProvisionRequest:
 @frozen
 class GitRepositoryCloneRequest:
     sandbox_id: str
+    team_id: int
     github_integration_id: int
     repository: str
     branch: str | None = None
@@ -93,6 +101,11 @@ class WizardExecutionRequest:
     wizard_version: str
     program_command: tuple[str, ...]
     use_local_wizard_source: bool = False
+    context_mill_version: str | None = None
+    # The app the run works in, as a path from the repository root. None leaves the choice to the wizard.
+    app: str | None = None
+    # An earlier step of the same run already installed the wizard package.
+    reuse_install: bool = False
 
 
 @frozen
@@ -110,6 +123,8 @@ class GitRepositoryHandoffRequest:
 class WizardWorkerResult:
     diff: bytes
     pull_request: RepositoryPullRequest | None
+    # Whatever the program wrote to POSTHOG_RESULT_OUTPUT_PATH, when it wrote anything. Too large reads as absent.
+    result_file: bytes | None = None
 
 
 class WizardWorkerExecutionError(Exception):
@@ -119,11 +134,14 @@ class WizardWorkerExecutionError(Exception):
         exit_code: int,
         detail: str | None = None,
         wizard_error: WizardErrorLine | None = None,
+        *,
+        retryable: bool = False,
     ) -> None:
         self.stage = stage
         self.exit_code = exit_code
         self.detail = detail
         self.wizard_error = wizard_error
+        self.retryable = retryable
 
         message = f"Wizard Worker {stage} failed with exit code {exit_code}."
         if detail:
@@ -177,7 +195,7 @@ def _start_cpu_billing_sampler(sandbox: SandboxBase) -> None:
 def clone_repository(request: GitRepositoryCloneRequest) -> str:
     sandbox = get_sandbox_class().get_by_id(request.sandbox_id)
     with wizard_span("wizard.repository.credentials"):
-        github_token = get_github_token(request.github_integration_id) or ""
+        github_token = get_github_token(request.team_id, request.github_integration_id) or ""
     with wizard_span("wizard.repository.clone") as span:
         clone_result = sandbox.clone_repository(
             request.repository, github_token=github_token, shallow=True, branch=request.branch
@@ -241,6 +259,44 @@ def prepare_local_wizard(sandbox_id: str, source_root: Path) -> None:
         raise WizardWorkerExecutionError("local Wizard preparation", 1, str(error)) from error
 
 
+@wizard_span("wizard.cli.discover")
+def discover_apps(request: WizardExecutionRequest) -> JsonValue:
+    """Runs the wizard's discovery step and returns its result as parsed JSON, which the caller validates."""
+    sandbox = get_sandbox_class().get_by_id(request.sandbox_id)
+
+    wizard_result = sandbox.execute(
+        bound_command_output(
+            build_wizard_command(
+                request.workspace_path,
+                request.team_id,
+                request.wizard_version,
+                request.program_command,
+                use_local_wizard_source=request.use_local_wizard_source,
+                context_mill_version=request.context_mill_version,
+                discovery_only=True,
+            )
+        ),
+        timeout_seconds=WIZARD_APP_DISCOVERY_TIMEOUT_SECONDS + 120,
+    )
+
+    if wizard_result.exit_code == WIZARD_TIMEOUT_EXIT_CODE:
+        raise WizardWorkerTimeoutError
+
+    _raise_for_failure(
+        "app discovery",
+        wizard_result.exit_code,
+        stdout=wizard_result.stdout,
+        stderr=wizard_result.stderr,
+    )
+
+    read_result = sandbox.execute(build_read_discovery_command(), timeout_seconds=10)
+    _raise_for_failure("app discovery result", read_result.exit_code, stderr=read_result.stderr)
+    try:
+        return json.loads(read_result.stdout)
+    except json.JSONDecodeError as error:
+        raise WizardWorkerExecutionError("app discovery result", 1) from error
+
+
 @wizard_span("wizard.cli.execute")
 def execute_wizard(request: WizardExecutionRequest) -> None:
     sandbox = get_sandbox_class().get_by_id(request.sandbox_id)
@@ -253,6 +309,9 @@ def execute_wizard(request: WizardExecutionRequest) -> None:
                 request.wizard_version,
                 request.program_command,
                 use_local_wizard_source=request.use_local_wizard_source,
+                context_mill_version=request.context_mill_version,
+                app=request.app,
+                reuse_install=request.reuse_install,
             )
         ),
         timeout_seconds=SANDBOX_EXECUTION_TIMEOUT_SECONDS,
@@ -290,9 +349,10 @@ def create_git_repository_handoff(request: GitRepositoryHandoffRequest) -> Wizar
         )
 
     diff = diff_result.stdout.encode("utf-8")
+    result_file = _read_result_file(sandbox, request.run_id)
 
     if not diff:
-        return WizardWorkerResult(diff=diff, pull_request=None)
+        return WizardWorkerResult(diff=diff, pull_request=None, result_file=result_file)
 
     branch = pull_request_branch(request.run_id)
     handoff_body = _read_handoff_body(sandbox, request.run_id)
@@ -326,9 +386,9 @@ def create_git_repository_handoff(request: GitRepositoryHandoffRequest) -> Wizar
             )
 
     except RepositoryPublishingError as error:
-        raise WizardWorkerExecutionError("publishing", 1, str(error)) from error
+        raise WizardWorkerExecutionError("publishing", 1, str(error), retryable=error.retryable) from error
 
-    return WizardWorkerResult(diff=diff, pull_request=pull_request)
+    return WizardWorkerResult(diff=diff, pull_request=pull_request, result_file=result_file)
 
 
 @wizard_span("wizard.sandbox.destroy")
@@ -395,6 +455,23 @@ def _failure_detail(stdout: str, stderr: str, sensitive_values: tuple[str, ...])
     return output[-WIZARD_ERROR_DETAIL_LENGTH:] or None
 
 
+@wizard_span("wizard.repository.read_result_file")
+def _read_result_file(sandbox: SandboxBase, run_id: UUID) -> bytes | None:
+    # The result file is optional, so a read the sandbox cannot complete, such as bytes that are
+    # not UTF-8, counts as no file rather than a failed handoff.
+    try:
+        result = sandbox.execute(build_read_result_command(run_id), timeout_seconds=10)
+    except (SandboxExecutionError, SandboxTimeoutError):
+        return None
+    if result.exit_code != 0:
+        return None
+
+    content = result.stdout.encode("utf-8")
+    if not content.strip() or len(content) > MAX_RESULT_FILE_BYTES:
+        return None
+    return content
+
+
 @wizard_span("wizard.repository.read_handoff")
 def _read_handoff_body(sandbox: SandboxBase, run_id: UUID) -> str | None:
     handoff_result = sandbox.execute(build_read_handoff_command(run_id), timeout_seconds=10)
@@ -413,6 +490,7 @@ def _build_sandbox_config(request: WizardWorkerProvisionRequest, wizard_token: s
         "POSTHOG_WIZARD_RUN_ID": str(request.run_id),
         "POSTHOG_TASK_RUN_ID": str(request.run_id),
         "POSTHOG_HANDOFF_OUTPUT_PATH": wizard_handoff_output_path(request.run_id),
+        "POSTHOG_RESULT_OUTPUT_PATH": wizard_result_output_path(request.run_id),
     }
     if settings.DEBUG and settings.SANDBOX_MCP_URL:
         environment_variables["MCP_URL"] = settings.SANDBOX_MCP_URL

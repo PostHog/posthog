@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from posthog.test.base import BaseTest
 
 from django.contrib.contenttypes.models import ContentType
@@ -7,10 +9,13 @@ from django.db import models
 from parameterized import parameterized
 
 from posthog.models import Tag, TaggedItem, Team
+from posthog.models.tag import tagify_filter
+from posthog.models.tagged_item_registry import content_type_id_for_legacy_field
 from posthog.models.tagged_items_relation import Taggable
 
-from products.actions.backend.models.action import Action
+from products.actions.backend.facade.testing import create_action
 from products.dashboards.backend.models.dashboard import Dashboard
+from products.event_definitions.backend.facade.testing import create_property_definition
 from products.event_definitions.backend.models import EventDefinition
 from products.product_analytics.backend.facade.models import Insight
 
@@ -21,9 +26,16 @@ class TestTaggedItem(BaseTest):
             return Dashboard.objects.create(team_id=self.team.id, name="dashboard")
         if kind == "insight":
             return Insight.objects.create(filters={"events": [{"id": "$pageview"}]}, team_id=self.team.id)
-        if kind == "event_definition":
-            return EventDefinition.objects.create(team=self.team, name="event")
-        return Action.objects.create(team=self.team, name="action")
+        return EventDefinition.objects.create(team=self.team, name="event")
+
+    def _tagger(self, kind: str) -> Callable[[Tag], TaggedItem]:
+        if kind == "action":
+            # The action model stays inside its product, so the row is written by content type and id.
+            action = create_action(team=self.team, name="action")
+            content_type_id = content_type_id_for_legacy_field("action")
+            return lambda tag: TaggedItem.objects.create(tag=tag, content_type_id=content_type_id, object_id=action.id)
+        obj = self._taggable(kind)
+        return lambda tag: obj.tagged_items.create(tag=tag)
 
     def test_exactly_one_object_constraint(self):
         dashboard = Dashboard.objects.create(team_id=self.team.id, name="private dashboard")
@@ -75,24 +87,20 @@ class TestTaggedItem(BaseTest):
     @parameterized.expand(["dashboard", "insight", "event_definition", "action"])
     def test_uniqueness_constraint(self, kind: str):
         tag = Tag.objects.create(name="tag", team_id=self.team.id)
-        obj = self._taggable(kind)
+        tag_object = self._tagger(kind)
 
-        obj.tagged_items.create(tag=tag)
+        tag_object(tag)
         with self.assertRaises(ValidationError):
-            obj.tagged_items.create(tag=tag)
+            tag_object(tag)
 
     def test_uniqueness_constraint_property_definition(self):
-        try:
-            from ee.models import EnterprisePropertyDefinition
-        except ImportError:
-            self.skipTest("needs the ee app")
-
-        property_definition = EnterprisePropertyDefinition.objects.create(team=self.team, name="enterprise property")
+        property_definition = create_property_definition(team_id=self.team.id, name="property")
         tag = Tag.objects.create(name="tag", team_id=self.team.id)
+        content_type_id = content_type_id_for_legacy_field("property_definition")
 
-        property_definition.tagged_items.create(tag=tag)
+        TaggedItem.objects.create(tag=tag, content_type_id=content_type_id, object_uuid=property_definition.id)
         with self.assertRaises(ValidationError):
-            property_definition.tagged_items.create(tag=tag)
+            TaggedItem.objects.create(tag=tag, content_type_id=content_type_id, object_uuid=property_definition.id)
 
 
 class TestTaggedItemGenericColumns(BaseTest):
@@ -122,23 +130,6 @@ class TestTaggedItemGenericColumns(BaseTest):
         assert tagged_item.content_type == ContentType.objects.get_for_model(EventDefinition)
         assert tagged_item.team_id == tag.team_id
 
-    def test_enterprise_definition_stores_the_base_content_type(self):
-        """An enterprise definition must not create a second content type for its tags."""
-        try:
-            from ee.models import EnterpriseEventDefinition
-        except ImportError:
-            self.skipTest("needs the ee app")
-
-        event_definition = EnterpriseEventDefinition.objects.create(team=self.team, name="enterprise event")
-        tag = Tag.objects.create(name="tag", team_id=self.team.id)
-
-        tagged_item = event_definition.tagged_items.create(tag=tag)
-
-        tagged_item.refresh_from_db()
-        assert tagged_item.content_type == ContentType.objects.get_for_model(EventDefinition)
-        assert tagged_item.content_type != ContentType.objects.get_for_model(EnterpriseEventDefinition)
-        assert tagged_item.object_uuid == event_definition.id
-
     def test_bulk_create_fills_the_team(self):
         """bulk_create never calls save(), and the Zendesk import writes ticket tags through it."""
         dashboard = Dashboard.objects.create(team_id=self.team.id, name="dashboard")
@@ -159,15 +150,16 @@ class TestTaggedItemGenericColumns(BaseTest):
         assert by_type["event_definition"].content_type == ContentType.objects.get_for_model(EventDefinition)
         assert all(item.team_id == tag.team_id for item in by_type.values())
 
-    def test_bulk_create_loads_uncached_tags_once(self):
-        dashboards = [Dashboard.objects.create(team_id=self.team.id, name=f"dashboard {i}") for i in range(3)]
+    @parameterized.expand([1, 3])
+    def test_bulk_create_locks_uncached_tags_in_constant_queries(self, item_count: int):
+        dashboards = [Dashboard.objects.create(team_id=self.team.id, name=f"dashboard {i}") for i in range(item_count)]
         tag = Tag.objects.create(name="tag", team_id=self.team.id)
         content_type = ContentType.objects.get_for_model(Dashboard)
         rows = [
             TaggedItem(tag_id=tag.id, content_type=content_type, object_id=dashboard.id) for dashboard in dashboards
         ]
 
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(6):
             TaggedItem.objects.bulk_create(rows)
 
         assert all(row.team_id == tag.team_id for row in rows)
@@ -268,26 +260,6 @@ class TestTaggedItemsRelation(BaseTest):
         assert [item.tag.name for item in by_pk[tagged.pk].tagged_items.all()] == ["wanted"]
         assert list(by_pk[untagged.pk].tagged_items.all()) == []
 
-    def test_enterprise_and_base_definitions_share_their_tags(self):
-        try:
-            from ee.models import EnterpriseEventDefinition
-        except ImportError:
-            self.skipTest("needs the ee app")
-
-        enterprise_definition = EnterpriseEventDefinition.objects.create(team=self.team, name="event")
-        base_definition = EventDefinition.objects.get(pk=enterprise_definition.pk)
-        tag = Tag.objects.create(name="shared", team_id=self.team.id)
-
-        tagged_item = enterprise_definition.tagged_items.create(tag=tag)
-
-        assert tagged_item.content_type == ContentType.objects.get_for_model(EventDefinition)
-        assert list(base_definition.tagged_items.all()) == [tagged_item]
-        assert list(EnterpriseEventDefinition.objects.filter(tagged_items__tag__name="shared")) == [
-            enterprise_definition
-        ]
-        prefetched = EnterpriseEventDefinition.objects.prefetch_related("tagged_items").get(pk=enterprise_definition.pk)
-        assert list(prefetched.tagged_items.all()) == [tagged_item]
-
     def test_deleting_the_object_deletes_its_tagged_items(self):
         dashboard = Dashboard.objects.create(team_id=self.team.id, name="dashboard")
         dashboard.tagged_items.create(tag=Tag.objects.create(name="tag", team_id=self.team.id))
@@ -306,3 +278,12 @@ class TestTaggedItemsRelation(BaseTest):
         assert tagged_item.object_id == dashboard.id
         assert tagged_item.related_object_type == "dashboard"
         assert tagged_item.content_object == dashboard
+
+
+def test_tagify_filter_normalizes_names() -> None:
+    assert tagify_filter(["Finance", " FINANCE ", "ops"]) == ["finance", "ops"]
+
+
+def test_tagify_filter_skips_non_string_and_blank_entries() -> None:
+    assert tagify_filter([None, {"a": 1}, ["x"]]) == []
+    assert tagify_filter([" ", ""]) == []

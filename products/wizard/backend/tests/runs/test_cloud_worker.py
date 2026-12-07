@@ -20,9 +20,9 @@ from parameterized import parameterized
 
 from posthog.temporal.common.utils import asyncify
 
-from products.tasks.backend.facade.sandbox import SandboxNotFoundError, SandboxNotRunningError
+from products.tasks.backend.facade.sandbox import SandboxExecutionError, SandboxNotFoundError, SandboxNotRunningError
 from products.wizard.backend.logic.artifacts.config import MAX_GIT_DIFF_BYTES
-from products.wizard.backend.logic.workers.commands import wizard_handoff_output_path
+from products.wizard.backend.logic.workers.commands import wizard_handoff_output_path, wizard_result_output_path
 from products.wizard.backend.logic.workers.config import (
     LOCAL_WIZARD_ARCHIVE_PATH,
     LOCAL_WIZARD_INSTALL_PATH,
@@ -31,7 +31,12 @@ from products.wizard.backend.logic.workers.config import (
     local_wizard_source_root,
 )
 from products.wizard.backend.logic.workers.contracts import RepositoryPullRequest
-from products.wizard.backend.logic.workers.errors import InvalidWizardProgramCommandError, InvalidWizardVersionError
+from products.wizard.backend.logic.workers.errors import (
+    InvalidContextMillVersionError,
+    InvalidWizardProgramCommandError,
+    InvalidWizardVersionError,
+)
+from products.wizard.backend.logic.workers.repository_publisher import RepositoryPublishingError
 from products.wizard.backend.logic.workers.service import (
     GitRepositoryCloneRequest,
     GitRepositoryHandoffRequest,
@@ -43,6 +48,7 @@ from products.wizard.backend.logic.workers.service import (
     clone_repository,
     create_git_repository_handoff,
     destroy_worker,
+    discover_apps,
     execute_wizard,
     measure_worker_usage,
     prepare_local_wizard,
@@ -103,6 +109,7 @@ def test_provision_worker_configures_wizard_environment(
     assert config.environment_variables["POSTHOG_TASK_RUN_ID"] == str(request.run_id)
     assert "POSTHOG_TASK_ID" not in config.environment_variables
     assert config.environment_variables["POSTHOG_HANDOFF_OUTPUT_PATH"] == wizard_handoff_output_path(request.run_id)
+    assert config.environment_variables["POSTHOG_RESULT_OUTPUT_PATH"] == wizard_result_output_path(request.run_id)
     assert config.ttl_seconds == 75 * 60
 
     spans = {span.name: span for span in span_exporter.get_finished_spans()}
@@ -196,6 +203,7 @@ def test_clone_repository_uses_integration_token(
 ) -> None:
     request = GitRepositoryCloneRequest(
         sandbox_id="worker-id",
+        team_id=2,
         github_integration_id=17,
         repository="PostHog/PostHog",
     )
@@ -208,6 +216,7 @@ def test_clone_repository_uses_integration_token(
         root_path = async_to_sync(asyncify(clone_repository))(request)
 
     assert root_path == "/tmp/workspace/repos/posthog/posthog"
+    get_github_token.assert_called_once_with(2, 17)
     get_sandbox_class.return_value.get_by_id.assert_called_once_with(request.sandbox_id)
     sandbox.clone_repository.assert_called_once_with(
         request.repository, github_token="github-secret", shallow=True, branch=None
@@ -241,6 +250,7 @@ def test_clone_repository_rejects_clone_failure(
 ) -> None:
     request = GitRepositoryCloneRequest(
         sandbox_id="worker-id",
+        team_id=2,
         github_integration_id=17,
         repository="PostHog/PostHog",
     )
@@ -369,6 +379,50 @@ def test_execute_wizard_uses_selected_program(
     assert "wizard-secret" not in command
 
 
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        pytest.param(
+            [_execution_result(), _execution_result(stdout='{"selection": null}')],
+            {"selection": None},
+            id="reads the result file",
+        ),
+        pytest.param(
+            [_execution_result(exit_code=1, stderr='phw-error: {"code": "PHW_DETECT_INCOMPLETE"}')],
+            "PHW_DETECT_INCOMPLETE",
+            id="fails with the wizard's own error",
+        ),
+        pytest.param([_execution_result(), _execution_result(stdout='{"selection": ')], None, id="cut result"),
+        pytest.param([_execution_result(), _execution_result(exit_code=1)], None, id="no result file"),
+        pytest.param([_execution_result(exit_code=124)], WizardWorkerTimeoutError, id="timed out"),
+    ],
+)
+@patch("products.wizard.backend.logic.workers.service.get_sandbox_class")
+def test_discover_apps_returns_the_result_or_fails(
+    get_sandbox_class: MagicMock, results: list[SimpleNamespace], expected: object
+) -> None:
+    request = WizardExecutionRequest(
+        sandbox_id="worker-id",
+        workspace_path="/tmp/workspace/repos/posthog/posthog",
+        team_id=7,
+        wizard_version="3.1.0",
+        program_command=(),
+    )
+    sandbox = get_sandbox_class.return_value.get_by_id.return_value
+    sandbox.execute.side_effect = results
+
+    if isinstance(expected, dict):
+        assert discover_apps(request) == expected
+        assert "--discovery-only" in sandbox.execute.call_args_list[0].args[0]
+    elif expected is WizardWorkerTimeoutError:
+        with pytest.raises(WizardWorkerTimeoutError):
+            discover_apps(request)
+    else:
+        with pytest.raises(WizardWorkerExecutionError) as error:
+            discover_apps(request)
+        assert (error.value.wizard_error.code if error.value.wizard_error else None) == expected
+
+
 @patch("products.wizard.backend.logic.workers.service.get_sandbox_class")
 def test_execute_wizard_uses_prepared_local_wizard(get_sandbox_class: MagicMock) -> None:
     request = WizardExecutionRequest(
@@ -405,17 +459,31 @@ def test_execute_wizard_rejects_program_options(get_sandbox_class: MagicMock) ->
     get_sandbox_class.return_value.get_by_id.return_value.execute.assert_not_called()
 
 
+@parameterized.expand(
+    [
+        ("wizard", "^2.60.0", None, InvalidWizardVersionError, "Invalid Wizard version"),
+        ("context_mill", "2.60.0", "latest", InvalidContextMillVersionError, "Invalid context-mill version"),
+    ]
+)
 @patch("products.wizard.backend.logic.workers.service.get_sandbox_class")
-def test_execute_wizard_rejects_mutable_version(get_sandbox_class: MagicMock) -> None:
+def test_execute_wizard_rejects_mutable_version(
+    _name: str,
+    wizard_version: str,
+    context_mill_version: str | None,
+    expected_error: type[ValueError],
+    expected_message: str,
+    get_sandbox_class: MagicMock,
+) -> None:
     request = WizardExecutionRequest(
         sandbox_id="worker-id",
         workspace_path="/tmp/workspace/repos/posthog/posthog",
         team_id=7,
-        wizard_version="^2.60.0",
+        wizard_version=wizard_version,
         program_command=(),
+        context_mill_version=context_mill_version,
     )
 
-    with pytest.raises(InvalidWizardVersionError, match="Invalid Wizard version"):
+    with pytest.raises(expected_error, match=expected_message):
         execute_wizard(request)
 
     get_sandbox_class.return_value.get_by_id.return_value.execute.assert_not_called()
@@ -456,6 +524,19 @@ def test_execute_wizard_surfaces_wizard_error_code(get_sandbox_class: MagicMock)
     assert error.value.wizard_error == WizardErrorLine(code="PHW_DETECT_NO_POSTHOG_SDK", message="Missing SDK")
 
 
+@pytest.mark.parametrize(
+    "result_read,result_file",
+    (
+        pytest.param(_execution_result(stdout='{"version": 1}'), b'{"version": 1}', id="result_file_read"),
+        # Bytes the sandbox client cannot decode make the read raise; the file is optional, so the
+        # handoff carries on without it.
+        pytest.param(
+            SandboxExecutionError("Undecodable output", {"sandbox_id": "worker-id"}, cause=RuntimeError("utf-8")),
+            None,
+            id="result_file_unreadable",
+        ),
+    ),
+)
 @patch("products.wizard.backend.logic.workers.service.stage_publishable_changes")
 @patch("products.wizard.backend.logic.workers.service.create_pull_request")
 @patch("products.wizard.backend.logic.workers.service.create_signed_commit")
@@ -465,6 +546,8 @@ def test_git_repository_handoff_captures_diff_and_publishes_pull_request(
     create_signed_commit: MagicMock,
     create_pull_request: MagicMock,
     stage_publishable_changes: MagicMock,
+    result_read: object,
+    result_file: bytes | None,
 ) -> None:
     request = GitRepositoryHandoffRequest(
         team_id=7,
@@ -478,6 +561,7 @@ def test_git_repository_handoff_captures_diff_and_publishes_pull_request(
     sandbox = get_sandbox_class.return_value.get_by_id.return_value
     sandbox.execute.side_effect = (
         _execution_result(stdout="diff --git a/a b/a\n"),
+        result_read,
         _execution_result(stdout="# Setup report\n\nAll done.\n"),
     )
     branch = f"posthog/wizard-{request.run_id.hex[:12]}"
@@ -492,12 +576,15 @@ def test_git_repository_handoff_captures_diff_and_publishes_pull_request(
 
     result = create_git_repository_handoff(request)
 
-    assert result == WizardWorkerResult(diff=b"diff --git a/a b/a\n", pull_request=pull_request)
+    assert result == WizardWorkerResult(
+        diff=b"diff --git a/a b/a\n", pull_request=pull_request, result_file=result_file
+    )
     assert "git diff --cached" in sandbox.execute.call_args_list[0].args[0]
     assert WIZARD_DIFF_OUTPUT_PATH in sandbox.execute.call_args_list[0].args[0]
     assert f"head -c {MAX_GIT_DIFF_BYTES + 1}" in sandbox.execute.call_args_list[0].args[0]
-    assert wizard_handoff_output_path(request.run_id) in sandbox.execute.call_args_list[1].args[0]
-    assert "head -c 60000" in sandbox.execute.call_args_list[1].args[0]
+    assert wizard_result_output_path(request.run_id) in sandbox.execute.call_args_list[1].args[0]
+    assert wizard_handoff_output_path(request.run_id) in sandbox.execute.call_args_list[2].args[0]
+    assert "head -c 60000" in sandbox.execute.call_args_list[2].args[0]
     stage_publishable_changes.assert_called_once_with(sandbox, request.workspace_path)
     create_signed_commit.assert_called_once_with(
         sandbox,
@@ -549,7 +636,11 @@ def test_git_repository_handoff_uses_generic_body_when_handoff_is_unavailable(
         repository="PostHog/PostHog",
     )
     sandbox = get_sandbox_class.return_value.get_by_id.return_value
-    sandbox.execute.side_effect = (_execution_result(stdout="diff --git a/a b/a\n"), handoff_result)
+    sandbox.execute.side_effect = (
+        _execution_result(stdout="diff --git a/a b/a\n"),
+        _execution_result(exit_code=1),
+        handoff_result,
+    )
 
     create_git_repository_handoff(request)
 
@@ -557,6 +648,36 @@ def test_git_repository_handoff_uses_generic_body_when_handoff_is_unavailable(
         "This pull request contains changes created by Wizard, PostHog's setup agent."
     )
     handoff_body_fallback.assert_called_once_with(request.team_id, request.run_id)
+
+
+@pytest.mark.parametrize("retryable", [True, False])
+@patch("products.wizard.backend.logic.workers.service.stage_publishable_changes")
+@patch("products.wizard.backend.logic.workers.service.create_signed_commit")
+@patch("products.wizard.backend.logic.workers.service.get_sandbox_class")
+def test_git_repository_handoff_keeps_publishing_failures_retryable_only_when_transient(
+    get_sandbox_class: MagicMock,
+    create_signed_commit: MagicMock,
+    _stage_publishable_changes: MagicMock,
+    retryable: bool,
+) -> None:
+    request = GitRepositoryHandoffRequest(
+        team_id=7,
+        run_id=uuid4(),
+        sandbox_id="worker-id",
+        workspace_path="/tmp/workspace/repos/posthog/posthog",
+        github_integration_id=17,
+        repository="PostHog/PostHog",
+    )
+    get_sandbox_class.return_value.get_by_id.return_value.execute.return_value = _execution_result(
+        stdout="diff --git a/a b/a\n"
+    )
+    create_signed_commit.side_effect = RepositoryPublishingError("GitHub failed.", retryable=retryable)
+
+    with pytest.raises(WizardWorkerExecutionError) as error:
+        create_git_repository_handoff(request)
+
+    assert error.value.stage == "publishing"
+    assert error.value.retryable is retryable
 
 
 @patch("products.wizard.backend.logic.workers.service.stage_publishable_changes")
@@ -575,12 +696,15 @@ def test_git_repository_handoff_skips_publish_without_changes(
         github_integration_id=17,
         repository="PostHog/PostHog",
     )
-    get_sandbox_class.return_value.get_by_id.return_value.execute.return_value = _execution_result()
+    get_sandbox_class.return_value.get_by_id.return_value.execute.side_effect = (
+        _execution_result(),
+        _execution_result(stdout='{"version": 1}'),
+    )
 
     result = create_git_repository_handoff(request)
 
-    assert result == WizardWorkerResult(diff=b"", pull_request=None)
-    get_sandbox_class.return_value.get_by_id.return_value.execute.assert_called_once()
+    # A run that changed no code still hands back the program's result file.
+    assert result == WizardWorkerResult(diff=b"", pull_request=None, result_file=b'{"version": 1}')
     create_pull_request.assert_not_called()
 
 

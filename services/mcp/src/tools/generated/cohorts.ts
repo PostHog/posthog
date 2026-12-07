@@ -5,6 +5,12 @@ import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/cohorts/api'
 import { withUiApp } from '@/resources/ui-apps'
 import { castStringToInt } from '@/tools/cast-helpers'
+import { getConfirmedActionRuntime } from '@/tools/confirmed-action-registry'
+import {
+    executeConfirmedAction,
+    prepareConfirmedAction,
+    type PrepareConfirmedActionResult,
+} from '@/tools/confirmed-action-runtime'
 import { withPostHogUrl, pickResponseFields, omitResponseFields, type WithPostHogUrl } from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
@@ -117,7 +123,17 @@ const cohortsList = (): ToolBase<ReturnType<typeof CohortsListSchema>, WithPostH
             const filtered = {
                 ...result,
                 results: (result.results ?? []).map((item: any) =>
-                    pickResponseFields(item, ['id', 'name', 'description', 'count', 'is_static', 'created_at'])
+                    pickResponseFields(item, [
+                        'id',
+                        'name',
+                        'description',
+                        'count',
+                        'is_static',
+                        'created_at',
+                        'realtime_enabled',
+                        'realtime.state',
+                        'realtime.reason',
+                    ])
                 ),
             } as typeof result
             return await withPostHogUrl(
@@ -180,6 +196,67 @@ const cohortsPartialUpdate = (): ToolBase<
             return await withPostHogUrl(context, result, `/cohorts/${result.id}`)
         },
     })
+
+const CohortsRealtimeJoinSchema = () => z.object({})
+
+const CohortsRealtimeJoinSchemaExecute = z.strictObject({
+    confirmation_hash: z
+        .string()
+        .describe('The confirmation_hash returned by the matching -prepare tool. Pass it back verbatim.'),
+    confirmation: z.string().describe('The literal string "confirm", typed by the user in chat. Required to proceed.'),
+})
+
+const cohortsRealtimeJoinPrepare = (): ToolBase<
+    ReturnType<typeof CohortsRealtimeJoinSchema>,
+    PrepareConfirmedActionResult
+> => ({
+    name: 'cohorts-realtime-join-prepare',
+    schema: CohortsRealtimeJoinSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof CohortsRealtimeJoinSchema>>) => {
+        const __runtime = getConfirmedActionRuntime()
+        const __scopeProjectId = await context.stateManager.getProjectId()
+        return await prepareConfirmedAction(context, {
+            args: params,
+            purpose: 'cohorts-realtime-join',
+            inputSchema: CohortsRealtimeJoinSchema(),
+            actionLabel: 'join the real-time cohorts beta',
+            messageTemplate:
+                "About to join this project to the real-time cohorts beta. Every member of the project gets real-time cohorts, and the join can't be undone. Reply 'confirm' to proceed.\n",
+            codec: __runtime.codec,
+            stash: __runtime.stash,
+            boundScope: { projectId: String(__scopeProjectId) },
+        })
+    },
+})
+
+const cohortsRealtimeJoinExecute = (): ToolBase<
+    typeof CohortsRealtimeJoinSchemaExecute,
+    Schemas.RealtimeCohortsJoinState
+> => ({
+    name: 'cohorts-realtime-join-execute',
+    schema: CohortsRealtimeJoinSchemaExecute,
+    handler: async (context: Context, confirmationParams: z.infer<typeof CohortsRealtimeJoinSchemaExecute>) => {
+        const __runtime = getConfirmedActionRuntime()
+        const __scopeProjectId = await context.stateManager.getProjectId()
+        const __guard = await executeConfirmedAction<z.infer<ReturnType<typeof CohortsRealtimeJoinSchema>>>(context, {
+            incomingArgs: confirmationParams,
+            purpose: 'cohorts-realtime-join',
+            inputSchema: CohortsRealtimeJoinSchema(),
+            codec: __runtime.codec,
+            stash: __runtime.stash,
+            expectedScope: { projectId: String(__scopeProjectId) },
+        })
+        if (!__guard.ok) {
+            return __guard.result as never
+        }
+        const projectId = __scopeProjectId
+        const result = await context.api.request<Schemas.RealtimeCohortsJoinState>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/realtime_cohorts/join/`,
+        })
+        return result
+    },
+})
 
 const CohortsRetrieveSchema = () => {
     const CohortsRetrieveParams = orvalSchemas.CohortsRetrieveParams()
@@ -244,11 +321,51 @@ const cohortsRmPersonFromStaticCohortPartialUpdate = (): ToolBase<
     },
 })
 
+const CohortsSetRealtimeSchema = () => {
+    const CohortsRealtimeCreateBody = orvalSchemas.CohortsRealtimeCreateBody()
+    const CohortsRealtimeCreateParams = orvalSchemas.CohortsRealtimeCreateParams()
+    return CohortsRealtimeCreateParams.omit({ project_id: true })
+        .extend(CohortsRealtimeCreateBody.shape)
+        .extend({ id: z.preprocess(castStringToInt, CohortsRealtimeCreateParams.shape['id']) })
+}
+
+const cohortsSetRealtime = (): ToolBase<
+    ReturnType<typeof CohortsSetRealtimeSchema>,
+    WithPostHogUrl<Schemas.Cohort>
+> => ({
+    name: 'cohorts-set-realtime',
+    schema: CohortsSetRealtimeSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof CohortsSetRealtimeSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.enabled !== undefined) {
+            body['enabled'] = params.enabled
+        }
+        const result = await context.api.request<Schemas.Cohort>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/cohorts/${encodeURIComponent(String(params.id))}/realtime/`,
+            body,
+        })
+        const filtered = omitResponseFields(result, [
+            'filters.properties.values.*.values.*.bytecode',
+            'filters.properties.values.*.values.*.bytecode_error',
+            'filters.properties.values.*.values.*.conditionHash',
+            'filters.properties.values.*.bytecode',
+            'filters.properties.values.*.bytecode_error',
+            'filters.properties.values.*.conditionHash',
+        ]) as typeof result
+        return await withPostHogUrl(context, filtered, `/cohorts/${filtered.id}`)
+    },
+})
+
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'cohorts-add-persons-to-static-cohort-partial-update': cohortsAddPersonsToStaticCohortPartialUpdate,
     'cohorts-create': cohortsCreate,
     'cohorts-list': cohortsList,
     'cohorts-partial-update': cohortsPartialUpdate,
+    'cohorts-realtime-join-prepare': cohortsRealtimeJoinPrepare,
+    'cohorts-realtime-join-execute': cohortsRealtimeJoinExecute,
     'cohorts-retrieve': cohortsRetrieve,
     'cohorts-rm-person-from-static-cohort-partial-update': cohortsRmPersonFromStaticCohortPartialUpdate,
+    'cohorts-set-realtime': cohortsSetRealtime,
 }

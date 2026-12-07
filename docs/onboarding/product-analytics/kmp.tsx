@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 
@@ -21,7 +24,7 @@ export const getKMPInstallSteps = (ctx: OnboardingComponentsContext): StepDefini
                                     kotlin {
                                         sourceSets {
                                             commonMain.dependencies {
-                                                implementation("com.posthog:posthog-kmp:0.+")
+                                                implementation("com.posthog:posthog-kmp:1.+")
                                             }
                                         }
                                     }
@@ -30,10 +33,9 @@ export const getKMPInstallSteps = (ctx: OnboardingComponentsContext): StepDefini
                         ]}
                     />
                     <Markdown>
-                        `0.+` resolves to the latest `0.x` release. The SDK is a pre-release, so the API can change
-                        between minor versions – pin an exact version from [Maven
+                        `1.+` resolves to the latest `1.x` release. Pin an exact version from [Maven
                         Central](https://central.sonatype.com/artifact/com.posthog/posthog-kmp) if you would rather
-                        upgrade deliberately. Kotlin/Wasm support requires `0.2.0` or higher.
+                        upgrade deliberately.
                     </Markdown>
                 </>
             ),
@@ -71,10 +73,9 @@ export const getKMPInstallSteps = (ctx: OnboardingComponentsContext): StepDefini
                                                         super.onCreate()
 
                                                         PostHog.setup(
-                                                            config = PostHogConfig(
-                                                                apiKey = "<ph_project_token>",
-                                                                host = "<ph_client_api_host>",
-                                                            ),
+                                                            config = PostHogConfig("<ph_project_token>") {
+                                                                host = "<ph_client_api_host>"
+                                                            },
                                                             context = PostHogContext(this),
                                                         )
                                                     }
@@ -111,10 +112,9 @@ export const getKMPInstallSteps = (ctx: OnboardingComponentsContext): StepDefini
                                                 fun MainViewController() = ComposeUIViewController {
                                                     LaunchedEffect(Unit) {
                                                         PostHog.setup(
-                                                            config = PostHogConfig(
-                                                                apiKey = "<ph_project_token>",
-                                                                host = "<ph_client_api_host>",
-                                                            ),
+                                                            config = PostHogConfig("<ph_project_token>") {
+                                                                host = "<ph_client_api_host>"
+                                                            },
                                                             context = PostHogContext(),
                                                         )
                                                     }
@@ -141,10 +141,9 @@ export const getKMPInstallSteps = (ctx: OnboardingComponentsContext): StepDefini
 
                                                 fun main() {
                                                     PostHog.setup(
-                                                        config = PostHogConfig(
-                                                            apiKey = "<ph_project_token>",
-                                                            host = "<ph_client_api_host>",
-                                                        ),
+                                                        config = PostHogConfig("<ph_project_token>") {
+                                                            host = "<ph_client_api_host>"
+                                                        },
                                                         context = PostHogContext(),
                                                     )
                                                 }
@@ -170,10 +169,9 @@ export const getKMPInstallSteps = (ctx: OnboardingComponentsContext): StepDefini
 
                                                 fun main() = application {
                                                     PostHog.setup(
-                                                        config = PostHogConfig(
-                                                            apiKey = "<ph_project_token>",
-                                                            host = "<ph_client_api_host>",
-                                                        ),
+                                                        config = PostHogConfig("<ph_project_token>") {
+                                                            host = "<ph_client_api_host>"
+                                                        },
                                                         context = PostHogContext(),
                                                     )
                                                     // ...

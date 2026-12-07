@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { getGoSteps as getGoStepsPA } from '../product-analytics/go'
 import { StepDefinition } from '../steps'
@@ -75,7 +78,7 @@ export const getGoSteps = (ctx: OnboardingComponentsContext): StepDefinition[] =
                                                 client.Enqueue(posthog.Capture{
                                                     DistinctId: "distinct_id_of_your_user",
                                                     Event:      "event_name",
-                                                    SendFeatureFlags: true,
+                                                    SendFeatureFlags: posthog.SendFeatureFlags(true),
                                                 })
                                             `,
                                         },

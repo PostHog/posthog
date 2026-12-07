@@ -7,7 +7,9 @@ import {
     businessKnowledgeLibrariesCreate,
     businessKnowledgeLibrariesDestroy,
     businessKnowledgeLibrariesList,
+    businessKnowledgeLibrariesAddSources,
     businessKnowledgeLibrariesPartialUpdate,
+    businessKnowledgeLibrariesRetrieve,
     businessKnowledgePlaygroundChatsAskCreate,
     businessKnowledgePlaygroundChatsCreate,
     businessKnowledgePlaygroundChatsDestroy,
@@ -34,12 +36,14 @@ import type {
     KnowledgeSearchResultApi,
     KnowledgeSourceApi,
     PlaygroundChatApi,
-    PlaygroundChatListApi,
+    PaginatedPlaygroundChatListListApi,
     SandboxQuestionApi,
     KnowledgeSourceDocumentApi,
 } from './generated/api.schemas'
 
 export type { KnowledgeSourceApi as KnowledgeSourceDTOApi }
+
+export const PLAYGROUND_CHAT_PAGE_SIZE = 100
 
 // TODO: replace with generated types once the backend exposes URL source serializers
 export type RefreshIntervalValue = 'manual' | '1h' | '6h' | '24h' | '7d'
@@ -56,6 +60,14 @@ export interface CreateUrlSourcePayload {
     max_depth?: number
     refresh_interval?: RefreshIntervalValue
     always_include?: boolean
+}
+
+export interface CreateNotionSourcePayload {
+    name: string
+    notion_token: string
+    max_pages: number
+    refresh_interval: RefreshIntervalValue
+    always_include: boolean
 }
 
 export interface UpdateSourcePayload {
@@ -130,6 +142,14 @@ export async function createUrlSource(payload: CreateUrlSourcePayload): Promise<
     )
 }
 
+export async function createNotionSource(payload: CreateNotionSourcePayload): Promise<KnowledgeSourceApi> {
+    return await businessKnowledgeSourcesCreate(String(getCurrentTeamId()), {
+        ...payload,
+        source_type: 'url',
+        crawl_mode: 'notion',
+    } as unknown as Parameters<typeof businessKnowledgeSourcesCreate>[1])
+}
+
 export async function createFileSource(formData: FormData): Promise<KnowledgeSourceApi> {
     return await apiMutator<KnowledgeSourceApi>(`/api/projects/${getCurrentTeamId()}/business_knowledge/sources/`, {
         method: 'POST',
@@ -149,8 +169,11 @@ export async function deleteSource(id: string): Promise<void> {
     await businessKnowledgeSourcesDestroy(String(getCurrentTeamId()), id)
 }
 
-export async function listPlaygroundChats(): Promise<PlaygroundChatListApi[]> {
-    return await businessKnowledgePlaygroundChatsList(String(getCurrentTeamId()))
+export async function listPlaygroundChats(offset: number = 0): Promise<PaginatedPlaygroundChatListListApi> {
+    return await businessKnowledgePlaygroundChatsList(String(getCurrentTeamId()), {
+        limit: PLAYGROUND_CHAT_PAGE_SIZE,
+        offset,
+    })
 }
 
 export async function createPlaygroundChat(): Promise<PlaygroundChatApi> {
@@ -193,15 +216,23 @@ export async function listLibraries(): Promise<KnowledgeLibrary[]> {
     return await businessKnowledgeLibrariesList(String(getCurrentTeamId()))
 }
 
+export async function getLibrary(id: string): Promise<KnowledgeLibrary> {
+    return await businessKnowledgeLibrariesRetrieve(String(getCurrentTeamId()), id)
+}
+
 export async function createLibrary(name: string): Promise<KnowledgeLibrary> {
     return await businessKnowledgeLibrariesCreate(String(getCurrentTeamId()), { name })
 }
 
 export async function updateLibrary(
     id: string,
-    payload: { name?: string; source_ids?: string[]; repos?: string[] }
+    payload: { name?: string; source_ids?: string[]; repos?: string[]; is_default?: boolean }
 ): Promise<KnowledgeLibrary> {
     return await businessKnowledgeLibrariesPartialUpdate(String(getCurrentTeamId()), id, payload)
+}
+
+export async function addLibrarySources(id: string, sourceIds: string[]): Promise<KnowledgeLibrary> {
+    return await businessKnowledgeLibrariesAddSources(String(getCurrentTeamId()), id, { source_ids: sourceIds })
 }
 
 export async function deleteLibrary(id: string): Promise<void> {

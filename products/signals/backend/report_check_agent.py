@@ -39,7 +39,12 @@ from products.signals.backend.report_lifecycle import (
     legacy_agent_checks_enabled,
     report_status_filter,
 )
-from products.signals.backend.scout_harness.run_gates import check_fleet_gates, check_run_in_flight, check_spend_gates
+from products.signals.backend.scout_harness.run_gates import (
+    check_fleet_gates,
+    check_run_in_flight,
+    check_scout_spend_limit,
+    check_spend_gates,
+)
 from products.signals.backend.scout_harness.team_limits import withheld_skills_for_team
 from products.skills.backend.models.skills import LLMSkill
 
@@ -52,7 +57,7 @@ logger = structlog.get_logger(__name__)
 FALLBACK_CHECK_SKILL_NAME = "signals-scout-inbox-validation"
 
 # How long a dispatched run has to record its verdict before the coordinator gives up on it. A scout
-# activity is killed at `WORKFLOW_HARD_CEILING_S` (21 minutes) and the coordinator ticks every 30,
+# activity is killed at `WORKFLOW_HARD_CEILING_S` (46 minutes) and the coordinator ticks every 30,
 # so two hours is several ticks past any run that is still alive. Sized generously because the cost
 # of waiting too long is one late verdict, while the cost of waiting too little is a second run
 # dispatched over the top of a live one.
@@ -212,7 +217,7 @@ def _refuse_dispatch(skill_name: str, canonical_team_id: int) -> CheckDispatchRe
 
     A check run is an ordinary scout run once it starts, so it honours every control the scheduled
     and manual paths honour (`run_gates`): the enrollment kill switch, the per-team daily run
-    budget, the spend gates, and the single live run per lane. On top of those it needs a lane that
+    budget, the spend gates, the scout's own spend limit, and the single live run per lane. On top of those it needs a lane that
     can actually run, which the coordinator gets from the schedule and this path has to check for
     itself.
     """
@@ -255,7 +260,7 @@ def _refuse_dispatch(skill_name: str, canonical_team_id: int) -> CheckDispatchRe
         )
 
     team = Team.objects.select_related("organization").get(pk=canonical_team_id)
-    spend_rejection = check_spend_gates(team)
+    spend_rejection = check_spend_gates(team) or check_scout_spend_limit(config)
     if spend_rejection is not None:
         return CheckDispatchRefusal(reason=spend_rejection.reason, detail=spend_rejection.detail, retryable=True)
 

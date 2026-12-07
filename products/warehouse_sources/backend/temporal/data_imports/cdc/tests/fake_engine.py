@@ -63,6 +63,7 @@ class FakeCDCStreamReader:
         self._key_change_columns: dict[str, frozenset[str]] = {}
         self._last_commit_position: str | None = None
         self.last_rows_consumed = 0
+        self.reconnected = False
 
     def connect(self) -> None:
         return None
@@ -157,6 +158,9 @@ class FakeCDCAdapter:
 
     def position_to_seq(self, position_serialized: str) -> int:
         return int(position_serialized)
+
+    def current_position(self, conn: Any) -> str:
+        return _position(self._db.head)
 
     @contextmanager
     def management_connection(self, source: ExternalDataSource, connect_timeout: int = 15) -> Iterator[Any]:

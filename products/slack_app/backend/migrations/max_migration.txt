@@ -1,1 +1,1 @@
-0023_slacksettings_feature_tips
+0032_slackchannelsettings_task_instructions

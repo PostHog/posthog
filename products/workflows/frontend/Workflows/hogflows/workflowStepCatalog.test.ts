@@ -19,6 +19,7 @@ const listed = (context: Partial<StepCatalogContext>): Record<string, string[]> 
             featureFlags: {},
             currentTeam: mainEnvironment,
             isRowScopedTrigger: false,
+            trigger: { type: 'event', filters: {} },
             ...context,
         }).map((section) => [section.title, section.steps.map((step) => step.name)])
     )
@@ -27,41 +28,54 @@ describe('workflowStepCatalog', () => {
     it('lists every step a workflow can always add, in the order the step picker shows them', () => {
         expect(listed({})).toEqual({
             Dispatch: ['Email', 'SMS', 'Slack', 'Webhook'],
-            AI: ['Run scout', 'Replay Vision'],
+            AI: ['Create AI task', 'Run scout', 'Replay Vision'],
             Delays: ['Delay', 'Time window', 'Wait until'],
             'Audience split': ['Conditional branch', 'Cohort branch'],
-            'PostHog actions': ['Set variable', 'Capture event', 'Update person property', 'Set group property'],
+            'PostHog actions': [
+                'Set variable',
+                'Capture event',
+                'Update person property',
+                'Set group property',
+                'Add to static cohort',
+                'Opt out of messages',
+            ],
             Support: ['Get ticket', 'Update ticket', 'Send message'],
         })
     })
 
     it.each([
         {
-            name: 'adds the AI task and classify steps behind their flags',
-            context: {
-                featureFlags: {
-                    [FEATURE_FLAGS.WORKFLOW_AI_TASK_ACTION]: true,
-                    [FEATURE_FLAGS.WORKFLOW_CLASSIFY_ACTION]: true,
-                },
-            },
+            name: 'adds the classify step behind its flag',
+            context: { featureFlags: { [FEATURE_FLAGS.WORKFLOW_CLASSIFY_ACTION]: true } },
             ai: ['Create AI task', 'Run scout', 'Classify with AI', 'Replay Vision'],
         },
         {
             name: 'leaves the main-environment steps out of another environment',
-            context: {
-                featureFlags: { [FEATURE_FLAGS.WORKFLOW_AI_TASK_ACTION]: true },
-                currentTeam: { id: 2, project_id: 1 },
-            },
+            context: { currentTeam: { id: 2, project_id: 1 } },
             ai: ['Create AI task'],
         },
         {
             name: 'leaves the main-environment steps out while the team loads',
             context: { currentTeam: null },
-            ai: undefined,
+            ai: ['Create AI task'],
         },
     ])('$name', ({ context, ai }) => {
         expect(listed(context).AI).toEqual(ai)
     })
+
+    it.each([
+        { trigger: { type: 'event', filters: {} }, abTest: true },
+        { trigger: { type: 'batch', filters: { audience_type: 'persons' } }, abTest: true },
+        { trigger: { type: 'batch', filters: { audience_type: 'accounts' } }, abTest: false },
+        { trigger: { type: 'schedule' }, abTest: false },
+    ] as { trigger: StepCatalogContext['trigger']; abTest: boolean }[])(
+        'adds the A/B test step behind its flag only when every run has a person: %o',
+        ({ trigger, abTest }) => {
+            const featureFlags = { [FEATURE_FLAGS.WORKFLOWS_AB_TESTS]: true }
+
+            expect(listed({ featureFlags, trigger })['Audience split'].includes('A/B test')).toBe(abTest)
+        }
+    )
 
     it('offers no step that needs a person to a workflow that runs on warehouse rows', () => {
         const sections = listed({ isRowScopedTrigger: true })
@@ -86,6 +100,11 @@ describe('workflowStepCatalog', () => {
         ['a wait for a condition', { type: 'wait_until_condition', config: {} }, 'Wait until'],
         ['a Slack step', { type: 'function', config: { template_id: 'template-slack' } }, 'Slack'],
         [
+            'a Slack step that messages a team member',
+            { type: 'function', config: { template_id: 'template-posthog-slack-dm-team-member' } },
+            'Slack',
+        ],
+        [
             'a ticket reply',
             { type: 'function', config: { template_id: 'template-posthog-send-ticket-message' } },
             'Send message',
@@ -95,6 +114,7 @@ describe('workflowStepCatalog', () => {
             { type: 'function', config: { template_id: 'template-posthog-replay-vision' } },
             'Replay Vision',
         ],
+        ['an email from the sandbox sender', { type: 'email_sandbox', config: { inputs: {} } }, 'Email'],
         [
             'a destination it does not list',
             { type: 'function', config: { template_id: 'template-hubspot' } },

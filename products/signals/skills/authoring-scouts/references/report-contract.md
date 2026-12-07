@@ -17,6 +17,7 @@ A scout with a product-specific output omits both tools. See [Scouts with a prod
 
 - [Author vs. edit](#author-vs-edit)
 - [`emit_report` — author a full report](#emit_report--author-a-full-report)
+  - [Repairs and quality hints](#repairs-and-quality-hints)
   - [Measuring impact](#measuring-impact)
     - [Choosing the kind](#choosing-the-kind)
     - [Keeping the query live and bounded](#keeping-the-query-live-and-bounded)
@@ -27,9 +28,15 @@ A scout with a product-specific output omits both tools. See [Scouts with a prod
     - [Caps, and what an edit does](#caps-and-what-an-edit-does)
   - [Attaching charts](#attaching-charts)
   - [Suggesting follow-up prompts](#suggesting-follow-up-prompts)
+  - [Tagging the report](#tagging-the-report)
+  - [Linking the source issues](#linking-the-source-issues)
   - [Opening a draft PR (autostart)](#opening-a-draft-pr-autostart)
 - [Choosing `suggested_reviewers` — how a report gets assigned to a human](#choosing-suggested_reviewers--how-a-report-gets-assigned-to-a-human)
 - [`edit_report` — update an existing report](#edit_report--update-an-existing-report)
+  - [Changing the work decisions](#changing-the-work-decisions)
+  - [Linking a fix that already exists](#linking-a-fix-that-already-exists)
+  - [Merging duplicates](#merging-duplicates)
+  - [Changing a plan's steps](#changing-a-plans-steps)
   - [Replacing the report's pull request](#replacing-the-reports-pull-request)
   - [Re-confirming a report you already filed](#re-confirming-a-report-you-already-filed)
 - [Finding "the report I made last time"](#finding-the-report-i-made-last-time)
@@ -65,6 +72,8 @@ Judges the report for safety, then persists it at the judged status.
 | `metrics`                   | list, ≤6, optional                | Typed impact measurements the inbox shows as tiles. The report's full set. Each `{metric_id, title, kind, query, role?, value?, value_at?, series?, value_format?, unit?, caption?}`. See _Measuring impact_ below.                                                                                                                            |
 | `charts`                    | list, ≤20, optional               | Queries the inbox draws on the report — the report's full set, replacing any it already had. Each `{chart_id, title, query, caption?, size?}`. See _Attaching charts_ below.                                                                                                                                                                   |
 | `suggested_prompts`         | list, ≤3, optional                | Follow-up prompts the inbox offers above the report's `Ask AI` box (questions to ask, or next-step actions to request), each ≤200 characters and all distinct. See _Suggesting follow-up prompts_ below.                                                                                                                                       |
+| `tags`                      | list, ≤10, optional               | Lowercase kebab-case slugs naming the report's _category_ (`cost-spike`, `tracking-gap`), not the entity. See _Tagging the report_ below.                                                                                                                                                                                                      |
+| `source_issues`             | list, ≤5, optional                | The GitHub issues the report is about, each `{"url": "https://github.com/<owner>/<repo>/issues/<number>"}`. See _Linking the source issues_ below.                                                                                                                                                                                             |
 
 **Cite each entity as a link, not a bare id.** In `summary` and in `evidence` descriptions, write
 the entity you name as a markdown link: reuse the url the returning tool attached (`_posthogUrl`
@@ -97,7 +106,18 @@ Leave a blank line above each label, since a label the line above runs onto is p
 In doubt between the first two, pick `immediately_actionable`; in doubt between the last two, pick `not_actionable`.
 It is not a free hedge: autostart only considers an immediately-actionable report, so parking one costs it the draft PR a person then has to start by hand.
 
-The result tells you what happened: `report_id` (always set when a report was persisted — **even when suppressed**, so you can edit or dedup against it), `report_status` (the birth status — `ready` / `pending_input` / `suppressed` — the field is named `report_status` in the response, not `status`), `emitted` (true only when it actually surfaced — `READY` / `PENDING_INPUT`), `safety_explanation`, and `skipped_reason` (set only when a preflight gate stopped the call before any report was created — the AI-data-processing / source-enabled gates that govern every scout write).
+The result tells you what happened: `report_id` (always set when a report was persisted — **even when suppressed**, so you can edit or dedup against it), `report_status` (the birth status — `ready` / `pending_input` / `suppressed` — the field is named `report_status` in the response, not `status`), `emitted` (true only when it actually surfaced — `READY` / `PENDING_INPUT`), `safety_explanation`, `skipped_reason` (set only when the call created no report: a preflight gate stopped it — the AI-data-processing / source-enabled gates that govern every scout write — or an open report already names one of its `source_issues`), and `quality_hints` (see _Repairs and quality hints_ below).
+
+### Repairs and quality hints
+
+`emit_report` and `edit_report` check the title, summary, and suggested prompts before anything else, and return each match in `quality_hints` (`check_id`, `severity`, `field`, `message`).
+
+- A `repair` hint means the stored text differs from what you sent. The tool fixed a summary escaped one level too many (literal `\n` with no real line break, or only escaped backticks), or left out a suggested prompt past its bounds. A left-out prompt is dropped whole, never cut, and the rest of the report is still stored.
+- A `hint` means the text was stored as sent, for example a title written like a pull request title. Correct it with `edit_report` when the hint applies.
+
+So a hint is not a failure. Read `quality_hints` before you decide that a write went wrong, and read the stored report with `inbox-reports-retrieve` before a follow-up edit, because the stored text is what the edit replaces.
+A refused call returns no `quality_hints`: its error names the problem, including any prompt the repair left out, and nothing was written.
+An `edit_report` result also carries `warnings`, one per request field the edit did not apply, with the reason. The rest of that edit landed.
 
 ### Measuring impact
 
@@ -280,7 +300,7 @@ It never replaces the required live query.
 - **Never author a snapshot-only or queryless row.** Those shapes are legacy or malformed, and the server always redacts them.
 - **Leave `comparison` unset.** The server does not yet keep an adjacent comparison window live, so an authored comparison is stored and never shown.
 
-A refresh replaces `value`, `value_at`, and `series`, and clears `comparison`.
+A refresh replaces `value`, `value_at`, and `series`, records each bucket's label in `series_buckets`, and clears `comparison`.
 It runs only when a client posts to the report's `refresh_metrics` endpoint; reading a report does not refresh anything on its own.
 Listing reports never executes a metric query: a row carries the metric metadata and any readable cached snapshot, but no query definition.
 
@@ -411,7 +431,7 @@ Cap is **20 charts per report** (and a combined query-size budget), which is far
 ### Suggesting follow-up prompts
 
 `suggested_prompts` are prompts the inbox offers above the report's `Ask AI` box: follow-up questions, and next-step actions the reader can send as a request.
-Clicking one fills the box with it; nothing is sent on the click, so the reader can send it as written or edit it first.
+Clicking one sends it at once to an agent run that gets the report as context. The reader cannot edit it first, so write each prompt as the exact request to send.
 You did the research and know which threads you left open and what should happen next, so this hands the reader that knowledge instead of leaving them to invent a prompt from an empty box.
 
 Optional, and worth it only when you can name a prompt worth an agent run.
@@ -434,13 +454,39 @@ Leave the field out and the report keeps the ones it has; send `suggested_prompt
 Rewriting `summary` on an edit does not clear them for you, so send the new set (or `[]`) in the same call.
 The research pipeline does clear them when it rewrites a report it re-researches, since the prompts were written against the prose it replaces.
 
-Cap is **3 prompts per report**, each **≤200 characters**, and duplicates are refused.
+Cap is **3 prompts per report**, each **≤200 characters**. A prompt past either bound, or a repeat, is left out and named in `quality_hints`, and the rest of the report is stored.
+
+### Tagging the report
+
+`tags` groups the report with related ones, so a person can filter the inbox by category.
+Attach one to three lowercase kebab-case slugs that name the _category_ (`cost-spike`, `tracking-gap`, `silent-failure`), never the specific entity. The cap is 10.
+Reuse a tag the project's reports already carry before you coin one: the run prompt lists them, most used first. Near-miss formats are normalized to slugs, and an empty or overlong tag is refused.
+
+**`tags` on an edit is the report's whole set, not an addition**, like `charts`.
+Omit the field to keep the report's tags, send the complete list to change them, or send `tags: []` to remove them. Read the report first when you mean to add one.
+
+These are **report tags**, on the inbox report. They are not the **config tags** on the scout itself (`tags` on `scout-config-update`), which group the scouts in the roster and never reach a report.
+
+### Linking the source issues
+
+When the finding came from an issue tracker, pass the issue in `source_issues`: up to five `{"url": ...}` objects per call, each a GitHub issue URL (`https://github.com/<owner>/<repo>/issues/<number>`). Pull request URLs and other trackers are refused.
+The link does three things:
+
+- **It keeps the issue on one report.** A GitHub issue signal for the same issue joins this report instead of opening a second one.
+- **It can comment on the issue.** When the project turned on GitHub issue comments and its GitHub source syncs that repository's issues, the issue gets one comment linking the report. The comment is public, so name only issues the report is about.
+- **It can add a reviewer.** The tool reads each new issue's author from GitHub, and an author who is a member of the organization, with that GitHub account linked, joins `suggested_reviewers` after your own picks, within the reviewer cap. Bots, outsiders, and a failed GitHub read add no one and never fail the write. Keep choosing reviewers yourself as below; the issue author is extra evidence, not a replacement for routing.
+
+**An issue already on an open report is refused.** `emit_report` creates nothing and returns `skipped_reason: "source_issue_already_reported"` with that report's `report_id`.
+Edit that report with `edit_report`. Do not retry the emit as a new report.
+A separate report about the same issue is accepted only when its `links` carry a `{kind, report_id}` entry to the open report of kind `follow_up_of`, `part_of`, `depends_on`, or `recurrence_of`. A `duplicate_of` link is not an exception.
+
+On `edit_report`, `source_issues` is additive: new issues join the ones the report names, an issue it already names is skipped, and only a newly added issue gets a comment. `source_issues_appended` in the response counts the new ones.
 
 ### Suggesting a product to turn on
 
 When a report would have had better evidence from a product the project does not use, record a `source_suggestion` artefact on it.
 After `emit_report` or `edit_report` returns the report id, call `inbox-report-artefacts-create` with `artefact_type: "source_suggestion"` and `content: {"product": ..., "reason": ...}`.
-The tool needs the `task:write` scope. If the session does not have it, continue without the suggestion.
+The tool needs the `inbox:write` scope. If the session does not have it, continue without the suggestion.
 `product` is one of `logs`, `session_replay`, `error_tracking`, or `llm_analytics`.
 The inbox shows the suggestion under the report's evidence with a link to that product, and hides it once the project uses the product.
 
@@ -456,19 +502,20 @@ It's opt-in per report via three more `emit_report` fields; supply them only whe
 
 | Field                  | Type        | Notes                                                                                                                                                                       |
 | ---------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `repository`           | string      | `"owner/repo"` targets that repo; **omitting it** falls back to free-form selection; the `NO_REPO` sentinel opts out. See _Choosing a repository_ below.                    |
+| `repository`           | string      | `"owner/repo"` targets that repo; **omitting it** records no repository for autostart; the `NO_REPO` sentinel opts out. See _Choosing a repository_ below.                  |
 | `priority`             | `P0`-`P4`   | Required for a PR. Pair with `priority_explanation`.                                                                                                                        |
 | `priority_explanation` | string      | Required when `priority` is set.                                                                                                                                            |
 | `suggested_reviewers`  | list of obj | Reviewers to consider, each `{github_login?, user_uuid?}` (at least one per entry; see the section below). A PR opens only if at least one clears their autonomy threshold. |
 
-**Choosing a repository.** Prefer `owner/repo` whenever you can say where a fix would land, including on a `requires_human_input` report — a repository does not open a PR by itself, it is what lets a person open one from the inbox later.
-Omit the field when your team has several repositories and you can't tell which one, so selection can find it; that is the slow path on a many-repo team, since it spawns a selection sandbox.
+**Choosing a repository.** The repository is your decision, like the reviewers and the priority. Nothing selects one for you.
+Before you emit a report, decide where a fix would land and pass it as `owner/repo`, also on a `requires_human_input` report — a repository does not open a PR by itself, it is what lets autostart or a person open one.
+Use the evidence you already hold: the `gh` CLI when the run has it (`gh api /installation/repositories` lists the repositories you can reach), a pinned checkout, and the `repository` on comparable reports.
+A report that must open a draft PR on its own must name a repository.
+Omit the field when you cannot tell. The report still surfaces, and a person picks the repository when they open a PR.
 Keep `NO_REPO` for the rare report where nothing under version control could change, such as a staffing finding or a data question with no artifact.
 A skill body, a config file, and a doc all live in a repository, so "not code" is not the test.
 
-Full repo selection only runs when you signal PR intent — an explicit `repository`, or both `priority` and `suggested_reviewers`.
-A report that supplies none of these just surfaces in the inbox: no repo sandbox, and no PR.
-It still gets a repo target when its own text links exactly one repository the team has connected on GitHub, so someone reading it can click Create PR.
+A report with no `repository` gets a repo target only when its own text links exactly one repository the team has connected on GitHub, so someone reading it can click Create PR.
 That inferred target is for a person to act on — it never opens a PR by itself, and rewriting the report's title or summary to link a different connected repository moves it.
 Adding a qualifying reviewer later is a person asking for the PR, so the report can open a draft one from then on.
 Autostart itself still no-ops unless the report is `immediately_actionable`, has a repo + priority, and a reviewer qualifies — so these fields are safe to omit for an informational report.
@@ -495,19 +542,22 @@ Otherwise resolve a `github_login`, cheapest source first:
 
 1. **Scratchpad cache.** A `reviewer:<domain>:<area>` entry you (or a sibling run) recorded before — reuse it.
    Fastest path, and the reason the caching step at the end of this list exists.
-2. **Inbox precedent.** `inbox-reports-list` for a similar/related report on the same surface (same `source_product`, plus a free-text `search` for the area), then `inbox-reports-retrieve` / `inbox-report-artefacts-list` to see who comparable reports were routed to.
+2. **Inbox precedent.** `inbox-reports-search` for a similar/related report on the same surface (or `inbox-reports-list` with a `search` filter where the search tool is not available), then `inbox-reports-retrieve` / `inbox-report-artefacts-list` to see who comparable reports were routed to.
    Reuse that reviewer for the same area — the safest general recipe, available to every scout.
 3. **CODEOWNERS / git** (only if the scout has a repo checkout).
-   `.github/CODEOWNERS` for the owning path, or the last `git log` author for the file.
+   Check `.github/CODEOWNERS` for the owning path. Use `git blame` on the affected lines or `git log -S'<symbol-or-literal>' -- <file>` to find who introduced the behavior, then inspect substantive changes to the file when no exact author remains active.
    Neither hands you a reviewer directly: CODEOWNERS entries are often **team** slugs (`@your-org/team-name`) and `git log` gives a name + email. A reviewer is always an individual, so resolve either to people with `scout-members-list` before you write it.
-4. **`scout-members-list`** — the in-run roster lookup, for the cold-start case where the cheaper paths above don't resolve an owner, and the way a team slug becomes reviewers.
+4. **`activity-summary-search`** — member activity search, where the project has it (a 404 means it does not). It finds members whose activity summary matches the object, topic, or product, including people who read the work without editing it, such as product managers, which `git` and the activity log cannot show.
+   Start broad with the object and the topic, then narrow with `object_type` / `object_id`, `product`, `mode`, or `active_since_days`. For a code report, use `mode: "building"` or the matching `product` and ask for at least 10 results, so people doing operational work with similar words do not crowd out the builders.
+   A result is a lead, not an owner: check it against the behavior the report describes before you route on it. Broad activity alone is not ownership. When someone qualifies because they open the affected object often, say exactly that in the reviewer `reason` ("opens this dashboard most days") and do not call them the owner. Ownership rules and human reviewer corrections outrank this search.
+5. **`scout-members-list`** — the in-run roster lookup, for the cold-start case where the cheaper paths above don't resolve an owner, and the way a team slug becomes reviewers.
    It returns this project's members, each with `user_uuid`, email, name, a resolved `github_login`, and the `teams` they're on. Pass `search=` to narrow by name or email. Match the owner and route with `user_uuid`.
    The org-scoped `org-members-list` / `org-member-get-github-login` tools are **not available in a scout run** — a scoped-team token can't reach the org-nested endpoint, so don't build a scout's reviewer recipe around them.
 
 **Resolving a team slug to reviewers.** Call `scout-members-list` with `team=<slug>` (bare slug, no `@your-org/` prefix, case-insensitive). It returns the members of that team with its maintainers first, so:
 
-- Take the **first 1 to 3** rows and route them. Three is the cap `suggested_reviewers` enforces anyway, and past the maintainers the order carries no ownership signal, so a longer list dilutes rather than widens.
-- Prefer **one** reviewer when a maintainer is clearly the owner of the area. Add the next one or two only when the work spans the team.
+- Check the rows against the affected behavior. Roster order and maintainer status alone do not establish ownership.
+- Route up to **three** supported reviewers. Put the person most responsible first; an additional reviewer needs a concrete, current reason to want to know, such as recent substantive work in the affected area. If no exact owner is known, route the team member with the strongest relevant activity as a best match, plus any member with comparable evidence; use maintainer status only as a tie-breaker.
 - Route each with `user_uuid`, the same as any other reviewer.
 
 Two things the roster can't tell you, which change what you should do rather than what you should report:
@@ -515,7 +565,8 @@ Two things the roster can't tell you, which change what you should do rather tha
 - **A slug with no rows means "not synced here", not "no such team".** The GitHub `teams` and `team_members` schemas are off by default and need the organization Members permission, so coverage is partial on most projects. The tool returns an error saying which case it hit. Fall back to matching the owner by name or email, and don't write a report claiming the team doesn't exist.
 - **The roster is a snapshot, so it can lag the live team.** Someone who joined or left since the last sync is wrong here. Treat a surprising result as stale data, and cross-check against a recent author or an inbox precedent before routing on it alone.
 
-**If you can't confidently identify a reviewer, leave `suggested_reviewers` empty** — the report still surfaces for a human to grab.
+**For a code report, use a best match when exact ownership is unknown.** Prefer a project member who authored a substantive change to the affected file. If none qualifies, use the member of the team that owns the path or product with the strongest relevant activity. When two or three members have comparable evidence, name each of them, strongest first. Start each reason with `Best match:` and name the signal. Leave `suggested_reviewers` empty only when no relevant signal exists or human corrections exclude every candidate.
+For a report without code evidence, route to the most plausible owner from the affected entity, the skill body, or a human correction.
 **Never guess a handle**: a wrong login mis-assigns the report (or silently fails to assign), which is worse than leaving it open.
 And remember `edit_report` can set reviewers on a report later — so a report that surfaced routed to no one isn't stuck; once you resolve an owner, edit it in (which also re-runs autostart).
 
@@ -524,8 +575,8 @@ The fleet's reviewer map should compound over time.
 
 ## `edit_report` — update an existing report
 
-Rewrite `title`/`summary`, append evidence or a note, set `suggested_reviewers`, correct the `repository`, change the work decisions (`actionability`, `priority`), and/or replace `metrics` / `charts` / `suggested_prompts` on a report that already exists.
-Pass `run_id` (the current run) and `report_id`, plus at least one of `title`, `summary`, `append_note`, `append_evidence`, `suggested_reviewers`, `repository`, `actionability`, `priority`, `metrics`, `charts`, `suggested_prompts`.
+Rewrite `title`/`summary`, append evidence or a note, set `suggested_reviewers`, correct the `repository`, change the work decisions (`actionability`, `priority`), replace `metrics` / `charts` / `suggested_prompts` / `tags`, add `source_issues`, and/or link the `pull_requests` that fix a report that already exists.
+Pass `run_id` (the current run) and `report_id`, plus at least one of `title`, `summary`, `append_note`, `append_evidence`, `suggested_reviewers`, `repository`, `actionability`, `priority`, `metrics`, `charts`, `suggested_prompts`, `tags`, `source_issues`, `pull_requests`.
 An edit that supplies content (`title`, `summary`, `metrics`, `charts`, `suggested_prompts`, `append_note`, `append_evidence`, or a reviewer `reason`) passes the same safety judge as `emit_report`; an unsafe edit is rejected whole and the report keeps what it had.
 
 `edit_report` can target **any** of the team's inbox reports — not just ones a scout authored.
@@ -569,6 +620,44 @@ When a fix has landed, or a PR for the issue is already open, set `already_addre
 Autostart then does not open a second, competing implementation.
 Do this instead of a note alone: a note records the fix for a reader, but autostart does not read it.
 
+### Linking a fix that already exists
+
+When a person or another agent already opened a pull request that fixes the report's cause, link it with `pull_requests` on `edit_report`: up to five GitHub pull request URLs (`https://github.com/<owner>/<repo>/pull/<number>`) per call.
+A linked pull request is the report's implementation, so the report resolves on its own once every linked pull request is closed or merged and at least one merged.
+
+- **Verify the diff first.** Link only a pull request whose change targets this report's cause. A related pull request is a note, not a link.
+- **The link claims nothing.** It does not claim the report, and it does not touch the pull request: no labels, reviewers, or ready-for-review.
+- **The link is additive.** A pull request the report already links is skipped, and `pull_requests_linked` in the response counts the new ones.
+- **The edit refuses** a pull request outside the report's decided repository (name `repository` in the same edit when the report has none), one GitHub cannot read, and one closed without merging.
+- An open pull request linked to a resolved report reopens it.
+
+Also set `already_addressed: true` (see above) when the link means autostart should not open its own pull request.
+
+### Merging duplicates
+
+When two or more _live_ reports describe the same issue (one root cause, one fix), fold them into one with `inbox-reports-merge` instead of editing each.
+The tool needs `inbox:write`, and the merge cannot be undone: a merged report keeps its URL but is never restored.
+
+1. **Confirm they are duplicates.** Reports that are only related stay apart: name the other report in an `append_note`, or record a `related_to` artefact with `inbox-report-artefacts-create`.
+2. **Leave a person's work alone.** Do not merge when a person holds a claim on either report, or when a source report has an open pull request. Append a note on the survivor that names the twin, and let the person decide.
+3. **Pick the survivor.** Prefer the older report, and the one with an implementation pull request or an active claim. Call `inbox-reports-merge` with the survivor's `id`, the duplicates in `source_report_ids`, and a one-line `reason`.
+   The sources' signals, work log, pull requests, task runs, and checks move onto the survivor, and each source is archived with a "duplicate of" link back.
+   The call returns 409 and writes nothing when the survivor is resolved, when a source is still being researched, or when a source holds more signals than one merge can move.
+4. **Rewrite the survivor.** A merge does not combine titles or summaries. `inbox-reports-retrieve` the survivor, then rewrite its `title` / `summary` to cover both with `edit_report`.
+5. **Repoint memory.** Every `report:` scratchpad entry that named a merged report now points at the survivor.
+
+### Changing a plan's steps
+
+A plan is a report that leads other reports, its steps, and it resolves only when every step is resolved or archived. Where the plan tools are available, they change a plan:
+
+- `inbox-reports-plan-steps-add` adds an existing report as the last step, and starts a plan when the report has no steps yet. A report is a step of one plan only.
+- `inbox-reports-plan-steps-remove` takes a step out of the plan. The step report itself keeps its status, pull requests, and claim.
+- `inbox-reports-plan-step-dependencies-update` replaces the set of steps one step builds on (`depends_on`). Send the full set; an empty list means it builds on none.
+
+Read the plan with `inbox-reports-retrieve` first: `plan.steps` lists the steps in order.
+Membership and dependencies are separate: adding a step does not say what it builds on, and changing `depends_on` does not add or remove a step.
+A link that would make a loop is refused.
+
 ### Replacing the report's pull request
 
 A report that autostarted has an open draft PR built from the summary as it read at the time.
@@ -595,10 +684,13 @@ A replacement request that cannot bind verified predecessor PRs, or whose report
 ## Finding "the report I made last time"
 
 There is no scout-specific report search — use the **vanilla inbox tools** the scout already has.
-Before authoring, list the team's existing reports so you reconcile against one instead of filing a duplicate:
+Before authoring, search the team's existing reports so you reconcile against one instead of filing a duplicate:
 
-- `inbox-reports-list` — filter by title/summary free-text (`search`), `status`, `source_product`, or your own `task_id`; newest-updated first.
+- `inbox-reports-search` — find reports by the entity, error, or topic, best match first. It merges keyword matches on the title and summary with matches on meaning, so a report that words the same issue differently still turns up, and it covers every status, dismissed reports included. Pass `include_unlisted=true`, see below. Where the project does not have it (a 404), fall back to `inbox-reports-list` with `search`, which matches exact text only.
+- `inbox-reports-list` — browse by a filter rather than a topic: `status`, `source_product`, `scout`, or your own `task_id`. Pass `ordering=-updated_at` for newest-updated first.
 - `inbox-reports-retrieve` — fetch a single report by id (use the `report_id` you stashed in the scratchpad last run).
+
+**Pass `include_unlisted=true` when you deduplicate or audit.** A scout whose config sets `output_destinations.inbox` to `false` keeps the reports it authors out of the shared inbox lists, and both tools leave those reports out by default, your own included. Fetching a report by id always works.
 
 ## Dedup: the retry is covered, the near-duplicate is not
 
@@ -609,9 +701,12 @@ Pass one when a retry might reword the report, since a reworded report is a diff
 That barrier covers the transport failure and nothing else.
 A report on a topic an earlier run already filed is a fresh emission with a fresh key, so the cross-run dedup is still two-sided and the scout owns it:
 
-1. **Before authoring**, `inbox-reports-list` for a prior report on the same topic.
-   Found one?
-   `edit_report` it instead of authoring a new one.
+1. **Before authoring**, `inbox-reports-search` for a prior report on the same topic, with a `query` naming the entity or topic and `include_unlisted=true`.
+   Search again in other words before you decide nothing matches: the response holds at most 25 results and no pages, and a `semantic_available: false` result matched keywords only.
+   The search covers the last 30 days by default, so pass an earlier `created_after` before you conclude no older report covers the issue.
+   Read the closest matches in full with `inbox-reports-retrieve`, and read each one's `status`, `dismissal_reason`, and `dismissal_note`: a person may already have dismissed the same finding, and the note says why.
+   Found a live one?
+   `edit_report` it instead of authoring a new one. Found two live reports about the same issue? Merge them (see _Merging duplicates_).
 2. **After authoring**, write a `report:<domain>:<entity>` scratchpad entry recording the `report_id` so the next run finds it (via `inbox-reports-retrieve`) without a title-search guess.
    (This is the report-channel member of the scratchpad key-prefix vocabulary — see [`dedupe-and-memory.md`](dedupe-and-memory.md).)
 

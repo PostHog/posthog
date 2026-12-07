@@ -9,7 +9,7 @@ import { DataModelingEdge, DataModelingNode } from '~/types'
 import { LineageGraph } from './LineageGraph'
 import { bridgeHiddenNodes, nodesWithHubs } from './lineageHiddenNodes'
 import { modelsLineageLogic } from './modelsLineageLogic'
-import { ModelsLineageTab } from './ModelsLineageTab'
+import { QuillModelsLineageTab } from './QuillModelsLineageTab'
 
 function mockNode(
     partial: Pick<DataModelingNode, 'id' | 'name' | 'type'> & Partial<DataModelingNode>
@@ -319,7 +319,7 @@ const modelsTabDecorator = mswDecorator({
 })
 
 export const DraggableNodes: Story = {
-    render: () => <ModelsLineageTab />,
+    render: () => <QuillModelsLineageTab />,
     decorators: [modelsTabDecorator],
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)
@@ -364,7 +364,7 @@ export const DraggableNodes: Story = {
 // DraggableNodes instead would paint it over that story's picture on every run.
 export const NodeMenu: Story = {
     parameters: { testOptions: { snapshotBrowsers: [] } },
-    render: () => <ModelsLineageTab />,
+    render: () => <QuillModelsLineageTab />,
     decorators: [modelsTabDecorator],
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)
@@ -457,7 +457,7 @@ export const EmptyState: Story = {
 }
 
 export const SearchFocus: Story = {
-    render: () => <ModelsLineageTab />,
+    render: () => <QuillModelsLineageTab />,
     decorators: [
         mswDecorator({
             get: {
@@ -501,8 +501,51 @@ export const SearchFocus: Story = {
     },
 }
 
+export const TypeFilterKeepsHubs: Story = {
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+    render: () => <QuillModelsLineageTab />,
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/environments/:team_id/data_modeling_nodes/': {
+                    count: HIDDEN_TYPES_NODES.length,
+                    results: HIDDEN_TYPES_NODES,
+                },
+                '/api/environments/:team_id/data_modeling_edges/': {
+                    count: HIDDEN_TYPES_EDGES.length,
+                    results: HIDDEN_TYPES_EDGES,
+                },
+            },
+        }),
+    ],
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await canvas.findByText('weekly_orders')
+        modelsLineageLogic.actions.setTypeFilter(['table', 'view', 'endpoint'])
+        await waitFor(
+            () => {
+                const graph = canvasElement.querySelector<HTMLElement>('.react-flow')
+                const shownIds = [...(graph?.querySelectorAll('.react-flow__node') ?? [])].map(
+                    (node) => node.getAttribute('data-id') ?? ''
+                )
+                if (shownIds.includes('weekly_orders') || shownIds.includes('monthly_report')) {
+                    throw new Error('Hidden node types must leave the graph')
+                }
+                if (
+                    !graph?.querySelector(
+                        '.react-flow__node[data-id="enriched_orders"] [data-attr="lineage-collapsed-node"]'
+                    )
+                ) {
+                    throw new Error('A hidden node that joins many paths must stay as a collapsed hub')
+                }
+            },
+            { timeout: VIEWPORT_SETTLE_MS }
+        )
+    },
+}
+
 export const SelectorFocus: Story = {
-    render: () => <ModelsLineageTab />,
+    render: () => <QuillModelsLineageTab />,
     decorators: [
         mswDecorator({
             get: {

@@ -42,7 +42,6 @@ import type { WorkflowJobApi } from '../generated/api.schemas'
 import { compactCount, compactUsd } from '../lib/format'
 import { githubCommitUrl, githubPrUrl } from '../lib/github'
 import { WorkflowRun, isPassingConclusion } from '../lib/lifecycle'
-import { pushRoundOf } from '../lib/pushRounds'
 import { withCurrentScope } from '../lib/scope'
 import {
     PrRunRow,
@@ -65,13 +64,11 @@ export const scene: SceneExport<PullRequestDetailLogicProps> = {
     }),
 }
 
-// Stable per-row key: re-runs share a runId, so start time disambiguates attempts. Used for rowKey and
-// the expand-state set, so expanding one attempt doesn't open the others.
+// Re-runs share a runId, so the start time disambiguates attempts.
 function runRowKey(run: WorkflowRun): string {
     return `${run.ciEngine ?? ''}:${run.workflow}@${run.startedAt ?? run.finishedAt ?? run.runId ?? ''}`
 }
 
-/** The runs of one workflow on this PR, one row per push × attempt. Jobs live on the run page. */
 function PerPushRunsTable({
     runs,
     runCostByKey,
@@ -242,8 +239,6 @@ function PerPushRunsTable({
     )
 }
 
-/** The PR's CI rolled up per workflow: latest state, what failed (by job name), runs / p50 / cost.
- *  Expands (caret only) to the per-push runs. */
 function PrWorkflowsTable({
     rows,
     filteredRuns,
@@ -437,6 +432,7 @@ export function PullRequestDetailScene(): JSX.Element {
         failureLogs,
         failureLogsLoading,
         latestPushStats,
+        latestPushRound,
         failingJobLabelByWorkflow,
         runJobs,
         runJobsLoading,
@@ -473,7 +469,6 @@ export function PullRequestDetailScene(): JSX.Element {
     const failedRunsOnGitHub = failedRuns.every((run) => run.ciEngine === 'github_actions')
     const running = runs.filter((run) => run.conclusion === null).length
     const visiblePrCost = prCostFailed || prCostLoading ? null : prCost
-    const latestRound = commitGroups[0] ? pushRoundOf(commitGroups[0].headSha, commitGroups[0].runs) : null
     const tilesLoading = prRunsLoading && commitGroups.length === 0
 
     if (loadFailed) {
@@ -639,13 +634,13 @@ export function PullRequestDetailScene(): JSX.Element {
                                 />
                                 <MetricTile
                                     label="CI wall time"
-                                    tooltip="On the newest commit: earliest run start to latest completed run end."
+                                    tooltip="On the newest commit: from the start of the first run that did CI work to the end of the last one. A skipped run, or one that finishes in seconds without failing, doesn't count as CI work."
                                     value={
-                                        latestRound?.wallSeconds != null
-                                            ? humanFriendlyDuration(latestRound.wallSeconds, { maxUnits: 2 })
+                                        latestPushRound?.wallSeconds != null
+                                            ? humanFriendlyDuration(latestPushRound.wallSeconds, { maxUnits: 2 })
                                             : '—'
                                     }
-                                    sub={latestRound?.pending ? 'still running' : undefined}
+                                    sub={latestPushRound?.pending ? 'still running' : undefined}
                                     loading={tilesLoading}
                                 />
                                 <MetricTile

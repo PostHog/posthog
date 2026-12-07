@@ -7,12 +7,16 @@ from psycopg.errors import SqlclientUnableToEstablishSqlconnection
 from sshtunnel import BaseSSHTunnelForwarderError
 
 from products.warehouse_sources.backend.facade.codebase_detection import Detection, NotDetectable, detect
+from products.warehouse_sources.backend.models.ssh_tunnel import (
+    SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE,
+    SSHGatewayClosedBeforeBannerError,
+)
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 
 from posthog.exceptions_capture import capture_exception
-from posthog.psycopg_helpers import HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
+from posthog.psycopg_helpers import BINARY_RESULT_ERROR, HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
 
 from products.data_warehouse.backend.facade.api import reconcile_postgres_schemas
 from products.warehouse_sources.backend.facade.source_config import (
@@ -39,7 +43,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.mix
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import (
+    SourceSchema,
+    rank_incremental_fields,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql import resolve_detected_primary_keys
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.base import SQLSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.keyset import KeysetResumeState
@@ -64,6 +71,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.c
 from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres import (
     _CONNECTION_DROPPED_ERROR_SUBSTRINGS,
     _CONNECTION_LIMIT_ERROR_SUBSTRINGS,
+    _FULL_TABLE_TIMEOUT_ERROR,
     _POOLER_CONNECTION_DROPPED_ERROR_SUBSTRINGS,
     _SERVER_STARTING_UP_ERROR_SUBSTRINGS,
     _SERVICE_UNAVAILABLE_ERROR_SUBSTRING,
@@ -71,6 +79,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.p
     XMIN_AS_INCREMENTAL_FIELD_ERROR,
     PostgresImplementation,
     SSLRequiredError,
+    _normalize_selected_schema,
     _rls_active_from_conn,
     _xmin_capable_tables_from_conn,
     build_has_new_rows_query,
@@ -90,6 +99,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.x
     xmin_cursor_from_legacy,
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType, IncrementalField, IncrementalFieldType
+
+_HOST_MISSING_ERROR = "Enter your database's hostname in the host field (for example, db.example.com)."
 
 _HOST_IS_URL_ERROR = (
     "Enter just the hostname in the host field (for example, db.example.com), not a full URL or "
@@ -193,6 +204,34 @@ _DATABASE_NOT_FOUND_VALIDATION_ERROR = (
     "correct and try again."
 )
 
+# Discovery reads pg_class, which lists every relation whatever the role's grants, so zero tables
+# after a good connection means the Schema field names an empty or missing schema, or the database
+# holds no user tables. Without this the wizard accepts the connection and then dead-ends on an
+# empty table list, away from the fields that need fixing.
+_NO_TABLES_IN_SCHEMA_VALIDATION_ERROR = (
+    "Your database has no tables in the schema you entered. Check the Schema field, or leave it blank "
+    "to list tables from every schema."
+)
+_NO_TABLES_IN_DATABASE_VALIDATION_ERROR = (
+    "Your database has no tables to import. Check that the Database field names the database that holds your tables."
+)
+
+# A source past the SSL cutoff connects with sslmode=require, so a server built without SSL support
+# fails the moment the sync — or a direct query — opens its connection. An SSH tunnel with
+# `require_tls` off is the supported way to reach such a server.
+_SSL_UNSUPPORTED_ERROR = (
+    "Your database doesn't support the encrypted connection PostHog requires. Enable SSL/TLS on "
+    "your database server, or connect through an SSH tunnel instead."
+)
+
+# libpq reports "server does not support SSL, but SSL was required" without `SSLRequiredError` only
+# when the SSL requirement is off, so the sslmode that demanded SSL came from the source's own
+# certificate settings (verification or a client certificate). An SSH tunnel doesn't relax those.
+_SSL_UNSUPPORTED_BY_CERTIFICATE_SETTINGS_ERROR = (
+    "Your database doesn't support encrypted connections, but your certificate settings need one. "
+    "Enable SSL/TLS on your database, or clear this source's certificate settings."
+)
+
 # The source type the managed-warehouse host exemption is keyed on. It names the listener
 # set the exemption applies to, and both the validation and the connect path pass it.
 POSTGRES_HOST_CHECK_SOURCE_TYPE = "postgres"
@@ -250,6 +289,13 @@ PostgresErrors = {
         '"postgres.<project-ref>"). Update the username to the pooler username shown in your '
         "Supabase dashboard and try again."
     ),
+    # Supavisor refuses a user (the part before the project ref) or database name that is empty,
+    # longer than 63 bytes, or not printable, which usually means a connection string was pasted
+    # into one of those fields.
+    "Invalid format for user or db_name": (
+        "Your connection pooler rejected the user or database name. Enter only the pooler user, such as "
+        "<role>.<project-ref>, and the database name, such as postgres."
+    ),
     # Some multi-tenant Postgres providers route connections by TLS SNI and reject one that
     # carries none, naming the hostname to use instead: "FATAL: this server requires connecting
     # via <hostname>". SNI is only sent when the configured host is a hostname, so this fires
@@ -299,6 +345,18 @@ PostgresErrors = {
     # A server using `pam` auth in pg_hba.conf words a bad password this way, so the libpq
     # password keys above don't match it.
     "PAM authentication failed": _INVALID_CREDENTIALS_VALIDATION_ERROR,
+    # The server requires SCRAM channel binding, but something between PostHog and the database
+    # re-terminates the encrypted connection, so the channel-binding data never matches.
+    # `get_non_retryable_errors` already handles this on the streaming path; map it here too so
+    # validation returns an actionable message instead of the generic fallback.
+    "SCRAM channel binding check failed": (
+        "Your database rejected the connection during authentication "
+        '("SCRAM channel binding check failed"). This usually means something between PostHog and '
+        "your database (a connection pooler, proxy, or load balancer) re-terminates the encrypted "
+        "connection, which breaks the channel-binding check. Ask your database provider whether the "
+        "connection path does this, or turn off the channel-binding requirement on your database, "
+        "then try again."
+    ),
     # A PgBouncer-style pooler (for example Supabase's on port 6543) rejects a username that isn't
     # in its own user list before Postgres sees it.
     "no such user": (
@@ -338,8 +396,8 @@ PostgresErrors = {
     'database "': _DATABASE_NOT_FOUND_VALIDATION_ERROR,
     "timeout expired": _CONNECT_TIMEOUT_VALIDATION_ERROR,
     "the database system is starting up": "Your database is starting up or recovering. Wait a moment and try again.",
-    "SSL/TLS connection is required": "SSL/TLS connection is required but your database does not support it. Please enable SSL/TLS on your PostgreSQL server.",
-    "server does not support SSL, but SSL was required": "SSL/TLS connection is required but your database does not support it. Please enable SSL/TLS on your PostgreSQL server.",
+    "SSL/TLS connection is required": _SSL_UNSUPPORTED_ERROR,
+    "server does not support SSL, but SSL was required": _SSL_UNSUPPORTED_BY_CERTIFICATE_SETTINGS_ERROR,
     # The plaintext half of the SNI rejection mapped above: with sslmode=prefer libpq retries
     # without SSL after a failed encrypted attempt, and a provider that requires TLS refuses that
     # too with "FATAL: SSL/TLS connection required. Connect with sslmode=require or higher." The
@@ -412,6 +470,14 @@ _FOREIGN_SERVER_UNREACHABLE_EXHAUSTED_MESSAGE = (
     "enabled and will run again on its next schedule."
 )
 
+# Terminal twin of `_FULL_TABLE_TIMEOUT_ERROR` once every retry of a full-table read hit the
+# customer's statement timeout. The schema stays enabled, so it must not read like the sync needs
+# re-enabling.
+_FULL_TABLE_TIMEOUT_EXHAUSTED_MESSAGE = (
+    f"{_FULL_TABLE_TIMEOUT_ERROR} This kept happening on every retry. This sync is still enabled and "
+    "will run again on its next schedule."
+)
+
 # sshtunnel raises BaseSSHTunnelForwarderError("Could not establish session to SSH gateway") when it
 # can't open a session to the bastion — the SSH host/port is wrong or unreachable, the bastion is
 # down, or its firewall blocks PostHog's IPs. The raw message tells the user nothing actionable, so
@@ -450,14 +516,6 @@ _SSH_FORWARD_FAILED_MESSAGE = f"{_SSH_FORWARD_FAILED_GUIDANCE}."
 _SSH_FORWARD_FAILED_EXHAUSTED_MESSAGE = (
     f"{_SSH_FORWARD_FAILED_GUIDANCE}, and this kept happening on every retry. This sync is still "
     "enabled and will run again on its next schedule."
-)
-
-# A source past the SSL cutoff connects with sslmode=require, so a server built without SSL support
-# fails the moment the sync — or a direct query — opens its connection. An SSH tunnel with
-# `require_tls` off is the supported way to reach such a server.
-_SSL_UNSUPPORTED_ERROR = (
-    "Your database doesn't support the encrypted connection PostHog requires. Enable SSL/TLS on "
-    "your database server, or connect through an SSH tunnel instead."
 )
 
 # Terminal messages for the transient classes in `get_retryable_errors`. Those stay retryable, but
@@ -528,6 +586,33 @@ _SPURIOUS_CANCEL_EXHAUSTED_MESSAGE = (
     "its next schedule."
 )
 
+# Twin of `_SPURIOUS_CANCEL_EXHAUSTED_MESSAGE` for a genuine statement_timeout hit by one of the
+# cheap, single-table catalog lookups `_get_table` runs during setup (the materialized-view/view
+# checks, the column metadata SELECT). Those normally finish in milliseconds, so a timeout here on
+# every retry points at something external rather than a doomed query: a connection pooler that ran
+# the setup's own `SET statement_timeout` and the next statement on different backends (see
+# client_deadline.py's module docstring), or a lock another session holds on the table.
+_METADATA_PROBE_TIMEOUT_EXHAUSTED_MESSAGE = (
+    "PostHog's own check of this table's metadata hit your database's statement timeout, and it "
+    "kept happening on every retry, even though that check normally finishes in milliseconds. This "
+    "usually means a connection pooler is routing PostHog's statements to different backend "
+    "connections, so the longer timeout PostHog sets never applies to the next one, or something "
+    "else is holding a long-running lock on this table. Check your pooler's session affinity and "
+    "your database for long-running transactions on this table. This sync is still enabled and "
+    "will run again on its next schedule."
+)
+
+# Twin of `_METADATA_PROBE_TIMEOUT_EXHAUSTED_MESSAGE` for a sustained lock conflict
+# (`psycopg.errors.LockNotAvailable`) rather than a statement timeout: PostHog's read waited past
+# the source's lock_timeout for a lock a concurrent DDL change, a VACUUM FULL, or another
+# long-running transaction held on the table, and it kept happening on every retry.
+_LOCK_TIMEOUT_EXHAUSTED_MESSAGE = (
+    "PostHog's read kept hitting your database's lock timeout, and it did so again on every "
+    "retry. This usually means another session is holding a long-running lock on this table, such "
+    "as a schema change (DDL), a VACUUM FULL, or a long transaction. Check your database for one of "
+    "those on this table. This sync is still enabled and will run again on its next schedule."
+)
+
 _SERIALIZATION_CONFLICT_EXHAUSTED_MESSAGE = (
     "Your database kept aborting PostHog's read with a transaction serialization conflict, and the "
     "conflict outlasted every retry. This is common on CockroachDB and similar databases under "
@@ -559,6 +644,15 @@ _POOLER_AUTH_CIRCUIT_BREAKER_EXHAUSTED_MESSAGE = (
     "username or password can cause this block. Check the credentials of each client that connects "
     "to this database, including this source. This sync is still enabled and will run again on its "
     "next schedule."
+)
+
+# Scaleway's serverless databases put the database UUID in the host name, and its proxy refuses the
+# connect with this when it cannot resolve that UUID. The proxy has refused existing databases this
+# way for a day and then served them again, so the refusal does not prove the database is gone.
+_DATABASE_UUID_NOT_FOUND_ERROR = "No database with this UUID"
+_DATABASE_UUID_NOT_FOUND_EXHAUSTED_MESSAGE = (
+    "Your database provider couldn't find the database in your host name on any retry. Check that "
+    "the database exists and the host is correct; the next sync runs on schedule."
 )
 
 
@@ -845,6 +939,12 @@ class PostgresSource(
             # parent) — deterministic, so don't retry. `XminUnsupportedError` matches once Temporal
             # wraps the failure; the message fragment matches the raw activity-level `str(e)`.
             "XminUnsupportedError": None,
+            # A server that breaks the wire protocol does so on every run, so a retry only connects to it again.
+            BINARY_RESULT_ERROR: None,
+            "is already the name of another table of this source": (
+                "The history table for this table would have the same name as another table of this source. "
+                "Choose the consolidated table only for this table, or rename the other table on your database."
+            ),
             "xmin replication": None,
             "NoSuchTableError": None,
             "is not permitted to log in": _ROLE_CANNOT_LOG_IN_ERROR,
@@ -860,6 +960,18 @@ class PostgresSource(
                 '("tenant/user not found"). This usually means the database project is paused or '
                 "deleted, or the pooler username/host is wrong. Check that your database is active "
                 "and the connection details are correct, then re-enable the sync."
+            ),
+            # The sync-time twins of the permanent "(EAUTHQUERY)" outcomes in `PostgresErrors`. The
+            # transient "(eauthquery)" reconnect in postgres.py also matches them, so without these
+            # keys a dropped user retries on every run. Supavisor then trips its "(ECIRCUITBREAKER)"
+            # credential-fetch block, and the raw text leads with that line but still lists this one.
+            "user not found in the database": (
+                "Your database doesn't have the user this source connects as. Update the user for this "
+                "source, then re-enable the sync."
+            ),
+            "unsupported or invalid secret format": (
+                "Your connection pooler can't check this user's password because of how your database "
+                "stores it. Reset the user's password in your database, then re-enable the sync."
             ),
             # Supabase's Supavisor pooler reports a permanent DNS failure resolving its upstream
             # backend as "FATAL: Failed to connect to database: {:error, :nxdomain}" — Erlang's
@@ -954,6 +1066,19 @@ class PostgresSource(
                 '("PAM authentication failed"). Your PostgreSQL server authenticates this user '
                 "through PAM (for example against the system password database or LDAP), and it "
                 "rejected the username or password. Check your credentials, then re-enable the sync."
+            ),
+            # The server requires SCRAM channel binding, but something between PostHog and the
+            # database re-terminates the encrypted connection (a connection pooler, proxy, or load
+            # balancer), so the channel-binding data the client computes never matches what the
+            # server expects — "FATAL: SCRAM channel binding check failed". This is a property of
+            # the network path, not of the password, and every retry reaches the same mismatch.
+            "SCRAM channel binding check failed": (
+                "Your database rejected the connection during authentication "
+                '("SCRAM channel binding check failed"). This usually means something between '
+                "PostHog and your database (a connection pooler, proxy, or load balancer) "
+                "re-terminates the encrypted connection, which breaks the channel-binding check. "
+                "Ask your database provider whether the connection path does this, or turn off the "
+                "channel-binding requirement on your database, then re-enable the sync."
             ),
             # Postgres's host-based access control (pg_hba.conf) rejects the connecting host/user/
             # database combination outright, before password auth is even attempted: "FATAL: no
@@ -1508,6 +1633,26 @@ class PostgresSource(
             # file-descriptor exhaustion that clears once load on the source drops, so that case
             # must stay retryable. The volatile file path is excluded from the match.
             "Input/output error": _SOURCE_PAGE_CORRUPTION_ERROR,
+            # The server's dynamic loader failed to `dlopen()` a native extension library it needs
+            # to evaluate a column or function — `UndefinedFile` (SQLSTATE 58P01), observed as
+            # PostGIS's library failing to load because the server is missing GEOS, one of its own
+            # OS-level dependencies: `could not load library "...": libgeos_c.so.1: cannot open
+            # shared object file: No such file or directory`. The missing library lives in the
+            # server's own package install, not anything in our query, so every retry dlopens the
+            # same absent file. `dlerror()` reports the same "cannot open shared object file:"
+            # prefix for any errno, including transient `EMFILE`/`ENFILE` ("Too many open files")
+            # when the server has exhausted file descriptors for an otherwise-installed library —
+            # the sibling trap the file-descriptor-exhaustion case above guards against. Match the
+            # specific "No such file or directory" (`ENOENT`) reason so that case stays retryable,
+            # and exclude the volatile library path, which embeds the server's build/version.
+            "cannot open shared object file: No such file or directory": (
+                "Your PostgreSQL server failed to load a native extension library it needs to read "
+                'this data ("could not load library ... cannot open shared object file"). This '
+                "usually means the extension (for example PostGIS) is missing one of its own "
+                "OS-level dependencies on the database server. Reinstall or repair the extension's "
+                "dependencies on your database server, or ask your database provider to, then "
+                "re-enable the sync."
+            ),
             # Raised when a Postgres numeric value cannot be represented in any Delta-compatible
             # decimal type — the pipeline falls back through the best-fit decimal and
             # `decimal256(76, 32)` before giving up. Only triggers when source data genuinely
@@ -1788,8 +1933,9 @@ class PostgresSource(
         # retry gives up opening the port forward to the database behind the bastion. See its
         # definition above for why that stays retryable rather than disabling the schema.
         #
-        # `_CONNECT_TIMEOUT_ERROR` and `_POOLER_AUTH_CIRCUIT_BREAKER_ERROR` are temporary refusals at
-        # connect time. See their definitions above for why neither one disables the schema.
+        # `_CONNECT_TIMEOUT_ERROR`, `_POOLER_AUTH_CIRCUIT_BREAKER_ERROR` and
+        # `_DATABASE_UUID_NOT_FOUND_ERROR` are temporary refusals at connect time. See their
+        # definitions above for why none of them disables the schema.
         #
         # "TransactionRetryWithProtoRefreshError" is CockroachDB's serialization-conflict wrapper
         # (its wire protocol is Postgres-compatible, so customers configure it as a plain Postgres
@@ -1805,9 +1951,42 @@ class PostgresSource(
         # rather than the direct connection. Without it here, every occurrence of an otherwise
         # transient foreign-server blip would still be logged at `exception` and flood error
         # tracking, the exact failure mode this set exists to avoid.
+        #
+        # `_FULL_TABLE_TIMEOUT_ERROR` is a full-table read cut off by the customer's own
+        # statement_timeout. It stays retryable on purpose, because a full-table read restarts
+        # from scratch and can finish on a later attempt. Without it here, `_handle_import_error`
+        # reports every attempt as a PostHog exception.
+        #
+        # "canceling statement due to statement timeout" reaching here is a genuine server-side
+        # statement_timeout cancellation that nothing converted first — unlike the data-read path
+        # (`get_rows`'s offset chunking and server-cursor FETCH), which always converts this into a
+        # more specific exception (`_statement_timeout_as_non_retryable`, `_full_table_timeout_error`,
+        # `_keyset_page_timeout_error`) before it can propagate, and unlike the whole-schema catalog
+        # scan in `_schemas_from_conn`, which converts it to the non-retryable
+        # `_schema_discovery_timeout_error` because its cost scales with the schema. The one place
+        # that currently leaves this raw is `_get_table`'s own per-table catalog probes (the
+        # materialized-view/view checks, the column metadata SELECT) — each a cheap, single-table
+        # lookup that normally finishes in milliseconds, so a timeout there points at something
+        # external (a pooler that ran `_get_table`'s own `SET statement_timeout` and the next
+        # statement on different backends, or a lock another session holds), not a query doomed to
+        # repeat the same failure. A fresh connection on retry can land on a backend without that
+        # problem, so it's self-recovering like the other entries here.
+        #
+        # "canceling statement due to lock timeout" (`psycopg.errors.LockNotAvailable`) is a
+        # concurrent DDL/VACUUM FULL holding ACCESS EXCLUSIVE against our ACCESS SHARE — transient,
+        # since the lock frees once that other transaction ends. `get_rows`'s server-cursor DECLARE
+        # and keyset-page reads already retry it in-process with backoff
+        # (`_MAX_INITIAL_READ_LOCK_TIMEOUT_RETRIES`, `_MAX_KEYSET_PAGE_LOCK_RETRIES` in postgres.py)
+        # and only re-raise the raw error once that budget is spent; `_has_duplicate_primary_keys`'s
+        # cheap pre-read probe doesn't retry in-process at all and re-raises immediately via its own
+        # `except psycopg.OperationalError: raise`. Without this entry, every one of those re-raises
+        # floods error tracking at `exception` level instead of the self-recovering whole-activity
+        # retry this condition actually gets.
         return {
             CLIENT_DEADLINE_ERROR,
             "canceling statement due to user request",
+            "canceling statement due to statement timeout",
+            "canceling statement due to lock timeout",
             *_CONNECTION_DROPPED_ERROR_SUBSTRINGS,
             *_POOLER_CONNECTION_DROPPED_ERROR_SUBSTRINGS,
             *_SERVER_STARTING_UP_ERROR_SUBSTRINGS,
@@ -1820,7 +1999,9 @@ class PostgresSource(
             _SSH_FORWARD_FAILED_ERROR,
             _CONNECT_TIMEOUT_ERROR,
             _POOLER_AUTH_CIRCUIT_BREAKER_ERROR,
+            _DATABASE_UUID_NOT_FOUND_ERROR,
             _FOREIGN_SERVER_UNREACHABLE_ERROR,
+            _FULL_TABLE_TIMEOUT_ERROR,
         }
 
     def get_retry_exhausted_errors(self) -> dict[str, str]:
@@ -1843,12 +2024,16 @@ class PostgresSource(
             "TransactionRetryWithProtoRefreshError": _SERIALIZATION_CONFLICT_EXHAUSTED_MESSAGE,
             CLIENT_DEADLINE_ERROR: _CLIENT_DEADLINE_EXHAUSTED_MESSAGE,
             "canceling statement due to user request": _SPURIOUS_CANCEL_EXHAUSTED_MESSAGE,
+            "canceling statement due to statement timeout": _METADATA_PROBE_TIMEOUT_EXHAUSTED_MESSAGE,
+            "canceling statement due to lock timeout": _LOCK_TIMEOUT_EXHAUSTED_MESSAGE,
             HOST_RESOLUTION_TIMEOUT_ERROR: HOST_RESOLUTION_EXHAUSTED_MESSAGE,
             TEMPORARY_HOST_RESOLUTION_ERROR: HOST_RESOLUTION_EXHAUSTED_MESSAGE,
             _SSH_FORWARD_FAILED_ERROR: _SSH_FORWARD_FAILED_EXHAUSTED_MESSAGE,
             _CONNECT_TIMEOUT_ERROR: _CONNECT_TIMEOUT_EXHAUSTED_MESSAGE,
             _POOLER_AUTH_CIRCUIT_BREAKER_ERROR: _POOLER_AUTH_CIRCUIT_BREAKER_EXHAUSTED_MESSAGE,
+            _DATABASE_UUID_NOT_FOUND_ERROR: _DATABASE_UUID_NOT_FOUND_EXHAUSTED_MESSAGE,
             _FOREIGN_SERVER_UNREACHABLE_ERROR: _FOREIGN_SERVER_UNREACHABLE_EXHAUSTED_MESSAGE,
+            _FULL_TABLE_TIMEOUT_ERROR: _FULL_TABLE_TIMEOUT_EXHAUSTED_MESSAGE,
         }
 
     def reconcile_schema_metadata(
@@ -2040,17 +2225,19 @@ class PostgresSource(
             # None when index discovery failed for the whole listing — default to True so
             # a transient permission/query error never produces a misleading warning.
             indexed_cols = indexed_columns_by_table.get(table_name) if indexed_columns_by_table is not None else None
-            incremental_fields: list[IncrementalField] = [
-                {
-                    "label": field_name,
-                    "type": field_type,
-                    "field": field_name,
-                    "field_type": field_type,
-                    "nullable": nullable,
-                    "is_indexed": True if indexed_cols is None else field_name in indexed_cols,
-                }
-                for field_name, field_type, nullable in incremental_field_tuples
-            ]
+            incremental_fields: list[IncrementalField] = rank_incremental_fields(
+                [
+                    {
+                        "label": field_name,
+                        "type": field_type,
+                        "field": field_name,
+                        "field_type": field_type,
+                        "nullable": nullable,
+                        "is_indexed": True if indexed_cols is None else field_name in indexed_cols,
+                    }
+                    for field_name, field_type, nullable in incremental_field_tuples
+                ]
+            )
             # `supports_incremental`/`supports_append` must reflect the real cursor fields only —
             # compute them before appending the synthetic xmin entry.
             supports_real_cursor = len(incremental_fields) > 0
@@ -2106,6 +2293,10 @@ class PostgresSource(
         if not is_ssh_valid:
             return is_ssh_valid, ssh_valid_errors
 
+        # `validate_config` only checks that the key is present, so an API caller can send `"host": null`.
+        if not isinstance(config.host, str) or not config.host.strip():
+            return False, _HOST_MISSING_ERROR
+
         # A pasted URL or connection string in the host field otherwise fails DNS resolution with a
         # misleading "check the spelling" message that echoes the raw value back (which can embed
         # credentials). Catch it early with an actionable message that never reflects the input.
@@ -2140,7 +2331,7 @@ class PostgresSource(
             return valid_host, host_errors
 
         try:
-            self.get_schemas(
+            discovered_schemas = self.get_schemas(
                 config,
                 team_id,
                 names=[schema_name] if schema_name else None,
@@ -2170,6 +2361,8 @@ class PostgresSource(
             return False, f"Could not connect to {self.source_name}. Please check all connection details are valid."
         except BaseSSHTunnelForwarderError as e:
             raw = e.value or ""
+            if isinstance(e, SSHGatewayClosedBeforeBannerError):
+                return False, SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE
             if _SSH_GATEWAY_SESSION_ERROR in raw:
                 return False, _SSH_GATEWAY_UNREACHABLE_MESSAGE
             if _SSH_FORWARD_FAILED_ERROR in raw:
@@ -2184,6 +2377,12 @@ class PostgresSource(
         except Exception as e:
             capture_exception(e)
             return False, f"Could not connect to {self.source_name}. Please check all connection details are valid."
+
+        # A table-scoped check (schema_name set) keeps passing for a table that has since been dropped.
+        if not schema_name and not discovered_schemas:
+            if _normalize_selected_schema(config.schema):
+                return False, _NO_TABLES_IN_SCHEMA_VALIDATION_ERROR
+            return False, _NO_TABLES_IN_DATABASE_VALIDATION_ERROR
 
         return True, None
 
@@ -2371,6 +2570,11 @@ class PostgresSource(
         # own reset whenever it can resume.
         if table_rebuild_pending:
             resumable_source_manager.clear_state()
+
+        if schema.is_cdc:
+            self._record_cdc_snapshot_position(
+                schema, inputs, rebuild=table_rebuild_pending, resuming=resumable_source_manager.can_resume()
+            )
 
         # Prefer the per-row `schema_metadata.source_schema` so multi-schema warehouse sources work
         # without needing to encode the schema in `config.schema`. Falls back to `config.schema` for

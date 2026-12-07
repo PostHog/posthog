@@ -14,7 +14,6 @@ They have to reject them because they combine partial aggregates across refreshe
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional
 
 from posthog.schema import HogQLQueryModifiers
@@ -40,14 +39,14 @@ from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.functions.clickhouse.datetime import DATE_GENERATOR_FUNCTIONS
 from posthog.hogql.parser import parse_select
 from posthog.hogql.property import has_aggregation
-from posthog.hogql.resolver import resolve_types
+from posthog.hogql.resolver import ResolverFactory, resolve_types
 from posthog.hogql.visitor import TraversingVisitor, clear_locations, clone_expr
 
 if TYPE_CHECKING:
     from posthog.models import User
 
-from products.data_modeling.backend.logic.incremental import IncrementalConfig
-from products.data_modeling.backend.logic.incremental_filter import find_key_expression
+from products.data_modeling.backend.facade.contracts import EligibilityResult, IncrementalConfig
+from products.data_modeling.backend.logic.incremental_filter import find_key_expression, parse_model_query
 
 # Non-deterministic calls make a window irreproducible: two runs over the same window can disagree,
 # so a re-run silently rewrites rows. Warned rather than blocked, because a `now()` in a filter is
@@ -131,20 +130,6 @@ _NON_KEY_TYPE_LABELS = {
 _NON_UNIQUE_KEY_TYPE_LABELS = {"array", "tuple", "map", "interval", "aggregate", "json", "struct"}
 
 
-@dataclass(frozen=True, kw_only=True)
-class EligibilityResult:
-    eligible: bool
-    key_candidates: list[str] = field(default_factory=list)
-    # Columns the unique key may be built from: a superset of key_candidates, since identifying a
-    # row only needs equality while the incremental key needs an advancing order.
-    unique_key_candidates: list[str] = field(default_factory=list)
-    # Coarse type per candidate, for the picker's type tags. Missing entry: type unknown.
-    key_candidate_types: dict[str, str] = field(default_factory=dict)
-    blockers: list[str] = field(default_factory=list)
-    blocked_keys: list[str] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-
-
 def definition_database(team_id: int, *, user: Optional["User"] = None) -> Database:
     """The team's HogQL schema with every saved query read as its definition, never as its materialized table."""
     return Database.create_for(
@@ -169,7 +154,7 @@ def check_incremental_eligibility(
     the key candidates are pickable names and a config naming an expanded column passes. Without it
     (or when the query does not resolve against it), the raw AST is checked as-is."""
     try:
-        node = parse_select(query)
+        node = parse_model_query(query)
     except (ExposedHogQLError, ValueError) as err:
         return EligibilityResult(eligible=False, blockers=[f"This query could not be parsed: {err}"])
 
@@ -235,6 +220,20 @@ def check_incremental_eligibility(
         blocked_keys=blocked_keys,
         warnings=_unique(warnings),
     )
+
+
+def key_filter_reaches_source(
+    query: str, incremental_key: str, *, database: Database, resolver_factory: Optional[ResolverFactory] = None
+) -> bool:
+    """Whether a bounded window over the key prunes the rows the query reads.
+
+    False when the query cannot be resolved, so a query this check cannot read builds in one query
+    as before rather than in windows that might each scan the whole source.
+    """
+    selects = _resolved_selects(parse_model_query(query), database, resolver_factory)
+    if selects is None:
+        return False
+    return not any(_key_behind_aggregate_subquery(select, incremental_key) for select in selects)
 
 
 def propose_incremental_config(
@@ -384,7 +383,9 @@ def _unique(messages: list[str]) -> list[str]:
 
 
 def _resolved_selects(
-    node: ast.SelectQuery | ast.SelectSetQuery, database: Optional[Database]
+    node: ast.SelectQuery | ast.SelectSetQuery,
+    database: Optional[Database],
+    resolver_factory: Optional[ResolverFactory] = None,
 ) -> Optional[list[ast.SelectQuery]]:
     """The query's leaf selects with types resolved, which expands ``*`` to the table's columns.
 
@@ -402,7 +403,7 @@ def _resolved_selects(
     try:
         # Resolve a private copy: a failure partway through could leave types on shared subtrees,
         # and the fallback path needs `node` pristine.
-        resolved = resolve_types(clone_expr(node), context, dialect="hogql")
+        resolved = resolve_types(clone_expr(node), context, dialect="hogql", resolver_factory=resolver_factory)
     except Exception:
         return None
     return _leaf_selects(resolved)
@@ -793,7 +794,9 @@ def _has_window_function(select: ast.SelectQuery) -> bool:
     return finder.found
 
 
-def _key_behind_aggregate_subquery(select: ast.SelectQuery, incremental_key: str) -> bool:
+def _key_behind_aggregate_subquery(
+    select: ast.SelectQuery, incremental_key: str, outer_ctes: Optional[Mapping[str, ast.CTE]] = None
+) -> bool:
     """True when the outer query just forwards the key from an aggregating subquery or CTE.
 
     The injected predicate lands in the outer WHERE, and ClickHouse cannot push a predicate through
@@ -801,14 +804,61 @@ def _key_behind_aggregate_subquery(select: ast.SelectQuery, incremental_key: str
     is not cheaper, and saying so beats letting the user conclude the feature is broken.
     """
     key_expr = find_key_expression(select, incremental_key)
-    if key_expr is None or not isinstance(key_expr, ast.Field):
+    while isinstance(key_expr, ast.Alias):
+        key_expr = key_expr.expr
+    if key_expr is None:
         return False
 
-    for source in _source_selects(select):
-        if source.group_by or any(has_aggregation(item) for item in source.select):
-            if incremental_key in _output_names(source):
-                return True
-    return False
+    # The key can be renamed or computed on the way out (`toStartOfDay(first_seen) AS day`), so each
+    # column it reads is searched for in the sources, through every level that only forwards it.
+    ctes = {**(outer_ctes or {}), **(select.ctes or {})}
+    sources = _source_selects(select) + _enclosing_cte_selects(select, ctes)
+    return any(
+        _column_behind_aggregate(source, name, ctes) for name in _read_column_names(key_expr) for source in sources
+    )
+
+
+def _column_behind_aggregate(source: ast.SelectQuery, name: str, ctes: Mapping[str, ast.CTE]) -> bool:
+    if name not in _output_names(source):
+        return False
+    if source.group_by or any(has_aggregation(item) for item in source.select):
+        return True
+    return _key_behind_aggregate_subquery(source, name, ctes)
+
+
+def _enclosing_cte_selects(select: ast.SelectQuery, ctes: Mapping[str, ast.CTE]) -> list[ast.SelectQuery]:
+    """The row sources ``select`` reads by naming a CTE that an enclosing query declared."""
+    selects: list[ast.SelectQuery] = []
+    join: Optional[ast.JoinExpr] = select.select_from
+    while join is not None:
+        name = _table_name(join)
+        cte = ctes.get(name) if name else None
+        if (
+            name
+            and name not in (select.ctes or {})
+            and cte is not None
+            and cte.cte_type == "subquery"
+            and isinstance(cte.expr, (ast.SelectQuery, ast.SelectSetQuery))
+        ):
+            selects.extend(_leaf_selects(cte.expr))
+        join = join.next_join
+    return selects
+
+
+class _ColumnNameFinder(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.names: set[str] = set()
+
+    def visit_field(self, node: ast.Field) -> None:
+        if node.chain:
+            self.names.add(str(node.chain[-1]))
+
+
+def _read_column_names(expression: ast.Expr) -> set[str]:
+    finder = _ColumnNameFinder()
+    finder.visit(expression)
+    return finder.names
 
 
 def _source_nodes(select: ast.SelectQuery) -> list[ast.SelectQuery | ast.SelectSetQuery]:

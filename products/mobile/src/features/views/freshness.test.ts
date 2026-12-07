@@ -1,7 +1,7 @@
 import { recordServerDate, resetServerClock } from '@/api/serverClock'
 import type { Freshness } from '@/model/views'
 
-import { blockedState, dueAt, isEligible, refreshHintText, statusLine } from './freshness'
+import { blockedState, dashboardStatusText, dueAt, isEligible, refreshHintText, statusLine } from './freshness'
 
 const T = Date.parse('2026-10-14T12:00:00Z')
 const MIN = 60_000
@@ -85,6 +85,19 @@ describe('freshness', () => {
             false,
             "Couldn't refresh. Updated 1 min ago",
         ],
+        ['a saved device snapshot', [snap({ restoredFromDevice: true })], false, 'Updated 10 min ago'],
+        [
+            'a saved snapshot without a refresh time',
+            [snap({ restoredFromDevice: true, lastRefreshAt: null })],
+            false,
+            null,
+        ],
+        [
+            'a failed refresh of a saved snapshot',
+            [snap({ restoredFromDevice: true, refreshFailed: true })],
+            false,
+            "Couldn't refresh. Updated 10 min ago",
+        ],
         ['no data items', [undefined, snap({ lastRefreshAt: null })], false, null],
     ])('statusLine for %s', (_name, snapshots, busy, expected) => {
         expect(statusLine(snapshots, busy, T).text).toBe(expected)
@@ -138,5 +151,37 @@ describe('freshness', () => {
         [T + MIN, 'You can refresh again in 1 min.'],
     ])('refresh hint for %s never invents a countdown', (until, expected) => {
         expect(refreshHintText(until, T)).toBe(expected)
+    })
+
+    test('a dashboard shows one cooldown on open and after a cached pull until the server window ends', () => {
+        const snapshots = [
+            snap({
+                lastRefreshAt: new Date(T).toISOString(),
+                nextAllowedRefreshAt: new Date(T + 118_000).toISOString(),
+            }),
+        ]
+        const text = (now: number, cachedPull = false): string | null =>
+            dashboardStatusText(statusLine(snapshots, false, now), blockedState({ snapshots, now }), cachedPull, now)
+
+        expect(text(T)).toBe('You can refresh again in 2 min.')
+        expect(text(T, true)).toBe('You can refresh again in 2 min.')
+        expect(text(T + MIN)).toBe('You can refresh again in 1 min.')
+        expect(text(T + 2 * MIN)).toBe('Updated 2 min ago')
+    })
+
+    test('dashboard availability does not hide loading or errors, or promise an unknown refresh time', () => {
+        const snapshot = snap({ lastRefreshAt: new Date(T).toISOString(), nextAllowedRefreshAt: null })
+        const blocked = blockedState({ snapshots: [snapshot], now: T })
+        const open = blockedState({
+            snapshots: [snap({ nextAllowedRefreshAt: new Date(T - MIN).toISOString() })],
+            now: T,
+        })
+        const fresh = statusLine([snapshot], false, T)
+        expect(dashboardStatusText(fresh, blocked, false, T)).toBe('Showing the latest available data.')
+        expect(dashboardStatusText(fresh, open, false, T)).toBe('Pull down to refresh.')
+        expect(dashboardStatusText(fresh, open, true, T)).toBe('Showing the latest available data.')
+        expect(dashboardStatusText(statusLine([snapshot], true, T), blocked, true, T)).toBe('Updating…')
+        const failed = statusLine([{ ...snapshot, refreshFailed: true }], false, T)
+        expect(dashboardStatusText(failed, blocked, true, T)).toBe(failed.text)
     })
 })

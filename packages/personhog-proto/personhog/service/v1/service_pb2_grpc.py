@@ -114,6 +114,18 @@ class PersonHogServiceStub:
             response_deserializer=personhog_dot_types_dot_v1_dot_feature__flag__pb2.DeleteHashKeyOverridesByTeamsResponse.FromString,
             _registered_method=True,
         )
+        self.GetFlagContext = channel.unary_unary(
+            "/personhog.service.v1.PersonHogService/GetFlagContext",
+            request_serializer=personhog_dot_types_dot_v1_dot_feature__flag__pb2.GetFlagContextRequest.SerializeToString,
+            response_deserializer=personhog_dot_types_dot_v1_dot_feature__flag__pb2.GetFlagContextResponse.FromString,
+            _registered_method=True,
+        )
+        self.ResolvePersonIds = channel.unary_unary(
+            "/personhog.service.v1.PersonHogService/ResolvePersonIds",
+            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.ResolvePersonIdsRequest.SerializeToString,
+            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.ResolvePersonIdsResponse.FromString,
+            _registered_method=True,
+        )
         self.CheckCohortMembership = channel.unary_unary(
             "/personhog.service.v1.PersonHogService/CheckCohortMembership",
             request_serializer=personhog_dot_types_dot_v1_dot_cohort__pb2.CheckCohortMembershipRequest.SerializeToString,
@@ -136,6 +148,12 @@ class PersonHogServiceStub:
             "/personhog.service.v1.PersonHogService/DeleteCohortMembersBulk",
             request_serializer=personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersBulkRequest.SerializeToString,
             response_deserializer=personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersBulkResponse.FromString,
+            _registered_method=True,
+        )
+        self.DeleteCohortMembersByPersonIds = channel.unary_unary(
+            "/personhog.service.v1.PersonHogService/DeleteCohortMembersByPersonIds",
+            request_serializer=personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersByPersonIdsRequest.SerializeToString,
+            response_deserializer=personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersByPersonIdsResponse.FromString,
             _registered_method=True,
         )
         self.InsertCohortMembers = channel.unary_unary(
@@ -282,10 +300,10 @@ class PersonHogServiceStub:
             response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.FoldPersonDocumentResponse.FromString,
             _registered_method=True,
         )
-        self.DeletePersons = channel.unary_unary(
-            "/personhog.service.v1.PersonHogService/DeletePersons",
-            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsRequest.SerializeToString,
-            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsResponse.FromString,
+        self.RaisePersonVersion = channel.unary_unary(
+            "/personhog.service.v1.PersonHogService/RaisePersonVersion",
+            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionRequest.SerializeToString,
+            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionResponse.FromString,
             _registered_method=True,
         )
         self.DeletePersonsBatchForTeam = channel.unary_unary(
@@ -306,18 +324,6 @@ class PersonHogServiceStub:
             response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.GetPersonTombstonesResponse.FromString,
             _registered_method=True,
         )
-        self.AckPersonTombstones = channel.unary_unary(
-            "/personhog.service.v1.PersonHogService/AckPersonTombstones",
-            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesRequest.SerializeToString,
-            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesResponse.FromString,
-            _registered_method=True,
-        )
-        self.ListPersonTombstoneQueue = channel.unary_unary(
-            "/personhog.service.v1.PersonHogService/ListPersonTombstoneQueue",
-            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueRequest.SerializeToString,
-            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueResponse.FromString,
-            _registered_method=True,
-        )
         self.SplitPerson = channel.unary_unary(
             "/personhog.service.v1.PersonHogService/SplitPerson",
             request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.SplitPersonRequest.SerializeToString,
@@ -328,12 +334,6 @@ class PersonHogServiceStub:
             "/personhog.service.v1.PersonHogService/SetPersonDistinctIdVersionFloor",
             request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorRequest.SerializeToString,
             response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorResponse.FromString,
-            _registered_method=True,
-        )
-        self.SetPersonVersionFloor = channel.unary_unary(
-            "/personhog.service.v1.PersonHogService/SetPersonVersionFloor",
-            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorRequest.SerializeToString,
-            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorResponse.FromString,
             _registered_method=True,
         )
         self.EnsurePersonVersionFloors = channel.unary_unary(
@@ -352,12 +352,6 @@ class PersonHogServiceStub:
             "/personhog.service.v1.PersonHogService/ListPersonsForTeam",
             request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamRequest.SerializeToString,
             response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamResponse.FromString,
-            _registered_method=True,
-        )
-        self.RaisePersonVersionFloors = channel.unary_unary(
-            "/personhog.service.v1.PersonHogService/RaisePersonVersionFloors",
-            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsRequest.SerializeToString,
-            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsResponse.FromString,
             _registered_method=True,
         )
         self.RestorePersons = channel.unary_unary(
@@ -451,6 +445,18 @@ class PersonHogServiceServicer:
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
+    def GetFlagContext(self, request, context):
+        """Everything feature flag evaluation reads about one visitor, with the person served by a changelog follower when one can answer."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details("Method not implemented!")
+        raise NotImplementedError("Method not implemented!")
+
+    def ResolvePersonIds(self, request, context):
+        """The person each distinct ID maps to, and nothing else. The mapping is read from Postgres."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details("Method not implemented!")
+        raise NotImplementedError("Method not implemented!")
+
     def CheckCohortMembership(self, request, context):
         """Cohort membership"""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -470,6 +476,12 @@ class PersonHogServiceServicer:
         raise NotImplementedError("Method not implemented!")
 
     def DeleteCohortMembersBulk(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details("Method not implemented!")
+        raise NotImplementedError("Method not implemented!")
+
+    def DeleteCohortMembersByPersonIds(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
@@ -622,22 +634,16 @@ class PersonHogServiceServicer:
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
-    def DeletePersons(self, request, context):
-        """Person deletes
-        DeletePersons tombstones the persons and reports the versions written. A caller that
-        hard-deletes tombstoned persons must use DeleteTombstonedPersons instead, which re-checks
-        the tombstone under the row lock.
-        WARNING: This is a write operation on person data. It should route to the leader
-        once personhog-leader supports deletes. Currently routed through the replica
-        (which uses the primary Postgres pool) as a temporary measure.
-        TODO: Migrate routing to leader before personhog-leader goes live.
-        """
+    def RaisePersonVersion(self, request, context):
+        """Consistency repair version raise (routed to leader)"""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
     def DeletePersonsBatchForTeam(self, request, context):
-        """WARNING: Same routing caveat as DeletePersons above."""
+        """Person deletes. Live persons are deleted through the lifecycle service, which fences them on
+        their leaders; these calls touch only a deleted team's persons or tombstoned persons.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
@@ -646,7 +652,6 @@ class PersonHogServiceServicer:
         """Deletes only persons that are still tombstoned, and at or below their version bound when the
         request carries bounded_persons. Deletes a bounded number of rows per call; the caller resends
         pending uuids.
-        WARNING: Same routing caveat as DeletePersons above.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
@@ -658,43 +663,23 @@ class PersonHogServiceServicer:
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
-    def AckPersonTombstones(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details("Method not implemented!")
-        raise NotImplementedError("Method not implemented!")
-
-    def ListPersonTombstoneQueue(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details("Method not implemented!")
-        raise NotImplementedError("Method not implemented!")
-
     def SplitPerson(self, request, context):
         """Person split
-        WARNING: Same routing caveat as DeletePersons above — write operation on person data
-        routed through replica (primary pool) until leader supports transactional writes.
+        WARNING: Writes person data through the replica's primary pool, without the leader's lifecycle
+        fence.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
     def SetPersonDistinctIdVersionFloor(self, request, context):
-        """Undelete repair version resets. Same routing caveat as DeletePersons above."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details("Method not implemented!")
-        raise NotImplementedError("Method not implemented!")
-
-    def SetPersonVersionFloor(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Undelete repair version resets on distinct id rows."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
     def EnsurePersonVersionFloors(self, request, context):
-        """Version floors for the ClickHouse cleanup jobs.
-        The write goes to the primary: same routing caveat as DeletePersons above.
-        """
+        """Version floors for the ClickHouse cleanup jobs. Writes only tombstoned or absent persons."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
@@ -711,17 +696,11 @@ class PersonHogServiceServicer:
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
-    def RaisePersonVersionFloors(self, request, context):
-        """Writes for the person consistency repair. Raises and mapping writes claim lifecycle marks on
-        the persons they write; restores only insert absent persons. Versions only go up. Same routing
-        caveat as DeletePersons above.
-        """
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details("Method not implemented!")
-        raise NotImplementedError("Method not implemented!")
-
     def RestorePersons(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Writes for the person consistency repair. Mapping writes claim lifecycle marks on the persons
+        they write; restores only insert absent persons. Versions only go up. A live person's version
+        is raised through the leader with RaisePersonVersion.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
@@ -795,6 +774,16 @@ def add_PersonHogServiceServicer_to_server(servicer, server):
             request_deserializer=personhog_dot_types_dot_v1_dot_feature__flag__pb2.DeleteHashKeyOverridesByTeamsRequest.FromString,
             response_serializer=personhog_dot_types_dot_v1_dot_feature__flag__pb2.DeleteHashKeyOverridesByTeamsResponse.SerializeToString,
         ),
+        "GetFlagContext": grpc.unary_unary_rpc_method_handler(
+            servicer.GetFlagContext,
+            request_deserializer=personhog_dot_types_dot_v1_dot_feature__flag__pb2.GetFlagContextRequest.FromString,
+            response_serializer=personhog_dot_types_dot_v1_dot_feature__flag__pb2.GetFlagContextResponse.SerializeToString,
+        ),
+        "ResolvePersonIds": grpc.unary_unary_rpc_method_handler(
+            servicer.ResolvePersonIds,
+            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.ResolvePersonIdsRequest.FromString,
+            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.ResolvePersonIdsResponse.SerializeToString,
+        ),
         "CheckCohortMembership": grpc.unary_unary_rpc_method_handler(
             servicer.CheckCohortMembership,
             request_deserializer=personhog_dot_types_dot_v1_dot_cohort__pb2.CheckCohortMembershipRequest.FromString,
@@ -814,6 +803,11 @@ def add_PersonHogServiceServicer_to_server(servicer, server):
             servicer.DeleteCohortMembersBulk,
             request_deserializer=personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersBulkRequest.FromString,
             response_serializer=personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersBulkResponse.SerializeToString,
+        ),
+        "DeleteCohortMembersByPersonIds": grpc.unary_unary_rpc_method_handler(
+            servicer.DeleteCohortMembersByPersonIds,
+            request_deserializer=personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersByPersonIdsRequest.FromString,
+            response_serializer=personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersByPersonIdsResponse.SerializeToString,
         ),
         "InsertCohortMembers": grpc.unary_unary_rpc_method_handler(
             servicer.InsertCohortMembers,
@@ -935,10 +929,10 @@ def add_PersonHogServiceServicer_to_server(servicer, server):
             request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.FoldPersonDocumentRequest.FromString,
             response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.FoldPersonDocumentResponse.SerializeToString,
         ),
-        "DeletePersons": grpc.unary_unary_rpc_method_handler(
-            servicer.DeletePersons,
-            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsRequest.FromString,
-            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsResponse.SerializeToString,
+        "RaisePersonVersion": grpc.unary_unary_rpc_method_handler(
+            servicer.RaisePersonVersion,
+            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionRequest.FromString,
+            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionResponse.SerializeToString,
         ),
         "DeletePersonsBatchForTeam": grpc.unary_unary_rpc_method_handler(
             servicer.DeletePersonsBatchForTeam,
@@ -955,16 +949,6 @@ def add_PersonHogServiceServicer_to_server(servicer, server):
             request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.GetPersonTombstonesRequest.FromString,
             response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.GetPersonTombstonesResponse.SerializeToString,
         ),
-        "AckPersonTombstones": grpc.unary_unary_rpc_method_handler(
-            servicer.AckPersonTombstones,
-            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesRequest.FromString,
-            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesResponse.SerializeToString,
-        ),
-        "ListPersonTombstoneQueue": grpc.unary_unary_rpc_method_handler(
-            servicer.ListPersonTombstoneQueue,
-            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueRequest.FromString,
-            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueResponse.SerializeToString,
-        ),
         "SplitPerson": grpc.unary_unary_rpc_method_handler(
             servicer.SplitPerson,
             request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.SplitPersonRequest.FromString,
@@ -974,11 +958,6 @@ def add_PersonHogServiceServicer_to_server(servicer, server):
             servicer.SetPersonDistinctIdVersionFloor,
             request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorRequest.FromString,
             response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorResponse.SerializeToString,
-        ),
-        "SetPersonVersionFloor": grpc.unary_unary_rpc_method_handler(
-            servicer.SetPersonVersionFloor,
-            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorRequest.FromString,
-            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorResponse.SerializeToString,
         ),
         "EnsurePersonVersionFloors": grpc.unary_unary_rpc_method_handler(
             servicer.EnsurePersonVersionFloors,
@@ -994,11 +973,6 @@ def add_PersonHogServiceServicer_to_server(servicer, server):
             servicer.ListPersonsForTeam,
             request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamRequest.FromString,
             response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamResponse.SerializeToString,
-        ),
-        "RaisePersonVersionFloors": grpc.unary_unary_rpc_method_handler(
-            servicer.RaisePersonVersionFloors,
-            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsRequest.FromString,
-            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsResponse.SerializeToString,
         ),
         "RestorePersons": grpc.unary_unary_rpc_method_handler(
             servicer.RestorePersons,
@@ -1383,6 +1357,66 @@ class PersonHogService:
         )
 
     @staticmethod
+    def GetFlagContext(
+        request,
+        target,
+        options=(),
+        channel_credentials=None,
+        call_credentials=None,
+        insecure=False,
+        compression=None,
+        wait_for_ready=None,
+        timeout=None,
+        metadata=None,
+    ):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            "/personhog.service.v1.PersonHogService/GetFlagContext",
+            personhog_dot_types_dot_v1_dot_feature__flag__pb2.GetFlagContextRequest.SerializeToString,
+            personhog_dot_types_dot_v1_dot_feature__flag__pb2.GetFlagContextResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True,
+        )
+
+    @staticmethod
+    def ResolvePersonIds(
+        request,
+        target,
+        options=(),
+        channel_credentials=None,
+        call_credentials=None,
+        insecure=False,
+        compression=None,
+        wait_for_ready=None,
+        timeout=None,
+        metadata=None,
+    ):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            "/personhog.service.v1.PersonHogService/ResolvePersonIds",
+            personhog_dot_types_dot_v1_dot_person__pb2.ResolvePersonIdsRequest.SerializeToString,
+            personhog_dot_types_dot_v1_dot_person__pb2.ResolvePersonIdsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True,
+        )
+
+    @staticmethod
     def CheckCohortMembership(
         request,
         target,
@@ -1491,6 +1525,36 @@ class PersonHogService:
             "/personhog.service.v1.PersonHogService/DeleteCohortMembersBulk",
             personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersBulkRequest.SerializeToString,
             personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersBulkResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True,
+        )
+
+    @staticmethod
+    def DeleteCohortMembersByPersonIds(
+        request,
+        target,
+        options=(),
+        channel_credentials=None,
+        call_credentials=None,
+        insecure=False,
+        compression=None,
+        wait_for_ready=None,
+        timeout=None,
+        metadata=None,
+    ):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            "/personhog.service.v1.PersonHogService/DeleteCohortMembersByPersonIds",
+            personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersByPersonIdsRequest.SerializeToString,
+            personhog_dot_types_dot_v1_dot_cohort__pb2.DeleteCohortMembersByPersonIdsResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -2223,7 +2287,7 @@ class PersonHogService:
         )
 
     @staticmethod
-    def DeletePersons(
+    def RaisePersonVersion(
         request,
         target,
         options=(),
@@ -2238,9 +2302,9 @@ class PersonHogService:
         return grpc.experimental.unary_unary(
             request,
             target,
-            "/personhog.service.v1.PersonHogService/DeletePersons",
-            personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsRequest.SerializeToString,
-            personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsResponse.FromString,
+            "/personhog.service.v1.PersonHogService/RaisePersonVersion",
+            personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionRequest.SerializeToString,
+            personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -2343,66 +2407,6 @@ class PersonHogService:
         )
 
     @staticmethod
-    def AckPersonTombstones(
-        request,
-        target,
-        options=(),
-        channel_credentials=None,
-        call_credentials=None,
-        insecure=False,
-        compression=None,
-        wait_for_ready=None,
-        timeout=None,
-        metadata=None,
-    ):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            "/personhog.service.v1.PersonHogService/AckPersonTombstones",
-            personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesRequest.SerializeToString,
-            personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True,
-        )
-
-    @staticmethod
-    def ListPersonTombstoneQueue(
-        request,
-        target,
-        options=(),
-        channel_credentials=None,
-        call_credentials=None,
-        insecure=False,
-        compression=None,
-        wait_for_ready=None,
-        timeout=None,
-        metadata=None,
-    ):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            "/personhog.service.v1.PersonHogService/ListPersonTombstoneQueue",
-            personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueRequest.SerializeToString,
-            personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True,
-        )
-
-    @staticmethod
     def SplitPerson(
         request,
         target,
@@ -2451,36 +2455,6 @@ class PersonHogService:
             "/personhog.service.v1.PersonHogService/SetPersonDistinctIdVersionFloor",
             personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorRequest.SerializeToString,
             personhog_dot_types_dot_v1_dot_person__pb2.SetPersonDistinctIdVersionFloorResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True,
-        )
-
-    @staticmethod
-    def SetPersonVersionFloor(
-        request,
-        target,
-        options=(),
-        channel_credentials=None,
-        call_credentials=None,
-        insecure=False,
-        compression=None,
-        wait_for_ready=None,
-        timeout=None,
-        metadata=None,
-    ):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            "/personhog.service.v1.PersonHogService/SetPersonVersionFloor",
-            personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorRequest.SerializeToString,
-            personhog_dot_types_dot_v1_dot_person__pb2.SetPersonVersionFloorResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -2571,36 +2545,6 @@ class PersonHogService:
             "/personhog.service.v1.PersonHogService/ListPersonsForTeam",
             personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamRequest.SerializeToString,
             personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True,
-        )
-
-    @staticmethod
-    def RaisePersonVersionFloors(
-        request,
-        target,
-        options=(),
-        channel_credentials=None,
-        call_credentials=None,
-        insecure=False,
-        compression=None,
-        wait_for_ready=None,
-        timeout=None,
-        metadata=None,
-    ):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            "/personhog.service.v1.PersonHogService/RaisePersonVersionFloors",
-            personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsRequest.SerializeToString,
-            personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsResponse.FromString,
             options,
             channel_credentials,
             insecure,

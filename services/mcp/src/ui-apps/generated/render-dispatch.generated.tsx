@@ -30,7 +30,6 @@ import {
     type FeatureFlagTestingData,
 } from 'products/feature_flags/mcp/apps'
 import { InsightActorsView, type InsightActorsData } from 'products/product_analytics/mcp/apps'
-import { SessionRecordingView, type SessionRecordingData } from 'products/replay/mcp/apps'
 import {
     InlineScanView,
     VisionObservationListView,
@@ -38,6 +37,7 @@ import {
     type VisionObservationData,
     type VisionObservationListData,
 } from 'products/replay_vision/mcp/apps'
+import { SessionRecordingView, type SessionRecordingData } from 'products/session_replay/mcp/apps'
 import {
     SurveyListView,
     SurveyStatsView,
@@ -318,7 +318,7 @@ function TraceSpanListContent({ data, app }: { data: TraceSpanListData; app: App
             try {
                 const result = await app.callServerTool({
                     name: 'apm-trace-get',
-                    arguments: { trace_id: item.trace_id },
+                    arguments: { trace_id: item.trace_id, summary: false },
                 })
                 if (result.isError || !result.structuredContent) {
                     fallbackToChat(item.name)

@@ -1,7 +1,20 @@
 from django.db import models
-from django.db.models import Case, CharField, Exists, Expression, F, FloatField, Func, OuterRef, Value, When
+from django.db.models import (
+    Case,
+    CharField,
+    Exists,
+    Expression,
+    F,
+    FloatField,
+    Func,
+    IntegerField,
+    OuterRef,
+    Value,
+    When,
+)
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
-from django.db.models.functions import Cast, Coalesce
+from django.db.models.functions import Cast
+from django.db.models.lookups import Exact
 
 from posthog.models.utils import UUIDModel
 
@@ -25,7 +38,7 @@ IN_FLIGHT_STATUSES = (ObservationStatus.PENDING, ObservationStatus.RUNNING)
 
 # Everything else, derived so the two stay exhaustive and disjoint when a status is added. These rows are
 # sticky, so the (scanner, session) slot they hold is spent: a new scan for the same pair can't be
-# started, only retried (which deletes and re-creates the row).
+# started, only retried (which re-runs the scan on the same row).
 TERMINAL_STATUSES = tuple(status for status in ObservationStatus if status not in IN_FLIGHT_STATUSES)
 
 
@@ -42,14 +55,9 @@ class ObservationTrigger(models.TextChoices):
     BACKFILL = "backfill", "Backfill"
 
 
-def watch_rank_contrast() -> Cast:
-    """A ranked row's score; `rlo_ranked_contrast_idx` orders by it."""
-    return Cast(KeyTextTransform("contrast", "watch_rank"), FloatField())
-
-
-def watch_group_root() -> Coalesce:
-    """A ranked row's feed group, or the row itself when it has none. `rlo_ranked_feed_group_idx` indexes it."""
-    return Coalesce(KeyTextTransform("group", "watch_rank"), Cast("id", CharField()), output_field=CharField())
+# The bound on a scope's label. A writer checks it before storing one, because variant keys come
+# from a flag's JSONB filters, where nothing bounds their length.
+GROUP_KEY_MAX_LENGTH = 400
 
 
 class ReplayObservation(UUIDModel):
@@ -112,10 +120,13 @@ class ReplayObservation(UUIDModel):
         default=dict,
         help_text="Result data persisted on success (model output, signals count); see `temporal.types.ScannerResult`.",
     )
-    watch_rank = models.JSONField(
+    # Real keys are short ("test_a", "step_2"), but a variant key is only charset-validated, never
+    # length-bounded, so this matches `FeatureFlag.key` rather than truncate one a flag accepted.
+    group_key = models.CharField(
+        max_length=GROUP_KEY_MAX_LENGTH,
         null=True,
         blank=True,
-        help_text="Highlight feed ranking derived from the observation's embedding; see `watch_rank.WatchRank`.",
+        help_text="The label the scanner's scope gave this session, such as an experiment variant. Null when the scope gives none.",
     )
     created_task_id = models.UUIDField(
         null=True,
@@ -184,33 +195,17 @@ class ReplayObservation(UUIDModel):
                 name="rlo_team_in_flight_idx",
                 condition=models.Q(status__in=("pending", "running")),
             ),
-            # The pick query counts each scanner's ranked rows here; the anchor version sits in the condition so the count never reads `watch_rank`.
-            models.Index(
-                fields=["scanner", "created_at"],
-                include=["id", "team", "completed_at"],
-                name="rlo_ranked_count_idx",
-                condition=models.Q(status="succeeded", watch_rank__isnull=False, watch_rank__anchor_version=1),
-            ),
-            # The pick query reads each scanner's top rows by score from here.
-            models.Index(
-                F("scanner"),
-                watch_rank_contrast().desc(),
-                F("id").desc(),
-                include=["team", "created_at", "completed_at", "watch_rank"],
-                name="rlo_ranked_contrast_idx",
-                condition=models.Q(status="succeeded", watch_rank__isnull=False, watch_rank__anchor_version=1),
-            ),
-            # Finds the members of the feed picks' groups, to count the sessions and people each one reached.
-            models.Index(
-                watch_group_root(),
-                name="rlo_ranked_feed_group_idx",
-                condition=models.Q(status="succeeded", watch_rank__isnull=False),
-            ),
             # Serves the per-backfill observation filter and progress counts; partial since live rows never match.
             models.Index(
                 fields=["backfill"],
                 name="rlo_backfill_idx",
                 condition=models.Q(backfill__isnull=False),
+            ),
+            # Serves the per-group readout and filter; partial since scopes that give no label leave it null.
+            models.Index(
+                fields=["scanner", "group_key"],
+                name="rlo_scanner_group_idx",
+                condition=models.Q(group_key__isnull=False),
             ),
         ]
 
@@ -273,6 +268,18 @@ def hydrate_for_serialization(
             scanner_prompt_valence=F("scanner__prompt_valence"),
             viewed=viewed,
         )
+    )
+
+
+def snapshot_version() -> Case:
+    """`scanner_snapshot.scanner_version` as an integer, null when it isn't a JSON number so a bad row can't fail the query."""
+    return Case(
+        When(
+            Exact(jsonb_typeof(KeyTransform("scanner_version", "scanner_snapshot")), "number"),
+            then=Cast(KeyTextTransform("scanner_version", "scanner_snapshot"), IntegerField()),
+        ),
+        default=Value(None),
+        output_field=IntegerField(),
     )
 
 

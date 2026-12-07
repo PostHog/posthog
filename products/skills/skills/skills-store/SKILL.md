@@ -1,5 +1,7 @@
 ---
 name: skills-store
+metadata:
+  audience: customer
 description: >-
   Discover and use shared team skills stored in PostHog.
   Use when the user asks to list, browse, load, or manage "shared skills",
@@ -77,6 +79,8 @@ When the body references a script or reference doc, pull it on demand:
 posthog:skill-file-get
 { "skill_name": "make-fractals", "file_path": "scripts/mandelbrot.py" }
 ```
+
+A long file comes back in pages. If `content_next_offset` is not null, call `skill-file-get` again with the same `version` and `content_offset` set to `content_next_offset`, and append the returned `content`. Repeat until `content_next_offset` is null. `content_total_length` is the full file length.
 
 Only fetch files you actually need. If the body's decision tree points at one script, don't preload the others.
 
@@ -273,6 +277,19 @@ skill-get → note version → pick the smallest primitive:
 The bridge is intentionally minimal — it just routes to the MCP tools. The real instructions live in PostHog and update without touching local files.
 
 > **Agent-specific setup:** Where to save this depends on your agent. For Claude Code, save as `~/.claude/skills/phs/SKILL.md`. For other agents, consult your agent's docs on local skill or slash command configuration.
+
+### In a PostHog task sandbox
+
+A PostHog task sandbox installs its own `phs` bridge when the skills store is on for the run, so do not write one there.
+It reads and runs skills only:
+
+- `/phs <skill-name> [arguments]` fetches the skill with `skill-get`, pages through the body, pins the version, and follows it.
+- `/phs` or `/phs list [keyword]` calls `skill-list`.
+- A name `skill-get` cannot find triggers a `skill-list` search for close matches.
+
+Use it to run a teammate's skill, because the sandbox lists only the user's own skills as local skills.
+For writes, use the tools in this skill directly.
+A team skill named `phs` takes precedence over the sandbox bridge, and so does a local skill of that name.
 
 ## Default behavior
 

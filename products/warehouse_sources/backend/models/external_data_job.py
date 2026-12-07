@@ -13,10 +13,17 @@ from products.warehouse_sources.backend.models.external_data_source import Exter
 from products.warehouse_sources.backend.types import ExternalDataJobPipelineVersion, ExternalDataJobStatus
 
 
+class ExternalDataJobPhase(models.TextChoices):
+    EXTRACTING = "extracting"
+    LOADING = "loading"
+    POST_ACTIONS = "post_actions"
+
+
 class ExternalDataJob(CreatedMetaFields, UpdatedMetaFields, UUIDTModel):
     # Kept on the model so the nested names stay unchanged.
     Status = ExternalDataJobStatus
     PipelineVersion = ExternalDataJobPipelineVersion
+    Phase = ExternalDataJobPhase
 
     # Overridden from CreatedMetaFields. Import workflows create every job row, so the column is
     # always NULL, and its index only cost a write per insert. With no index, a user delete would
@@ -42,6 +49,8 @@ class ExternalDataJob(CreatedMetaFields, UpdatedMetaFields, UUIDTModel):
     workflow_run_id = models.CharField(max_length=400, null=True, blank=True)
 
     pipeline_version = models.CharField(max_length=400, choices=PipelineVersion.choices, null=True, blank=True)
+    # Set only by queue-run jobs. Null for every Temporal run.
+    phase = models.CharField(max_length=16, choices=Phase.choices, null=True, blank=True)
     billable = models.BooleanField(default=True, null=True, blank=True)
     # The destinations this run delivers to, snapshotted when the run started so a config
     # change mid-run cannot alter where an in-flight run lands or what it bills. Empty means
@@ -98,7 +107,24 @@ class ExternalDataJob(CreatedMetaFields, UpdatedMetaFields, UUIDTModel):
                 fields=["pipeline", "-created_at"],
                 name="idx_extdatajob_pipe_created",
             ),
+            # Serves the "newest jobs of a schema" reads: equality on schema and team, ordered by
+            # created_at DESC with LIMIT. Without it Postgres reads every job the schema has run
+            # and sorts them. Team is in the key because the planner treats the schema filter and
+            # the team filter as independent. With team outside the key it expects almost no
+            # matching rows, and it keeps the bitmap scan of the full job history of the schema.
+            models.Index(
+                fields=["schema", "team", "-created_at"],
+                name="idx_extdatajob_schema_team",
+            ),
         ]
+
+    @classmethod
+    def latest_completed_job_subquery(cls, team_id: int, field: str) -> Subquery:
+        return Subquery(
+            cls.objects.filter(pipeline=OuterRef("pk"), team_id=team_id, status=ExternalDataJobStatus.COMPLETED)
+            .order_by("-created_at")
+            .values(field)[:1]
+        )
 
     def folder_path(self) -> str:
         if self.schema:
@@ -133,11 +159,7 @@ def latest_completed_job_subquery(team_id: int, field: str) -> Subquery:
     to a LEFT OUTER JOIN onto the job table plus a GROUP BY, so Postgres reads and sorts every
     completed job the team has ever run to produce one timestamp per source.
     """
-    return Subquery(
-        ExternalDataJob.objects.filter(pipeline=OuterRef("pk"), team_id=team_id, status=ExternalDataJobStatus.COMPLETED)
-        .order_by("-created_at")
-        .values(field)[:1]
-    )
+    return ExternalDataJob.latest_completed_job_subquery(team_id, field)
 
 
 def latest_completed_job_prefetch(

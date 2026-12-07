@@ -12,6 +12,8 @@ from uuid import uuid4
 import pytest
 from unittest.mock import MagicMock, patch
 
+from django.test import override_settings
+
 from slack_sdk.errors import SlackApiError
 
 from posthog.credentials_service.errors import CredentialsServiceUnreachableError
@@ -22,14 +24,17 @@ from posthog.models.user_integration import UserIntegration
 
 from products.slack_app.backend.api import resolve_slack_user
 from products.slack_app.backend.services.slack_user_oauth import (
+    INVITE_TOKEN_MAX_AGE_SECONDS,
     CallbackState,
     InviteToken,
+    SignedStateFailure,
     SlackUserOAuthError,
     build_invite_url,
     exchange_code,
     find_linked_posthog_user,
 )
 from products.slack_app.backend.tests.conftest import SLACK_TEAM_ID, SLACK_USER_ID
+from products.slack_app.backend.tests.helpers import encoded_minutes_ago
 
 
 class TestFindLinkedPosthogUser:
@@ -323,9 +328,8 @@ class TestExchangeCode:
 
     @pytest.fixture(autouse=True)
     def credentials(self):
-        with patch(
-            "posthog.credentials_service.instance_settings.get_instance_settings",
-            return_value={"SLACK_APP_CLIENT_ID": "cid", "SLACK_APP_CLIENT_SECRET": "csecret"},
+        with (
+            override_settings(SLACK_APP_CLIENT_ID="cid", SLACK_APP_CLIENT_SECRET="csecret"),
         ):
             yield
 
@@ -372,10 +376,33 @@ class TestExchangeCode:
                 exchange_code(code="abc", redirect_uri="https://ph.example/complete/slack-link/")
         slack_client.return_value.openid_connect_token.assert_not_called()
 
+    @pytest.mark.parametrize("email_lookup_works", [True, False])
+    def test_user_scopes_exchange_maps_the_authed_user(self, slack_client, email_lookup_works):
+        client = slack_client.return_value
+        client.oauth_v2_access.return_value = {
+            "authed_user": {"id": SLACK_USER_ID, "access_token": "xoxp-user", "scope": "search:read.public,users:read"},
+            "team": {"id": SLACK_TEAM_ID, "name": "My Workspace"},
+        }
+        if email_lookup_works:
+            client.users_info.return_value = {"user": {"profile": {"email": "dev@slack.example"}}}
+        else:
+            client.users_info.side_effect = SlackApiError("no", {"ok": False, "error": "missing_scope"})
+
+        identity = exchange_code(code="abc", redirect_uri="https://ph.example/complete/slack-link/", search_scopes=True)
+
+        assert (identity.slack_user_id, identity.slack_team_id) == (SLACK_USER_ID, SLACK_TEAM_ID)
+        assert identity.user_access_token == "xoxp-user"
+        assert identity.user_scopes == "search:read.public users:read"
+        assert identity.slack_email == ("dev@slack.example" if email_lookup_works else None)
+        client.openid_connect_token.assert_not_called()
+
 
 @pytest.mark.django_db(transaction=False)
 class TestInviteToken:
-    def test_round_trips(self):
+    @pytest.mark.parametrize(
+        "minutes_ago", [pytest.param(0, id="fresh"), pytest.param(3 * 24 * 60, id="three_days_old")]
+    )
+    def test_round_trips(self, minutes_ago):
         original = InviteToken(
             slack_user_id=SLACK_USER_ID,
             slack_team_id=SLACK_TEAM_ID,
@@ -383,24 +410,42 @@ class TestInviteToken:
             channel="C001",
             thread_ts="1.2",
         )
-        decoded = InviteToken.decode(original.encode())
+        decoded = InviteToken.decode(encoded_minutes_ago(original, minutes_ago))
         assert decoded == original
 
     def test_settings_initiated_invite_omits_slack_user_id(self):
         original = InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42)
         decoded = InviteToken.decode(original.encode())
-        assert decoded is not None
+        assert isinstance(decoded, InviteToken)
         assert decoded.slack_user_id is None
         assert decoded.channel is None
 
-    def test_rejects_tampered_token(self):
-        token = InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42).encode()
-        assert InviteToken.decode(token + "x") is None
-
-    def test_rejects_callback_state_signed_with_other_salt(self):
-        # A callback state must not satisfy the invite check (cross-salt).
-        callback_state = CallbackState(slack_team_id="T1", posthog_team_id=1, posthog_user_id=99).encode()
-        assert InviteToken.decode(callback_state) is None
+    @pytest.mark.parametrize(
+        "make_token, expected",
+        [
+            pytest.param(lambda: "", SignedStateFailure(cause="missing"), id="missing"),
+            pytest.param(
+                lambda: InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42).encode() + "x",
+                SignedStateFailure(cause="bad_signature"),
+                id="tampered",
+            ),
+            # A callback state must not satisfy the invite check (cross-salt).
+            pytest.param(
+                lambda: CallbackState(slack_team_id="T1", posthog_team_id=1, posthog_user_id=99).encode(),
+                SignedStateFailure(cause="bad_signature"),
+                id="other_salt",
+            ),
+            pytest.param(
+                lambda: encoded_minutes_ago(
+                    InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42), INVITE_TOKEN_MAX_AGE_SECONDS // 60 + 1
+                ),
+                SignedStateFailure(cause="expired", slack_team_id=SLACK_TEAM_ID, posthog_team_id=42),
+                id="expired",
+            ),
+        ],
+    )
+    def test_decode_failure_names_the_cause(self, make_token, expected):
+        assert InviteToken.decode(make_token()) == expected
 
     def test_invite_url_contains_signed_state(self):
         url = build_invite_url(
@@ -422,4 +467,4 @@ class TestCallbackState:
     def test_rejects_invite_token(self):
         # Cross-salt protection in the other direction too.
         invite = InviteToken(slack_team_id="T1", posthog_team_id=1).encode()
-        assert CallbackState.decode(invite) is None
+        assert CallbackState.decode(invite) == SignedStateFailure(cause="bad_signature")

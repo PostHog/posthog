@@ -123,7 +123,7 @@ describe('FunnelLineChart', () => {
             await waitFor(() => {
                 expect(personsModal.actorNames()).toEqual(['funnel-wed-a@example.com', 'funnel-wed-b@example.com'])
             })
-            expect(personsModal.title()).toMatch(/12 Jun/)
+            expect(personsModal.title()).toMatch(/Wed\s*12 Jun 2024/)
         })
 
         it('opens the persons modal scoped to the clicked breakdown row', async () => {
@@ -241,11 +241,11 @@ describe('FunnelLineChart', () => {
 
                 if (expectsBadges) {
                     await waitFor(() => {
-                        expect(document.querySelectorAll('.AnnotationsBadge').length).toBeGreaterThan(0)
+                        expect(getChart().annotationBadges().length).toBeGreaterThan(0)
                     })
                 } else {
                     await screen.findByLabelText(/chart with/i)
-                    expect(document.querySelectorAll('.AnnotationsBadge')).toHaveLength(0)
+                    expect(getChart().annotationsOverlay()).toBeNull()
                 }
             }
         )

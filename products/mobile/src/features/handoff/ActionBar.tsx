@@ -1,20 +1,19 @@
 import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
-import { KeyboardStickyView } from 'react-native-keyboard-controller'
 
+import type { ReportAiAction } from '@/features/aiActions/model'
 import type { ActionBarState, ReportActions, ReportView } from '@/model/types'
-import { ComposeIcon } from '@/ui/icons/ComposeIcon'
-import { Pressable44 } from '@/ui/Pressable44'
-import { createStyles, useTheme } from '@/ui/theme'
-import { iconSizes, layout, radii, type } from '@/ui/tokens'
+import { createStyles } from '@/ui/theme'
+import { layout, radii, type } from '@/ui/tokens'
+import { useAppLayout } from '@/ui/useAppLayout'
 import { bottomOffset, useScreenInsets } from '@/ui/useScreenInsets'
 
-import { ActionPill } from './ActionPill'
 import { AgentStatusCard } from './AgentStatusCard'
 import { DecisionRequest } from './DecisionRequest'
 import { HandoffSplitButton } from './HandoffSplitButton'
 import { useHandoffEntry } from './hooks'
-import { PullRequestCard } from './PullRequestCard'
+import { PullRequestCard, type PullRequestLink } from './PullRequestCard'
+import { ReportFooterActions } from './ReportFooterActions'
 import type { HandoffAnswer } from './types'
 
 export type TaskChatEntry = 'status_card' | 'decided_card' | 'pr_card'
@@ -31,6 +30,8 @@ interface ActionBarProps {
     onDismiss: () => void
     onChat: () => void
     onTaskChat?: (entry: TaskChatEntry) => void
+    aiActions?: readonly ReportAiAction[]
+    onAiAction?: (action: ReportAiAction) => void
 }
 
 export function ActionBar({
@@ -45,10 +46,14 @@ export function ActionBar({
     onDismiss,
     onChat,
     onTaskChat,
+    aiActions,
+    onAiAction,
 }: ActionBarProps): ReactElement {
-    const { colors, shadows } = useTheme()
     const styles = useStyles()
     const insets = useScreenInsets()
+    const { rail } = useAppLayout()
+    const bottomPadding =
+        rail && Math.max(insets.left, insets.right) > insets.bottom ? layout.minBottomPadding : bottomOffset(insets, 38)
     const unstartedTaskId =
         useHandoffEntry(report.id)?.unstartedTaskId ??
         (report.task?.status === 'not_started' && !report.task.runId ? report.task.taskId : undefined)
@@ -111,51 +116,54 @@ export function ActionBar({
         </>
     )
 
+    const footer = (link?: PullRequestLink): ReactElement => (
+        <>
+            {showHandoff ? (
+                <HandoffSplitButton
+                    report={report}
+                    onHandOff={() => void actions.handOff()}
+                    onOpenPicker={onOpenHandoff}
+                    pending={actions.pending.handOff}
+                />
+            ) : null}
+            <ReportFooterActions
+                key={report.id}
+                aiActions={aiActions}
+                onAiAction={onAiAction}
+                showHandoff={showHandoff}
+                awaitingDecision={!!state.request}
+                suggestResolve={
+                    hasPullRequests &&
+                    state.pullRequests.every((pr) => pr.state === 'merged') &&
+                    report.canAct !== false &&
+                    report.status !== 'resolved' &&
+                    report.work.state !== 'done'
+                }
+                pullRequest={link}
+                onTaskChat={hasPullRequests && onTaskChat ? () => onTaskChat('pr_card') : undefined}
+                onChat={onChat}
+                onReassign={onReassign}
+                onResolve={onResolve}
+                onDismiss={onDismiss}
+            />
+        </>
+    )
     return (
-        <KeyboardStickyView offset={{ opened: insets.bottom }}>
-            <View
-                style={[styles.bar, { paddingBottom: bottomOffset(insets, 38) }]}
-                testID={`action-bar-${footerState}`}
-            >
-                {notice ? (
-                    <Text style={styles.notice} accessibilityRole="alert" testID="handoff-notice">
-                        {notice}
-                    </Text>
-                ) : null}
-                {hasPullRequests ? (
-                    <PullRequestCard
-                        pullRequests={state.pullRequests}
-                        onTaskChat={onTaskChat ? () => onTaskChat('pr_card') : undefined}
-                        reportId={report.id}
-                    >
-                        {activity || state.request || state.answer ? activityContent : null}
-                    </PullRequestCard>
-                ) : activity || state.request || state.answer ? (
-                    <View style={styles.panel}>{activityContent}</View>
-                ) : null}
-                {showHandoff ? (
-                    <HandoffSplitButton
-                        report={report}
-                        onHandOff={() => void actions.handOff()}
-                        onOpenPicker={onOpenHandoff}
-                        pending={actions.pending.handOff}
-                    />
-                ) : null}
-                <View style={styles.pillRow}>
-                    <ActionPill onReassign={onReassign} onResolve={onResolve} onDismiss={onDismiss} />
-                    <Pressable44
-                        onPress={onChat}
-                        accessibilityLabel="Chat"
-                        pressedBackground={colors.inkHover}
-                        style={[styles.chat, shadows.fab]}
-                        haptic="selection"
-                        testID="action-chat"
-                    >
-                        <ComposeIcon size={iconSizes.navigation} color={colors.onInk} />
-                    </Pressable44>
-                </View>
-            </View>
-        </KeyboardStickyView>
+        <View style={[styles.bar, { paddingBottom: bottomPadding }]} testID={`action-bar-${footerState}`}>
+            {notice ? (
+                <Text style={styles.notice} accessibilityRole="alert" testID="handoff-notice">
+                    {notice}
+                </Text>
+            ) : null}
+            {hasPullRequests ? (
+                <PullRequestCard pullRequests={state.pullRequests} renderFooter={footer} reportId={report.id}>
+                    {activity || state.request || state.answer ? activityContent : null}
+                </PullRequestCard>
+            ) : activity || state.request || state.answer ? (
+                <View style={styles.panel}>{activityContent}</View>
+            ) : null}
+            {!hasPullRequests ? footer() : null}
+        </View>
     )
 }
 
@@ -176,18 +184,4 @@ const useStyles = createStyles(({ colors }) => ({
         backgroundColor: colors.surface,
     },
     notice: { ...type.metaSmall, color: colors.orange, paddingHorizontal: 4 },
-    pillRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 10,
-    },
-    // As tall as the action pill, so the two read as one row.
-    chat: {
-        width: 54,
-        height: 54,
-        borderRadius: radii.pill,
-        backgroundColor: colors.ink,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
 }))

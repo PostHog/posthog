@@ -23,6 +23,7 @@ import { JobQueue } from '../services/job-queue/job-queue.interface'
 import { HogFunctionInvocationGlobals, HogFunctionTypeType, InvocationBuildFailure } from '../types'
 import { convertToHogFunctionInvocationGlobals } from '../utils'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
+import { runsOnEvents, triggersOnEvents } from './event-name-gate'
 
 const counterReplayRecords = new Counter({
     name: 'cdp_dlq_replay_records_total',
@@ -131,31 +132,8 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
             'auto.offset.reset': 'earliest',
         } as RdKafkaConsumerConfig)
 
-        this.hogFunctionPipeline = new HogFunctionInvocationPipeline(config, {
-            hogFunctionManager: this.hogFunctionManager,
-            hogInputsService: this.hogInputsService,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            cdpUsageReporter: this.cdpUsageReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-            deadLetterService: this.buildFailures,
-        })
-        this.hogFlowPipeline = new HogFlowInvocationPipeline(config, {
-            hogFlowManager: this.hogFlowManager,
-            hogFlowExecutor: this.hogFlowExecutor,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-            deadLetterService: this.buildFailures,
-        })
+        this.hogFunctionPipeline = this.createHogFunctionInvocationPipeline(config, this.buildFailures)
+        this.hogFlowPipeline = this.createHogFlowInvocationPipeline(config, this.buildFailures)
     }
 
     /**
@@ -266,12 +244,13 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
         const [hogInvocations, hogflowInvocations] = await Promise.all([
             this.hogFunctionPipeline.buildInvocations(globalsList, {
                 hogTypes: this.hogTypes,
-                filterFn: (fn) => (fn.filters?.source ?? 'events') === 'events',
+                filterFn: runsOnEvents,
                 invocationFilterFn: (fn, globals) => allowsKind('hog_function', globals) && allows(fn.id, globals),
             }),
             this.hogFlowPipeline.buildInvocations(globalsList, {
+                triggerTypes: ['event'],
                 eligibilityFn: (flow, globals) =>
-                    flow.trigger.type === 'event' && allowsKind('hog_flow', globals) && allows(flow.id, globals),
+                    triggersOnEvents(flow) && allowsKind('hog_flow', globals) && allows(flow.id, globals),
             }),
         ])
 

@@ -1,6 +1,9 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_TEAM, MOCK_GROUP_TYPES } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
+
+import { lemonToast } from '@posthog/lemon-ui'
 
 import { FLAG_CALLS_NOT_LOADABLE } from 'scenes/hog-functions/filters/flagCallsMatching'
 import { performWideEventsQueryInTwoPhases } from 'scenes/hog-functions/sampleEventsQuery'
@@ -590,7 +593,11 @@ describe('hogFlowEditorTestLogic', () => {
             'explains a missing test event on the %s',
             async (_name, mode, events, message, canTryExtendedSearch, exampleEvent, exampleFlagKey) => {
                 useMocks({ get: { '/api/environments/:team_id/hog_flows/:id/': workflowTriggeredBy(events) } })
-                teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, flag_evaluations_mode: mode })
+                teamLogic.actions.loadCurrentTeamSuccess({
+                    ...MOCK_DEFAULT_TEAM,
+                    flag_evaluations_mode: mode,
+                    flag_calls_only_in_flag_evaluations: mode === FlagEvaluationsModeEnumApi.Number2,
+                })
                 logic = hogFlowEditorTestLogic({ id: 'test-workflow' })
                 logic.mount()
 
@@ -809,6 +816,78 @@ describe('hogFlowEditorTestLogic', () => {
             }).toMatchValues({
                 accumulatedVariables: {},
             })
+        })
+    })
+
+    describe('next step after a test run', () => {
+        it.each([
+            ['an unmet wait returns the selected step', 'wait_step', null],
+            ['a skipped run returns no step', null, null],
+            ['the response leaves out the next step', undefined, null],
+            ['the run moves on', 'step_c', 'step_c'],
+        ])('when %s', async (_, returnedStepId, expectedNextActionId) => {
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations': async ({ request }) => {
+                        const { current_action_id } = (await request.json()) as { current_action_id: string }
+                        const nextActionId = current_action_id === 'step_a' ? 'wait_step' : returnedStepId
+                        return [200, { status: 'success', logs: [], nextActionId }]
+                    },
+                },
+            })
+            logic = hogFlowEditorTestLogic({ id: 'test-workflow' })
+            logic.mount()
+            await expectLogic(workflowLogic({ id: 'test-workflow' })).toDispatchActions(['loadWorkflowSuccess'])
+            logic.actions.setTestInvocationValue('globals', '{}')
+
+            const runTestOn = async (stepId: string): Promise<void> => {
+                logic.actions.setSelectedNodeId(stepId)
+                await expectLogic(logic, () => logic.actions.submitTestInvocation()).toDispatchActions([
+                    'submitTestInvocationSuccess',
+                ])
+            }
+
+            await runTestOn('step_a')
+            expect(logic.values.nextActionId).toBe('wait_step')
+            await runTestOn('wait_step')
+            expect(logic.values.nextActionId).toBe(expectedNextActionId)
+        })
+    })
+
+    describe('a failed test run', () => {
+        it('shows the reason the server gave and reports it with the step type', async () => {
+            const toastSpy = jest.spyOn(lemonToast, 'error').mockReturnValue(undefined as any)
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations': () => [
+                        400,
+                        { type: 'validation_error', code: 'invalid_input', detail: 'Add a notification title.' },
+                    ],
+                },
+            })
+            logic = hogFlowEditorTestLogic({ id: 'test-workflow' })
+            logic.mount()
+            await expectLogic(workflowLogic({ id: 'test-workflow' })).toDispatchActions(['loadWorkflowSuccess'])
+            logic.actions.setTestInvocationValue('globals', '{}')
+            logic.actions.setSelectedNodeId('exit_node')
+
+            await expectLogic(logic, () => logic.actions.submitTestInvocation()).toDispatchActions([
+                'submitTestInvocationFailure',
+            ])
+
+            expect(toastSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    props: {
+                        className: 'ph-no-capture ph-replay-block',
+                        children: 'Error testing workflow: Add a notification title.',
+                    },
+                }),
+                { capturedMessage: 'Error testing workflow' }
+            )
+            expect(posthog.captureException).toHaveBeenCalledWith(
+                new Error('Error testing workflow'),
+                expect.objectContaining({ workflow_test_step_type: 'exit', status: 400 })
+            )
         })
     })
 })

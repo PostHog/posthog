@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import uuid4
 
-from posthog.test.base import BaseTest
+from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
 from django.core.exceptions import SynchronousOnlyOperation
@@ -13,6 +13,9 @@ from langchain_core.runnables import RunnableConfig
 from parameterized import parameterized
 
 from posthog.schema import AssistantMessage, HumanMessage
+
+from posthog.models.ai_events.test_util import bulk_create_ai_events
+from posthog.models.event.util import bulk_create_events
 
 from products.posthog_ai.backend.models.assistant import Conversation
 
@@ -42,7 +45,7 @@ class TestUsage(BaseTest):
         """Test that teams without custom limits get the default free tier."""
         mock_region.return_value = "EU"
         mock_payload.return_value = None
-        credits = get_ai_free_tier_credits(team_id=999)
+        credits = get_ai_free_tier_credits(self.team)
         self.assertEqual(credits, DEFAULT_FREE_TIER_CREDITS)
 
     @patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.posthoganalytics.get_feature_flag_payload")
@@ -50,8 +53,8 @@ class TestUsage(BaseTest):
     def test_get_ai_free_tier_credits_custom_eu(self, mock_region, mock_payload):
         """Test that EU internal team gets custom free tier limit from feature flag."""
         mock_region.return_value = "EU"
-        mock_payload.return_value = {"EU": {"1": 9999999}, "US": {"2": 9999999}}
-        credits = get_ai_free_tier_credits(team_id=1)
+        mock_payload.return_value = {"EU": {str(self.team.id): 9999999}, "US": {str(self.team.id + 1): 9999999}}
+        credits = get_ai_free_tier_credits(self.team)
         self.assertEqual(credits, 9999999)
 
     @patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.posthoganalytics.get_feature_flag_payload")
@@ -59,8 +62,8 @@ class TestUsage(BaseTest):
     def test_get_ai_free_tier_credits_custom_us(self, mock_region, mock_payload):
         """Test that US internal team gets custom free tier limit from feature flag."""
         mock_region.return_value = "US"
-        mock_payload.return_value = {"EU": {"1": 9999999}, "US": {"2": 9999999}}
-        credits = get_ai_free_tier_credits(team_id=2)
+        mock_payload.return_value = {"EU": {str(self.team.id + 1): 9999999}, "US": {str(self.team.id): 9999999}}
+        credits = get_ai_free_tier_credits(self.team)
         self.assertEqual(credits, 9999999)
 
     @patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.posthoganalytics.get_feature_flag_payload")
@@ -68,8 +71,8 @@ class TestUsage(BaseTest):
     def test_get_ai_free_tier_credits_fallback_when_region_unknown(self, mock_region, mock_payload):
         """Test that unknown regions fall back to default."""
         mock_region.return_value = None
-        mock_payload.return_value = {"EU": {"1": 9999999}}
-        credits = get_ai_free_tier_credits(team_id=1)
+        mock_payload.return_value = {"EU": {str(self.team.id): 9999999}}
+        credits = get_ai_free_tier_credits(self.team)
         self.assertEqual(credits, DEFAULT_FREE_TIER_CREDITS)
 
     @patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.posthoganalytics.get_feature_flag_payload")
@@ -77,8 +80,8 @@ class TestUsage(BaseTest):
     def test_get_ai_free_tier_credits_team_not_in_payload(self, mock_region, mock_payload):
         """Test that teams not in the payload get default credits."""
         mock_region.return_value = "EU"
-        mock_payload.return_value = {"EU": {"1": 9999999}}
-        credits = get_ai_free_tier_credits(team_id=999)
+        mock_payload.return_value = {"EU": {str(self.team.id + 1): 9999999}}
+        credits = get_ai_free_tier_credits(self.team)
         self.assertEqual(credits, DEFAULT_FREE_TIER_CREDITS)
 
     @patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.posthoganalytics.get_feature_flag_payload")
@@ -87,8 +90,67 @@ class TestUsage(BaseTest):
         """Test that invalid payloads fall back to default."""
         mock_region.return_value = "EU"
         mock_payload.return_value = "invalid"
-        credits = get_ai_free_tier_credits(team_id=1)
+        credits = get_ai_free_tier_credits(self.team)
         self.assertEqual(credits, DEFAULT_FREE_TIER_CREDITS)
+
+    @parameterized.expand(
+        [
+            ("free_plan_limit", False, {"ai_credits": {"usage": 400, "limit": 500}}, None, 500),
+            (
+                "subscription_spend_limit",
+                True,
+                {"ai_credits": {"usage": 400, "limit": 15500}},
+                None,
+                DEFAULT_FREE_TIER_CREDITS,
+            ),
+            (
+                "subscription_billing_free_tier",
+                True,
+                {"ai_credits": {"usage": 400, "limit": 15500, "free_tier_units": 500}},
+                None,
+                500,
+            ),
+            (
+                "billing_free_tier_zero",
+                True,
+                {"ai_credits": {"usage": 400, "limit": 15500, "free_tier_units": 0}},
+                None,
+                0,
+            ),
+            (
+                "subscription_unknown",
+                None,
+                {"ai_credits": {"usage": 400, "limit": 500}},
+                None,
+                DEFAULT_FREE_TIER_CREDITS,
+            ),
+            ("no_ai_credits_entry", False, {"events": {"usage": 10, "limit": 100}}, None, DEFAULT_FREE_TIER_CREDITS),
+            ("no_usage", False, None, None, DEFAULT_FREE_TIER_CREDITS),
+            ("limit_none", False, {"ai_credits": {"usage": 400, "limit": None}}, None, DEFAULT_FREE_TIER_CREDITS),
+            ("limit_zero", False, {"ai_credits": {"usage": 400, "limit": 0}}, None, DEFAULT_FREE_TIER_CREDITS),
+            ("flag_override_wins", False, {"ai_credits": {"usage": 400, "limit": 500}}, 9999999, 9999999),
+        ]
+    )
+    @patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.posthoganalytics.get_feature_flag_payload")
+    @patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.get_instance_region")
+    def test_get_ai_free_tier_credits_from_organization_plan(
+        self,
+        _name,
+        has_active_subscription,
+        usage,
+        override,
+        expected,
+        mock_region,
+        mock_payload,
+    ):
+        mock_region.return_value = "EU"
+        mock_payload.return_value = {"EU": {str(self.team.id): override}} if override is not None else None
+        self.organization.has_active_subscription = has_active_subscription
+        self.organization.usage = usage
+
+        credits = get_ai_free_tier_credits(self.team)
+
+        self.assertEqual(credits, expected)
 
     @parameterized.expand(
         [
@@ -309,6 +371,15 @@ class TestUsage(BaseTest):
                 "You cannot call this from an async context - use a thread or sync_to_async."
             )
 
+        def free_tier_credits_guarded(*args, **kwargs):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return 2000
+            raise SynchronousOnlyOperation(
+                "You cannot call this from an async context - use a thread or sync_to_async."
+            )
+
         with (
             patch(
                 "ee.hogai.chat_agent.slash_commands.commands.usage.command.get_ai_usage_period",
@@ -324,7 +395,7 @@ class TestUsage(BaseTest):
             ),
             patch(
                 "ee.hogai.chat_agent.slash_commands.commands.usage.command.get_ai_free_tier_credits",
-                return_value=2000,
+                side_effect=free_tier_credits_guarded,
             ),
         ):
             result = async_to_sync(UsageCommand(self.team, self.user).execute)(config, state)
@@ -386,7 +457,7 @@ class TestUsage(BaseTest):
                 query_start=datetime(2026, 5, 2, tzinfo=UTC),
             ),
         )
-        self.assertIn("**Overage**: 500 credits over limit", message)
+        self.assertIn("**Overage**: 500 credits over the free tier", message)
         self.assertIn("125% of free tier", message)
 
     @patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.posthoganalytics.get_feature_flag_payload")
@@ -439,3 +510,51 @@ class TestUsage(BaseTest):
         )
         self.assertIn("█" * 20, message)
         self.assertNotIn("░", message)
+
+
+class TestUsageCreditsQuery(ClickhouseTestMixin, BaseTest):
+    @parameterized.expand(
+        [
+            ("docs_search_only", [{"name": "search", "args": {"kind": "docs"}}], 0),
+            ("insight_search", [{"name": "search", "args": {"kind": "insights"}}], 240),
+        ]
+    )
+    def test_get_ai_credits_reads_tool_calls_from_ai_events(self, _name, tool_calls, expected_credits):
+        begin = datetime(2026, 5, 1, tzinfo=UTC)
+        end = datetime(2026, 5, 2, tzinfo=UTC)
+        base = {"team": self.team, "distinct_id": "user_1", "timestamp": begin + timedelta(hours=1)}
+        trace_properties = {"$ai_trace_id": "trace_1"}
+        # Ingestion keeps $ai_output_state on ai_events only, so the events copy is stored without it.
+        bulk_create_events(
+            [
+                {**base, "event": "$ai_trace", "properties": trace_properties},
+                {
+                    **base,
+                    "event": "$ai_generation",
+                    "properties": {
+                        **trace_properties,
+                        "team_id": self.team.id,
+                        "$ai_total_cost_usd": 2.0,
+                        "$ai_billable": True,
+                        "ai_product": POSTHOG_AI_PRODUCTS[0],
+                    },
+                },
+            ]
+        )
+        bulk_create_ai_events(
+            [
+                {
+                    **base,
+                    "event": "$ai_trace",
+                    "properties": {**trace_properties, "$ai_output_state": {"messages": [{"tool_calls": tool_calls}]}},
+                }
+            ]
+        )
+
+        with (
+            patch("ee.hogai.chat_agent.slash_commands.commands.usage.queries.get_instance_region", return_value=None),
+            patch.dict(CLOUD_REGION_TO_TEAM_ID, {"EU": self.team.id}),
+        ):
+            credits = get_ai_credits(team_id=self.team.id, begin=begin, end=end)
+
+        self.assertEqual(credits, expected_credits)

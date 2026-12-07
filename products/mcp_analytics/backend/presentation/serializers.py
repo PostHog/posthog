@@ -1,6 +1,9 @@
 import json
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
 
 import pydantic
 from rest_framework import serializers
@@ -12,7 +15,17 @@ from posthog.schema import (
     SessionPropertyFilter,
 )
 
-from products.mcp_analytics.backend.models import MCPAnalyticsSubmission
+from products.mcp_analytics.backend.facade.constants import (
+    HARNESS_LABELS,
+    MARKED_CLIENT_NAMES,
+    MAX_CUSTOM_HARNESSES,
+    UNIDENTIFIED_HARNESS_LABEL,
+)
+from products.mcp_analytics.backend.facade.enums import Archetype
+from products.mcp_analytics.backend.models import MCPAnalyticsSubmission, MCPCustomHarness
+
+if TYPE_CHECKING:
+    from django.db.models import QuerySet
 
 _PROPERTY_FILTERS_ADAPTER: pydantic.TypeAdapter[list[AnyPropertyFilterDiscriminated]] = pydantic.TypeAdapter(
     list[AnyPropertyFilterDiscriminated]
@@ -201,6 +214,43 @@ class MCPToolCallSerializer(serializers.Serializer):
     duration_ms = serializers.IntegerField(
         read_only=True, allow_null=True, help_text="Duration of the tool call in milliseconds when captured."
     )
+    parameters = serializers.CharField(
+        read_only=True,
+        help_text="Arguments the client passed ($mcp_parameters) as JSON text, exactly as the SDK captured them after its redaction. Empty when not captured.",
+    )
+    response = serializers.CharField(
+        read_only=True,
+        help_text="Result the MCP server returned ($mcp_response) as JSON text, exactly as the SDK captured it after its redaction and truncation. Empty when not captured.",
+    )
+    error_type = serializers.CharField(
+        read_only=True,
+        help_text="Error category ($mcp_error_type) when the SDK classified the failure, otherwise empty.",
+    )
+    error_status = serializers.CharField(
+        read_only=True, help_text="HTTP status ($mcp_error_status) when the failure carried one, otherwise empty."
+    )
+    exec_verb = serializers.CharField(
+        read_only=True,
+        help_text="Command an exec-style server ran ($mcp_exec_verb), such as call, info, search or unrecognized. Empty for direct tool calls.",
+    )
+    exec_target_tool = serializers.CharField(
+        read_only=True,
+        help_text="Tool the exec command named ($mcp_exec_target_tool). Empty when the command named none.",
+    )
+    input_keys = serializers.ListField(
+        child=serializers.CharField(),
+        read_only=True,
+        help_text="Argument names the client sent ($mcp_input_keys), without values. Empty when not captured.",
+    )
+    error_code = serializers.CharField(
+        read_only=True, help_text="Specific failure code ($mcp_error_code) when the server set one, otherwise empty."
+    )
+    error_field = serializers.CharField(
+        read_only=True, help_text="Argument the failure points at ($mcp_error_field), otherwise empty."
+    )
+    llm_model = serializers.CharField(
+        read_only=True, help_text="Model that made the call ($mcp_llm_model), otherwise empty."
+    )
 
 
 class MCPSessionListQuerySerializer(serializers.Serializer):
@@ -241,6 +291,11 @@ class MCPSessionListQuerySerializer(serializers.Serializer):
             "Filter by session outcome. true keeps sessions with at least one errored tool call "
             "($mcp_is_error), false keeps sessions with none. Omit to list both."
         ),
+    )
+    feedback_only = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Only sessions where the agent sent feedback or reported a missing capability.",
     )
     properties = PropertyFiltersField(
         required=False,
@@ -295,6 +350,13 @@ class MCPSessionToolCallsQuerySerializer(serializers.Serializer):
         help_text=(
             "Absolute ISO timestamp lower bound for the event scan — pass the session's start so "
             "older sessions resolve. Defaults to a 7-day lookback when omitted or unparseable."
+        ),
+    )
+    date_to = LenientDateTimeField(
+        required=False,
+        help_text=(
+            "Absolute ISO timestamp upper bound for the event scan. Pass the session's end so the scan stops "
+            "there instead of reading up to now. Unbounded when omitted or unparseable."
         ),
     )
     properties = PropertyFiltersField(
@@ -457,7 +519,9 @@ class MCPActivityStatsSerializer(serializers.Serializer):
         read_only=True, help_text="Tool calls flagged as errors ($mcp_is_error) in the window."
     )
     missing_capability_reports = serializers.IntegerField(
-        read_only=True, help_text="$mcp_missing_capability events captured in the window."
+        read_only=True,
+        help_text="Missing-capability reports captured in the window: $mcp_missing_capability events and "
+        "$mcp_feedback events of type missing_capability.",
     )
 
 
@@ -512,6 +576,11 @@ class MCPActivityOverviewQuerySerializer(serializers.Serializer):
         required=False,
         default=False,
         help_text=FILTER_TEST_ACCOUNTS_HELP_TEXT,
+    )
+    refresh = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Compute the overview again instead of serving the cached result, at most once every 5 seconds. The fresh result replaces the cached one.",
     )
 
 
@@ -812,6 +881,48 @@ class MCPIntentClusterSnapshotMetaSerializer(serializers.Serializer):
     )
 
 
+class MCPIntentClusterLongTailSerializer(serializers.Serializer):
+    intent_count = serializers.IntegerField(
+        read_only=True, help_text="Number of intents whose clusters fell below the minimum cluster size."
+    )
+    session_count = serializers.IntegerField(read_only=True, help_text="Sessions represented by the long-tail intents.")
+    call_count = serializers.IntegerField(read_only=True, help_text="Tool calls across all long-tail intents.")
+    error_count = serializers.IntegerField(read_only=True, help_text="Error responses across all long-tail intents.")
+    error_rate_pct = serializers.FloatField(
+        read_only=True, help_text="Error rate across long-tail tool calls, from 0 to 100."
+    )
+    sample_intents = serializers.ListField(
+        child=serializers.CharField(),
+        read_only=True,
+        help_text="Up to ten long-tail intent strings, by call volume desc. Empty when intent text is redacted.",
+    )
+
+
+class MCPRecurringIntentSerializer(serializers.Serializer):
+    intent_text = serializers.CharField(
+        read_only=True,
+        allow_blank=True,
+        help_text="The most common wording of this automation step. Empty when intent text is redacted.",
+    )
+    session_count = serializers.IntegerField(
+        read_only=True, help_text="Sessions in the window that opened with this intent."
+    )
+    call_count = serializers.IntegerField(read_only=True, help_text="Tool calls across those sessions.")
+    error_count = serializers.IntegerField(read_only=True, help_text="Error responses across those sessions.")
+    error_rate_pct = serializers.FloatField(
+        read_only=True, help_text="Error rate across those sessions' tool calls, from 0 to 100."
+    )
+    variant_count = serializers.IntegerField(
+        read_only=True,
+        help_text="How many different wordings of this automation step were merged into the entry. 1 when none were.",
+    )
+    sample_variants = serializers.ListField(
+        child=serializers.CharField(),
+        read_only=True,
+        help_text="Up to five merged wordings, most common first. Empty when nothing was merged or intent text is redacted.",
+    )
+
+
 class MCPIntentClusterSnapshotSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=[("idle", "Idle"), ("computing", "Computing"), ("error", "Error")],
@@ -829,7 +940,35 @@ class MCPIntentClusterSnapshotSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="Email of the user who triggered the latest recompute, empty for system-triggered runs.",
     )
-    clusters = MCPIntentClusterSerializer(many=True, read_only=True, help_text="All clusters in the snapshot.")
+    clusters = MCPIntentClusterSerializer(
+        many=True,
+        read_only=True,
+        help_text="Clusters that met the minimum member count, by call volume desc.",
+    )
+    long_tail = MCPIntentClusterLongTailSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Aggregate of intents whose clusters fell below the minimum member count. "
+            "Null when every cluster met it, on older snapshots, and on tool-scoped responses."
+        ),
+    )
+    recurring = MCPRecurringIntentSerializer(
+        many=True,
+        read_only=True,
+        help_text=(
+            "Intent texts that open three or more sessions verbatim, which is automated traffic such as "
+            "scheduled agents and cron runs. Kept out of the clusters and ranked by session count desc. "
+            "Empty on older snapshots and on tool-scoped responses."
+        ),
+    )
+    intent_text_redacted = serializers.BooleanField(
+        read_only=True,
+        help_text=(
+            "True when property access control hides $mcp_intent from the requesting user. "
+            "Every intent string in the response is then empty."
+        ),
+    )
     tools = MCPToolPivotSerializer(
         many=True,
         read_only=True,
@@ -857,4 +996,235 @@ class MCPMissingCapabilityCreateSerializer(MCPAnalyticsSubmissionContextSerializ
         required=False,
         default=True,
         help_text="Whether the missing capability blocked the user's progress.",
+    )
+
+
+DUPLICATE_MATCH_PATTERN_ERROR = "A custom harness already uses this pattern."
+_BUILT_IN_HARNESS_LABELS = frozenset(
+    label.lower() for label in (*HARNESS_LABELS, *MARKED_CLIENT_NAMES, UNIDENTIFIED_HARNESS_LABEL)
+)
+
+
+class MCPCustomHarnessSerializer(serializers.ModelSerializer):
+    match_pattern = serializers.CharField(
+        max_length=100,
+        help_text=(
+            "Text to look for in the client name or User-Agent product that the harness reports. "
+            "Matching ignores case and finds the text anywhere in the name, so `acme-agent` matches `Acme-Agent/1.2`."
+        ),
+    )
+
+    class Meta:
+        model = MCPCustomHarness
+        fields = ["id", "name", "match_pattern", "icon", "created_at", "updated_at"]
+        read_only_fields = ["id", "created_at", "updated_at"]
+        extra_kwargs = {
+            "name": {"help_text": "Name to show for calls from this harness."},
+            "icon": {
+                "help_text": (
+                    "Optional icon shown next to the harness name. A base64 data URI of a PNG, GIF or WebP image "
+                    "with a transparent background, 16 KB or smaller and at most 256 by 256 pixels. The icon shows "
+                    "in one color, like the built-in harness logos. An empty string means no icon."
+                )
+            },
+        }
+
+    def _other_team_harnesses(self) -> "QuerySet[MCPCustomHarness]":
+        others = MCPCustomHarness.objects.for_team(self.context["get_team"]().id)
+        return others.exclude(pk=self.instance.pk) if self.instance is not None else others
+
+    def validate_name(self, value: str) -> str:
+        name = value.strip()
+        if self.instance is not None and name == self.instance.name:
+            return name
+        # The dashboard shows its own logo for a built-in label, so a team rule with that name would lose its icon.
+        if name.lower() in _BUILT_IN_HARNESS_LABELS:
+            raise serializers.ValidationError(f"{name} is a built-in label. Choose another name.")
+        # The dashboard finds a harness icon by name, so two rules with one name would share one icon.
+        if self._other_team_harnesses().filter(name__iexact=name).exists():
+            raise serializers.ValidationError("Another custom harness already uses this name.")
+        return name
+
+    def validate_match_pattern(self, value: str) -> str:
+        pattern = value.strip().lower()
+        try:
+            MCPCustomHarness._meta.get_field("match_pattern").run_validators(pattern)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(error.messages)
+        return pattern
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        others = self._other_team_harnesses()
+        if "match_pattern" in attrs and others.filter(match_pattern=attrs["match_pattern"]).exists():
+            raise serializers.ValidationError({"match_pattern": DUPLICATE_MATCH_PATTERN_ERROR})
+        if self.instance is None and others.count() >= MAX_CUSTOM_HARNESSES:
+            raise serializers.ValidationError(f"A project can have at most {MAX_CUSTOM_HARNESSES} custom harnesses.")
+        return attrs
+
+    def create(self, validated_data: dict[str, Any]) -> MCPCustomHarness:
+        # validate() already checked for a duplicate pattern, but a concurrent request can still
+        # win the race and insert first. The atomic block keeps the IntegrityError from poisoning
+        # an outer transaction, so the view can still return a normal 400.
+        try:
+            with transaction.atomic():
+                return MCPCustomHarness.objects.create(team_id=self.context["get_team"]().id, **validated_data)
+        except IntegrityError:
+            raise serializers.ValidationError({"match_pattern": DUPLICATE_MATCH_PATTERN_ERROR})
+
+    def update(self, instance: MCPCustomHarness, validated_data: dict[str, Any]) -> MCPCustomHarness:
+        try:
+            with transaction.atomic():
+                return super().update(instance, validated_data)
+        except IntegrityError:
+            raise serializers.ValidationError({"match_pattern": DUPLICATE_MATCH_PATTERN_ERROR})
+
+
+class MCPWrappedShareSerializer(serializers.Serializer):
+    name = serializers.CharField(read_only=True, help_text='Name of the app, AI lab or model family, or "Other".')
+    share = serializers.FloatField(read_only=True, help_text="Share of the calls the bar covers, from 0 to 1.")
+
+
+class MCPWrappedSharesCardSerializer(serializers.Serializer):
+    shares = MCPWrappedShareSerializer(
+        many=True, read_only=True, help_text="Largest first, with the remainder as a final Other entry."
+    )
+
+
+class MCPWrappedIntroCardSerializer(serializers.Serializer):
+    tracked_since = serializers.CharField(
+        read_only=True, help_text="First month with 100+ tool calls, as YYYY-MM. MCP analytics started tracking then."
+    )
+    server_count = serializers.IntegerField(
+        read_only=True, help_text="MCP servers that each sent at least 1% of the project's tool calls."
+    )
+
+
+class MCPWrappedMonthSerializer(serializers.Serializer):
+    month = serializers.CharField(read_only=True, help_text="Month as YYYY-MM.")
+    calls = serializers.IntegerField(read_only=True, help_text="Tool calls in the month.")
+
+
+class MCPWrappedToolCallsCardSerializer(serializers.Serializer):
+    total_calls = serializers.IntegerField(read_only=True, help_text="Tool calls in the period.")
+    months = MCPWrappedMonthSerializer(
+        many=True, read_only=True, help_text="Calls per month from the tracked-since month on, oldest first."
+    )
+    growth_multiple = serializers.FloatField(
+        read_only=True,
+        allow_null=True,
+        help_text="The last month's calls over the first full month's, set only when it is 1.5 or more.",
+    )
+
+
+class MCPWrappedToolCountSerializer(serializers.Serializer):
+    tool = serializers.CharField(read_only=True, help_text="Tool name.")
+    calls = serializers.IntegerField(read_only=True, help_text="Tool calls in the period.")
+
+
+class MCPWrappedTopToolsCardSerializer(serializers.Serializer):
+    tools = MCPWrappedToolCountSerializer(many=True, read_only=True, help_text="Up to five tools, busiest first.")
+
+
+class MCPWrappedRushHourCardSerializer(serializers.Serializer):
+    weekday = serializers.IntegerField(read_only=True, help_text="Busiest ISO weekday, 1 is Monday.")
+    hour = serializers.IntegerField(read_only=True, help_text="Busiest hour, 0 to 23, in timezone.")
+    timezone = serializers.CharField(read_only=True, help_text="The project's timezone, which weekday and hour use.")
+    heat = serializers.ListField(
+        child=serializers.IntegerField(),
+        read_only=True,
+        help_text="Intensity from 0 to 100 for each of the 168 weekday-hour slots, index (weekday - 1) * 24 + hour.",
+    )
+    quiet_weekends = serializers.BooleanField(read_only=True, help_text="Under 15% of calls fell on weekends.")
+    night_shift = serializers.BooleanField(
+        read_only=True, help_text="Over half of the calls fell between 10 pm and 6 am."
+    )
+
+
+class MCPWrappedToolErrorRateSerializer(serializers.Serializer):
+    tool = serializers.CharField(read_only=True, help_text="Tool name.")
+    error_rate = serializers.FloatField(read_only=True, help_text="Share of the tool's calls that errored, 0 to 1.")
+    calls = serializers.IntegerField(read_only=True, help_text="The tool's calls this year.")
+
+
+class MCPWrappedReliabilityCardSerializer(serializers.Serializer):
+    success_rate = serializers.FloatField(read_only=True, help_text="Share of calls without an error, 0 to 1.")
+    most_reliable_tool = MCPWrappedToolErrorRateSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="The tool with the lowest error rate among tools with 100+ calls, more calls winning a tie, when 3 or more qualify.",
+    )
+    struggling_tool = MCPWrappedToolErrorRateSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="The tool with the highest error rate among tools with 100+ calls, when 3 or more qualify and its rate is above the most reliable tool's.",
+    )
+
+
+class MCPWrappedToolLatencySerializer(serializers.Serializer):
+    tool = serializers.CharField(read_only=True, help_text="Tool name.")
+    p95_duration_ms = serializers.FloatField(read_only=True, help_text="95th percentile response time in ms.")
+
+
+class MCPWrappedSpeedCardSerializer(serializers.Serializer):
+    p95_duration_ms = serializers.FloatField(
+        read_only=True, help_text="95th percentile response time across all calls, in ms."
+    )
+    quickest_busy_tool = MCPWrappedToolLatencySerializer(
+        read_only=True, allow_null=True, help_text="The quickest of the five busiest tools."
+    )
+    slowest_tool = MCPWrappedToolLatencySerializer(
+        read_only=True, allow_null=True, help_text="The slowest tool with 100+ calls."
+    )
+
+
+class MCPWrappedArchetypeCardSerializer(serializers.Serializer):
+    archetype = serializers.ChoiceField(
+        choices=Archetype.choices, read_only=True, help_text="The server's personality, from the first rule it meets."
+    )
+    evidence = serializers.FloatField(
+        read_only=True,
+        allow_null=True,
+        help_text="The number that earned the archetype: a share, a tool count, a p95 in ms or a growth multiple.",
+    )
+
+
+class MCPWrappedCardsSerializer(serializers.Serializer):
+    intro = MCPWrappedIntroCardSerializer(read_only=True, help_text="Opening card.")
+    tool_calls = MCPWrappedToolCallsCardSerializer(read_only=True, help_text="Total and monthly tool calls.")
+    top_tools = MCPWrappedTopToolsCardSerializer(read_only=True, help_text="The busiest tools.")
+    apps = MCPWrappedSharesCardSerializer(
+        read_only=True, allow_null=True, help_text="Share of calls by app. Null when too many calls have no client."
+    )
+    labs = MCPWrappedSharesCardSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="Share of calls by AI lab, as agents report it. Null when too few calls carry a model.",
+    )
+    models = MCPWrappedSharesCardSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text="Share of calls by model family, as agents report it. Null when too few calls carry a model.",
+    )
+    rush_hour = MCPWrappedRushHourCardSerializer(
+        read_only=True, allow_null=True, help_text="Busiest weekday and hour. Null under 1,000 calls."
+    )
+    reliability = MCPWrappedReliabilityCardSerializer(read_only=True, help_text="Calls without an error.")
+    speed = MCPWrappedSpeedCardSerializer(
+        read_only=True, allow_null=True, help_text="Response times. Null when most calls have no duration."
+    )
+    archetype = MCPWrappedArchetypeCardSerializer(read_only=True, help_text="The server's personality.")
+
+
+class MCPWrappedSerializer(serializers.Serializer):
+    year = serializers.IntegerField(read_only=True, help_text="Year the wrap covers, Jan 1 to Dec 1.")
+    generated_at = serializers.DateTimeField(read_only=True, help_text="When the wrap was computed.")
+    expires_at = serializers.DateTimeField(
+        read_only=True, help_text="When the wrap stops showing, 14 days after it was computed."
+    )
+    cards = MCPWrappedCardsSerializer(read_only=True, help_text="Values for each story card.")
+
+
+class MCPWrappedResponseSerializer(serializers.Serializer):
+    wrapped = MCPWrappedSerializer(
+        read_only=True, allow_null=True, help_text="The project's wrap, or null when none is ready and fresh."
     )

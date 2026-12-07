@@ -28,9 +28,15 @@ from psycopg import sql
 from sshtunnel import BaseSSHTunnelForwarderError
 
 from posthog.dataclasses import frozen
-from posthog.psycopg_helpers import HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
+from posthog.psycopg_helpers import (
+    BINARY_RESULT_ERROR,
+    HOST_RESOLUTION_TIMEOUT_ERROR,
+    TEMPORARY_HOST_RESOLUTION_ERROR,
+    UserServerCursor,
+)
 
 import products.warehouse_sources.backend.temporal.data_imports.sources.postgres.partitioned_tables as partitioned_tables_pkg
+from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
     DEFAULT_NUMERIC_SCALE,
     MAX_NUMERIC_SCALE,
@@ -468,6 +474,12 @@ class TestPostgresSourceNonRetryableErrors:
             # Supavisor blocks a project for a short time after failed sign-ins from any client, so the
             # block alone does not prove that this source's credentials are wrong.
             'connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  (ECIRCUITBREAKER) too many authentication failures, new connections are temporarily blocked',
+            # The one "(EAUTHQUERY)" outcome that clears on its own, so a key on the bare code must
+            # not disable it along with the missing-user and secret-format outcomes.
+            'connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  (EAUTHQUERY) auth_query secret check timed out',
+            # Scaleway's serverless proxy has refused an existing database this way for a day, then
+            # served it again, so the refusal must not disable the sync.
+            'connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  No database with this UUID: 00000000-0000-4000-8000-000000000000',
         ],
     )
     def test_transient_connection_errors_are_retryable(self, source, error_msg):
@@ -528,6 +540,18 @@ class TestPostgresSourceNonRetryableErrors:
             # so libpq can't load the file `tls_files` wrote for it. Permanent until the customer
             # fixes the field. Host and temp path are invented, not real values.
             'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not read root certificate file "/tmp/source-tls-xxxxxxxx/ca.crt": no certificate or crl found',
+            # Supavisor's auth_query finds no such role. Repeated misses trip its credential-fetch
+            # circuit breaker, so the first address can report that block while a later one still
+            # names the missing user. Hosts and IPs are invented, not real values.
+            'connection failed: connection to server at "203.0.113.20", port 5432 failed: FATAL:  '
+            "(ECIRCUITBREAKER) failed to retrieve database credentials after multiple attempts, new "
+            "connections are temporarily blocked\n"
+            "Multiple connection attempts failed. All failures were:\n"
+            "- host: 'pooler.example.com', port: '5432', hostaddr: '203.0.113.21': connection failed: "
+            'connection to server at "203.0.113.21", port 5432 failed: FATAL:  (EAUTHQUERY) user not '
+            "found in the database",
+            'connection failed: connection to server at "203.0.113.20", port 5432 failed: FATAL:  (EAUTHQUERY) unsupported or invalid secret format',
+            str(psycopg.errors.ProtocolViolation(BINARY_RESULT_ERROR)),
         ],
     )
     def test_permanent_connection_errors_are_non_retryable(self, source, error_msg):
@@ -757,6 +781,9 @@ class TestPostgresSourceNonRetryableErrors:
             # retryable like the other connect-time refusals above. IP is invented, not a real
             # customer value.
             'OperationalError: connection failed: connection to server at "203.0.113.7", port 5432 failed: FATAL:  service temporarily unavailable',
+            # A TCP reset while the setup connection opens. The connect retry gives up only when the
+            # reset recurs on every attempt, so the whole-activity retry takes it from there.
+            'OperationalError: connection failed: connection to server at "203.0.113.7", port 5432 failed: Connection reset by peer',
         ],
     )
     def test_exhausted_connection_drops_are_classified_retryable(self, source, error_msg):
@@ -803,6 +830,15 @@ class TestPostgresSourceNonRetryableErrors:
             (
                 'OperationalError: connection failed: connection to server at "203.0.113.7", port 5432 failed: FATAL:  service temporarily unavailable',
                 "temporarily unavailable",
+            ),
+            (
+                "canceling statement due to lock timeout",
+                "lock timeout",
+            ),
+            (
+                'OperationalError: connection failed: connection to server at "db.example.com" (10.0.0.1), port 5432 failed: '
+                "FATAL:  No database with this UUID: 00000000-0000-4000-8000-000000000000",
+                "couldn't find the database",
             ),
         ],
     )
@@ -1133,6 +1169,44 @@ class TestPostgresSourceNonRetryableErrors:
     @pytest.mark.parametrize(
         "error_msg",
         [
+            # Raw psycopg message (what the activity-level check sees via str(e)). The library path
+            # (which embeds the server's build/version) is volatile.
+            'could not load library "/rdsdbbin_1/aurora-16.11.16.11.2.1042.0/lib/postgresql/postgis-3.so": '
+            "libgeos_c.so.1: cannot open shared object file: No such file or directory",
+            # Temporal-wrapped message (what the workflow-level check sees) — carries the class name.
+            'UndefinedFile: could not load library "/usr/lib/postgresql/16/lib/postgis-3.so": '
+            "libgeos_c.so.1: cannot open shared object file: No such file or directory",
+        ],
+    )
+    def test_missing_extension_library_is_non_retryable(self, source, error_msg):
+        non_retryable = source.get_non_retryable_errors()
+        assert error_message_matches(error_msg, non_retryable.keys()), (
+            f"Missing extension native library should be non-retryable: {error_msg}"
+        )
+
+    def test_missing_extension_library_returns_friendly_message(self, source):
+        non_retryable = source.get_non_retryable_errors()
+        error_msg = (
+            'could not load library "/rdsdbbin_1/aurora-16.11.16.11.2.1042.0/lib/postgresql/postgis-3.so": '
+            "libgeos_c.so.1: cannot open shared object file: No such file or directory"
+        )
+        friendly = [reason for pattern, reason in non_retryable.items() if pattern in error_msg and reason]
+        assert friendly, "Missing extension native library error should surface an actionable message"
+        assert "OS-level dependencies" in friendly[0]
+
+    def test_extension_library_fd_exhaustion_on_dlopen_is_retryable(self, source):
+        # Same "cannot open shared object file" prefix as the missing-library case above, but a
+        # different errno reason: dlopen() reports this for EMFILE/ENFILE too, and file-descriptor
+        # exhaustion clears once load on the source drops, unlike a genuinely absent library.
+        error_msg = 'could not load library "/usr/lib/postgresql/16/lib/postgis-3.so": cannot open shared object file: Too many open files'
+        non_retryable = source.get_non_retryable_errors()
+        assert not error_message_matches(error_msg, non_retryable.keys()), (
+            f"Transient file-descriptor exhaustion on dlopen should be retryable: {error_msg}"
+        )
+
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
             'connection failed: connection to server at "127.0.0.1", port 35425 failed: FATAL:  The password that was provided for the role postgres is wrong.',
             'connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  The password that was provided for the role posthog_readonly is wrong.',
         ],
@@ -1201,6 +1275,32 @@ class TestPostgresSourceNonRetryableErrors:
         friendly = [reason for pattern, reason in non_retryable.items() if pattern in error_msg and reason]
         assert friendly, "PAM authentication failure should surface an actionable message"
         assert "credentials" in friendly[0]
+
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
+            # libpq concatenates both attempts when sslmode=prefer falls back after the SSL attempt
+            # is rejected on channel binding. Host/port are volatile.
+            'connection failed: connection to server at "35.1.2.3", port 5432 failed: FATAL:  SCRAM channel binding check failed\nconnection to server at "35.1.2.3", port 5432 failed: FATAL:  SSL/TLS required',
+            'OperationalError: connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  SCRAM channel binding check failed',
+        ],
+    )
+    def test_scram_channel_binding_check_failed_is_non_retryable(self, source, error_msg):
+        # A channel-binding mismatch is a property of the network path (a pooler/proxy
+        # re-terminating TLS), not a transient blip, so confirm the dedicated key recognises it.
+        non_retryable = source.get_non_retryable_errors()
+        assert "SCRAM channel binding check failed" in non_retryable
+        assert any(pattern in error_msg for pattern in non_retryable.keys())
+
+    def test_scram_channel_binding_check_failed_returns_friendly_message(self, source):
+        non_retryable = source.get_non_retryable_errors()
+        error_msg = (
+            'connection failed: connection to server at "35.1.2.3", port 5432 failed: '
+            "FATAL:  SCRAM channel binding check failed"
+        )
+        friendly = [reason for pattern, reason in non_retryable.items() if pattern in error_msg and reason]
+        assert friendly, "Channel-binding failure should surface an actionable message"
+        assert "channel-binding" in friendly[0]
 
     def test_circuit_breaker_with_a_rejected_password_still_stops_the_sync(self, source):
         # The block itself stays retryable, but a rejected password reported on another address
@@ -1727,9 +1827,7 @@ class TestPostgresSourceNonRetryableErrors:
         [
             'infinite recursion detected in policy for relation "list_members"',
             # Temporal-wrapped form matches both this pattern and the "InvalidObjectDefinition"
-            # class-name key; `update_external_data_job_model` takes the friendly message from the
-            # *first* matching dict entry, so the specific pattern must be ordered before the
-            # class-name key or its `None` value silently shadows this actionable message.
+            # class-name key, so the first matching entry must carry the actionable message.
             'InvalidObjectDefinition: infinite recursion detected in policy for relation "orders"',
         ],
     )
@@ -2104,6 +2202,17 @@ class TestPostgresSourceNonRetryableErrors:
         non_retryable = source.get_non_retryable_errors()
         assert not any(pattern in error_msg for pattern in non_retryable)
 
+        # The timeout is the customer's own setting. Without the retryable entry,
+        # `_handle_import_error` logs it with `aexception` and error tracking reports every attempt.
+        assert error_message_matches(error_msg, source.get_retryable_errors())
+        message = next(
+            friendly
+            for pattern, friendly in source.get_retry_exhausted_errors().items()
+            if error_message_matches(error_msg, [pattern])
+        )
+        assert "incremental replication" in message
+        assert "still enabled" in message
+
     def test_pk_uniqueness_probe_timeout_is_non_retryable_and_points_at_primary_key(self, source):
         # A statement_timeout in the fallback `id` uniqueness probe used to surface the generic
         # "index your incremental field" message, which won't fix this full-table GROUP BY. The
@@ -2256,6 +2365,42 @@ class TestPostgresSourceRetryableErrors:
         non_retryable = source.get_non_retryable_errors()
         is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
         assert not is_non_retryable, f"Connection-dropped error should not be non-retryable: {error_msg}"
+
+    def test_metadata_probe_statement_timeout_is_classified_retryable(self, source):
+        # `_get_table`'s per-table catalog probes (materialized-view/view checks, the column
+        # metadata SELECT) raise the raw psycopg QueryCanceled unconverted, unlike the data-read
+        # path and the whole-schema catalog scan, which both convert a statement_timeout hit into a
+        # more specific exception first. Without this classification, every occurrence floods error
+        # tracking at `exception` level (see `_handle_import_error`) instead of being treated as the
+        # self-recovering condition it is.
+        error_msg = "canceling statement due to statement timeout"
+        retryable = source.get_retryable_errors()
+        is_retryable = any(pattern in error_msg for pattern in retryable)
+        assert is_retryable, f"Metadata-probe statement timeout should be classified retryable: {error_msg}"
+
+    def test_metadata_probe_statement_timeout_is_not_also_non_retryable(self, source):
+        error_msg = "canceling statement due to statement timeout"
+        non_retryable = source.get_non_retryable_errors()
+        is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
+        assert not is_non_retryable, f"Metadata-probe statement timeout should not be non-retryable: {error_msg}"
+
+    def test_lock_timeout_is_classified_retryable(self, source):
+        # `_has_duplicate_primary_keys`'s pre-read probe re-raises `LockNotAvailable` immediately
+        # (no in-process retry), and `get_rows`'s server-cursor DECLARE and keyset-page reads
+        # re-raise the same raw error once their own bounded in-process retry budget is spent.
+        # Without this classification, every one of those floods error tracking at `exception`
+        # level (see `_handle_import_error`) instead of being treated as the self-recovering
+        # condition it is.
+        error_msg = "canceling statement due to lock timeout"
+        retryable = source.get_retryable_errors()
+        is_retryable = any(pattern in error_msg for pattern in retryable)
+        assert is_retryable, f"Lock timeout should be classified retryable: {error_msg}"
+
+    def test_lock_timeout_is_not_also_non_retryable(self, source):
+        error_msg = "canceling statement due to lock timeout"
+        non_retryable = source.get_non_retryable_errors()
+        is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
+        assert not is_non_retryable, f"Lock timeout should not be non-retryable: {error_msg}"
 
 
 def _raise_eof() -> None:
@@ -2531,7 +2676,7 @@ class TestSetupStatementTimeoutUnsupported:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=self._Connection()),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(is_setup=False)),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(is_setup=False)),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -2636,7 +2781,7 @@ class TestPostgresSourceSyncAllProjection:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=connection),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(setup_queries)),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(setup_queries)),
             # The source drops `nickname` between setup and the read. Naming it would fail the
             # read as a permanent error, which disables the schema.
             patch(
@@ -2701,6 +2846,7 @@ class TestIsConnectionDroppedError:
             # dead-socket drop the in-process recovery must catch — without this the
             # reconnect retry gives up and the offset-chunking fallback never triggers.
             psycopg.OperationalError("the connection is lost"),
+            psycopg.OperationalError("connection socket closed"),
             psycopg.errors.ProtocolViolation("SERVER CONN CRASHED?"),
             # SQLSTATE 25P03: the source's idle_in_transaction_session_timeout culled our
             # backend mid-stream. psycopg maps this to InternalError, not OperationalError,
@@ -2733,6 +2879,10 @@ class TestIsConnectionDroppedError:
             # error code, so it's matched on the full phrase including the ":closed" reason; same
             # transient class as the pooler drops above and recovers on reconnect.
             psycopg.errors.InternalError_("Internal error (authenticated): :closed"),
+            # Same Supavisor pooler-drop shape, but raised with Erlang's ":einval" (POSIX EINVAL)
+            # reason instead of ":closed" — gen_tcp returns it when an operation hits a backend
+            # socket the pooler has already torn down. Same transient class; recovers on reconnect.
+            psycopg.errors.InternalError_("Internal error (authenticated): :einval"),
             # Supavisor reports a transient timeout reaching the upstream backend as a
             # ConnectionFailure (08006, an OperationalError) carrying the Erlang-tuple reason
             # "{:error, :etimedout}" — a transient drop the in-process recovery must catch.
@@ -2749,6 +2899,10 @@ class TestIsConnectionDroppedError:
             # backend-connect timeout as "{:error, :timeout}", the Erlang GenServer call-timeout atom,
             # distinct from the POSIX-level ":etimedout". Same transient pooler class; reconnect recovers.
             psycopg.errors.ConnectionFailure("Failed to connect to database: {:error, :timeout}"),
+            # The bare-atom sibling of the above: some Supavisor versions report the same pool
+            # checkout/backend-connect timeout with the reason atom alone, not wrapped in the
+            # `{:error, ...}` tuple. Same transient pooler class; reconnect must catch it.
+            psycopg.errors.ConnectionFailure("Failed to connect to database: :timeout"),
             # Neon's proxy reports a compute that didn't wake from scale-to-zero before the auth
             # deadline as a ConnectionFailure — a transient drop the in-process recovery must catch.
             psycopg.errors.ConnectionFailure(
@@ -2764,6 +2918,18 @@ class TestIsConnectionDroppedError:
             psycopg.OperationalError(
                 'connection failed: connection to server at "203.0.113.40", port 5432 failed: ERROR:  '
                 "Control plane request failed\n"
+                'connection to server at "203.0.113.40", port 5432 failed: ERROR:  connection is '
+                "insecure (try using `sslmode=require`)"
+            ),
+            # Neon's proxy gives up on a compute that's still mid-wake from scale-to-zero, explicitly
+            # asking for a retry: "ERROR:  The endpoint is taking longer than expected to become
+            # active. Please wait a moment and try again." The real production message pairs it with
+            # the same generic plaintext-fallback rejection as the control-plane case above, on a
+            # second line that must not block the match.
+            psycopg.OperationalError(
+                'connection failed: connection to server at "203.0.113.40", port 5432 failed: ERROR:  '
+                "The endpoint is taking longer than expected to become active. Please wait a moment "
+                "and try again.\n"
                 'connection to server at "203.0.113.40", port 5432 failed: ERROR:  connection is '
                 "insecure (try using `sslmode=require`)"
             ),
@@ -2795,6 +2961,20 @@ class TestIsConnectionDroppedError:
             # ProtocolViolation rather than OperationalError. Same transient pool-capacity class as
             # the pgcat/Supavisor checkout failures above; the reconnect must catch it.
             psycopg.errors.ProtocolViolation("query_wait_timeout"),
+            # PgBouncer's own `idle_transaction_timeout` setting disconnects a client that leaves a
+            # transaction open longer than the configured limit — exactly what our server-cursor
+            # reads do between fetches during a slow delta-merge. Same bare error-packet shape as
+            # `query_wait_timeout` above, so psycopg surfaces it as ProtocolViolation rather than the
+            # `IdleInTransactionSessionTimeout` Postgres itself raises for the server-side timeout
+            # (already covered by the type check); same transient class, so the reconnect must catch it.
+            psycopg.errors.ProtocolViolation("idle transaction timeout"),
+            # PgBouncer's own `client_idle_timeout` setting disconnects a client that is not inside
+            # a transaction and has gone longer than the configured limit without a statement in
+            # flight — exactly what the offset-chunking fallback's autocommit connection does
+            # between pages while the destination's slow delta-merge runs. Same bare error-packet
+            # shape as `query_wait_timeout`/`idle transaction timeout` above; same transient class,
+            # so the reconnect must catch it.
+            psycopg.errors.ProtocolViolation("client_idle_timeout"),
             # psycopg's own message when `PQconnectStart` reports the connection BAD before the
             # handshake begins and libpq has no server-reported error text to attach — a purely
             # local pre-handshake failure (e.g. the worker briefly out of file descriptors), not a
@@ -2817,6 +2997,31 @@ class TestIsConnectionDroppedError:
             psycopg.OperationalError(
                 'connection failed: connection to server at "203.0.113.5", port 5432 failed: '
                 "FATAL:  failed to connect to upstream 10.0.0.2:5432"
+            ),
+            # A Neon-style proxy refuses a connect because the branch's compute endpoint has no
+            # primary assigned yet — a brief failover/promotion window, not a permanent
+            # customer-facing restriction. Transient; the reconnect must catch it rather than
+            # letting it escape and fail the whole sync.
+            psycopg.OperationalError(
+                'connection failed: connection to server at "203.0.113.5", port 5432 failed: '
+                "FATAL:  no primary available for branch ep-cool-branch-12345678"
+            ),
+            # PlanetScale Postgres refuses a connect because the branch currently has no
+            # running member to serve it — the same failover/scaling-window shape as Neon's
+            # "no primary available for branch" above. Transient; the reconnect must catch it
+            # rather than letting it escape and fail the whole sync.
+            psycopg.OperationalError(
+                'connection failed: connection to server at "203.0.113.5", port 6432 failed: '
+                "FATAL:  no running members available for branch abc123def456"
+            ),
+            # A bare TCP RST at connect time — something on the path (a firewall, load balancer, or
+            # the server itself) actively killed an otherwise-reachable connection, unlike the
+            # permanent "Connection refused"/"Connection timed out" siblings. Transient; the
+            # reconnect must catch it rather than letting it escape and fail the whole sync.
+            psycopg.OperationalError(
+                'connection failed: connection to server at "203.0.113.5", port 5432 failed: '
+                "Connection reset by peer\n\tIs the server running on that host and accepting "
+                "TCP/IP connections?"
             ),
         ],
     )
@@ -2988,6 +3193,19 @@ class TestIsConnectionLimitError:
                 "server login has been failing, cached error: remaining connection slots are "
                 "reserved for roles with the SUPERUSER attribute (server_login_retry)"
             ),
+            # PgBouncer's own instance-wide max_client_conn refusal — the exact message seen in
+            # production against a Supabase pooler. Distinct literal from Supavisor's EMAXCONN
+            # variant above, so it needs its own substring match.
+            psycopg.OperationalError(
+                'connection failed: connection to server at "10.0.0.1", port 6543 failed: '
+                "FATAL:  no more connections allowed (max_client_conn)"
+            ),
+            # Odyssey's per-user pool limit. Seen on the rollback after a failed best-effort
+            # `SET statement_timeout`, where an unrecognised message masked the real cause.
+            psycopg.OperationalError(
+                "odyssey: c0a1b2c3d4e5f: too many active clients for user (pool_size for user "
+                "reader.analytics reached 15)"
+            ),
         ],
     )
     def test_connection_limit_errors_are_detected(self, error):
@@ -3132,10 +3350,17 @@ class TestConnectWithDroppedRetry:
 
         assert connect.call_count == 1
 
-    def test_gives_up_after_max_attempts(self, logger):
-        connect = mock.MagicMock(
-            side_effect=psycopg.OperationalError("consuming input failed: SSL SYSCALL error: EOF detected")
-        )
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "consuming input failed: SSL SYSCALL error: EOF detected",
+            # A reset on every connect (for example a firewall that resets each new connection) is
+            # retried, but only up to the limit.
+            'connection failed: connection to server at "203.0.113.7", port 5432 failed: Connection reset by peer',
+        ],
+    )
+    def test_gives_up_after_max_attempts(self, logger, message):
+        connect = mock.MagicMock(side_effect=psycopg.OperationalError(message))
 
         with patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.time.sleep"):
             with pytest.raises(psycopg.OperationalError):
@@ -3612,6 +3837,28 @@ class TestPostgresSourceDialsOnlyValidatedAddresses:
         assert connect_mock.call_args.kwargs["hostaddr"] == "2600:1f18::1,52.1.2.3"
 
 
+class TestOpenConnectionCursorFactory:
+    @pytest.mark.parametrize(
+        "caller_kwargs,expected_cursor_factory",
+        [
+            ({}, UserServerCursor),
+            ({"cursor_factory": None}, UserServerCursor),
+            ({"cursor_factory": psycopg.ServerCursor}, psycopg.ServerCursor),
+        ],
+        ids=["omitted", "none", "explicit"],
+    )
+    def test_the_default_cursor_refuses_binary_results(self, caller_kwargs, expected_cursor_factory):
+        connect_mock = mock.MagicMock()
+
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.psycopg.connect",
+            connect_mock,
+        ):
+            _open_connection(host="db", **caller_kwargs)
+
+        assert connect_mock.call_args.kwargs["cursor_factory"] is expected_cursor_factory
+
+
 # Transaction-mode poolers (Supabase Supavisor on :6543, PgBouncer transaction mode, AWS RDS Proxy,
 # Neon's pooled endpoint) reject the libpq `options` startup parameter we send to pin
 # client_encoding=UTF8 and, on the CDC path, server-side timeouts. When they do, we drop `options`
@@ -3945,7 +4192,7 @@ class TestServerCursorStatementTimeout:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=self._Connection(fetch_error)),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(None)),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(None)),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -4078,7 +4325,7 @@ class TestServerCursorCloseStatementTimeout:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=connection),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(named=False)),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(named=False)),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -4193,7 +4440,7 @@ class TestGetRowsSkipsServerCursorForDuckDB:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=connection),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(rows=[(1,)])),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(rows=[(1,)])),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=True),
@@ -4335,7 +4582,7 @@ class TestOffsetChunkingConnectRecoveryConflict:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", side_effect=connect_side_effect) as connect_mock,
-            patch(f"{module}.psycopg.Cursor", side_effect=lambda _conn: self._OffsetCursor()),
+            patch(f"{module}.UserServerCursor", side_effect=lambda _conn: self._OffsetCursor()),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=True),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -4402,7 +4649,7 @@ class TestOffsetChunkingConnectTimeout:
         with (
             patch(f"{module}.psycopg.connect", side_effect=connect_side_effect) as connect_mock,
             patch(
-                f"{module}.psycopg.Cursor",
+                f"{module}.UserServerCursor",
                 side_effect=lambda _conn: TestOffsetChunkingConnectRecoveryConflict._OffsetCursor(),
             ),
             patch(f"{module}._get_table", return_value=fake_table),
@@ -4488,7 +4735,7 @@ class TestStreamingConnectionDeadlines:
                 "_estimated_row_count": 4321,
             }.items():
                 stack.enter_context(patch(f"{module}.{target}", return_value=value))
-            stack.enter_context(patch(f"{module}.psycopg.Cursor", side_effect=lambda _conn: page_cursor()))
+            stack.enter_context(patch(f"{module}.UserServerCursor", side_effect=lambda _conn: page_cursor()))
             response = postgres_source(
                 tunnel=lambda: fake_tunnel(),
                 user="u",
@@ -4715,7 +4962,7 @@ class TestChunkedRereadAfterRecoveryConflict:
         with (
             patch(f"{module}.psycopg.connect", return_value=connection),
             patch(
-                f"{module}.psycopg.Cursor",
+                f"{module}.UserServerCursor",
                 side_effect=lambda _conn: self._PageCursor(scan, column_names, column_type, page_error),
             ),
             patch(f"{module}._get_table", return_value=fake_table),
@@ -5591,8 +5838,8 @@ class TestValidateCredentialsErrorMapping:
             (
                 'connection failed: connection to server at "1.2.3.4", port 5432 failed: '
                 "server does not support SSL, but SSL was required",
-                "SSL/TLS connection is required but your database does not support it. "
-                "Please enable SSL/TLS on your PostgreSQL server.",
+                "Your database doesn't support encrypted connections, but your certificate settings need one. "
+                "Enable SSL/TLS on your database, or clear this source's certificate settings.",
             ),
             (
                 "consuming input failed: SSL connection has been closed unexpectedly",
@@ -5646,6 +5893,13 @@ class TestValidateCredentialsErrorMapping:
                 'provided"). On the shared pooler host the username must include your project ref '
                 '(for example "postgres.<project-ref>"). Update the username to the pooler username '
                 "shown in your Supabase dashboard and try again.",
+            ),
+            # Supavisor rejects a user or database name it can't parse, for example a pasted connection string.
+            (
+                'connection failed: connection to server at "203.0.113.20", port 5432 failed: FATAL:  '
+                '(EINVALIDUSERINFO) Authentication error, reason: "Invalid format for user or db_name"',
+                "Your connection pooler rejected the user or database name. Enter only the pooler user, such as "
+                "<role>.<project-ref>, and the database name, such as postgres.",
             ),
             # Invalid SSL-negotiation response — the host/port isn't a Postgres server speaking SSL.
             (
@@ -5820,6 +6074,27 @@ class TestValidateCredentialsErrorMapping:
                 "certificate (including the BEGIN/END lines), or remove it and turn off certificate "
                 "verification instead.",
             ),
+            # A client key that OpenSSL can't decode. Host and temp path are invented, not real values.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load '
+                'private key file "/tmp/source-tls-xxxxxxxx/client.key": unsupported',
+                "PostHog can't read the client key you configured. Paste the complete key in PEM format "
+                "(PKCS#8 or PKCS#1), or clear the client certificate.",
+            ),
+            # A valid key for a different certificate fails at the same libpq step with another reason.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load '
+                'private key file "/tmp/source-tls-xxxxxxxx/client.key": key values mismatch',
+                "The client key you configured doesn't match the client certificate. Paste the key that "
+                "belongs to this certificate.",
+            ),
+            # A key of another algorithm than the certificate fails libpq's separate key check instead.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: certificate does '
+                'not match private key file "/tmp/source-tls-xxxxxxxx/client.key": key type mismatch',
+                "The client key you configured doesn't match the client certificate. Paste the key that "
+                "belongs to this certificate.",
+            ),
             # Unmapped errors fall back to the generic message.
             (
                 "some brand new failure",
@@ -5887,21 +6162,32 @@ class TestValidateCredentialsErrorMapping:
         # The raw libpq wording is debugging detail, not something the wizard should show.
         assert "server does not support SSL" not in error
 
-    def test_ssh_gateway_session_error_maps_to_actionable_message(self, source, config):
-        # sshtunnel's raw "Could not establish session to SSH gateway" is meaningless to the user;
-        # it must be replaced with concrete guidance rather than surfaced verbatim.
-        err = BaseSSHTunnelForwarderError("Could not establish session to SSH gateway")
+    @pytest.mark.parametrize(
+        ("err", "expected_fragments"),
+        [
+            # sshtunnel's raw "Could not establish session to SSH gateway" is meaningless to the user;
+            # it must be replaced with concrete guidance rather than surfaced verbatim.
+            (BaseSSHTunnelForwarderError("Could not establish session to SSH gateway"), ("SSH gateway", "firewall")),
+            # A server that closed before its banner is a customer-side condition, not a bug to report.
+            (SSHGatewayClosedBeforeBannerError(), ("IP addresses", "MaxStartups")),
+        ],
+    )
+    def test_ssh_gateway_session_error_maps_to_actionable_message(self, source, config, err, expected_fragments):
         with (
             mock.patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None)),
             mock.patch.object(source, "is_database_host_valid", return_value=(True, None)),
             mock.patch.object(source, "get_schemas", side_effect=err),
+            mock.patch(
+                "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.capture_exception"
+            ) as capture,
         ):
             valid, error = source.validate_credentials(config, team_id=1)
 
         assert valid is False
         assert error is not None
         assert "Could not establish session to SSH gateway" not in error
-        assert "SSH gateway" in error and "firewall" in error
+        assert all(fragment in error for fragment in expected_fragments)
+        capture.assert_not_called()
 
     def test_ssh_forward_failure_maps_to_actionable_message(self, source, config):
         err = BaseSSHTunnelForwarderError("An error occurred while opening tunnels.")
@@ -5966,6 +6252,28 @@ class TestValidateCredentialsErrorMapping:
         # The raw host may embed credentials, so it must never be reflected back.
         assert host not in (error or "")
         assert "hostname" in (error or "")
+
+    @pytest.mark.parametrize("host", [None, "", "   "])
+    def test_missing_host_rejected_before_connecting(self, source, host):
+        payload = {
+            "host": host,
+            "port": 5432,
+            "database": "postgres",
+            "user": "postgres",
+            "password": "postgres",
+            "schema": "public",
+        }
+        # `validate_config` rejects a null host, but a stored config or another caller can skip it.
+        config = source.parse_config(payload)
+        with (
+            mock.patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None)),
+            mock.patch.object(source, "is_database_host_valid", side_effect=AssertionError("should not resolve")),
+            mock.patch.object(source, "get_schemas", side_effect=AssertionError("should not connect")),
+        ):
+            valid, error = source.validate_credentials(config, team_id=1)
+
+        assert valid is False
+        assert error == "Enter your database's hostname in the host field (for example, db.example.com)."
 
     @pytest.mark.parametrize(
         "host",
@@ -6068,11 +6376,51 @@ class TestValidateCredentialsErrorMapping:
         with (
             mock.patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None)),
             mock.patch.object(source, "is_database_host_valid", return_value=(True, None)),
-            mock.patch.object(source, "get_schemas", return_value=[]),
+            mock.patch.object(source, "get_schemas", return_value=[mock.MagicMock()]),
         ):
             valid, error = source.validate_credentials(config, team_id=1)
 
         assert (valid, error) == (True, None)
+
+    @pytest.mark.parametrize(
+        "schema, table_name, discovered, expected",
+        [
+            ("public", None, [], (False, "Your database has no tables in the schema you entered.")),
+            ("  analytics  ", None, [], (False, "Your database has no tables in the schema you entered.")),
+            ("", None, [], (False, "Your database has no tables to import.")),
+            ("   ", None, [], (False, "Your database has no tables to import.")),
+            (None, None, [], (False, "Your database has no tables to import.")),
+            ("public", None, [mock.sentinel.table], (True, None)),
+            # A table-scoped check must not start failing for a table that has since been dropped.
+            ("public", "orders", [], (True, None)),
+        ],
+    )
+    def test_empty_discovery_is_rejected_with_a_field_specific_message(
+        self, source, schema, table_name, discovered, expected
+    ):
+        job_inputs = {
+            "host": "db.example.com",
+            "port": 5432,
+            "database": "postgres",
+            "user": "postgres",
+            "password": "postgres",
+        }
+        if schema is not None:
+            job_inputs["schema"] = schema
+        config = source.parse_config(job_inputs)
+        with (
+            mock.patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None)),
+            mock.patch.object(source, "is_database_host_valid", return_value=(True, None)),
+            mock.patch.object(source, "get_schemas", return_value=discovered),
+        ):
+            valid, error = source.validate_credentials(config, team_id=1, schema_name=table_name)
+
+        expected_valid, expected_prefix = expected
+        assert valid is expected_valid
+        if expected_prefix is None:
+            assert error is None
+        else:
+            assert error is not None and error.startswith(expected_prefix)
 
 
 class TestPostgresSchemaDiscovery:
@@ -7592,6 +7940,15 @@ class TestXminBackfillAgainstPostgres:
             assert dj_cursor.fetchone()[0] == 10
 
 
+_ABORTED_TRANSACTION_ERRORS = [
+    psycopg.errors.InFailedSqlTransaction(
+        "current transaction is aborted, commands ignored until end of transaction block"
+    ),
+    # A DuckDB-backed Postgres-wire engine reports the same state as a generic InternalError.
+    psycopg.errors.InternalError("TransactionContext Error: Current transaction is aborted (please ROLLBACK)"),
+]
+
+
 class TestXminCapableTablesFromConn:
     def test_pg12_is_never_xmin_capable(self):
         # The PG13 guard short-circuits before any catalog query runs.
@@ -7599,6 +7956,20 @@ class TestXminCapableTablesFromConn:
         connection.info.server_version = 120000
         assert _xmin_capable_tables_from_conn(connection, "public", None) == set()
         connection.cursor.assert_not_called()
+
+    @pytest.mark.parametrize("exc", _ABORTED_TRANSACTION_ERRORS)
+    def test_aborted_transaction_is_not_logged(self, exc):
+        connection = MagicMock()
+        connection.closed = False
+        connection.broken = False
+        connection.info.server_version = 150000
+        connection.cursor.return_value.__enter__.return_value.execute.side_effect = exc
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.structlog.get_logger"
+        ) as get_logger_mock:
+            result = _xmin_capable_tables_from_conn(connection, "public", ["t"])
+        assert result == set()
+        get_logger_mock.return_value.warning.assert_not_called()
 
 
 class TestBuildPartitionQuery:
@@ -8859,20 +9230,34 @@ class TestGetPrimaryKeys:
             result = _get_primary_keys(cast(Any, dj_cursor), "public", "test_partitioned_inconsistent_pk", logger)
             assert result is None
 
-    def test_reraises_connection_drop_during_child_partition_fallback(self):
+    @parameterized.expand(
+        [
+            (
+                "connection_drop",
+                psycopg.OperationalError("the connection is lost"),
+                "the connection is lost",
+            ),
+            (
+                "recovery_conflict",
+                psycopg.errors.SerializationFailure("canceling statement due to conflict with recovery"),
+                "conflict with recovery",
+            ),
+        ]
+    )
+    def test_reraises_transient_error_during_child_partition_fallback(self, _name, error, match):
         logger = structlog.get_logger()
         cursor = MagicMock()
         # Primary PK query returns no rows, so the child-partition fallback runs.
         cursor.fetchall.return_value = []
-        # The fallback query then hits a transient connection drop. It must propagate to the setup
-        # retry loop (stays retryable), not be swallowed as "no primary key" + captured as noise.
-        cursor.execute.side_effect = [None, psycopg.OperationalError("the connection is lost")]
+        # The fallback query then hits a transient error. It must propagate to the setup retry
+        # loop (stays retryable), not be swallowed as "no primary key" + captured as noise.
+        cursor.execute.side_effect = [None, error]
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}._explain_query"),
             patch(f"{module}.capture_exception") as mock_capture,
         ):
-            with pytest.raises(psycopg.OperationalError, match="the connection is lost"):
+            with pytest.raises(type(error), match=match):
                 _get_primary_keys(cast(Any, cursor), "public", "events", logger)
         mock_capture.assert_not_called()
 
@@ -9064,6 +9449,19 @@ class TestHasDuplicatePrimaryKeys:
                 psycopg.errors.RaiseException("Access denied: No user ID provided"),
                 psycopg.errors.RaiseException,
             ),
+            # A postgres_fdw foreign table whose remote table was dropped (SQLSTATE 42P01), or whose
+            # remote view lost the `id` column the foreign table still lists (SQLSTATE 42703). The
+            # read that follows fails on the same error, which is non-retryable.
+            (
+                "undefined_table",
+                psycopg.errors.UndefinedTable('relation "public.orders" does not exist'),
+                psycopg.errors.UndefinedTable,
+            ),
+            (
+                "undefined_column",
+                psycopg.errors.UndefinedColumn('column "id" does not exist'),
+                psycopg.errors.UndefinedColumn,
+            ),
         ]
     )
     def test_reraises_without_capturing(self, _name, side_effect, expected_exception):
@@ -9082,7 +9480,7 @@ class TestHasDuplicatePrimaryKeys:
     def test_captures_and_returns_false_on_non_connection_error(self):
         logger = structlog.get_logger()
         cursor = MagicMock()
-        cursor.execute.side_effect = psycopg.errors.UndefinedColumn('column "id" does not exist')
+        cursor.execute.side_effect = psycopg.errors.InvalidTextRepresentation("invalid input syntax for type uuid")
         with patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
         ) as mock_capture:
@@ -9204,7 +9602,18 @@ class TestGetTable:
             assert set_timeout_idx < first_probe_idx < info_schema_idx
 
     @pytest.mark.django_db
-    def test_dropped_connection_on_statement_timeout_reraises_without_rollback(self):
+    @pytest.mark.parametrize(
+        "drop_error",
+        [
+            psycopg.OperationalError("server closed the connection unexpectedly"),
+            psycopg.OperationalError("connection socket closed"),
+            psycopg.OperationalError(
+                "odyssey: c0a1b2c3d4e5f: too many active clients for user (pool_size for user "
+                "reader.analytics reached 15)"
+            ),
+        ],
+    )
+    def test_dropped_connection_on_statement_timeout_reraises_without_rollback(self, drop_error):
         # Before the fix, any `psycopg.Error` on the protective `SET statement_timeout` triggered a
         # blind `cursor.connection.rollback()`. When the error meant the connection itself was
         # dropped, rolling back a dead socket raised a fresh, misleading "the connection is lost"
@@ -9212,7 +9621,6 @@ class TestGetTable:
         # (mirrors the same fix already applied to `_schemas_from_conn`).
         logger = structlog.get_logger()
         cursor = mock.MagicMock()
-        drop_error = psycopg.OperationalError("server closed the connection unexpectedly")
         cursor.execute.side_effect = drop_error
 
         with pytest.raises(psycopg.OperationalError) as exc_info:
@@ -10524,6 +10932,43 @@ class TestRlsActiveFromConnErrorHandling:
         assert result == {}
         capture_mock.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "error,transaction_status",
+        [
+            (
+                psycopg.OperationalError("sending query failed: another command is already in progress"),
+                psycopg.pq.TransactionStatus.INTRANS,
+            ),
+            (psycopg.OperationalError("sending query failed"), psycopg.pq.TransactionStatus.ACTIVE),
+        ],
+    )
+    def test_busy_connection_is_not_captured(self, error, transaction_status):
+        # An earlier probe on the shared connection, interrupted mid-query, can leave libpq busy, so
+        # our first statement can't be sent. That's a downstream symptom, not a bug in this lookup.
+        conn = self._conn_raising(error)
+        conn.pgconn.transaction_status = transaction_status
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
+        ) as capture_mock:
+            result = _rls_active_from_conn(cast(Any, conn), "public", ["t"])
+        assert result == {}
+        capture_mock.assert_not_called()
+
+    def test_wire_compatible_failed_transaction_error_is_not_captured(self):
+        # Same downstream-aborted-transaction symptom as test_failed_sql_transaction_is_not_captured,
+        # but surfaced by a Postgres-wire-compatible engine through a generic error class instead of
+        # InFailedSqlTransaction (observed as InternalError with this message). Must degrade quietly
+        # too, not just the native-Postgres exception type.
+        conn = self._conn_raising(
+            psycopg.errors.InternalError("TransactionContext Error: Current transaction is aborted (please ROLLBACK)")
+        )
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
+        ) as capture_mock:
+            result = _rls_active_from_conn(cast(Any, conn), "public", ["t"])
+        assert result == {}
+        capture_mock.assert_not_called()
+
     @pytest.mark.parametrize("attr", ["closed", "broken"])
     def test_dropped_connection_is_not_captured(self, attr):
         # The shared connection can be dropped by an earlier best-effort probe or a transient blip
@@ -10721,7 +11166,7 @@ class TestGetRowsInitialReadDropRetry:
         with (
             patch(f"{module}.time.sleep"),
             patch(f"{module}.psycopg.connect", side_effect=connect_side_effect) as connect_mock,
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(batches=[], drop_on_execute=False)),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(batches=[], drop_on_execute=False)),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -10870,7 +11315,7 @@ class TestGetRowsInitialReadLockTimeoutRetry:
         with (
             patch(f"{module}.time.sleep"),
             patch(f"{module}.psycopg.connect", side_effect=connect_side_effect) as connect_mock,
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(batches=[], state={"declare_locks_left": 0})),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(batches=[], state={"declare_locks_left": 0})),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -11031,7 +11476,7 @@ class TestPartitionIterationConnectRetry:
         with (
             patch(f"{module}.psycopg.connect", side_effect=connect_side_effect) as connect_mock,
             patch(
-                f"{module}.psycopg.Cursor",
+                f"{module}.UserServerCursor",
                 side_effect=lambda _conn: TestPartitionIterationConnectRetry._BenignSetupCursor(),
             ),
             patch(f"{module}._get_table", return_value=fake_table),
@@ -11197,7 +11642,7 @@ class TestFetchPageCap:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=self._Connection(rows, fetch_sizes)),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(named=False, rows=[], fetch_sizes=[])),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(named=False, rows=[], fetch_sizes=[])),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),

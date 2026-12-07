@@ -6,6 +6,7 @@ import {
     SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-node'
 
+import { DependencyWaits } from './dependency-wait'
 import { LazyLoader } from './lazy-loader'
 import { delay } from './utils'
 
@@ -83,6 +84,28 @@ describe('LazyLoader', () => {
             const result2 = await lazyLoader.get('key1')
             expect(result2).toBe('value1')
             expect(loader).toHaveBeenCalledTimes(1)
+        })
+
+        it('counts a lookup that waits on the reload of a value past its refresh age as a dependency wait', async () => {
+            loader.mockResolvedValueOnce({ key1: 'value1' })
+            await lazyLoader.get('key1')
+            jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 6)
+            let reloadStarted: () => void = () => {}
+            const started = new Promise<void>((resolve) => (reloadStarted = resolve))
+            let finishReload: (values: Record<string, string>) => void = () => {}
+            loader.mockImplementationOnce(() => {
+                reloadStarted()
+                return new Promise((resolve) => (finishReload = resolve))
+            })
+            const waits = new DependencyWaits()
+
+            const lookup = waits.run(() => lazyLoader.get('key1'))
+            await started
+            expect(waits.isWaiting()).toBe(true)
+
+            finishReload({ key1: 'value2' })
+            await expect(lookup).resolves.toBe('value2')
+            expect(waits.isWaiting()).toBe(false)
         })
 
         it('handles null values', async () => {
@@ -259,6 +282,88 @@ describe('LazyLoader', () => {
 
             await lazyLoader.get('key1')
             expect(loader).toHaveBeenCalledTimes(2)
+        })
+
+        it('drops expired entries from memory on the next lookup', async () => {
+            loader.mockResolvedValueOnce({ key1: 'value1', key2: 'value2' }).mockResolvedValueOnce({ key3: 'value3' })
+            await lazyLoader.getMany(['key1', 'key2'])
+
+            jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 6)
+            await lazyLoader.get('key3')
+
+            expect(lazyLoader.getCache()).toEqual({ key3: 'value3' })
+            expect(lazyLoader['cacheSize']).toBe(1)
+        })
+
+        describe('a lookup still waiting when another lookup drops expired entries', () => {
+            const setupSlowLoader = (): {
+                lazy: LazyLoader<string>
+                loaderCalledWith: (key: string) => Promise<void>
+                release: (key: string, values: Record<string, string>) => Promise<void>
+            } => {
+                const resolvers = new Map<string, (values: Record<string, string>) => void>()
+                const waiters = new Map<string, () => void>()
+                const lazy = new LazyLoader<string>({
+                    name: 'test',
+                    loader: (keys) =>
+                        new Promise((resolve) => {
+                            for (const key of keys) {
+                                resolvers.set(key, resolve)
+                                waiters.get(key)?.()
+                            }
+                        }),
+                    refreshAgeMs: 30_000,
+                    refreshJitterMs: 0,
+                    bufferMs: 0,
+                })
+                const loaderCalledWith = (key: string): Promise<void> =>
+                    resolvers.has(key) ? Promise.resolve() : new Promise((resolve) => waiters.set(key, resolve))
+                const release = async (key: string, values: Record<string, string>): Promise<void> => {
+                    await loaderCalledWith(key)
+                    resolvers.get(key)!(values)
+                }
+                return { lazy, loaderCalledWith, release }
+            }
+
+            const dropExpiredEntries = async (
+                lazy: LazyLoader<string>,
+                release: (key: string, values: Record<string, string>) => Promise<void>
+            ): Promise<void> => {
+                jest.spyOn(Date, 'now').mockReturnValue(start + 40_000)
+                const lookup = lazy.get('other')
+                await release('other', { other: 'OTHER' })
+                await lookup
+            }
+
+            it('keeps a value it already had from the cache', async () => {
+                const { lazy, loaderCalledWith, release } = setupSlowLoader()
+                const first = lazy.get('a')
+                await release('a', { a: 'A' })
+                await first
+
+                jest.spyOn(Date, 'now').mockReturnValue(start + 29_000)
+                const both = lazy.getMany(['a', 'b'])
+                await loaderCalledWith('b')
+                await dropExpiredEntries(lazy, release)
+                await release('b', { b: 'B' })
+
+                expect({ ...(await both) }).toEqual({ a: 'A', b: 'B' })
+            })
+
+            it('keeps a value that finished loading before its other keys', async () => {
+                const { lazy, loaderCalledWith, release } = setupSlowLoader()
+                const first = lazy.get('a')
+                await loaderCalledWith('a')
+                const both = lazy.getMany(['a', 'b'])
+                await loaderCalledWith('b')
+
+                await release('a', { a: 'A' })
+                await first
+                await dropExpiredEntries(lazy, release)
+                await release('b', { b: 'B' })
+
+                expect({ ...(await both) }).toEqual({ a: 'A', b: 'B' })
+            })
         })
 
         it('respects custom refreshAge', async () => {
@@ -525,9 +630,9 @@ describe('LazyLoader', () => {
             loader.mockResolvedValueOnce({ key1: 'value1', key2: 'value2', key3: 'value3' })
             await customLoader.getMany(['key1', 'key2', 'key3'])
 
-            // Reloading an expired key replaces its entry rather than adding one, so the cache is
-            // still at maxSize and nothing live gets evicted.
-            jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 6)
+            // Reloading a key replaces its entry rather than adding one, so the cache is still at
+            // maxSize and nothing live gets evicted.
+            customLoader.markForRefresh('key1')
             loader.mockResolvedValueOnce({ key1: 'value1-refreshed' })
             await customLoader.get('key1')
 

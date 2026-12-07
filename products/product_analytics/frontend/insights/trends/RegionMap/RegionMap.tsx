@@ -4,21 +4,21 @@ import { useActions, useValues } from 'kea'
 import React, { useEffect, useRef } from 'react'
 import { ComposableMap, Geographies, Geography } from 'react-simple-maps'
 
+import { formatAggregationAxisValue } from 'lib/insights/aggregationAxisFormat'
 import { gradateColor } from 'lib/utils/colors'
 import { COUNTRY_CODE_TO_LONG_NAME, countryCodeToFlag } from 'lib/utils/country'
-import { formatAggregationAxisValue } from 'scenes/insights/aggregationAxisFormat'
 import { insightLogic } from 'scenes/insights/insightLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { openPersonsModal } from 'scenes/trends/persons-modal/PersonsModal'
 
 import { groupsModel } from '~/models/groupsModel'
-import { NodeKind } from '~/queries/schema/schema-general'
 import { QueryContext } from '~/queries/types'
 import { ChartParams, TrendResult } from '~/types'
 
 import { InsightTooltip } from 'products/product_analytics/frontend/insights/shared/InsightTooltip/InsightTooltip'
 import { SeriesDatum } from 'products/product_analytics/frontend/insights/shared/InsightTooltip/insightTooltipUtils'
 import { useInsightTooltip } from 'products/product_analytics/frontend/insights/shared/InsightTooltip/useInsightTooltip'
+import { datasetToActorsQuery } from 'products/product_analytics/frontend/insights/trends/viz/datasetToActorsQuery'
 
 import { regionMapLogic } from './regionMapLogic'
 
@@ -201,11 +201,10 @@ const RegionMapContent = React.memo(
                                                   ? () => {
                                                         openPersonsModal({
                                                             title: regionSeries.label,
-                                                            query: {
-                                                                kind: NodeKind.InsightActorsQuery,
-                                                                source: querySource!,
-                                                                includeRecordings: true,
-                                                            },
+                                                            query: datasetToActorsQuery({
+                                                                query: querySource!,
+                                                                dataset: regionSeries,
+                                                            }),
                                                             additionalSelect: {
                                                                 value_at_data_point: 'event_count',
                                                                 matched_recordings: 'matched_recordings',

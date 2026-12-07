@@ -36,6 +36,7 @@ from posthog.hogql.database.schema.duckdb_table_functions import is_dangerous_ta
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
+from posthog.psycopg_helpers import UserServerCursor
 
 from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
@@ -302,12 +303,20 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # network blip mid-handshake — and recovers on reconnect. Never the unsupported-SSL signal,
     # which is the distinct "server does not support SSL" message.
     "ssl syscall error",
+    # The plain-TCP form of the same socket-level drop: libpq reports a reset while it opens the
+    # connection as "connection to server at ... failed: Connection reset by peer". A pooler,
+    # firewall or load balancer that resets one connection lets the next one through. The retry is
+    # bounded, so a firewall that resets every connection still fails once the attempts run out.
+    "connection reset by peer",
     "no connection to the server",
     "terminating connection due to",
     # psycopg's own message when libpq finds the socket already gone (PGconn.socket
     # raises this from inside a wait, e.g. the commit at the end of get_connection).
     # Same transient dead-socket class as the libpq drops above — recover by reconnecting.
     "the connection is lost",
+    # A pooler (seen with Odyssey) reports that its socket to us is already closed. This is the
+    # same transient dead-socket class as "the connection is lost", so recover by reconnecting.
+    "connection socket closed",
     # Supabase's Supavisor pooler reports a transient failure to reach the upstream backend (TCP
     # timeout while the backend is briefly unreachable — failover, idle cull, restart) as a
     # ConnectionFailure (SQLSTATE 08006, an OperationalError) carrying the Erlang-tuple reason
@@ -328,6 +337,13 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # class as :etimedout and :econnrefused (pooler couldn't hand us a backend connection; recovers
     # once the pool has capacity or the backend reconnects), so recover by reconnecting.
     "{:error, :timeout}",
+    # The bare-atom sibling of "{:error, :timeout}": on some Supavisor versions the same pool
+    # checkout/backend-connect timeout is reported with the reason atom alone, not wrapped in the
+    # `{:error, ...}` tuple — "Failed to connect to database: :timeout" rather than "Failed to
+    # connect to database: {:error, :timeout}". Same transient pooler-timeout class, so recover the
+    # same way. Match the fuller phrase, not the bare ":timeout" atom, which alone is too generic
+    # and would match unrelated messages that happen to mention a timeout.
+    "failed to connect to database: :timeout",
     # Neon's proxy reports a compute that didn't finish waking from scale-to-zero before the
     # auth handshake deadline as a ConnectionFailure (SQLSTATE 08006, an OperationalError):
     # "Failed to connect to database: authentication did not complete within <n>ms". The wake is
@@ -388,6 +404,22 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # Supavisor's ECHECKOUT* above — a slot frees the moment another transaction returns its backend —
     # so a fresh reconnect recovers.
     "query_wait_timeout",
+    # PgBouncer's own `idle_transaction_timeout` setting: it disconnects a client that leaves a
+    # transaction open (idle) for longer than the configured limit, which is exactly what our
+    # server-cursor reads do between fetches during a slow delta-merge. Same bare, SQLSTATE-less
+    # error-packet shape as `query_wait_timeout` above, so psycopg surfaces it as ProtocolViolation
+    # rather than the `IdleInTransactionSessionTimeout` Postgres itself raises for the equivalent
+    # server-side `idle_in_transaction_session_timeout` (already matched by type above) — same
+    # transient class, just culled by the pooler instead of the server. A fresh reconnect recovers.
+    "idle transaction timeout",
+    # PgBouncer's own `client_idle_timeout` setting: it disconnects a client that is not inside a
+    # transaction and has gone longer than the configured limit without a statement in flight —
+    # exactly what the offset-chunking fallback's autocommit connection does between pages while
+    # the destination's slow delta-merge runs between yields. Same bare, SQLSTATE-less error-packet
+    # shape as `query_wait_timeout` and `idle transaction timeout` above, so psycopg surfaces it as
+    # ProtocolViolation rather than OperationalError; same transient class, so a fresh reconnect
+    # recovers.
+    "client_idle_timeout",
     # psycopg's own message when `PQconnectStart` reports the connection BAD before the handshake
     # ever begins and libpq has no server-reported error text to attach (see
     # `psycopg.generators._connect` / `psycopg.pq.misc._clean_error_message`). Unlike every other
@@ -408,6 +440,39 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # fresh reconnect recovers once the backend is reachable again. Match the stable phrase and
     # exclude the volatile upstream ip:port.
     "failed to connect to upstream",
+    # The twin of "authentication did not complete within" above for a Neon compute that's still
+    # mid-wake when the proxy gives up on it: "ERROR:  The endpoint is taking longer than expected
+    # to become active. Please wait a moment and try again." — Neon's own message explicitly asks
+    # for a retry. With sslmode=prefer (require_ssl off), this failed SSL attempt makes libpq fall
+    # back to a second, unencrypted one, which Neon separately refuses ("connection is insecure
+    # (try using `sslmode=require`)") — a second line appended to the same message, so matching this
+    # substring alone still classifies the whole thing. Same transient wake class as the other Neon
+    # entries here; a fresh connect after a short backoff succeeds once the compute finishes waking.
+    "taking longer than expected to become active",
+    # A Neon-style proxy refuses a connect with "FATAL:  no primary available for branch <branch-id>"
+    # when the branch's compute endpoint has no primary assigned yet — observed moments after the
+    # same branch dropped a connection with "failed to connect to upstream" and an SSL EOF, i.e.
+    # during a brief compute failover/promotion window, not a customer-facing restriction like the
+    # permanent "branch is hibernated" / "connection not allowed for branch" entries in
+    # `get_non_retryable_errors`. A fresh connect after backoff succeeds once Neon finishes assigning
+    # a primary. Match the stable phrase and exclude the volatile branch id.
+    "no primary available for branch",
+    # PlanetScale Postgres (psdb.cloud) refuses a connect with "FATAL:  no running members
+    # available for branch <branch-id>" when the branch currently has no Postgres member
+    # running to serve it — the same failover/scaling-window shape as Neon's "no primary
+    # available for branch" above, worded by a different provider. A fresh connect after
+    # backoff succeeds once the provider brings a member back up. Match the stable phrase
+    # and exclude the volatile branch id.
+    "no running members available for branch",
+    # A bare TCP RST, at connect time ("... failed: Connection reset by peer") or mid-stream
+    # ("could not receive data from server: Connection reset by peer"). Unlike libpq's bare
+    # "Connection refused" (nothing listening) or "Connection timed out" (no response at all) —
+    # both permanent wrong-host/port or firewall conditions that stay non-retryable, see source.py
+    # — a reset means something on the path actively killed an otherwise-reachable connection: a
+    # stateful firewall or load balancer idle-culling it, a backend's listen queue momentarily
+    # full, or the server restarting mid-handshake. Same transient class as the other drops above;
+    # a fresh connect recovers once whatever reset the connection clears.
+    "connection reset by peer",
 )
 
 # Supavisor (Supabase's connection pooler) doesn't surface a dropped upstream connection with a
@@ -437,6 +502,11 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
 # "(authenticated)" wrapper would be too broad: a non-:closed "Internal error (authenticated): ..."
 # could be a permanent pooler/protocol failure that should surface immediately, not be retried.
 #
+# ":einval" is the same shape with a different Erlang reason: gen_tcp returns it (POSIX EINVAL,
+# "invalid argument") when a socket operation is attempted on a connection the port has already
+# torn down — the same dead-backend-socket condition as ":closed", just raised on whichever side of
+# the race loses after the peer closes. A fresh reconnect recovers the same way.
+#
 # Neon's own compute-side WAL relay ("walsender") surfaces the same generic XX000 InternalError_
 # when it loses connectivity to a safekeeper — the storage-tier peer that actually holds the WAL,
 # since a Neon compute doesn't keep it locally: "[walsender] Failed to read WAL (...): failed to
@@ -449,6 +519,7 @@ _POOLER_CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     "echeckoutretries",
     "echeckouttimeout",
     "internal error (authenticated): :closed",
+    "internal error (authenticated): :einval",
     "failed to connect to safekeeper",
 )
 
@@ -462,21 +533,28 @@ _POOLER_CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
 # <n>"). Supavisor also has an instance-wide sibling: when the pooler's total client-facing
 # connection count (across every tenant it serves, not just this one) hits its own configured cap,
 # it refuses new connects with "FATAL:  (EMAXCONN) max client connections reached, limit: <n>" — the
-# same transient capacity class, since a slot frees the moment any tenant's connection closes. All of
-# these are transient capacity conditions on the customer's database or pooler — a slot frees the
-# moment another connection closes (or a session ends) — so a fresh connect after a short backoff
-# usually succeeds. Retried in-process on the read/sync connect path (see
+# same transient capacity class, since a slot frees the moment any tenant's connection closes.
+# PgBouncer-style poolers (Supavisor included — it mimics PgBouncer's wire errors in places) report
+# the same instance-wide cap with a different literal: "FATAL:  no more connections allowed
+# (max_client_conn)". All of these are transient capacity conditions on the customer's database or
+# pooler — a slot frees the moment another connection closes (or a session ends) — so a fresh connect
+# after a short backoff usually succeeds. Retried in-process on the read/sync connect path (see
 # `_is_dropped_or_connect_timeout` / `_connect_with_dropped_retry`); kept retryable and intentionally
 # NOT added to `get_non_retryable_errors` (see source.py). The Supavisor matches are on the stable
 # "max clients reached in session mode" / "max client connections reached" phrases, excluding the
 # volatile pool_size/limit numbers and the "(EMAXCONNSESSION)" / "(EMAXCONN)" codes (mirrors the
-# `PostgresErrors` validation mapping in source.py).
+# `PostgresErrors` validation mapping in source.py). The PgBouncer-style match is the whole stable
+# phrase, which carries no volatile part.
 _CONNECTION_LIMIT_ERROR_SUBSTRINGS = (
     "sorry, too many clients already",
     "remaining connection slots are reserved",
     "too many connections for role",
     "max clients reached in session mode",
     "max client connections reached",
+    "no more connections allowed (max_client_conn)",
+    # Odyssey's per-user pool limit: "too many active clients for user (pool_size for user <u>
+    # reached <n>)". Match the stable phrase and leave out the volatile user and pool_size number.
+    "too many active clients for user",
 )
 
 # Exception types that can carry a connection-dropped error. ProtocolViolation is
@@ -826,6 +904,12 @@ def _statement_timeout_as_non_retryable(
     )
 
 
+_FULL_TABLE_TIMEOUT_ERROR = (
+    "Reading this table hit your database's statement timeout before it finished. Switch the "
+    "table to incremental replication in its sync settings so each run reads less."
+)
+
+
 def _full_table_timeout_error() -> Exception:
     """Build the timeout error for a full-table read cancelled by the statement_timeout.
 
@@ -833,12 +917,11 @@ def _full_table_timeout_error() -> Exception:
     to propagate psycopg's raw "canceling statement due to statement timeout" — driver text that
     names neither the table nor anything the customer can change. This stays a plain retryable
     Exception, matching no key in `get_non_retryable_errors`: a full-table read restarts from
-    scratch, so unlike an incremental read it can still finish on a later attempt.
+    scratch, so unlike an incremental read it can still finish on a later attempt. The source lists
+    the text in `get_retryable_errors`, because the timeout is the customer's own setting and not
+    a PostHog defect to report on every attempt.
     """
-    return Exception(
-        "Reading this table hit your database's statement timeout before it finished. Switch the "
-        "table to incremental replication in its sync settings so each run reads less."
-    )
+    return Exception(_FULL_TABLE_TIMEOUT_ERROR)
 
 
 def _keyset_page_timeout_error(keyset_primary_keys: list[str]) -> Exception:
@@ -1025,6 +1108,9 @@ def _open_connection(
             source_type=_HOST_CHECK_SOURCE_TYPE,
         )
     )
+    # The source database is user-controlled, so its cursors refuse binary-format results. A caller
+    # that passes `cursor_factory=None` asks for the default cursor, which must be the guarded one.
+    connect_kwargs["cursor_factory"] = connect_kwargs.get("cursor_factory") or UserServerCursor
     try:
         return psycopg.connect(**connect_kwargs)
     except psycopg.OperationalError as e:
@@ -1497,6 +1583,33 @@ def _is_pooler_login_cooldown_error(error: BaseException) -> bool:
     return "server login has been failing" in message and "server_login_retry" in message
 
 
+def _is_failed_transaction_error(error: BaseException) -> bool:
+    """True when `error` says the current transaction is already aborted and needs a rollback.
+
+    Real Postgres raises `InFailedSqlTransaction` (SQLSTATE 25P02) for this. A Postgres-wire-
+    compatible engine can surface the same downstream-aborted-transaction symptom through a
+    generic error class instead — observed as `InternalError` with "TransactionContext Error:
+    Current transaction is aborted (please ROLLBACK)" — so match on message too, mirroring
+    `_is_pooler_login_cooldown_error`.
+    """
+    if isinstance(error, psycopg.errors.InFailedSqlTransaction):
+        return True
+    return "transaction is aborted" in str(error).lower()
+
+
+def _is_connection_busy_error(connection: psycopg.Connection, error: BaseException) -> bool:
+    """True when the shared connection still runs an earlier command, so ours can't be sent.
+
+    An earlier best-effort probe on the same connection (PK or index discovery) can be interrupted
+    mid-query and leave libpq busy. Our next statement then fails client-side with
+    `OperationalError: another command is already in progress` as a downstream symptom.
+    """
+    if "another command is already in progress" in str(error).lower():
+        return True
+    pgconn = getattr(connection, "pgconn", None)
+    return getattr(pgconn, "transaction_status", None) == psycopg.pq.TransactionStatus.ACTIVE
+
+
 def _is_activity_cancelled(error: BaseException) -> bool:
     """True when `error` is Temporal cancelling the activity, not a genuine query failure.
 
@@ -1598,17 +1711,20 @@ def _rls_active_from_conn(
         # A hot-standby recovery conflict (`_is_recovery_conflict_error`) cancelling this catalog
         # query is the same transient condition `get_rows` already retries on the main read path —
         # this lookup just has no retry loop of its own, so degrade quietly instead of capturing it.
+        # An earlier probe interrupted mid-query can leave the shared connection busy, which is
+        # the same downstream-symptom shape (`_is_connection_busy_error`).
         # Still capture genuinely unexpected failures.
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_failed_transaction_error(e)
             and not _is_unsupported_function_error(e, "row_security_active")
             and not _is_unsupported_statement_timeout_error(e)
             and not _is_statement_timeout_error(e)
             and not _is_pooler_login_cooldown_error(e)
             and not _is_activity_cancelled(e)
             and not _is_recovery_conflict_error(e)
+            and not _is_connection_busy_error(connection, e)
         ):
             capture_exception(e)
         return {}
@@ -1668,7 +1784,7 @@ def _xmin_capable_tables_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_failed_transaction_error(e)
             and not _is_unsupported_statement_timeout_error(e)
         ):
             structlog.get_logger().warning("Failed to detect xmin-capable tables for Postgres schemas", exc_info=e)
@@ -2895,12 +3011,13 @@ def _get_primary_keys(
         cursor.execute(child_partition_pk_query)
         child_pk_rows = cursor.fetchall()
     except Exception as e:
-        # A transient connection drop here means the fallback never ran — swallowing it would
-        # capture noise and wrongly report "no primary key" off a dead cursor. Re-raise so the
-        # setup retry loop reconnects (mirrors the unwrapped primary query above and the
-        # duplicate-PK probe). Genuine query-incompatibility errors (e.g. an engine that can't
-        # bind this pg_catalog query) still degrade to best-effort.
-        if _is_connection_dropped_error(e):
+        # A transient connection drop or hot-standby recovery conflict here means the fallback
+        # never ran — swallowing it would capture noise and wrongly report "no primary key" off a
+        # dead or conflicted cursor. Re-raise so the setup retry loop reconnects (mirrors the
+        # unwrapped primary query above and the duplicate-PK probe, and the setup loop's own
+        # recovery-conflict handler a few frames up). Genuine query-incompatibility errors (e.g. an
+        # engine that can't bind this pg_catalog query) still degrade to best-effort.
+        if _is_connection_dropped_error(e) or _is_recovery_conflict_error(e):
             raise
         capture_exception(e)
         logger.warning(f"Child-partition fallback query failed for {table_name}: {e}")
@@ -2969,6 +3086,13 @@ def _has_duplicate_primary_keys(
         # negative and double the error-tracking noise. Propagate so it surfaces once, through
         # the same non-retryable classification (where the message names an access denial) as the
         # extraction failure; a transient custom raise stays retryable either way.
+        raise
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        # SQLSTATE 42P01 / 42703: the table or the assumed `id` column is gone. This is common with a
+        # postgres_fdw foreign table whose remote table or view changed, because the foreign table
+        # definition still lists the old columns. The read that follows selects the same table and
+        # columns, so it fails on the same error, which `get_non_retryable_errors` classifies through
+        # its "does not exist" key. Swallowing it here would only add error-tracking noise.
         raise
     except psycopg.OperationalError:
         # A connection-level failure here (e.g. a foreign-data-wrapper server refusing a new
@@ -4219,7 +4343,7 @@ def postgres_source(
         with _tunnel_with_handshake_translation(tunnel) as (host, port):
             cursor_factory = psycopg.ServerCursor if not using_read_replica and not is_duckdb else None
 
-            def get_connection():
+            def get_connection() -> psycopg.Connection:
                 try:
                     connection = _open_connection(
                         team_id=team_id,
@@ -4285,7 +4409,7 @@ def postgres_source(
                     # ServerCursor and requires a `name` arg, breaking an unnamed cursor()).
                     with (
                         client_side_deadline(connection, STREAM_SESSION_SETUP_CLIENT_DEADLINE_SECONDS),
-                        psycopg.Cursor(connection) as setup_cursor,
+                        UserServerCursor(connection) as setup_cursor,
                     ):
                         setup_cursor.execute(sql.SQL("SET DateStyle TO 'ISO, MDY'"))
                         setup_cursor.execute(
@@ -4327,7 +4451,7 @@ def postgres_source(
                         # name, so take an unnamed client cursor directly.
                         with (
                             client_side_deadline(probe_connection, STREAM_STATEMENT_CLIENT_DEADLINE_SECONDS),
-                            psycopg.Cursor(probe_connection) as probe_cursor,
+                            UserServerCursor(probe_connection) as probe_cursor,
                         ):
                             fresh_table = _get_table(probe_cursor, schema, table_name, logger)
                 except Exception as e:
@@ -4473,7 +4597,7 @@ def postgres_source(
                             # raise "ServerCursor.__init__() missing 1 required positional
                             # argument: 'name'". This LIMIT/OFFSET fetchall path wants an
                             # unnamed client cursor.
-                            with psycopg.Cursor(connection) as cursor:
+                            with UserServerCursor(connection) as cursor:
                                 query_with_limit_sql = build_page_query(min(requested_rows, page_limit))
                                 logger.debug(f"Postgres query: {query_with_limit_sql}")
                                 # Check the first page that actually seeks. Page 1 carries no `key >`

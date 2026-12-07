@@ -19,24 +19,51 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
 
 from unittest.mock import patch
 
+import grpc
+from personhog.lifecycle.v1 import lifecycle_pb2
 from personhog.types.v1 import cohort_pb2, feature_flag_pb2, group_pb2, person_pb2
 
+from posthog.dataclasses import frozen
 from posthog.models.person.missing_person import uuidFromDistinctId
+from posthog.personhog_client.interceptor import SEMANTIC_REFUSAL_METADATA_KEY
 from posthog.utils import is_anonymous_id
 
 
-@dataclass
+@frozen(kw_only=False)
 class _Call:
     method: str
     request: Any
     response: Any = None
+    # The per-call deadline the caller passed, for the lifecycle sagas; None means the channel default.
+    timeout: float | None = None
+
+
+class _FakeRpcError(grpc.RpcError):
+    """A failed call the way grpcio raises one: status, details and trailing metadata are methods."""
+
+    def __init__(
+        self, code: grpc.StatusCode, details: str, trailing_metadata: Sequence[tuple[str, str | bytes]] = ()
+    ) -> None:
+        super().__init__(details)
+        self._code = code
+        self._details = details
+        self._trailing_metadata = trailing_metadata
+
+    def code(self) -> grpc.StatusCode:
+        return self._code
+
+    def details(self) -> str:
+        return self._details
+
+    def trailing_metadata(self) -> Sequence[tuple[str, str | bytes]]:
+        return self._trailing_metadata
 
 
 def _order_identified_first(
@@ -56,6 +83,31 @@ VERSION_RPC_MAX_KEYS = 250
 # The replica's cap on distinct ids across all persons in one restore request.
 RESTORE_MAX_DISTINCT_IDS = 1000
 
+# The identity server's cap on person ids per lifecycle DeletePersons request.
+LIFECYCLE_DELETE_MAX_PERSON_IDS = 250
+
+# The replica's cap on person ids per InsertCohortMembers or DeleteCohortMembersByPersonIds request.
+COHORT_MEMBERS_MAX_PERSON_IDS = 10_000
+
+# team_id is narrowed to i32 server-side.
+_MAX_TEAM_ID = 2**31 - 1
+
+
+class _FakeLifecycleClient:
+    """The fake's ``lifecycle`` namespace; the saga state lives on the fake itself."""
+
+    def __init__(self, fake: FakePersonHogClient) -> None:
+        self._fake = fake
+
+    @property
+    def configured(self) -> bool:
+        return True
+
+    def delete_persons(
+        self, request: lifecycle_pb2.DeletePersonsRequest, timeout: float | None = None
+    ) -> lifecycle_pb2.DeletePersonsResponse:
+        return self._fake._lifecycle_delete_persons(request, timeout)
+
 
 class FakePersonHogClient:
     """In-memory fake that implements the same interface as PersonHogClient.
@@ -66,6 +118,7 @@ class FakePersonHogClient:
 
     def __init__(self) -> None:
         self.calls: list[_Call] = []
+        self.lifecycle = _FakeLifecycleClient(self)
 
         # keyed by (team_id, person_id)
         self._persons_by_id: dict[tuple[int, int], person_pb2.Person] = {}
@@ -77,11 +130,17 @@ class FakePersonHogClient:
         self._distinct_ids: dict[tuple[int, int], list[person_pb2.DistinctIdWithVersion]] = {}
         # keyed by (team_id, distinct_id): mappings tombstoned alongside their person
         self._tombstoned_distinct_ids: set[tuple[int, str]] = set()
-        self.tombstone_queue: dict[tuple[int, str], int] = {}
-        self.tombstone_queued_at_ms: dict[tuple[int, str], int] = {}
         # Mirrors the replica's TOMBSTONED_DELETE_MAX_ROWS clamp. The fake tracks distinct ids
         # only, so the row budget counts them alone.
         self.tombstoned_delete_max_rows = 5000
+
+        # by op_id: the frozen request (team, person ids as sent) and the recorded response
+        self._lifecycle_ops: dict[str, tuple[int, tuple[int, ...], lifecycle_pb2.DeletePersonsResponse]] = {}
+        # (team_id, person_id) held by another live lifecycle op
+        self._lifecycle_marks: set[tuple[int, int]] = set()
+        self._lifecycle_versionless: set[tuple[int, int]] = set()
+        # (team_id, person_id) -> version the leader raised the person to, not yet in the stored row
+        self._unwritten_raises: dict[tuple[int, int], int] = {}
 
         # keyed by project_id -> list of GroupTypeMapping
         self._group_type_mappings_by_project: dict[int, list[group_pb2.GroupTypeMapping]] = {}
@@ -138,6 +197,12 @@ class FakePersonHogClient:
         if uuid:
             self._persons_by_uuid[(team_id, uuid)] = person
         for did in distinct_ids or []:
+            previous = self._persons_by_distinct_id.get((team_id, did))
+            if previous is not None and previous.id != person_id:
+                # The replica keeps one row per distinct id, so the previous owner no longer lists it.
+                self._distinct_ids[(team_id, previous.id)] = [
+                    d for d in self._distinct_ids.get((team_id, previous.id), []) if d.distinct_id != did
+                ]
             self._persons_by_distinct_id[(team_id, did)] = person
             # A re-added mapping is live again, as a revival upsert makes it in the replica.
             self._tombstoned_distinct_ids.discard((team_id, did))
@@ -201,6 +266,17 @@ class FakePersonHogClient:
         )
         self._groups[(team_id, group_type_index, group_key)] = group
         return group
+
+    def hold_lifecycle_mark(self, *, team_id: int, person_id: int) -> None:
+        """Make a person look held by another live lifecycle op, so a delete reports SKIPPED_CONFLICT."""
+        self._lifecycle_marks.add((team_id, person_id))
+
+    def release_lifecycle_mark(self, *, team_id: int, person_id: int) -> None:
+        self._lifecycle_marks.discard((team_id, person_id))
+
+    def omit_lifecycle_person_version(self, *, team_id: int, person_id: int) -> None:
+        """Answer a delete of this person like an op recorded by a build that stored no tombstone version."""
+        self._lifecycle_versionless.add((team_id, person_id))
 
     def add_cohort_membership(self, *, person_id: int, cohort_id: int, is_member: bool = True) -> None:
         self._cohort_memberships.setdefault(person_id, []).append(
@@ -292,7 +368,7 @@ class FakePersonHogClient:
         self, request: person_pb2.GetDistinctIdsForPersonRequest
     ) -> person_pb2.GetDistinctIdsForPersonResponse:
         self.calls.append(_Call("get_distinct_ids_for_person", request))
-        dids = list(self._distinct_ids.get((request.team_id, request.person_id), []))
+        dids = self._live_distinct_ids(request.team_id, request.person_id)
         limit = request.limit if request.HasField("limit") and request.limit > 0 else None
         has_cursor = request.HasField("cursor_id")
         cursor_id = request.cursor_id if has_cursor else None
@@ -319,6 +395,14 @@ class FakePersonHogClient:
             next_cursor_id=next_cursor_id,
         )
 
+    def _live_distinct_ids(self, team_id: int, person_id: int) -> list[person_pb2.DistinctIdWithVersion]:
+        # The replica reads only rows with is_deleted = false, so a tombstoned mapping is never listed.
+        return [
+            d
+            for d in self._distinct_ids.get((team_id, person_id), [])
+            if (team_id, d.distinct_id) not in self._tombstoned_distinct_ids
+        ]
+
     def get_distinct_ids_for_persons(
         self, request: person_pb2.GetDistinctIdsForPersonsRequest
     ) -> person_pb2.GetDistinctIdsForPersonsResponse:
@@ -328,7 +412,7 @@ class FakePersonHogClient:
         )
         results = []
         for pid in request.person_ids:
-            dids = self._distinct_ids.get((request.team_id, pid), [])
+            dids = self._live_distinct_ids(request.team_id, pid)
             if limit is not None:
                 dids = _order_identified_first(dids)[:limit]
             results.append(person_pb2.PersonDistinctIds(person_id=pid, distinct_ids=dids))
@@ -350,16 +434,20 @@ class FakePersonHogClient:
         count = sum(1 for (cid, _) in self._cohort_members if cid in cohort_ids_set)
         return cohort_pb2.CountCohortMembersResponse(count=count)
 
+    def _remove_cohort_member(self, cohort_id: int, person_id: int) -> bool:
+        key = (cohort_id, person_id)
+        if key not in self._cohort_members:
+            return False
+        del self._cohort_members[key]
+        memberships = self._cohort_memberships.get(person_id, [])
+        self._cohort_memberships[person_id] = [m for m in memberships if m.cohort_id != cohort_id]
+        return True
+
     def delete_cohort_member(
         self, request: cohort_pb2.DeleteCohortMemberRequest, timeout: float | None = None
     ) -> cohort_pb2.DeleteCohortMemberResponse:
         self.calls.append(_Call("delete_cohort_member", request))
-        key = (request.cohort_id, request.person_id)
-        deleted = key in self._cohort_members
-        if deleted:
-            del self._cohort_members[key]
-            memberships = self._cohort_memberships.get(request.person_id, [])
-            self._cohort_memberships[request.person_id] = [m for m in memberships if m.cohort_id != request.cohort_id]
+        deleted = self._remove_cohort_member(request.cohort_id, request.person_id)
         return cohort_pb2.DeleteCohortMemberResponse(deleted=deleted)
 
     def delete_cohort_members_bulk(
@@ -379,10 +467,27 @@ class FakePersonHogClient:
             ]
         return cohort_pb2.DeleteCohortMembersBulkResponse(deleted_count=len(to_remove))
 
+    def delete_cohort_members_by_person_ids(
+        self, request: cohort_pb2.DeleteCohortMembersByPersonIdsRequest, timeout: float | None = None
+    ) -> cohort_pb2.DeleteCohortMembersByPersonIdsResponse:
+        self.calls.append(_Call("delete_cohort_members_by_person_ids", request))
+        self._validate_cohort_member_count(request.person_ids)
+        deleted = sum(1 for pid in request.person_ids if self._remove_cohort_member(request.cohort_id, pid))
+        return cohort_pb2.DeleteCohortMembersByPersonIdsResponse(deleted_count=deleted)
+
+    @staticmethod
+    def _validate_cohort_member_count(person_ids: Sequence[int]) -> None:
+        if len(person_ids) > COHORT_MEMBERS_MAX_PERSON_IDS:
+            raise _FakeRpcError(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                f"Maximum {COHORT_MEMBERS_MAX_PERSON_IDS} person IDs per request",
+            )
+
     def insert_cohort_members(
         self, request: cohort_pb2.InsertCohortMembersRequest, timeout: float | None = None
     ) -> cohort_pb2.InsertCohortMembersResponse:
         self.calls.append(_Call("insert_cohort_members", request))
+        self._validate_cohort_member_count(request.person_ids)
         inserted = 0
         for pid in request.person_ids:
             key = (request.cohort_id, pid)
@@ -650,36 +755,14 @@ class FakePersonHogClient:
         for key in [key for key in self._cohort_members if key[1] == person.id]:
             del self._cohort_members[key]
 
-    def delete_persons(
-        self, request: person_pb2.DeletePersonsRequest, timeout: float | None = None
-    ) -> person_pb2.DeletePersonsResponse:
-        self.calls.append(_Call("delete_persons", request))
-        if request.mode == person_pb2.DELETE_PERSONS_MODE_HARD:
-            raise ValueError("DELETE_PERSONS_MODE_HARD is not supported")
-        if request.mode not in (person_pb2.DELETE_PERSONS_MODE_UNSPECIFIED, person_pb2.DELETE_PERSONS_MODE_TOMBSTONE):
-            raise ValueError(f"Unknown DeletePersonsMode {request.mode}")
-        response = person_pb2.DeletePersonsResponse(tombstoned=True)
-        for uuid in request.person_uuids:
-            person = self._persons_by_uuid.get((request.team_id, uuid))
-            if person is None:
-                continue
-            tombstoned = response.tombstones.add(person_uuid=person.uuid)
-            if person.is_deleted:
-                # Mirrors the server: an already tombstoned row is reported with the versions it
-                # holds and not counted, so a retry can publish the same ClickHouse tombstones.
-                tombstoned.version = person.version
-                for did in sorted(
-                    self._distinct_ids.get((request.team_id, person.id), []), key=lambda d: d.distinct_id
-                ):
-                    if (request.team_id, did.distinct_id) in self._tombstoned_distinct_ids:
-                        tombstoned.distinct_ids.add(distinct_id=did.distinct_id, version=did.version)
-                continue
-            response.deleted_count += 1
-            tombstoned.version = self._tombstone_person(request.team_id, person, tombstoned)
-            self.tombstone_queue[(request.team_id, str(person.uuid))] = tombstoned.version
-            self.tombstone_queued_at_ms.setdefault((request.team_id, str(person.uuid)), int(time.time() * 1000))
-        response.tombstones.sort(key=lambda t: t.person_uuid)
-        return response
+    def tombstone_stored_person(self, team_id: int, uuid: str) -> person_pb2.TombstonedPerson:
+        """Seed a live person's tombstone."""
+        person = self._live(self._persons_by_uuid.get((team_id, uuid)))
+        if person is None:
+            raise ValueError(f"no live person {uuid} in team {team_id}")
+        tombstoned = person_pb2.TombstonedPerson(person_uuid=uuid)
+        tombstoned.version = self._tombstone_person(team_id, person, tombstoned)
+        return tombstoned
 
     def _tombstone_person(
         self, team_id: int, person: person_pb2.Person, tombstoned: person_pb2.TombstonedPerson
@@ -697,38 +780,76 @@ class FakePersonHogClient:
             tombstoned.distinct_ids.add(distinct_id=did.distinct_id, version=did.version)
         return version
 
-    def ack_person_tombstones(
-        self, request: person_pb2.AckPersonTombstonesRequest, timeout: float | None = None
-    ) -> person_pb2.AckPersonTombstonesResponse:
-        self.calls.append(_Call("ack_person_tombstones", request))
-        cleared = 0
-        for acked in request.tombstones:
-            key = (request.team_id, acked.person_uuid)
-            if key in self.tombstone_queue and self.tombstone_queue[key] <= acked.version:
-                del self.tombstone_queue[key]
-                self.tombstone_queued_at_ms.pop(key, None)
-                cleared += 1
-        return person_pb2.AckPersonTombstonesResponse(cleared_count=cleared)
+    # ── Lifecycle sagas ───────────────────────────────────────────────
 
-    def list_person_tombstone_queue(
-        self, request: person_pb2.ListPersonTombstoneQueueRequest, timeout: float | None = None
-    ) -> person_pb2.ListPersonTombstoneQueueResponse:
-        self.calls.append(_Call("list_person_tombstone_queue", request))
-        after = (request.after_team_id, request.after_person_uuid)
-        keys = sorted(
-            key
-            for key in self.tombstone_queue
-            if key > after and (not request.HasField("team_id") or key[0] == request.team_id)
-        )
-        response = person_pb2.ListPersonTombstoneQueueResponse()
-        for team_id, person_uuid in keys[: request.limit or 1000]:
-            response.entries.add(
-                team_id=team_id,
-                person_uuid=person_uuid,
-                person_version=self.tombstone_queue[(team_id, person_uuid)],
-                tombstoned_at=self.tombstone_queued_at_ms.get((team_id, person_uuid), 0),
-            )
-        return response
+    def _lifecycle_delete_persons(
+        self, request: lifecycle_pb2.DeletePersonsRequest, timeout: float | None = None
+    ) -> lifecycle_pb2.DeletePersonsResponse:
+        self.calls.append(_Call("lifecycle.delete_persons", request, timeout=timeout))
+        self._validate_lifecycle_delete(request)
+
+        frozen = (request.team_id, tuple(request.person_ids))
+        recorded = self._lifecycle_ops.get(request.op_id)
+        if recorded is not None:
+            team_id, person_ids, response = recorded
+            if (team_id, person_ids) != frozen:
+                raise _FakeRpcError(
+                    grpc.StatusCode.FAILED_PRECONDITION,
+                    f"op {request.op_id} already exists with a different request",
+                    ((SEMANTIC_REFUSAL_METADATA_KEY, "op_id_reused"),),
+                )
+            copy = lifecycle_pb2.DeletePersonsResponse()
+            copy.CopyFrom(response)
+            return copy
+
+        # One decision per distinct person, so a duplicated id reports the same outcome twice.
+        outcomes: dict[int, lifecycle_pb2.DeletePersonOutcome] = {}
+        versions: dict[int, int] = {}
+        for person_id in request.person_ids:
+            if person_id in outcomes:
+                continue
+            person = self._live(self._persons_by_id.get((request.team_id, person_id)))
+            if person is None:
+                outcomes[person_id] = lifecycle_pb2.DELETE_PERSON_OUTCOME_NOT_FOUND
+            elif (request.team_id, person_id) in self._lifecycle_marks:
+                outcomes[person_id] = lifecycle_pb2.DELETE_PERSON_OUTCOME_SKIPPED_CONFLICT
+            else:
+                # No publish-queue row: the death document and the outbox carry the ClickHouse tombstones.
+                versions[person_id] = self._tombstone_person(request.team_id, person, person_pb2.TombstonedPerson())
+                self._cohort_memberships.pop(person.id, None)
+                for key in [key for key in self._cohort_members if key[1] == person.id]:
+                    del self._cohort_members[key]
+                outcomes[person_id] = lifecycle_pb2.DELETE_PERSON_OUTCOME_DELETED
+
+        response = lifecycle_pb2.DeletePersonsResponse(op_id=request.op_id)
+        for person_id in request.person_ids:
+            result = response.results.add(person_id=person_id, outcome=outcomes[person_id])
+            if person_id in versions and (request.team_id, person_id) not in self._lifecycle_versionless:
+                result.person_version = versions[person_id]
+        self._lifecycle_ops[request.op_id] = (frozen[0], frozen[1], response)
+        copy = lifecycle_pb2.DeletePersonsResponse()
+        copy.CopyFrom(response)
+        return copy
+
+    @staticmethod
+    def _validate_lifecycle_delete(request: lifecycle_pb2.DeletePersonsRequest) -> None:
+        """Mirror the identity server's request validation (rust/personhog-identity, validation.rs)."""
+        if not 0 < request.team_id <= _MAX_TEAM_ID:
+            reason = "team_id must be a positive 32-bit integer"
+        elif not request.person_ids:
+            reason = "person_ids must not be empty"
+        elif len(request.person_ids) > LIFECYCLE_DELETE_MAX_PERSON_IDS:
+            reason = f"batch size {len(request.person_ids)} exceeds maximum {LIFECYCLE_DELETE_MAX_PERSON_IDS}"
+        elif any(person_id <= 0 for person_id in request.person_ids):
+            reason = "person_ids must be positive integers"
+        else:
+            try:
+                UUID(request.op_id)
+            except ValueError:
+                reason = "op_id must be a valid UUID"
+            else:
+                return
+        raise _FakeRpcError(grpc.StatusCode.INVALID_ARGUMENT, reason)
 
     def get_person_tombstones(
         self, request: person_pb2.GetPersonTombstonesRequest, timeout: float | None = None
@@ -910,18 +1031,6 @@ class FakePersonHogClient:
                 mapping.version = request.min_version
         return person_pb2.SetPersonDistinctIdVersionFloorResponse(person=person)
 
-    def set_person_version_floor(
-        self, request: person_pb2.SetPersonVersionFloorRequest, timeout: float | None = None
-    ) -> person_pb2.SetPersonVersionFloorResponse:
-        self.calls.append(_Call("set_person_version_floor", request))
-
-        person = self._persons_by_id.get((request.team_id, request.person_id))
-        if person is None or person.version >= request.min_version:
-            return person_pb2.SetPersonVersionFloorResponse(updated=False)
-
-        person.version = request.min_version
-        return person_pb2.SetPersonVersionFloorResponse(updated=True)
-
     # ── Version floors ─────
 
     @staticmethod
@@ -1054,27 +1163,34 @@ class FakePersonHogClient:
             if len(set(parsed)) != len(parsed):
                 raise ValueError("Duplicate key in request")
 
-    def raise_person_version_floors(
-        self, request: person_pb2.RaisePersonVersionFloorsRequest, timeout: float | None = None
-    ) -> person_pb2.RaisePersonVersionFloorsResponse:
-        self.calls.append(_Call("raise_person_version_floors", request))
-        self._check_repair_batch(
-            [f.person_uuid for f in request.floors], [f.min_version for f in request.floors], uuid_keys=True
-        )
-        response = person_pb2.RaisePersonVersionFloorsResponse()
-        for floor in request.floors:
-            person = self._persons_by_uuid.get((request.team_id, floor.person_uuid))
-            if person is None:
-                outcome, version = person_pb2.RAISE_OUTCOME_MISSING, 0
-            elif person.is_deleted:
-                outcome, version = person_pb2.RAISE_OUTCOME_NOT_LIVE, person.version
-            elif person.version >= floor.min_version:
-                outcome, version = person_pb2.RAISE_OUTCOME_AT_OR_ABOVE, person.version
-            else:
-                person.version = floor.min_version
-                outcome, version = person_pb2.RAISE_OUTCOME_RAISED, person.version
-            response.results.add(person_uuid=floor.person_uuid, outcome=outcome, version=version)
-        return response
+    def raise_person_version(
+        self, request: person_pb2.RaisePersonVersionRequest, timeout: float | None = None
+    ) -> person_pb2.RaisePersonVersionResponse:
+        self.calls.append(_Call("raise_person_version", request))
+        person = self._live(self._persons_by_id.get((request.team_id, request.person_id)))
+        if person is None:
+            import grpc
+
+            error = grpc.RpcError()
+            error.code = lambda: grpc.StatusCode.NOT_FOUND
+            raise error
+        # The stored row stays as it is, because Postgres trails the leader until its writer applies the raise.
+        written = person_pb2.Person()
+        written.CopyFrom(person)
+        key = (request.team_id, request.person_id)
+        written.version = max(person.version, self._unwritten_raises.get(key, 0))
+        raised = written.version < request.min_version
+        if raised:
+            written.version = self._unwritten_raises[key] = request.min_version
+        return person_pb2.RaisePersonVersionResponse(person=written, raised=raised)
+
+    def apply_leader_writes(self) -> None:
+        """Bring the stored rows up to the leader, as its writer does."""
+        for key, version in self._unwritten_raises.items():
+            person = self._live(self._persons_by_id.get(key))
+            if person is not None:
+                person.version = max(person.version, version)
+        self._unwritten_raises.clear()
 
     def restore_persons(
         self, request: person_pb2.RestorePersonsRequest, timeout: float | None = None
@@ -1168,6 +1284,7 @@ class FakePersonHogClient:
             if write.action not in (
                 person_pb2.DISTINCT_ID_WRITE_ACTION_INSERT,
                 person_pb2.DISTINCT_ID_WRITE_ACTION_RAISE,
+                person_pb2.DISTINCT_ID_WRITE_ACTION_TOMBSTONE,
             ):
                 raise ValueError(f"Unknown action {write.action} for {write.distinct_id}")
         response = person_pb2.WriteDistinctIdsResponse()
@@ -1184,7 +1301,11 @@ class FakePersonHogClient:
         self, team_id: int, write: person_pb2.DistinctIdWrite
     ) -> person_pb2.DistinctIdWriteOutcome:
         person = self._persons_by_uuid.get((team_id, write.person_uuid))
-        if person is None or person.is_deleted:
+        if person is None:
+            return person_pb2.DISTINCT_ID_WRITE_OUTCOME_PERSON_NOT_LIVE
+        if write.action == person_pb2.DISTINCT_ID_WRITE_ACTION_TOMBSTONE:
+            return self._apply_distinct_id_tombstone(team_id, write, person)
+        if person.is_deleted:
             return person_pb2.DISTINCT_ID_WRITE_OUTCOME_PERSON_NOT_LIVE
         row = self._mapping_row(team_id, write.distinct_id)
         exists = row is not None or (team_id, write.distinct_id) in self._tombstoned_distinct_ids
@@ -1205,6 +1326,23 @@ class FakePersonHogClient:
         if (mapping.version or 0) >= write.min_version:
             return person_pb2.DISTINCT_ID_WRITE_OUTCOME_UNCHANGED
         mapping.version = write.min_version
+        return person_pb2.DISTINCT_ID_WRITE_OUTCOME_APPLIED
+
+    def _apply_distinct_id_tombstone(
+        self, team_id: int, write: person_pb2.DistinctIdWrite, person: person_pb2.Person
+    ) -> person_pb2.DistinctIdWriteOutcome:
+        row = self._mapping_row(team_id, write.distinct_id)
+        if row is None or not person.is_deleted or row.person_id != person.id:
+            return person_pb2.DISTINCT_ID_WRITE_OUTCOME_PRECONDITION_FAILED
+        if row.is_deleted:
+            if row.version >= write.min_version:
+                return person_pb2.DISTINCT_ID_WRITE_OUTCOME_UNCHANGED
+            return person_pb2.DISTINCT_ID_WRITE_OUTCOME_PRECONDITION_FAILED
+        if write.HasField("expected_version") and row.version != write.expected_version:
+            return person_pb2.DISTINCT_ID_WRITE_OUTCOME_PRECONDITION_FAILED
+        mapping = next(m for m in self._distinct_ids[(team_id, person.id)] if m.distinct_id == write.distinct_id)
+        mapping.version = max((mapping.version or 0) + 1, write.min_version)
+        self._tombstoned_distinct_ids.add((team_id, write.distinct_id))
         return person_pb2.DISTINCT_ID_WRITE_OUTCOME_APPLIED
 
     # ── Assertion helpers ────────────────────────────────────────────

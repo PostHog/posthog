@@ -20,7 +20,6 @@ import pytest
 
 from posthog.dataclasses import frozen
 
-import products.warehouse_sources.backend.temporal.data_imports.sources._load_all  # noqa: F401
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
     _BaseSource,
@@ -108,6 +107,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "GcpCloudBilling": "no-request",
     "Ghost": "no-request",
     "Github": "no-request",
+    "GoogleAdMob": "database",
     "GoogleAds": "driver",
     "GoogleAnalytics": "database",
     "GoogleCloudStorage": "schemas",
@@ -115,6 +115,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "GoogleSearchConsole": "database",
     "GoogleSheets": "schemas",
     "GrafanaIRM": "no-request",
+    "Hasura": "schemas",
     "Hatchet": "no-request",
     "HelpScout": "database",
     "Hubspot": "database",
@@ -139,8 +140,10 @@ NOT_CHECKABLE: dict[str, str] = {
     "PinterestAds": "database",
     "PlanetScaleMySQL": "driver",
     "PlanetScalePostgres": "driver",
+    "PocketBase": "schemas",
     "Postgres": "driver",
     "ProofpointTap": "no-request",
+    "R2DataCatalog": "schemas",
     "RedditAds": "database",
     "Redshift": "driver",
     "SFTP": "schemas",
@@ -171,7 +174,6 @@ ONE_AUTH_STATUS_CLASSIFIED: dict[str, str] = {
     "Bugherd": "401",
     "CdcOpenData": "403",
     "Chameleon": "403",
-    "Clever": "401",
     "Cloudability": "401",
     "Codemagic": "401",
     "CoinGecko": "401",
@@ -182,7 +184,6 @@ ONE_AUTH_STATUS_CLASSIFIED: dict[str, str] = {
     "Discourse": "403",
     "Expo": "401",
     "Faire": "401",
-    "FusionAuth": "401",
     "GooglePageSpeedInsights": "403",
     "GoogleWebfonts": "403",
     "Healthchecks": "401",
@@ -471,11 +472,65 @@ def test_allowlists_name_only_extracting_sources(allowlist: dict[str, Any]) -> N
             "Appdynamics",
             "AppDynamics OAuth token request failed. Check your API client name, client secret, and account name.",
         ),
+        # A firewall-blocked request gets a custom reason phrase from Azure instead of "Forbidden",
+        # matched on the stable wording rather than the appended IP address and URL.
+        (
+            "CosmosDB",
+            "403 Client Error: Request originated from IP 10.0.0.1 through public internet. This is "
+            "blocked by your Cosmos DB account firewall settings. More info: "
+            "https://aka.ms/cosmosdb-tsg-forbidden for url: https://unit-test.documents.azure.com/dbs/shop/colls",
+        ),
+        # DataForSEO doesn't reliably send the standard reason phrase ("Unauthorized", "Payment
+        # Required") on every response (observed in production: "402 Client Error: Unknown for
+        # url: ...").
+        ("DataForSEO", "401 Client Error: Unknown for url: https://api.dataforseo.com/v3/backlinks/summary/live"),
+        ("DataForSEO", "402 Client Error: Unknown for url: https://api.dataforseo.com/v3/backlinks/summary/live"),
         ("IP2Whois", "IP2WHOIS API error [10000]: Invalid API key."),
         ("IP2Whois", "IP2WHOIS API error: unexpected status 418"),
         ("Marketo", "Marketo authentication failed: status=401, body={}"),
         ("Marketo", "Marketo authentication failed: status=401, path=/rest/v1/leads.json, body={}"),
         ("Marketo", "Marketo authentication failed: no access token in response ({})"),
+        (
+            "MSSQL",
+            "Could not open a TCP connection to SQL Server (db.example.com:1433): [Errno 111] Connection refused",
+        ),
+        (
+            "MSSQL",
+            "SQL Server connection failed during the login (db.example.com:1433): ConnectionResetError: [Errno 104] "
+            "Connection reset by peer",
+        ),
+        # Zoho (and some other vendors, over HTTP/2) send no reason phrase on some responses, so
+        # `requests.raise_for_status()` renders a blank one instead of "Unauthorized"/"Forbidden".
+        ("ZohoCRM", "401 Client Error:  for url: https://www.zohoapis.com/crm/v8/Leads?page=1"),
+        ("ZohoCRM", "403 Client Error:  for url: https://www.zohoapis.com/crm/v8/Notes?page=1"),
+        # Amazon's SP-API sends no reason phrase either, and rejects createReport with a 400 when
+        # the report type, options or marketplace don't fit this account (observed in production).
+        (
+            "AmazonSellingPartner",
+            "400 Client Error:  for url: https://sellingpartnerapi-na.amazon.com/reports/2021-06-30/reports",
+        ),
+        (
+            "Squarespace",
+            "402 Client Error: Payment Required for url: https://api.squarespace.com/v2/commerce/products",
+        ),
+        # Sleekplan's `/v1` plan-gated endpoints (e.g. Promoter) answer a raw 402, unlike the `/v2`
+        # `upgrade_required` JSON body (observed in production, mid-pagination).
+        (
+            "Sleekplan",
+            "402 Client Error: Payment Required for url: "
+            "https://api.sleekplan.com/v1/promoter?per_page=100&date_start=1970-01-01&page=2",
+        ),
+        (
+            "Persona",
+            "Persona API not enabled for this account: Workflows API is not enabled, url=https://api.withpersona.com/api/v1/workflow-runs",
+        ),
+        # A Stripe account on a custom plan without billing credit grants in live mode, matched on
+        # the stable phrase, ignoring the request id prefix.
+        (
+            "Stripe",
+            "Request req_abc123: Your custom plan does not include billing credit grants in livemode. "
+            "Contact the sales team at https://stripe.com/contact/sales to upgrade your plan.",
+        ),
     ],
 )
 def test_narrowed_keys_still_match_permanent_errors(name: str, message: str) -> None:

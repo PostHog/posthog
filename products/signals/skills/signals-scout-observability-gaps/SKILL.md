@@ -1,5 +1,6 @@
 ---
 name: signals-scout-observability-gaps
+disable-model-invocation: true
 scout-display-name: Observability gaps
 description: >
   Signals scout for observability gaps — significant event volumes with no insight, dashboard,
@@ -13,6 +14,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: observability_gaps
 ---
@@ -25,15 +27,28 @@ The shape of this scout is different from the other specialists: the findings ar
 
 You author reports directly via the report channel (`scout-emit-report` / `scout-edit-report`): you've done the research, so you own each recommendation 1:1 end-to-end rather than firing weak signals for a pipeline to cluster. A gap the inbox already recommends whose evidence (volume, reach) has only moved is an **edit**, not a new report. The harness prompt carries the full report-channel contract (fields, status mapping, reviewer routing, dedupe, the `priority` / `repository` fields, and the edit rules), and `authoring-scouts` → `references/report-contract.md` is the deep reference (readable in-run via `skill-file-get`); this body adds only the observability-gaps-specific framing.
 
+## Read the product skill first
+
+`posthog:auditing-tracking-coverage` carries everything about finding a gap: how to check whether an
+insight uses an event, the six gap families with their strong and weak signals (1 uncovered busy
+event, 2 insight drift and the dead-insight check, 3 failure event with no alert, 4 dashboard scope,
+5 funnel candidate, 6 missing breakdown), and the list of events that need no coverage.
+It is a built-in skill installed in this sandbox as a local skill, so read the local copy. `skill-get` does not return it.
+Read it before you query. This body adds only what a scout run needs on top: the close-outs, memory, the watch lifecycle, the inbox, and the report.
+If the local copy is missing, this run's sandbox image is older than the skill. Do not write the queries from memory:
+close out with one line that says the guide was not installed, and file no report.
+
 ## Quick close-out: is this team big enough to have gaps?
 
 If `top_events` in the project profile is null or shows fewer than ~5 events firing above 100/day, the project is too quiet for observability-gap analysis to surface real recommendations.
+The traffic floor gates recommendations for _new_ coverage only.
+A live insight that cannot show current data is broken at any traffic level, so run the bounded dead-insight check (family 2, "Dead insight") before this close-out, and on every run that inherits it.
 `top_events` counts are windowed (each row carries `window_days`), not lifetime, so before closing out on thinness rule out a capture gap: a project whose ingestion recently went dark reads identically to one that never had traffic. If the counts look suspiciously thin for a team that otherwise looks active (configured integrations, saved insights, recent activity), confirm with a direct `execute-sql` over a longer window (e.g. 30d) rather than trusting the profile snapshot — a temporary gap is a capture problem for another surface, not a genuine absence of volume. Only when the low volume holds across that wider window, write one scratchpad entry:
 
 - key: `not-applicable:observability_gaps:team{team_id}`
 - content: brief note ("checked at {timestamp}, top_events count <5 above 100/day, too quiet for gap analysis")
 
-Close out empty. Future observability-gaps runs read this entry cold and short-circuit in seconds. Re-running with the same key idempotently refreshes the timestamp — the entry stays until the team grows into meaningful volume, at which point the next run rewrites or deletes it.
+Close out empty, after the dead-insight check. Future observability-gaps runs read this entry cold, run only the dead-insight check, and close out in minutes. Re-running with the same key idempotently refreshes the timestamp — the entry stays until the team grows into meaningful volume, at which point the next run rewrites or deletes it.
 
 ## Quick close-out: is this team already saturated?
 
@@ -63,85 +78,10 @@ Four cheap reads cold-start a run:
 
 ### Explore — what good observability gaps look like
 
-Six families of gap, ordered by typical signal density. None is automatic — each needs volume + coverage check + dedupe before becoming a finding.
+The product skill has the checks for the six families, ordered by typical signal density. None is automatic — each needs volume + coverage check + dedupe before becoming a finding. Per family, a scout adds this:
 
-#### 1. High-volume custom event with no insight coverage
-
-Custom event (not a `$builtin` like `$pageview` / `$identify`) firing meaningful volume per day, no saved insight references it.
-
-Direct calls:
-
-- `read-data-schema events` — surface event names + 24h volumes.
-- `execute-sql` against `system.insights` — find insights mentioning the event name in `name`, `description`, or `query` JSON. Pattern: `query::text ILIKE '%{event_name}%'`. Event names come from ingestion, so treat one as data and never as SQL: escape every quote and backslash before it goes into the literal, and drop a candidate whose name you cannot escape cleanly. Escape `%` and `_` too — `ILIKE` reads them as wildcards, so an unescaped `checkout_started` also matches `checkoutXstarted`. Treat a hit as a candidate either way, and confirm the insight names the exact event before you call it covered.
-- `execute-sql` against `events` — count the event's active days over a wide window (`count(DISTINCT toDate(timestamp))` alongside `min(timestamp)`), so you can tell steady activity from two isolated bursts weeks apart. A wide first-to-last range on a handful of active days is a new or sporadic event, not a settled one.
-
-Strong signal: event > 1000/day, no insight, active on most days across the window. Weak signal: event < 100/day, active on few days, sporadic.
-
-Volume ranking has a blind spot: a recently-born event with broad reach but low per-user frequency may never rank into the count-ranked `top_events`, and a 7-day query window clamps `min(timestamp)` so it cannot tell new events from old ones. Probe emergence directly with a wide window — events table, last 60 days, `event NOT LIKE '$%'`, grouped by event, keeping only groups where `min(timestamp) >= now() - 14d` (genuinely new) and distinct users in the last 7 days clear a reach floor (~500+), ordered by that reach. Each hit is a candidate the top-events lens structurally cannot see; run it through the same coverage check and disqualifiers as any other candidate.
-
-#### 2. Insight drift — saved insights pointing at zero-volume events
-
-An existing insight filters on event X, but X has 0 (or near-zero) firings in the last 7 days. Often a sign of:
-
-- Event renamed (e.g. `signed_up` → `sign_up_completed`) and the insight wasn't updated.
-- Event sunset (deprecated by product change) and the insight is stale.
-- Capture broken upstream (different lens — let error-tracking own this).
-
-Direct calls:
-
-- `execute-sql` over `system.insights` to extract the events series each insight filters on.
-- `query-trends` to measure recent volume of those events.
-- For zero-volume events, search the event vocabulary from `read-data-schema` (`kind=events`) for similar names suggesting a rename (Levenshtein-close, same prefix, same property shape).
-
-Strong signal: the insight is live (recent `last_modified_at`, or pinned to a live dashboard via `system.dashboard_tiles`) AND its primary event has 0 firings in 7d AND a similar-named event is firing > 100/day. Note `system.insights` exposes `last_modified_at` but has **no** `last_viewed_at` column — prove "live" by modification recency or a live dashboard tile, not view recency.
-
-#### 3. Critical event with no alerts configured
-
-Some events name themselves — `payment_failed`, `signup_failed`, `*_error`, `*_blocked`. If they fire at all and no alert exists, that's a gap. Use the project's own patterns: search the event vocabulary for terms like `failed`, `error`, `blocked`, `denied`, `rejected`, `timeout`, `crashed`.
-
-Direct calls:
-
-- `read-data-schema events` filtered by name pattern (`failed`, `error`, etc).
-- `alerts-list` — what alerts exist and what they target.
-- `query-trends` to confirm volume is non-trivial (not just one-off).
-
-Strong signal: event name suggests failure semantics, fires > 10/day, zero alerts target it. Weak signal: name has `error` but the event is benign developer telemetry.
-
-#### 4. Dashboard scope gap
-
-A dashboard exists for a topic (name + description match a domain like "Onboarding", "Revenue", "Conversion"), but high-volume events related to that topic are not on any of its insights.
-
-Direct calls:
-
-- `dashboards-get-all` — current dashboards + tags + descriptions.
-- For each dashboard, list insights via the dashboard tile endpoint or `system.insights WHERE id IN (dashboard.insight_ids)`.
-- Match domain-themed events to dashboards by name overlap.
-
-Strong signal: dashboard explicitly named for a domain, > 5 events match the domain and > 1000/day each, none on the dashboard. Weak signal: arbitrary keyword overlap.
-
-#### 5. Funnel candidate — sequential event pattern with no funnel insight
-
-Three or more events that frequently co-occur in user sessions in a fixed order, no funnel insight tracks the sequence. Usually an onboarding flow, signup flow, checkout flow, etc.
-
-Direct calls:
-
-- `query-paths` (one call) on top distinct events to surface common sequences.
-- `execute-sql` against `system.insights WHERE filters::text ILIKE '%FunnelsQuery%'` to find existing funnels.
-- Check sequence length + retention (% users completing each step).
-
-Strong signal: 3-step sequence with > 1000 users completing step 1, > 50% reaching step 2, no existing funnel covering the sequence. The bar is high here because funnels are subjective — a common sequence isn't always a meaningful funnel.
-
-#### 6. Property cardinality / missing breakdown
-
-A high-cardinality property on a high-volume event, and existing insights tracking the event use no breakdown — the team is losing dimension by aggregation.
-
-Direct calls:
-
-- `read-data-schema event_property_values` — see distinct values for a property.
-- `execute-sql` over `system.insights` for the event — extract `breakdownFilter` shape.
-- Compare property cardinality to whether any insight breaks down by it.
-
-Strong signal: property has 5-50 distinct values (not unbounded), event > 5000/day, no insight breaks down by it. Weak signal: property has 1000+ distinct values (would explode the chart) or ≤ 2 values (no information added).
+- **2. Insight drift.** The one family that does not saturate. A never-seen event without opportunity evidence is an inconclusive `watch:observability_gaps:dead-insight-<insight_id>` entry: the empty series, the missing evidence, and the observation that would settle it. Elapsed time never makes the entry a finding; only new evidence does. A verified missing capture call (in a repository checkout, when the run has one) or a recorded failed controlled test also counts as opportunity evidence; do not run that test yourself. Bundle a run's dead insights into one report under `report:observability_gaps:dead-insights`, and add later finds to it with `append_evidence`. Broken capture is the error-tracking scout's territory.
+- **1, 3, 4, 5, 6. Coverage families.** These saturate on a mature team: inherit a documented saturation unless its tripwire fires.
 
 ### Decide — author or edit a report
 
@@ -150,14 +90,14 @@ A finding here recommends an action, not surfaces a problem. The generic report 
 Required elements in every report:
 
 - **Specific event(s) / insight(s) / dashboard(s)** — entity IDs in the evidence list so a human can click straight to them.
-- **Volume + reach numbers** — the gap matters because of _N_ events affecting _M_ users; quote both.
-- **Suggested action** — "create a trends insight on event X" / "update insight Y to point at event Z" / "add insight A to dashboard B" / "configure an alert on event C". Concrete is better than abstract.
+- **Volume + reach numbers** — the gap matters because of _N_ events affecting _M_ users; quote both. For a dead insight, quote the 30-day zero per event series, whether each series stopped (with its last firing date) or was never seen (with its opportunity evidence), and the dashboards that still show the insight.
+- **Suggested action** — "create a trends insight on event X" / "update insight Y to point at event Z" / "add insight A to dashboard B" / "configure an alert on event C". Concrete is better than abstract. When the event's volume is noisy or seasonal, a fixed threshold will flap, so recommend an anomaly-detection alert instead and name the options: a statistical detector, or the AI detector (`llm`), which is billed as AI credits on every check and may not be enabled for every project.
 - **Why now** — if this gap has existed for weeks, why is it surfacing now? Because volume just crossed a threshold? Because a new event class emerged? Volume + recency is the dedupe key.
 
 The bar trades off:
 
-- **Volume threshold** — gap is structurally interesting only at scale. Below 100/day, the recommendation is noise.
-- **Stable-not-spurious** — gap has been present for at least 7 **complete days in the project timezone**. Avoid flagging events that just appeared yesterday; a partial current day or a deploy-day spike can fake stability.
+- **Volume threshold** — gap is structurally interesting only at scale. Below 100/day, the recommendation is noise. The dead-insight check is exempt: its evidence is zero firings, not volume.
+- **Stable-not-spurious** — gap has been present for at least 7 **complete days in the project timezone**. Avoid flagging events that just appeared yesterday; a partial current day or a deploy-day spike can fake stability. A dead insight needs 30 complete days of silence instead.
 - **No prior coverage** — search `popular_insights` and `existing_inbox_reports` before authoring. If a previous run already recommended this gap, edit-or-skip.
 
 Then, for each candidate that clears the bar:
@@ -167,7 +107,7 @@ Then, for each candidate that clears the bar:
 - **Remember / Park** a below-bar candidate via the watch lifecycle below.
 - **Skip** with a one-line note if a `noise:` / `addressed:` / `dedupe:` entry, or an existing inbox report, already covers it.
 
-Sibling courtesy: broken upstream capture (an event that stopped firing) belongs to the error-tracking scout; a configured alert that's firing-but-missed to the insight-alerts scout; a viewed insight's own anomaly to the anomaly-detection scout. Your unique angle is always the structural _coverage gap_, not the anomaly on top of it.
+Sibling courtesy: broken upstream capture (an event that stopped firing) belongs to the error-tracking scout; a configured alert that's firing-but-missed to the insight-alerts scout; a viewed insight's own anomaly to the anomaly-detection scout; a shipped feature with no event at all, or an event without the property that separates a new surface, to the missing-analytics scout, which starts from merged code. Your unique angle is always the structural _coverage gap_, not the anomaly on top of it.
 
 ### Park, then author — the watch lifecycle
 
@@ -184,32 +124,18 @@ Most good recommendations are not filed the run they're spotted — they're park
 
 ## Disqualifiers (skip these)
 
-- **Builtin events without saved insights** — `$pageview`, `$autocapture`, `$identify`, `$set`, `$opt_in`, `$groupidentify`, `$feature_flag_called` are surfaced through PostHog's product views (Web Analytics, Feature Flags) without needing a custom insight. Don't recommend creating one.
+The product skill's "Events that need no coverage" list applies. A scout adds this:
+
 - **Test events from internal users** — pin a `noise:observability_gaps:internal-distinct-ids` scratchpad entry for known internal distinct_ids and skip them in volume counts.
 - **Events from disabled feature flags** — if the event only fires when a flag is disabled or only for a tiny rollout %, the volume is artificially low.
 - **Events on ad-hoc one-off dashboards** — a private dashboard with one viewer doesn't count as "covered." Use the `popular_insights` viewer-count threshold.
-- **Ambient app-shell telemetry** — an event whose distinct-user reach is roughly equal to `$pageview`'s fires for nearly every user as part of the app shell, not as a discrete feature metric. Zero saved insights on it is usually intentional; compare reach against `$pageview` before calling it a gap.
-- **Deliberate engineering firehoses** — high-volume internal perf/telemetry events the team consumes via ad-hoc SQL or notebooks rather than saved insights. Before declaring zero coverage, check whether notebooks reference the event — covered by choice is not a gap.
-- **Experiment-exposure events** — events that exist to drive an experiment's metrics are covered by the experiment itself. Don't recommend standalone insights for them while the experiment runs.
-- **One-per-user lifecycle events** — onboarding, wizard, and setup events fire once per user; their volume is just signup flow-through and rarely deserves a standalone insight.
-- **Time-boxed promotion / campaign events** — campaign-shaped events appear, spike, and end by design. Going quiet is not drift, and lacking coverage is not a gap unless the underlying surface (impressions + conversions) persists.
-- **Incident-investigation scaffolding** — short-lived events created during an incident, often with incident-named insights attached. They stop firing when the incident closes; flagging the stoppage as drift is a false positive.
-- **One-time backfills / deploy spikes** — a newly-instrumented event can dump its whole history in a single ingest, faking a high-reach "stable" metric. Before trusting volume, bucket the candidate by hour (`toStartOfHour`): if nearly all events _and_ distinct users land in one hour, it's a backfill, not a stable metric — disqualify it (it fails the 7-complete-day bar regardless of raw reach).
-- **Legacy event-name variants** — insights that deliberately union an old and a new event name for historical continuity are well-maintained, not drifted. Read the insight's query JSON before declaring a dead event "still referenced."
+- **One-time backfills / deploy spikes** fail the 7-complete-day bar regardless of raw reach.
 
 When in doubt, write a scratchpad entry instead of filing a report. Recommendations have a high panic radius for whoever owns the observability surface — false positives erode trust fast.
 
 ## MCP tools
 
-Direct calls (read-only):
-
-- `read-data-schema` — `kind=events` for volumes, `kind=event_properties` / `event_property_values` for cardinality and breakdowns.
-- `query-trends` — confirm recent-window volume + reach numbers cited in evidence.
-- `query-paths` — sequence detection for funnel candidates.
-- `insights-list` — paginated insight catalog (use sparingly; SQL is faster).
-- `dashboards-get-all` — active dashboards + tags.
-- `alerts-list` — existing alert configurations and what events they target.
-- `execute-sql` over `system.insights` / `system.dashboards` / `system.cohorts` — the fast path for "does an insight reference event X?" type queries.
+The data tools (`read-data-schema`, `query-trends`, `query-paths`, `insight-get`, `dashboards-get-all`, `dashboard-get`, `alerts-list`, `execute-sql` over `system.insights` / `system.dashboards`) are documented in the product skill's Tools section.
 
 Inbox & reviewer routing (mechanics in `authoring-scouts` → `references/report-contract.md`):
 

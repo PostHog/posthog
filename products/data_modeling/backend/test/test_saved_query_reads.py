@@ -10,6 +10,8 @@ from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action
 from products.data_modeling.backend.facade import api
 from products.data_modeling.backend.facade.contracts import SavedQueryDefinition, UpstreamTableRef
 from products.data_modeling.backend.logic.saved_query_reads import POSTHOG_TABLE_ORIGIN
@@ -23,6 +25,7 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import Data
 from products.data_modeling.backend.models.edge import Edge
 from products.data_modeling.backend.models.node import Node, NodeType
 from products.data_modeling.backend.test.helpers import saved_query_node, table_node
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 
 class TestSavedQueryReads(BaseTest):
@@ -52,7 +55,7 @@ class TestSavedQueryReads(BaseTest):
         DataWarehouseSavedQuery.objects.create(team=self.team, name="deleted", deleted=True, created_by=member)
         other_team = Team.objects.create(organization=self.organization, name="other")
         DataWarehouseSavedQuery.objects.create(team=other_team, name="other", created_by=member)
-        for saved_query, level in [(readable, "viewer"), (editable, "editor")]:
+        for saved_query, level in [(readable, "viewer"), (editable, "editor"), (ungranted, "none")]:
             AccessControl.objects.create(
                 team=self.team,
                 resource="warehouse_view",
@@ -62,8 +65,14 @@ class TestSavedQueryReads(BaseTest):
             )
 
         access = UserAccessControl(member, team=self.team)
+        subject = Subject(user_id=member.id)
+        action = Action.VIEW if required_level == "viewer" else Action.EDIT
         expected = frozenset({editable.id, owned.id} | ({readable.id} if required_level == "viewer" else set()))
         assert api.allowed_saved_query_ids(self.team.id, access, required_level=required_level) == expected
+        assert api.allowed_saved_query_ids_for(self.team.id, subject, action=action) == expected
+        assert api.allowed_saved_query_ids_for(
+            self.team.id, subject, action=action, ids=[owned.id, ungranted.id]
+        ) == frozenset({owned.id})
         with self.assertNumQueries(0):
             assert api.allowed_saved_query_ids(self.team.id, access, required_level=required_level) == expected
 
@@ -79,9 +88,9 @@ class TestSavedQueryReads(BaseTest):
         membership.level = OrganizationMembership.Level.ADMIN
         membership.save(update_fields=["level"])
         admin = UserAccessControl(member, team=self.team)
-        assert api.allowed_saved_query_ids(self.team.id, admin, required_level=required_level) == frozenset(
-            {readable.id, editable.id, ungranted.id, owned.id}
-        )
+        everything = frozenset({readable.id, editable.id, ungranted.id, owned.id})
+        assert api.allowed_saved_query_ids(self.team.id, admin, required_level=required_level) == everything
+        assert api.allowed_saved_query_ids_for(self.team.id, subject, action=action) == everything
 
     def test_saved_query_definitions_lists_live_views_with_their_node_type(self) -> None:
         dag = DAG.objects.create(team=self.team, name="Default")
@@ -207,3 +216,29 @@ class TestSavedQueryReads(BaseTest):
         assert api.unbuilt_upstream_saved_query_ids(
             self.team.id, target.saved_query_id, engine=DataModelingJobEngine.MANAGED_WAREHOUSE
         ) == frozenset({built_elsewhere.saved_query_id, failed.saved_query_id})
+
+    def test_renaming_a_materialized_view_keeps_its_table_location(self) -> None:
+        saved_query = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="revenue",
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            is_materialized=True,
+        )
+        saved_query.table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name=saved_query.name,
+            format=DataWarehouseTable.TableFormat.DeltaS3Wrapper,
+            url_pattern=saved_query.url_pattern,
+            created_via=DataWarehouseTable.CreatedVia.MATERIALIZED_VIEW,
+        )
+        saved_query.save(update_fields=["table"])
+        uri_before = api.get_materialized_table_uri(self.team.id, saved_query.id)
+        url_pattern_before = saved_query.url_pattern
+
+        saved_query.name = "marts_revenue"
+        saved_query.save(update_fields=["name"])
+        renamed = DataWarehouseSavedQuery.objects.get(id=saved_query.id, team=self.team)
+
+        assert uri_before is not None and uri_before.endswith("/modeling/revenue")
+        assert api.get_materialized_table_uri(self.team.id, renamed.id) == uri_before
+        assert renamed.url_pattern == url_pattern_before

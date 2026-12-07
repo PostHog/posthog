@@ -4,17 +4,20 @@ from typing import Union
 from django.conf import settings
 
 import structlog
+import posthoganalytics
 from celery import chain
 from prometheus_client import Histogram
 
 from posthog.dataclasses import frozen
 from posthog.models.sharing_configuration import SharingConfiguration
+from posthog.ph_client import feature_enabled_or_false
 from posthog.tasks import exporter
 from posthog.utils import wait_for_parallel_celery_group
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.facade.contracts import SharedInsightImage
+from products.subscriptions.backend.logic.auto_disable import get_assets_owner_disable_reason
 from products.subscriptions.backend.models.subscription import Subscription
 
 logger = structlog.get_logger(__name__)
@@ -63,6 +66,10 @@ def _is_oom_exception_text(exception_text: str | None) -> bool:
 def subscription_asset_error_message(asset: ExportedAsset) -> str:
     # Recipients of scheduled subscriptions didn't author the query, so the OOM advice is
     # unactionable. Original text stays on asset.exception/exception_type for our own logs.
+    # The raw access error ("You don't have access to table ...") reads as if the recipient lacks access.
+    owner_reason = get_assets_owner_disable_reason([asset.exception_type])
+    if owner_reason is not None:
+        return f"{owner_reason.description}."
     is_oom_exception = asset.exception_type == _OOM_EXCEPTION_TYPE or _is_oom_exception_text(asset.exception)
     if asset.exception and not is_oom_exception:
         return asset.exception
@@ -135,6 +142,9 @@ def generate_assets(
                 dashboard=resource.dashboard,
                 expires_after=expiry,
                 created_by=asset_created_by,
+                export_context={"image_size": resource.delivery_config.get("image_size", {})}
+                if isinstance(resource, Subscription)
+                else {},
             )
             for insight in insights[:max_asset_count]
         ]
@@ -172,3 +182,15 @@ def shared_insight_image(sharing_configuration: SharingConfiguration) -> SharedI
     return SharedInsightImage(
         title=insights[0].name or insights[0].derived_name, image_url=image_url, alt_text=alt_text
     )
+
+
+def organization_flag_enabled(key: str, organization_id: object, distinct_id: str) -> bool:
+    org_id = str(organization_id)
+    with posthoganalytics.new_context(capture_exceptions=False):
+        posthoganalytics.tag("$update_person_last_seen_at", False)
+        return feature_enabled_or_false(
+            key,
+            distinct_id,
+            groups={"organization": org_id},
+            group_properties={"organization": {"id": org_id}},
+        )

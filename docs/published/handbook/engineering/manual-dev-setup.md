@@ -54,7 +54,8 @@ d22559261575   temporalio/auto-setup:1.20.0               "/etc/temporal/entry�
 c04358d8309f   zookeeper:3.7.0                            "/docker-entrypoint.…"   51 seconds ago   Up 50 seconds             2181/tcp, 2888/tcp, 3888/tcp, 8080/tcp                                                           posthog-zookeeper-1
 09add699866e   maildev/maildev:2.0.5                      "bin/maildev"            51 seconds ago   Up 50 seconds (healthy)   0.0.0.0:1025->1025/tcp, 0.0.0.0:1080->1080/tcp                                                   posthog-maildev-1
 61a44c094753   elasticsearch:7.16.2                       "/bin/tini -- /usr/l…"   51 seconds ago   Up 50 seconds             9200/tcp, 9300/tcp                                                                               posthog-elasticsearch-1
-a478cadf6911   chrislusf/seaweedfs:4.29                   "/bin/sh -c '(while …"   51 seconds ago   Up 50 seconds             0.0.0.0:19000-19001->19000-19001/tcp                                                             posthog-objectstorage-1
+a478cadf6911   chrislusf/seaweedfs:4.54                   "/bin/sh -c '(while …"   51 seconds ago   Up 50 seconds (healthy)                                                                                                                    posthog-objectstorage-1
+bcf89b83ca74   caddy                                     "sh -c …"                51 seconds ago   Up 50 seconds             127.0.0.1:19000->19000/tcp                                                                       posthog-objectstorage-guard-1
 91f838afe40e   redis:6.2.7-alpine                         "docker-entrypoint.s…"   51 seconds ago   Up 50 seconds             0.0.0.0:6379->6379/tcp                                                                           posthog-redis-1
 
 # docker logs posthog-db-1 -n 1
@@ -126,16 +127,18 @@ On Linux you often have separate packages: `postgres` for the tools, `postgres-s
 
 2. Install the Node.js version pinned in `.nvmrc` (the version used by PostHog in production) with `nvm install` (run from the repo root — nvm reads `.nvmrc`). Activate it in the current shell with `nvm use`.
 
-3. Install pnpm by running `corepack enable`. Corepack will activate the version pinned in the root `package.json`'s `packageManager` field on the next `pnpm` invocation. Validate with `pnpm --version`.
+3. Install pnpm by running `npm install -g corepack@0.36.0 && corepack enable`. Node.js 25 and later no longer bundle corepack. Corepack will activate the version pinned in the root `package.json`'s `packageManager` field on the next `pnpm` invocation. Validate with `pnpm --version`.
 
 4. Install Node packages by running `pnpm i`.
 
 5. Run `pnpm --filter=@posthog/frontend typegen:write` to generate types for [Kea](https://keajs.org/) state management logics used all over the frontend.
 
+Kea typegen runs the Go worker for TypeScript 7.1 beta and loads the forms visitor from `kea-forms`. The workspace install selects the worker for your platform. Check the native compiler version with `pnpm --filter=@posthog/frontend typescript:version`. Frontend tools that import `typescript` use the TypeScript 6 JavaScript API.
+
 When iterating on one logic file, run `pnpm --filter=@posthog/frontend typegen:file <path-to-logic-file>` instead.
 The path can be absolute, repo-relative like `frontend/src/scenes/foo/fooLogic.ts`, or frontend-relative like `src/scenes/foo/fooLogic.ts`.
 
-> The first time you run typegen, it may get stuck in a loop. If so, cancel the process (`Ctrl+C`), discard all changes in the working directory (`git reset --hard`), and run `pnpm typegen:write` again. You may need to discard all changes once more when the second round of type generation completes.
+A single-file run can report missing ambient declarations for imports such as `.scss` files. Run `pnpm --filter=@posthog/frontend typescript:check` to check the generated types and their callers with the full project configuration.
 
 ## 3. Prepare nodejs services
 

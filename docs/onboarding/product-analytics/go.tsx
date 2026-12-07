@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 
@@ -18,7 +21,7 @@ export const getGoInstallSteps = (ctx: OnboardingComponentsContext): StepDefinit
                                 language: 'bash',
                                 file: 'Terminal',
                                 code: dedent`
-                                go get "github.com/posthog/posthog-go"
+                                go get github.com/posthog/posthog-go/v2
                             `,
                             },
                         ]}
@@ -41,7 +44,7 @@ export const getGoInstallSteps = (ctx: OnboardingComponentsContext): StepDefinit
                                 package main
 
                                 import (
-                                    "github.com/posthog/posthog-go"
+                                    "github.com/posthog/posthog-go/v2"
                                 )
 
                                 func main() {

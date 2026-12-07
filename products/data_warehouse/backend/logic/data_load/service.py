@@ -33,15 +33,15 @@ from posthog.temporal.common.schedule import (
     a_delete_schedule,
     a_describe_schedule,
     a_schedule_exists,
+    a_set_schedule_paused,
     a_trigger_schedule,
-    a_unpause_schedule,
     a_update_schedule,
     create_schedule,
     delete_schedule,
-    pause_schedule,
     schedule_exists,
+    set_schedule_paused,
     trigger_schedule,
-    unpause_schedule,
+    trigger_schedule_buffer_one,
     update_schedule,
 )
 from posthog.temporal.utils import ExternalDataWorkflowInputs
@@ -214,9 +214,13 @@ def trigger_external_data_source_workflow(external_data_source: ExternalDataSour
     trigger_schedule(temporal, schedule_id=str(external_data_source.id))
 
 
-def trigger_external_data_workflow(external_data_schema: ExternalDataSchema):
+def trigger_external_data_workflow(external_data_schema: ExternalDataSchema, *, buffer_one: bool = False):
     temporal = sync_connect()
-    trigger_schedule(temporal, schedule_id=str(external_data_schema.id))
+    if buffer_one:
+        # The schedule skips a trigger while a run is open, and a cancelled run stays open until it closes.
+        trigger_schedule_buffer_one(temporal, str(external_data_schema.id))
+    else:
+        trigger_schedule(temporal, schedule_id=str(external_data_schema.id))
 
 
 async def a_trigger_external_data_workflow(external_data_schema: ExternalDataSchema):
@@ -250,10 +254,10 @@ async def is_external_data_schedule_paused(id: str) -> bool:
     return desc.schedule.state.paused
 
 
-def pause_external_data_schedule(id: str):
+def pause_external_data_schedule(id: str) -> None:
     temporal = sync_connect()
     try:
-        pause_schedule(temporal, schedule_id=id)
+        set_schedule_paused(temporal, schedule_id=id, paused=True)
     except temporalio.service.RPCError as e:
         # Swallow error if schedule does not exist already
         if e.status == temporalio.service.RPCStatusCode.NOT_FOUND:
@@ -261,10 +265,10 @@ def pause_external_data_schedule(id: str):
         raise
 
 
-def unpause_external_data_schedule(id: str):
+def unpause_external_data_schedule(id: str) -> None:
     temporal = sync_connect()
     try:
-        unpause_schedule(temporal, schedule_id=id)
+        set_schedule_paused(temporal, schedule_id=id, paused=False)
     except temporalio.service.RPCError as e:
         # Swallow error if schedule does not exist already
         if e.status == temporalio.service.RPCStatusCode.NOT_FOUND:
@@ -272,10 +276,10 @@ def unpause_external_data_schedule(id: str):
         raise
 
 
-async def a_unpause_external_data_schedule(id: str):
+async def a_unpause_external_data_schedule(id: str) -> None:
     temporal = await async_connect()
     try:
-        await a_unpause_schedule(temporal, schedule_id=id)
+        await a_set_schedule_paused(temporal, schedule_id=id, paused=False)
     except temporalio.service.RPCError as e:
         # Swallow error if schedule does not exist already
         if e.status == temporalio.service.RPCStatusCode.NOT_FOUND:
@@ -438,15 +442,6 @@ def is_any_external_data_schema_paused(team_id: int) -> bool:
         ExternalDataSchema.objects.exclude(deleted=True)
         .filter(team_id=team_id, status=ExternalDataSchemaStatus.PAUSED)
         .exists()
-    )
-
-
-def is_cdc_enabled_for_team(team: Team) -> bool:
-    return feature_enabled_or_false(
-        "dwh-postgres-cdc",
-        str(team.organization_id),
-        groups={"organization": str(team.organization_id)},
-        group_properties={"organization": {"id": str(team.organization_id)}},
     )
 
 
@@ -619,13 +614,17 @@ def trigger_cdc_extraction_schedule(source_id: str) -> bool:
     return True
 
 
-def cdc_extraction_schedule_exists(source_id: str) -> bool:
-    """Whether the source's CDC extraction schedule is there.
+@async_to_sync
+async def cdc_extraction_schedule_exists(source_id: str, timeout: timedelta | None = None) -> bool:
+    """Whether the source's CDC extraction schedule is there. A paused schedule exists.
 
     Recreating a missing one is the caller's job, as it is for the trigger: building a schedule
-    reads the source row, and this boundary takes ids.
+    reads the source row, and this boundary takes ids. Raises `TimeoutError` when Temporal does
+    not answer within `timeout`.
     """
-    return external_data_workflow_exists(_get_cdc_extraction_schedule_id(source_id))
+    async with asyncio.timeout(timeout.total_seconds() if timeout else None):
+        temporal = await async_connect()
+        return await a_schedule_exists(temporal, schedule_id=_get_cdc_extraction_schedule_id(source_id))
 
 
 def delete_cdc_extraction_schedule(source_id: str) -> None:
@@ -647,7 +646,7 @@ def pause_cdc_extraction_schedule(source_id: str) -> None:
     schedule_id = _get_cdc_extraction_schedule_id(source_id)
     temporal = sync_connect()
     try:
-        pause_schedule(temporal, schedule_id=schedule_id)
+        set_schedule_paused(temporal, schedule_id=schedule_id, paused=True)
     except temporalio.service.RPCError as e:
         if e.status == temporalio.service.RPCStatusCode.NOT_FOUND:
             return
@@ -663,7 +662,7 @@ def unpause_cdc_extraction_schedule(source_id: str) -> None:
     schedule_id = _get_cdc_extraction_schedule_id(source_id)
     temporal = sync_connect()
     try:
-        unpause_schedule(temporal, schedule_id=schedule_id)
+        set_schedule_paused(temporal, schedule_id=schedule_id, paused=False)
     except temporalio.service.RPCError as e:
         if e.status == temporalio.service.RPCStatusCode.NOT_FOUND:
             return

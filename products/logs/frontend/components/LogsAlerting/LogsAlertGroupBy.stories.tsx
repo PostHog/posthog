@@ -2,6 +2,8 @@ import { Meta, StoryObj } from '@storybook/react'
 import { BindLogic, useActions, useValues } from 'kea'
 import { useEffect } from 'react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+
 import type { LogsAlertConfigurationApi } from 'products/logs/frontend/generated/api.schemas'
 
 import { LogsAlertTrigger } from './LogsAlertForm'
@@ -34,6 +36,7 @@ const UNGROUPED_ALERT: LogsAlertConfigurationApi = {
     destination_types: [],
     grouping: { mode: 'single', keys: [], max_instances: 100, on_overflow: 'degrade_visible' },
     platform_owned: true,
+    managed_via: {},
     first_enabled_at: '2026-10-01T09:00:00Z',
     created_at: '2026-10-01T09:00:00Z',
     created_by: {
@@ -42,6 +45,7 @@ const UNGROUPED_ALERT: LogsAlertConfigurationApi = {
         distinct_id: 'user-distinct-id',
         first_name: 'Jane',
         email: 'jane@example.com',
+        type: 'human',
         hedgehog_config: null,
     },
     updated_at: null,
@@ -65,6 +69,7 @@ const meta: Meta = {
         layout: 'padded',
         viewMode: 'story',
         mockDate: '2026-10-19',
+        featureFlags: [FEATURE_FLAGS.LOGS_ALERTS_GROUPING],
         // The simulation placeholder draws skeletons as decoration, so they never disappear.
         testOptions: { waitForLoadersToDisappear: false },
     },

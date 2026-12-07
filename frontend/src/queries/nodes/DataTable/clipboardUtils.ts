@@ -3,16 +3,12 @@ import Papa from 'papaparse'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { flattenCellsForPaste } from 'lib/utils/flattenCellsForPaste'
 
 import { extractExpressionComment, removeExpressionComment } from '~/queries/nodes/DataTable/utils'
+import { isActorsQuery, isHogQLQuery, isPersonsNode } from '~/queries/schema/node-guards'
 import { DataTableNode } from '~/queries/schema/schema-general'
-import {
-    isActorsQuery,
-    isEventsQuery,
-    isHogQLQuery,
-    isMarketingAnalyticsTableQuery,
-    isPersonsNode,
-} from '~/queries/utils'
+import { isEventsQuery, isMarketingAnalyticsTableQuery } from '~/queries/utils'
 
 import { asDisplay } from 'products/persons/frontend/person-utils'
 
@@ -122,7 +118,13 @@ export const getCsvTableData = (dataTableRows: DataTableRow[], columns: string[]
     }
 
     const csvData = processedRows.map((groups) =>
-        groupKeys.flatMap((keys, index) => keys.map((key) => groups[index]?.[key] ?? ''))
+        groupKeys.flatMap((keys, index) =>
+            keys.map((key) => {
+                const value = groups[index]?.[key] ?? ''
+                // Papa checks formula prefixes only on strings, before it stringifies arrays.
+                return Array.isArray(value) ? value.toString() : value
+            })
+        )
     )
 
     return [header, ...csvData]
@@ -203,7 +205,7 @@ export function copyTableToCsv(
     try {
         const tableData = getCsvTableData(dataTableRows, columns, query).slice(includeHeader ? 0 : 1)
 
-        const csv = Papa.unparse(tableData)
+        const csv = Papa.unparse(flattenCellsForPaste(tableData), { escapeFormulae: /^[=+\-@\t\r]/ })
 
         void copyToClipboard(csv, 'table')
     } catch {
@@ -227,7 +229,7 @@ export function copyTableToExcel(dataTableRows: DataTableRow[], columns: string[
     try {
         const tableData = getCsvTableData(dataTableRows, columns, query)
 
-        const tsv = Papa.unparse(tableData, { delimiter: '\t' })
+        const tsv = Papa.unparse(flattenCellsForPaste(tableData), { delimiter: '\t', escapeFormulae: /^[=+\-@\t\r]/ })
 
         void copyToClipboard(tsv, 'table')
     } catch {

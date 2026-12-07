@@ -34,6 +34,15 @@ class TicketStatus(models.TextChoices):
     RESOLVED = "resolved", "Resolved"
 
 
+class LastMessageFrom(models.TextChoices):
+    """Who wrote a ticket's latest customer-visible message."""
+
+    CUSTOMER = "customer", "Customer"
+    TEAMMATE = "teammate", "Teammate"
+    AI = "ai", "AI"
+    WORKFLOW = "workflow", "Workflow"
+
+
 # The class name feeds the derived OpenAPI component name TicketStatusEnum.
 # Status is an alias for the many callers that import the short name.
 Status = TicketStatus
@@ -51,6 +60,14 @@ class TicketMessageType(models.TextChoices):
     SENT_REPLY = "sent_reply", "Sent reply"
     INTERNAL_NOTE = "internal_note", "Internal note"
     AI_DRAFT = "ai_draft", "AI draft"
+
+
+class AiFeedbackReason(models.TextChoices):
+    WRONG_FACTS = "wrong_facts", "Wrong or made-up facts"
+    MISSED_QUESTION = "missed_question", "Missed the customer's question"
+    TOO_VAGUE = "too_vague", "Too vague to act on"
+    WRONG_TONE = "wrong_tone", "Wrong tone or style"
+    SHOULD_NOT_RUN = "should_not_run", "Should not have run on this ticket"
 
 
 class OrganizationIdSource(models.TextChoices):

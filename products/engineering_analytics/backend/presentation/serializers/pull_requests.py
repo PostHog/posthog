@@ -249,8 +249,8 @@ class PRCostSummarySerializer(DataclassSerializer):
                 "Parallel jobs add up, so this is compute time spent, not wall-clock run duration.",
             },
             "estimated_cost_usd": {
-                "help_text": "Estimated dollar cost (sum of per-job estimates: elapsed x tier multiplier x "
-                "reference rate). Null when no job was costable.",
+                "help_text": "Estimated dollar cost, summed over jobs. A GitHub Actions job is priced per runner "
+                "minute and tier, and a Depot CI job per vCPU-second. Null when no job was costable.",
                 "allow_null": True,
             },
             "costed_jobs": {"help_text": "Jobs counted in the estimate (billable Linux runner, finished)."},
@@ -270,11 +270,14 @@ class CIStatusRollupSerializer(DataclassSerializer):
             "runs": {"help_text": "Distinct workflows run on the PR's head SHA."},
             "passing": {"help_text": "Latest runs that completed with conclusion 'success'."},
             "failing": {"help_text": "Latest runs that ended in failure, timeout, startup failure, or staleness."},
-            "pending": {"help_text": "Latest runs not yet completed (queued or in progress)."},
+            "pending": {
+                "help_text": "Latest runs not yet completed (queued or in progress), except runs that stopped reporting."
+            },
             "inconclusive": {
-                "help_text": "Latest runs that completed without a pass-or-fail verdict: cancelled, skipped, "
-                "neutral, or action required. Together with the three counts above this covers every run, so "
-                "a PR whose CI was entirely cancelled is not readable as passing."
+                "help_text": "Latest runs without a pass-or-fail verdict: cancelled, skipped, neutral, action "
+                "required, or stopped reporting. A run stops reporting when it has not completed and has had no "
+                "update for a day. Together with the three counts above this covers every run, so a PR whose CI "
+                "was entirely cancelled is not readable as passing."
             },
             "failing_workflows": {
                 "help_text": "The workflow names behind `failing`, sorted - names what is failing instead of "
@@ -290,14 +293,18 @@ class PushCISampleSerializer(DataclassSerializer):
             "head_sha": {"help_text": "Head commit SHA of this push (CI round)."},
             "started_at": {"help_text": "Earliest workflow-run start on this push."},
             "wall_seconds": {
-                "help_text": "Wall-clock CI seconds for this push: earliest run start to latest completed "
-                "run end. Null while nothing has completed.",
+                "help_text": "Wall-clock CI seconds for this push, from the earliest start to the latest completed "
+                "end among runs that did CI work. A skipped run, or one that finishes in seconds without failing, "
+                "sets neither end. Null until a run that did CI work completes.",
                 "allow_null": True,
             },
             "failed": {
                 "help_text": "True when any latest-per-workflow run on this push ended in a decisive failure.",
             },
-            "pending": {"help_text": "True when any latest-per-workflow run on this push hasn't completed yet."},
+            "pending": {
+                "help_text": "True when any latest-per-workflow run on this push hasn't completed yet and hasn't "
+                "stopped reporting. A run stops reporting after a day with no update."
+            },
         }
 
 

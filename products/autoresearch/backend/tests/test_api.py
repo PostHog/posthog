@@ -1,10 +1,11 @@
 import uuid
 import base64
 import dataclasses
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -15,12 +16,15 @@ from django.utils import timezone as django_timezone
 
 from parameterized import parameterized
 from rest_framework import status
-from rest_framework.response import Response
 
+from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.models import Organization, Team
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.storage.object_storage import ObjectStorageError
 
-from products.actions.backend.models.action import Action
+from products.access_control.backend.models.access_control import AccessControl
+from products.actions.backend.facade.contracts import ActionNotFound
+from products.actions.backend.facade.testing import create_action, update_action
 from products.autoresearch.backend.dataset.templates import TEMPLATES
 from products.autoresearch.backend.dataset.validation import ValidationResult, ValidationWarning
 from products.autoresearch.backend.facade import api
@@ -28,6 +32,7 @@ from products.autoresearch.backend.models import (
     AutoresearchIteration,
     AutoresearchModel,
     AutoresearchPipeline,
+    AutoresearchProjectSettings,
     AutoresearchRun,
     AutoresearchSuggestion,
     AutoresearchTrainingRun,
@@ -40,8 +45,8 @@ from products.autoresearch.backend.presentation.views.serializers import (
     PopulationDefinitionField,
     ValidationWarningSerializer,
 )
-from products.autoresearch.backend.testing import TeamScopedTestMixin
-from products.tasks.backend.models import Task  # tach-ignore
+from products.autoresearch.backend.testing import TeamScopedTestMixin, fake_task_run_spend
+from products.tasks.backend.models import Task
 
 MOCK_VALIDATION_OK = ValidationResult(
     can_proceed=True,
@@ -83,10 +88,6 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         )
         self._flag_patcher.start()
         self.addCleanup(self._flag_patcher.stop)
-        for gate in ("code_access_required_response", "usage_limit_response"):
-            gate_patcher = patch(f"{_VIEWS}.{gate}", return_value=None)
-            gate_patcher.start()
-            self.addCleanup(gate_patcher.stop)
 
     def _make_pipeline(self, **kwargs) -> AutoresearchPipeline:
         defaults = {
@@ -122,9 +123,7 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         assert AutoresearchPipeline.objects.filter(team=self.team, name="My Pipeline").exists()
 
     def test_create_pipeline_with_action_target(self):
-        action = Action.objects.create(
-            team=self.team, name="Interacted with file", steps_json=[{"event": "uploaded_file"}]
-        )
+        action = create_action(team=self.team, name="Interacted with file", steps_json=[{"event": "uploaded_file"}])
         resp = self.client.post(
             f"{self.base_url}/",
             {
@@ -144,7 +143,7 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
     def test_create_pipeline_with_foreign_action_rejected(self):
         other_org = Organization.objects.create(name="Other Org")
         other_team = Team.objects.create(organization=other_org, name="Other Team")
-        action = Action.objects.create(team=other_team, name="Foreign", steps_json=[{"event": "uploaded_file"}])
+        action = create_action(team=other_team, name="Foreign", steps_json=[{"event": "uploaded_file"}])
         resp = self.client.post(
             f"{self.base_url}/",
             {"name": "Bad", "target_definition": {"type": "action", "action_id": action.id}},
@@ -153,9 +152,7 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_create_pipeline_with_deleted_action_rejected(self):
-        action = Action.objects.create(
-            team=self.team, name="Gone", steps_json=[{"event": "uploaded_file"}], deleted=True
-        )
+        action = create_action(team=self.team, name="Gone", steps_json=[{"event": "uploaded_file"}], deleted=True)
         resp = self.client.post(
             f"{self.base_url}/",
             {"name": "Bad", "target_definition": {"type": "action", "action_id": action.id}},
@@ -295,7 +292,14 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
                 completed_at=now - timedelta(minutes=minutes_ago),
                 metrics={"prediction_date": prediction_date, "per_model": {str(champion.pk): {"realized_auc": auc}}},
             )
-        live = AutoresearchTrainingRun.objects.create(pipeline=preliminary, status="running", iteration_budget=8)
+        live_task_id, live_task_run_id = uuid.uuid4(), uuid.uuid4()
+        live = AutoresearchTrainingRun.objects.create(
+            pipeline=preliminary,
+            status="running",
+            iteration_budget=8,
+            task_id=live_task_id,
+            task_run_id=live_task_run_id,
+        )
         for number, holdout, description in [(0, 0.72, "baseline"), (1, 0.69, "try fewer features")]:
             AutoresearchIteration.objects.create(
                 pipeline=preliminary,
@@ -341,6 +345,9 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
                 2,
                 [],
                 {
+                    "task_id": str(live_task_id),
+                    "task_run_id": str(live_task_run_id),
+                    "task_url": f"/tasks/{live_task_id}",
                     "iteration_budget": 8,
                     "experiment_count": 2,
                     "best_holdout_score": 0.72,
@@ -363,12 +370,18 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
             pipeline=busy, training_run=busy_run, iteration_number=0, recipe_hash="b", recipe_snapshot={}, status="kept"
         )
         with CaptureQueriesContext(connection) as more_queries:
-            self.client.get(f"{self.base_url}/")
+            more_resp = self.client.get(f"{self.base_url}/")
 
         def autoresearch_queries(captured: CaptureQueriesContext) -> int:
             return sum('"autoresearch_' in q["sql"] for q in captured.captured_queries)
 
         assert autoresearch_queries(more_queries) == autoresearch_queries(queries)
+        busy_live = next(row for row in more_resp.json()["results"] if row["name"] == "Busy")["live_training_run"]
+        assert {k: busy_live[k] for k in ("task_id", "task_run_id", "task_url")} == {
+            "task_id": None,
+            "task_run_id": None,
+            "task_url": None,
+        }
         assert {name: row["coverage"] for name, row in by_name.items()} == {
             "Validated": coverage,
             "Preliminary": None,
@@ -430,6 +443,36 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         assert resp.status_code == status.HTTP_200_OK
         assert resp.json()["id"] == str(pipeline.id)
         assert resp.json()["target_definition"] == {"type": "event"}
+
+    @parameterized.expand(
+        [
+            ("first_champion_rolled_back", AutoresearchPipeline.Status.BOOTSTRAPPING, False, "The champion fit failed"),
+            ("champion_live", AutoresearchPipeline.Status.RUNNING, True, None),
+        ]
+    )
+    def test_retrieve_explains_why_no_model_is_live(
+        self, _name: str, pipeline_status: str, has_champion: bool, expected_reason: str | None
+    ) -> None:
+        pipeline = self._make_pipeline(status=pipeline_status)
+        run = AutoresearchTrainingRun.objects.create(
+            pipeline=pipeline, status=AutoresearchTrainingRun.Status.COMPLETED, iteration_budget=5
+        )
+        AutoresearchModel.objects.create(
+            pipeline=pipeline,
+            source_training_run=run,
+            role=AutoresearchModel.Role.CHALLENGER,
+            model_recipe={"stub": True},
+            recipe_hash="rolled-back",
+            metrics={"not_promoted_reason": "The champion fit failed"},
+        )
+        if has_champion:
+            AutoresearchModel.objects.create(
+                pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION, model_recipe={"stub": True}, recipe_hash="live"
+            )
+
+        resp = self.client.get(f"{self.base_url}/{pipeline.id}/")
+
+        assert resp.json()["not_promoted_reason"] == expected_reason
 
     def test_other_team_cannot_access_pipeline(self):
         other_org = Organization.objects.create(name="Other Org")
@@ -555,6 +598,30 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
             resp = self.client.post(f"{self.base_url}/", {"name": "New", "target_event": "$signup"}, format="json")
         assert resp.status_code == status.HTTP_403_FORBIDDEN
         assert not AutoresearchPipeline.objects.for_team(self.team.pk).filter(name="New").exists()
+
+    @parameterized.expand(
+        [
+            ("training_agent", Task.OriginProduct.AUTORESEARCH, "agent"),
+            ("user_driven_sandbox", Task.OriginProduct.POSTHOG_AI, "user"),
+            ("person", None, "user"),
+        ]
+    )
+    def test_a_suggestion_from_the_training_agent_is_an_agent_suggestion(
+        self, _name: str, origin_product: str | None, expected_source: str
+    ):
+        pipeline = self._make_pipeline(status=AutoresearchPipeline.Status.RUNNING)
+        url = f"{self.base_url}/{pipeline.id}/suggestions/"
+        body = {"prompt": "Try recency features"}
+        if origin_product is None:
+            resp = self.client.post(url, body, format="json")
+        else:
+            sandbox, token = self._as_sandbox_task(self._sandbox_task_id(origin_product))
+            with sandbox, token:
+                resp = self.client.post(url, body, format="json")
+
+        # Only a person's suggestion ends a pipeline's refresh mode.
+        assert resp.status_code == status.HTTP_201_CREATED, resp.json()
+        assert resp.json()["source"] == expected_source
 
     def test_user_driven_sandbox_cannot_start_training(self):
         pipeline = self._make_pipeline()
@@ -730,6 +797,21 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("timeout", ClickHouseQueryTimeOut(), "too_expensive"),
+            ("unexpected", RuntimeError("boom"), "unavailable"),
+        ]
+    )
+    def test_validate_reports_why_the_check_did_not_run(self, _name: str, exc: Exception, expected_code: str):
+        with patch("products.autoresearch.backend.dataset.validation.run_hogql_rows", side_effect=exc):
+            resp = self.client.post(f"{self.base_url}/validate/", {"target_event": "$signup"}, format="json")
+        assert resp.status_code == status.HTTP_200_OK
+        data = resp.json()
+        assert data["can_proceed"] is False
+        assert data["error_code"] == expected_code
+        assert data["error"]
+
+    @parameterized.expand(
+        [
             ("missing_target", {}),
             ("list_shaped_target_definition", {"target_event": "$signup", "target_definition": [1]}),
         ]
@@ -798,9 +880,7 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
     def test_action_targets_need_the_action_scope(
         self, _name: str, path: str, scopes: list[str], ok_status: int, _mock: MagicMock
     ):
-        action = Action.objects.create(
-            team=self.team, name="Interacted with file", steps_json=[{"event": "uploaded_file"}]
-        )
+        action = create_action(team=self.team, name="Interacted with file", steps_json=[{"event": "uploaded_file"}])
         body = {"name": "Action Pipeline", "target_definition": {"type": "action", "action_id": action.id}}
         self.client.logout()
         without = self.create_personal_api_key_with_scopes(scopes)
@@ -811,6 +891,40 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         with_action = self.create_personal_api_key_with_scopes([*scopes, "action:read"])
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {with_action}")
         assert self.client.post(f"{self.base_url}/{path}", body, format="json").status_code == ok_status
+
+    @parameterized.expand(
+        [
+            ("validate", "validate/", False, status.HTTP_400_BAD_REQUEST),
+            ("create", "", False, status.HTTP_400_BAD_REQUEST),
+            ("update_keeping_the_stored_action", "", True, status.HTTP_200_OK),
+        ]
+    )
+    @patch(
+        "products.autoresearch.backend.facade.api._validate_pipeline_definition",
+        return_value=MOCK_VALIDATION_OK,
+    )
+    @patch(
+        "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
+    )
+    def test_action_targets_need_viewer_access_to_the_action(
+        self, _name: str, path: str, stored: bool, expected_status: int, _mock: MagicMock
+    ):
+        action = create_action(
+            team=self.team, name="Interacted with file", steps_json=[{"event": "uploaded_file"}], created_by=self.user
+        )
+        AccessControl.objects.create(team=self.team, resource="action", resource_id=str(action.id), access_level="none")
+        body = {"name": "Action Pipeline", "target_definition": {"type": "action", "action_id": action.id}}
+        if stored:
+            created = self.client.post(f"{self.base_url}/", body, format="json")
+            assert created.status_code == status.HTTP_201_CREATED, created.json()
+        self.client.force_login(self._create_user("member@example.com"))
+
+        if stored:
+            resp = self.client.patch(f"{self.base_url}/{created.json()['id']}/", body, format="json")
+        else:
+            resp = self.client.post(f"{self.base_url}/{path}", body, format="json")
+
+        assert resp.status_code == expected_status, resp.json()
 
     @parameterized.expand(
         [
@@ -915,13 +1029,21 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
 
     # ──────────────────────────────────────── train action ────────────────────────────────────────
 
-    def test_start_training(self):
+    @parameterized.expand(
+        [
+            ("standard_organization", None, "none"),
+            ("startup_program_organization", "Startup", "none"),
+            ("prepaid_credits_organization", None, "active"),
+        ]
+    )
+    def test_start_training(self, _name: str, startup_program_label: str | None, prepaid_credit_state: str):
         pipeline = self._make_pipeline(iterations_per_run=8)
+        funding = MagicMock(startup_program_label=startup_program_label, prepaid_credit_state=prepaid_credit_state)
 
         # The run must not exist before the call: the endpoint rejects pipelines that
         # already have a live run, so the mock creates it the way run_training would.
         def _fake_run_training(
-            *, pipeline: AutoresearchPipeline, iteration_budget: int, user_id: Any, kickoff_reason: str
+            *, pipeline: AutoresearchPipeline, iteration_budget: int, user_id: Any, kickoff_reason: str, limits: Any
         ):
             return AutoresearchTrainingRun.objects.create(
                 pipeline=pipeline,
@@ -930,10 +1052,13 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
                 kickoff_reason=kickoff_reason,
             )
 
-        with patch("products.autoresearch.backend.training.runner.run_training", side_effect=_fake_run_training):
+        with (
+            patch("ee.billing.billing_manager.BillingManager.get_funding_status", return_value=funding),
+            patch("products.autoresearch.backend.training.runner.run_training", side_effect=_fake_run_training),
+        ):
             resp = self.client.post(f"{self.base_url}/{pipeline.id}/train/")
 
-        assert resp.status_code == status.HTTP_200_OK
+        assert resp.status_code == status.HTTP_200_OK, resp.content
         data = resp.json()
         assert data["status"] == "running"
         assert data["iteration_budget"] == 8
@@ -949,7 +1074,7 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         ]
     )
     def test_action_target_actions_need_the_action_scope(self, path: str, ok_status: int):
-        action = Action.objects.create(team=self.team, name="Uploaded", steps_json=[{"event": "uploaded_file"}])
+        action = create_action(team=self.team, name="Uploaded", steps_json=[{"event": "uploaded_file"}])
         pipeline = self._make_pipeline(
             target_event="Uploaded", target_definition={"type": "action", "action_id": action.id}
         )
@@ -986,26 +1111,36 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("code_access_required_response", Response(status=403), status.HTTP_403_FORBIDDEN),
-            ("usage_limit_response", Response(status=429), status.HTTP_429_TOO_MANY_REQUESTS),
-            ("is_sandbox_origin_request", True, status.HTTP_403_FORBIDDEN),
+            ("organization_deactivated", "organization_deactivated"),
+            ("outside_the_rollout", "permission_denied"),
+            ("sandbox_origin", "permission_denied"),
         ]
     )
-    def test_start_training_is_refused_by_the_launch_gates(self, gate: str, gate_result: Any, gate_status: int):
+    def test_start_training_is_refused_by_the_launch_gate(self, refusal: str, expected_code: str):
         pipeline = self._make_pipeline()
+        if refusal == "organization_deactivated":
+            self.organization.is_active = False
+            self.organization.save()
         with (
-            patch(f"{_VIEWS}.{gate}", return_value=gate_result),
+            patch(
+                "products.autoresearch.backend.access.posthoganalytics.feature_enabled",
+                return_value=refusal != "outside_the_rollout",
+            ),
+            patch(f"{_VIEWS}.is_sandbox_origin_request", return_value=refusal == "sandbox_origin"),
             patch("products.autoresearch.backend.training.runner.run_training") as mock_run_training,
         ):
             resp = self.client.post(f"{self.base_url}/{pipeline.id}/train/")
-        assert resp.status_code == gate_status
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        body = resp.json()
+        assert body["code"] == expected_code
+        assert body["detail"]
         mock_run_training.assert_not_called()
 
     def test_validate_online_with_a_deleted_target_action_returns_400(self):
         pipeline = self._make_trained_pipeline()
         with patch(
             "products.autoresearch.backend.evaluation.online_validation.run_online_validation_for_pipeline",
-            side_effect=Action.DoesNotExist,
+            side_effect=ActionNotFound,
         ):
             resp = self.client.post(f"{self.base_url}/{pipeline.id}/validate_online/")
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
@@ -1019,15 +1154,14 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         ]
     )
     def test_scoring_actions_refuse_a_stale_target_action(self, _name: str, path: str, staleness: str):
-        action = Action.objects.create(team=self.team, name="Uploaded", steps_json=[{"event": "uploaded_file"}])
+        action = create_action(team=self.team, name="Uploaded", steps_json=[{"event": "uploaded_file"}])
         pipeline = self._make_trained_pipeline()
         pipeline.target_definition = {"type": "action", "action_id": action.id}
         pipeline.save(update_fields=["target_definition"])
         if staleness == "deleted":
-            action.deleted = True
+            update_action(action, deleted=True)
         else:
-            action.steps_json = []
-        action.save()
+            update_action(action, steps_json=[])
         with (
             patch(f"{_FACADE}._start_inference_workflow") as mock_score,
             patch(
@@ -1040,13 +1174,12 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         mock_validate.assert_not_called()
 
     def test_start_training_with_a_deleted_target_action_returns_400(self):
-        action = Action.objects.create(team=self.team, name="Uploaded", steps_json=[{"event": "uploaded_file"}])
+        action = create_action(team=self.team, name="Uploaded", steps_json=[{"event": "uploaded_file"}])
         pipeline = self._make_pipeline(
             target_event="Uploaded", target_definition={"type": "action", "action_id": action.id}
         )
         # The Action API soft-deletes, so the row stays behind.
-        action.deleted = True
-        action.save(update_fields=["deleted"])
+        update_action(action, deleted=True)
         resp = self.client.post(f"{self.base_url}/{pipeline.id}/train/")
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
         assert not AutoresearchTrainingRun.objects.for_team(self.team.pk).filter(pipeline=pipeline).exists()
@@ -1070,6 +1203,37 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("refresh", "refresh", status.HTTP_200_OK),
+            ("search_hands_back_to_verdicts", "search", status.HTTP_200_OK),
+            ("waiting_is_set_by_evidence_only", "waiting_for_outcomes", status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_a_person_sets_the_research_mode(self, _name: str, research_mode: str, expected_status: int):
+        pipeline = self._make_pipeline(status=AutoresearchPipeline.Status.RUNNING)
+        pipeline.research_mode = AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION
+        pipeline.research_mode_source = AutoresearchPipeline.ResearchModeSource.AGENT
+        pipeline.research_mode_reason = "The target event stopped arriving."
+        pipeline.save()
+
+        resp = self.client.patch(f"{self.base_url}/{pipeline.id}/", {"research_mode": research_mode}, format="json")
+
+        assert resp.status_code == expected_status, resp.json()
+        pipeline.refresh_from_db()
+        if expected_status == status.HTTP_200_OK:
+            body = resp.json()
+            assert (body["research_mode"], body["research_mode_source"], body["research_mode_reason"]) == (
+                research_mode,
+                "person",
+                None,
+            )
+            assert body["research_mode_changed_at"] is not None
+            assert pipeline.research_mode == research_mode
+        else:
+            assert resp.json()["attr"] == "research_mode"
+            assert pipeline.research_mode == AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION
+
+    @parameterized.expand(
+        [
             ("live_run", AutoresearchPipeline.Status.RUNNING, True),
             ("paused", AutoresearchPipeline.Status.PAUSED, False),
         ]
@@ -1085,6 +1249,285 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
 
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
         mock_run_training.assert_not_called()
+
+    @parameterized.expand([("limit_reached", 1), ("training_turned_off", 0)])
+    def test_start_training_at_the_project_daily_cap_returns_429(self, _name: str, limit: int):
+        other_pipeline = self._make_pipeline(name="Other pipeline")
+        started_at = django_timezone.now() - timedelta(hours=3)
+        AutoresearchTrainingRun.objects.create(
+            pipeline=other_pipeline,
+            status=AutoresearchTrainingRun.Status.COMPLETED,
+            iteration_budget=5,
+            task_id=uuid.uuid4(),
+        )
+        AutoresearchTrainingRun.objects.filter(pipeline=other_pipeline).update(created_at=started_at)
+        pipeline = self._make_pipeline()
+        with (
+            patch(
+                "products.autoresearch.backend.limits.posthoganalytics.get_feature_flag_payload",
+                return_value={"default_team_config": {"max_training_runs_per_day": limit}},
+            ),
+            patch("products.autoresearch.backend.training.runner.run_training") as mock_run_training,
+        ):
+            resp = self.client.post(f"{self.base_url}/{pipeline.id}/train/")
+
+        assert resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS, resp.content
+        body = resp.json()
+        assert (body["used"], body["limit"]) == (1, limit)
+        if limit:
+            assert body["next_slot_at"] == (started_at + timedelta(hours=22)).isoformat().replace("+00:00", "Z")
+        else:
+            assert body["next_slot_at"] is None
+        mock_run_training.assert_not_called()
+
+    @parameterized.expand([("budget_used", None), ("training_turned_off", 0)])
+    @time_machine.travel(datetime(2026, 11, 10, 12, tzinfo=UTC), tick=False)
+    def test_start_training_at_the_monthly_budget_returns_429(self, _name: str, budget: int | None):
+        other_pipeline = self._make_pipeline(name="Other pipeline")
+        task_run_id = uuid.uuid4()
+        AutoresearchTrainingRun.objects.create(
+            pipeline=other_pipeline,
+            status=AutoresearchTrainingRun.Status.RUNNING,
+            iteration_budget=5,
+            task_id=uuid.uuid4(),
+            task_run_id=task_run_id,
+            agent_runtime_adapter="claude",
+        )
+        pipeline = self._make_pipeline()
+        payload = {"default_team_config": {"max_training_spend_usd_per_month": budget}} if budget is not None else None
+        with (
+            patch(
+                "products.autoresearch.backend.limits.posthoganalytics.get_feature_flag_payload", return_value=payload
+            ),
+            fake_task_run_spend({task_run_id: (django_timezone.now(), 100_000_000, 250_000)}),
+            patch("products.autoresearch.backend.training.runner.run_training") as mock_run_training,
+        ):
+            resp = self.client.post(f"{self.base_url}/{pipeline.id}/train/")
+
+        assert resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS, resp.content
+        body = resp.json()
+        assert {key: body[key] for key in ("code", "spent_usd", "limit_usd", "resets_at")} == {
+            "code": "training_budget_reached",
+            "spent_usd": 100.25,
+            "limit_usd": 100 if budget is None else 0,
+            "resets_at": "2026-12-01T00:00:00Z",
+        }
+        if budget is None:
+            assert body["detail"] == (
+                "This project has used $100.25 of its $100 monthly training budget. "
+                "Training can start again on December 1 (UTC)."
+            )
+        mock_run_training.assert_not_called()
+
+    def _make_live_pipelines(self, statuses: list[AutoresearchPipeline.Status]) -> None:
+        for index, pipeline_status in enumerate(statuses):
+            self._make_pipeline(name=f"Existing {index}", status=pipeline_status)
+
+    def _live_cap_payload(self, override: str | None) -> dict | None:
+        if override is None:
+            return None
+        team_id = str(self.team.pk) if override == "this_team" else str(self.team.pk + 1000)
+        return {"default_team_config": {"max_live_pipelines": 3}, "team_configs": {team_id: {"max_live_pipelines": 4}}}
+
+    _AT_DEFAULT_CAP = [
+        AutoresearchPipeline.Status.BOOTSTRAPPING,
+        AutoresearchPipeline.Status.RUNNING,
+        AutoresearchPipeline.Status.CONVERGED,
+    ]
+
+    @parameterized.expand(
+        [
+            ("at_the_default_cap", _AT_DEFAULT_CAP, None, status.HTTP_400_BAD_REQUEST),
+            (
+                "draft_paused_and_archived_do_not_count",
+                [
+                    AutoresearchPipeline.Status.RUNNING,
+                    AutoresearchPipeline.Status.CONVERGED,
+                    AutoresearchPipeline.Status.DRAFT,
+                    AutoresearchPipeline.Status.PAUSED,
+                    AutoresearchPipeline.Status.ARCHIVED,
+                ],
+                None,
+                status.HTTP_200_OK,
+            ),
+            ("team_override_allows_more", _AT_DEFAULT_CAP, "this_team", status.HTTP_200_OK),
+            ("override_for_another_team_does_not_apply", _AT_DEFAULT_CAP, "other_team", status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_resume_respects_the_live_pipeline_cap(
+        self, _name: str, existing: list[AutoresearchPipeline.Status], override: str | None, expected: int
+    ):
+        self._make_live_pipelines(existing)
+        pipeline = self._make_pipeline(status=AutoresearchPipeline.Status.PAUSED)
+        with patch(
+            "products.autoresearch.backend.limits.posthoganalytics.get_feature_flag_payload",
+            return_value=self._live_cap_payload(override),
+        ):
+            resp = self.client.post(f"{self.base_url}/{pipeline.id}/resume/")
+
+        assert resp.status_code == expected, resp.content
+        pipeline.refresh_from_db()
+        if expected == status.HTTP_400_BAD_REQUEST:
+            assert "limit of 3 active models" in resp.json()["detail"]
+            assert pipeline.status == AutoresearchPipeline.Status.PAUSED
+        else:
+            assert pipeline.status == AutoresearchPipeline.Status.RUNNING
+
+    @parameterized.expand(
+        [
+            ("first_run_of_a_draft_is_refused", AutoresearchPipeline.Status.DRAFT, status.HTTP_400_BAD_REQUEST),
+            # A pipeline that is already live keeps training at the cap.
+            ("retrain_of_a_live_pipeline", AutoresearchPipeline.Status.RUNNING, status.HTTP_200_OK),
+        ]
+    )
+    def test_start_training_respects_the_live_pipeline_cap(
+        self, _name: str, start: AutoresearchPipeline.Status, expected: int
+    ):
+        self._make_live_pipelines([AutoresearchPipeline.Status.RUNNING] * 3)
+        pipeline = self._make_pipeline(status=start)
+
+        def _fake_run_training(*, pipeline: AutoresearchPipeline, iteration_budget: int, **_: Any):
+            return AutoresearchTrainingRun.objects.create(
+                pipeline=pipeline, status=AutoresearchTrainingRun.Status.RUNNING, iteration_budget=iteration_budget
+            )
+
+        with patch(
+            "products.autoresearch.backend.training.runner.run_training", side_effect=_fake_run_training
+        ) as mock_run_training:
+            resp = self.client.post(f"{self.base_url}/{pipeline.id}/train/")
+
+        assert resp.status_code == expected, resp.content
+        assert mock_run_training.called == (expected == status.HTTP_200_OK)
+
+    @parameterized.expand([("three_live", 3), ("draft_with_an_open_external_run_holds_a_slot", 2)])
+    def test_opening_an_external_run_on_a_draft_at_the_live_pipeline_cap_returns_400(self, _name: str, live: int):
+        self._make_live_pipelines([AutoresearchPipeline.Status.RUNNING] * live)
+        if live < 3:
+            # Opened under the cap, still a draft, and live once the run promotes.
+            other_draft = self._make_pipeline(name="Draft with an open run")
+            AutoresearchTrainingRun.objects.create(
+                pipeline=other_draft, status=AutoresearchTrainingRun.Status.RUNNING, iteration_budget=5
+            )
+        pipeline = self._make_pipeline()
+        resp = self.client.post(f"{self.base_url}/{pipeline.id}/training_runs/", {}, format="json")
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST, resp.content
+        assert not AutoresearchTrainingRun.objects.for_team(self.team.pk).filter(pipeline=pipeline).exists()
+
+    @time_machine.travel(datetime(2026, 11, 10, 12, tzinfo=UTC), tick=False)
+    def test_limits_report_usage_against_each_limit(self):
+        live = self._make_pipeline(status=AutoresearchPipeline.Status.RUNNING)
+        self._make_pipeline(status=AutoresearchPipeline.Status.DRAFT)
+        self._make_pipeline(status=AutoresearchPipeline.Status.PAUSED)
+        started_at = django_timezone.now() - timedelta(hours=3)
+        task_run_id = uuid.uuid4()
+        AutoresearchTrainingRun.objects.create(
+            pipeline=live,
+            status=AutoresearchTrainingRun.Status.COMPLETED,
+            iteration_budget=5,
+            task_id=uuid.uuid4(),
+            task_run_id=task_run_id,
+        )
+        AutoresearchTrainingRun.objects.filter(pipeline=live).update(created_at=started_at)
+        # An externally opened run does not use a sandbox, so it does not count.
+        AutoresearchTrainingRun.objects.create(
+            pipeline=live, status=AutoresearchTrainingRun.Status.COMPLETED, iteration_budget=5
+        )
+        with (
+            patch(
+                "products.autoresearch.backend.limits.posthoganalytics.get_feature_flag_payload",
+                return_value={
+                    "default_team_config": {"max_training_runs_per_day": 1, "max_live_pipelines": 2},
+                    "team_configs": {str(self.team.pk): {"max_training_spend_usd_per_month": 40}},
+                },
+            ),
+            fake_task_run_spend({task_run_id: (started_at, 12_500_000, 250_000)}),
+        ):
+            resp = self.client.get(f"{self.base_url}/limits/")
+
+        assert resp.status_code == status.HTTP_200_OK, resp.content
+        assert resp.json() == {
+            "max_training_runs_per_day": 1,
+            "training_runs_used": 1,
+            "next_slot_at": (started_at + timedelta(hours=22)).isoformat().replace("+00:00", "Z"),
+            "max_iterations_per_run": 10,
+            "max_live_pipelines": 2,
+            "live_pipelines": 1,
+            "max_training_spend_usd_per_month": 40,
+            "training_spend_ceiling_usd_per_month": 40,
+            "training_spend_usd": 12.75,
+            "training_spend_resets_at": "2026-12-01T00:00:00Z",
+            "max_training_runs_per_day_source": "default",
+            "max_iterations_per_run_source": "code",
+            "max_live_pipelines_source": "default",
+            "max_training_spend_usd_per_month_source": "project",
+        }
+
+    def _with_spend_ceiling(self, ceiling: int):
+        return patch(
+            "products.autoresearch.backend.limits.posthoganalytics.get_feature_flag_payload",
+            return_value={"team_configs": {str(self.team.pk): {"max_training_spend_usd_per_month": ceiling}}},
+        )
+
+    def test_patching_the_training_budget_stores_it_and_logs_who_changed_it(self):
+        with self._with_spend_ceiling(40):
+            set_resp = self.client.patch(
+                f"{self.base_url}/limits/", {"max_training_spend_usd_per_month": 25}, format="json"
+            )
+            cleared_resp = self.client.patch(
+                f"{self.base_url}/limits/", {"max_training_spend_usd_per_month": None}, format="json"
+            )
+
+        assert set_resp.status_code == status.HTTP_200_OK, set_resp.content
+        assert set_resp.json()["max_training_spend_usd_per_month"] == 25
+        assert set_resp.json()["max_training_spend_usd_per_month_source"] == "project_setting"
+        assert cleared_resp.json()["max_training_spend_usd_per_month"] == 40
+        assert cleared_resp.json()["max_training_spend_usd_per_month_source"] == "project"
+        logged = [
+            (row.activity, row.user_id, [(c["field"], c["before"], c["after"]) for c in (row.detail or {})["changes"]])
+            for row in ActivityLog.objects.filter(team_id=self.team.pk, scope="AutoresearchProjectSettings").order_by(
+                "created_at"
+            )
+        ]
+        assert logged == [
+            ("created", self.user.pk, [("max_training_spend_usd_per_month", None, 25)]),
+            ("updated", self.user.pk, [("max_training_spend_usd_per_month", 25, None)]),
+        ]
+
+    @parameterized.expand(
+        [
+            ("above_the_ceiling", {"max_training_spend_usd_per_month": 41}, "max_training_spend_usd_per_month", "$40"),
+            (
+                "a_staff_only_limit",
+                {"max_training_spend_usd_per_month": 10, "max_training_runs_per_day": 50},
+                "max_training_runs_per_day",
+                "Only staff",
+            ),
+        ]
+    )
+    def test_patching_limits_refuses_what_a_project_cannot_set(
+        self, _name: str, body: dict, error_attr: str, error_text: str
+    ):
+        with self._with_spend_ceiling(40):
+            resp = self.client.patch(f"{self.base_url}/limits/", body, format="json")
+
+        assert resp.status_code == status.HTTP_400_BAD_REQUEST, resp.content
+        assert resp.json()["attr"] == error_attr
+        assert error_text in resp.json()["detail"]
+        assert not AutoresearchProjectSettings.objects.for_team(self.team.pk).exists()
+
+    @parameterized.expand(
+        [("training_agent", Task.OriginProduct.AUTORESEARCH), ("user_driven", Task.OriginProduct.POSTHOG_AI)]
+    )
+    def test_no_sandbox_can_change_the_training_budget(self, _name: str, origin_product: str):
+        sandbox, token = self._as_sandbox_task(self._sandbox_task_id(origin_product))
+        with sandbox, token, self._with_spend_ceiling(40):
+            resp = self.client.patch(
+                f"{self.base_url}/limits/", {"max_training_spend_usd_per_month": 40}, format="json"
+            )
+
+        assert resp.status_code == status.HTTP_403_FORBIDDEN
+        assert not AutoresearchProjectSettings.objects.for_team(self.team.pk).exists()
 
     # ──────────────────────────────────── update restrictions ─────────────────────────────────────
 
@@ -1257,7 +1700,7 @@ class TestAutoresearchPipelineAPI(TeamScopedTestMixin, APIBaseTest):
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_oversized_action_name_target_rejected(self):
-        action = Action.objects.create(team=self.team, name="x" * 300, steps_json=[{"event": "uploaded_file"}])
+        action = create_action(team=self.team, name="x" * 300, steps_json=[{"event": "uploaded_file"}])
         resp = self.client.post(
             f"{self.base_url}/",
             {"name": "Oversized", "target_definition": {"type": "action", "action_id": action.id}},

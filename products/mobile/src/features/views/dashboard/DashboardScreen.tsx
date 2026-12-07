@@ -1,6 +1,6 @@
 import { useIsFocused } from 'expo-router'
 import { type ReactElement, useCallback, useRef, useState } from 'react'
-import { FlatList, type ListRenderItem, RefreshControl, ScrollView, Text, View, type ViewToken } from 'react-native'
+import { FlatList, type ListRenderItem, type ListViewToken, RefreshControl, ScrollView, Text, View } from 'react-native'
 import type { DashboardView, InsightSnapshot, PinDisplayMode, ViewEntry } from '@/model/views'
 import { ChartCanvasBudget, useCanvasBudgetViewport } from '@/ui/chart/budget/ChartCanvasBudget'
 import { useChartListMotion } from '@/ui/chart/selection/ChartSelectionProvider'
@@ -9,6 +9,7 @@ import { createStyles, useColors } from '@/ui/theme'
 import { layout, type } from '@/ui/tokens'
 import { bottomOffset, topOffset, useScreenInsets } from '@/ui/useScreenInsets'
 import { type ScrollTitleState, useScrollTitle } from '@/ui/useScrollTitle'
+import { dashboardStatusText } from '../freshness'
 import { PinButton } from '../PinButton'
 import { dashboardCompareRow } from '../range/compareRow'
 import { ViewRangeControl } from '../range/ViewRangeControl'
@@ -35,10 +36,6 @@ interface DashboardScreenProps {
     displayMode: PinDisplayMode | null
 }
 
-/**
- * A dashboard in one column. It opens like the web: a cache-only dashboard read, then a `blocking` read for each
- * visible tile whose cached result is missing or past its `cache_target_age`.
- */
 export function DashboardScreen({ dashboardRef, from, displayMode }: DashboardScreenProps): ReactElement {
     const screen = useDashboardScreen(dashboardRef, { from, displayMode })
     const scrollTitle = useScrollTitle(screen.dashboard.data?.name ?? '')
@@ -90,12 +87,12 @@ interface DashboardBodyProps {
 
 /** Calls both visibility trackers from one callback, because a list takes one and it must never change. */
 function useViewableItems(
-    first: (info: { viewableItems: ViewToken[] }) => void,
-    second: (info: { viewableItems: ViewToken[] }) => void
-): (info: { viewableItems: ViewToken[] }) => void {
+    first: (info: { viewableItems: ListViewToken[] }) => void,
+    second: (info: { viewableItems: ListViewToken[] }) => void
+): (info: { viewableItems: ListViewToken[] }) => void {
     const handlers = useRef({ first, second })
     handlers.current = { first, second }
-    return useRef((info: { viewableItems: ViewToken[] }) => {
+    return useRef((info: { viewableItems: ListViewToken[] }) => {
         handlers.current.first(info)
         handlers.current.second(info)
     }).current
@@ -209,6 +206,7 @@ const NO_TILE = { itemKey: null, queryKey: null }
 
 function DashboardHeader({ screen, dashboard, dashboardRef, onTitleLayout }: DashboardHeaderProps): ReactElement {
     const styles = useStyles()
+    const { status, blocked, hint } = screen.refresh
     // The dashboard response has no resolved dates, so the header uses those of the first tile that follows the range.
     const rangeTile = screen.tiles.find((tile) => tile.view.kind === 'insight' && !tile.view.usesOwnRange)
     const { snapshot } = useTileData(rangeTile ?? NO_TILE)
@@ -238,7 +236,7 @@ function DashboardHeader({ screen, dashboard, dashboardRef, onTitleLayout }: Das
                         match={{ kind: 'dashboard', ref: dashboardRef }}
                     />
                 }
-                refresh={screen.refresh}
+                statusText={dashboardStatusText(status, blocked, hint !== null)}
                 range={
                     rangeTile ? (
                         <ViewRangeControl
@@ -252,7 +250,7 @@ function DashboardHeader({ screen, dashboard, dashboardRef, onTitleLayout }: Das
                 }
                 rangeDetail={detail ? <Text style={styles.rangeDetail}>{detail}</Text> : null}
             />
-            <RefreshFailedBanner status={screen.refresh.status} />
+            <RefreshFailedBanner status={status} />
         </View>
     )
 }

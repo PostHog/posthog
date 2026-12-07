@@ -21,12 +21,6 @@ from personhog.types.v1 import common_pb2 as _common_pb2
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
-class DeletePersonsMode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
-    __slots__ = ()
-    DELETE_PERSONS_MODE_UNSPECIFIED: _ClassVar[DeletePersonsMode]
-    DELETE_PERSONS_MODE_HARD: _ClassVar[DeletePersonsMode]
-    DELETE_PERSONS_MODE_TOMBSTONE: _ClassVar[DeletePersonsMode]
-
 class VersionFloorOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     VERSION_FLOOR_OUTCOME_UNSPECIFIED: _ClassVar[VersionFloorOutcome]
@@ -47,14 +41,6 @@ class ReleaseOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     RELEASE_OUTCOME_COMMITTED: _ClassVar[ReleaseOutcome]
     RELEASE_OUTCOME_ABORTED: _ClassVar[ReleaseOutcome]
 
-class RaiseOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
-    __slots__ = ()
-    RAISE_OUTCOME_UNSPECIFIED: _ClassVar[RaiseOutcome]
-    RAISE_OUTCOME_RAISED: _ClassVar[RaiseOutcome]
-    RAISE_OUTCOME_AT_OR_ABOVE: _ClassVar[RaiseOutcome]
-    RAISE_OUTCOME_NOT_LIVE: _ClassVar[RaiseOutcome]
-    RAISE_OUTCOME_MISSING: _ClassVar[RaiseOutcome]
-
 class RestoreOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     RESTORE_OUTCOME_UNSPECIFIED: _ClassVar[RestoreOutcome]
@@ -68,6 +54,7 @@ class DistinctIdWriteAction(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     DISTINCT_ID_WRITE_ACTION_UNSPECIFIED: _ClassVar[DistinctIdWriteAction]
     DISTINCT_ID_WRITE_ACTION_INSERT: _ClassVar[DistinctIdWriteAction]
     DISTINCT_ID_WRITE_ACTION_RAISE: _ClassVar[DistinctIdWriteAction]
+    DISTINCT_ID_WRITE_ACTION_TOMBSTONE: _ClassVar[DistinctIdWriteAction]
 
 class DistinctIdWriteOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -77,9 +64,6 @@ class DistinctIdWriteOutcome(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     DISTINCT_ID_WRITE_OUTCOME_PRECONDITION_FAILED: _ClassVar[DistinctIdWriteOutcome]
     DISTINCT_ID_WRITE_OUTCOME_PERSON_NOT_LIVE: _ClassVar[DistinctIdWriteOutcome]
 
-DELETE_PERSONS_MODE_UNSPECIFIED: DeletePersonsMode
-DELETE_PERSONS_MODE_HARD: DeletePersonsMode
-DELETE_PERSONS_MODE_TOMBSTONE: DeletePersonsMode
 VERSION_FLOOR_OUTCOME_UNSPECIFIED: VersionFloorOutcome
 VERSION_FLOOR_OUTCOME_TOMBSTONE_INSERTED: VersionFloorOutcome
 VERSION_FLOOR_OUTCOME_TOMBSTONE_RAISED: VersionFloorOutcome
@@ -91,11 +75,6 @@ LIFECYCLE_OP_TYPE_MERGE: LifecycleOpType
 RELEASE_OUTCOME_UNSPECIFIED: ReleaseOutcome
 RELEASE_OUTCOME_COMMITTED: ReleaseOutcome
 RELEASE_OUTCOME_ABORTED: ReleaseOutcome
-RAISE_OUTCOME_UNSPECIFIED: RaiseOutcome
-RAISE_OUTCOME_RAISED: RaiseOutcome
-RAISE_OUTCOME_AT_OR_ABOVE: RaiseOutcome
-RAISE_OUTCOME_NOT_LIVE: RaiseOutcome
-RAISE_OUTCOME_MISSING: RaiseOutcome
 RESTORE_OUTCOME_UNSPECIFIED: RestoreOutcome
 RESTORE_OUTCOME_INSERTED: RestoreOutcome
 RESTORE_OUTCOME_EXISTS_LIVE: RestoreOutcome
@@ -104,6 +83,7 @@ RESTORE_OUTCOME_NO_DISTINCT_ID: RestoreOutcome
 DISTINCT_ID_WRITE_ACTION_UNSPECIFIED: DistinctIdWriteAction
 DISTINCT_ID_WRITE_ACTION_INSERT: DistinctIdWriteAction
 DISTINCT_ID_WRITE_ACTION_RAISE: DistinctIdWriteAction
+DISTINCT_ID_WRITE_ACTION_TOMBSTONE: DistinctIdWriteAction
 DISTINCT_ID_WRITE_OUTCOME_UNSPECIFIED: DistinctIdWriteOutcome
 DISTINCT_ID_WRITE_OUTCOME_APPLIED: DistinctIdWriteOutcome
 DISTINCT_ID_WRITE_OUTCOME_UNCHANGED: DistinctIdWriteOutcome
@@ -116,8 +96,6 @@ class Person(_message.Message):
         "uuid",
         "team_id",
         "properties",
-        "properties_last_updated_at",
-        "properties_last_operation",
         "created_at",
         "version",
         "is_identified",
@@ -129,8 +107,6 @@ class Person(_message.Message):
     UUID_FIELD_NUMBER: _ClassVar[int]
     TEAM_ID_FIELD_NUMBER: _ClassVar[int]
     PROPERTIES_FIELD_NUMBER: _ClassVar[int]
-    PROPERTIES_LAST_UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
-    PROPERTIES_LAST_OPERATION_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
     IS_IDENTIFIED_FIELD_NUMBER: _ClassVar[int]
@@ -141,8 +117,6 @@ class Person(_message.Message):
     uuid: str
     team_id: int
     properties: bytes
-    properties_last_updated_at: bytes
-    properties_last_operation: bytes
     created_at: int
     version: int
     is_identified: bool
@@ -155,8 +129,6 @@ class Person(_message.Message):
         uuid: _Optional[str] = ...,
         team_id: _Optional[int] = ...,
         properties: _Optional[bytes] = ...,
-        properties_last_updated_at: _Optional[bytes] = ...,
-        properties_last_operation: _Optional[bytes] = ...,
         created_at: _Optional[int] = ...,
         version: _Optional[int] = ...,
         is_identified: bool = ...,
@@ -453,20 +425,25 @@ class UpdatePersonPropertiesResponse(_message.Message):
     updated: bool
     def __init__(self, person: _Optional[_Union[Person, _Mapping]] = ..., updated: bool = ...) -> None: ...
 
-class DeletePersonsRequest(_message.Message):
-    __slots__ = ("team_id", "person_uuids", "mode")
+class RaisePersonVersionRequest(_message.Message):
+    __slots__ = ("team_id", "person_id", "min_version")
     TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    PERSON_UUIDS_FIELD_NUMBER: _ClassVar[int]
-    MODE_FIELD_NUMBER: _ClassVar[int]
+    PERSON_ID_FIELD_NUMBER: _ClassVar[int]
+    MIN_VERSION_FIELD_NUMBER: _ClassVar[int]
     team_id: int
-    person_uuids: _containers.RepeatedScalarFieldContainer[str]
-    mode: DeletePersonsMode
+    person_id: int
+    min_version: int
     def __init__(
-        self,
-        team_id: _Optional[int] = ...,
-        person_uuids: _Optional[_Iterable[str]] = ...,
-        mode: _Optional[_Union[DeletePersonsMode, str]] = ...,
+        self, team_id: _Optional[int] = ..., person_id: _Optional[int] = ..., min_version: _Optional[int] = ...
     ) -> None: ...
+
+class RaisePersonVersionResponse(_message.Message):
+    __slots__ = ("person", "raised")
+    PERSON_FIELD_NUMBER: _ClassVar[int]
+    RAISED_FIELD_NUMBER: _ClassVar[int]
+    person: Person
+    raised: bool
+    def __init__(self, person: _Optional[_Union[Person, _Mapping]] = ..., raised: bool = ...) -> None: ...
 
 class TombstonedDistinctId(_message.Message):
     __slots__ = ("distinct_id", "version")
@@ -491,21 +468,6 @@ class TombstonedPerson(_message.Message):
         distinct_ids: _Optional[_Iterable[_Union[TombstonedDistinctId, _Mapping]]] = ...,
     ) -> None: ...
 
-class DeletePersonsResponse(_message.Message):
-    __slots__ = ("deleted_count", "tombstoned", "tombstones")
-    DELETED_COUNT_FIELD_NUMBER: _ClassVar[int]
-    TOMBSTONED_FIELD_NUMBER: _ClassVar[int]
-    TOMBSTONES_FIELD_NUMBER: _ClassVar[int]
-    deleted_count: int
-    tombstoned: bool
-    tombstones: _containers.RepeatedCompositeFieldContainer[TombstonedPerson]
-    def __init__(
-        self,
-        deleted_count: _Optional[int] = ...,
-        tombstoned: bool = ...,
-        tombstones: _Optional[_Iterable[_Union[TombstonedPerson, _Mapping]]] = ...,
-    ) -> None: ...
-
 class GetPersonTombstonesRequest(_message.Message):
     __slots__ = ("team_id", "person_uuids")
     TEAM_ID_FIELD_NUMBER: _ClassVar[int]
@@ -519,74 +481,6 @@ class GetPersonTombstonesResponse(_message.Message):
     TOMBSTONES_FIELD_NUMBER: _ClassVar[int]
     tombstones: _containers.RepeatedCompositeFieldContainer[TombstonedPerson]
     def __init__(self, tombstones: _Optional[_Iterable[_Union[TombstonedPerson, _Mapping]]] = ...) -> None: ...
-
-class AckedPersonTombstone(_message.Message):
-    __slots__ = ("person_uuid", "version")
-    PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
-    VERSION_FIELD_NUMBER: _ClassVar[int]
-    person_uuid: str
-    version: int
-    def __init__(self, person_uuid: _Optional[str] = ..., version: _Optional[int] = ...) -> None: ...
-
-class AckPersonTombstonesRequest(_message.Message):
-    __slots__ = ("team_id", "tombstones")
-    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    TOMBSTONES_FIELD_NUMBER: _ClassVar[int]
-    team_id: int
-    tombstones: _containers.RepeatedCompositeFieldContainer[AckedPersonTombstone]
-    def __init__(
-        self,
-        team_id: _Optional[int] = ...,
-        tombstones: _Optional[_Iterable[_Union[AckedPersonTombstone, _Mapping]]] = ...,
-    ) -> None: ...
-
-class AckPersonTombstonesResponse(_message.Message):
-    __slots__ = ("cleared_count",)
-    CLEARED_COUNT_FIELD_NUMBER: _ClassVar[int]
-    cleared_count: int
-    def __init__(self, cleared_count: _Optional[int] = ...) -> None: ...
-
-class ListPersonTombstoneQueueRequest(_message.Message):
-    __slots__ = ("after_team_id", "after_person_uuid", "limit", "team_id")
-    AFTER_TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    AFTER_PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
-    LIMIT_FIELD_NUMBER: _ClassVar[int]
-    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    after_team_id: int
-    after_person_uuid: str
-    limit: int
-    team_id: int
-    def __init__(
-        self,
-        after_team_id: _Optional[int] = ...,
-        after_person_uuid: _Optional[str] = ...,
-        limit: _Optional[int] = ...,
-        team_id: _Optional[int] = ...,
-    ) -> None: ...
-
-class PersonTombstoneQueueEntry(_message.Message):
-    __slots__ = ("team_id", "person_uuid", "person_version", "tombstoned_at")
-    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
-    PERSON_VERSION_FIELD_NUMBER: _ClassVar[int]
-    TOMBSTONED_AT_FIELD_NUMBER: _ClassVar[int]
-    team_id: int
-    person_uuid: str
-    person_version: int
-    tombstoned_at: int
-    def __init__(
-        self,
-        team_id: _Optional[int] = ...,
-        person_uuid: _Optional[str] = ...,
-        person_version: _Optional[int] = ...,
-        tombstoned_at: _Optional[int] = ...,
-    ) -> None: ...
-
-class ListPersonTombstoneQueueResponse(_message.Message):
-    __slots__ = ("entries",)
-    ENTRIES_FIELD_NUMBER: _ClassVar[int]
-    entries: _containers.RepeatedCompositeFieldContainer[PersonTombstoneQueueEntry]
-    def __init__(self, entries: _Optional[_Iterable[_Union[PersonTombstoneQueueEntry, _Mapping]]] = ...) -> None: ...
 
 class DeletePersonsBatchForTeamRequest(_message.Message):
     __slots__ = ("team_id", "batch_size")
@@ -723,24 +617,6 @@ class SetPersonDistinctIdVersionFloorResponse(_message.Message):
     person: Person
     def __init__(self, person: _Optional[_Union[Person, _Mapping]] = ...) -> None: ...
 
-class SetPersonVersionFloorRequest(_message.Message):
-    __slots__ = ("team_id", "person_id", "min_version")
-    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    PERSON_ID_FIELD_NUMBER: _ClassVar[int]
-    MIN_VERSION_FIELD_NUMBER: _ClassVar[int]
-    team_id: int
-    person_id: int
-    min_version: int
-    def __init__(
-        self, team_id: _Optional[int] = ..., person_id: _Optional[int] = ..., min_version: _Optional[int] = ...
-    ) -> None: ...
-
-class SetPersonVersionFloorResponse(_message.Message):
-    __slots__ = ("updated",)
-    UPDATED_FIELD_NUMBER: _ClassVar[int]
-    updated: bool
-    def __init__(self, updated: bool = ...) -> None: ...
-
 class PersonVersionFloor(_message.Message):
     __slots__ = ("person_uuid", "min_version")
     PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
@@ -847,7 +723,16 @@ class FencedPersonSeal(_message.Message):
     ) -> None: ...
 
 class ReleaseFenceRequest(_message.Message):
-    __slots__ = ("team_id", "person_id", "person_uuid", "op_id", "outcome", "sealed_version", "created_at")
+    __slots__ = (
+        "team_id",
+        "person_id",
+        "person_uuid",
+        "op_id",
+        "outcome",
+        "sealed_version",
+        "created_at",
+        "tombstone_version",
+    )
     TEAM_ID_FIELD_NUMBER: _ClassVar[int]
     PERSON_ID_FIELD_NUMBER: _ClassVar[int]
     PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
@@ -855,6 +740,7 @@ class ReleaseFenceRequest(_message.Message):
     OUTCOME_FIELD_NUMBER: _ClassVar[int]
     SEALED_VERSION_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    TOMBSTONE_VERSION_FIELD_NUMBER: _ClassVar[int]
     team_id: int
     person_id: int
     person_uuid: str
@@ -862,6 +748,7 @@ class ReleaseFenceRequest(_message.Message):
     outcome: ReleaseOutcome
     sealed_version: int
     created_at: int
+    tombstone_version: int
     def __init__(
         self,
         team_id: _Optional[int] = ...,
@@ -871,6 +758,7 @@ class ReleaseFenceRequest(_message.Message):
         outcome: _Optional[_Union[ReleaseOutcome, str]] = ...,
         sealed_version: _Optional[int] = ...,
         created_at: _Optional[int] = ...,
+        tombstone_version: _Optional[int] = ...,
     ) -> None: ...
 
 class ReleaseFenceResponse(_message.Message):
@@ -896,21 +784,24 @@ class ReleaseFencesRequest(_message.Message):
     ) -> None: ...
 
 class ReleaseFenceItem(_message.Message):
-    __slots__ = ("person_id", "person_uuid", "sealed_version", "created_at")
+    __slots__ = ("person_id", "person_uuid", "sealed_version", "created_at", "tombstone_version")
     PERSON_ID_FIELD_NUMBER: _ClassVar[int]
     PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
     SEALED_VERSION_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
+    TOMBSTONE_VERSION_FIELD_NUMBER: _ClassVar[int]
     person_id: int
     person_uuid: str
     sealed_version: int
     created_at: int
+    tombstone_version: int
     def __init__(
         self,
         person_id: _Optional[int] = ...,
         person_uuid: _Optional[str] = ...,
         sealed_version: _Optional[int] = ...,
         created_at: _Optional[int] = ...,
+        tombstone_version: _Optional[int] = ...,
     ) -> None: ...
 
 class ReleaseFencesResponse(_message.Message):
@@ -1000,6 +891,35 @@ class GetDistinctIdRowsResponse(_message.Message):
     rows: _containers.RepeatedCompositeFieldContainer[DistinctIdRow]
     def __init__(self, rows: _Optional[_Iterable[_Union[DistinctIdRow, _Mapping]]] = ...) -> None: ...
 
+class ResolvePersonIdsRequest(_message.Message):
+    __slots__ = ("team_id", "distinct_ids", "read_options")
+    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
+    DISTINCT_IDS_FIELD_NUMBER: _ClassVar[int]
+    READ_OPTIONS_FIELD_NUMBER: _ClassVar[int]
+    team_id: int
+    distinct_ids: _containers.RepeatedScalarFieldContainer[str]
+    read_options: _common_pb2.ReadOptions
+    def __init__(
+        self,
+        team_id: _Optional[int] = ...,
+        distinct_ids: _Optional[_Iterable[str]] = ...,
+        read_options: _Optional[_Union[_common_pb2.ReadOptions, _Mapping]] = ...,
+    ) -> None: ...
+
+class ResolvedPersonId(_message.Message):
+    __slots__ = ("distinct_id", "person_id")
+    DISTINCT_ID_FIELD_NUMBER: _ClassVar[int]
+    PERSON_ID_FIELD_NUMBER: _ClassVar[int]
+    distinct_id: str
+    person_id: int
+    def __init__(self, distinct_id: _Optional[str] = ..., person_id: _Optional[int] = ...) -> None: ...
+
+class ResolvePersonIdsResponse(_message.Message):
+    __slots__ = ("results",)
+    RESULTS_FIELD_NUMBER: _ClassVar[int]
+    results: _containers.RepeatedCompositeFieldContainer[ResolvedPersonId]
+    def __init__(self, results: _Optional[_Iterable[_Union[ResolvedPersonId, _Mapping]]] = ...) -> None: ...
+
 class PersonListEntry(_message.Message):
     __slots__ = ("id", "uuid", "version", "is_deleted", "has_live_distinct_ids", "created_at_ms")
     ID_FIELD_NUMBER: _ClassVar[int]
@@ -1055,39 +975,6 @@ class ListPersonsForTeamResponse(_message.Message):
         self,
         persons: _Optional[_Iterable[_Union[PersonListEntry, _Mapping]]] = ...,
         next_after_person_id: _Optional[int] = ...,
-    ) -> None: ...
-
-class RaisePersonVersionFloorsRequest(_message.Message):
-    __slots__ = ("team_id", "floors")
-    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    FLOORS_FIELD_NUMBER: _ClassVar[int]
-    team_id: int
-    floors: _containers.RepeatedCompositeFieldContainer[PersonVersionFloor]
-    def __init__(
-        self, team_id: _Optional[int] = ..., floors: _Optional[_Iterable[_Union[PersonVersionFloor, _Mapping]]] = ...
-    ) -> None: ...
-
-class RaisePersonVersionFloorResult(_message.Message):
-    __slots__ = ("person_uuid", "outcome", "version")
-    PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
-    OUTCOME_FIELD_NUMBER: _ClassVar[int]
-    VERSION_FIELD_NUMBER: _ClassVar[int]
-    person_uuid: str
-    outcome: RaiseOutcome
-    version: int
-    def __init__(
-        self,
-        person_uuid: _Optional[str] = ...,
-        outcome: _Optional[_Union[RaiseOutcome, str]] = ...,
-        version: _Optional[int] = ...,
-    ) -> None: ...
-
-class RaisePersonVersionFloorsResponse(_message.Message):
-    __slots__ = ("results",)
-    RESULTS_FIELD_NUMBER: _ClassVar[int]
-    results: _containers.RepeatedCompositeFieldContainer[RaisePersonVersionFloorResult]
-    def __init__(
-        self, results: _Optional[_Iterable[_Union[RaisePersonVersionFloorResult, _Mapping]]] = ...
     ) -> None: ...
 
 class RestoredPerson(_message.Message):

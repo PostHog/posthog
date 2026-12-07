@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react'
 import { track } from '@/lib/analytics'
 import type { ChatOrigin } from '@/model/types'
 
-import { ISSUE_OBJECT_TYPE, RECORDING_OBJECT_TYPE } from './objectContext'
+import { EXPERIMENT_OBJECT_TYPE, ISSUE_OBJECT_TYPE, RECORDING_OBJECT_TYPE } from './objectContext'
 
 export const CHAT_SHEET_ENTRIES = [
     'chats_list',
@@ -16,6 +16,7 @@ export const CHAT_SHEET_ENTRIES = [
     'task',
     'issue',
     'replay',
+    'experiment',
 ] as const
 
 export type ChatSheetEntry = (typeof CHAT_SHEET_ENTRIES)[number]
@@ -49,6 +50,9 @@ export function chatSheetSource(params: {
     if (params.objectType === RECORDING_OBJECT_TYPE) {
         return { entry: 'replay', origin }
     }
+    if (params.objectType === EXPERIMENT_OBJECT_TYPE) {
+        return { entry: 'experiment', origin }
+    }
     if (params.taskId) {
         return { entry: 'task', origin }
     }
@@ -56,6 +60,8 @@ export function chatSheetSource(params: {
 }
 
 interface ChatSheetOpen extends ChatSheetSource {
+    conversationId?: string | null
+    runtime?: 'langgraph' | 'sandbox'
     hasContext: boolean
     resumed: boolean
 }
@@ -82,10 +88,18 @@ export function useChatSheetEvents(
     useEffect(() => {
         const { entry, origin, hasContext, resumed } = opened.current
         const openedAt = Date.now()
-        track('mobile_chat_sheet_opened', { entry, origin, has_context: hasContext, resumed })
+        track('mobile_chat_sheet_opened', {
+            entry,
+            origin,
+            has_context: hasContext,
+            resumed,
+            conversation_id: opened.current.conversationId,
+            agent_runtime: opened.current.runtime,
+        })
         return () => {
             track('mobile_chat_sheet_closed', {
                 entry,
+                agent_runtime: opened.current.runtime,
                 messages_sent: sent.current,
                 new_chats: newChats.current,
                 had_run: hadRun.current,

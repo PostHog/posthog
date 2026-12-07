@@ -68,8 +68,8 @@ _LIST_SITES_ERROR = (
 # that no longer works. Telling a user to reconnect covers only the last one.
 _PROPERTY_LIST_QUOTA_ERROR = "Google is rate limiting Search Console requests. Wait a minute, then try again."
 _PROPERTY_LIST_ACCESS_ERROR = (
-    "The connected Google account can't read any Search Console property. Reconnect and allow "
-    "Search Console access, or use the account that owns the property."
+    "The connected Google account can't read any Search Console property. Reconnect, choose the "
+    "account that has access to your property, and allow Search Console access."
 )
 _PROPERTY_LIST_CREDENTIALS_ERROR = (
     "Google rejected the credentials for this connection. Reconnect your Google account, then pick a property."
@@ -135,8 +135,8 @@ class GoogleSearchConsoleSource(
         # `_query_search_analytics` already retries Search Analytics quota exhaustion in-line with
         # backoff; if it stays exhausted once those retries run out, the property's quota refills
         # over time and the resumable source picks up from the last saved date and row, so let
-        # Temporal retry the activity without paging it as a bug. The three quota raise sites carry a
-        # stable `(retryable)` marker, which does not collide with the 401/403 non-retryable keys.
+        # Temporal retry the activity without paging it as a bug. The quota, 5xx and network raise sites
+        # carry a stable `(retryable)` marker, which does not collide with the 401/403 non-retryable keys.
         return {"(retryable)"}
 
     def get_retry_exhausted_errors(self) -> dict[str, str]:
@@ -151,6 +151,12 @@ class GoogleSearchConsoleSource(
             "Search Analytics daily quota for": quota_message,
             "Search Analytics quota for": quota_message,
             "Search Console quota exhausted while listing": quota_message,
+            # `GoogleSearchConsoleNetworkError`: Google kept timing out or dropping the connection.
+            "Google Search Console network error": (
+                "Google Search Console kept timing out or dropping the connection, so this sync run did not "
+                "finish. This is usually a short problem on Google's side. The sync will run again on its "
+                "next schedule."
+            ),
         }
 
     def get_oauth_accounts(

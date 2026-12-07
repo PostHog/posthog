@@ -14,6 +14,7 @@ on:
     pull_request:
         paths:
             - rust/deltalite/**
+            - .github/scripts/*deltalite_selection.py
             - .github/workflows/ci-deltalite-python.yml
             - .github/actions/setup-uv/**
             # The parity suite runs against the repo's pinned deltalake/pyarrow/duckdb, so
@@ -25,6 +26,7 @@ on:
             - master
         paths:
             - rust/deltalite/**
+            - .github/scripts/*deltalite_selection.py
             - .github/workflows/ci-deltalite-python.yml
             - .github/actions/setup-uv/**
             - pyproject.toml
@@ -40,46 +42,86 @@ permissions:
 jobs:
     test:
         name: Build wheel and run parity suite
-        runs-on: depot-ubuntu-22.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
         timeout-minutes: 30
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: |
                       rust/
                       .github/actions/setup-uv
                       pyproject.toml
+                      .github/scripts/*deltalite_selection.py
                   sparse-checkout-cone-mode: false
                   clean: false
+                  fetch-depth: 2
+
+            - name: Set up Python
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+              with:
+                  python-version: '3.14'
+
+            - name: Select parity tests
+              id: selection
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  HEAD_REF: ${{ github.head_ref }}
+              run: |
+                  run=true
+                  if [[ "$EVENT_NAME" == pull_request && "$HEAD_REF" != trunk-merge/* ]]; then
+                      if selected=$(python .github/scripts/deltalite_selection.py HEAD^1); then
+                          if [[ "$selected" == false ]]; then run=false; fi
+                      fi
+                  fi
+                  echo "run=$run" >> "$GITHUB_OUTPUT"
+
+            - name: Capture parity selection
+              if: >-
+                  !cancelled() && github.run_attempt == '1'
+                  && github.actor != 'dependabot[bot]'
+                  && (github.event_name != 'pull_request'
+                      || github.event.pull_request.head.repo.full_name == github.repository)
+              continue-on-error: true
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
+              with:
+                  posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
+                  event: 'posthog-ci-deltalite-selection'
+                  properties: |
+                      {
+                        "run_parity": ${{ steps.selection.outputs.run || 'true' }},
+                        "selected_suite_count": ${{ steps.selection.outputs.run == 'false' && '0' || '1' }},
+                        "full_run_reason_category": ${{ toJSON(steps.selection.outputs.run != 'false' && 'full-or-uncertain' || '') }},
+                        "full_run_reason_detail": ${{ toJSON(github.event_name) }},
+                        "merge_queue": ${{ startsWith(github.head_ref, 'trunk-merge/') }},
+                        "run_id": ${{ toJSON(github.run_id) }}
+                      }
 
             # Sequential, not a `parallel:` block. Both of these write $GITHUB_PATH,
             # and concurrent writes crash the GitHub Actions runner ("Collection was
             # modified" or a missing-key error). The runner fails the step even though
             # the tool installed fine, so the job dies in setup with nothing to debug.
             - name: Install rust
+              if: steps.selection.outputs.run != 'false'
               uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
               with:
                   toolchain: 1.91.1
-                  components: clippy,rustfmt
-
-            - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-              with:
-                  python-version: '3.14'
 
             - name: Cache Rust dependencies
-              uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+              if: steps.selection.outputs.run != 'false'
+              uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   shared-key: 'v1-deltalite-python'
                   workspaces: rust
                   save-if: ${{ github.ref == 'refs/heads/master' }}
 
             - name: Install uv
+              if: steps.selection.outputs.run != 'false'
               uses: ./.github/actions/setup-uv
               with:
                   enable-cache: false
 
             - name: Create venv with test dependencies
+              if: steps.selection.outputs.run != 'false'
               # Versions are read straight from the repo's pyproject.toml so parity is
               # asserted against exactly what production installs -- no second copy of the
               # pins here to silently drift. pyproject.toml/uv.lock are in this workflow's
@@ -98,9 +140,11 @@ jobs:
                       "$DELTALAKE" "$PYARROW" "$DUCKDB"
 
             - name: Build and install the extension
+              if: steps.selection.outputs.run != 'false'
               run: |
                   VIRTUAL_ENV=$PWD/.venv-deltalite .venv-deltalite/bin/python -m maturin develop \
                       --release --manifest-path rust/deltalite/python/Cargo.toml
 
             - name: Run pytest
+              if: steps.selection.outputs.run != 'false'
               run: .venv-deltalite/bin/python -m pytest rust/deltalite/python/tests -q

@@ -14,15 +14,23 @@ import {
 import { hostname } from 'os'
 
 import { parseJSON } from '~/common/utils/json-parse'
-import { HealthCheckResult, HealthCheckResultError, HealthCheckResultOk, LogLevel } from '~/types'
+import {
+    HealthCheckResult,
+    HealthCheckResultDegraded,
+    HealthCheckResultError,
+    HealthCheckResultOk,
+    LogLevel,
+} from '~/types'
 
 import { defaultConfig } from '../../config/config'
+import { DependencyWaits } from '../../utils/dependency-wait'
 import { logger } from '../../utils/logger'
 import { captureException } from '../../utils/posthog'
 import { retryIfRetriable } from '../../utils/retries'
-import { promisifyCallback } from '../../utils/utils'
+import { promisifyCallback, sleep } from '../../utils/utils'
 import { ensureTopicExists } from '../admin'
 import { getKafkaConfigFromEnv, stripClassicProtocolConfig } from '../config'
+import { isDependencyError } from '../error-handling'
 import { parseBrokerStatistics, trackBrokerMetrics } from '../kafka-client-metrics'
 import {
     consumedBatchBackgroundDuration,
@@ -31,6 +39,8 @@ import {
     consumerBatchSize,
     consumerBatchSizeKb,
     consumerBatchUtilization,
+    consumerBatchUtilizationBytes,
+    consumerBatchesHeld,
     consumerDrainDuration,
     consumerDrainTimeouts,
     consumerPolls,
@@ -41,6 +51,11 @@ import {
 const DEFAULT_BATCH_TIMEOUT_MS = 500
 const STATISTICS_INTERVAL_MS = 5000
 const LOOP_STALL_THRESHOLD_MS_DEFAULT = 60_000
+const HOLD_INITIAL_BACKOFF_MS = 1000
+const HOLD_MAX_BACKOFF_MS = 30_000
+// Room left for the next poll to tick before the health check's dependency grace ends.
+const HOLD_POLL_MARGIN_MS = 1000
+const SEEK_TIMEOUT_MS = 10_000
 // auto.offset.reset is a topic-level property and which config form librdkafka honors varies by
 // version (see node-rdkafka #984), so it's applied to both the global config and the explicit
 // topic config. This is the default when a consumer doesn't opt into an override.
@@ -55,9 +70,11 @@ export type KafkaConsumerV2Config = {
     autoCommit?: boolean
     enablePartitionEof?: boolean
     fetchBatchSize?: number
+    fetchBatchMaxBytes?: number
     maxBackgroundTasks?: number
     backgroundTaskTimeoutMs?: number
     rebalanceTimeoutMs?: number
+    holdOnDependencyError?: boolean
 }
 
 export type RdKafkaConsumerOverrides = Omit<
@@ -76,6 +93,8 @@ type RebalanceEvent =
 type TaskEntry = {
     settled: Promise<void>
 }
+
+const valueBytes = (messages: Message[]): number => messages.reduce((acc, m) => acc + (m.value?.length ?? 0), 0)
 
 const partitionKey = (tp: { topic: string; partition: number }): string => `${tp.topic}/${tp.partition}`
 
@@ -106,7 +125,7 @@ export class KafkaConsumerV2 {
 
     // Latched on the first backgroundTask failure: blocks further offset stores and
     // makes the loop exit on the next tick so the pod replays from the last good commit.
-    private fatalError: unknown | undefined
+    private fatalError: Error | undefined
 
     // Optional async hook invoked with the partitions being revoked, after the in-flight
     // drain and while the partitions are still assigned, before the unassign. The drain and
@@ -122,6 +141,7 @@ export class KafkaConsumerV2 {
 
     // Tunables (resolved at construction)
     private fetchBatchSize: number
+    private fetchBatchMaxBytes: number
     private batchTimeoutMs: number
     private maxBackgroundTasks: number
     private backgroundTaskTimeoutMs: number
@@ -131,6 +151,9 @@ export class KafkaConsumerV2 {
 
     // Health tracking
     private lastLoopTickAt = 0
+    private dependencyWaits = new DependencyWaits()
+    private heldAttempts = 0
+    private dependencyWaitMaxMs: number
 
     constructor(
         private config: KafkaConsumerV2Config,
@@ -146,6 +169,7 @@ export class KafkaConsumerV2 {
             .substring(2, 8)}`
 
         this.fetchBatchSize = config.fetchBatchSize ?? defaultConfig.CONSUMER_BATCH_SIZE
+        this.fetchBatchMaxBytes = config.fetchBatchMaxBytes ?? defaultConfig.CONSUMER_BATCH_SIZE_KB * 1024
         this.batchTimeoutMs = this.config.batchTimeoutMs ?? DEFAULT_BATCH_TIMEOUT_MS
         this.maxBackgroundTasks = config.maxBackgroundTasks ?? defaultConfig.CONSUMER_MAX_BACKGROUND_TASKS
         this.backgroundTaskTimeoutMs =
@@ -185,6 +209,10 @@ export class KafkaConsumerV2 {
             rebalance_cb: this.rebalanceCallback.bind(this),
             offset_commit_cb: true,
         })
+        // A read that outlasts max.poll.interval.ms makes the client leave the group while it still
+        // holds the batch. Failing the health check at half that leaves the liveness probe time to
+        // restart the pod first.
+        this.dependencyWaitMaxMs = Number(this.rdKafkaConfig['max.poll.interval.ms'] ?? 300_000) / 2
 
         this.rdKafkaConsumer = this.createConsumer()
     }
@@ -199,6 +227,13 @@ export class KafkaConsumerV2 {
 
         const timeSinceLastTick = this.lastLoopTickAt > 0 ? Date.now() - this.lastLoopTickAt : 0
         if (this.lastLoopTickAt > 0 && timeSinceLastTick > this.loopStallThresholdMs) {
+            if (this.dependencyWaits.isWaiting() && timeSinceLastTick < this.dependencyWaitMaxMs) {
+                return new HealthCheckResultDegraded('Consumer loop waiting on a dependency', {
+                    topic: this.config.topic,
+                    groupId: this.config.groupId,
+                    timeSinceLastTick,
+                })
+            }
             return new HealthCheckResultError(
                 `Consumer loop stalled (no tick for ${Math.round(timeSinceLastTick / 1000)}s)`,
                 {
@@ -258,9 +293,21 @@ export class KafkaConsumerV2 {
         return meta.topics.find((entry) => entry.name === topic)?.partitions ?? []
     }
 
+    public hasFailed(): boolean {
+        return this.fatalError !== undefined
+    }
+
+    public holdsBatchOnDependencyError(): boolean {
+        return this.config.holdOnDependencyError === true
+    }
+
     public offsetsStore(offsets: TopicPartitionOffset[]): void {
         // Manual offset path used by SessionRecording. Storing offsets after the consumer
         // has revoked the partitions is harmless — librdkafka will reject the store internally.
+        // After a background task failed, an offset stored here could pass the failed batch.
+        if (this.fatalError) {
+            throw new Error('Refusing to store offsets after a background task failed', { cause: this.fatalError })
+        }
         this.rdKafkaConsumer.offsetsStore(offsets)
     }
 
@@ -393,14 +440,17 @@ export class KafkaConsumerV2 {
     }
 
     private async fetchAndDispatch(eachBatch: EachBatch): Promise<void> {
-        const messages = await retryIfRetriable(() =>
-            promisifyCallback<Message[]>((cb) => this.rdKafkaConsumer.consume(this.fetchBatchSize, cb))
-        )
+        const messages =
+            this.fetchBatchMaxBytes > 0 ? await this.fetchBatchWithinBytes() : await this.consume(this.fetchBatchSize)
 
         consumerPolls.labels(this.config.topic, this.config.groupId).inc()
         consumerBatchSize.observe(messages.length)
-        consumerBatchSizeKb.observe(messages.reduce((acc, m) => (m.value?.length ?? 0) + acc, 0) / 1024)
+        const bytes = valueBytes(messages)
+        consumerBatchSizeKb.observe(bytes / 1024)
         consumerBatchUtilization.labels({ groupId: this.config.groupId }).set(messages.length / this.fetchBatchSize)
+        if (this.fetchBatchMaxBytes > 0) {
+            consumerBatchUtilizationBytes.labels({ groupId: this.config.groupId }).set(bytes / this.fetchBatchMaxBytes)
+        }
 
         if (messages.length === 0 && !this.config.callEachBatchWhenEmpty) {
             return
@@ -412,10 +462,30 @@ export class KafkaConsumerV2 {
         }
 
         const startMs = Date.now()
-        // eachBatch errors are intentionally NOT caught — they propagate to the loop and
-        // crash the process. At-least-once is preserved (uncommitted offsets get re-read
-        // on restart) and any logic bug surfaces loudly rather than silently dropping.
-        const result: EachBatchResult = await eachBatch(messages)
+        // Errors other than a held dependency error crash the process, so a logic bug surfaces
+        // instead of dropping the batch. The restart reads the unstored offsets again.
+        let result: EachBatchResult
+        try {
+            result = this.config.holdOnDependencyError
+                ? await this.dependencyWaits.run(() => eachBatch(messages))
+                : await eachBatch(messages)
+        } catch (error) {
+            if (!this.config.holdOnDependencyError || !isDependencyError(error)) {
+                throw error
+            }
+            if (this.running) {
+                // A read the failed attempt left pending would get another waiter on each reread, so
+                // the hold waits for it. A read that never returns then fails the health check once
+                // the dependency grace ends.
+                await this.dependencyWaits.settled()
+                await this.holdBatch(messages, error)
+            }
+            return
+        } finally {
+            // A read the batch left pending must not keep a later stall in the dependency grace.
+            this.dependencyWaits = new DependencyWaits()
+        }
+        this.heldAttempts = 0
         consumedBatchDuration.labels(this.config.topic, this.config.groupId).observe(Date.now() - startMs)
 
         // We always track. If a partition backing this batch is revoked while eachBatch runs, the
@@ -424,6 +494,68 @@ export class KafkaConsumerV2 {
         const offsets = findOffsetsToCommit(messages)
         this.trackTask(result, offsets)
         await this.applyBackpressure()
+    }
+
+    /** A rewind that fails rethrows the dependency error, because skipping the batch would lose it. */
+    private async holdBatch(messages: Message[], error: unknown): Promise<void> {
+        const backoffMs = Math.min(HOLD_INITIAL_BACKOFF_MS * 2 ** this.heldAttempts, HOLD_MAX_BACKOFF_MS)
+        this.heldAttempts++
+
+        try {
+            await Promise.all(
+                findFirstOffsets(messages).map((tp) =>
+                    promisifyCallback<void>((cb) => this.rdKafkaConsumer.seek(tp, SEEK_TIMEOUT_MS, cb))
+                )
+            )
+        } catch (seekError) {
+            logger.error('🔁', 'kafka_consumer_v2_held_batch_rewind_failed', { error: String(seekError) })
+            throw error
+        }
+
+        // A backoff past the grace fails liveness and restarts a consumer whose batch is already rewound.
+        const graceLeftMs = this.dependencyWaitMaxMs - (Date.now() - this.lastLoopTickAt)
+        const waitMs = Math.max(0, Math.min(backoffMs, graceLeftMs - HOLD_POLL_MARGIN_MS))
+
+        consumerBatchesHeld.labels(this.config.topic, this.config.groupId).inc()
+        logger.warn('🔁', 'kafka_consumer_v2_batch_held_on_dependency', {
+            error: String(error),
+            attempt: this.heldAttempts,
+            backoffMs: waitMs,
+            groupId: this.config.groupId,
+            topic: this.config.topic,
+        })
+
+        await this.dependencyWaits.track(sleep(waitMs))
+    }
+
+    /** consume(n) fills a batch to n under a backlog whatever the message sizes, so this pulls one at a time. */
+    private async fetchBatchWithinBytes(): Promise<Message[]> {
+        const batch = await this.consume(1)
+        let bytes = valueBytes(batch)
+        // Only the first pull waits, so a lane that is caught up is not delayed once per message.
+        this.rdKafkaConsumer.setDefaultConsumeTimeout(0)
+        try {
+            while (
+                this.running &&
+                batch.length > 0 &&
+                batch.length < this.fetchBatchSize &&
+                bytes < this.fetchBatchMaxBytes
+            ) {
+                const next = await this.consume(1)
+                if (next.length === 0) {
+                    break
+                }
+                batch.push(...next)
+                bytes += valueBytes(next)
+            }
+        } finally {
+            this.rdKafkaConsumer.setDefaultConsumeTimeout(this.batchTimeoutMs)
+        }
+        return batch
+    }
+
+    private consume(count: number): Promise<Message[]> {
+        return retryIfRetriable(() => promisifyCallback<Message[]>((cb) => this.rdKafkaConsumer.consume(count, cb)))
     }
 
     private trackTask(result: EachBatchResult, offsets: TopicPartitionOffset[]): void {
@@ -454,7 +586,8 @@ export class KafkaConsumerV2 {
             } catch (error) {
                 logger.error('🔥', 'kafka_consumer_v2_background_task_failed', { error: String(error) })
                 captureException(error)
-                this.fatalError ??= error
+                this.fatalError ??=
+                    error instanceof Error ? error : new Error(`Background task rejected with ${String(error)}`)
             } finally {
                 stopBackgroundTimer?.()
             }
@@ -780,6 +913,17 @@ function raceWithTimeout<T>(p: Promise<T>, ms: number): Promise<{ value?: T; tim
             }
         )
     })
+}
+
+function findFirstOffsets(messages: Message[]): TopicPartitionOffset[] {
+    const first = new Map<string, TopicPartitionOffset>()
+    for (const { topic, partition, offset } of messages) {
+        const current = first.get(partitionKey({ topic, partition }))
+        if (!current || offset < current.offset) {
+            first.set(partitionKey({ topic, partition }), { topic, partition, offset })
+        }
+    }
+    return [...first.values()]
 }
 
 /** For each (topic, partition) in `messages`, return the next offset to commit (highest seen + 1). */

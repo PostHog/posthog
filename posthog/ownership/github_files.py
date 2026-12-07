@@ -11,6 +11,7 @@ the ref `HEAD` and keeps its own cache and its own six-hour staleness window.
 """
 
 import json
+import hashlib
 from collections.abc import Callable, Sequence
 from functools import cached_property, partial
 from http import HTTPStatus
@@ -18,10 +19,10 @@ from typing import Any
 
 import requests
 import structlog
+from owners_yaml import PathKind
 
 from posthog.egress.github.transport import GitHubRateLimitError, github_request, raise_if_github_rate_limited
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.observability.observability import scope_fingerprint
 from posthog.egress.transport.transport import EgressBudgetExhausted
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.github_integration_base import GitHubIntegrationBase
@@ -100,6 +101,8 @@ query($owner: String!, $name: String!) {
 # cuts a large blob's `text` short without saying so anywhere else in the answer.
 _TEXT_SELECTION = "... on Blob { text isTruncated }"
 _EXISTS_SELECTION = "__typename"
+# A submodule is a `Commit` entry in its parent tree: a leaf, like a file.
+_KIND_BY_TYPENAME: dict[str, PathKind] = {"Blob": "file", "Tree": "dir", "Commit": "file"}
 
 
 def _token_audience(token: str) -> str:
@@ -107,10 +110,9 @@ def _token_audience(token: str) -> str:
 
     Two credentials must never share cached file content: a private repository one installation can
     read is not readable by the next caller that names the same repository. The token itself must
-    stay out of the key, so the key carries the same digest the egress metrics use for an identity
-    that cannot appear in plain form.
+    stay out of the key, so the key carries a digest of it.
     """
-    return f"token:{scope_fingerprint(token)}"
+    return f"token:{hashlib.sha256(token.encode()).hexdigest()[:16]}"
 
 
 def _files_query(count: int, selection: str) -> str:
@@ -136,6 +138,21 @@ def _entry(field: dict[str, Any], index: int) -> dict[str, Any] | None:
 
 def _is_blob(entry: dict[str, Any] | None) -> bool:
     return entry is not None and entry.get("__typename") == "Blob"
+
+
+def _path_kind(path: str, entry: dict[str, Any] | None) -> PathKind | None:
+    if entry is None:
+        return None
+    kind = _KIND_BY_TYPENAME.get(entry.get("__typename") or "")
+    if kind is None:
+        # An unknown entry type must not read as absent, which would report the path as new.
+        raise OwnershipUnavailable(f"{path} has an unknown tree entry type")
+    return kind
+
+
+def is_absent(text: str) -> bool:
+    """True for the value that ``read_files`` returns for a path the commit does not hold."""
+    return text == _ABSENT
 
 
 def _refreshed_installation_token(integration: GitHubIntegrationBase) -> str:
@@ -239,6 +256,12 @@ class GitHubFilesFetcher:
         return self._read_chunks(
             repository, sha, paths, deadline, _EXISTS_SELECTION, lambda _path, entry: _is_blob(entry)
         )
+
+    def path_kinds(
+        self, repository: str, sha: str, paths: Sequence[str], deadline: float
+    ) -> dict[str, PathKind | None]:
+        """Whether the commit holds each path as a file or a directory, or None when it holds neither."""
+        return self._read_chunks(repository, sha, paths, deadline, _EXISTS_SELECTION, _path_kind)
 
     def changed_paths(self, repository: str, base: str, head: str, deadline: float) -> frozenset[str] | None:
         """Every path that a change between the two commits added, removed, modified or renamed.
@@ -466,6 +489,11 @@ class AuthenticatedRepoFiles(CachedRepoFiles):
             self._remember_head(sha)
         return sha
 
+    @property
+    def head_sha(self) -> str | None:
+        """The default-branch commit that every read of this tree uses. None for a repository with no commits."""
+        return self._head_sha
+
     def _commit(self) -> str:
         if self._head_sha is None:
             raise OwnershipUnavailable(f"{self.repository} has no commits")
@@ -528,6 +556,39 @@ class AuthenticatedRepoFiles(CachedRepoFiles):
         if self._head_sha is None:
             return dict.fromkeys(paths, False)
         return super().exists_all(paths)
+
+
+class AuthenticatedRepoTree(AuthenticatedRepoFiles):
+    """``AuthenticatedRepoFiles`` that also answers ``path_kind``, so the resolver can report the part
+    of a path that the default branch does not hold (``Resolution.added``).
+
+    The kinds come from one batched lookup, ``prefetch_kinds``, and are not cached across batches. A
+    path the batch did not prefetch raises rather than reading as absent, because absent means new.
+    """
+
+    def __init__(self, repository: str, fetcher: GitHubFilesFetcher, *, fresh_head: bool = False) -> None:
+        super().__init__(repository, fetcher, fresh_head=fresh_head)
+        self._kinds: dict[str, PathKind | None] = {}
+
+    def prefetch_kinds(self, paths: Sequence[str]) -> None:
+        """Look up each path and every directory above it in one batch."""
+        wanted: dict[str, None] = {}
+        for path in paths:
+            parts = path.split("/")
+            for depth in range(1, len(parts) + 1):
+                wanted["/".join(parts[:depth])] = None
+        todo = [path for path in wanted if path not in self._kinds]
+        if not todo:
+            return
+        if self._head_sha is None:
+            self._kinds.update(dict.fromkeys(todo))
+            return
+        self._kinds.update(self._fetcher.path_kinds(self.repository, self._commit(), todo, self._deadline))
+
+    def path_kind(self, path: str) -> PathKind | None:
+        if path not in self._kinds:
+            raise OwnershipUnavailable(f"the kind of {path} was not prefetched")
+        return self._kinds[path]
 
 
 def _covering_integration(team_id: int, repository: str, *, priority: Priority) -> GitHubIntegration | None:

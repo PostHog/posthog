@@ -11,6 +11,7 @@ import type { DataModelingJobApi } from 'products/data_warehouse/frontend/genera
 import type { ModelStatusModelApi, ModelUsageApi, ModelUsageRowApi, ModelUsageTotalsApi } from './generated/api.schemas'
 import { modelsUsageLogic } from './modelsUsageLogic'
 import { ModelsUsageTab } from './ModelsUsageTab'
+import { QuillModelsUsageDateFilter } from './QuillModelsUsageDateFilter'
 
 const totals: ModelUsageTotalsApi = {
     runs: 320,
@@ -214,6 +215,7 @@ const jobTemplates: DataModelingJobApi[] = [
         engine: 'clickhouse',
         run_mode: 'incremental',
         full_refresh_reason: null,
+        trigger: 'scheduled',
         rows_materialized: 1_250_000,
         error: null,
         created_at: '2026-10-15T22:00:00Z',
@@ -237,6 +239,7 @@ const jobTemplates: DataModelingJobApi[] = [
         engine: 'managed_warehouse',
         run_mode: 'full_refresh',
         full_refresh_reason: 'definition_changed',
+        trigger: 'manual',
         rows_materialized: 840_000,
         error: null,
         created_at: '2026-10-15T21:30:00Z',
@@ -260,6 +263,7 @@ const jobTemplates: DataModelingJobApi[] = [
         engine: 'clickhouse',
         run_mode: null,
         full_refresh_reason: null,
+        trigger: 'scheduled',
         rows_materialized: 0,
         error: 'Example materialization failure',
         created_at: '2026-10-15T20:00:00Z',
@@ -293,7 +297,7 @@ const inMainContent =
 const meta: Meta<typeof ModelsUsageTab> = {
     title: 'Products/Data modeling/Models usage',
     component: ModelsUsageTab,
-    args: { savedQueryIdToNodeId },
+    args: { savedQueryIdToNodeId, dateFilter: <QuillModelsUsageDateFilter /> },
     decorators: [mswDecorator({})],
     parameters: {
         featureFlags: [FEATURE_FLAGS.DATA_MODELING_USAGE, FEATURE_FLAGS.MANAGED_TRINO_QUERY],
@@ -349,6 +353,27 @@ export default meta
 type Story = StoryObj<typeof ModelsUsageTab>
 
 export const Populated: Story = { decorators: [inMainContent('w-256')] }
+export const Loading: Story = {
+    decorators: [inMainContent('w-256')],
+    parameters: {
+        testOptions: {
+            waitForLoadersToDisappear: false,
+            waitForSelector: '[aria-label="Loading model usage"]',
+        },
+        msw: {
+            mocks: {
+                get: {
+                    '/api/projects/:team_id/data_modeling_usage/': (): Promise<never> => new Promise(() => {}),
+                    '/api/projects/:team_id/data_modeling_jobs/': (): Promise<never> => new Promise(() => {}),
+                },
+            },
+        },
+    },
+}
+export const LoadingNarrow: Story = {
+    ...Loading,
+    decorators: [inMainContent('w-128')],
+}
 export const Narrow: Story = {
     decorators: [inMainContent('w-128')],
 }

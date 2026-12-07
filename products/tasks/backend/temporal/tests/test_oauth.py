@@ -1,4 +1,6 @@
+from dataclasses import replace
 from datetime import timedelta
+from uuid import uuid4
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -11,18 +13,18 @@ from posthog.models.user import User
 from posthog.temporal.oauth import RESEARCH_WITHHELD_SCOPES, PosthogMcpScopes, resolve_scopes
 
 from products.tasks.backend.exceptions import TaskInvalidStateError
-from products.tasks.backend.models import (
-    INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
-    MCPBuiltInAgentKey,
-    Task,
-    TaskRun,
-)
+from products.tasks.backend.facade.profiles import OAuthApp, TaskSource, get_task_profile
+from products.tasks.backend.models import INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN, MCPBuiltInAgentKey, Task, TaskRun
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
+from products.tasks.backend.task_profiles import USER
 from products.tasks.backend.temporal.oauth import (
     INTERACTIVE_SIGNALS_ORIGIN_PRODUCTS,
     create_oauth_access_token,
     create_oauth_access_token_for_run,
 )
+
+SUPPORT_REPLY_PROFILE = get_task_profile("conversations.support_reply")
+AUTORESEARCH_TRAINING_SCOPES = get_task_profile("autoresearch.training").mcp_scopes
 
 
 @pytest.mark.parametrize(
@@ -44,6 +46,7 @@ def test_built_in_agent_origins_use_restricted_oauth_scope(
     task = MagicMock(
         id="task-id",
         created_by=MagicMock(),
+        stored_profile=None,
         team_id=123,
         origin_product=origin_product,
     )
@@ -64,6 +67,7 @@ def test_built_in_agent_origins_use_restricted_oauth_scope(
     "origin, state",
     [
         (Task.OriginProduct.POSTHOG_AI, {}),
+        (Task.OriginProduct.FEATURE_FLAGS, {}),
         (Task.OriginProduct.SIGNAL_REPORT, {"billing_product": "posthog_ai"}),
         (Task.OriginProduct.SIGNALS_SCOUT, {"billing_product": "posthog_ai"}),
     ],
@@ -79,6 +83,7 @@ def test_posthog_ai_task_keeps_member_token_and_posthog_ai_oauth_application(
     task = MagicMock(
         id="task-id",
         created_by=MagicMock(),
+        stored_profile=None,
         team_id=123,
         origin_product=origin,
     )
@@ -96,6 +101,52 @@ def test_posthog_ai_task_keeps_member_token_and_posthog_ai_oauth_application(
     )
 
 
+@pytest.mark.parametrize(
+    "origin_product,state,profile_fields,application,restricted",
+    [
+        (Task.OriginProduct.POSTHOG_AI, {}, {}, "array", False),
+        (Task.OriginProduct.SIGNAL_REPORT, {"billing_product": "posthog_ai"}, {}, "posthog_ai", False),
+        (
+            Task.OriginProduct.USER_CREATED,
+            {},
+            {"oauth_app": OAuthApp.SIGNALS, "mcp_agent": "support"},
+            "signals",
+            True,
+        ),
+    ],
+)
+@patch("products.tasks.backend.temporal.oauth.is_builtin_agent_enforcement_enabled", return_value=True)
+@patch("products.tasks.backend.temporal.oauth._create_oauth_access_token_for_user", return_value="token")
+def test_profiled_task_takes_its_oauth_application_and_agent_scope_from_the_profile(
+    mock_create: MagicMock,
+    mock_enforcement: MagicMock,
+    origin_product: Task.OriginProduct,
+    state: dict[str, str],
+    profile_fields: dict,
+    application: str,
+    restricted: bool,
+) -> None:
+    task = MagicMock(
+        id="task-id",
+        created_by=MagicMock(),
+        team_id=123,
+        origin_product=origin_product,
+        stored_profile=replace(get_task_profile("business_knowledge"), **profile_fields),
+    )
+
+    assert create_oauth_access_token(task, run_state=state) == "token"
+
+    expected = {"include_mcp_builtin_agent_scope": True} if restricted else {}
+    mock_create.assert_called_once_with(
+        task.created_by,
+        123,
+        scopes="read_only",
+        application=application,
+        sandbox_task_id=task.id,
+        **expected,
+    )
+
+
 @patch("products.tasks.backend.temporal.oauth.is_builtin_agent_enforcement_enabled", return_value=False)
 @patch("products.tasks.backend.temporal.oauth._create_oauth_access_token_for_user", return_value="token")
 def test_built_in_agent_origin_keeps_member_token_until_gateway_flag_rollout(
@@ -105,6 +156,7 @@ def test_built_in_agent_origin_keeps_member_token_until_gateway_flag_rollout(
     task = MagicMock(
         id="task-id",
         created_by=MagicMock(),
+        stored_profile=None,
         team_id=123,
         origin_product=Task.OriginProduct.SUPPORT_REPLY,
     )
@@ -134,6 +186,7 @@ def test_array_task_mints_only_slack_runs_with_the_slack_provenance_marker(
     task = MagicMock(
         id="task-id",
         created_by=MagicMock(),
+        stored_profile=None,
         team_id=123,
         origin_product=origin_product,
     )
@@ -194,6 +247,7 @@ def test_signals_origins_mint_under_the_signals_app_and_mark_only_user_started_r
     task = MagicMock(
         id="task-id",
         created_by=MagicMock(),
+        stored_profile=None,
         team_id=123,
         origin_product=origin_product,
         internal=internal,
@@ -241,7 +295,7 @@ def test_manual_resume_of_pipeline_task_uses_phai_oauth(
     assert "include_interactive_run_scope" not in mock_create.call_args.kwargs
     first.refresh_from_db()
     assert first.state["sandbox_oauth_token_ids"] == [str(token.id)]
-    second = task.create_run(extra_state={"resume_from_run_id": str(first.id), "mode": "interactive"})
+    second = task.create_run(mode="interactive", extra_state={"resume_from_run_id": str(first.id)})
     assert "sandbox_oauth_token_ids" not in second.state
     token.token = "second-token"
     token.pk = None
@@ -258,6 +312,7 @@ def test_oauth_token_can_disable_task_creator_fallback() -> None:
     task = MagicMock(
         id="task-id",
         created_by=MagicMock(),
+        stored_profile=None,
         team_id=123,
         origin_product=Task.OriginProduct.USER_CREATED,
     )
@@ -268,26 +323,26 @@ def test_oauth_token_can_disable_task_creator_fallback() -> None:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("origin_product", "agent_key"),
+    ("profile_key", "agent_key"),
     [
-        (Task.OriginProduct.SIGNALS_SCOUT, "scout"),
-        (Task.OriginProduct.SUPPORT_REPLY, "support"),
-        (Task.OriginProduct.WORKFLOW, "workflow"),
+        ("signals.scout", "scout"),
+        ("conversations.support_reply", "support"),
+        ("workflow", "workflow"),
     ],
 )
-def test_server_created_task_persists_trusted_mcp_agent_marker(
-    origin_product: Task.OriginProduct, agent_key: MCPBuiltInAgentKey
-) -> None:
+def test_server_created_task_persists_trusted_mcp_agent_marker(profile_key: str, agent_key: MCPBuiltInAgentKey) -> None:
     organization = Organization.objects.create(name=f"agent-marker-{agent_key}")
     team = Team.objects.create(organization=organization, name="agent-marker-team")
     creator = User.objects.create(email=f"agent-marker-{agent_key}@example.com")
     owner = User.objects.create(email=f"agent-owner-{agent_key}@example.com")
 
+    profile = get_task_profile(profile_key)
     task = Task.create_without_run(
         team=team,
         title="Agent task",
         description="Run the agent",
-        origin_product=origin_product,
+        profile=profile,
+        source=TaskSource(kind=profile.source_kind, id=str(uuid4())) if profile.source_kind else None,
         user_id=creator.id,
         mcp_builtin_agent_key=agent_key,
         mcp_credential_owner_id=owner.id,
@@ -323,7 +378,7 @@ def test_reserved_origin_without_matching_server_marker_is_untrusted() -> None:
         team=team,
         title="Unstamped",
         description="No agent marker",
-        origin_product=Task.OriginProduct.USER_CREATED,
+        profile=USER,
         user_id=creator.id,
         mcp_credential_owner_id=creator.id,
     )
@@ -335,7 +390,7 @@ def test_reserved_origin_without_matching_server_marker_is_untrusted() -> None:
             team=team,
             title="Mismatch",
             description="Mismatched marker",
-            origin_product=Task.OriginProduct.SUPPORT_REPLY,
+            profile=SUPPORT_REPLY_PROFILE,
             user_id=creator.id,
             mcp_builtin_agent_key="scout",
         )
@@ -366,8 +421,15 @@ def test_run_token_fails_closed_for_slack_run_with_unresolvable_actor(mock_creat
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "task_state,run_state",
+    [
+        pytest.param({TASK_OWNERSHIP_VERSION_STATE_KEY: "new-owner"}, {}, id="run_from_before_the_handoff"),
+        pytest.param({}, {TASK_OWNERSHIP_VERSION_STATE_KEY: 7}, id="run_with_a_malformed_version"),
+    ],
+)
 @patch("products.tasks.backend.temporal.oauth._create_oauth_access_token_for_user", return_value="token")
-def test_run_token_rejects_previous_task_owner(mock_create: MagicMock) -> None:
+def test_run_token_rejects_a_run_of_another_owner(mock_create: MagicMock, task_state: dict, run_state: dict) -> None:
     organization = Organization.objects.create(name="oauth-handoff-org")
     team = Team.objects.create(organization=organization, name="oauth-handoff-team")
     creator = User.objects.create(email="oauth-handoff-creator@example.com")
@@ -375,11 +437,11 @@ def test_run_token_rejects_previous_task_owner(mock_create: MagicMock) -> None:
         team=team,
         title="Transferred task",
         created_by=creator,
-        state={TASK_OWNERSHIP_VERSION_STATE_KEY: "new-owner"},
+        state=task_state,
     )
 
     with pytest.raises(TaskInvalidStateError):
-        create_oauth_access_token_for_run(task, {})
+        create_oauth_access_token_for_run(task, run_state)
 
     mock_create.assert_not_called()
 
@@ -461,6 +523,7 @@ def test_subscription_run_withholds_the_gateway_scope(mock_create: MagicMock, ad
     task = MagicMock(
         id="task-id",
         created_by=MagicMock(),
+        stored_profile=None,
         team_id=123,
         origin_product=Task.OriginProduct.USER_CREATED,
     )
@@ -475,6 +538,7 @@ def test_gateway_billed_run_keeps_the_gateway_scope(mock_create: MagicMock) -> N
     task = MagicMock(
         id="task-id",
         created_by=MagicMock(),
+        stored_profile=None,
         team_id=123,
         origin_product=Task.OriginProduct.USER_CREATED,
     )
@@ -542,6 +606,45 @@ def test_workflow_run_scopes_never_exceed_request_or_snapshot(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
+    ("origin_product", "dispatched", "requested", "run_bound_write"),
+    [
+        (Task.OriginProduct.SIGNAL_REPORT, "signals_assessment", None, True),
+        (Task.OriginProduct.SIGNAL_REPORT, "signals_assessment", "signals_assessment", False),
+        (Task.OriginProduct.AUTORESEARCH, AUTORESEARCH_TRAINING_SCOPES, None, True),
+        (Task.OriginProduct.AUTORESEARCH, AUTORESEARCH_TRAINING_SCOPES, AUTORESEARCH_TRAINING_SCOPES, True),
+    ],
+)
+def test_runtime_token_cannot_regain_general_writes(
+    test_task: Task,
+    origin_product: str,
+    dispatched: PosthogMcpScopes,
+    requested: PosthogMcpScopes | None,
+    run_bound_write: bool,
+) -> None:
+    test_task.origin_product = origin_product
+    test_task.internal = True
+    test_task.save(update_fields=["origin_product", "internal"])
+    run = TaskRun.objects.create(
+        task=test_task,
+        team=test_task.team,
+        state={"pending_dispatch": {"posthog_mcp_scopes": dispatched}},
+    )
+
+    raw = create_oauth_access_token_for_run(test_task, run.state, scopes=requested, run_id=run.id)
+
+    token = OAuthAccessToken.objects.get(token=raw)
+    scopes = set(token.scope.split())
+    assert not scopes & RESEARCH_WITHHELD_SCOPES
+    assert ("internal_run:write" in scopes) is run_bound_write
+    assert "task:read" in scopes
+    assert "query:read" in scopes
+    assert token.sandbox_task_id == test_task.id
+    run.refresh_from_db()
+    assert str(token.id) in run.state["sandbox_oauth_token_ids"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
     ("origin_product", "state", "requested", "granted"),
     [
         (Task.OriginProduct.SIGNALS_SCOUT_SUGGESTIONS, {"pending_dispatch": {"posthog_mcp_scopes": []}}, None, []),
@@ -586,6 +689,18 @@ def test_workflow_run_scopes_never_exceed_request_or_snapshot(
             {"pending_dispatch": {"posthog_mcp_scopes": "signals_research"}},
             "signals_research",
             "signals_research",
+        ),
+        (
+            Task.OriginProduct.SIGNAL_REPORT,
+            {"pending_dispatch": {"posthog_mcp_scopes": "signals_assessment"}},
+            None,
+            [*resolve_scopes("signals_assessment"), "internal_run:write"],
+        ),
+        (
+            Task.OriginProduct.SIGNAL_REPORT,
+            {"pending_dispatch": {"posthog_mcp_scopes": "signals_assessment"}},
+            "signals_assessment",
+            "signals_assessment",
         ),
     ],
 )

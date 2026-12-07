@@ -669,6 +669,7 @@ export function makeToolExecutorState(
             trackContextSwitchEvent: vi.fn(),
             getSessionUuid: vi.fn().mockResolvedValue(undefined),
             getEffectiveSessionUuid: vi.fn().mockResolvedValue(undefined),
+            trackEventFor: vi.fn(() => vi.fn()),
         } as any,
         context: {
             api: mockApi(),
@@ -680,15 +681,19 @@ export function makeToolExecutorState(
             trackEvent: vi.fn(),
         } as any,
         useSingleExec: false,
+        splitWrites: false,
         toolFeatureFlags: undefined,
         apiKeyScopes: [],
         oauthClientId: undefined,
         clientProfile: {
             capabilities: { supportsInstructions: true },
-            isCliModeEnabled: vi.fn(() => false),
+            prefersFormattedText: vi.fn(() => false),
             isInlineExecUiHost: vi.fn(() => false),
+            drawsTimeSeriesCharts: vi.fn(() => false),
+            isCursor: vi.fn(() => false),
             isClaudeChatHost: vi.fn(() => false),
             isAnthropicConnector: vi.fn(() => false),
+            isArtifactRuntime: vi.fn(() => false),
         } as any,
         requestContext: {
             authMethod: 'personal_api_key',
@@ -701,10 +706,13 @@ export function makeToolExecutorState(
         sessionContext: null,
         allTools: tools as any,
         scopeGatedTools: [],
+        findScopeGatedTool: () => undefined,
+        supportsStepUp: false,
         flagGatedTools: [],
         gatewayToolsEnabled: false,
         distinctId: 'test-distinct-id',
         renderUiEnabled: false,
+        stepSeconds: {},
         ...overrides,
     }
 }

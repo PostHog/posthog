@@ -70,6 +70,12 @@ export const CohortsCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             'Type of cohort based on filter complexity\n\n\* `static` - static\n\* `person_property` - person_property\n\* `behavioral` - behavioral\n\* `realtime` - realtime\n\* `analytical` - analytical'
         ),
+    realtime_enabled: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Whether real-time is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn real-time on for it. It stays false when the project has no real-time cohorts or the cohort's criteria can't be real-time. For an existing cohort, use the `realtime` endpoint to turn it on or off."
+        ),
     _create_in_folder: zod.string().optional(),
     _create_static_person_ids: zod
         .array(zod.string())
@@ -116,6 +122,12 @@ export const CohortsUpdateBody = /* @__PURE__ */ zod.object({
         .optional()
         .describe(
             'Type of cohort based on filter complexity\n\n\* `static` - static\n\* `person_property` - person_property\n\* `behavioral` - behavioral\n\* `realtime` - realtime\n\* `analytical` - analytical'
+        ),
+    realtime_enabled: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Whether real-time is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn real-time on for it. It stays false when the project has no real-time cohorts or the cohort's criteria can't be real-time. For an existing cohort, use the `realtime` endpoint to turn it on or off."
         ),
     _create_in_folder: zod.string().optional(),
     _create_static_person_ids: zod
@@ -164,6 +176,12 @@ export const CohortsPartialUpdateBody = /* @__PURE__ */ zod.object({
         .describe(
             'Type of cohort based on filter complexity\n\n\* `static` - static\n\* `person_property` - person_property\n\* `behavioral` - behavioral\n\* `realtime` - realtime\n\* `analytical` - analytical'
         ),
+    realtime_enabled: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Whether real-time is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn real-time on for it. It stays false when the project has no real-time cohorts or the cohort's criteria can't be real-time. For an existing cohort, use the `realtime` endpoint to turn it on or off."
+        ),
     _create_in_folder: zod.string().optional(),
     _create_static_person_ids: zod
         .array(zod.string())
@@ -181,6 +199,17 @@ export const CohortsAddPersonsToStaticCohortPartialUpdateBody = /* @__PURE__ */ 
         .optional()
         .describe(
             'Person UUIDs to add to the cohort (the `id` column of the persons table, not distinct IDs). At most 1000 per request.'
+        ),
+})
+
+/**
+ * Turn real-time on or off for a cohort. Turning it on also turns it on for every real-time cohort it includes as criteria, and PostHog prepares them from past events before feature flags can target them. Turning it on for a cohort that is already on, and that nothing is preparing, asks PostHog to prepare it again.
+ */
+export const CohortsRealtimeCreateBody = /* @__PURE__ */ zod.object({
+    enabled: zod
+        .boolean()
+        .describe(
+            "True turns real-time on for the cohort and for every real-time cohort it includes as criteria, and starts preparing them from past events. PostHog refuses that when the project's plan allows no more cohorts with real-time on, or when the criteria look back further than the plan allows. True for a cohort that is already on, and that nothing is preparing, asks PostHog to prepare it again. False turns real-time off. PostHog refuses that while a feature flag, an active workflow, or another cohort with real-time on reads the cohort."
         ),
 })
 

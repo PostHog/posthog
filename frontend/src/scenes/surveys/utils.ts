@@ -6,6 +6,7 @@ import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { dayjs } from 'lib/dayjs'
 import { dateStringToDayJs } from 'lib/utils/dateFilters'
 import { getAppContext } from 'lib/utils/getAppContext'
+import { escapeRawPropertyAsHogQLIdentifier } from 'lib/utils/hogql'
 import {
     INTRO_SCREEN_PAGE_INDEX,
     MAX_ITERATION_COUNT,
@@ -20,7 +21,6 @@ import { urls } from 'scenes/urls'
 
 import type { DataTableRow } from '~/queries/nodes/DataTable/dataTableLogic'
 import { DataTableNode, HogQLQuery, NodeKind } from '~/queries/schema/schema-general'
-import { escapeRawPropertyAsHogQLIdentifier } from '~/queries/utils'
 import { getFilterLabel } from '~/taxonomy/helpers'
 import {
     BasicSurveyQuestion,
@@ -499,11 +499,13 @@ export function createAnswerFilterHogQLExpression(
 
         // split the string '$survey_response_' and take the last part, as that's the question id
         const questionId = filter.key.split(`${SurveyEventProperties.SURVEY_RESPONSE}_`).at(-1)
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const question = survey.questions.find((question) => question.id === questionId)
         if (!questionId || !question) {
             continue
         }
 
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const questionIndex = survey.questions.findIndex((question) => question.id === questionId)
 
         // Create the condition for this filter

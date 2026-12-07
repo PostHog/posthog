@@ -3,23 +3,30 @@ from typing import Any
 from uuid import UUID
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet, Subquery
 from django.utils import timezone
 
+import requests
 import structlog
 from prometheus_client import Counter
 
 from posthog.exceptions_capture import capture_exception
-from posthog.plugins.plugin_server_api import resume_hog_flow_batch_job
+from posthog.plugins.plugin_server_api import get_hog_flow_in_flight_count, resume_hog_flow_batch_job
 
 from products.cohorts.backend.models.cohort import Cohort
-from products.workflows.backend.facade.contracts import WorkflowBatchJob, WorkflowBatchJobNotFound
+from products.workflows.backend.facade.contracts import BroadcastLocked, WorkflowBatchJob, WorkflowBatchJobNotFound
 from products.workflows.backend.facade.enums import HogFlowBatchJobState, HogFlowScheduleStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
-from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job import batch_job_audience_filters
+from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job import (
+    batch_job_audience_filters,
+    dispatch_new_batch_job,
+    dispatch_queued_no_resolver,
+)
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
 from products.workflows.backend.services.batch_audience_cohorts import realtime_cohort_is_ready, sole_audience_cohort_id
+from products.workflows.backend.utils.batch_trigger_limit import resolve_batch_audience_limit
 
 logger = structlog.get_logger(__name__)
 
@@ -39,6 +46,7 @@ def to_batch_job(job: HogFlowBatchJob) -> WorkflowBatchJob:
 
 def create_batch_job(
     *,
+    batch_job_id: UUID,
     team_id: int,
     hog_flow_id: UUID,
     created_by_id: int,
@@ -46,16 +54,85 @@ def create_batch_job(
     filters: dict[str, Any],
     status: HogFlowBatchJobState | None = None,
 ) -> WorkflowBatchJob:
-    """Save the job row. Its post_save receiver dispatches the run to the plugin server."""
-    job = HogFlowBatchJob.objects.create(
-        team_id=team_id,
-        hog_flow_id=hog_flow_id,
-        created_by_id=created_by_id,
-        variables=variables,
-        filters=filters,
-        **({} if status is None else {"status": status}),
-    )
+    """Save the job row, then dispatch the run to the plugin server. Raises BroadcastLocked for a broadcast
+    that already started sending."""
+    # The workflow's row lock orders this check against another dispatch and against edits, which take it too.
+    with transaction.atomic():
+        hog_flow = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=team_id)
+        if broadcast_is_locked(hog_flow):
+            raise BroadcastLocked()
+        job = HogFlowBatchJob(
+            id=batch_job_id,
+            team_id=team_id,
+            hog_flow_id=hog_flow_id,
+            created_by_id=created_by_id,
+            variables=variables,
+            filters=filters,
+            **({} if status is None else {"status": status}),
+        )
+        job.dispatch_on_save = False
+        job.save()
+    try:
+        dispatch_new_batch_job(job)
+    except Exception as error:
+        # A dispatch that never connected sent no request, so no resolver can run. Its row would lock the
+        # broadcast as sent, and the sender could not retry it. An error response is not proof: the CDP API can
+        # queue the resolver and still answer with a gateway error. Other workflows keep the failed run.
+        if hog_flow.origin_product == HogFlow.OriginProduct.BROADCASTS and isinstance(error, requests.ConnectTimeout):
+            HogFlowBatchJob.objects.filter(pk=job.pk).delete()
+        raise
     return to_batch_job(job)
+
+
+SENDING_BATCH_JOB_STATES = (HogFlowBatchJobState.WAITING, HogFlowBatchJobState.QUEUED, HogFlowBatchJobState.ACTIVE)
+
+
+def broadcast_is_locked(hog_flow: HogFlow) -> bool:
+    """Whether a broadcast is the fixed record of what it sent: a run is sending, or a run started and no
+    schedule has a send still to come. A failed run counts, as the resolver can fail after it enqueued part of
+    the audience. A recurring broadcast between runs stays editable, as the broadcasts
+    UI lets it go back to draft. A paused schedule still counts as to come, since editing a draft's audience
+    pauses it."""
+    if hog_flow.origin_product != HogFlow.OriginProduct.BROADCASTS:
+        return False
+    runs = HogFlowBatchJob.objects.filter(team_id=hog_flow.team_id, hog_flow_id=hog_flow.pk)
+    if runs.filter(status__in=SENDING_BATCH_JOB_STATES).exists():
+        return True
+    has_send_to_come = (
+        HogFlowSchedule.objects.filter(team_id=hog_flow.team_id, hog_flow_id=hog_flow.pk)
+        .exclude(status=HogFlowScheduleStatus.COMPLETED)
+        .exists()
+    )
+    return not has_send_to_come and runs.exists()
+
+
+def batch_run_may_send_after_failed_dispatch(
+    *, team_id: int, hog_flow_id: UUID, batch_job_id: UUID, dispatch_error: BaseException
+) -> bool:
+    """Whether a run whose save raised may still send: its job was saved, and the dispatch may have queued it."""
+    saved = HogFlowBatchJob.objects.filter(id=batch_job_id, team_id=team_id, hog_flow_id=hog_flow_id).exists()
+    return saved and not dispatch_queued_no_resolver(dispatch_error)
+
+
+def rate_limit_change_unpaces_batch(*, team_id: int, hog_flow_id: UUID, current: object, new: object) -> bool:
+    """Whether replacing a workflow's sending rate limit could leave a batch run's raised audience unpaced.
+    The worker paces each send with the live rate limit, so the rate a raised cap relied on must hold
+    until the run's sends have left the queue."""
+    if new == current:
+        return False
+    if not HogFlowBatchJob.objects.filter(
+        team_id=team_id, hog_flow_id=hog_flow_id, max_audience_size__gt=resolve_batch_audience_limit(team_id).limit
+    ).exists():
+        return False
+    # The resolver completes a run once it enqueues the audience, and sends can wait behind delays, so only an
+    # empty queue ends the lock. An unknown count fails closed.
+    try:
+        response = get_hog_flow_in_flight_count(team_id=team_id, hog_flow_id=str(hog_flow_id))
+        response.raise_for_status()
+        return response.json().get("count") != 0
+    except Exception:
+        logger.warning("rate_limit_lock_in_flight_count_failed", hog_flow_id=str(hog_flow_id), exc_info=True)
+        return True
 
 
 def list_batch_jobs(*, team_id: int, hog_flow_id: UUID) -> list[WorkflowBatchJob]:
@@ -80,13 +157,35 @@ def set_batch_job_status(
     batch_job_id: UUID,
     status: HogFlowBatchJobState,
     from_statuses: Collection[HogFlowBatchJobState] | None = None,
-) -> None:
-    """Write the status. With from_statuses, only a job still in one of them changes."""
+) -> bool:
+    """Write the status and return whether a row changed. With from_statuses, only a job still in one of them changes."""
     jobs = HogFlowBatchJob.objects.filter(id=batch_job_id, team_id=team_id)
     if from_statuses is not None:
         jobs = jobs.filter(status__in=from_statuses)
     # `.update()` bypasses auto_now, so stamp updated_at explicitly.
-    jobs.update(status=status, updated_at=timezone.now())
+    updated = jobs.update(status=status, updated_at=timezone.now())
+    if updated and status in TERMINAL_BATCH_JOB_STATES:
+        _schedule_audience_snapshot_cleanup(team_id=team_id, batch_job_id=batch_job_id)
+    return bool(updated)
+
+
+TERMINAL_BATCH_JOB_STATES = {
+    HogFlowBatchJobState.COMPLETED,
+    HogFlowBatchJobState.PARTIALLY_FAILED,
+    HogFlowBatchJobState.FAILED,
+    HogFlowBatchJobState.CANCELLED,
+}
+
+
+def _schedule_audience_snapshot_cleanup(*, team_id: int, batch_job_id: UUID) -> None:
+    # Only runs that resolved their audience up front have rows to drop.
+    if not HogFlowBatchJob.objects.filter(id=batch_job_id, team_id=team_id, audience_status__isnull=False).exists():
+        return
+    from products.workflows.backend.tasks.batch_jobs import (  # noqa: PLC0415 — the task module imports this service
+        delete_batch_job_audience_snapshot,
+    )
+
+    transaction.on_commit(lambda: delete_batch_job_audience_snapshot.delay(team_id, str(batch_job_id)), robust=True)
 
 
 def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection[str]) -> QuerySet[HogFlow]:
@@ -115,11 +214,17 @@ def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection
         "archived": Q(status=HogFlow.State.ARCHIVED),
         "sending": live & Q(_latest_run_status__in=running),
         "sent": live & Q(_latest_run_status=HogFlowBatchJobState.COMPLETED, _has_pending_schedule=False),
+        # Kept apart from failed, because a sender who sees Failed can resend and reach the same people twice.
+        "partially_sent": live
+        & Q(_latest_run_status=HogFlowBatchJobState.PARTIALLY_FAILED, _has_pending_schedule=False),
         "scheduled": live
         & (
             (
                 Q(_has_pending_schedule=True)
-                & (Q(_latest_run_status__isnull=True) | Q(_latest_run_status=HogFlowBatchJobState.COMPLETED))
+                & (
+                    Q(_latest_run_status__isnull=True)
+                    | Q(_latest_run_status__in=[HogFlowBatchJobState.COMPLETED, HogFlowBatchJobState.PARTIALLY_FAILED])
+                )
             )
             | (nothing_to_come & ~Q(origin_product="broadcasts"))
         ),
@@ -139,10 +244,12 @@ def hog_flow_ids_with_broadcast_status(*, team_id: int, statuses: Collection[str
 
 
 def annotate_latest_send(queryset: QuerySet[HogFlow]) -> QuerySet[HogFlow]:
-    """Adds `_latest_send_at`: when the workflow's newest completed run finished, or null."""
+    """Adds `_latest_send_at`: when the workflow's newest run that sent to anyone finished, or null."""
     latest_send = (
         HogFlowBatchJob.objects.filter(
-            team_id=OuterRef("team_id"), hog_flow_id=OuterRef("pk"), status=HogFlowBatchJobState.COMPLETED
+            team_id=OuterRef("team_id"),
+            hog_flow_id=OuterRef("pk"),
+            status__in=[HogFlowBatchJobState.COMPLETED, HogFlowBatchJobState.PARTIALLY_FAILED],
         )
         .order_by("-updated_at")
         .values("updated_at")[:1]

@@ -8,8 +8,8 @@ import { sqlEditorLogic } from 'scenes/data-warehouse/editor/sqlEditorLogic'
 import { SQLEditorMode } from 'scenes/data-warehouse/editor/sqlEditorModes'
 
 import { Query } from '~/queries/Query/Query'
+import { isHogQLQuery } from '~/queries/schema/node-guards'
 import { HogQLQuery, Node, NodeKind } from '~/queries/schema/schema-general'
-import { isHogQLQuery } from '~/queries/utils'
 import { ChartDisplayType } from '~/types'
 
 import { endpointLogic } from '../endpointLogic'
@@ -90,7 +90,8 @@ function EndpointHogQLQuery({ version, query }: { version?: number; query: HogQL
                 },
                 display: ChartDisplayType.ActionsLineGraph,
             })
-            runQuery(query.query)
+            // Opening the endpoint page runs the query for the user, so don't show the agent hint
+            runQuery(query.query, undefined, false, true)
         }
     }, [query.query, query.variables, query.filters, queryInput]) // eslint-disable-line react-hooks/exhaustive-deps
 

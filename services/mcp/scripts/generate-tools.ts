@@ -21,13 +21,20 @@ import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse as parseYaml } from 'yaml'
 
+import type { CatalogHttpTool } from '../src/cli/catalog/schema'
 import { hasScope } from '../src/lib/api'
-import { discoverDefinitions, isQueryWrappersConfig } from './lib/definitions.mjs'
+import {
+    discoverDefinitions,
+    isQueryWrappersConfig,
+    modulesWithStrictBodies,
+    operationIdToPascal,
+} from './lib/definitions.mjs'
 import { type JsonSchemaRoot, generateZodFromSchemaRef, getEntryVarName } from './lib/json-schema-to-zod'
 import {
     type CategoryConfig,
     CategoryConfigSchema,
     type EnabledToolConfig,
+    type EnabledCombinedQueryWrapperConfig,
     type EnabledQueryWrapperToolConfig,
     type QueryWrappersConfig,
     QueryWrappersConfigSchema,
@@ -41,8 +48,7 @@ const PRODUCTS_DIR = path.resolve(REPO_ROOT, 'products')
 const TOOLS_SRC_DIR = path.resolve(MCP_ROOT, 'src/tools')
 const GENERATED_DIR = path.resolve(MCP_ROOT, 'src/tools/generated')
 const DEFINITIONS_JSON_PATH = path.resolve(MCP_ROOT, 'schema/generated-tool-definitions.json')
-const ALL_DEFINITIONS_JSON_PATH = path.resolve(MCP_ROOT, 'schema/tool-definitions-all.json')
-const TOOL_DEFINITIONS_PATH = path.resolve(MCP_ROOT, 'schema/tool-definitions.json')
+const CATALOG_TOOLS_JSON_PATH = path.resolve(MCP_ROOT, 'schema/cli-catalog-tools.json')
 const OPENAPI_PATH = path.resolve(REPO_ROOT, 'frontend/tmp/openapi.json')
 const SCHEMA_JSON_PATH = path.resolve(REPO_ROOT, 'frontend/src/queries/schema.json')
 
@@ -448,14 +454,6 @@ function parseEnrichUrl(enrichUrl: string): {
     }
 }
 
-/** Convert operationId (snake_case) to PascalCase for Orval schema names */
-function operationIdToPascal(operationId: string): string {
-    return operationId
-        .split(/[_.]/)
-        .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
-        .join('')
-}
-
 // ------------------------------------------------------------------
 // Schema composition — determine Orval imports and build expressions
 // ------------------------------------------------------------------
@@ -465,6 +463,7 @@ const CAST_HELPERS = {
     'string-int': 'castStringToInt',
     'boolean-string': 'castBooleanToString',
     'object-json-string': 'castObjectToJsonString',
+    'sync-frequency': 'castSyncFrequency',
 } as const
 
 interface SchemaComposition {
@@ -501,13 +500,15 @@ interface SchemaComposition {
      * `z.preprocess(normalizeParamAliases(...), ...)` when non-empty.
      */
     paramAliases: Record<string, string[]>
+    paramCasts: Record<string, string>
 }
 
 function composeToolSchema(
     config: ToolConfig,
     resolved: ResolvedOperation,
     spec: OpenApiSpec,
-    getQuerySchema: () => JsonSchemaRoot
+    getQuerySchema: () => JsonSchemaRoot,
+    hasStrictBody = false
 ): SchemaComposition {
     const pascal = operationIdToPascal(config.operation)
     const orvalImports: string[] = []
@@ -525,6 +526,7 @@ function composeToolSchema(
      * Path params are omitted (always required).
      */
     const optionalParamNames = new Set<string>()
+    let composesBody = false
 
     const excludeSet = new Set(config.exclude_params ?? [])
     const includeSet = config.include_params ? new Set(config.include_params) : undefined
@@ -607,6 +609,7 @@ function composeToolSchema(
         const bodySchemaRef = resolved.operation.requestBody?.content?.['application/json']?.schema
         if (bodySchemaRef) {
             const importName = `${pascal}Body`
+            composesBody = true
             orvalImports.push(importName)
 
             const bodyOmitFields = new Set<string>()
@@ -686,6 +689,9 @@ function composeToolSchema(
         for (let i = 1; i < schemaParts.length; i++) {
             schemaExpr += `.extend(${schemaParts[i]}.shape)`
         }
+        if (hasStrictBody && composesBody) {
+            schemaExpr += '.strict()'
+        }
     }
 
     // param_overrides:
@@ -701,6 +707,7 @@ function composeToolSchema(
     const schemaRefBlocks: string[] = []
     const paramFallbacks: Record<string, string> = {}
     const paramAliases: Record<string, string[]> = {}
+    const paramCasts: Record<string, string> = {}
     // Fields added via param_overrides (input_schema/schema_ref) need to participate in
     // the body builder for write ops — otherwise the override is in the schema but
     // the handler never forwards the value to the API. On PATCH (partial update) the
@@ -744,18 +751,26 @@ function composeToolSchema(
                 return optionalParamNames.has(paramName) ? `${wrapped}.optional()` : wrapped
             }
 
+            const overrideSuffix = override.required ? '' : optionalSuffix
             if (override.input_schema) {
                 toolInputsImports.push(override.input_schema)
-                schemaOverrides.push(`${paramName}: ${override.input_schema}${optionalSuffix}`)
+                schemaOverrides.push(`${paramName}: ${override.input_schema}${overrideSuffix}`)
                 if (isWriteOp && !bodyFieldNames.includes(paramName)) {
                     bodyFieldNames.push(paramName)
                 }
             } else if (override.schema_ref) {
                 const excludeProps = override.exclude_properties ?? []
-                const zodCode = generateZodFromSchemaRef(getQuerySchema(), override.schema_ref, excludeProps)
+                // A write stores this value, so its objects keep undeclared keys (see SchemaRefOptions).
+                const schemaRefOptions = { keepUnknownKeys: isWriteOp }
+                const zodCode = generateZodFromSchemaRef(
+                    getQuerySchema(),
+                    override.schema_ref,
+                    excludeProps,
+                    schemaRefOptions
+                )
                 schemaRefBlocks.push(zodCode)
-                const varName = getEntryVarName(override.schema_ref)
-                schemaOverrides.push(`${paramName}: ${varName}${optionalSuffix}`)
+                const varName = getEntryVarName(override.schema_ref, schemaRefOptions)
+                schemaOverrides.push(`${paramName}: ${varName}${overrideSuffix}`)
                 if (isWriteOp && !bodyFieldNames.includes(paramName)) {
                     bodyFieldNames.push(paramName)
                 }
@@ -793,6 +808,9 @@ function composeToolSchema(
                         expr += '.optional()'
                     }
                     schemaOverrides.push(`${paramName}: ${wrapWithCast(expr)}`)
+                    if (castHelper) {
+                        paramCasts[paramName] = castHelper
+                    }
                 }
             }
         }
@@ -896,6 +914,7 @@ function composeToolSchema(
         renamedFields,
         paramFallbacks,
         paramAliases,
+        paramCasts,
     }
 }
 
@@ -933,7 +952,10 @@ function buildPathExpr(
 
 type ResponseFilterHelper = 'pickResponseFields' | 'omitResponseFields' | 'stripNullFields'
 
-function buildResponseFilter(config: ToolConfig): {
+function buildResponseFilter(
+    config: ToolConfig,
+    responseType?: string
+): {
     code: string
     helperImports: ResponseFilterHelper[]
 } {
@@ -953,10 +975,16 @@ function buildResponseFilter(config: ToolConfig): {
             : `[${paths}]`
         helperImports.push('pickResponseFields')
         shapeItem = (target) => `pickResponseFields(${target}, ${pathsExpr})`
-    } else if (config.response?.exclude?.length) {
-        const paths = config.response.exclude.map((f) => `'${f}'`).join(', ')
+    } else if (config.response?.exclude?.length || config.response?.expandable?.length) {
+        const paths = (config.response.exclude ?? []).map((f) => `'${f}'`)
+        const expandable = config.response.expandable ?? []
+        if (expandable.length) {
+            // `as const` keeps the literal types, so `includes` accepts them against the `expand` enum.
+            const expandablePaths = expandable.map((f) => `'${f}'`).join(', ')
+            paths.push(`...([${expandablePaths}] as const).filter((path) => !params.expand?.includes(path))`)
+        }
         helperImports.push('omitResponseFields')
-        shapeItem = (target) => `omitResponseFields(${target}, [${paths}])`
+        shapeItem = (target) => `omitResponseFields(${target}, [${paths.join(', ')}])`
     }
 
     if (config.response?.strip_nulls) {
@@ -969,6 +997,14 @@ function buildResponseFilter(config: ToolConfig): {
         return { code: '', helperImports: [] }
     }
 
+    // A list endpoint with `pagination_class = None` returns its rows as a bare array, not a page. The page
+    // branch stays as a fallback so the compiled tool shapes a response the way the CLI catalog executor does.
+    if (config.list && responseType?.endsWith('[]')) {
+        return {
+            code: `        const filtered = (Array.isArray(result) ? result.map((item: any) => ${shapeItem('item')}) : { ...(result as any), results: ((result as any).results ?? []).map((item: any) => ${shapeItem('item')}) }) as typeof result\n`,
+            helperImports,
+        }
+    }
     if (config.list) {
         return {
             code: `        const filtered = { ...result, results: (result.results ?? []).map((item: any) => ${shapeItem('item')}) } as typeof result\n`,
@@ -1016,6 +1052,23 @@ function buildSelectableFieldsExtension(config: ToolConfig): string {
         'Optional subset of response fields to return, each a dot-path from the allowlist. ' +
         'Omit to return all fields. Request only the fields your task needs to keep responses small.'
     return `.extend({ fields: z.array(z.enum([${enumValues}])).min(1).optional().describe(${JSON.stringify(description)}) })`
+}
+
+/**
+ * When `response.expandable` is set, emit a `.extend({ expand: ... })` clause adding an optional
+ * `expand` request param constrained (via `z.enum`) to the expandable paths. Returns '' when the
+ * tool doesn't opt in.
+ */
+function buildExpandableFieldsExtension(config: ToolConfig): string {
+    const expandable = config.response?.expandable
+    if (!expandable?.length) {
+        return ''
+    }
+    const enumValues = expandable.map((f) => `'${f}'`).join(', ')
+    const description =
+        'Optional list of response fields to include that the response omits by default, each a dot-path. ' +
+        'Omit to keep the response small.'
+    return `.extend({ expand: z.array(z.enum([${enumValues}])).min(1).optional().describe(${JSON.stringify(description)}) })`
 }
 
 // ------------------------------------------------------------------
@@ -1082,6 +1135,101 @@ function buildEnrichment(config: ToolConfig, category: CategoryConfig, resultVar
     return `        return ${wrapped(resultVar)}\n`
 }
 
+const CATALOG_TOOLS: Record<string, CatalogHttpTool> = {}
+
+function buildCatalogTool(args: {
+    config: ToolConfig
+    category: CategoryConfig
+    resolved: ResolvedOperation
+    composition: SchemaComposition
+    httpMethod: string
+    hasBody: boolean
+    hasQuery: boolean
+    isSoftDelete: boolean
+    softDeleteField: string
+    injectBody: Record<string, unknown>
+    transformsBody: boolean
+}): CatalogHttpTool {
+    const { config, category, resolved, composition } = args
+    const response = config.response
+    const baseUrl = config.url_prefix ?? category.url_prefix
+    const joinerFor = (prefix: string): '' | '/' => (/^[?#]/.test(prefix) ? '' : '/')
+
+    let filter: CatalogHttpTool['response']['filter'] = null
+    if (response?.include?.length) {
+        filter = { kind: 'pick', fields: response.include, selectable: !!response.selectable }
+    } else if (response?.exclude?.length || response?.expandable?.length) {
+        filter = { kind: 'omit', fields: response.exclude ?? [], expandable: response.expandable ?? [] }
+    }
+
+    let enrich: CatalogHttpTool['response']['enrich'] = null
+    if (config.list && config.enrich_url) {
+        const { prefix, field, suffix } = parseEnrichUrl(config.enrich_url)
+        enrich = { kind: 'list_items', baseUrl, joiner: joinerFor(prefix), prefix, field, suffix }
+    } else if (config.list) {
+        enrich = { kind: 'list', baseUrl }
+    } else if (config.enrich_url) {
+        const { prefix, field, suffix, source } = parseEnrichUrl(config.enrich_url)
+        enrich = { kind: 'item', baseUrl, joiner: joinerFor(prefix), prefix, field, suffix, source }
+    }
+
+    const validators = config.validators ?? []
+    const requires = [
+        ...(config.hooks ? [`hook:${config.hooks}`] : []),
+        ...validators.map((name) => `validator:${name}`),
+    ]
+
+    return {
+        name: '',
+        kind: 'http',
+        requires,
+        hooks: config.hooks ?? null,
+        uiApp: config.ui_app ?? null,
+        request: {
+            method: args.httpMethod as CatalogHttpTool['request']['method'],
+            path: resolved.path,
+            pathParams: composition.pathParamNames,
+            fallbacks: Object.entries(composition.paramFallbacks).map(([param, scope]) => ({
+                param,
+                scope: scope as 'projectId' | 'orgId',
+            })),
+            query: args.hasQuery
+                ? composition.queryParamNames.map((param) => ({
+                      param,
+                      key: composition.renamedFields[param] ?? param,
+                      csv: composition.csvQueryParamNames.has(param),
+                  }))
+                : null,
+            body:
+                args.hasBody && !args.isSoftDelete
+                    ? composition.bodyFieldNames.map((param) => ({
+                          param,
+                          key: composition.renamedFields[param] ?? param,
+                      }))
+                    : null,
+            injectBody: args.injectBody,
+            softDelete: args.isSoftDelete ? args.softDeleteField : null,
+            transformBody: args.transformsBody,
+        },
+        response: {
+            list: !!config.list,
+            filter,
+            stripNulls: !!response?.strip_nulls,
+            enrich,
+            agentNote: config.agent_note ?? null,
+            informational: response?.informational_wrapper
+                ? { tag: response.informational_wrapper.tag, purpose: response.informational_wrapper.purpose ?? null }
+                : null,
+            textInclude: response?.text_include ?? [],
+        },
+        input: {
+            aliases: composition.paramAliases,
+            casts: composition.paramCasts as CatalogHttpTool['input']['casts'],
+            validators,
+        },
+    }
+}
+
 // ------------------------------------------------------------------
 // Code generation for a single tool
 
@@ -1113,7 +1261,8 @@ function generateToolCode(
     category: CategoryConfig,
     spec: OpenApiSpec,
     knownTypes: Set<string>,
-    getQuerySchema: () => JsonSchemaRoot
+    getQuerySchema: () => JsonSchemaRoot,
+    hasStrictBody = false
 ): {
     code: string
     orvalImports: string[]
@@ -1136,7 +1285,7 @@ function generateToolCode(
         return generateCustomSchemaToolCode(toolName, config, resolved, category, schemaName, factoryName, knownTypes)
     }
 
-    const composition = composeToolSchema(config, resolved, spec, getQuerySchema)
+    const composition = composeToolSchema(config, resolved, spec, getQuerySchema, hasStrictBody)
     let responseType = config.response_type ?? resolveResponseType(resolved.operation, knownTypes)
 
     // Soft-delete overrides the HTTP method: use PATCH instead of DELETE.
@@ -1159,6 +1308,10 @@ function generateToolCode(
     const selectableExtension = buildSelectableFieldsExtension(config)
     if (selectableExtension) {
         schemaExpr = `${schemaExpr}${selectableExtension}`
+    }
+    const expandableExtension = buildExpandableFieldsExtension(config)
+    if (expandableExtension) {
+        schemaExpr = `${schemaExpr}${expandableExtension}`
     }
     if (config.validators && config.validators.length > 0) {
         for (const fn of config.validators) {
@@ -1279,7 +1432,7 @@ function generateToolCode(
     handlerBody += `        })\n`
 
     // Response filtering — pick/omit fields before enrichment
-    const responseFilter = buildResponseFilter(config)
+    const responseFilter = buildResponseFilter(config, responseType)
     if (responseFilter.code) {
         // Warn if filtering might break enrich_url — only for response-sourced fields;
         // '{params.x}' fields are read from the request params, so filtering can't break them.
@@ -1324,7 +1477,7 @@ function generateToolCode(
     const hasAgentNote = !!config.agent_note
     const needsWithAgentNote = hasAgentNote && !!responseType
     if (needsWithAgentNote) {
-        resultType = `WithAgentNote<${resultType}>`
+        resultType = `WithAgentNote<${resultType}${config.hooks ? ', false' : ''}>`
     }
     const needsWithInformationalResponse = !!config.response?.informational_wrapper
     if (needsWithInformationalResponse) {
@@ -1341,8 +1494,31 @@ function generateToolCode(
         hasQuery ||
         composition.pathParamNames.length > 0 ||
         enrichUsesParams ||
-        !!selectableExtension
+        !!selectableExtension ||
+        !!expandableExtension
     const paramsName = paramsUsed ? 'params' : '_params'
+
+    // A param schema named from tool-inputs can transform its value, and one built from schema_ref
+    // coerces strings to numbers. JSON Schema carries neither, so those tools stay compiled-in only.
+    const hasCodeOnlyInput = Object.values(config.param_overrides ?? {}).some(
+        (override) => !!override.input_schema || !!override.schema_ref
+    )
+    if (!config.confirmed_action && !hasCodeOnlyInput) {
+        CATALOG_TOOLS[toolName] = buildCatalogTool({
+            config,
+            category,
+            resolved,
+            composition,
+            httpMethod,
+            hasBody,
+            hasQuery,
+            isSoftDelete,
+            softDeleteField,
+            injectBody: hasInjectBody ? injectBody : {},
+            transformsBody,
+        })
+        CATALOG_TOOLS[toolName]!.name = toolName
+    }
 
     // When `confirmed_action` is declared, emit TWO factories instead of
     // one — `<name>-prepare` and `<name>-execute`. The prepare tool signs
@@ -1360,6 +1536,7 @@ function generateToolCode(
             needsProjectId,
             needsOrgId,
             paramFallbacks: composition.paramFallbacks,
+            paramsUsed,
         })
         return {
             code: wrapped.code,
@@ -1440,6 +1617,7 @@ function buildConfirmedActionFactories(args: {
     needsProjectId: boolean
     needsOrgId: boolean
     paramFallbacks: Record<string, string>
+    paramsUsed: boolean
 }): { code: string } {
     const {
         toolName,
@@ -1451,6 +1629,7 @@ function buildConfirmedActionFactories(args: {
         needsProjectId,
         needsOrgId,
         paramFallbacks,
+        paramsUsed,
     } = args
     const baseFactory = toCamelCase(toolName)
     const prepareName = `${toolName}-prepare`
@@ -1542,6 +1721,8 @@ function buildConfirmedActionFactories(args: {
     }
     const prepareArgsExpr =
         resolvedFallbackNames.length > 0 ? `{ ...params, ${resolvedFallbackNames.join(', ')} }` : 'params'
+    const executeResolvedArgsField =
+        resolvedFallbackNames.length > 0 ? `            resolvedArgs: ${JSON.stringify(resolvedFallbackNames)},\n` : ''
 
     // Prepare handler: validate args via the base schema (already happens
     // before our handler runs) and call into the runtime. Args are signed
@@ -1551,6 +1732,7 @@ function buildConfirmedActionFactories(args: {
 ${scopeResolveBlock}${prepareFallbackBlock}        return await prepareConfirmedAction(context, {
             args: ${prepareArgsExpr},
             purpose: ${JSON.stringify(toolName)},
+            inputSchema: ${schemaName}(),
             actionLabel: ${JSON.stringify(actionLabel)},
             messageTemplate: ${JSON.stringify(messageTemplate)},
             codec: __runtime.codec,
@@ -1565,15 +1747,14 @@ ${prepareScopeField}        })
 ${scopeResolveBlock}        const __guard = await executeConfirmedAction<z.infer<ReturnType<typeof ${schemaName}>>>(context, {
             incomingArgs: confirmationParams,
             purpose: ${JSON.stringify(toolName)},
-            codec: __runtime.codec,
-            ledger: __runtime.ledger,
+            inputSchema: ${schemaName}(),
+${executeResolvedArgsField}            codec: __runtime.codec,
             stash: __runtime.stash,
 ${executeScopeField}        })
         if (!__guard.ok) {
             return __guard.result as never
         }
-        const params = __guard.verifiedArgs
-${executeHandlerBody}`
+${paramsUsed ? '        const params = __guard.verifiedArgs\n' : ''}${executeHandlerBody}`
 
     const prepareBody = `{
     name: '${prepareName}',
@@ -1641,7 +1822,9 @@ function generateCustomSchemaToolCode(
         handlerBody += `        const projectId = await context.stateManager.getProjectId()\n`
     }
 
-    handlerBody += `        const parsedParams = ${schemaName}().parse(params)\n`
+    // `expand` only shapes the response, so keep it out of the API request.
+    const parsedTarget = config.response?.expandable?.length ? '{ expand: _expand, ...parsedParams }' : 'parsedParams'
+    handlerBody += `        const ${parsedTarget} = ${schemaName}().parse(params)\n`
 
     if (pathParamNames.length > 0) {
         const destructured = pathParamNames.map((p) => `${p}, `).join('')
@@ -1669,7 +1852,7 @@ function generateCustomSchemaToolCode(
     handlerBody += `        })\n`
 
     // Response filtering — pick/omit fields before enrichment
-    const responseFilter = buildResponseFilter(config)
+    const responseFilter = buildResponseFilter(config, responseType)
     handlerBody += responseFilter.code
 
     const enrichmentVar = responseFilter.code ? 'filtered' : 'result'
@@ -1683,6 +1866,10 @@ function generateCustomSchemaToolCode(
     if (selectableExtension) {
         baseSchemaExpr = `${baseSchemaExpr}${selectableExtension}`
     }
+    const expandableExtension = buildExpandableFieldsExtension(config)
+    if (expandableExtension) {
+        baseSchemaExpr = `${baseSchemaExpr}${expandableExtension}`
+    }
     if (config.validators && config.validators.length > 0) {
         for (const fn of config.validators) {
             baseSchemaExpr = `(${baseSchemaExpr}).superRefine(${fn})`
@@ -1693,7 +1880,9 @@ function generateCustomSchemaToolCode(
 
     const hasAgentNote = !!config.agent_note
     const needsWithAgentNote = hasAgentNote && !!responseType
-    let customResultType = needsWithAgentNote ? `WithAgentNote<${responseType}>` : (responseType ?? 'unknown')
+    let customResultType = needsWithAgentNote
+        ? `WithAgentNote<${responseType}${config.hooks ? ', false' : ''}>`
+        : (responseType ?? 'unknown')
     const needsWithInformationalResponse = !!config.response?.informational_wrapper
     if (needsWithInformationalResponse) {
         customResultType = `WithInformationalResponse<${customResultType}>`
@@ -1890,6 +2079,12 @@ function generateCategoryFile(
                 console.error(`Enabled query wrapper "${name}" is missing required "annotations"`)
                 process.exit(1)
             }
+            if (wrapperConfig.schema_ref === undefined) {
+                console.error(
+                    `Query wrapper "${name}": \`combines\` is only supported in a query wrapper file such as products/product_analytics/mcp/query-wrappers.yaml`
+                )
+                process.exit(1)
+            }
             if (!querySchema.definitions[wrapperConfig.schema_ref]) {
                 console.error(
                     `Query wrapper "${name}": schema_ref "${wrapperConfig.schema_ref}" not found in schema.json`
@@ -1917,7 +2112,16 @@ function generateCategoryFile(
     const requiredToolUtilsValueImports = new Set<string>()
 
     for (const [name, config, resolved] of enabledTools) {
-        const result = generateToolCode(name, config, resolved, category, spec, knownTypes, getQuerySchema)
+        const result = generateToolCode(
+            name,
+            config,
+            resolved,
+            category,
+            spec,
+            knownTypes,
+            getQuerySchema,
+            modulesWithStrictBodies.has(moduleName)
+        )
         toolCodes.push(result.code)
         for (const imp of result.orvalImports) {
             allOrvalImports.add(imp)
@@ -2198,6 +2402,18 @@ function generateDefinitionsJson(
             const supersededBy = toolConfig.superseded_by
             const hiddenWhenFlagOn = toolConfig.hidden_when_flag_on
             const redirectHint = toolConfig.redirect_hint
+            const optionalFields = {
+                ...(toolConfig.requires_ai_consent ? { requires_ai_consent: true } : {}),
+                ...(featureFlag ? { feature_flag: featureFlag } : {}),
+                ...(featureEntitlement ? { feature_entitlement: featureEntitlement } : {}),
+                ...(featureFlagBehavior ? { feature_flag_behavior: featureFlagBehavior } : {}),
+                ...(featureFlagVariant ? { feature_flag_variant: featureFlagVariant } : {}),
+                ...(hiddenWhenFlagOn ? { hidden_when_flag_on: hiddenWhenFlagOn } : {}),
+                ...(supersededBy?.length ? { superseded_by: supersededBy } : {}),
+                ...(redirectHint ? { redirect_hint: redirectHint } : {}),
+                ...(toolConfig.system_prompt_hint ? { system_prompt_hint: toolConfig.system_prompt_hint } : {}),
+                ...(toolConfig.search_keywords?.length ? { search_keywords: toolConfig.search_keywords } : {}),
+            }
             // The endpoint the handler calls. The Django API reads it to refuse a write that a
             // sandbox run did not pick a tool for (posthog/mcp_tool_operations.py).
             const apiOperations = [`${handlerHttpMethod(toolConfig, resolved).toUpperCase()} ${resolved.path}`]
@@ -2224,16 +2440,7 @@ function generateDefinitionsJson(
                         openWorldHint: true,
                         readOnlyHint: true,
                     },
-                    ...(toolConfig.requires_ai_consent ? { requires_ai_consent: true } : {}),
-                    ...(featureFlag ? { feature_flag: featureFlag } : {}),
-                    ...(featureEntitlement ? { feature_entitlement: featureEntitlement } : {}),
-                    ...(featureFlagBehavior ? { feature_flag_behavior: featureFlagBehavior } : {}),
-                    ...(featureFlagVariant ? { feature_flag_variant: featureFlagVariant } : {}),
-                    ...(hiddenWhenFlagOn ? { hidden_when_flag_on: hiddenWhenFlagOn } : {}),
-                    ...(toolConfig.reads_ingested_data ? { reads_ingested_data: toolConfig.reads_ingested_data } : {}),
-                    ...(supersededBy?.length ? { superseded_by: supersededBy } : {}),
-                    ...(redirectHint ? { redirect_hint: redirectHint } : {}),
-                    ...(toolConfig.system_prompt_hint ? { system_prompt_hint: toolConfig.system_prompt_hint } : {}),
+                    ...optionalFields,
                 }
                 definitions[`${name}-execute`] = {
                     description:
@@ -2253,16 +2460,7 @@ function generateDefinitionsJson(
                         openWorldHint: true,
                         readOnlyHint: toolConfig.annotations.readOnly,
                     },
-                    ...(toolConfig.requires_ai_consent ? { requires_ai_consent: true } : {}),
-                    ...(featureFlag ? { feature_flag: featureFlag } : {}),
-                    ...(featureEntitlement ? { feature_entitlement: featureEntitlement } : {}),
-                    ...(featureFlagBehavior ? { feature_flag_behavior: featureFlagBehavior } : {}),
-                    ...(featureFlagVariant ? { feature_flag_variant: featureFlagVariant } : {}),
-                    ...(hiddenWhenFlagOn ? { hidden_when_flag_on: hiddenWhenFlagOn } : {}),
-                    ...(toolConfig.reads_ingested_data ? { reads_ingested_data: toolConfig.reads_ingested_data } : {}),
-                    ...(supersededBy?.length ? { superseded_by: supersededBy } : {}),
-                    ...(redirectHint ? { redirect_hint: redirectHint } : {}),
-                    ...(toolConfig.system_prompt_hint ? { system_prompt_hint: toolConfig.system_prompt_hint } : {}),
+                    ...optionalFields,
                 }
             } else {
                 definitions[name] = {
@@ -2279,16 +2477,7 @@ function generateDefinitionsJson(
                         openWorldHint: true,
                         readOnlyHint: toolConfig.annotations.readOnly,
                     },
-                    ...(toolConfig.requires_ai_consent ? { requires_ai_consent: true } : {}),
-                    ...(featureFlag ? { feature_flag: featureFlag } : {}),
-                    ...(featureEntitlement ? { feature_entitlement: featureEntitlement } : {}),
-                    ...(featureFlagBehavior ? { feature_flag_behavior: featureFlagBehavior } : {}),
-                    ...(featureFlagVariant ? { feature_flag_variant: featureFlagVariant } : {}),
-                    ...(hiddenWhenFlagOn ? { hidden_when_flag_on: hiddenWhenFlagOn } : {}),
-                    ...(toolConfig.reads_ingested_data ? { reads_ingested_data: toolConfig.reads_ingested_data } : {}),
-                    ...(supersededBy?.length ? { superseded_by: supersededBy } : {}),
-                    ...(redirectHint ? { redirect_hint: redirectHint } : {}),
-                    ...(toolConfig.system_prompt_hint ? { system_prompt_hint: toolConfig.system_prompt_hint } : {}),
+                    ...optionalFields,
                 }
             }
         }
@@ -2322,12 +2511,10 @@ function generateDefinitionsJson(
                 ...(wrapperConfig.hidden_when_flag_on
                     ? { hidden_when_flag_on: wrapperConfig.hidden_when_flag_on }
                     : {}),
-                ...(wrapperConfig.reads_ingested_data
-                    ? { reads_ingested_data: wrapperConfig.reads_ingested_data }
-                    : {}),
                 ...(wrapperConfig.superseded_by?.length ? { superseded_by: wrapperConfig.superseded_by } : {}),
                 ...(wrapperConfig.redirect_hint ? { redirect_hint: wrapperConfig.redirect_hint } : {}),
                 ...(wrapperConfig.system_prompt_hint ? { system_prompt_hint: wrapperConfig.system_prompt_hint } : {}),
+                ...(wrapperConfig.search_keywords?.length ? { search_keywords: wrapperConfig.search_keywords } : {}),
             }
         }
     }
@@ -2353,8 +2540,10 @@ function generateQueryWrapperFile(
 ): {
     code: string
     enabledWrappers: [string, EnabledQueryWrapperToolConfig][]
+    combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][]
 } {
     const enabledWrappers: [string, EnabledQueryWrapperToolConfig][] = []
+    const combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][] = []
 
     for (const [name, toolConfig] of Object.entries(config.wrappers)) {
         if (!toolConfig.enabled) {
@@ -2368,7 +2557,11 @@ function generateQueryWrapperFile(
             console.error(`Enabled query wrapper "${name}" is missing required "annotations"`)
             process.exit(1)
         }
-        if (!querySchema.definitions[toolConfig.schema_ref]) {
+        if (toolConfig.combines) {
+            combinedWrappers.push([name, toolConfig as EnabledCombinedQueryWrapperConfig])
+            continue
+        }
+        if (!querySchema.definitions[toolConfig.schema_ref!]) {
             console.error(`Query wrapper "${name}": schema_ref "${toolConfig.schema_ref}" not found in schema.json`)
             process.exit(1)
         }
@@ -2465,7 +2658,7 @@ ${mapEntries}
 }
 `
 
-    return { code, enabledWrappers }
+    return { code, enabledWrappers, combinedWrappers }
 }
 
 /** Extract the `kind` const value from a schema.json definition */
@@ -2480,13 +2673,17 @@ function extractKindFromSchemaRef(querySchema: JsonSchemaRoot, schemaRef: string
 
 function generateQueryWrapperDefinitionsJson(
     config: QueryWrappersConfig,
-    enabledWrappers: [string, EnabledQueryWrapperToolConfig][],
+    enabledWrappers: [string, EnabledQueryWrapperToolConfig | EnabledCombinedQueryWrapperConfig][],
     yamlDir: string
 ): Record<string, unknown> {
     const definitions: Record<string, unknown> = {}
     for (const [name, toolConfig] of enabledWrappers) {
         definitions[name] = {
-            description: resolveDescription(toolConfig, yamlDir, `Run a ${toolConfig.schema_ref} query`),
+            description: resolveDescription(
+                toolConfig,
+                yamlDir,
+                'combines' in toolConfig ? '' : `Run a ${toolConfig.schema_ref} query`
+            ),
             category: config.category,
             feature: config.feature,
             summary: toolConfig.title || name,
@@ -2505,13 +2702,125 @@ function generateQueryWrapperDefinitionsJson(
             ...(toolConfig.feature_flag_behavior ? { feature_flag_behavior: toolConfig.feature_flag_behavior } : {}),
             ...(toolConfig.feature_flag_variant ? { feature_flag_variant: toolConfig.feature_flag_variant } : {}),
             ...(toolConfig.hidden_when_flag_on ? { hidden_when_flag_on: toolConfig.hidden_when_flag_on } : {}),
-            ...(toolConfig.reads_ingested_data ? { reads_ingested_data: toolConfig.reads_ingested_data } : {}),
             ...(toolConfig.superseded_by?.length ? { superseded_by: toolConfig.superseded_by } : {}),
             ...(toolConfig.redirect_hint ? { redirect_hint: toolConfig.redirect_hint } : {}),
             ...(toolConfig.system_prompt_hint ? { system_prompt_hint: toolConfig.system_prompt_hint } : {}),
+            ...(toolConfig.search_keywords?.length ? { search_keywords: toolConfig.search_keywords } : {}),
         }
     }
     return definitions
+}
+
+interface ResolvedQueryWrapper {
+    config: EnabledQueryWrapperToolConfig
+    kind: string
+}
+
+type EnabledWrapperGates = Pick<
+    EnabledQueryWrapperToolConfig,
+    'feature_flag' | 'feature_flag_behavior' | 'feature_flag_variant' | 'feature_entitlement'
+>
+
+function flagGate(config: EnabledWrapperGates): string | undefined {
+    return config.feature_flag
+        ? [config.feature_flag, config.feature_flag_behavior ?? 'enable', config.feature_flag_variant ?? ''].join(':')
+        : undefined
+}
+
+/**
+ * A call through a combined tool skips its wrappers' own gates, so it must carry their scopes, flag and entitlement.
+ * `hidden_when_flag_on` is exempt, because hiding the old tools behind the combined tool's flag is how a team compares layouts.
+ */
+function resolveCombinedWrapper(
+    name: string,
+    config: EnabledCombinedQueryWrapperConfig,
+    wrappers: Map<string, ResolvedQueryWrapper>
+): EnabledCombinedQueryWrapperConfig {
+    if (!config.description?.trim() && !config.description_file) {
+        throw new Error(
+            `Combined query wrapper "${name}": set \`description\` or \`description_file\` to tell agents when to use it`
+        )
+    }
+    const scopes = new Set(config.scopes)
+    const wrapperByKind = new Map<string, string>()
+    for (const combined of config.combines) {
+        const wrapper = wrappers.get(combined)
+        if (!wrapper) {
+            throw new Error(
+                `Combined query wrapper "${name}": "${combined}" is not an enabled query wrapper with a schema_ref`
+            )
+        }
+        const sameKind = wrapperByKind.get(wrapper.kind)
+        if (sameKind) {
+            throw new Error(
+                `Combined query wrapper "${name}": "${sameKind}" and "${combined}" both run ${wrapper.kind}`
+            )
+        }
+        wrapperByKind.set(wrapper.kind, combined)
+        if (flagGate(wrapper.config) && flagGate(wrapper.config) !== flagGate(config)) {
+            throw new Error(
+                `Combined query wrapper "${name}": "${combined}" is gated by feature flag "${wrapper.config.feature_flag}", so the combined tool needs the same feature_flag, feature_flag_behavior and feature_flag_variant`
+            )
+        }
+        if (wrapper.config.feature_entitlement && wrapper.config.feature_entitlement !== config.feature_entitlement) {
+            throw new Error(
+                `Combined query wrapper "${name}": "${combined}" requires entitlement "${wrapper.config.feature_entitlement}", so the combined tool needs the same feature_entitlement`
+            )
+        }
+        for (const scope of wrapper.config.scopes) {
+            scopes.add(scope)
+        }
+    }
+    return { ...config, scopes: [...scopes].sort() }
+}
+
+/** Combined query wrappers are built in the barrel, because the wrappers they combine can live in any module. */
+function generateBarrelCode(
+    modules: string[],
+    combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][]
+): string {
+    const sortedModules = [...modules].sort()
+    const imports = sortedModules.map((m) => `import { GENERATED_TOOLS as ${toCamelCase(m)} } from './${m}'`).join('\n')
+    const spreads = sortedModules.map((m) => `    ...${toCamelCase(m)},`).join('\n')
+    if (combinedWrappers.length === 0) {
+        return `// AUTO-GENERATED — do not edit
+import type { ToolBase, ZodObjectAny } from '@/tools/types'
+
+${imports}
+
+export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
+${spreads}
+}
+`
+    }
+
+    const combinedEntries = combinedWrappers
+        .map(([name, config]) => {
+            const parts = [
+                `name: '${name}'`,
+                `combines: [${config.combines.map((combined) => `TOOLS['${combined}']!`).join(', ')}]`,
+            ]
+            if (config.ui_resource_uri) {
+                parts.push(`uiResourceUri: '${config.ui_resource_uri}'`)
+            }
+            return `    '${name}': createCombinedQueryWrapper({ ${parts.join(', ')} }),`
+        })
+        .join('\n')
+    return `// AUTO-GENERATED — do not edit
+import { createCombinedQueryWrapper } from '@/tools/query-wrapper-factory'
+import type { ToolBase, ZodObjectAny } from '@/tools/types'
+
+${imports}
+
+const TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
+${spreads}
+}
+
+export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
+    ...TOOLS,
+${combinedEntries}
+}
+`
 }
 
 // ------------------------------------------------------------------
@@ -2541,6 +2850,12 @@ function main(): void {
 
     // Accumulate query wrapper definitions separately
     const queryWrapperDefinitions: Record<string, unknown> = {}
+    const queryWrappers = new Map<string, ResolvedQueryWrapper>()
+    const combinedSources: {
+        config: QueryWrappersConfig
+        combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][]
+        yamlDir: string
+    }[] = []
     let querySchema: JsonSchemaRoot | undefined
 
     for (const def of definitionSources) {
@@ -2565,7 +2880,14 @@ function main(): void {
 
             const config = result.data
             const label = path.relative(REPO_ROOT, def.filePath)
-            const { code, enabledWrappers } = generateQueryWrapperFile(config, label, querySchema)
+            const { code, enabledWrappers, combinedWrappers } = generateQueryWrapperFile(config, label, querySchema)
+            combinedSources.push({ config, combinedWrappers, yamlDir: path.dirname(def.filePath) })
+            for (const [name, wrapperConfig] of enabledWrappers) {
+                queryWrappers.set(name, {
+                    config: wrapperConfig,
+                    kind: extractKindFromSchemaRef(querySchema, wrapperConfig.schema_ref),
+                })
+            }
 
             if (enabledWrappers.length > 0) {
                 generatedModules.push(def.moduleName)
@@ -2605,6 +2927,12 @@ function main(): void {
             getQuerySchemaLazy
         )
 
+        for (const [name, wrapperConfig] of enabledWrappers) {
+            queryWrappers.set(name, {
+                config: wrapperConfig,
+                kind: extractKindFromSchemaRef(getQuerySchemaLazy(), wrapperConfig.schema_ref),
+            })
+        }
         if (enabledTools.length > 0 || enabledWrappers.length > 0) {
             generatedModules.push(def.moduleName)
             allCategories.push({ config, enabledTools, enabledWrappers, yamlDir: path.dirname(def.filePath) })
@@ -2612,43 +2940,59 @@ function main(): void {
         }
     }
 
-    // Barrel index
-    const sortedModules = [...generatedModules].sort()
-    const imports = sortedModules.map((m) => `import { GENERATED_TOOLS as ${toCamelCase(m)} } from './${m}'`).join('\n')
-    const spreads = sortedModules.map((m) => `    ...${toCamelCase(m)},`).join('\n')
-    const barrelCode = `// AUTO-GENERATED — do not edit
-import type { ToolBase, ZodObjectAny } from '@/tools/types'
+    const catalogTools = sortKeys(CATALOG_TOOLS)
+    fs.writeFileSync(CATALOG_TOOLS_JSON_PATH, JSON.stringify(catalogTools, null, 4) + '\n')
 
-${imports}
+    const hookModules = [
+        ...new Set(allCategories.flatMap((c) => c.enabledTools.map(([, toolConfig]) => toolConfig.hooks))),
+    ]
+        .filter((name): name is string => !!name)
+        .sort()
+    const hooksCode = `// AUTO-GENERATED — do not edit
 
-export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
-${spreads}
+import type { ToolHooks } from '@/tools/tool-hooks'
+
+${hookModules.map((name, index) => `import hooks${index} from '@/tools/${name}'`).join('\n')}
+
+export const GENERATED_TOOL_HOOKS: Record<string, ToolHooks<any>> = {
+${hookModules.map((name, index) => `    '${name}': hooks${index},`).join('\n')}
 }
 `
-    fs.writeFileSync(path.join(GENERATED_DIR, 'index.ts'), barrelCode)
+    fs.writeFileSync(path.join(GENERATED_DIR, 'hooks.ts'), hooksCode)
+
+    const allCombinedWrappers: [string, EnabledCombinedQueryWrapperConfig][] = []
+    for (const { config, combinedWrappers, yamlDir } of combinedSources) {
+        let resolved: [string, EnabledCombinedQueryWrapperConfig][]
+        try {
+            resolved = combinedWrappers.map(([name, combinedConfig]) => [
+                name,
+                resolveCombinedWrapper(name, combinedConfig, queryWrappers),
+            ])
+        } catch (error) {
+            console.error(error instanceof Error ? error.message : String(error))
+            process.exit(1)
+        }
+        allCombinedWrappers.push(...resolved)
+        Object.assign(queryWrapperDefinitions, generateQueryWrapperDefinitionsJson(config, resolved, yamlDir))
+    }
+    fs.writeFileSync(path.join(GENERATED_DIR, 'index.ts'), generateBarrelCode(generatedModules, allCombinedWrappers))
 
     // Tool definitions JSON (merge OpenAPI-based + query wrapper definitions)
     // Sort keys so output is stable regardless of upstream OpenAPI iteration order.
     const definitions = sortKeys({ ...generateDefinitionsJson(allCategories), ...queryWrapperDefinitions })
     fs.writeFileSync(DEFINITIONS_JSON_PATH, JSON.stringify(definitions, null, 4) + '\n')
 
-    // Combined tool definitions for external consumers (docs site)
-    const handwrittenDefinitions = JSON.parse(fs.readFileSync(TOOL_DEFINITIONS_PATH, 'utf-8'))
-    const allDefinitions = sortKeys({ ...handwrittenDefinitions, ...definitions })
-    fs.writeFileSync(ALL_DEFINITIONS_JSON_PATH, JSON.stringify(allDefinitions, null, 4) + '\n')
-
     const totalTools = allCategories.reduce((sum, c) => sum + c.enabledTools.length, 0)
     const totalQueryWrappers = Object.keys(queryWrapperDefinitions).length
-    const totalAllTools = Object.keys(allDefinitions).length
     process.stdout.write(`Generated ${totalTools} tool(s) from ${allCategories.length} category file(s)\n`)
     if (totalQueryWrappers > 0) {
         process.stdout.write(`Generated ${totalQueryWrappers} query wrapper tool(s)\n`)
     }
-    process.stdout.write(`Combined ${totalAllTools} total tool(s) into tool-definitions-all.json\n`)
 
     const generatedTsFiles = [
         ...generatedModules.map((m) => path.join(GENERATED_DIR, `${m}.ts`)),
         path.join(GENERATED_DIR, 'index.ts'),
+        path.join(GENERATED_DIR, 'hooks.ts'),
     ]
     const format = spawnSync(path.join(REPO_ROOT, 'bin/hogli'), ['format:js', ...generatedTsFiles], {
         stdio: 'pipe',
@@ -2657,7 +3001,7 @@ ${spreads}
     if (format.status !== 0) {
         console.warn(`hogli format:js failed:\n${format.stderr?.toString() ?? ''}${format.stdout?.toString() ?? ''}`)
     }
-    spawnSync(path.join(REPO_ROOT, 'bin/hogli'), ['format:yaml', DEFINITIONS_JSON_PATH, ALL_DEFINITIONS_JSON_PATH], {
+    spawnSync(path.join(REPO_ROOT, 'bin/hogli'), ['format:yaml', DEFINITIONS_JSON_PATH, CATALOG_TOOLS_JSON_PATH], {
         stdio: 'pipe',
         cwd: REPO_ROOT,
     })
@@ -2668,6 +3012,7 @@ export {
     buildResponseFilter,
     composeToolSchema,
     extractPathParams,
+    generateBarrelCode,
     generateCategoryFile,
     generateCustomSchemaToolCode,
     generateDefinitionsJson,
@@ -2677,6 +3022,7 @@ export {
     findMissingSpecScopes,
     getSpecScopes,
     reportMissingSpecScopes,
+    resolveCombinedWrapper,
     resolveToolAnnotations,
     resolveToolScopes,
 }

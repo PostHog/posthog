@@ -1,10 +1,10 @@
 import { IconBolt } from '@posthog/icons'
 import { LemonTag, Tooltip } from '@posthog/lemon-ui'
 
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
 
 import { CohortRealtimeReadinessApi, CohortRealtimeStateEnumApi } from '../generated/api.schemas'
+import { dailyReasonSentence, unpreparableExplanation } from './realtimeReadiness'
 
 type TagContent = { label: string; icon?: JSX.Element; explanation: string }
 
@@ -17,26 +17,30 @@ type TagContent = { label: string; icon?: JSX.Element; explanation: string }
 // full, including for those two.
 const TAG_BY_STATE: Partial<Record<CohortRealtimeStateEnumApi, TagContent>> = {
     ready: {
-        label: 'Realtime',
+        label: 'Real-time',
         icon: <IconBolt />,
         explanation:
-            'A realtime cohort. Feature flags can target it and see membership changes within about a minute. Insights and the member count still update once a day.',
+            'A real-time cohort. Feature flags can target it and see membership changes within about a minute. Insights and the member count still update once a day.',
     },
     building: {
-        label: 'Realtime · preparing',
+        label: 'Real-time · preparing',
         icon: <Spinner textColored />,
         explanation:
-            "A realtime cohort. PostHog is still preparing it, so feature flags can't target it yet. Open the cohort to see the progress.",
+            "A real-time cohort. PostHog is still preparing it, so feature flags can't target it yet. Open the cohort to see the progress.",
     },
     rebuilding: {
-        label: 'Realtime · preparing',
+        label: 'Real-time · preparing',
         icon: <Spinner textColored />,
         explanation:
-            "A realtime cohort. The criteria changed, so PostHog is preparing it again and feature flags can't target it until that finishes. Open the cohort to see the progress.",
+            "A real-time cohort. The criteria changed, so PostHog is preparing it again and feature flags can't target it until that finishes. Open the cohort to see the progress.",
     },
     needs_attention: {
-        label: 'Realtime · unavailable',
-        explanation: "A realtime cohort that feature flags can't target yet. Open the cohort for details.",
+        label: 'Real-time · unavailable',
+        explanation: "A real-time cohort that feature flags can't target yet. Open the cohort for details.",
+    },
+    off: {
+        label: 'Real-time off',
+        explanation: "Real-time is off for this cohort, so feature flags can't target it until it's turned on.",
     },
     daily: {
         label: 'No flag targeting',
@@ -45,21 +49,33 @@ const TAG_BY_STATE: Partial<Record<CohortRealtimeStateEnumApi, TagContent>> = {
     },
 }
 
+function reasonExplanation(realtime: CohortRealtimeReadinessApi): string | null {
+    switch (realtime.state) {
+        case 'daily': {
+            const sentence = dailyReasonSentence(realtime)
+            return sentence ? `Feature flags can't target this cohort. ${sentence}` : null
+        }
+        default:
+            return unpreparableExplanation(realtime)
+    }
+}
+
 /** What feature flags can do with a cohort, for list and picker rows where a sentence is too much. */
 export function CohortRealtimeTag({
     realtime,
 }: {
     realtime: CohortRealtimeReadinessApi | null | undefined
 }): JSX.Element | null {
-    const realtimeTargetingEnabled = useFeatureFlag('REALTIME_COHORT_FLAG_TARGETING')
     // A state this bundle predates reads as unknown, not as a state it happens to resemble.
     const content = realtime ? TAG_BY_STATE[realtime.state] : undefined
-    if (!realtimeTargetingEnabled || !content) {
+    if (!content) {
         return null
     }
 
+    const explanation = (realtime && reasonExplanation(realtime)) ?? content.explanation
+
     return (
-        <Tooltip title={content.explanation}>
+        <Tooltip title={explanation}>
             <LemonTag type="muted" size="small" icon={content.icon} data-attr="cohort-realtime-tag">
                 {content.label}
             </LemonTag>

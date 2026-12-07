@@ -1,19 +1,30 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { actionToUrl, combineUrl, router, urlToAction } from 'kea-router'
 
-import { urls } from 'scenes/urls'
+import { hasOpenImplementationPr } from '@posthog/agent-contracts/signal-report-state'
+import { toast } from '@posthog/quill'
 
+import { urls } from 'scenes/urls'
+import { userLogic } from 'scenes/userLogic'
+
+import type { UserType } from '~/types'
+
+import type { ReviewerRemovalReasonEnumApi } from '../../generated/api.schemas'
 import { openDismissReportDialog } from '../components/shell/DismissReportDialog'
 import { openRemoveYourselfDialog } from '../components/shell/RemoveYourselfDialog'
 import { openResolveReportDialog } from '../components/shell/ResolveReportDialog'
 import { captureInboxReportAction } from '../inboxAnalytics'
+import type { InboxReportActionSurface, InboxReportLinkSource, InboxReportOpenMethod } from '../inboxAnalytics'
 import { inboxSceneLogic } from '../inboxSceneLogic'
 import { inboxTaskKickoffLogic } from '../inboxTaskKickoffLogic'
 import { INBOX_PRIMARY_REPORT_SECTION_KEY, InboxReportSectionKey, SignalReport, SignalReportStatus } from '../types'
-import { canCreateImplementationPr, canUnassignMe, hasOpenImplementationPr } from '../utils/reportActions'
+import type { DismissalFeedback, ResolveReasonValue } from '../utils/dismissalReasons'
+import { canCreateImplementationPr, canUnassignMe, implementationClaimDisabledReason } from '../utils/reportActions'
+import { isReportClaimable, reportClaimant } from '../utils/reportClaim'
 import { displayConventionalCommitTitle } from '../utils/reportPresentation'
 import { reportGithubAccessLogic } from './reportGithubAccessLogic'
 import { INBOX_REPORT_SECTION_LIST_PARAMS, reportListLogic } from './reportListLogic'
+import type { ReportListResponse } from './reportListLogic'
 
 /**
  * Triage mode triages the Needs-a-PR queue, sharing that section's loaded pages, filters, and
@@ -38,6 +49,7 @@ function clampIndex(index: number, length: number): number {
 export interface inboxTriageLogicValues {
     createPrDisabledReason: string | null // inboxTaskKickoffLogic
     isCreatingPr: boolean // inboxTaskKickoffLogic
+    claimSavingReportIds: string[] // reportListLogic
     hasMore: boolean // reportListLogic
     isLoaded: boolean // reportListLogic
     isScopedToMe: boolean // reportListLogic
@@ -51,6 +63,7 @@ export interface inboxTriageLogicValues {
     currentReport: SignalReport | null
     currentReportUrl: string | null
     expanded: boolean
+    implementationDisabledReason: string | null
     isRestoringPosition: boolean
     isUnassigningCurrent: boolean
     nextReport: SignalReport | null
@@ -67,25 +80,31 @@ export interface inboxTriageLogicValues {
 export interface inboxTriageLogicActions {
     setSelectedReportId: (
         id: string | null,
-        openMethod?: import('../inboxAnalytics').InboxReportOpenMethod | undefined,
-        linkSource?: null | import('../inboxAnalytics').InboxReportLinkSource | undefined
+        openMethod?: InboxReportOpenMethod | undefined,
+        linkSource?: InboxReportLinkSource | null | undefined
     ) => {
         id: string | null
-        linkSource: null | import('../inboxAnalytics').InboxReportLinkSource
-        openMethod: import('../inboxAnalytics').InboxReportOpenMethod
+        linkSource: InboxReportLinkSource | null
+        openMethod: InboxReportOpenMethod
     } // inboxSceneLogic
-    createPrFromReport: (
+    implementReport: (
         report: SignalReport,
-        feedback?: string | undefined
+        feedback: string | undefined,
+        surface: InboxReportActionSurface,
+        openedFromLink?: boolean | undefined,
+        repository?: string | undefined
     ) => {
         feedback: string | undefined
+        openedFromLink: boolean
         report: SignalReport
+        repository: string | undefined
+        surface: InboxReportActionSurface
     } // inboxTaskKickoffLogic
     dismissReport: (
         reportId: string,
-        dismissal: import('../utils/dismissalReasons').DismissalFeedback
+        dismissal: DismissalFeedback
     ) => {
-        dismissal: import('../utils/dismissalReasons').DismissalFeedback
+        dismissal: DismissalFeedback
         reportId: string
     } // reportListLogic
     ensureLoaded: () => {
@@ -102,40 +121,63 @@ export interface inboxTriageLogicActions {
         errorObject?: any
     } // reportListLogic
     loadMoreReportsSuccess: (
-        reportsResponse: import('./reportListLogic').ReportListResponse,
+        reportsResponse: ReportListResponse,
         payload?: any
     ) => {
         payload?: any
-        reportsResponse: import('./reportListLogic').ReportListResponse
+        reportsResponse: ReportListResponse
     } // reportListLogic
     loadReportsSuccess: (
-        reportsResponse: import('./reportListLogic').ReportListResponse,
+        reportsResponse: ReportListResponse,
         payload?: void | undefined
     ) => {
         payload?: void | undefined
-        reportsResponse: import('./reportListLogic').ReportListResponse
+        reportsResponse: ReportListResponse
     } // reportListLogic
     removeReport: (reportId: string) => {
         reportId: string
     } // reportListLogic
     resolveReport: (
         reportId: string,
-        reason: import('../utils/dismissalReasons').ResolveReasonValue,
+        reason: ResolveReasonValue,
         note: string
     ) => {
         note: string
-        reason: import('../utils/dismissalReasons').ResolveReasonValue
+        reason: ResolveReasonValue
         reportId: string
+    } // reportListLogic
+    setReportClaimed: (
+        report: SignalReport,
+        claimed: boolean,
+        surface: InboxReportActionSurface,
+        takeover?: boolean | undefined
+    ) => {
+        claimed: boolean
+        report: SignalReport
+        surface: InboxReportActionSurface
+        takeover: boolean
+    } // reportListLogic
+    setReportClaimedSuccess: (
+        report: SignalReport,
+        claimed: boolean,
+        surface: InboxReportActionSurface
+    ) => {
+        claimed: boolean
+        report: SignalReport
+        surface: InboxReportActionSurface
     } // reportListLogic
     unassignMe: (
         reportId: string,
-        surface: import('../inboxAnalytics').InboxReportActionSurface,
-        reason?: import('../../generated/api.schemas').ReviewerRemovalReasonEnumApi | undefined
+        surface: InboxReportActionSurface,
+        reason?: ReviewerRemovalReasonEnumApi | undefined
     ) => {
-        reason: import('../../generated/api.schemas').ReviewerRemovalReasonEnumApi | undefined
+        reason: ReviewerRemovalReasonEnumApi | undefined
         reportId: string
-        surface: import('../inboxAnalytics').InboxReportActionSurface
+        surface: InboxReportActionSurface
     } // reportListLogic
+    claimCurrent: () => {
+        value: true
+    }
     createPrForCurrent: () => {
         value: true
     }
@@ -177,6 +219,9 @@ export interface inboxTriageLogicActions {
     unassignCurrent: () => {
         value: true
     }
+    unclaimCurrent: () => {
+        value: true
+    }
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
@@ -196,6 +241,7 @@ export interface inboxTriageLogicMeta {
         nextReport: (reports: SignalReport[], currentIndex: number) => SignalReport | null
         counter: (reports: SignalReport[], currentIndex: number, hasMore: boolean) => string
         canCreatePr: (currentReport: SignalReport | null) => boolean
+        implementationDisabledReason: (currentReport: SignalReport | null, user: UserType | null) => string | null
         isUnassigningCurrent: (currentReport: SignalReport | null, unassigningReportIds: string[]) => boolean
         unassignDisabledReason: (
             currentReport: SignalReport | null,
@@ -232,6 +278,7 @@ export const inboxTriageLogic = kea<inboxTriageLogicType>([
                 'reportsResponseLoading',
                 'reportsLoadFailed',
                 'unassigningReportIds',
+                'claimSavingReportIds',
                 'isScopedToMe',
             ],
             inboxTaskKickoffLogic,
@@ -245,13 +292,15 @@ export const inboxTriageLogic = kea<inboxTriageLogicType>([
                 'dismissReport',
                 'resolveReport',
                 'unassignMe',
+                'setReportClaimed',
+                'setReportClaimedSuccess',
                 'removeReport',
                 'loadReportsSuccess',
                 'loadMoreReportsSuccess',
                 'loadMoreReportsFailure',
             ],
             inboxTaskKickoffLogic,
-            ['createPrFromReport'],
+            ['implementReport'],
             inboxSceneLogic,
             ['setSelectedReportId'],
         ],
@@ -269,6 +318,8 @@ export const inboxTriageLogic = kea<inboxTriageLogicType>([
         dismissCurrent: true,
         resolveCurrent: true,
         unassignCurrent: true,
+        claimCurrent: true,
+        unclaimCurrent: true,
         createPrForCurrent: true,
         openCurrent: true,
     }),
@@ -362,6 +413,11 @@ export const inboxTriageLogic = kea<inboxTriageLogicType>([
             (s) => [s.currentReport],
             (currentReport: SignalReport | null): boolean =>
                 currentReport !== null && canCreateImplementationPr(currentReport),
+        ],
+        implementationDisabledReason: [
+            (s) => [s.currentReport, userLogic.selectors.user],
+            (currentReport: SignalReport | null, user: { uuid: string } | null): string | null =>
+                currentReport ? implementationClaimDisabledReason(currentReport, user?.uuid) : null,
         ],
         isUnassigningCurrent: [
             (s) => [s.currentReport, s.unassigningReportIds],
@@ -489,9 +545,52 @@ export const inboxTriageLogic = kea<inboxTriageLogicType>([
                     },
                 })
             },
+            claimCurrent: () => {
+                const report = values.currentReport
+                if (
+                    !report ||
+                    values.claimSavingReportIds.includes(report.id) ||
+                    !isReportClaimable(report, userLogic.values.user?.uuid ?? null)
+                ) {
+                    return
+                }
+                // A claim is a triage decision, so triage moves on. The report stays in the queue, which
+                // is why the next report is pinned by id and not left to take this index.
+                const next = values.nextReport
+                actions.setReportClaimed(report, true, 'triage_mode')
+                if (next) {
+                    actions.goToReport(next.id, values.currentIndex + 1)
+                }
+                prefetchNearEnd()
+            },
+            // The list logic shows the error when a claim fails. Undo waits for the saved claim, so the release
+            // can't reach the server before the claim it undoes.
+            setReportClaimedSuccess: ({ report, claimed, surface }) => {
+                if (claimed && surface === 'triage_mode') {
+                    toast.success({
+                        title: 'You claimed this report',
+                        action: {
+                            label: 'Undo',
+                            onClick: () => actions.setReportClaimed(report, false, 'triage_mode'),
+                        },
+                    })
+                }
+            },
+            unclaimCurrent: () => {
+                const report = values.currentReport
+                if (report && reportClaimant(report)?.uuid === userLogic.values.user?.uuid) {
+                    actions.setReportClaimed(report, false, 'triage_mode')
+                }
+            },
             createPrForCurrent: () => {
                 const report = values.currentReport
-                if (!report || !values.canCreatePr || values.isCreatingPr || values.createPrDisabledReason) {
+                if (
+                    !report ||
+                    !values.canCreatePr ||
+                    values.isCreatingPr ||
+                    values.createPrDisabledReason ||
+                    values.implementationDisabledReason
+                ) {
                     return
                 }
                 const access = reportGithubAccessLogic.findMounted({ report, surface: 'triage_mode' })
@@ -500,13 +599,13 @@ export const inboxTriageLogic = kea<inboxTriageLogicType>([
                     return
                 }
                 // Triage is a fast keyboard flow with no note box, so it never steers the agent.
-                captureInboxReportAction({
+                actions.implementReport(
                     report,
-                    actionType: 'create_pr',
-                    surface: 'triage_mode',
-                    extra: { has_feedback: false },
-                })
-                actions.createPrFromReport(report)
+                    undefined,
+                    'triage_mode',
+                    false,
+                    access?.values.repositoryRequired ? access.values.selectedRepository : undefined
+                )
             },
             openCurrent: () => {
                 const report = values.currentReport

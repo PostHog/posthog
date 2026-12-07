@@ -1,5 +1,8 @@
 import { expectLogic } from 'kea-test-utils'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+
 import { initKeaTests } from '~/test/init'
 
 import { logsAlertFormLogic } from 'products/logs/frontend/components/LogsAlerting/logsAlertFormLogic'
@@ -50,6 +53,7 @@ const MOCK_ALERT: LogsAlertConfigurationApi = {
     last_error_message: null,
     destination_types: ['slack'],
     platform_owned: false,
+    managed_via: {},
     state_timeline: [],
     first_enabled_at: null,
     created_at: '2024-01-01T00:00:00Z',
@@ -59,6 +63,7 @@ const MOCK_ALERT: LogsAlertConfigurationApi = {
         distinct_id: 'user-distinct-id',
         first_name: 'Test',
         email: 'test@example.com',
+        type: 'human',
         hedgehog_config: null,
     },
     updated_at: null,
@@ -149,6 +154,8 @@ describe('logsAlertDetailSceneLogic — save-then-enable chain', () => {
     it('keeps the pending enable while a regroup waits for confirmation, then enables once confirmed', async () => {
         const platformAlert: LogsAlertConfigurationApi = { ...MOCK_ALERT, platform_owned: true }
         mockedApi.logsAlertsRetrieve.mockResolvedValue(platformAlert)
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.LOGS_ALERTS_GROUPING]: true })
         const logic = await mountSceneLogic()
         // The scene renders the form with the loaded alert, which is what tells the form it can group.
         const formLogic = logsAlertFormLogic({ alert: platformAlert })

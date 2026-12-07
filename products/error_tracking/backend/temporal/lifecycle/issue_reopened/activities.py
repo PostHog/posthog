@@ -1,22 +1,93 @@
-from typing import TYPE_CHECKING
+import dataclasses
+
+from django.db import transaction
 
 import posthoganalytics
 from temporalio import activity
 
+from posthog.models.activity_logging.activity_log import ActivityLog, Change, Detail, Trigger, log_activity
 from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
-from products.error_tracking.backend.temporal.lifecycle.event_properties import fetch_event_properties
+from products.error_tracking.backend.models import ErrorTrackingIssue
 from products.error_tracking.backend.temporal.lifecycle.issue_reopened.types import IssueReopenedWorkflowInputs
 from products.error_tracking.backend.temporal.lifecycle.side_effects import (
     dispatch_issue_lifecycle_alert,
     emit_issue_lifecycle_signal,
     produce_issue_lifecycle_internal_event,
 )
-from products.error_tracking.backend.temporal.lifecycle.summary_worker import generate_summary_on_worker
 
-if TYPE_CHECKING:
-    from products.error_tracking.backend.logic.issue_summaries import IssueSummaryOutcome
+INGESTION_REOPEN_TRIGGER_JOB_TYPE = "error_tracking_ingestion"
+
+
+def reopened_event_properties(inputs: IssueReopenedWorkflowInputs) -> dict[str, object]:
+    # Null release keys hide exception properties of the same name, which any client with the project token can set.
+    release = inputs.reopened_by_release
+    return {
+        "reopen_reason": inputs.reopen_reason.value,
+        "reopened_by_release_version": release.version if release else None,
+        "reopened_by_release_project": release.project if release else None,
+        "reopened_by_release_id": release.id if release else None,
+    }
+
+
+def record_ingestion_reopen(inputs: IssueReopenedWorkflowInputs) -> None:
+    """Write one activity log entry for the reopen, at most once per notification."""
+    payload: dict[str, object] = {
+        "reason": inputs.reopen_reason.value,
+        "event_uuid": inputs.event_uuid,
+        # The entry is stamped when this activity runs, which a Temporal backlog can delay. The
+        # exception's own time says when the issue reopened.
+        "exception_timestamp": inputs.event_timestamp,
+    }
+    if inputs.reopened_by_release is not None:
+        payload["release"] = dataclasses.asdict(inputs.reopened_by_release)
+    with transaction.atomic():
+        # The issue row lock serializes attempts of this activity, so a retry that overlaps a slow
+        # earlier attempt still sees its entry. `of` keeps the lock off the team row the join reads.
+        issue = (
+            ErrorTrackingIssue.objects.select_for_update(of=("self",))
+            .select_related("team")
+            .filter(team_id=inputs.team_id, id=inputs.issue_id)
+            .first()
+        )
+        if issue is None:
+            return
+        already_recorded = ActivityLog.objects.filter(
+            team_id=inputs.team_id,
+            scope="ErrorTrackingIssue",
+            item_id=inputs.issue_id,
+            detail__trigger__job_type=INGESTION_REOPEN_TRIGGER_JOB_TYPE,
+            detail__trigger__job_id=inputs.notification_id,
+        ).exists()
+        if already_recorded:
+            return
+        log_activity(
+            organization_id=issue.team.organization_id,
+            team_id=inputs.team_id,
+            user=None,
+            was_impersonated=False,
+            item_id=inputs.issue_id,
+            scope="ErrorTrackingIssue",
+            activity="updated",
+            # Inside the transaction, so the existence check and this insert share the issue lock.
+            strict=True,
+            detail=Detail(
+                name=issue.name,
+                changes=[
+                    Change(
+                        type="ErrorTrackingIssue",
+                        field="status",
+                        before=inputs.previous_status or ErrorTrackingIssue.Status.RESOLVED,
+                        after=ErrorTrackingIssue.Status.ACTIVE,
+                        action="changed",
+                    )
+                ],
+                trigger=Trigger(
+                    job_type=INGESTION_REOPEN_TRIGGER_JOB_TYPE, job_id=inputs.notification_id, payload=payload
+                ),
+            ),
+        )
 
 
 @activity.defn
@@ -24,7 +95,10 @@ if TYPE_CHECKING:
 @close_db_connections
 def dispatch_issue_reopened_alert_activity(inputs: IssueReopenedWorkflowInputs) -> None:
     dispatch_issue_lifecycle_alert(
-        inputs, event="$error_tracking_issue_reopened", exception_timestamp=inputs.event_timestamp
+        inputs,
+        event="$error_tracking_issue_reopened",
+        exception_timestamp=inputs.event_timestamp,
+        extra_properties=reopened_event_properties(inputs),
     )
 
 
@@ -36,6 +110,7 @@ def emit_issue_reopened_internal_event_activity(inputs: IssueReopenedWorkflowInp
         inputs,
         event="$error_tracking_issue_reopened",
         exception_timestamp=inputs.event_timestamp,
+        extra_properties=reopened_event_properties(inputs),
     )
 
 
@@ -50,32 +125,24 @@ async def emit_issue_reopened_signal_activity(inputs: IssueReopenedWorkflowInput
             "Previously resolved error tracking issue has reappeared - this particular exception was observed "
             "previously, and thought to be resolved, but has reappeared"
         ),
-    )
-
-
-def _refresh_issue_reopened_summary(inputs: IssueReopenedWorkflowInputs) -> "IssueSummaryOutcome":
-    # issue_summaries imports the lifecycle rendering module, whose package imports this module.
-    from products.error_tracking.backend.logic.issue_summaries import (  # noqa: PLC0415
-        IssueSummaryTrigger,
-        refresh_issue_summary_on_reopen,
-    )
-
-    return generate_summary_on_worker(
-        inputs.team_id,
-        inputs.issue_id,
-        IssueSummaryTrigger.REOPEN,
-        lambda: refresh_issue_summary_on_reopen(
-            inputs.team_id, inputs.issue_id, lambda team: fetch_event_properties(team, inputs)
-        ),
+        event="$error_tracking_issue_reopened",
+        exception_timestamp=inputs.event_timestamp,
+        extra_properties=reopened_event_properties(inputs),
     )
 
 
 @activity.defn
-@posthoganalytics.scoped(capture_exceptions=False)
+@posthoganalytics.scoped()
 @close_db_connections
-def generate_issue_reopened_summary_activity(inputs: IssueReopenedWorkflowInputs) -> str:
-    # Model and output failures return an outcome, so an exception here is an infrastructure failure worth a retry.
-    return _refresh_issue_reopened_summary(inputs).value
+def record_issue_reopened_activity_log_activity(inputs: IssueReopenedWorkflowInputs) -> None:
+    record_ingestion_reopen(inputs)
+
+
+@activity.defn
+def generate_issue_reopened_summary_activity(inputs: IssueReopenedWorkflowInputs) -> None:
+    # A no-op that keeps the activity registered. The workflow schedules it behind SUMMARY_ON_REOPEN_PATCH, so removing
+    # the call would break the replay of every workflow that already scheduled it.
+    pass
 
 
 ACTIVITIES = [
@@ -83,4 +150,5 @@ ACTIVITIES = [
     emit_issue_reopened_internal_event_activity,
     emit_issue_reopened_signal_activity,
     generate_issue_reopened_summary_activity,
+    record_issue_reopened_activity_log_activity,
 ]

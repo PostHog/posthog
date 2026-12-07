@@ -89,6 +89,7 @@ function resolveDetailApp(
         data_type: raw.data_type ?? `${pascal}Data`,
         view_component: raw.view_component ?? `${pascal}View`,
         ...(raw.link_prop ? { link_prop: raw.link_prop } : {}),
+        ...(raw.resource_domains ? { resource_domains: raw.resource_domains } : {}),
     }
 }
 
@@ -123,6 +124,7 @@ function resolveCustomApp(raw: Extract<UiAppConfig, { type: 'custom' }>): Resolv
         app_name: raw.app_name,
         description: raw.description,
         ...(raw.resource_domains ? { resource_domains: raw.resource_domains } : {}),
+        ...(raw.clipboard_write ? { clipboard_write: true } : {}),
         ...(raw.render_ui ? { render_ui: raw.render_ui } : {}),
     }
 }
@@ -345,6 +347,20 @@ interface RegistryEntry {
     name: string
     description: string
     resourceDomains?: string[]
+    clipboardWrite?: boolean
+}
+
+const RENDER_UI_APP_KEY = 'render-ui'
+
+function withRenderUiResourceDomains(entries: RegistryEntry[], dispatchApps: DispatchApp[]): RegistryEntry[] {
+    const viewDomains = dispatchApps.flatMap((app) => (app.type === 'list' ? [] : (app.config.resource_domains ?? [])))
+    return entries.map((entry) => {
+        if (entry.appKey !== RENDER_UI_APP_KEY) {
+            return entry
+        }
+        const resourceDomains = [...new Set([...(entry.resourceDomains ?? []), ...viewDomains])]
+        return resourceDomains.length > 0 ? { ...entry, resourceDomains } : entry
+    })
 }
 
 function toConstName(appKey: string): string {
@@ -365,7 +381,7 @@ function generateRegistry(entries: RegistryEntry[], dispatchableKeys: string[]):
     const appEntries = entries
         .map(
             (e) =>
-                `    {\n        name: '${e.name}',\n        uri: ${e.constName},\n        description: '${e.description}',\n        appDir: '${e.appDir}',${e.resourceDomains ? `\n        resourceDomains: ${JSON.stringify(e.resourceDomains)},` : ''}\n    }`
+                `    {\n        name: '${e.name}',\n        uri: ${e.constName},\n        description: '${e.description}',\n        appDir: '${e.appDir}',${e.resourceDomains ? `\n        resourceDomains: ${JSON.stringify(e.resourceDomains)},` : ''}${e.clipboardWrite ? '\n        clipboardWrite: true,' : ''}\n    }`
         )
         .join(',\n')
 
@@ -397,6 +413,7 @@ export const UI_APPS: Array<{
     description: string
     appDir: string
     resourceDomains?: string[]
+    clipboardWrite?: boolean
 }> = [
 ${appEntries},
 ]
@@ -482,6 +499,7 @@ function main(): void {
                     uri,
                     name: resolved.app_name,
                     description: resolved.description,
+                    resourceDomains: resolved.resource_domains,
                 })
             } else if (appConfig.type === 'list') {
                 if (!componentImport && !appConfig.component_import) {
@@ -525,6 +543,7 @@ function main(): void {
                     name: appConfig.app_name,
                     description: appConfig.description,
                     resourceDomains: resolved.resource_domains,
+                    clipboardWrite: resolved.clipboard_write,
                 })
             }
         }
@@ -557,7 +576,7 @@ function main(): void {
 
     // Write registry (with the render-ui dispatchable key list)
     const registryCode = generateRegistry(
-        registryEntries,
+        withRenderUiResourceDomains(registryEntries, dispatchApps),
         dispatchApps.map((a) => a.appKey)
     )
     fs.writeFileSync(GENERATED_REGISTRY_PATH, registryCode)

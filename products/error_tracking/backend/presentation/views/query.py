@@ -20,13 +20,13 @@ from posthog.schema import (
     EventsQuery,
 )
 
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.errors import ResolutionError
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
-from posthog.dataclasses import frozen
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.events_query_runner import EventsQueryRunner
@@ -37,6 +37,7 @@ from products.error_tracking.backend.facade import (
     api as facade_api,
     contracts,
     queries as query_facade,
+    recommendations as recommendations_facade,
     summaries as summaries_facade,
 )
 from products.error_tracking.backend.facade.query_utils import (
@@ -55,6 +56,7 @@ from products.error_tracking.backend.facade.query_utils import (
     build_issue_filters,
     build_issue_where,
     build_list_issue,
+    build_missing_symbols,
     build_property_group,
     build_search_query,
     build_sparkline,
@@ -70,57 +72,20 @@ from products.error_tracking.backend.facade.query_utils import (
     map_issue_breakdown,
     normalize_volume_resolution,
     pick_fields,
-    trend_volume_resolution,
+    unresolved_in_app_frame_ids,
 )
 from products.error_tracking.backend.presentation.views.query_serializers import (
     ErrorTrackingIssueBreakdownSerializer,
     ErrorTrackingIssueDetailSerializer,
     ErrorTrackingIssueEventsQueryRequestSerializer,
     ErrorTrackingIssueEventsResponseSerializer,
+    ErrorTrackingIssueMissingSymbolsSerializer,
     ErrorTrackingIssueQueryRequestSerializer,
     ErrorTrackingIssuesListQueryRequestSerializer,
     ErrorTrackingIssuesListResponseSerializer,
-    IssueSummaryStatus,
 )
 
 logger = structlog.get_logger(__name__)
-
-# The wait holds a web worker. A read that times out returns `generating`, and generation continues in the background.
-ISSUE_SUMMARY_WAIT_SECONDS = 6.0
-
-
-@frozen
-class IssueSummaryRead:
-    status: IssueSummaryStatus
-    summary: contracts.ErrorTrackingIssueSummary | None
-
-
-def read_issue_summary(team_id: int, issue_id: str, user: User) -> IssueSummaryRead:
-    """Return the stored summary, or wait a bounded time for a first one. A summary failure never fails the read."""
-    try:
-        # A stale stored summary returns at once while a newer one generates in the background.
-        summary = summaries_facade.get_issue_summary(team_id, issue_id, user=user)
-        started_at = now()
-        started = summaries_facade.start_issue_summary_generation(team_id, issue_id, user=user)
-        if summary is None and not started:
-            # A worker can save the first summary between the read above and the start, which then returns False.
-            summary = summaries_facade.get_issue_summary(team_id, issue_id, user=user)
-            if summary is None:
-                return IssueSummaryRead(status=IssueSummaryStatus.UNAVAILABLE, summary=None)
-        elif summary is None:
-            summary = summaries_facade.wait_for_issue_summary(
-                team_id,
-                issue_id,
-                user=user,
-                checked_after=started_at,
-                timeout_seconds=ISSUE_SUMMARY_WAIT_SECONDS,
-            )
-    except Exception as error:
-        capture_exception(error, {"team_id": team_id, "issue_id": issue_id})
-        return IssueSummaryRead(status=IssueSummaryStatus.UNAVAILABLE, summary=None)
-    if summary is None:
-        return IssueSummaryRead(status=IssueSummaryStatus.GENERATING, summary=None)
-    return IssueSummaryRead(status=IssueSummaryStatus.READY, summary=summary)
 
 
 def summary_payload(summary: contracts.ErrorTrackingIssueSummary) -> dict[str, object]:
@@ -130,10 +95,23 @@ def summary_payload(summary: contracts.ErrorTrackingIssueSummary) -> dict[str, o
             "likely_cause": summary.likely_cause,
             "who_is_affected": summary.who_is_affected,
             "suggested_next_step": summary.suggested_next_step,
-            "category": summary.category.value if summary.category is not None else None,
             "generated_at": summary.generated_at.isoformat(),
         }
     )
+
+
+def external_issue_payload(reference: contracts.ErrorTrackingExternalReference) -> dict[str, object]:
+    return {
+        "id": str(reference.id),
+        "integration": {
+            "id": reference.integration.id,
+            "kind": reference.integration.kind,
+            "display_name": reference.integration.display_name,
+        },
+        "external_url": reference.external_url,
+        "external_id": reference.external_id,
+        "title": reference.title,
+    }
 
 
 class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
@@ -249,7 +227,7 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             issueId=issue_id,
             dateRange=DateRange(**date_range),
             filterTestAccounts=filter_test_accounts,
-            volumeResolution=trend_volume_resolution(volume_resolution),
+            volumeResolution=volume_resolution,
             limit=1,
             orderBy="last_seen",
             orderDirection="DESC",
@@ -258,7 +236,7 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             withLastEvent=False,
             tags={"productKey": "error_tracking"},
         )
-        data = query_facade.run_error_tracking_query(self.team, query)
+        data = query_facade.run_error_tracking_query(self.team, query, align_volume_buckets_to_midpoint=True)
         raw_results_value = data.get("results")
         raw_results: list[object] = raw_results_value if isinstance(raw_results_value, list) else []
         if not raw_results:
@@ -282,33 +260,47 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 started_at=started_at,
                 include_breakdown=include_breakdown,
                 include_sparkline=include_sparkline,
+                missing_symbols_frames=None,
             )
         issue = cast(dict[str, object], raw_results[0])
-        event_properties = self._issue_event_properties(
-            request,
-            issue_id,
-            after=date_range.get("date_from"),
-            before=date_range.get("date_to"),
-            order="DESC",
-            filter_test_accounts=filter_test_accounts,
-            select=CONTEXT_EVENT_SELECTS,
-        )
-        first_event_properties: dict[str, object] = {}
-        if (window := first_event_window(issue_basics.first_seen)) is not None:
-            # Test accounts stay in, because first_seen counts their events too.
-            first_event_properties = self._issue_event_properties(
+        # The event and breakdown queries run as the requesting user, and each would build its own HogQL database,
+        # which is slow for a team with many warehouse tables. Inside this scope they share one. The issue query
+        # above runs without a user, so it cannot share and stays outside.
+        breakdown: dict[str, object] | None = None
+        with sharing_databases(SharedDatabases()):
+            event_properties = self._issue_event_properties(
                 request,
                 issue_id,
-                after=window.after,
-                before=window.before,
-                order="ASC",
-                filter_test_accounts=False,
-                select=RELEASE_EVENT_SELECTS,
+                after=date_range.get("date_from"),
+                before=date_range.get("date_to"),
+                order="DESC",
+                filter_test_accounts=filter_test_accounts,
+                select=CONTEXT_EVENT_SELECTS,
             )
+            first_event_properties: dict[str, object] = {}
+            if (window := first_event_window(issue_basics.first_seen)) is not None:
+                # Test accounts stay in, because first_seen counts their events too.
+                first_event_properties = self._issue_event_properties(
+                    request,
+                    issue_id,
+                    after=window.after,
+                    before=window.before,
+                    order="ASC",
+                    filter_test_accounts=False,
+                    select=RELEASE_EVENT_SELECTS,
+                )
+            if include_breakdown:
+                breakdown = self._issue_breakdown(request, issue_id, date_range, filter_test_accounts)
+        missing_symbols = self._missing_symbols(issue_id, event_properties)
         payload = compact_dict(
             {
                 **pick_fields(issue, ISSUE_FIELDS),
                 "top_in_app_frame": build_top_in_app_frame(issue, event_properties),
+                "missing_symbols": (
+                    ErrorTrackingIssueMissingSymbolsSerializer(instance=missing_symbols).data
+                    if missing_symbols
+                    else None
+                ),
                 "latest_release": extract_release(event_properties),
                 "first_release": extract_release(first_event_properties),
                 "impact": build_impact(issue),
@@ -316,8 +308,8 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 "sparkline": build_sparkline(issue, volume_resolution) if include_sparkline else None,
             }
         )
-        if include_breakdown:
-            payload["breakdown"] = self._issue_breakdown(request, issue_id, date_range, filter_test_accounts)
+        if breakdown is not None:
+            payload["breakdown"] = breakdown
         return self._issue_response(
             request,
             issue_id,
@@ -326,7 +318,22 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             started_at=started_at,
             include_breakdown=include_breakdown,
             include_sparkline=include_sparkline,
+            missing_symbols_frames=missing_symbols.frames if missing_symbols else 0,
         )
+
+    def _missing_symbols(
+        self, issue_id: str, event_properties: dict[str, object]
+    ) -> contracts.StackTraceMissingSymbols | None:
+        frame_ids = unresolved_in_app_frame_ids(event_properties)
+        if not frame_ids:
+            return None
+        # The hint is optional, so a failed frame lookup still returns the issue facts.
+        try:
+            frames = recommendations_facade.find_frames_missing_symbols(self.team.id, frame_ids)
+        except Exception as error:
+            capture_exception(error, {"team_id": self.team.id, "issue_id": issue_id})
+            return None
+        return build_missing_symbols(event_properties, frames)
 
     def _issue_response(
         self,
@@ -338,13 +345,32 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         started_at: float,
         include_breakdown: bool,
         include_sparkline: bool,
+        missing_symbols_frames: int | None,
     ) -> Response:
         summary_started_at = time.monotonic()
-        summary_read = read_issue_summary(self.team.id, issue_id, cast(User, request.user))
+        # The summary is optional, so a failed lookup still returns the issue facts.
+        try:
+            summary_read = summaries_facade.read_issue_summary(self.team.id, issue_id, user=cast(User, request.user))
+        except Exception as error:
+            capture_exception(error, {"team_id": self.team.id, "issue_id": issue_id})
+            summary_read = contracts.IssueSummaryRead(
+                status=contracts.IssueSummaryStatus.UNAVAILABLE, summary=None, reason=None
+            )
         summary_finished_at = time.monotonic()
+        # Linked work is optional too, so a failed provider lookup still returns the issue facts.
+        external_issues: list[contracts.ErrorTrackingExternalReference] | None
+        try:
+            external_issues = facade_api.list_issue_external_references(self.team.id, issue_basics.id)
+        except Exception as error:
+            capture_exception(error, {"team_id": self.team.id, "issue_id": issue_id})
+            external_issues = None
+        if external_issues is not None:
+            payload["external_issues"] = [external_issue_payload(reference) for reference in external_issues]
         if summary_read.summary is not None:
             payload["summary"] = summary_payload(summary_read.summary)
         payload["summary_status"] = summary_read.status.value
+        if summary_read.reason is not None:
+            payload["summary_reason"] = summary_read.reason.value
         self._report_issue_read(
             request,
             issue_basics,
@@ -352,7 +378,9 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             include_breakdown=include_breakdown,
             include_sparkline=include_sparkline,
             summary_status=summary_read.status.value,
-            # Shows whether starting generation before the ClickHouse queries would shorten first reads.
+            summary_reason=summary_read.reason.value if summary_read.reason is not None else None,
+            external_issue_count=len(external_issues) if external_issues is not None else None,
+            missing_symbols_frames=missing_symbols_frames,
             facts_ms=round((summary_started_at - started_at) * 1000),
             summary_wait_ms=round((summary_finished_at - summary_started_at) * 1000),
         )

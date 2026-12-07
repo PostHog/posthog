@@ -15,6 +15,8 @@ import os
 from typing import Any, cast
 from urllib.parse import urlencode
 
+from django.utils.http import url_has_allowed_host_and_scheme
+
 import structlog
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -43,6 +45,7 @@ from posthog.api.integration import (
     GitHubReposQuerySerializer,
     GitHubReposRefreshResponseSerializer,
     GitHubReposResponseSerializer,
+    external_page_links,
     github_rate_limited_response,
     github_repos_page,
     validate_github_repository_name,
@@ -61,19 +64,28 @@ from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentic
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
-from posthog.integrations import IntegrationManager
-from posthog.models.integration import GITHUB_REPOSITORY_REFRESH_COOLDOWN_SECONDS, GitHubIntegrationError, Integration
+from posthog.integrations import CrossTeamFilter, IntegrationManager
+from posthog.ip_restrictions import enforce_ip_restrictions, get_ip_blocked_organization_ids
+from posthog.models.integration import GITHUB_REPOSITORY_REFRESH_COOLDOWN_SECONDS, GitHubIntegrationError
 from posthog.models.integration.github_audit import GitHubAudit
+from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.models.user_integration import (
     NEEDS_REAUTHORIZATION_Q,
     GitHubInstallRequest,
+    ReauthorizationRequired,
     UserGitHubIntegration,
     UserIntegration,
+    revoke_slack_user_token,
 )
-from posthog.permissions import APIScopePermission, TimeSensitiveActionPermission
+from posthog.permissions import (
+    APIScopePermission,
+    TimeSensitiveActionPermission,
+    get_request_reachable_organization_ids,
+)
 from posthog.rate_limit import CodexConnectUserThrottle, UserAuthenticationThrottle
 from posthog.user_permissions import UserPermissions
+from posthog.utils import is_relative_url
 
 from products.slack_app.backend.feature_flags import is_slack_app_oauth_enabled
 from products.slack_app.backend.services.slack_user_oauth import build_invite_url
@@ -165,6 +177,26 @@ class UserGitHubLinkStartRequestSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="Optional client hint (e.g. posthog_code) for return routing after OAuth.",
     )
+    discover = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Sign in with GitHub and link the installations the account can already access, instead of opening "
+            "GitHub's install page. That page never returns to PostHog for an account that already has the App "
+            "installed. When the account can access no installation, the flow continues to the install page."
+        ),
+    )
+    next = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=2048,
+        help_text="Relative path on this site to return to after linking. Only used with `discover`.",
+    )
+
+    def validate_next(self, value: str) -> str:
+        if value and not (is_relative_url(value) and url_has_allowed_host_and_scheme(value, allowed_hosts=None)):
+            raise serializers.ValidationError("next must be a relative path on this site.")
+        return value
 
 
 class UserGitHubLinkStartResponseSerializer(serializers.Serializer):
@@ -307,6 +339,9 @@ class UserSlackLinkableWorkspaceListResponseSerializer(serializers.Serializer):
 class UserIntegrationViewSet(viewsets.GenericViewSet):
     """`/api/users/@me/integrations/` — manage the user's personal GitHub integrations."""
 
+    # Only these actions read organization-owned installs; their targets are resolved inside the action.
+    _ip_restrictions_use_view_scope = frozenset({"github_start", "slack_start", "slack_linkable"})
+
     scope_object = "user"
     required_scopes: list[str] | None = None
     scope_object_read_actions = [
@@ -353,6 +388,8 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         # GitHubRateLimitError as the team integration endpoints — same 429 mapping.
         if isinstance(exc, GitHubRateLimitError):
             return github_rate_limited_response(exc)
+        if isinstance(exc, ReauthorizationRequired):
+            exc = exceptions.PermissionDenied("Your GitHub connection has expired. Reconnect GitHub in settings.")
         return super().handle_exception(exc)
 
     def _get_user(self) -> User:
@@ -366,6 +403,10 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         if not request_user.is_staff:
             raise exceptions.PermissionDenied(
                 "As a non-staff user you're only allowed to access the `@me` user instance."
+            )
+        if get_request_reachable_organization_ids(self.request) is not None:
+            raise exceptions.PermissionDenied(
+                "A token limited to some organizations or projects can only access the `@me` user instance."
             )
         user = User.objects.filter(uuid=uuid_param, is_active=True).first()
         if user is None:
@@ -514,6 +555,7 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
 
         return Response(
             github_repos_page(
+                request,
                 UserGitHubIntegration(integration, source="user_integrations_api", priority=Priority.CRITICAL),
                 query_serializer.validated_data,
             )
@@ -569,6 +611,8 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         integration = self._get_connected_github_integration(installation_id)
 
         github = UserGitHubIntegration(integration, source="github_branch_picker", priority=Priority.CRITICAL)
+        if not github.user_can_open_repository(repo):
+            raise exceptions.NotFound("Repository not found for this GitHub connection.")
         branches, default_branch, has_more = github.list_cached_branches(
             repo,
             search=search,
@@ -576,7 +620,15 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
             offset=offset,
         )
 
-        return Response({"branches": branches, "default_branch": default_branch, "has_more": has_more})
+        next_offset = offset + limit if has_more else None
+        return Response(
+            {
+                "branches": branches,
+                "default_branch": default_branch,
+                "has_more": has_more,
+                **external_page_links(request, offset=offset, limit=limit, next_offset=next_offset),
+            }
+        )
 
     @extend_schema(
         summary="List the user's GitHub install-approval requests",
@@ -657,7 +709,11 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         ``connect_from`` is preserved for first-party clients so they return to
         the originating client immediately.
 
-        In both cases the response key is ``install_url`` for compatibility with callers.
+        **Discover:** with ``discover``, skip the install page. The user signs in
+        with GitHub, PostHog links every installation that account can access,
+        and the browser returns to ``next``.
+
+        In every case the response key is ``install_url`` for compatibility with callers.
         """
         from django.utils.crypto import get_random_string
 
@@ -666,22 +722,22 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         user = self._get_user()
         team = _resolve_team_for_github_start(user, self.request)
         connect_from = request.data.get("connect_from")
+        # team_id stays with _resolve_team_for_github_start, which accepts the empty string some callers send.
+        options = UserGitHubLinkStartRequestSerializer(
+            data={key: request.data[key] for key in ("discover", "next") if key in request.data}
+        )
+        options.is_valid(raise_exception=True)
+
+        if options.validated_data["discover"]:
+            return _oauth_discover_response(
+                user, team, connect_from, next_url=options.validated_data.get("next") or None, choose_account=True
+            )
 
         if fast_path_response := _attempt_app_oauth_fast_path(user, team, token, state, connect_from):
             return fast_path_response
 
-        if connect_from in APP_CONNECT_FROM_VALUES:
-            if _team_github_installation_id(team) is None:
-                github_callback_state.store_unified_authorize_state(
-                    GitHubAuthorizeState(
-                        token=token,
-                        flow=FlowKind.OAUTH_DISCOVER,
-                        user_id=user.id,
-                        connect_from=connect_from,
-                        originating_organization_id=team.organization_id if team else None,
-                    ),
-                )
-                return Response({"install_url": github_oauth_authorize_url(state), "connect_flow": "oauth_discover"})
+        if connect_from in APP_CONNECT_FROM_VALUES and _team_github_installation_id(team) is None:
+            return _oauth_discover_response(user, team, connect_from)
 
         # If the user already has linked integrations, check whether there are
         # any GitHub App installations they haven't linked yet. If everything
@@ -754,11 +810,19 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
             ).values_list("config__slack_team_id", flat=True)
         )
 
-        candidates = (
-            Integration.objects.filter(kind="slack", team__organization_id__in=org_ids)
-            .exclude(integration_id__in=already_linked_slack_team_ids)
-            .select_related("team", "team__organization")
-        )
+        teams_by_id = {
+            team.id: team
+            for team in Team.objects.filter(organization_id__in=org_ids)
+            .exclude(organization_id__in=get_ip_blocked_organization_ids(request))
+            .select_related("organization")
+        }
+        candidates = [
+            integration
+            for integration in IntegrationManager.slack.oauth.list_across_teams(
+                CrossTeamFilter(team_ids=tuple(teams_by_id))
+            )
+            if integration.integration_id not in already_linked_slack_team_ids
+        ]
 
         # Skip projects the user can't actually access (private project, no role
         # via access-control, etc.). Without the per-team check, an org member
@@ -771,7 +835,8 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
 
         results: list[dict[str, Any]] = []
         for integration in candidates:
-            if permissions.team(integration.team).effective_membership_level is None:
+            team = teams_by_id[integration.team_id]
+            if permissions.team(team).effective_membership_level is None:
                 continue
             # Scope check per workspace so an install that can't resolve identities
             # doesn't show up in another org's picker.
@@ -785,8 +850,8 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
             results.append(
                 {
                     "posthog_team_id": integration.team_id,
-                    "posthog_team_name": integration.team.name,
-                    "posthog_organization_name": integration.team.organization.name,
+                    "posthog_team_name": team.name,
+                    "posthog_organization_name": team.organization.name,
                     "slack_team_id": integration.integration_id,
                     "slack_team_name": team_block.get("name"),
                 }
@@ -871,6 +936,7 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         ).first()
         if integration is None:
             raise exceptions.NotFound("No Slack link found for this Slack user id.")
+        revoke_slack_user_token(integration)
         integration.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -891,6 +957,7 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
             403: OpenApiResponse(description="A cloud task sandbox token cannot connect an account."),
             404: OpenApiResponse(description="ChatGPT plans for cloud tasks are not available to this user."),
             502: OpenApiResponse(description="OpenAI could not be reached."),
+            503: OpenApiResponse(description="PostHog Desktop access could not be verified. Try again."),
         },
         summary="Connect a ChatGPT account for Codex cloud tasks",
         description=(
@@ -922,7 +989,7 @@ class UserIntegrationViewSet(viewsets.GenericViewSet):
         return disconnect_codex_integration(user)
 
 
-def _resolve_team_for_github_start(user: User, request: Request):
+def _resolve_team_for_github_start(user: User, request: Request) -> "Team | None":
     """Resolve which team to use for team-level GitHub install discovery.
 
     PostHog Desktop passes ``team_id`` (project/team) in the JSON body because the
@@ -933,16 +1000,20 @@ def _resolve_team_for_github_start(user: User, request: Request):
     if not isinstance(data, dict):
         data = {}
     raw_id = data.get("team_id")
+    team = user.current_team
     if raw_id is not None and raw_id != "":
         try:
             tid = int(raw_id)
         except (TypeError, ValueError):
             raise exceptions.ValidationError("team_id must be an integer")
-        team = user.teams.filter(id=tid).first()
-        if team is None:
-            raise exceptions.ValidationError("Invalid or inaccessible team_id for this user.")
-        return team
-    return user.current_team
+        team = Team.objects.filter(id=tid, organization_id__in=UserPermissions(user).organization_memberships).first()
+    if team is not None:
+        enforce_ip_restrictions(
+            request, user, request.successful_authenticator, organization_id=str(team.organization_id)
+        )
+    if raw_id is not None and raw_id != "" and (team is None or not user.teams.filter(id=team.id).exists()):
+        raise exceptions.ValidationError("Invalid or inaccessible team_id for this user.")
+    return team
 
 
 def _has_unlinked_github_installations(user: User) -> bool | None:
@@ -970,6 +1041,19 @@ def _team_github_installation_id(team: Any) -> str | None:
         return None
     team_row = next((row for row in IntegrationManager.github.oauth.list(team.id) if row.integration_id), None)
     return str(team_row.integration_id) if team_row is not None else None
+
+
+def _oauth_discover_response(
+    user: User, team: Team | None, connect_from: object, *, next_url: str | None = None, choose_account: bool = False
+) -> Response:
+    install_url = github_callback_state.build_oauth_discover_authorize_url(
+        user_id=user.id,
+        originating_organization_id=team.organization_id if team else None,
+        connect_from=str(connect_from) if connect_from else None,
+        next_url=next_url,
+        choose_account=choose_account,
+    )
+    return Response({"install_url": install_url, "connect_flow": "oauth_discover"})
 
 
 def _attempt_app_oauth_fast_path(

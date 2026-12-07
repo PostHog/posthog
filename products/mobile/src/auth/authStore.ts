@@ -1,9 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
+import { AppState, type NativeEventSubscription } from 'react-native'
 import { create } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
 
 import { ApiError, NotSignedInError, setAuthProvider } from '@/api/client'
 import { queryClient } from '@/api/queryClient'
+import { TransportError } from '@/api/transport'
 import { identify, resetAnalytics, track } from '@/lib/analytics'
 import { toError } from '@/lib/errors'
 import { createPersistHydrationGate } from '@/lib/persistHydration'
@@ -16,6 +18,7 @@ import {
     loadAccount,
     loadAccountWithCredentials,
     pickProjectId,
+    recentProjects,
 } from './account'
 import { authorize, OAuthError, refreshTokens, revokeToken } from './oauth'
 import { type RegionId, regionForHost, validateHost } from './regions'
@@ -36,7 +39,7 @@ export type { AuthOrganization, AuthProject, AuthUser } from './account'
 
 export type AuthStatus = 'loading' | 'signed_out' | 'signed_in'
 export type AuthMethod = 'oauth' | 'personal_api_key'
-export type ProjectSwitchSource = 'nav_menu' | 'settings' | 'push'
+export type ProjectSwitchSource = 'nav_menu' | 'settings' | 'push' | 'link'
 
 export interface AuthState {
     status: AuthStatus
@@ -50,6 +53,7 @@ export interface AuthState {
     organizations: AuthOrganization[]
     projects: AuthProject[]
     projectId: number | null
+    recentProjectIds: number[]
     projectName: string | null
     accountLoading: boolean
     accountError: string | null
@@ -63,8 +67,10 @@ export interface AuthState {
     signOut: () => Promise<void>
 }
 
-/** Refresh at launch when the access token has less than this left, so the first requests do not all 401. */
 const RESTORE_REFRESH_MARGIN_MS = 60_000
+
+/** Refresh at launch or on foreground when the access token has less than this left, so the home screen widget's copy stays valid. */
+const FOREGROUND_REFRESH_MARGIN_MS = 24 * 60 * 60_000
 
 type SignOutTask = () => Promise<undefined | (() => void)>
 type SessionEndTask = () => void | Promise<void>
@@ -99,6 +105,7 @@ const SIGNED_OUT_ACCOUNT = {
     organizations: [],
     projects: [],
     projectId: null,
+    recentProjectIds: [],
     projectName: null,
     accountLoading: false,
     accountError: null,
@@ -120,8 +127,8 @@ function accountLoadMessage(error: unknown, method: AuthMethod): string {
     if (error instanceof ApiError) {
         return `Couldn't load your account. ${error.message}`
     }
-    if (error instanceof TypeError) {
-        return "Couldn't reach PostHog. Check your connection and try again."
+    if (error instanceof TransportError) {
+        return error.message
     }
     return toError(error).message
 }
@@ -169,20 +176,27 @@ async function runSignOutTasks(): Promise<(() => void)[]> {
 export const useAuthStore = create<AuthState>()(
     persist(
         (set, get) => {
-            const accountFields = (account: Account, preferProjectId: number | null): Partial<AuthState> => {
+            const accountFields = (
+                account: Account,
+                preferProjectId: number | null,
+                history: number[]
+            ): Partial<AuthState> => {
                 const projectId = pickProjectId(account.projects, [preferProjectId, account.webTeamId])
                 return {
                     user: account.user,
                     organizations: account.organizations,
                     projects: account.projects,
                     projectId,
+                    recentProjectIds: recentProjects(account.projects, [projectId, ...history]).map(
+                        (project) => project.id
+                    ),
                     projectName: projectNameFor(account.projects, projectId),
                     accountError: null,
                 }
             }
 
             const applyAccount = (account: Account, preferProjectId: number | null): void => {
-                set(accountFields(account, preferProjectId))
+                set(accountFields(account, preferProjectId, get().recentProjectIds))
             }
 
             const completeSignIn = async (
@@ -223,10 +237,13 @@ export const useAuthStore = create<AuthState>()(
                             () => intent === signInIntent && sessionGeneration() === previousSession,
                             () => {
                                 queryClient.clear()
-                                const preferProjectId =
-                                    previous.user?.uuid === account.user.uuid ? previous.projectId : null
+                                const sameAccount = previous.host === host && previous.user?.uuid === account.user.uuid
                                 set({
-                                    ...accountFields(account, preferProjectId),
+                                    ...accountFields(
+                                        account,
+                                        sameAccount ? previous.projectId : null,
+                                        sameAccount ? previous.recentProjectIds : []
+                                    ),
                                     status: 'signed_in',
                                     signedIn: true,
                                     region,
@@ -279,6 +296,7 @@ export const useAuthStore = create<AuthState>()(
                 organizations: [],
                 projects: [],
                 projectId: null,
+                recentProjectIds: [],
                 projectName: null,
                 accountLoading: false,
                 accountError: null,
@@ -309,11 +327,13 @@ export const useAuthStore = create<AuthState>()(
                             method: owner.method,
                             region: regionForHost(owner.host),
                         })
+                        let refreshedDuringRestore = false
                         if (
                             tokens.kind === 'oauth' &&
                             tokens.expiresAt !== null &&
                             tokens.expiresAt - Date.now() < RESTORE_REFRESH_MARGIN_MS
                         ) {
+                            refreshedDuringRestore = true
                             try {
                                 if ((await refreshAccessToken()) === null) {
                                     return
@@ -327,6 +347,9 @@ export const useAuthStore = create<AuthState>()(
                             await get().reloadAccount()
                         }
                         set({ status: 'signed_in', signedIn: true })
+                        if (!refreshedDuringRestore && AppState.currentState === 'active') {
+                            refreshBeforeForegroundMargin()
+                        }
                         const restored = get().user
                         if (restored) {
                             identify(restored.distinctId)
@@ -399,7 +422,13 @@ export const useAuthStore = create<AuthState>()(
                     if (!project || projectId === current) {
                         return
                     }
-                    set({ projectId, projectName: project.name })
+                    set({
+                        projectId,
+                        projectName: project.name,
+                        recentProjectIds: recentProjects(projects, [projectId, current, ...get().recentProjectIds]).map(
+                            (recent) => recent.id
+                        ),
+                    })
                     track('mobile_project_switched', { from })
                     // Every cached query belongs to the previous project. Reset drops the data, so no
                     // screen shows the old project's reports, and refetches what is on screen.
@@ -484,6 +513,7 @@ export const useAuthStore = create<AuthState>()(
                 organizations: state.organizations,
                 projects: state.projects,
                 projectId: state.projectId,
+                recentProjectIds: state.recentProjectIds,
                 projectName: state.projectName,
             }),
             onRehydrateStorage: () => () => hydration.settle(),
@@ -537,6 +567,9 @@ async function refreshOnce(): Promise<string | null> {
             await endSession('expired')
             return null
         }
+        if (error instanceof OAuthError && error.kind === 'network') {
+            throw new TransportError()
+        }
         throw error
     }
     if (sessionGeneration() !== session) {
@@ -567,7 +600,29 @@ export function refreshAccessToken(): Promise<string | null> {
     return promise
 }
 
+function refreshBeforeForegroundMargin(): void {
+    const tokens = getSessionTokens()
+    if (
+        useAuthStore.getState().status !== 'signed_in' ||
+        tokens?.kind !== 'oauth' ||
+        tokens.expiresAt === null ||
+        tokens.expiresAt - Date.now() >= FOREGROUND_REFRESH_MARGIN_MS
+    ) {
+        return
+    }
+    // Offline or a server error keeps the session; the next foreground or 401 tries again.
+    refreshAccessToken().catch(() => undefined)
+}
+
+let foregroundSubscription: NativeEventSubscription | null = null
+
 export function installAuthProvider(): void {
+    foregroundSubscription?.remove()
+    foregroundSubscription = AppState.addEventListener('change', (state) => {
+        if (state === 'active') {
+            refreshBeforeForegroundMargin()
+        }
+    })
     setAuthProvider({
         getAuth: () => {
             const state = useAuthStore.getState()

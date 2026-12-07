@@ -269,6 +269,18 @@ pub struct Config {
     #[envconfig(default = "300")]
     pub event_restrictions_fail_open_after_secs: u64,
 
+    pub quota_limiting_redis_url: Option<String>,
+
+    /// `disabled`: the quota limiters read `redis_url`. `shadow`: they still do, and capture also
+    /// reads each quota set from the copy cache for metrics only. `live`: they read the copy
+    /// cache. Any other value acts as `disabled`, so a typo never stops capture from starting.
+    #[envconfig(default = "disabled")]
+    pub quota_limiting_redis_read_mode: String,
+
+    pub quota_limiting_redis_response_timeout_ms: Option<u64>,
+
+    pub quota_limiting_redis_connection_timeout_ms: Option<u64>,
+
     pub otel_url: Option<String>,
 
     #[envconfig(default = "false")]
@@ -380,13 +392,20 @@ pub struct Config {
     /// event in it, not just the offender. The multipart handler counts no
     /// drop at all: like every other error it raises, the refusal shows up
     /// only on `capture_error_by_stage_and_type`.
-    /// Keep this under the deployment's `KAFKA_INGESTION_PRODUCER_MESSAGE_MAX_BYTES`.
-    /// Above it the ceiling stops being a guard: capture reads the body, builds
-    /// the event, and the producer refuses it anyway. A deployment that has not
-    /// raised its producer cap wants a lower value than this default; the boot
+    /// In AI mode, capture lowers this to half of `KAFKA_INGESTION_PRODUCER_MESSAGE_MAX_BYTES`
+    /// minus the envelope, because escaping the event into the Kafka message can
+    /// double its size. Other modes use it as set, so keep it under the deployment's
+    /// producer limit there. Above it the ceiling stops being a guard: capture reads
+    /// the body, builds the event, and the producer refuses it anyway. The boot
     /// warning says so when the two are out of order.
-    #[envconfig(default = "8388608")] // 8MiB
+    ///
+    /// Must equal `AI_MAX_EVENT_BYTES_DEFAULT`, or `tests/ai_event_limits_parity.rs` fails.
+    #[envconfig(default = "12000000")]
     pub ai_max_event_bytes: u64,
+
+    /// CSV list of `token=bytes` pairs raising `ai_max_event_bytes` for those
+    /// tokens, each value one of `AI_MAX_EVENT_BYTES_OVERRIDES`.
+    pub ai_max_event_bytes_overrides_csv: Option<String>,
 
     // HMAC-SHA256 key shared with the AI gateway. When set, $ai_generation events
     // carrying a valid PostHog-Ai-Gateway-* signature are stamped verified and
@@ -414,12 +433,12 @@ pub struct Config {
     pub continuous_profiling: ContinuousProfilingConfig,
 
     /// Maximum compressed (wire) body size the v1 endpoint will accept (bytes).
-    #[envconfig(default = "10485760")]
-    pub capture_v1_max_compressed_body_bytes: usize,
+    /// Unset, it is 10 MiB, or `router::AI_BODY_SIZE` on capture-ai.
+    pub capture_v1_max_compressed_body_bytes: Option<usize>,
 
     /// Maximum decompressed body size the v1 endpoint will accept (bytes).
-    #[envconfig(default = "52428800")]
-    pub capture_v1_max_decompressed_body_bytes: usize,
+    /// Unset, it is 50 MiB, or `router::AI_BODY_SIZE` on capture-ai.
+    pub capture_v1_max_decompressed_body_bytes: Option<usize>,
 
     /// Batch size threshold for parallel scatter-gather serialization; 0 disables fanout.
     #[envconfig(default = "8")]

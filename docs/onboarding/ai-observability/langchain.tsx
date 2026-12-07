@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 
@@ -30,14 +33,14 @@ export const getLangChainSteps = (ctx: OnboardingComponentsContext): StepDefinit
                                 language: 'bash',
                                 file: 'Python',
                                 code: dedent`
-                                    pip install posthog "langchain>=1.0" langchain-core langchain-openai
+                                    pip install posthog~=8.0 "langchain>=1.0" langchain-core langchain-openai
                                 `,
                             },
                             {
                                 language: 'bash',
                                 file: 'Node',
                                 code: dedent`
-                                    npm install posthog-node @posthog/ai langchain@^1.0 @langchain/core @langchain/openai zod
+                                    npm install posthog-node@6 @posthog/ai@8 langchain@^1.0 @langchain/core @langchain/openai zod
                                 `,
                             },
                         ]}

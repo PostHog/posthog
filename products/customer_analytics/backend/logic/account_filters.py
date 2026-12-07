@@ -1,7 +1,7 @@
 import re
 from collections.abc import Collection, Mapping
 from datetime import UTC, datetime, time, timedelta
-from typing import cast
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -9,15 +9,24 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.db.models.fields.json import KeyTextTransform
+from django.db.models.lookups import IContains
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 
 from posthog.models.tagged_item import TaggedItem
 from posthog.utils import relative_date_parse
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
+from products.customer_analytics.backend.domain import parse_company_domain
 from products.customer_analytics.backend.facade import contracts
 from products.customer_analytics.backend.models import Account, AccountRelationship, CustomPropertyValue, DisplayType
 from products.customer_analytics.backend.models.custom_property_definition import DATA_TYPE_BY_DISPLAY_TYPE, DataType
+
+if TYPE_CHECKING:
+    from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 
 class InvalidAccountFilter(ValueError):
@@ -44,6 +53,8 @@ ACCOUNT_DATETIME_FIELDS = frozenset(
     }
 )
 RELATIVE_DATE_VALUE_RE = re.compile(r"[+-]?\d+[hdwmqysHDWMQY](?:Start|End)?")
+# Hostname characters only, so a fragment can't match across the JSON quotes and commas of `email_domains`.
+DOMAIN_FRAGMENT_RE = re.compile(r"[a-z0-9.-]+")
 UTC_TIMEZONE = ZoneInfo("UTC")
 
 ACCOUNT_DIRECT_FIELDS = {
@@ -56,9 +67,31 @@ ACCOUNT_DIRECT_FIELDS = {
 }
 
 
+def accounts_in_environment(team_id: int) -> QuerySet[Account]:
+    # Keep account rows on the environment whose rules authorize them.
+    return Account.objects.unscoped().filter(team_id=team_id)
+
+
+def accounts_visible_to(
+    team_id: int,
+    subject: Subject,
+    *,
+    require_resource_access: bool = False,
+    preloaded_access: "UserAccessControl | None" = None,
+) -> QuerySet[Account]:
+    accounts = accounts_in_environment(team_id)
+    resource = Resource(type=ResourceType.ACCOUNT, project_id=team_id)
+    with authorization.authorization_session():
+        if preloaded_access is not None:
+            authorization.reuse_current_rules(preloaded_access)
+        if require_resource_access and not authorization.check(resource=resource, action=Action.VIEW, subject=subject):
+            return accounts.none()
+        return filter_queryset(accounts, resource=resource, subject=subject)
+
+
 def parse_email_search(query: str) -> str | None:
     normalized = query.strip().lower()
-    local_part, separator, domain = normalized.partition("@")
+    local_part, separator, domain = normalized.rpartition("@")
     if not separator or not local_part or "." not in domain:
         return None
     try:
@@ -77,11 +110,12 @@ def account_search_q(query: str, *, member_external_ids: Collection[str] = ()) -
         predicate |= Q(_properties__known_emails__contains=[email])
         if member_external_ids:
             predicate |= Q(external_id__in=member_external_ids)
-        domain = email.rsplit("@", 1)[-1]
-    else:
-        domain = normalized if "@" not in normalized else ""
-    if "." in domain:
-        predicate |= Q(_properties__email_domains__contains=[domain])
+        predicate |= Q(_properties__email_domains__contains=[email.rsplit("@", 1)[-1]])
+        return predicate
+    domain_fragment = parse_company_domain(normalized) or normalized
+    if DOMAIN_FRAGMENT_RE.fullmatch(domain_fragment):
+        predicate |= Q(IContains(KeyTextTransform("website_domain", "_properties"), domain_fragment))
+        predicate |= Q(IContains(KeyTextTransform("email_domains", "_properties"), domain_fragment))
     return predicate
 
 
@@ -283,6 +317,24 @@ def _custom_property_filter_predicate(
             **{f"value_datetime__{lookup}": values[0]}  # nosemgrep: orm-field-injection -- operator allowlist
         ), False
     raise InvalidAccountFilter(f"Unsupported custom property filter operator: {operator.value}")
+
+
+def filter_valid_account_filters(
+    filters: tuple[contracts.AccountTableFilter, ...],
+    *,
+    custom_property_display_types: dict[UUID, DisplayType],
+) -> tuple[contracts.AccountTableFilter, ...]:
+    valid_filters: list[contracts.AccountTableFilter] = []
+    for filter_ in filters:
+        if isinstance(filter_, contracts.AccountTableCustomPropertyFilter):
+            try:
+                _custom_property_filter_predicate(
+                    filter_, custom_property_display_types[filter_.definition_id], timezone_info=UTC_TIMEZONE
+                )
+            except InvalidAccountFilter:
+                continue
+        valid_filters.append(filter_)
+    return tuple(valid_filters)
 
 
 def apply_account_filters(

@@ -4,9 +4,12 @@ Customer.io stores action conditions as a flat array, double encoded: JSON, then
 Entry filters and exit conditions use a nested `and`/`or` tree instead. Both read the same leaf operators.
 """
 
+import sys
 import json
 import base64
 import binascii
+import functools
+from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote
@@ -35,6 +38,7 @@ _NEGATED = {
 }
 _UNARY = {"is_set", "is_not_set"}
 _SECONDS_PER_DAY = 86400
+_REGEX_SYNTAX = set("\\.^$|?*+()[]{}")
 
 
 @frozen
@@ -71,7 +75,10 @@ def decode(encoded: str | None) -> list[dict[str, Any]] | None:
     return None
 
 
-def translate_condition(conditions: list[dict[str, Any]], segment_cohorts: dict[str, int]) -> Condition:
+def translate_condition(
+    conditions: list[dict[str, Any]], segment_cohorts: dict[str, int], pending_segments: Collection[str] = ()
+) -> Condition:
+    """`pending_segments` are segments a real import turns into cohorts. A preview leaves them out without a note."""
     properties: list[dict[str, Any]] = []
     events: list[dict[str, Any]] = []
     skipped: list[str] = []
@@ -85,6 +92,9 @@ def translate_condition(conditions: list[dict[str, Any]], segment_cohorts: dict[
                 properties.extend(filters)
         elif kind in ("segments_negatable", "segments"):
             cohort_filters = _cohort_filters(condition, segment_cohorts)
+            segments = [str(segment) for segment in condition.get("segments") or []]
+            if cohort_filters is None and len(segments) == 1 and segments[0] in pending_segments:
+                continue
             if cohort_filters is None:
                 skipped.append(describe(condition))
             else:
@@ -136,7 +146,7 @@ def property_filters(leaf: dict[str, Any], property_type: str, *, negate: bool =
         result: dict[str, Any] = {"key": field, "operator": posthog_operator, "type": property_type}
         if posthog_operator not in _UNARY:
             result["value"] = posthog_value
-        return result
+        return _ignoring_case(result) if property_type == "person" else result
 
     if negate and operator in ("bw", "timestamp_bw", "timestamp_gt", "timestamp_lt", "timestamp_gta", "timestamp_lta"):
         # A negated range is an OR of two filters, which a flat AND list cannot hold.
@@ -164,6 +174,44 @@ def property_filters(leaf: dict[str, Any], property_type: str, *, negate: bool =
             return None
         return [build("is_date_after", start), build("is_date_before", end)]
     return None
+
+
+def _ignoring_case(item: dict[str, Any]) -> dict[str, Any]:
+    # Customer.io compares attribute values without case, and saves "DE" as "de".
+    value = item.get("value")
+    if item["operator"] not in ("exact", "is_not") or not isinstance(value, str) or not _compared_without_case(value):
+        return item
+    pattern = "".join(_any_case(character) for character in value)
+    return {**item, "operator": "regex" if item["operator"] == "exact" else "not_regex", "value": f"^{pattern}$"}
+
+
+def _compared_without_case(value: str) -> bool:
+    # A value without letters, such as a number, keeps the runtime's numeric comparison.
+    # A pattern reads a missing property as the text "null", so the word null stays a plain comparison too.
+    return value.lower() != value.upper() and value.lower() != "null"
+
+
+def _any_case(character: str) -> str:
+    # A character class rather than an (?i) flag, which the JavaScript HogVM can't read.
+    lower = character.lower()
+    variants = _case_variants().get(lower) if len(lower) == 1 else None
+    if variants:
+        return f"[{lower}{variants}]"
+    # Only the characters every engine reads as syntax: Rust's regex rejects some escapes Python's re.escape adds.
+    return f"\\{character}" if character in _REGEX_SYNTAX else character
+
+
+@functools.cache
+def _case_variants() -> dict[str, str]:
+    """Each lowercase character to the other characters that lowercase to it, such as "ß" to "ẞ"."""
+    # Built from lower() rather than upper(), which turns "ß" into the two characters "SS".
+    variants: dict[str, set[str]] = {}
+    for code_point in range(sys.maxunicode + 1):
+        character = chr(code_point)
+        lower = character.lower()
+        if len(lower) == 1 and lower != character:
+            variants.setdefault(lower, set()).add(character)
+    return {lower: "".join(sorted(characters)) for lower, characters in variants.items()}
 
 
 def describe(condition: Any) -> str:

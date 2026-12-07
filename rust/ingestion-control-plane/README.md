@@ -33,10 +33,6 @@ Every replica runs the copy. Each one reads the backup, then etcd, and uploads o
 
 When etcd holds no config, the changelog panel offers a restore from the current backup or an earlier version. A restore writes the stored bytes back unchanged, only while the key is absent, and only after checking the topic's live partition count matches the backup. Running services ignore a config whose epoch is older than the one they adopted, so a rebuilt etcd is restored with personhog scaled to zero.
 
-### Personhog parity
-
-Shows the personhog parity monitor's recent disagreements between the Node and personhog CDC feeds, newest first. A distinct id row shows the mapping each feed ended with, and a merge row shows each feed's survivor and partition, with the differing fields highlighted. The server reads the monitor's `/debug/mismatches` sample with `DEBUG_API_SECRET`, so the monitor must run with the same secret. The monitor keeps the sample in memory, so older disagreements drop out and a monitor restart clears it. The view is disabled (its API returns 503) unless `PARITY_MONITOR_URL` is set.
-
 ### Etcd explorer
 
 Generic key browser for the same etcd cluster: keys under a prefix render as a collapsible tree (with per-key version, lease, and size; the top level and single-child chains expand automatically), and a key's detail shows its value, revisions, and remaining lease TTL, with edit, create, and delete. Operations are bounded to `ETCD_ALLOWED_PREFIXES`. Writes bypass every coordination protocol, so each one confirms first; writing a lease-backed key warns that it detaches the key from its lease, and writing a personhog `assignments/` key gets an extra warning because routers only observe ownership through handoff `Complete` events — a raw assignment write is invisible to them and leaves an unfenced old owner serving. Deletes are single-key only; there is deliberately no prefix delete.
@@ -64,17 +60,18 @@ Both etcd tools are disabled (their APIs return 503) unless `ETCD_ENDPOINTS` is 
 | `BROWSE_MAX_CONCURRENT` | `3` | Concurrent browse requests; more get 429 |
 | `POD_DISCOVERY_MODE` | `kubernetes` | `static` for local testing |
 | `STATIC_PODS` | `local=127.0.0.1:3301` | `name=host:port` pairs for static mode |
-| `POD_LABEL_SELECTORS` | `ingestion-analytics-main/app=ingestion-analytics-main,ingestion-analytics-async/app=ingestion-analytics-async` | One `namespace/key=value` per entry (each lane runs in its own namespace); bare `key=value` uses `K8S_NAMESPACE` |
+| `POD_LABEL_SELECTORS` | `ingestion-analytics-main/app=ingestion-analytics-main-consumer` | One `namespace/key=value` per entry (each lane runs in its own namespace); bare `key=value` uses `K8S_NAMESPACE` |
 | `K8S_NAMESPACE` | `posthog` | Default namespace for unqualified selector entries |
 | `DEBUG_PORT` | `3301` | Consumer debug API port (kubernetes mode) |
-| `DEBUG_API_SECRET` | empty | Sent as `X-Debug-Api-Secret` to the consumers' debug APIs and to the parity monitor; must match theirs |
-| `PARITY_MONITOR_URL` | empty | Parity monitor base URL, for example `http://personhog-parity-monitor.personhog-parity-monitor.svc.cluster.local:3301`; empty disables the parity view |
+| `DEBUG_API_SECRET` | empty | Sent as `X-Debug-Api-Secret` to the consumers' debug APIs; must match theirs |
 | `ETCD_ENDPOINTS` | empty | Comma-separated etcd endpoints; empty disables the etcd explorer and personhog topology tools |
 | `ETCD_ALLOWED_PREFIXES` | `/` | Comma-separated key prefixes the etcd explorer may read and write |
 | `PERSONHOG_ETCD_PREFIX` | `/personhog/` | Prefix the personhog coordination state lives under; must match the personhog services' `ETCD_PREFIX` |
-| `PERSONHOG_KAFKA_HOSTS` | `KAFKA_HOSTS` | Cluster the personhog changelog lives on, for the changelog panel |
+| `PERSONHOG_KAFKA_HOSTS` | `KAFKA_HOSTS` | Cluster of a changelog config that records no cluster; at startup, the `CHANGELOG_KAFKA_CLUSTERS` entry it matches is recorded into such a config |
 | `CHANGELOG_BACKUP_BUCKET` | empty | Versioned S3 bucket for `config/changelog` backups; empty disables backups and restore. Credentials and region come from the standard AWS environment |
 | `PERSONHOG_KAFKA_TLS` | `KAFKA_TLS` | TLS for `PERSONHOG_KAFKA_HOSTS` |
+| `CHANGELOG_KAFKA_CLUSTERS` | empty | Clusters the changelog can live on, by name, as JSON `{"name": {"hosts": "...", "tls": bool}}`; once set, a seed must name one, seeding and a migration write the named endpoint into the changelog config, and the changelog panel offers the names for both |
+| `PERSONHOG_CROSS_CLUSTER_MIGRATIONS` | `false` | Allows a migration onto another cluster; enable only once every personhog leader, writer, relay and router runs a build that reads the cluster, because an older router's coordinator drops the cluster at the flip and an older leader, writer or relay uses its own `KAFKA_HOSTS` for the new topic |
 | `PERSONHOG_HANDOFF_DEADLINE_SECS` | `120` | Per-phase deadline for flagging stuck handoffs; must match `COORDINATOR_HANDOFF_DEADLINE_SECS` |
 | `PERSONHOG_WARMING_DEADLINE_SECS` | `1800` | Warming-phase deadline; must match `COORDINATOR_WARMING_DEADLINE_SECS` |
 
@@ -100,4 +97,4 @@ Then open `http://localhost:3305/`.
 ## Deployment notes
 
 - Image `ingestion-control-plane` is built via `.github/rust-images.yml`; a deploy needs a matrix entry in `rust-docker-build.yml` plus a charts-repo app.
-- Kubernetes mode needs RBAC: `get`/`list` on `pods` in the ingestion namespace, and network egress to pod IPs on the debug port, Kafka, the Postgres replica, (when the etcd tools are enabled) the personhog etcd cluster, and (when the parity view is enabled) the parity monitor's Service.
+- Kubernetes mode needs RBAC: `get`/`list` on `pods` in the ingestion namespace, and network egress to pod IPs on the debug port, Kafka, the Postgres replica, and (when the etcd tools are enabled) the personhog etcd cluster.

@@ -9,17 +9,22 @@ data.
 """
 
 from collections.abc import Collection
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import structlog
 
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.utils import absolute_uri
+from posthog.utils import absolute_uri, ordinal
 
 from products.error_tracking.backend.facade import issues as error_tracking_issues
+from products.knowledge_writer.backend.facade import (
+    api as knowledge_writer_facade,
+    contracts as knowledge_writer_contracts,
+)
 from products.review_hog.backend.facade import (
+    fork_recreation as review_hog_fork_recreation,
     github as review_hog_github,
     reviews as review_hog_facade,
 )
@@ -33,10 +38,12 @@ from products.tasks.backend.facade import (
     api as tasks_facade,
     usage as tasks_usage,
 )
+from products.tasks.backend.facade.profiles import get_task_profile
 
 from . import follow_ups
-from .commands import Answer, CommandContext, CommandOutcome, CommandTarget, PullRequestRef, SubjectRef
-from .schema import AssignArgs, LoopArgs, QaArgs, ResolveArgs, ReviewArgs, StampArgs
+from .commands import Answer, ChannelName, CommandContext, CommandOutcome, CommandTarget, PullRequestRef, SubjectRef
+from .schema import AssignArgs, DocsArgs, LoopArgs, QaArgs, RecreateArgs, ResolveArgs, ReviewArgs, StampArgs
+from .subjects import candidate_team_ids
 
 logger = structlog.get_logger(__name__)
 
@@ -79,6 +86,51 @@ def stamp_target(subject: SubjectRef, team_ids: tuple[int, ...]) -> CommandTarge
     )
 
 
+def docs_listed(subject: SubjectRef) -> bool:
+    writer_team_id = knowledge_writer_facade.writer_team_id()
+    return writer_team_id is not None and writer_team_id in candidate_team_ids(subject)
+
+
+def docs_target(subject: SubjectRef, team_ids: tuple[int, ...]) -> CommandTarget | Answer:
+    _pull_request_ref(subject)
+    writer_team_id = knowledge_writer_facade.writer_team_id()
+    if writer_team_id is None:
+        return Answer(outcome="refused", message="The knowledge writer isn't set up.")
+    return CommandTarget(
+        team_ids=tuple(team_id for team_id in team_ids if team_id == writer_team_id),
+        not_member_message="You aren't a member of the PostHog project the knowledge writer runs in.",
+    )
+
+
+def handle_docs(context: CommandContext, args: DocsArgs) -> CommandOutcome:
+    pull_request = context.pull_request
+    if pull_request.is_private:
+        return CommandOutcome(accepted=False, message="The knowledge writer only runs on public repositories.")
+    waiter_id = None
+    follow_up = _follow_up(context)
+    if follow_up is not None:
+        waiter_id = uuid4().hex
+        follow_ups.remember(follow_ups.docs_check_key(waiter_id), follow_up)
+    try:
+        knowledge_writer_facade.request_docs_for_pull_request(
+            knowledge_writer_contracts.DocsCommandRequest(
+                repository=pull_request.repository,
+                pull_request_number=pull_request.number,
+                note=args.note,
+                requested_by=context.request.requester,
+                requested_by_user_id=context.members[0].user_id,
+            ),
+            team_id=context.members[0].team_id,
+            waiter_id=waiter_id,
+        )
+    except Exception:
+        # The dispatcher answers that the command failed, so a check that started anyway stays quiet.
+        if waiter_id is not None:
+            follow_ups.take(follow_ups.docs_check_key(waiter_id))
+        raise
+    return CommandOutcome(accepted=True, message="Checking whether this pull request changes the docs.")
+
+
 def _follow_up(context: CommandContext) -> follow_ups.FollowUp | None:
     if context.follow_up is None:
         return None
@@ -89,8 +141,62 @@ def _follow_up(context: CommandContext) -> follow_ups.FollowUp | None:
     )
 
 
+_BROADCAST_REQUEST_SOURCES: dict[ChannelName, stamphog_enums.BroadcastRequestSource] = {
+    "github": stamphog_enums.BroadcastRequestSource.GITHUB,
+    "slack": stamphog_enums.BroadcastRequestSource.SLACK,
+}
+
+
+def _broadcast_request_reply(result: stamphog_contracts.ReviewRequestResultDTO, asked_from: ChannelName) -> str | None:
+    """The reply to `stamp --allow-broadcast`, or None to fall back to the reply about the run.
+
+    Built from fixed text, the channel name a manager set, the Slack link and the requester's weekly card count,
+    so it never repeats the note. A reply on GitHub is a public comment, so it leaves out the Slack channel, the
+    link and the count.
+    """
+    broadcast_request = result.broadcast_request
+    if broadcast_request is None:
+        return None
+    slack_channel = result.broadcast_request_channel_name.lstrip("#")
+    on_slack = asked_from == "slack"
+    channel = f"#{slack_channel}" if slack_channel and on_slack else "the repository's Slack channel"
+    status = broadcast_request.status
+    if status == stamphog_enums.BroadcastRequestStatus.STAMPHOG_APPROVED:
+        return "Stamphog approved. No one else needs to look."
+    if broadcast_request.deliveries:
+        url = broadcast_request.deliveries[0].url
+        return f"Already asked in {channel}: {url}" if url and on_slack else f"Already asked in {channel}."
+    if status == stamphog_enums.BroadcastRequestStatus.PENDING:
+        return f"Stamphog is reviewing. If it doesn't approve, this goes to {channel}."
+    if status != stamphog_enums.BroadcastRequestStatus.OPEN:
+        return None
+    if result.broadcast_request_card_blocked:
+        return (
+            f"Stamphog didn't approve, but the request couldn't be posted to {channel}. "
+            "A manager can check that Slack is connected and that the app can post in the channel."
+        )
+    if not result.broadcast_request_created:
+        return f"Already asked. Stamphog didn't approve, so this goes to {channel}."
+    card_count = result.broadcast_request_card_count
+    if on_slack and card_count is not None and card_count >= 2:
+        return f"Stamphog didn't approve, so this goes to {channel}. It's your {ordinal(card_count)} this week."
+    return f"Stamphog didn't approve, so this goes to {channel}."
+
+
 def handle_stamp(context: CommandContext, args: StampArgs) -> CommandOutcome:
-    """Ask Stamphog to review the pull request. Stamphog alone decides whether to approve."""
+    """Ask Stamphog to review the pull request. Stamphog alone decides whether to approve.
+
+    With `--allow-broadcast`, people in the repository's Slack channel are also asked to review when Stamphog
+    doesn't approve.
+    """
+    # The refusals never repeat the note, because a reply on GitHub is public.
+    if args.note and context.request.channel == "github":
+        return CommandOutcome(
+            accepted=False,
+            message="Notes only work from Slack, because pull request comments are public. Run it again without the note.",
+        )
+    if args.note and not args.allow_broadcast:
+        return CommandOutcome(accepted=False, message="Add `--allow-broadcast` to ask people, or leave out the text.")
     pull_request = context.pull_request
     member = context.members[0]
     try:
@@ -99,6 +205,11 @@ def handle_stamp(context: CommandContext, args: StampArgs) -> CommandOutcome:
             user_id=member.user_id,
             repository=pull_request.repository,
             pr_number=pull_request.number,
+            allow_broadcast=args.allow_broadcast,
+            note=args.note,
+            requested_via=_BROADCAST_REQUEST_SOURCES[context.request.channel],
+            requester_slack_user_id=context.request.slack_user_id,
+            requester_github_login=context.request.github_login,
         )
     except stamphog_contracts.ReviewRequestRefusedError as error:
         # Stamphog writes its refusals for the requester, from the repository name and PR number only.
@@ -106,6 +217,9 @@ def handle_stamp(context: CommandContext, args: StampArgs) -> CommandOutcome:
     follow_up = _follow_up(context)
     if follow_up is not None and result.run.status not in stamphog_enums.TERMINAL_STATUSES:
         follow_ups.remember(follow_ups.stamphog_run_key(str(result.run.id)), follow_up)
+    broadcast_request_reply = _broadcast_request_reply(result, context.request.channel)
+    if broadcast_request_reply is not None:
+        return CommandOutcome(accepted=True, message=broadcast_request_reply)
     if result.created:
         return CommandOutcome(accepted=True, message="Stamphog is reviewing this pull request.")
     return CommandOutcome(
@@ -149,6 +263,27 @@ def handle_review(context: CommandContext, args: ReviewArgs) -> CommandOutcome:
     return CommandOutcome(accepted=False, message=outcome.error)
 
 
+def handle_recreate(context: CommandContext, args: RecreateArgs) -> CommandOutcome:
+    pull_request = context.pull_request
+    ref = _pull_request_ref(context.request.subject)
+    outcome = review_hog_fork_recreation.recreate_fork_pull_request(
+        team_id=context.members[0].team_id,
+        installation_id=ref.installation_id,
+        repository=pull_request.repository,
+        pr_number=pull_request.number,
+        enqueue=args.enqueue,
+    )
+    if not outcome.created:
+        return CommandOutcome(accepted=False, message=outcome.message)
+    if not outcome.handed_over:
+        return CommandOutcome(
+            accepted=True,
+            message=f"Re-created as #{outcome.pull_request_number}, but I couldn't finish handing it over. "
+            "Comment `@posthog recreate` again to finish.",
+        )
+    return CommandOutcome(accepted=True, message=f"Re-created as #{outcome.pull_request_number}.")
+
+
 def handle_qa(context: CommandContext, args: QaArgs) -> CommandOutcome:
     """Start a PostHog Code task that runs the frontend QA skill against the pull request head."""
     pull_request = context.pull_request
@@ -177,7 +312,7 @@ def handle_qa(context: CommandContext, args: QaArgs) -> CommandOutcome:
         team=team,
         title=f"QA {pull_request.repository}#{pull_request.number}",
         description=build_qa_instructions(context, args.focus),
-        origin_product=tasks_facade.TaskOriginProduct.USER_CREATED,
+        profile=get_task_profile("user"),
         user_id=member.user_id,
         repository=pull_request.repository,
         branch=pull_request.head_branch,

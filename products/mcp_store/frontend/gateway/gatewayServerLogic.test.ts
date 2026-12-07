@@ -97,6 +97,7 @@ function gatewayServer(overrides: Partial<MCPGatewayServerApi> = {}): MCPGateway
             distinct_id: MOCK_DEFAULT_BASIC_USER.distinct_id,
             first_name: MOCK_DEFAULT_BASIC_USER.first_name,
             email: MOCK_DEFAULT_BASIC_USER.email,
+            type: 'human',
             hedgehog_config: null,
         },
         created_at: '2026-01-01T00:00:00Z',
@@ -109,6 +110,7 @@ const YOU: UserBasicApi = {
     id: MOCK_DEFAULT_USER.id,
     uuid: MOCK_DEFAULT_USER.uuid,
     email: MOCK_DEFAULT_USER.email,
+    type: 'human',
     hedgehog_config: null,
 }
 
@@ -118,6 +120,7 @@ const TEAMMATE: UserBasicApi = {
     first_name: 'Ada',
     last_name: 'Lovelace',
     email: 'ada@example.com',
+    type: 'human',
     hedgehog_config: null,
 }
 
@@ -156,6 +159,7 @@ function toolPolicy(toolName: string, overrides: Partial<ResolvedToolPolicyApi> 
         description: '',
         input_schema: {},
         is_destructive: false,
+        is_read_only: false,
         policy_state: 'approved',
         team_state: null,
         locked: false,
@@ -174,6 +178,7 @@ function gatewayMember(userId: number): GatewayMemberSummaryApi {
             first_name: 'Ada',
             last_name: 'Lovelace',
             email: 'ada@example.com',
+            type: 'human',
             hedgehog_config: null,
         },
         is_org_admin: false,
@@ -333,6 +338,28 @@ describe('gatewayServerLogic', () => {
 
         expect(logic.values.scope.scopeType).toBe('member')
         expect(logic.values.toolPolicies).toEqual([latestPolicy])
+    })
+
+    it.each([
+        {
+            name: 'splits read-only from write or delete tools',
+            readOnly: 2,
+            writeOrDelete: 3,
+            expected: [
+                { key: 'read_only', count: 2 },
+                { key: 'write_or_delete', count: 3 },
+            ],
+        },
+        { name: 'does not group when no tool is read-only', readOnly: 0, writeOrDelete: 3, expected: null },
+    ])('$name', ({ readOnly, writeOrDelete, expected }) => {
+        logic.actions.loadToolPoliciesSuccess([
+            ...Array.from({ length: writeOrDelete }, (_, i) => toolPolicy(`create_${i}`)),
+            ...Array.from({ length: readOnly }, (_, i) => toolPolicy(`list_${i}`, { is_read_only: true })),
+        ])
+
+        expect(
+            logic.values.toolPolicyGroups?.map((group) => ({ key: group.key, count: group.policies.length })) ?? null
+        ).toEqual(expected)
     })
 
     it('reports the number of tools changed by a bulk update', async () => {

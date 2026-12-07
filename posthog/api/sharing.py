@@ -1,10 +1,12 @@
 import json
 from collections.abc import Callable
+from copy import copy
 from typing import Any, Optional, cast
 from urllib.parse import urlparse, urlunparse
 
 from django.core.exceptions import ImproperlyConfigured
 from django.core.serializers.json import DjangoJSONEncoder
+from django.db import transaction
 from django.db.models import Model, Q
 from django.http import HttpResponseRedirect
 from django.shortcuts import render
@@ -42,7 +44,8 @@ from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.hogql_queries.query_runner import ExecutionMode, shared_insights_execution_mode
 from posthog.hogql_queries.refresh_policy import ComputeSurface
-from posthog.models import SessionRecording, SharePassword, SharingConfiguration, Team
+from posthog.ip_restrictions import ip_restrictions_exempt
+from posthog.models import SharePassword, SharingConfiguration, Team
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.resource_transfer.visitors.insight import InsightVisitor
 from posthog.models.user import User
@@ -52,8 +55,7 @@ from posthog.rate_limit import (
     SharePasswordVolumeThrottle,
     SustainedRateThrottle,
 )
-from posthog.scopes import APIScopeObject
-from posthog.session_recordings.session_recording_api import SessionRecordingSerializer
+from posthog.scopes.catalog import APIScopeObject
 from posthog.shared_link_user import SharedLinkUser
 from posthog.user_permissions import UserPermissions
 from posthog.utils import get_ip_address, get_persisted_feature_flags_for_app_context, render_template
@@ -69,10 +71,12 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.authorization.backend.facade.contracts import Subject
 from products.cohorts.backend.models.cohort import Cohort
-from products.dashboards.backend.access import dashboard_access_method, record_dashboard_view
-from products.dashboards.backend.api.dashboard import DashboardSerializer
-from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.facade.access import dashboard_access_method, record_dashboard_view
+from products.dashboards.backend.facade.api import get_dashboard
+from products.dashboards.backend.facade.contracts import DashboardSummary
+from products.dashboards.backend.presentation.views.dashboard import DashboardSerializer
 from products.exports.backend.api.exports import ExportedAssetCreateSerializer
 from products.exports.backend.facade.api import export_limit_context, query_with_reference_lines
 from products.exports.backend.models.exported_asset import (
@@ -89,6 +93,7 @@ from products.notebooks.backend.presentation.views.notebook import NotebookSeria
 from products.product_analytics.backend.facade.api import insight_variables_for_team, record_insight_view
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
+from products.session_replay.backend.facade import api as session_replay_api
 
 logger = structlog.get_logger(__name__)
 
@@ -173,7 +178,7 @@ def _log_share_password_attempt(
 
 # A check raises PermissionDenied when the requesting user doesn't hold ``required_level`` on the target.
 SharingResourceAccessCheck = Callable[
-    ["SharingConfigurationViewSet", UserAccessControl, Model, AccessControlLevel], None
+    ["SharingConfigurationViewSet", UserAccessControl, SharingConfiguration, AccessControlLevel], None
 ]
 
 
@@ -183,13 +188,16 @@ def _denied_message(resource_label: str, required_level: AccessControlLevel) -> 
     return f"You don't have access to this {resource_label}."
 
 
-def _require_resource_access(resource: APIScopeObject, resource_label: str) -> SharingResourceAccessCheck:
+def _require_resource_access(
+    field_name: str, resource: APIScopeObject, resource_label: str
+) -> SharingResourceAccessCheck:
     def check(
         _view: "SharingConfigurationViewSet",
         user_access_control: UserAccessControl,
-        target: Model,
+        sharing: SharingConfiguration,
         required_level: AccessControlLevel,
     ) -> None:
+        target = cast(Model, getattr(sharing, field_name))
         access_level = user_access_control.get_user_access_level(target)
         if not access_level or not access_level_satisfied_for_resource(resource, access_level, required_level):
             raise PermissionDenied(_denied_message(resource_label, required_level))
@@ -197,16 +205,20 @@ def _require_resource_access(resource: APIScopeObject, resource_label: str) -> S
     return check
 
 
-def _require_dashboard_access(
-    view: "SharingConfigurationViewSet",
+def _require_recording_access(
+    _view: "SharingConfigurationViewSet",
     user_access_control: UserAccessControl,
-    dashboard: Model,
+    sharing: SharingConfiguration,
     required_level: AccessControlLevel,
 ) -> None:
-    dashboard = cast(Dashboard, dashboard)
-    access_level = user_access_control.get_user_access_level(dashboard)
-    if not access_level or not access_level_satisfied_for_resource("dashboard", access_level, required_level):
-        raise PermissionDenied(_denied_message("dashboard", required_level))
+    # A recording may have no row before it is shared, so session replay decides by its session id.
+    if not session_replay_api.recording_access_satisfied(
+        sharing.team_id,
+        str(sharing.recording_id),
+        Subject(user_id=cast(User, user_access_control.user).pk),
+        "editor" if required_level == "editor" else "viewer",
+    ):
+        raise PermissionDenied(_denied_message("recording", required_level))
 
 
 # Maps every shareable FK on SharingConfiguration to the permission check that gates access to it.
@@ -214,10 +226,10 @@ def _require_dashboard_access(
 # a config ever reaches the gate we fail closed rather than fall through to "allowed". The relationship is
 # enforced against the model below, so a newly added shareable resource cannot ship without a decision here.
 SHARING_RESOURCE_ACCESS_CHECKS: dict[str, SharingResourceAccessCheck | None] = {
-    "dashboard": _require_dashboard_access,
-    "insight": _require_resource_access("insight", "insight"),
-    "recording": _require_resource_access("session_recording", "recording"),
-    "notebook": _require_resource_access("notebook", "notebook"),
+    "dashboard": _require_resource_access("dashboard", "dashboard", "dashboard"),
+    "insight": _require_resource_access("insight", "insight", "insight"),
+    "recording": _require_recording_access,
+    "notebook": _require_resource_access("notebook", "notebook", "notebook"),
     # The user interviews product is retired. No flow creates these configs, and this viewset never edits them.
     "interviewee_context": None,
 }
@@ -261,12 +273,11 @@ def check_can_access_sharing_configuration(
     user_access_control = UserAccessControl(cast(User, request.user), team=view.team)
 
     for field_name, access_check in SHARING_RESOURCE_ACCESS_CHECKS.items():
-        target = getattr(sharing, field_name)
-        if target is None:
+        if getattr(sharing, f"{field_name}_id") is None:
             continue
         if access_check is None:
             raise PermissionDenied("This resource cannot be shared through this endpoint.")
-        access_check(view, user_access_control, target, required_level)
+        access_check(view, user_access_control, sharing, required_level)
 
     return True
 
@@ -277,6 +288,7 @@ def export_asset_for_opengraph(resource: SharingConfiguration) -> ExportedAsset 
             "insight": resource.insight.pk if resource.insight else None,
             "dashboard": resource.dashboard.pk if resource.dashboard else None,
             "export_format": "image/png",
+            "export_context": {"sharing_configuration_id": resource.pk},
         },
         context={"team_id": cast(Team, resource.team).pk},
     )
@@ -415,7 +427,7 @@ class SharingConfigurationViewSet(
         "delete_password",
     ]
     pagination_class = None
-    queryset = SharingConfiguration.objects.select_related("dashboard", "insight", "recording", "notebook")
+    queryset = SharingConfiguration.objects.select_related("dashboard", "insight", "notebook")
     serializer_class = SharingConfigurationSerializer
 
     def get_serializer_context(
@@ -432,18 +444,18 @@ class SharingConfigurationViewSet(
             raise ValidationError("Either a dashboard, insight, recording or notebook must be specified")
 
         if dashboard_id:
-            try:
-                context["dashboard"] = Dashboard.objects.get(id=dashboard_id, team__project_id=self.team.project_id)
-            except Dashboard.DoesNotExist:
+            dashboard = get_dashboard(team_id=self.team.id, dashboard_id=dashboard_id)
+            if dashboard is None:
                 raise NotFound("Dashboard not found.")
+            context["dashboard"] = dashboard
         if insight_id:
             try:
                 context["insight"] = Insight.objects.get(id=insight_id, team__project_id=self.team.project_id)
             except Insight.DoesNotExist:
                 raise NotFound("Insight not found.")
         if recording_id:
-            # NOTE: Recordings are a special case as we don't want to query CH just for this.
-            context["recording"] = SessionRecording.get_or_build(recording_id, team=self.team)
+            # A recording may have no row until it is shared; ensure_recording creates it at the write paths.
+            context["recording_session_id"] = str(recording_id)
         if notebook_short_id:
             try:
                 context["notebook"] = Notebook.objects.get(short_id=notebook_short_id, team=self.team)
@@ -466,16 +478,17 @@ class SharingConfigurationViewSet(
         never invalidates public share tokens.
         """
         context = context or self.get_serializer_context()
-        dashboard = context.get("dashboard")
+        dashboard_summary: DashboardSummary | None = context.get("dashboard")
+        dashboard_id = dashboard_summary.id if dashboard_summary else None
         insight = context.get("insight")
-        recording = context.get("recording")
+        recording_session_id = context.get("recording_session_id")
         notebook = context.get("notebook")
 
         config_kwargs = {
             "team_id": self.team_id,
             "insight": insight,
-            "dashboard": dashboard,
-            "recording": recording,
+            "dashboard_id": dashboard_id,
+            "recording_id": recording_session_id,
             "notebook": notebook,
             "expires_at": None,
         }
@@ -484,14 +497,15 @@ class SharingConfigurationViewSet(
             dedupe=dedupe,
             team_id=self.team_id,
             insight=insight,
-            dashboard=dashboard,
-            recording=recording,
+            dashboard_id=dashboard_id,
+            recording_id=recording_session_id,
             notebook=notebook,
         )
         if instance is None:
             instance = SharingConfiguration(**config_kwargs)
 
-        if dashboard:
+        dashboard = instance.dashboard if dashboard_id else None
+        if dashboard is not None:
             # Ensure the legacy dashboard fields are in sync with the sharing configuration
             if dashboard.share_token and dashboard.share_token != instance.access_token:
                 if (
@@ -535,43 +549,51 @@ class SharingConfigurationViewSet(
 
         check_can_access_sharing_configuration(self, request, instance)
 
-        # Now that the caller is authorized to edit, collapse any duplicate active rows.
-        instance = self._get_sharing_configuration(context, dedupe=True)
-
         if request.data.get("password_required", False):
             if not self.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
                 return response.Response(
                     {"error": "Sharing with password requires the Access Control feature"}, status=403
                 )
 
-        if context.get("recording"):
-            recording = cast(SessionRecording, context.get("recording"))
-            # Special case where we need to save the instance for recordings so that the actual record gets created
-            recording.save()
-
         # Publishing is the access decision for shared links (queries on the public page execute
         # without warehouse access control), so gate the enable transition: the publisher must have
         # access to everything the artifact queries, or sharing becomes an escalation channel.
+        denied_resources: list[str] = []
         if (
             request.data.get("enabled")
-            and not instance.enabled
             and self.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
-            # org admins have full access, so skip the gate for a faster enable
             and not self.user_access_control.is_organization_admin
         ):
             denied_resources = denied_resources_in_share(cast(User, request.user), self.team, instance)
-            if denied_resources:
+        serializer = self.get_serializer(instance, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+
+        with transaction.atomic():
+            if context.get("recording_session_id"):
+                session_replay_api.ensure_recording(self.team_id, context["recording_session_id"])
+
+            instance.lock_resource()
+            instance = self._get_sharing_configuration(context, dedupe=True)
+            if denied_resources and not instance.enabled:
                 denied_names = ", ".join(f"`{name}`" for name in denied_resources)
                 raise ValidationError(
                     f"Can't enable sharing: you don't have access to {denied_names}, "
                     "which the shared queries use. Ask an admin for access, or remove those queries first."
                 )
+            serializer.instance = instance
+            was_enabled = instance.enabled
+            serializer.save(**({"shared_by": request.user} if serializer.validated_data.get("enabled") else {}))
 
-        serializer = self.get_serializer(instance, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        serializer.save()
+            if serializer.validated_data.get("enabled") is False:
+                SharingConfiguration.objects.filter(
+                    team_id=self.team_id,
+                    dashboard_id=instance.dashboard_id,
+                    insight_id=instance.insight_id,
+                    notebook_id=instance.notebook_id,
+                    recording_id=instance.recording_id,
+                ).update(enabled=False)
 
-        if context.get("insight"):
+        if context.get("insight") and "enabled" in serializer.validated_data:
             name = instance.insight.name or instance.insight.derived_name
             log_activity(
                 organization_id=None,
@@ -588,6 +610,7 @@ class SharingConfigurationViewSet(
                             type="Insight",
                             action="changed",
                             field="sharing",
+                            before=was_enabled,
                             after=serializer.data.get("enabled"),
                         )
                     ],
@@ -611,13 +634,14 @@ class SharingConfigurationViewSet(
                             type="Dashboard",
                             action="changed",
                             field="sharing",
+                            before=was_enabled,
                             after=serializer.data.get("enabled"),
                         )
                     ],
                 ),
             )
 
-        if context.get("notebook"):
+        if context.get("notebook") and "enabled" in serializer.validated_data:
             log_activity(
                 organization_id=None,
                 team_id=self.team_id,
@@ -633,6 +657,7 @@ class SharingConfigurationViewSet(
                             type="Notebook",
                             action="changed",
                             field="sharing",
+                            before=was_enabled,
                             after=serializer.data.get("enabled"),
                         )
                     ],
@@ -641,7 +666,7 @@ class SharingConfigurationViewSet(
             )
 
         # Open-graph image rendering is only wired up for dashboards/insights today.
-        if not context.get("recording") and not context.get("notebook") and serializer.data.get("enabled"):
+        if not context.get("recording_session_id") and not context.get("notebook") and serializer.data.get("enabled"):
             export_asset_for_opengraph(instance)
 
         return response.Response(serializer.data)
@@ -651,12 +676,11 @@ class SharingConfigurationViewSet(
         context = self.get_serializer_context()
         instance = self._get_sharing_configuration(context)
 
-        if context.get("recording"):
-            recording = cast(SessionRecording, context.get("recording"))
-            # Special case where we need to save the instance for recordings so that the actual record gets created
-            recording.save()
-
         check_can_access_sharing_configuration(self, request, instance)
+
+        if context.get("recording_session_id"):
+            # Only after the access check: rotating the token locks the recording's row, which may not exist yet.
+            session_replay_api.ensure_recording(self.team_id, context["recording_session_id"])
 
         # Create new sharing configuration and expire the old one
         new_instance = instance.rotate_access_token()
@@ -921,7 +945,6 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                     SharingConfiguration.objects.select_related(
                         "dashboard",
                         "insight",
-                        "recording",
                         "notebook",
                     )
                     .filter(
@@ -991,6 +1014,7 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
         return True
 
     @xframe_options_exempt
+    @ip_restrictions_exempt
     def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Any:
         try:
             resource = self.get_object()
@@ -1183,13 +1207,19 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
         elif resource.dashboard and not resource.dashboard.deleted:
             asset_title = resource.dashboard.name
             asset_description = resource.dashboard.description or ""
-            record_dashboard_view(resource.dashboard, context["dashboard_access_method"])
+            record_dashboard_view(dashboard_id=resource.dashboard.id, access_method=context["dashboard_access_method"])
+            # Reload the stamp that the view just wrote, so the payload shows this view as the last access.
+            resource.dashboard.refresh_from_db(fields=["last_accessed_at"])
 
             with task_chain_context():
                 # Viewers of a shared dashboard never get the tile details panel, so the people
                 # who created and last modified the dashboard and its tiles stay out of the payload
                 dashboard_context = {**context, "hide_extra_details": True}
-                dashboard_data = DashboardSerializer(resource.dashboard, context=dashboard_context).data
+                dashboard = resource.dashboard
+                if is_export_render and isinstance(resource, ExportedAsset):
+                    dashboard = copy(dashboard)
+                    dashboard.filters = resource.get_dashboard_filters()
+                dashboard_data = DashboardSerializer(dashboard, context=dashboard_context).data
                 # We don't want the dashboard to be accidentally loaded via the shared endpoint
                 exported_data.update({"dashboard": dashboard_data})
             exported_data.update({"themes": get_themes_for_team(resource.team)})
@@ -1224,13 +1254,7 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                 except (ValueError, TypeError):
                     timestamp = 0  # Default to start if invalid
 
-            # Create a SessionRecording object for the replay
             try:
-                # First, try to get existing recording from database
-                recording, _ = SessionRecording.objects.get_or_create(
-                    session_id=session_recording_id, team=resource.team
-                )
-
                 # Create a scoped JWT for the recording
                 export_access_token = ""
                 if resource.created_by and resource.created_by.id:
@@ -1248,7 +1272,9 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                 if mode not in ("screenshot", "video"):
                     mode = "screenshot"
 
-                recording_data = SessionRecordingSerializer(recording, context=context).data
+                recording_data = session_replay_api.shared_recording_data(
+                    resource.team_id, session_recording_id, serializer_context=context, create_missing=True
+                )
 
                 exported_data.update(
                     {
@@ -1276,7 +1302,7 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
             if not heatmap_url:
                 raise NotFound("Invalid heatmap export - missing heatmap_url")
 
-            ok, err = is_heatmap_url_allowed(heatmap_url, resource.export_context.get("heatmap_type"))
+            ok, err = is_heatmap_url_allowed(heatmap_url, resource.export_context.get("heatmap_type"), resource.team)
             if not ok:
                 raise ValidationError(f"heatmap_url not allowed: {err}")
 
@@ -1363,9 +1389,13 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                     "themes": get_themes_for_team(resource.team),
                 }
             )
-        elif isinstance(resource, SharingConfiguration) and resource.recording:
+        elif isinstance(resource, SharingConfiguration) and resource.recording_id:
             asset_title = "Session Recording"
-            recording_data = SessionRecordingSerializer(resource.recording, context=context).data
+            recording_data = session_replay_api.shared_recording_data(
+                resource.team_id, str(resource.recording_id), serializer_context=context, create_missing=False
+            )
+            if recording_data is None:
+                raise NotFound()
             exported_data.update({"recording": recording_data})
         elif isinstance(resource, SharingConfiguration) and resource.notebook and not resource.notebook.deleted:
             asset_title = resource.notebook.title or "Notebook"
@@ -1534,6 +1564,9 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
             insight=resource.insight or None,
             dashboard=resource.dashboard or None,
             export_format=ExportedAsset.ExportFormat.PNG.value,
+            export_context={"sharing_configuration_id": resource.pk},
+            created_by__isnull=True,
+            source_authentication__isnull=True,
         )
 
         if exported_asset_matches.exists():

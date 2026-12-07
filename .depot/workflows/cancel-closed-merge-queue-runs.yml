@@ -19,12 +19,12 @@ jobs:
         timeout-minutes: 5
         steps:
             # Trunk deletes the batch's branch on close, so the script comes from the default branch.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.repository.default_branch }}
                   sparse-checkout: .github/scripts/cancel_superseded_depot_runs.py
                   sparse-checkout-cone-mode: false
-            - uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+            - uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
             - name: Cancel this PR's runs
               continue-on-error: true
               env:

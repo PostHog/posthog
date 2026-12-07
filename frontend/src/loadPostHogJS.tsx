@@ -1,8 +1,10 @@
 import posthog, { BeforeSendFn, PostHogConfig } from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
-import { isOAuthMode } from 'lib/oauth/oauthClient'
-import { inStorybook, inStorybookTestRunner } from 'lib/utils/dom'
+import { redactAIObservabilityUrls } from 'lib/utils/aiObservabilityUrlRedaction'
+import { redactDashboardV2Urls } from 'lib/utils/dashboardV2UrlRedaction'
+import { redactDestinationSecretsInReplay } from 'lib/utils/destinationSecretRedaction'
+import { inStorybook } from 'lib/utils/dom'
 import { isEmbeddedPageFrame } from 'lib/utils/embeddedPageFrame'
 import {
     dropHandledAuthGateExceptions,
@@ -12,13 +14,31 @@ import {
 } from 'lib/utils/exceptionFilters'
 import { getAppContext, isHobbyDeployment } from 'lib/utils/getAppContext'
 import { redactMetricVariableUrls } from 'lib/utils/metricVariableUrlRedaction'
+import { networkMetricName } from 'lib/utils/networkMetricName'
+import { isOAuthMode } from 'lib/utils/oauthClient'
 import { identifyInstanceInPostHog, identifyUserInPostHog } from 'lib/utils/posthogIdentity'
+import { redactSensitiveUrls } from 'lib/utils/sensitiveUrlRedaction'
+import { consumeMobileHandoff, installMobileHandoff } from 'lib/utils/webMobileHandoff'
 
 import { dropWebMCPToolErrors } from 'products/webmcp/frontend/webmcpToolError'
 
 import { startDetachedElementTracking } from './detachedElementTracker'
 
-export const SDK_DEFAULTS_DATE = '2026-05-30'
+const suppressPassiveTelemetryLastSeen: BeforeSendFn = (event) => {
+    if (
+        event &&
+        (event.event === '$exception' ||
+            event.event === '$web_vitals' ||
+            event.event === '$performance' ||
+            event.event === '$snapshot' ||
+            event.event.startsWith('$ai_'))
+    ) {
+        return { ...event, properties: { ...event.properties, $update_person_last_seen_at: false } }
+    }
+    return event
+}
+
+let removeMobileHandoff: (() => void) | undefined
 
 const LAST_SEEN_FEATURE_FLAGS_KEY = 'posthog-app-last-seen-feature-flags'
 
@@ -58,6 +78,17 @@ export function withLastSeenFeatureFlags(
 const stampEmbeddedPageFrame: BeforeSendFn = (event) =>
     event && { ...event, properties: { ...event.properties, embedded_page_frame: true } }
 
+const dropExceptions: BeforeSendFn = (event) => (event?.event === '$exception' ? null : event)
+
+/**
+ * Local development without self-capture sends its events to PostHog Cloud. Its crashes come from
+ * dev-only state, for example a stale Vite prebundle, and file issues that no user can hit.
+ * This reads the raw context because getAppContext() hides it in OAuth mode, which also runs locally.
+ */
+function sendsLocalDevelopmentToCloud(): boolean {
+    return window.POSTHOG_APP_CONTEXT?.run_mode === 'LOCAL' && !window.JS_POSTHOG_SELF_CAPTURE
+}
+
 function readLastSeenFeatureFlags(): LastSeenFeatureFlags | null {
     try {
         const stored = window.localStorage.getItem(LAST_SEEN_FEATURE_FLAGS_KEY)
@@ -92,6 +123,9 @@ function loadFeatureFlagsForPage(): void {
 }
 
 export function loadPostHogJS(): void {
+    const incomingHandoff = consumeMobileHandoff()
+    removeMobileHandoff?.()
+    removeMobileHandoff = undefined
     if (window.JS_POSTHOG_API_KEY) {
         posthog.init(window.JS_POSTHOG_API_KEY, {
             opt_out_useragent_filter: window.location.hostname === 'localhost', // we ARE a bot when running in localhost, so we need to enable this opt-out
@@ -130,7 +164,7 @@ export function loadPostHogJS(): void {
             error_tracking: {
                 __capturePostHogExceptions: true,
             },
-            metrics: { network: true, serviceName: 'posthog-app' },
+            metrics: { network: { name: networkMetricName }, flags: true, serviceName: 'posthog-app' },
             before_send: [
                 dropScopeNotFoundExceptions,
                 dropHandledAuthGateExceptions,
@@ -138,9 +172,15 @@ export function loadPostHogJS(): void {
                 dropInjectedScriptReferenceErrors,
                 dropWebMCPToolErrors,
                 redactMetricVariableUrls,
+                redactAIObservabilityUrls,
+                redactDashboardV2Urls,
+                redactDestinationSecretsInReplay,
+                redactSensitiveUrls,
+                suppressPassiveTelemetryLastSeen,
                 // A page in a frame counts its own pageviews, so its events say so and analysis can filter them.
                 // `register` would persist the property in storage the main window shares, so it is stamped per event.
                 ...(isEmbeddedPageFrame() ? [stampEmbeddedPageFrame] : []),
+                ...(sendsLocalDevelopmentToCloud() ? [dropExceptions] : []),
             ],
             loaded: (loadedInstance) => {
                 if (loadedInstance.sessionRecording) {
@@ -152,6 +192,7 @@ export function loadPostHogJS(): void {
                     loadedInstance.opt_out_capturing()
                 } else {
                     loadedInstance.opt_in_capturing()
+                    removeMobileHandoff = installMobileHandoff(loadedInstance, incomingHandoff)
 
                     if (
                         !!window.POSTHOG_APP_CONTEXT?.preflight?.is_debug ||
@@ -178,6 +219,7 @@ export function loadPostHogJS(): void {
                             const memory = (window.performance as any).memory
                             if (memory && memory.usedJSHeapSize) {
                                 loadedInstance.capture('memory_usage', {
+                                    $update_person_last_seen_at: false,
                                     totalJSHeapSize: memory.totalJSHeapSize,
                                     usedJSHeapSize: memory.usedJSHeapSize,
                                     visibility_trigger: visibilityTrigger,
@@ -250,8 +292,10 @@ export function loadPostHogJS(): void {
             __preview_disable_xhr_credentials: true,
             __preview_replay_sync_fetch: true,
             capture_performance: {
-                //disabling to investigate if this is associated with memory leak in the posthog app
-                web_vitals_attribution: false,
+                // LCP attribution names the LCP element and splits LCP into time to first byte, resource
+                // load and render delay. INP attribution stays off because it runs on every interaction
+                // for as long as the page is open, and app pages stay open for hours.
+                web_vitals_attribution: ['LCP'],
             },
             identity_distinct_id: window.JS_POSTHOG_IDENTITY_DISTINCT_ID,
             identity_hash: window.JS_POSTHOG_IDENTITY_HASH,
@@ -262,7 +306,7 @@ export function loadPostHogJS(): void {
                 writeLastSeenFeatureFlags({ distinctId: posthog.get_distinct_id(), featureFlags: variants })
             }
 
-            if (inStorybook() || inStorybookTestRunner() || !context?.errorsLoading) {
+            if (inStorybook() || !context?.errorsLoading) {
                 return
             }
 

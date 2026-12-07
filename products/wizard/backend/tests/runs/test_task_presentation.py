@@ -4,6 +4,7 @@ from uuid import uuid4
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -128,6 +129,41 @@ class TestWizardRunTasks(APIBaseTest):
         )
         assert response.status_code == 200
         assert response.json()["status"] == "completed"
+
+    def test_agent_reads_only_runs_in_its_project(self) -> None:
+        other_team = Team.objects.create(organization=self.organization)
+        other_run = wizard_facade.create_run(
+            CreateWizardRunInput(
+                team_id=other_team.id,
+                created_by_id=self.user.id,
+                program_id="posthog-integration",
+                environment=WizardRunEnvironment.LOCAL,
+                workspace=LocalFolderWorkspace(project_name="other-project"),
+            )
+        )
+        self._authenticate_agent("wizard_run:read")
+        url = f"/api/projects/{self.team.id}/wizard/runs/"
+
+        listed = self.client.get(url).json()
+        assert [run["id"] for run in listed["results"]] == [str(self.wizard_run.id)]
+        assert self.client.get(f"{url}{self.wizard_run.id}/").json() == listed["results"][0]
+        assert self.client.get(f"{url}{other_run.id}/").status_code == 404
+        assert self.client.get(f"{url}{'-' * 36}/").status_code == 404
+        assert self.client.get(f"/api/projects/{other_team.id}/wizard/runs/").status_code == 403
+
+    def test_task_read_alone_cannot_read_wizard_runs(self) -> None:
+        self._authenticate_agent("task:read")
+        url = f"/api/projects/{self.team.id}/wizard/runs/"
+        assert self.client.get(url).status_code == 403
+        assert self.client.get(f"{url}{self.wizard_run.id}/").status_code == 403
+
+    @override_settings(SERVER_GATEWAY_INTERFACE="WSGI")
+    def test_run_stream_under_wsgi_returns_204(self) -> None:
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/wizard/runs/{self.wizard_run.id}/stream/",
+            HTTP_ACCEPT="text/event-stream",
+        )
+        assert response.status_code == 204
 
     def test_run_stream_honors_killswitch(self) -> None:
         with patch(

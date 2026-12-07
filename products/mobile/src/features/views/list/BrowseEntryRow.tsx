@@ -2,10 +2,12 @@ import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
 import type { RowAnchor } from '@/features/inbox/contextMenuPlacement'
+import { NAV_PINS_ENABLED } from '@/features/tabs/navPinSlot'
 import type { NavPin } from '@/features/tabs/navPinStore'
 import { ChevronRightIcon } from '@/ui/icons/ChevronRightIcon'
 import { DashboardIcon } from '@/ui/icons/DashboardIcon'
 import { ErrorTriangleIcon } from '@/ui/icons/ErrorTriangleIcon'
+import { FlaskIcon } from '@/ui/icons/FlaskIcon'
 import { GlobeIcon } from '@/ui/icons/GlobeIcon'
 import { LineChartIcon } from '@/ui/icons/LineChartIcon'
 import { RecordingIcon } from '@/ui/icons/RecordingIcon'
@@ -16,7 +18,7 @@ import { radii, type } from '@/ui/tokens'
 import { useMenuTrigger } from './useMenuTrigger'
 import { GroupFrame, type GroupPosition } from './ViewRow'
 
-export type BrowseEntry = 'dashboards' | 'insights' | 'web' | 'replay' | 'errors'
+export type BrowseEntry = 'dashboards' | 'insights' | 'web' | 'replay' | 'errors' | 'experiments'
 
 const LABELS: Record<BrowseEntry, string> = {
     dashboards: 'Dashboards',
@@ -24,16 +26,37 @@ const LABELS: Record<BrowseEntry, string> = {
     web: 'Web analytics',
     replay: 'Sessions',
     errors: 'Errors',
+    experiments: 'Experiments',
 }
 
-export const BROWSE_ENTRIES: readonly BrowseEntry[] = ['dashboards', 'insights', 'web', 'replay', 'errors']
+export const BROWSE_ENTRIES: readonly BrowseEntry[] = [
+    'dashboards',
+    'insights',
+    'web',
+    'replay',
+    'errors',
+    'experiments',
+]
+
+const PINS: Partial<Record<BrowseEntry, NavPin>> = {
+    web: 'web_analytics',
+    replay: 'replay',
+    errors: 'errors',
+    experiments: 'experiments',
+}
 
 export function browseEntryLabel(entry: BrowseEntry): string {
     return LABELS[entry]
 }
 
+/** The navigation pin a row's long press offers, or null for a row that cannot sit in the nav pill. */
 export function browseEntryPin(entry: BrowseEntry): NavPin | null {
-    return entry === 'errors' || entry === 'replay' ? entry : null
+    return PINS[entry] ?? null
+}
+
+/** Errors still requires a signed-in project. */
+export function browseEntryInDemo(entry: BrowseEntry): boolean {
+    return entry !== 'errors'
 }
 
 function EntryIcon({ entry }: { entry: BrowseEntry }): ReactElement {
@@ -49,6 +72,8 @@ function EntryIcon({ entry }: { entry: BrowseEntry }): ReactElement {
             return <RecordingIcon size={17} color={colors.muted} />
         case 'errors':
             return <ErrorTriangleIcon size={17} color={colors.muted} />
+        case 'experiments':
+            return <FlaskIcon size={17} color={colors.muted} />
     }
 }
 
@@ -66,7 +91,7 @@ export function BrowseEntryRow({ entry, position, enabled, onPress, onMenu }: Br
     const styles = useStyles()
     const menu = useMenuTrigger(entry, onMenu)
     const label = LABELS[entry]
-    const pinnable = enabled && browseEntryPin(entry) !== null
+    const pinnable = NAV_PINS_ENABLED && enabled && browseEntryPin(entry) !== null
     return (
         <GroupFrame position={position}>
             <View ref={menu.ref}>

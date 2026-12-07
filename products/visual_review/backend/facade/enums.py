@@ -58,7 +58,7 @@ class ReviewDecision(StrEnum):
     REJECTED = "rejected"  # Passive annotation — no system effect in MVP
 
 
-class ReviewState(StrEnum):
+class ReviewState(LabeledStrEnum):
     """
     Human review state for a snapshot.
 
@@ -66,10 +66,10 @@ class ReviewState(StrEnum):
     ReviewState tracks the human decision and can change between runs.
     """
 
-    PENDING = "pending"  # Not yet reviewed
-    APPROVED = "approved"  # Accepted the change — updates baseline
-    TOLERATED = "tolerated"  # Acknowledged as rendering noise — does not update baseline
-    REJECTED = "rejected"  # Explicitly rejected
+    PENDING = "pending", "pending"  # Not yet reviewed
+    APPROVED = "approved", "approved"  # Accepted the change — updates baseline
+    TOLERATED = "tolerated", "tolerated"  # Acknowledged as rendering noise — does not update baseline
+    REJECTED = "rejected", "rejected"  # Explicitly rejected
 
 
 class ClassificationReason(StrEnum):
@@ -137,6 +137,46 @@ class ActorType(StrEnum):
     AUTO = "auto"
 
 
+class DecisionAction(StrEnum):
+    """What one review decision on a pair of pictures did. Stored in the snapshot's decision history."""
+
+    ACCEPT = "accept"
+    REJECT = "reject"
+    # Takes back the accept or reject before it, so the pair needs review again
+    CLEAR = "clear"
+
+
+class DecisionChannel(LabeledStrEnum):
+    """How a review decision reached the server.
+
+    `mcp` comes from a client-supplied marker, so it is a best effort. A client that drops the
+    marker counts as a person, which is the safe direction for the rules that stop an agent.
+    The labels differ from the values, because another product's `created_via` field has the same
+    values with plain labels, and identical pairs would give the two one OpenAPI component.
+    """
+
+    WEB = "web", "Visual Review page"
+    API = "api", "API key"
+    MCP = "mcp", "Agent through MCP"
+
+
+class DecisionState(LabeledStrEnum):
+    """Where the newest decision on a pair of pictures leaves it."""
+
+    APPROVED = "approved", "approved"
+    REJECTED = "rejected", "rejected"
+    # A decision was taken back, so the pair needs review again
+    CLEARED = "cleared", "cleared"
+
+
+class EarlierDecisionChange(LabeledStrEnum):
+    """Which picture changed since an earlier decision on the same snapshot."""
+
+    BEFORE = "before", "before"
+    AFTER = "after", "after"
+    BOTH = "both", "both"
+
+
 class QuarantineLiftState(LabeledStrEnum):
     """Where a request to lift a quarantine once its pull request merges stands.
 
@@ -152,6 +192,74 @@ class QuarantineLiftState(LabeledStrEnum):
     CANCELLED = "cancelled", "cancelled"
     # The quarantine ended some other way, or another request lifted it
     SUPERSEDED = "superseded", "superseded"
+
+
+class AutoQuarantineMode(LabeledStrEnum):
+    """Whether a repo quarantines a proven flaky snapshot, and lifts a quarantine that went clean, without a person.
+
+    The OpenAPI component name (AutoQuarantineModeEnum) derives from this class, so the field does
+    not collide with other products' `mode` enums. Each label repeats its value, because the API
+    documents these choices as plain values.
+    """
+
+    OFF = "off", "off"
+    # Finds proofs and clean streaks and records them in logs and analytics, and changes nothing
+    PREVIEW = "preview", "preview"
+    ON = "on", "on"
+
+
+class BaselineMode(LabeledStrEnum):
+    """Which record of approved baselines decides a repo's runs.
+
+    Each label repeats its value, as the other labeled enums here do.
+    """
+
+    YAML = "yaml", "yaml"
+    SHADOW = "shadow", "shadow"
+    LEDGER = "ledger", "ledger"
+
+
+class RunGate(LabeledStrEnum):
+    """What turns a run's verdict into a merge gate. Set when the run is created and never changed."""
+
+    CI_JOB = "ci_job", "ci_job"
+    COMMIT_STATUS = "commit_status", "commit_status"
+
+
+class NoRunNeededOutcome(LabeledStrEnum):
+    """What a "no visual run needed" report did."""
+
+    POSTED = "posted", "posted"
+    RUN_EXISTS = "run_exists", "run_exists"
+    STATUS_GATE_OFF = "status_gate_off", "status_gate_off"
+
+
+class BaselineEntrySource(LabeledStrEnum):
+    """How an entry got into the baseline ledger."""
+
+    SEED = "seed", "seed"
+    MERGE = "merge", "merge"
+    REPAIR = "repair", "repair"
+
+
+class BaselineApprovalState(LabeledStrEnum):
+    """Where an approved baseline change of one pull request stands."""
+
+    OPEN = "open", "open"
+    PROMOTED = "promoted", "promoted"
+    # The merge-queue run did not reproduce the approved hash
+    VOIDED = "voided", "voided"
+    # The ledger baseline moved under the approval before it landed
+    CONFLICTED = "conflicted", "conflicted"
+    SUPERSEDED = "superseded", "superseded"
+    ABANDONED = "abandoned", "abandoned"
+
+
+class BaselineEvidence(LabeledStrEnum):
+    """Whether a full observe run off the default branch rendered an approved hash."""
+
+    REPRODUCED = "reproduced", "reproduced"
+    NOT_REPRODUCED = "not_reproduced", "not_reproduced"
 
 
 class ToleratedReason(StrEnum):

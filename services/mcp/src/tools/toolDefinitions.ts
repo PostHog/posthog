@@ -1,7 +1,6 @@
 import z from 'zod'
 
 import { hasScope, hasScopes } from '@/lib/api'
-import { INGESTED_DATA_KINDS, type IngestedDataKind } from '@/lib/no-data-guard'
 import { OAUTH_SCOPES_SUPPORTED } from '@/lib/oauth-scopes.generated'
 import type { EvaluatedFlags } from '@/lib/posthog/flags'
 import { isStaffOnlyTool } from '@/lib/staff-only-tools'
@@ -31,8 +30,6 @@ export const ToolDefinitionSchema = z
          * flag while the tool keeps its own gating flag.
          */
         hidden_when_flag_on: z.string().optional(),
-        /** Ingested data the tool reads. A project without events gets install guidance from these tools. */
-        reads_ingested_data: z.enum(INGESTED_DATA_KINDS).optional(),
         /**
          * Tool names that took over this tool's job. Declared next to the gate
          * that retires the tool, so a call to the retired name can name its
@@ -55,6 +52,7 @@ export const ToolDefinitionSchema = z
         feature_entitlement: z.string().optional(),
         /** One-line selection hint surfaced in the system prompt's query tool catalog. */
         system_prompt_hint: z.string().optional(),
+        search_keywords: z.array(z.string()).optional(),
         /**
          * When true, the tool is exposed even when the client passes a `features`
          * or `tools` allowlist that wouldn't otherwise match. Reserved for
@@ -85,7 +83,7 @@ let _toolDefinitions: ToolDefinitions | undefined = undefined
 let _generatedToolDefinitions: ToolDefinitions | undefined = undefined
 let _mergedToolDefinitions: ToolDefinitions | undefined = undefined
 
-const NOTEBOOK_BUILDER_TOOL_NAMES = ['notebooks-create', 'notebooks-create-markdown', 'notebooks-add-cell'] as const
+const NOTEBOOK_BUILDER_TOOL_NAMES = ['notebooks-create-markdown', 'notebooks-add-cell'] as const
 
 function addNotebookWidgetCatalog(definitions: ToolDefinitions): ToolDefinitions {
     const widgetCatalog = formatNotebookWidgetCatalogForAgents()
@@ -170,10 +168,6 @@ export function getToolCategory(toolName: string): string | undefined {
     return getToolDefinitions()[toolName]?.category
 }
 
-export function getToolIngestedData(toolName: string): IngestedDataKind | undefined {
-    return getToolDefinitions()[toolName]?.reads_ingested_data
-}
-
 /**
  * Catalogued descriptions run to ~13 KB (the query tools embed full usage guides), which
  * is too heavy to stamp on every analytics event. The first 512 characters carry the
@@ -192,6 +186,7 @@ export function getToolDescription(toolName: string): string | undefined {
 }
 
 export interface ToolFilterOptions {
+    definitions?: ToolDefinitions | undefined
     features?: string[] | undefined
     tools?: string[] | undefined
     excludeTools?: string[] | undefined
@@ -201,8 +196,8 @@ export interface ToolFilterOptions {
     featureFlags?: EvaluatedFlags | undefined
     /**
      * Project IDs the token is restricted to (`scoped_teams` on the API key).
-     * When set, the backend 403s any org-level endpoint, so we drop tools that
-     * need `organization:*` scopes — they'd fail anyway.
+     * When set, the backend 403s every route that names no project, so we drop
+     * tools that need `organization:*` scopes or call such a route.
      */
     scopedTeams?: number[] | undefined
     /** Org's plan entitlements (`available_product_features` keys). Undefined when unresolved. */
@@ -215,8 +210,8 @@ export interface ToolFilterOptions {
  * Collect all distinct feature flag keys referenced by tool definitions.
  * Used at init time to batch-evaluate flags before filtering tools.
  */
-export function getRequiredFeatureFlags(): string[] {
-    const toolDefinitions = getToolDefinitions()
+export function getRequiredFeatureFlags(definitions?: ToolDefinitions): string[] {
+    const toolDefinitions = { ...getToolDefinitions(), ...definitions }
     const flags = new Set<string>()
     for (const definition of Object.values(toolDefinitions)) {
         if (definition.feature_flag) {
@@ -289,6 +284,17 @@ export function toolPassesEntitlementGate(
     return availableFeatures.includes(definition.feature_entitlement)
 }
 
+// The projects collection is exempt, because its routes take the project from the URL or the user's current project.
+function callsOrganizationRoute(definition: ToolDefinition): boolean {
+    return (definition.api_operations ?? []).some((operation) => {
+        const path = operation.split(' ')[1] ?? ''
+        return (
+            path.startsWith('/api/organizations/{organization_id}/') &&
+            !path.startsWith('/api/organizations/{organization_id}/projects/')
+        )
+    })
+}
+
 /**
  * Every catalog filter, with the flag gate optional: {@link getToolsForFeatures}
  * drops what the flags hide, {@link getFlagGatedTools} keeps exactly that set.
@@ -296,7 +302,9 @@ export function toolPassesEntitlementGate(
 function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate: boolean): [string, ToolDefinition][] {
     const { features, tools, readOnly, aiConsentGiven, featureFlags, scopedTeams, availableFeatures, isCloud } =
         options || {}
-    const toolDefinitions = getToolDefinitions()
+    const toolDefinitions = options?.definitions
+        ? { ...getToolDefinitions(), ...options.definitions }
+        : getToolDefinitions()
 
     let entries = Object.entries(toolDefinitions)
 
@@ -345,7 +353,9 @@ function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate
     // project-scoped - the backend would 403 them
     if (scopedTeams && scopedTeams.length > 0) {
         entries = entries.filter(
-            ([_, definition]) => !(definition.required_scopes ?? []).some((scope) => scope.startsWith('organization'))
+            ([_, definition]) =>
+                !(definition.required_scopes ?? []).some((scope) => scope.startsWith('organization')) &&
+                !callsOrganizationRoute(definition)
         )
     }
 
@@ -398,8 +408,10 @@ export interface ScopeGatedTool {
     name: string
     title: string
     description: string
+    searchKeywords?: string[]
     /** Scopes the tool requires that the current API key is missing. */
     missingScopes: string[]
+    requiredScopes: readonly string[]
 }
 
 /**
@@ -432,7 +444,9 @@ export function getScopeGatedTools(scopes: string[], options?: ToolFilterOptions
             name,
             title: definition.title,
             description: definition.description,
+            searchKeywords: definition.search_keywords,
             missingScopes: required.filter((scope) => !hasScope(scopes, scope)),
+            requiredScopes: required,
         })
     }
 

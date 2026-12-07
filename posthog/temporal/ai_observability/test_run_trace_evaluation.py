@@ -1,3 +1,4 @@
+import re
 import json
 import uuid
 import tracemalloc
@@ -10,31 +11,46 @@ from unittest.mock import MagicMock, patch
 
 from asgiref.sync import async_to_sync
 
-from posthog.schema import LLMTrace, LLMTraceEvent
+from posthog.schema import DateRange, LLMTrace, LLMTraceEvent, SessionQuery, TraceQuery
 
 from posthog.hogql import ast
 from posthog.hogql.database.database import Database
+from posthog.hogql.query import execute_hogql_query
 
 from posthog.api.capture import CaptureInternalError
 from posthog.constants import AvailableFeature
-from posthog.models import Organization, PropertyDefinition, Team, User
+from posthog.hogql_queries.ai.session_query_runner import SessionQueryRunner
+from posthog.hogql_queries.ai.trace_query_runner import TraceQueryRunner
+from posthog.models import Organization, Team, User
 from posthog.models.ai_events.test_util import bulk_create_ai_events
 from posthog.models.event.util import bulk_create_events
+from posthog.temporal.ai_observability.judge_attachments import JudgeAttachments
 from posthog.temporal.ai_observability.run_session_evaluation import fetch_session_for_evaluation
+from posthog.temporal.ai_observability.trace_summarization.fetch_and_format import _fetch_and_format_trace
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
+from products.access_control.backend.property_access_control import restriction_cache_scope
+from products.ai_observability.backend.facade.evaluation_runtime import (
+    JUDGE_TRACE_FALLBACK_MAX_CHARS,
+    JUDGE_TRACE_MAX_CHARS,
+    build_trace_hog_globals,
+    execute_hog_eval_bytecode,
+)
+from products.ai_observability.backend.llm.attachments import AttachmentPart
+from products.ai_observability.backend.llm.errors import ContextWindowExceededError
 from products.ai_observability.backend.models.evaluation_config import EvaluationConfig
 from products.ai_observability.backend.models.evaluations import Evaluation
 from products.ai_observability.backend.models.provider_keys import LLMProviderKey
 from products.cdp.backend.validation import compile_hog
+from products.event_definitions.backend.models import PropertyDefinition
 
-from .evaluation_hog import execute_hog_eval_bytecode
+from .eval_reports.report_agent.tools import _execute_hogql, get_trace_detail
 from .evaluation_llm_judge import BooleanEvalResult
 from .evaluation_types import EvaluationActivityResult
 from .evaluation_workflow_activities import backfill_verdict_timestamp
 from .run_trace_evaluation import (
-    JUDGE_TRACE_MAX_CHARS,
     MAX_TRACE_EVAL_EVENTS,
     TRACE_EVENTS_LOOKBACK,
     EmitTraceEvaluationEventInputs,
@@ -45,7 +61,6 @@ from .run_trace_evaluation import (
     TraceHogTestSample,
     _build_trace_skip_result,
     _sample_recent_traces,
-    build_trace_hog_globals,
     build_trace_system_prompt,
     emit_trace_evaluation_event_activity,
     execute_trace_hog_eval_activity,
@@ -144,14 +159,55 @@ class TestFormatTraceForJudge:
             traceName="math-agent",
         )
 
-        transcript = format_trace_for_judge(trace)
+        transcript = format_trace_for_judge(trace).text
 
         assert "MATH-AGENT" in transcript
         assert "TRACE HIERARCHY" in transcript
-        assert "[GEN]" in transcript
+        assert "[GEN 1]" in transcript
         assert "[SPAN]" in transcript
         assert "gpt-4o" in transcript
         assert "What is 2+2?" in transcript
+
+    def test_numbers_images_only_for_a_judge_with_images(self):
+        image = {"type": "image_url", "image_url": {"url": f"phaiblob://v1/sha256/{'a' * 64}?mime=image%2Fpng&size=1"}}
+        otel_blob = {"type": "blob", "modality": "image", "mime_type": "image/png", "content": "aGk="}
+        trace = create_trace(
+            [
+                create_trace_event(
+                    "$ai_generation",
+                    **{
+                        "$ai_input": [
+                            {"role": "user", "content": [image, {"type": "text", "text": "Describe the chart."}]},
+                            {
+                                "role": "user",
+                                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [image]}],
+                            },
+                            {"role": "user", "parts": [otel_blob]},
+                            {
+                                "type": "function_call_output",
+                                "call_id": "c1",
+                                "output": [
+                                    {
+                                        "type": "input_image",
+                                        "image_url": f"phaiblob://v1/sha256/{'c' * 64}?mime=image%2Fpng&size=1",
+                                    }
+                                ],
+                            },
+                        ],
+                        "$ai_output": "A rising line.",
+                    },
+                )
+            ]
+        )
+
+        plain = format_trace_for_judge(trace).text
+        marked = format_trace_for_judge(trace, JudgeAttachments(team_id=1).marker).text
+
+        assert "[image 1]" not in plain
+        # The message and the tool result repeat one image, and the OTel part adds a second.
+        assert marked.count("[image 1]") == 2
+        assert "[image 2]" in marked
+        assert "[image 3]" in marked
 
     def test_includes_tool_catalog(self):
         tools = [{"type": "function", "function": {"name": "search_docs", "description": "Search the docs"}}]
@@ -162,14 +218,14 @@ class TestFormatTraceForJudge:
             ]
         )
 
-        transcript = format_trace_for_judge(trace)
+        transcript = format_trace_for_judge(trace).text
 
         assert "search_docs" in transcript
 
     @pytest.mark.parametrize("output_property", ["$ai_output", "$ai_output_choices"])
     @pytest.mark.parametrize(
         "content_length,output_length,should_truncate,should_truncate_output",
-        [(50_000, 4_000, False, False), (200_000, 4_000, True, False), (200_000, 200_000, True, True)],
+        [(50_000, 4_000, False, False), (400_000, 4_000, True, False), (400_000, 400_000, True, True)],
     )
     def test_truncates_long_event_io_only_when_the_trace_exceeds_budget(
         self,
@@ -195,8 +251,10 @@ class TestFormatTraceForJudge:
             ]
         )
 
-        transcript = format_trace_for_judge(trace)
+        rendered = format_trace_for_judge(trace)
+        transcript = rendered.text
 
+        assert rendered.truncated == should_truncate
         assert ("chars truncated" in transcript) == should_truncate
         assert ("critical evidence" in transcript) == (not should_truncate)
         assert ("- Required output evidence." in transcript) == (not should_truncate_output)
@@ -206,16 +264,87 @@ class TestFormatTraceForJudge:
         assert " end" in transcript
         assert len(transcript) <= JUDGE_TRACE_MAX_CHARS
 
+    @pytest.mark.parametrize(
+        "variant,prompt_copies",
+        [
+            ("resent", 1),
+            ("first_message_edited", 2),
+            ("cache_hint_moved", 1),
+            ("sub_agent_calls_between_steps", 1),
+        ],
+    )
+    def test_shows_input_repeated_from_an_earlier_generation_once(self, variant: str, prompt_copies: int) -> None:
+        prompt = "start " + "x" * 60_000 + " critical evidence " + "y" * 60_000 + " end"
+
+        def message(role: str, text: str) -> dict[str, Any]:
+            return {"role": role, "content": [{"type": "text", "text": text}]}
+
+        def call(*messages: dict[str, Any]) -> list[dict[str, Any]]:
+            if variant != "cache_hint_moved":
+                return list(messages)
+            last = messages[-1]
+            return [
+                *messages[:-1],
+                {**last, "content": [{**last["content"][0], "cache_control": {"type": "ephemeral"}}]},
+            ]
+
+        task = message("user", "Pick a repo")
+        resent = [
+            message("system", prompt + " (revised)" if variant == "first_message_edited" else prompt),
+            task,
+            message("assistant", "Searching repos"),
+            message("user", "first tool result"),
+        ]
+        inputs = [
+            call(message("system", prompt), task),
+            call(*resent),
+            call(*resent, message("assistant", "Reading the candidates"), message("user", "second tool result")),
+        ]
+        if variant == "sub_agent_calls_between_steps":
+            inputs.insert(1, [message("system", "You summarise one repo"), message("user", "Summarise repo A")])
+            inputs.insert(3, [message("system", "You summarise one repo"), message("user", "Summarise repo B")])
+        trace = create_trace(
+            [
+                create_trace_event("$ai_generation", **{"$ai_input": messages, "$ai_output": f"answer {index}"})
+                for index, messages in enumerate(inputs)
+            ]
+        )
+
+        rendered = format_trace_for_judge(trace)
+
+        assert not rendered.truncated
+        assert rendered.text.count("critical evidence") == prompt_copies
+        assert ("(revised)" in rendered.text) == (variant == "first_message_edited")
+        assert ("[1-2] Same as messages 1-2 of the input to [GEN 1] above" in rendered.text) == (
+            variant != "first_message_edited"
+        )
+        resent_generation = 3 if variant == "sub_agent_calls_between_steps" else 2
+        assert f"[1-4] Same as messages 1-4 of the input to [GEN {resent_generation}] above" in rendered.text
+        assert "first tool result" in rendered.text
+        assert "[6] USER" in rendered.text
+        assert "second tool result" in rendered.text
+
     def test_bounds_output_to_max_chars(self):
-        # 200 large generations would blow well past the cap without sampling.
+        # 400 large generations would blow well past the cap without sampling.
         events = [
-            create_trace_event("$ai_generation", **{"$ai_input": f"question {i} " + ("x" * 2_000)}) for i in range(200)
+            create_trace_event(
+                "$ai_generation",
+                **{
+                    "$ai_input": [
+                        {"role": "system", "content": "Pick a repo"},
+                        {"role": "user", "content": f"question {i} " + ("x" * 2_000)},
+                    ]
+                },
+            )
+            for i in range(400)
         ]
 
-        transcript = format_trace_for_judge(create_trace(events))
+        transcript = format_trace_for_judge(create_trace(events)).text
 
         assert len(transcript) <= JUDGE_TRACE_MAX_CHARS
         assert "SAMPLED VIEW" in transcript
+        # Sampling could drop the message a reference points at, so the sampled render repeats messages instead.
+        assert "Same as" not in transcript
 
     @pytest.mark.parametrize("message_property", ["$ai_input", "$ai_output_choices"])
     @pytest.mark.parametrize("event_count,message_count", [(50, 1), (1, 50)])
@@ -241,7 +370,7 @@ class TestFormatTraceForJudge:
 
         tracemalloc.start()
         try:
-            transcript = format_trace_for_judge(trace)
+            transcript = format_trace_for_judge(trace).text
             _, peak_bytes = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
@@ -255,7 +384,7 @@ class TestFormatTraceForJudge:
             [create_trace_event("$ai_generation", **{"$ai_is_error": True, "$ai_error": "rate limited"})]
         )
 
-        transcript = format_trace_for_judge(trace)
+        transcript = format_trace_for_judge(trace).text
 
         assert "rate limited" in transcript
 
@@ -338,59 +467,175 @@ class TestBackgroundEvaluationPropertyAccess:
     @pytest.mark.django_db
     @pytest.mark.parametrize("target", ["trace", "session"])
     @pytest.mark.parametrize(
-        "property_type,member_only,access_level,should_skip",
+        "property_type,member_only,access_level",
         [
-            (PropertyDefinition.Type.EVENT, False, PropertyAccessLevel.NONE, True),
-            (PropertyDefinition.Type.EVENT, True, PropertyAccessLevel.NONE, False),
-            (PropertyDefinition.Type.EVENT, False, PropertyAccessLevel.READ, False),
-            (PropertyDefinition.Type.PERSON, False, PropertyAccessLevel.NONE, False),
-            (PropertyDefinition.Type.GROUP, False, PropertyAccessLevel.NONE, False),
+            (PropertyDefinition.Type.EVENT, False, PropertyAccessLevel.NONE),
+            (PropertyDefinition.Type.EVENT, True, PropertyAccessLevel.NONE),
+            (PropertyDefinition.Type.EVENT, False, PropertyAccessLevel.READ),
+            (PropertyDefinition.Type.PERSON, False, PropertyAccessLevel.NONE),
+            (PropertyDefinition.Type.GROUP, False, PropertyAccessLevel.NONE),
         ],
     )
-    def test_only_default_event_denials_skip_before_reading_content(
+    @time_machine.travel(FROZEN_NOW, tick=False)
+    def test_online_evaluations_read_properties_independently_of_user_permissions(
         self,
         setup_data: dict[str, object],
         target: str,
         property_type: int,
         member_only: bool,
         access_level: PropertyAccessLevel,
-        should_skip: bool,
     ) -> None:
         organization = cast(Organization, setup_data["organization"])
         team = cast(Team, setup_data["team"])
         organization.available_product_features = [
-            {"name": AvailableFeature.PROPERTY_ACCESS_CONTROL, "key": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+            {"name": feature, "key": feature}
+            for feature in (
+                AvailableFeature.PROPERTY_ACCESS_CONTROL,
+                AvailableFeature.ACCESS_CONTROL,
+                AvailableFeature.ROLE_BASED_ACCESS,
+            )
         ]
         organization.save()
-        member = None
-        if member_only:
-            user = User.objects.create_and_join(organization, "restricted-evaluator@example.com", "test-password")
-            member = user.organization_memberships.get(organization=organization)
-        definition = PropertyDefinition.objects.create(
-            team=team,
-            name="$ai_input",
-            type=property_type,
-            group_type_index=0 if property_type == PropertyDefinition.Type.GROUP else None,
+        user = User.objects.create_and_join(organization, "restricted-evaluator@example.com", "test-password")
+        member = user.organization_memberships.get(organization=organization)
+        AccessControl.objects.create(team=team, resource="llm_analytics", access_level="none")
+        properties = {
+            "$ai_input": [{"role": "user", "content": "What is 2 plus 2?"}],
+            "$ai_output": "The answer is four.",
+            "$ai_output_choices": [{"role": "assistant", "content": "The answer is four."}],
+            "evaluation_context": "arithmetic",
+        }
+        for name in properties:
+            definition = PropertyDefinition.objects.create(
+                team=team,
+                name=name,
+                type=property_type,
+                group_type_index=0 if property_type == PropertyDefinition.Type.GROUP else None,
+            )
+            PropertyAccessControl.objects.create(
+                team=team,
+                property_definition=definition,
+                organization_member=member if member_only else None,
+                access_level=access_level.value,
+            )
+        unit_id = str(uuid.uuid4())
+        bulk_create_ai_events(
+            [
+                {
+                    "event": "$ai_generation",
+                    "team": team,
+                    "distinct_id": "test-person",
+                    "timestamp": FROZEN_NOW - timedelta(minutes=1),
+                    "properties": {"$ai_trace_id": unit_id, "$ai_session_id": unit_id, **properties},
+                }
+            ]
         )
-        PropertyAccessControl.objects.create(
-            team=team,
-            property_definition=definition,
-            organization_member=member,
-            access_level=access_level.value,
-        )
-        with patch(
-            f"posthog.temporal.ai_observability.run_{target}_evaluation.query_ai_events",
-            return_value=MagicMock(results=[]),
-        ) as mock_query:
-            fetch = fetch_trace_for_evaluation if target == "trace" else fetch_session_for_evaluation
-            outcome = fetch(team.id, "missing-unit", FROZEN_NOW)
+        fetch = fetch_trace_for_evaluation if target == "trace" else fetch_session_for_evaluation
+        outcome = fetch(team.id, unit_id, FROZEN_NOW)
 
-        assert outcome.skip_reason == ("property_access_restricted" if should_skip else f"{target}_not_found")
-        assert outcome.event_count == 0
-        if should_skip:
-            mock_query.assert_not_called()
+        assert outcome.skip_reason is None
+        assert outcome.event_count == 1
+        if isinstance(outcome, TraceFetchOutcome):
+            assert outcome.trace is not None
+            trace = outcome.trace
         else:
-            mock_query.assert_called_once()
+            assert outcome.traces is not None
+            trace = outcome.traces[0]
+        assert len(trace.events) == 1
+        for name, value in properties.items():
+            assert trace.events[0].properties[name] == value
+
+        date_range = DateRange(date_from=(FROZEN_NOW - timedelta(hours=1)).isoformat(), date_to=FROZEN_NOW.isoformat())
+        report_detail = json.loads(
+            get_trace_detail.invoke(
+                {"state": {"team_id": team.id, "trace_id_allowlist": [unit_id]}, "trace_id": unit_id}
+            )
+        )
+        summary = _fetch_and_format_trace(
+            unit_id, team.id, (FROZEN_NOW - timedelta(hours=1)).isoformat(), FROZEN_NOW.isoformat()
+        )
+        assert report_detail["event_count"] == 1
+        assert summary is not None and summary.text_repr is not None
+        for text in ("What is 2 plus 2?", "The answer is four."):
+            assert text in report_detail["text"]
+            if (
+                property_type == PropertyDefinition.Type.EVENT
+                and access_level == PropertyAccessLevel.NONE
+                and not member_only
+            ):
+                assert text not in summary.text_repr
+            else:
+                assert text in summary.text_repr
+
+        runner = (
+            TraceQueryRunner(team=team, user=user, query=TraceQuery(traceId=unit_id, dateRange=date_range))
+            if target == "trace"
+            else SessionQueryRunner(team=team, user=user, query=SessionQuery(sessionId=unit_id, dateRange=date_range))
+        )
+        system_runner = type(runner)(team=team, query=runner.query, bypass_property_access_control=True)
+        default_runner = type(runner)(team=team, query=runner.query)
+        assert system_runner.get_cache_key() != default_runner.get_cache_key()
+        user_trace = runner.calculate().results[0]
+        for name, value in properties.items():
+            if property_type == PropertyDefinition.Type.EVENT and access_level == PropertyAccessLevel.NONE:
+                assert name not in user_trace.events[0].properties
+            else:
+                assert user_trace.events[0].properties[name] == value
+
+        bytecode = compile_hog("print(evaluation_events[1].properties.evaluation_context); return true", "destination")
+        result = execute_hog_eval_bytecode(bytecode, build_trace_hog_globals(trace, unit_id, bytecode=bytecode), False)
+        assert result["reasoning"] == "arithmetic"
+        bulk_create_events(
+            [
+                {
+                    "event": "$ai_evaluation",
+                    "team": team,
+                    "distinct_id": "test-person",
+                    "timestamp": FROZEN_NOW,
+                    "properties": {
+                        "$ai_trace_id": unit_id,
+                        "$ai_evaluation_reasoning": result["reasoning"],
+                        "$ai_evaluation_result": result["verdict"],
+                    },
+                }
+            ]
+        )
+        query = "SELECT properties.$ai_evaluation_reasoning, properties.$ai_evaluation_result, properties FROM events WHERE event = '$ai_evaluation' AND properties.$ai_trace_id = {trace_id}"
+        response = execute_hogql_query(
+            query, team=team, user=user, placeholders={"trace_id": ast.Constant(value=unit_id)}
+        )
+        assert response.results[0][0] == "arithmetic"
+
+        if property_type == PropertyDefinition.Type.EVENT and access_level == PropertyAccessLevel.NONE:
+            for name in ("$ai_evaluation_reasoning", "$ai_evaluation_result"):
+                definition = PropertyDefinition.objects.create(team=team, name=name, type=PropertyDefinition.Type.EVENT)
+                PropertyAccessControl.objects.create(
+                    team=team,
+                    property_definition=definition,
+                    organization_member=member if member_only else None,
+                    access_level=PropertyAccessLevel.NONE.value,
+                )
+
+        response = execute_hogql_query(
+            query, team=team, user=user, placeholders={"trace_id": ast.Constant(value=unit_id)}
+        )
+        reasoning, verdict, blob = response.results[0]
+        assert _execute_hogql(team.id, query, {"trace_id": ast.Constant(value=unit_id)})[0][0] == "arithmetic"
+        if property_type == PropertyDefinition.Type.EVENT and access_level == PropertyAccessLevel.NONE:
+            assert reasoning is None
+            assert verdict is None
+            assert "$ai_evaluation_reasoning" not in json.loads(blob)
+            assert "$ai_evaluation_result" not in json.loads(blob)
+        else:
+            assert reasoning == "arithmetic"
+
+        # A newly granted reader sees the existing result without rerunning the evaluation.
+        PropertyAccessControl.objects.filter(team=team).update(access_level=PropertyAccessLevel.READ.value)
+        with restriction_cache_scope():
+            response = execute_hogql_query(
+                query, team=team, user=user, placeholders={"trace_id": ast.Constant(value=unit_id)}
+            )
+        assert response.results[0][0] == "arithmetic"
 
 
 class TestFetchTraceForEvaluation:
@@ -498,6 +743,17 @@ class TestFetchTraceForEvaluation:
     @pytest.mark.parametrize("insert_events", [bulk_create_ai_events, bulk_create_events])
     def test_reads_the_trace_without_building_the_full_catalog(self, setup_data, insert_events):
         team = setup_data["team"]
+        organization = setup_data["organization"]
+        organization.available_product_features = [
+            {"name": AvailableFeature.PROPERTY_ACCESS_CONTROL, "key": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        organization.save()
+        definition = PropertyDefinition.objects.create(
+            team=team, name="evaluation_context", type=PropertyDefinition.Type.EVENT
+        )
+        PropertyAccessControl.objects.create(
+            team=team, property_definition=definition, access_level=PropertyAccessLevel.NONE.value
+        )
         trace_id = f"trace-{uuid.uuid4()}"
         timestamp = FROZEN_NOW - timedelta(minutes=1)
         insert_events(
@@ -518,6 +774,7 @@ class TestFetchTraceForEvaluation:
                         "$ai_trace_id": trace_id,
                         "$ai_input": [{"role": "user", "content": "What is the weather?"}],
                         "$ai_output_choices": [{"role": "assistant", "content": "Sunny all day."}],
+                        "evaluation_context": "weather",
                     },
                 },
             ]
@@ -532,6 +789,7 @@ class TestFetchTraceForEvaluation:
         assert outcome.skip_reason is None
         assert outcome.trace is not None
         assert [event.event for event in outcome.trace.events] == ["$ai_generation"]
+        assert outcome.trace.events[0].properties["evaluation_context"] == "weather"
 
 
 class TestRunHogEvalOverRecentTraces:
@@ -701,6 +959,11 @@ class TestExecuteTraceLLMJudgeActivity:
                 ['get_weather(city="Paris")'],
                 id="root_tool_call_with_whitespace",
             ),
+            pytest.param(
+                create_trace([create_trace_event("$ai_generation", **{"$ai_input": "x" * 400_000, "$ai_output": "4"})]),
+                ["chars truncated"],
+                id="over_budget",
+            ),
         ],
     )
     def test_judges_full_trace_transcript(
@@ -734,12 +997,197 @@ class TestExecuteTraceLLMJudgeActivity:
                 request = mock_client.complete.call_args[0][0]
                 content = request.messages[0]["content"]
                 assert "AI trace" in request.system
-                assert content.count("[GEN]") == len(trace.events)
+                assert len(re.findall(r"\[\+\] \[GEN \d+\]", content)) == len(trace.events)
                 for fragment in expected_fragments:
                     assert fragment in content
 
         assert result["verdict"] is True
         assert result["reasoning"] == "Resolved both questions"
+        assert result.get("input_truncated", False) == ("chars truncated" in content)
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize(
+        "content_length,rejections,expected_calls,expected_skip_reason",
+        [
+            pytest.param(200_000, 1, 2, None, id="long_transcript_recovers_at_the_fallback_budget"),
+            pytest.param(200_000, 2, 2, "context_window_exceeded", id="fallback_rejected_too"),
+            pytest.param(50_000, 1, 1, "context_window_exceeded", id="short_transcript_is_not_sent_again"),
+        ],
+    )
+    def test_context_window_rejection_retries_once_at_the_fallback_budget(
+        self,
+        setup_data: dict[str, Any],
+        active_key_config: None,
+        content_length: int,
+        rejections: int,
+        expected_calls: int,
+        expected_skip_reason: str | None,
+    ) -> None:
+        content = "start " + "x" * (content_length // 2) + " critical evidence " + "y" * (content_length // 2) + " end"
+        trace = create_trace([create_trace_event("$ai_generation", **{"$ai_input": content, "$ai_output": "4"})])
+        response = MagicMock()
+        response.parsed = BooleanEvalResult(verdict=True, reasoning="Resolved")
+        response.usage = MagicMock(input_tokens=10, output_tokens=5, total_tokens=15)
+        rejection = ContextWindowExceededError("prompt is too long: 70000 tokens > 64000 maximum")
+        with patch(
+            "posthog.temporal.ai_observability.run_trace_evaluation.fetch_trace_for_evaluation",
+            return_value=TraceFetchOutcome(trace=trace, skip_reason=None, event_count=1),
+        ):
+            with patch("posthog.temporal.ai_observability.evaluation_llm_judge.Client") as mock_client_class:
+                mock_client = MagicMock()
+                mock_client_class.return_value = mock_client
+                mock_client.complete.side_effect = [*[rejection] * rejections, response]
+
+                result = execute_trace_llm_judge_activity(
+                    ExecuteTraceEvaluationInputs(
+                        evaluation=evaluation_dict(setup_data),
+                        team_id=setup_data["team"].id,
+                        trace_id="trace-123",
+                        window_start=FROZEN_NOW.isoformat(),
+                    )
+                )
+
+                prompts = [call[0][0].messages[0]["content"] for call in mock_client.complete.call_args_list]
+
+        assert len(prompts) == expected_calls
+        assert "critical evidence" in prompts[0]
+        assert result.get("skip_reason") == expected_skip_reason
+        if expected_calls == 2:
+            assert "critical evidence" not in prompts[1]
+            assert len(prompts[1]) <= JUDGE_TRACE_FALLBACK_MAX_CHARS
+        if expected_skip_reason is None:
+            assert result["verdict"] is True
+            assert result["input_truncated"] is True
+
+    @pytest.mark.django_db(transaction=True)
+    def test_sends_the_trace_images_to_a_judge_with_images(
+        self, setup_data: dict[str, Any], active_key_config: None
+    ) -> None:
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}}
+        trace = create_trace([], inputState=[{"role": "user", "content": [image, {"type": "text", "text": "Chart?"}]}])
+        with (
+            patch(
+                "posthog.temporal.ai_observability.run_trace_evaluation.fetch_trace_for_evaluation",
+                return_value=TraceFetchOutcome(trace=trace, skip_reason=None, event_count=1),
+            ),
+            patch("posthog.temporal.ai_observability.evaluation_llm_judge.Client") as mock_client_class,
+        ):
+            mock_client = mock_client_class.return_value
+            mock_client.complete.return_value.parsed = BooleanEvalResult(verdict=True, reasoning="ok")
+            mock_client.complete.return_value.usage = MagicMock(input_tokens=1, output_tokens=1, total_tokens=2)
+
+            execute_trace_llm_judge_activity(
+                ExecuteTraceEvaluationInputs(
+                    evaluation=evaluation_dict(setup_data),
+                    team_id=setup_data["team"].id,
+                    trace_id="trace-123",
+                    window_start=FROZEN_NOW.isoformat(),
+                )
+            )
+
+        content = mock_client.complete.call_args[0][0].messages[0]["content"]
+        assert AttachmentPart(mime_type="image/png", data=b"hi") in content
+        assert "[image 1]" in content[-1]["text"]
+
+    @pytest.mark.django_db(transaction=True)
+    def test_retry_without_rejected_images_sends_the_transcript_the_flag_describes(
+        self, setup_data: dict[str, Any], active_key_config: None
+    ) -> None:
+        # Inline base64 renders in full in the plain transcript, which then gets cut, and as a short marker in
+        # the marked one, which fits whole.
+        screenshot = {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "eHh4" * 100_000},
+        }
+        prompt = "start " + "x" * 2_000 + " critical evidence " + "y" * 2_000 + " end"
+        trace = create_trace(
+            [
+                create_trace_event(
+                    "$ai_generation",
+                    **{
+                        "$ai_input": [{"role": "system", "content": prompt}, {"role": "tool", "content": [screenshot]}],
+                        "$ai_output": "Done",
+                    },
+                )
+            ]
+        )
+
+        class ImagesRejected(Exception):
+            status_code = 400
+
+        response = MagicMock()
+        response.parsed = BooleanEvalResult(verdict=True, reasoning="ok")
+        response.usage = MagicMock(input_tokens=1, output_tokens=1, total_tokens=2)
+        with (
+            patch(
+                "posthog.temporal.ai_observability.run_trace_evaluation.fetch_trace_for_evaluation",
+                return_value=TraceFetchOutcome(trace=trace, skip_reason=None, event_count=1),
+            ),
+            patch("posthog.temporal.ai_observability.evaluation_llm_judge.Client") as mock_client_class,
+        ):
+            mock_client = mock_client_class.return_value
+            mock_client.complete.side_effect = [ImagesRejected("image input is not supported"), response]
+
+            result = execute_trace_llm_judge_activity(
+                ExecuteTraceEvaluationInputs(
+                    evaluation=evaluation_dict(setup_data),
+                    team_id=setup_data["team"].id,
+                    trace_id="trace-123",
+                    window_start=FROZEN_NOW.isoformat(),
+                )
+            )
+
+        retry_prompt = mock_client.complete.call_args_list[1][0][0].messages[0]["content"]
+        assert "critical evidence" in retry_prompt
+        assert "eHh4eHh4" not in retry_prompt
+        assert "input_truncated" not in result
+
+    @pytest.mark.django_db(transaction=True)
+    def test_overflow_with_images_retries_the_shorter_transcript_with_the_images_first(
+        self, setup_data: dict[str, Any], active_key_config: None
+    ) -> None:
+        screenshot = {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}}
+        prompt = "start " + "x" * 100_000 + " critical evidence " + "y" * 100_000 + " end"
+        trace = create_trace(
+            [
+                create_trace_event(
+                    "$ai_generation",
+                    **{"$ai_input": [{"role": "user", "content": [screenshot, {"type": "text", "text": prompt}]}]},
+                )
+            ]
+        )
+
+        class PromptTooLong(Exception):
+            status_code = 400
+
+        overflow = ContextWindowExceededError("prompt is too long")
+        overflow.__cause__ = PromptTooLong("prompt is too long")
+        response = MagicMock()
+        response.parsed = BooleanEvalResult(verdict=True, reasoning="ok")
+        response.usage = MagicMock(input_tokens=1, output_tokens=1, total_tokens=2)
+        with (
+            patch(
+                "posthog.temporal.ai_observability.run_trace_evaluation.fetch_trace_for_evaluation",
+                return_value=TraceFetchOutcome(trace=trace, skip_reason=None, event_count=1),
+            ),
+            patch("posthog.temporal.ai_observability.evaluation_llm_judge.Client") as mock_client_class,
+        ):
+            mock_client = mock_client_class.return_value
+            mock_client.complete.side_effect = [overflow, response]
+
+            result = execute_trace_llm_judge_activity(
+                ExecuteTraceEvaluationInputs(
+                    evaluation=evaluation_dict(setup_data),
+                    team_id=setup_data["team"].id,
+                    trace_id="trace-123",
+                    window_start=FROZEN_NOW.isoformat(),
+                )
+            )
+
+        retry = mock_client.complete.call_args_list[1][0][0].messages[0]["content"]
+        assert AttachmentPart(mime_type="image/png", data=b"hi") in retry
+        assert result["verdict"] is True
+        assert result["input_truncated"] is True
 
     @pytest.mark.parametrize(
         "trace_state",
@@ -788,7 +1236,7 @@ class TestExecuteTraceLLMJudgeActivity:
         assert result["result_type"] == output_type
         mock_client_class.assert_not_called()
 
-    @pytest.mark.parametrize("skip_reason", ["trace_not_found", "property_access_restricted"])
+    @pytest.mark.parametrize("skip_reason", ["trace_not_found", "trace_too_large"])
     def test_skips_without_llm_call(self, skip_reason: str) -> None:
         with patch(
             "posthog.temporal.ai_observability.run_trace_evaluation.fetch_trace_for_evaluation",
@@ -811,8 +1259,7 @@ class TestExecuteTraceLLMJudgeActivity:
 
         assert result["skipped"] is True
         assert result["skip_reason"] == skip_reason
-        if skip_reason == "property_access_restricted":
-            assert "property access rules" in result["reasoning"]
+        assert result["reasoning"]
         mock_client_class.assert_not_called()
 
 
@@ -878,7 +1325,7 @@ class TestExecuteTraceHogEvalActivity:
         assert not result.get("skipped")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("skip_reason", ["trace_too_large", "property_access_restricted"])
+    @pytest.mark.parametrize("skip_reason", ["trace_too_large", "trace_not_found"])
     async def test_skips_without_running_hog(self, skip_reason: str) -> None:
         bytecode = compile_hog("return true", "destination")
         evaluation = {
@@ -948,6 +1395,7 @@ class TestEmitTraceEvaluationEventActivity:
             "provider": "openai",
             "input_tokens": 42,
             "output_tokens": 18,
+            "input_truncated": True,
         }
 
         with patch("posthog.temporal.ai_observability.team_capture.get_team_api_token", return_value=team.api_token):
@@ -977,6 +1425,7 @@ class TestEmitTraceEvaluationEventActivity:
                 assert props["$session_id"] == "session-1"
                 assert props["$ai_evaluation_result"] is True
                 assert props["$ai_model"] == "gpt-5-mini"
+                assert props["$ai_evaluation_input_truncated"] is True
                 assert "$ai_target_event_id" not in props
                 assert "$ai_target_event_type" not in props
 

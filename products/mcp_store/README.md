@@ -9,22 +9,11 @@ Tool names missing from the cached registry are re-listed before use and refused
 
 This is unrelated to `products/*/mcp/tools.yaml`, which exposes PostHog's own endpoints as MCP tools.
 
-## Keep the desktop UI in sync
+## PostHog Desktop
 
-PostHog Desktop ships its own, independently written frontend for this product — same backend, same feature flags, no shared UI code:
-
-| This product (web app)                                | PostHog Desktop equivalent                                      |
-| ----------------------------------------------------- | --------------------------------------------------------------- |
-| `frontend/scene/` (marketplace)                       | `products/desktop/packages/ui/src/features/mcp-servers/`        |
-| `frontend/gateway/` + `frontend/settings/` (gateway)  | `products/desktop/packages/ui/src/features/mcp-gateway/`        |
-| `frontend/scene/AddCustomServerForm.tsx` (custom add) | `products/desktop/packages/ui/src/features/mcp-server-manager/` |
-
-The implementations are parallel, not shared: web uses Kea + LemonUI, desktop uses TanStack Query + quill.
-The desktop also hand-writes its gateway API types in `products/desktop/packages/api-client/src/mcp-gateway.ts` as mirrors of the serializers in `backend/presentation/gateway_views.py`.
-
-The MCP store feature set always changes for both apps together.
-When you change the frontend here — a new workflow, control, state, or flag gate — make the equivalent change in the desktop features above in the same PR, or open an explicitly linked follow-up.
-When you change a serializer the gateway UI consumes, update the desktop's hand-written mirrors too.
+PostHog Desktop is no longer maintained, so web app changes here do not need a Desktop counterpart.
+Desktop still builds against this backend in CI: it hand-writes its gateway API types in `products/desktop/packages/api-client/src/mcp-gateway.ts` as mirrors of the serializers in `backend/presentation/gateway_views.py`.
+When you change a serializer the gateway UI consumes, keep those mirrors compiling.
 
 ## Settings experience and rollout
 
@@ -53,6 +42,8 @@ The gateway experience has these pages and workflows:
   Agent access can be granted or revoked with a per-tool policy, and tool policies can be searched, changed individually, or changed in bulk.
   Tool discovery can be refreshed from the connected server.
   Tool descriptions and input schemas are available for inspection, while organization rules remain locked.
+  When a server has both kinds, tools are split into read-only and write or delete groups.
+  A tool counts as read-only only when the server marks it `readOnlyHint`, its name starts with a read verb, and it has no write or destructive verb.
 - **Team and agents**: Search agents and members, inspect their access at a glance, and open a detail page.
   Agent details show identity, shared servers, per-server policies, and recent calls.
   Member details show connection and access status across registered servers, with admin controls for enabling or disabling access.
@@ -69,7 +60,7 @@ Settings supplies its own navigation shell so the gateway workflows fit the main
 ## How the catalog works
 
 The catalog is **code**: `backend/catalog.py` holds one `CatalogEntry` per server.
-At app startup, every environment queues `sync_mcp_server_templates` (see `backend/tasks/tasks.py`, queued from `backend/apps.py`), which upserts entries into `MCPServerTemplate` rows:
+When a Celery worker starts, every environment queues `sync_mcp_server_templates` (see `backend/tasks/tasks.py`, queued from the `worker_ready` receiver in `backend/apps.py`; other processes that load Django never queue it), which upserts entries into `MCPServerTemplate` rows:
 
 - Rows are keyed on `url`. New entries are created; existing rows get **content fields** updated (name, description, auth type, category, icon, docs URL, OAuth scope allowlist, and credential source). The catalog owns content. Edit it in code, not admin.
 - **Operational state normally stays operator-owned**: the sync preserves `is_active`, `oauth_credentials`, and `oauth_metadata` after creation unless an auth change or suspension must fail closed. A catalog-managed credential source is the exception: sync activates it after a successful shared-client probe and deactivates it when its required settings disappear. Rows absent from the catalog remain untouched.
@@ -160,6 +151,12 @@ To show brand icons on a self-hosted instance, create a logo.dev account, genera
 - **OAuth without DCR** ("shared creds"): an operator registers one OAuth app with the vendor and pastes `client_id`/`client_secret` into Django admin (stored encrypted per template). The sync pre-fills `oauth_metadata` from discovery; installs then share the client while each user gets their own tokens. Redirect URI: `{SITE_URL}/api/mcp_store/oauth_redirect/`.
 - **API key**: users supply their own key at install; nothing on the template.
 
+MCP Store requires a token endpoint when starting OAuth and saves it for the attempt. The callback refuses to exchange the code if the saved endpoint is missing or has changed. This check is always on. Attempts that began before deployment may need to restart, but existing connections and token refresh are unchanged.
+
+MCP Store enforces issuer (`iss`) validation by default. The callback rejects a mismatched or duplicate issuer, and rejects a missing issuer when the provider advertises RFC 9207 support. Providers that do not advertise support can still omit `iss`.
+
+For a temporary compatibility rollback, set `MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=false` to log issuer failures as `mcp_oauth_response_issuer_invalid` without rejecting the callback. Blank or unrecognized values leave enforcement on. Token endpoint pinning still applies.
+
 When an OAuth token refresh returns `invalid_grant` or `invalid_client`, or there is no refresh token to send, the installation is marked `needs_reauth`.
 It drops out of agent runs, and the UI asks the user to reconnect.
 Transient failures, including throttling, timeouts, connection errors, and other provider errors, leave the installation alone.
@@ -167,7 +164,7 @@ A later successful refresh clears the flag.
 
 OAuth catalog entries can set `oauth_scope_allowlist` to limit registration and authorization to reviewed scopes. Without an allowlist, the client requests every scope advertised by the server. Shared clients derive their token endpoint authentication method from discovered metadata unless `oauth_credentials.token_endpoint_auth_method` overrides it.
 
-Slack uses the existing `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET` instance settings. Its catalog entry remains suspended until the production Slack app supports MCP and its regional callbacks are live. After the suspension is removed, catalog sync activates Slack only when both settings exist and the shared-client probe passes. Each Desktop user still completes a separate OAuth grant for the catalog's reviewed MCP scopes.
+Slack uses the existing `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET` settings. Its catalog entry remains suspended until the production Slack app supports MCP and its regional callbacks are live. After the suspension is removed, catalog sync activates Slack only when both settings exist and the shared-client probe passes. Each Desktop user still completes a separate OAuth grant for the catalog's reviewed MCP scopes.
 
 For a project-restricted connection through a separate Slack app, see [Slack MCP development app setup](../../docs/internal/slack-local-setup-guide.md#use-a-development-slack-app-from-production-desktop).
 This uses separate OAuth credentials and does not change the Slack bot or its webhook settings.

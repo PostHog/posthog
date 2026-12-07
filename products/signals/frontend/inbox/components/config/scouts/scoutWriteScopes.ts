@@ -17,6 +17,7 @@ export interface ScoutWriteScopeRow {
         | 'Support'
         | 'Canvases'
         | 'Experiments'
+        | 'Data management'
     label: string
     description: string
     /** Flag the product is still released behind. Its MCP tools share it, so a grant without it is inert. */
@@ -67,6 +68,22 @@ export const SCOUT_WRITE_SCOPE_ROWS: ScoutWriteScopeRow[] = [
         label: 'Alerts',
         description:
             'Create, update, and delete insight alerts, and post them to a Slack channel your project has connected',
+    },
+    {
+        scope: 'account_note:write',
+        group: 'Customer analytics',
+        label: 'Account notes',
+        description:
+            "Write notes on any account in this project and change their tags. Every note is tagged scout and with this scout's name automatically. Account notes are notebooks too, so Notebooks access also lets a scout edit or trash one",
+        featureFlag: FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP,
+    },
+    {
+        scope: 'feature_request:write',
+        group: 'Customer analytics',
+        label: 'Feature requests',
+        description:
+            'Create feature requests, link accounts to any request in this project, and add evidence. Scouts cannot edit, archive, or remove anything',
+        featureFlag: FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS,
     },
     {
         scope: 'customer_task:write',
@@ -129,6 +146,13 @@ export const SCOUT_WRITE_SCOPE_ROWS: ScoutWriteScopeRow[] = [
         label: 'Experiments',
         description:
             'Create and edit any experiment in the project, and launch, pause, resume, and end it. Launching and pausing change what your users see. Scouts cannot delete experiments, copy them to another project, ship a variant, or change the rollout once an experiment has launched',
+    },
+    {
+        scope: 'event_definition:write',
+        group: 'Data management',
+        label: 'Event tags',
+        description:
+            'Add and remove tags on any event definition in the project, including tags people added. Scouts cannot change descriptions, owners, verified or hidden state, or schemas, and cannot create or delete events',
     },
 ]
 

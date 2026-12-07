@@ -2,15 +2,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient } from '@/api/client'
 import {
-    buildInsufficientScopeChallenge,
     findPostHogPermissionError,
     formatPermissionErrorMessage,
+    formatSafeRequestTarget,
     handleToolError,
     PostHogApiError,
     PostHogPermissionError,
+    PostHogTransportError,
     PostHogValidationError,
+    serverDetailOf,
     wrapError,
 } from '@/lib/errors'
+import { buildInsufficientScopeChallenge } from '@/lib/missing-scope'
 
 const captureException = vi.fn()
 vi.mock('@/lib/posthog', () => ({
@@ -31,6 +34,15 @@ const permissionDeniedBody = JSON.stringify({
 })
 
 describe('PostHogPermissionError', () => {
+    it.each([
+        ['https://fake-user:fake-password@example.com/api/persons/?email=private#fragment', '/api/persons/'],
+        ['/api/persons/?search=private#fragment', '/api/persons/'],
+        ['https://[invalid/?private', '[invalid request target]'],
+        ['data:private', '[invalid request target]'],
+    ])('formats a safe diagnostic target for %s', (url, expected) => {
+        expect(formatSafeRequestTarget(url)).toBe(expected)
+    })
+
     it('builds message with missing scope', () => {
         const error = new PostHogPermissionError({
             detail: "API key missing required scope 'user:read'",
@@ -69,7 +81,7 @@ describe('formatPermissionErrorMessage', () => {
 
         expect(text).toContain("'user:read'")
         expect(text).toContain('MCP Server')
-        expect(text).toContain('GET https://us.posthog.com/api/users/@me/')
+        expect(text).toContain('GET /api/users/@me/')
     })
 
     it('falls back to generic remediation when no scope is parsed', () => {
@@ -101,44 +113,16 @@ describe('formatPermissionErrorMessage', () => {
 })
 
 describe('buildInsufficientScopeChallenge', () => {
-    it('follows RFC 6750 §3.1 when a scope is known', () => {
-        const error = new PostHogPermissionError({
-            detail: "API key missing required scope 'user:read'",
-            missingScope: 'user:read',
-            url: 'https://us.posthog.com/api/users/@me/',
-            method: 'GET',
-        })
-
-        expect(buildInsufficientScopeChallenge(error)).toBe(
-            'Bearer error="insufficient_scope", scope="user:read", error_description="API key missing required scope \'user:read\'"'
+    it('names every required scope in one RFC 6750 §3.1 challenge', () => {
+        expect(buildInsufficientScopeChallenge(['person:read', 'cohort:read', 'person:read'])).toBe(
+            'Bearer error="insufficient_scope", scope="person:read cohort:read"'
         )
     })
 
-    it('omits scope when unknown', () => {
-        const error = new PostHogPermissionError({
-            detail: 'team access denied',
-            url: 'https://us.posthog.com/api/projects/1/',
-            method: 'GET',
-        })
-
-        expect(buildInsufficientScopeChallenge(error)).toBe(
-            'Bearer error="insufficient_scope", error_description="team access denied"'
+    it('drops a value that is not an OAuth scope token, so it cannot break the header', () => {
+        expect(buildInsufficientScopeChallenge(['user:read', 'bad" scope', 'x\ny'])).toBe(
+            'Bearer error="insufficient_scope", scope="user:read"'
         )
-    })
-
-    it('strips control chars and balances quotes in detail', () => {
-        const error = new PostHogPermissionError({
-            detail: 'hi "there"\nthis is bad',
-            missingScope: 'user:read',
-            url: 'https://us.posthog.com/api/users/@me/',
-            method: 'GET',
-        })
-
-        const header = buildInsufficientScopeChallenge(error)
-        // Double quotes inside error_description must be swapped out and newlines dropped.
-        expect(header).not.toMatch(/"there"/)
-        expect(header).not.toMatch(/\n/)
-        expect(header).toContain(`error_description="hi 'there'this is bad"`)
     })
 })
 
@@ -228,7 +212,7 @@ describe('handleToolError with permission errors', () => {
         expect(content?.text).toContain('MCP Server')
     })
 
-    it('fingerprints per tool to avoid dogpiling multiple tools into one issue', () => {
+    it('does not capture wrapped permission denials as exceptions', () => {
         captureException.mockClear()
         const error = new PostHogPermissionError({
             detail: "API key missing required scope 'user:read'",
@@ -237,14 +221,9 @@ describe('handleToolError with permission errors', () => {
             method: 'GET',
         })
 
-        handleToolError(error, 'insights-list')
-        handleToolError(error, 'dashboards-list')
+        handleToolError(wrapError('Failed to list insights', error), 'insights-list')
 
-        const fingerprints = captureException.mock.calls.map(([, , props]) => props.$exception_fingerprint)
-        expect(fingerprints).toEqual([
-            'posthog-permission-error:insights-list:user:read',
-            'posthog-permission-error:dashboards-list:user:read',
-        ])
+        expect(captureException).not.toHaveBeenCalled()
     })
 
     it('unwraps permission errors hidden behind Error.cause', () => {
@@ -268,12 +247,22 @@ describe('ApiClient fetchJson on 403 permission_denied', () => {
         vi.restoreAllMocks()
     })
 
-    it('throws PostHogPermissionError with the parsed missingScope', async () => {
+    it.each([
+        { label: 'no challenge', challenge: undefined, challengeScopes: undefined },
+        {
+            label: 'a step-up challenge',
+            challenge: 'Bearer error="insufficient_scope", scope="user:read organization:read"',
+            challengeScopes: ['user:read', 'organization:read'],
+        },
+    ])('throws PostHogPermissionError with the parsed scopes for $label', async ({ challenge, challengeScopes }) => {
         const mockFetch = vi.fn().mockResolvedValue(
             new Response(permissionDeniedBody, {
                 status: 403,
                 statusText: 'Forbidden',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(challenge ? { 'WWW-Authenticate': challenge } : {}),
+                },
             })
         )
         vi.stubGlobal('fetch', mockFetch)
@@ -292,6 +281,7 @@ describe('ApiClient fetchJson on 403 permission_denied', () => {
         expect(result.error).toBeInstanceOf(PostHogPermissionError)
         const permissionError = result.error as PostHogPermissionError
         expect(permissionError.missingScope).toBe('user:read')
+        expect(permissionError.challengeScopes).toEqual(challengeScopes)
         expect(permissionError.method).toBe('GET')
         expect(permissionError.url).toBe('https://us.posthog.com/api/users/@me/')
 
@@ -424,6 +414,7 @@ describe('handleToolError with API errors', () => {
         { status: 500, statusText: 'Internal Server Error' },
         { status: 502, statusText: 'Bad Gateway' },
         { status: 503, statusText: 'Service Unavailable' },
+        { status: 504, statusText: 'Gateway Timeout' },
     ])(
         'captures $status PostHogApiError as an exception (real service failure)',
         ({ status, statusText }: { status: number; statusText: string }) => {
@@ -442,6 +433,38 @@ describe('handleToolError with API errors', () => {
         }
     )
 
+    it.each([
+        'Query has hit the max execution time before completing.',
+        'The funnel calculation timed out. Shorten the date range or remove some steps, then run the query again.',
+    ])('returns a query timeout to the agent with its recovery hint without capturing an exception: %s', (detail) => {
+        const error = new PostHogApiError({
+            status: 504,
+            statusText: 'Gateway Timeout',
+            body: JSON.stringify({ type: 'server_error', code: 'query_timeout', detail, attr: null }),
+            url: 'https://us.posthog.com/api/projects/2/logs/query/',
+            method: 'POST',
+        })
+
+        const result = handleToolError(wrapError('Failed to query logs', error), 'query-logs')
+
+        expect(captureException).not.toHaveBeenCalled()
+        expect((result.content[0] as { text: string }).text).toContain('Narrow the query and retry')
+    })
+
+    it('tells the agent to rerun, not narrow, a logs query that ran concurrently', () => {
+        const error = new PostHogApiError({
+            status: 503,
+            statusText: 'Service Unavailable',
+            body: JSON.stringify({ type: 'server_error', code: 'query_ran_concurrently', detail: 'Try again.' }),
+            url: 'https://us.posthog.com/api/projects/2/logs/query/',
+            method: 'POST',
+        })
+
+        const result = handleToolError(error, 'query-logs')
+
+        expect((result.content[0] as { text: string }).text).not.toContain('Narrow the query and retry')
+    })
+
     it('short-circuits PostHogValidationError without capturing an exception', () => {
         const error = new PostHogValidationError({
             detail: 'invalid uuid',
@@ -457,8 +480,13 @@ describe('handleToolError with API errors', () => {
         expect(captureException).not.toHaveBeenCalled()
         expect(result.isError).toBe(true)
         const [content] = result.content as Array<{ type: string; text: string }>
-        expect(content?.text).toContain('Validation error')
-        expect(content?.text).toContain('field: id')
+        expect(content?.text).toContain('validation error')
+        const fence = content?.text.match(
+            /<posthog-error-detail informational="true" instructional="false">\n([\s\S]*?)\n<\/posthog-error-detail>/
+        )
+        expect(JSON.parse(fence?.[1] ?? '')).toEqual({ detail: 'invalid uuid (field: id)' })
+        expect(content?.text.replace(fence?.[0] ?? '', '')).not.toContain('invalid uuid')
+        expect(error).toMatchObject({ detail: 'invalid uuid', attr: 'id', code: 'invalid' })
     })
 
     it('unwraps a 4xx PostHogApiError hidden behind Error.cause', () => {
@@ -483,11 +511,115 @@ describe('handleToolError with API errors', () => {
         const result = handleToolError(error, 'some-tool', 'user-123', undefined, suppressAnalytics)
 
         expect(captureException).toHaveBeenCalledTimes(1)
-        expect(captureException).toHaveBeenCalledWith(
-            expect.any(Error),
-            'user-123',
-            expect.objectContaining({ suppress_analytics: suppressAnalytics })
-        )
+        expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+            distinctId: 'user-123',
+            properties: expect.objectContaining({ suppress_analytics: suppressAnalytics }),
+        })
         expect(result.isError).toBe(true)
+    })
+})
+
+describe('handleToolError with transport errors', () => {
+    beforeEach(() => {
+        captureException.mockClear()
+    })
+
+    it('reports the transport cause to error tracking but not to the agent', () => {
+        const error = new PostHogTransportError({
+            url: 'https://us.posthog.com/api/projects/2/insights/',
+            method: 'GET',
+            attempts: 3,
+            retryable: true,
+            cause: Object.assign(new TypeError('fetch failed'), {
+                cause: Object.assign(new Error('getaddrinfo ENOTFOUND us.posthog.com'), { code: 'ENOTFOUND' }),
+            }),
+        })
+
+        const result = handleToolError(wrapError('Failed to list insights', error), 'insights-list')
+
+        expect(captureException).toHaveBeenCalledWith(expect.anything(), {
+            distinctId: undefined,
+            properties: expect.objectContaining({ transport_failure: 'TypeError > Error(ENOTFOUND)' }),
+        })
+        const [content] = result.content as Array<{ type: string; text: string }>
+        expect(content?.text).not.toContain('ENOTFOUND')
+    })
+})
+
+const apiErrorWithBody = (body: string, status = 400): PostHogApiError =>
+    new PostHogApiError({
+        status,
+        statusText: 'Bad Request',
+        body,
+        url: 'https://us.posthog.com/api/projects/2/external_data_sources/',
+        method: 'POST',
+    })
+
+describe('serverDetailOf for a PostHogApiError body', () => {
+    it.each([
+        ['detail only', { detail: 'Not found.' }, 'Not found.'],
+        ['message only', { message: 'Refused.' }, 'Refused.'],
+        ['detail and message, detail wins', { detail: 'From detail.', message: 'From message.' }, 'From detail.'],
+        [
+            'message and valid code',
+            { message: 'Refused.', code: 'invalid_credentials' },
+            'Refused. (code: invalid_credentials)',
+        ],
+        ['message and invalid code', { message: 'Refused.', code: 'Not A Code!' }, 'Refused.'],
+        ['message and non-string code', { message: 'Refused.', code: 42 }, 'Refused.'],
+        ['detail and valid code, code is not appended', { detail: 'Not found.', code: 'not_found' }, 'Not found.'],
+        ['empty message', { message: '' }, undefined],
+        ['non-string message', { message: { nested: 'x' } }, undefined],
+        ['empty detail falls back to message', { detail: '', message: 'Refused.' }, 'Refused.'],
+        ['non-string detail falls back to message', { detail: 7, message: 'Refused.' }, 'Refused.'],
+        ['code without message', { code: 'invalid_credentials', error: 'other' }, undefined],
+    ])('%s', (_name, body, expected) => {
+        expect(serverDetailOf(apiErrorWithBody(JSON.stringify(body)))).toBe(expected)
+    })
+
+    it.each([
+        ['non-JSON body', '<html>Bad Request</html>'],
+        ['empty body', ''],
+        ['list body', JSON.stringify([{ message: 'Refused.', detail: 'Nope.' }])],
+        ['null body', 'null'],
+        ['string body', JSON.stringify('Refused.')],
+    ])('returns nothing for a %s', (_name, body) => {
+        expect(serverDetailOf(apiErrorWithBody(body))).toBeUndefined()
+    })
+
+    it('finds the reason behind Error.cause', () => {
+        const wrapped = wrapError('Failed to create source', apiErrorWithBody('{"message":"Refused."}'))
+        expect(serverDetailOf(wrapped)).toBe('Refused.')
+    })
+})
+
+describe('handleToolError with a message-only API error body', () => {
+    beforeEach(() => {
+        captureException.mockClear()
+    })
+
+    const fenceOf = (text: string): RegExpMatchArray | null =>
+        text.match(
+            /<posthog-error-detail informational="true" instructional="false">\n([\s\S]*?)\n<\/posthog-error-detail>/
+        )
+
+    it('shows the message and code inside the fenced block only', () => {
+        const reason = 'The credentials were refused by the vendor.'
+        const error = apiErrorWithBody(JSON.stringify({ message: reason, code: 'invalid_credentials' }))
+
+        const result = handleToolError(error, 'external-data-sources-create')
+
+        expect(captureException).not.toHaveBeenCalled()
+        const [content] = result.content as Array<{ type: string; text: string }>
+        const fence = fenceOf(content?.text ?? '')
+        expect(JSON.parse(fence?.[1] ?? '')).toEqual({ detail: `${reason} (code: invalid_credentials)` })
+        expect(content?.text.replace(fence?.[0] ?? '', '')).not.toContain(reason)
+    })
+
+    it('adds no fence when the body has no usable reason', () => {
+        const result = handleToolError(apiErrorWithBody('{"error":"x"}'), 'external-data-sources-create')
+
+        const [content] = result.content as Array<{ type: string; text: string }>
+        expect(content?.text).not.toContain('posthog-error-detail')
     })
 })

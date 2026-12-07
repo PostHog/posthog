@@ -8,9 +8,8 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Case, IntegerField, Q, QuerySet, Subquery, Value, When
-from django.db.models.fields.json import KeyTextTransform, KeyTransform
-from django.db.models.functions import Cast
+from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models.fields.json import KeyTextTransform
 from django.http.response import HttpResponseBase
 from django.utils.timezone import now
 
@@ -41,17 +40,31 @@ from posthog.models.user import User
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import ReplayVisionSearchBurstRateThrottle, ReplayVisionSearchSustainedRateThrottle
 from posthog.renderers import ServerSentEventRenderer
-from posthog.session_recordings.models.session_recording import SessionRecording
 
+from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.replay_vision.backend.api.access import require_recording_access, scanner_for_recording_derived_read
+from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
-from products.replay_vision.backend.api.filters import MultiChoiceFilter, OrderByFilter, ordering_enum, split_csv
+from products.replay_vision.backend.api.filters import (
+    MultiChoiceFilter,
+    OrderByFilter,
+    ordering_enum,
+    split_csv,
+    validate_csv_choices,
+    validate_date_bound,
+)
 from products.replay_vision.backend.api.observation_progress import stream_observation_progress
-from products.replay_vision.backend.api.observation_stats import compute_observation_stats
-from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
+from products.replay_vision.backend.api.schema_fields import ScannerModelOutputField
+from products.replay_vision.backend.consent import is_ai_data_processing_approved, require_ai_consent
+from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
+from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
+from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
+from products.replay_vision.backend.highlight_rank.taxonomy import ISSUE_CATEGORIES
+from products.replay_vision.backend.highlight_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
 from products.replay_vision.backend.models.replay_observation import (
     IN_FLIGHT_STATUSES,
     ObservationStatus,
@@ -59,8 +72,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
     annotate_output_number,
     hydrate_for_serialization,
-    jsonb_typeof,
-    watch_group_root,
+    snapshot_version,
 )
 from products.replay_vision.backend.models.replay_observation_feed_dismissal import (
     FeedDismissalReason,
@@ -76,12 +88,15 @@ from products.replay_vision.backend.models.replay_scanner import (
     ScannerType,
 )
 from products.replay_vision.backend.observation_formatting import summarize_observation
+from products.replay_vision.backend.observation_labels import RATED_EVENT, rate_observation
+from products.replay_vision.backend.observation_ranks import CATEGORY_CODES
+from products.replay_vision.backend.observation_selection import carries_any_tag_q, fixed_tag_vocabulary
+from products.replay_vision.backend.observation_stats import compute_observation_stats
 from products.replay_vision.backend.prompt_questions import question_for_snapshot, valence_for_snapshot
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
-    can_read_targeted_experiment,
     readable_observation_scanner_ids,
-    scanner_for_reading_observations,
+    readable_scanner_ids_in_scope,
 )
 from products.replay_vision.backend.scanning import RetryOutcome, retry_observation
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
@@ -96,13 +111,12 @@ from products.replay_vision.backend.search import (
     search_observations,
     warm_query_vectors,
 )
-from products.replay_vision.backend.temporal.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorVerdict
+from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION, ISSUE_CATEGORIES
-from products.replay_vision.backend.watch_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
+from products.session_replay.backend.facade import api as session_replay_api
 from products.signals.backend.facade.api import get_reports_for_signal_source_slice
 from products.tasks.backend.facade import api as tasks_facade
+from products.tasks.backend.facade.profiles import get_task_profile
 
 from ee.hogai.utils.untrusted import as_untrusted_data
 
@@ -157,7 +171,7 @@ class ScannerSnapshotSerializer(serializers.Serializer):
 class ScannerResultSerializer(serializers.Serializer):
     """Mirrors `temporal.types.ScannerResult` for OpenAPI generation."""
 
-    model_output = serializers.JSONField(
+    model_output = ScannerModelOutputField(
         help_text="Validated scanner output. Shape depends on `scanner_snapshot.scanner_type`; always carries `confidence` and `scanner_type`.",
     )
     signals_count = serializers.IntegerField(
@@ -397,8 +411,8 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
                 "video_start_ms": media.video_start_ms,
             }
             for media in obj.media.all()
-            # No content location means the render has not landed yet, so there is nothing to fetch.
-            if media.asset.content_location
+            # The thumbnail action serves by the same rule, so a listed frame never 404s when fetched.
+            if _is_servable(media.asset)
         ]
 
     prompt_question = serializers.SerializerMethodField(
@@ -582,10 +596,6 @@ class ObservationVersionMarkerSerializer(serializers.Serializer):
         help_text="The `RecordingsQuery` recording filters this version ran with.",
     )
     sampling_rate = serializers.FloatField(allow_null=True, help_text="The 0..1 downsample this version ran with.")
-    sampling_mode = serializers.CharField(
-        allow_null=True,
-        help_text="The session-coverage pre-filter this version ran with.",
-    )
     up = serializers.IntegerField(help_text="Thumbs-up ratings on this version's observations.")
     down = serializers.IntegerField(help_text="Thumbs-down ratings on this version's observations.")
     total = serializers.IntegerField(help_text="Succeeded (ratable) observations this version produced, rated or not.")
@@ -644,8 +654,8 @@ class RetryResponseSerializer(serializers.Serializer):
 
     workflow_id = serializers.CharField(
         help_text=(
-            "Temporal workflow id for the re-run. The retried observation row is deleted; look up its "
-            "replacement via GET /vision/scanners/{id}/observations/?session_id=<session_id>."
+            "Temporal workflow id for the re-run. The observation keeps its id and returns to pending once the "
+            "re-run starts."
         ),
     )
 
@@ -692,28 +702,34 @@ class _ObservationOrderByFilter(OrderByFilter):
                 annotate_output_number(qs, "confidence", "_order_confidence"), "_order_confidence", descending
             )
         if key == "scanner_version":
-            version_jsonb = KeyTransform("scanner_version", "scanner_snapshot")
-            version_text = KeyTextTransform("scanner_version", "scanner_snapshot")
-            qs = qs.annotate(
-                _version_type=jsonb_typeof(version_jsonb),
-                _order_version=Case(
-                    When(_version_type="number", then=Cast(version_text, IntegerField())),
-                    default=Value(None),
-                    output_field=IntegerField(),
-                ),
-            )
-            return self._order_nulls_last(qs, "_order_version", descending)
+            return self._order_nulls_last(qs.annotate(_order_version=snapshot_version()), "_order_version", descending)
         qs = qs.annotate(
             _order_verdict=KeyTextTransform("verdict", KeyTextTransform("model_output", "scanner_result")),
         )
         return self._order_nulls_last(qs, "_order_verdict", descending)
 
 
+# Retired filter names, each mapped to the name that replaced it. A filterset ignores unknown params, so a
+# client still sending only the old name would get unfiltered results without this check. Frontend bundles
+# from the deploy that added the new names send both, so the old name is ignored when its replacement is present.
+_RETIRED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
+
+
+def _refuse_retired_filters(request: Request) -> None:
+    for retired, replacement in _RETIRED_FILTER_NAMES.items():
+        if retired in request.query_params and replacement not in request.query_params:
+            raise ValidationError({retired: f"`{retired}` is no longer supported. Use `{replacement}` instead."})
+
+
 class _TeamAwareFilterBackend(DjangoFilterBackend):
-    """Passes the viewset's team into the filterset so date bounds can use the project timezone."""
+    """Passes the viewset's team and URL scanner into the filterset, for the project timezone and tag spellings."""
 
     def get_filterset_kwargs(self, request: Request, queryset: QuerySet, view: Any) -> dict[str, Any]:
-        return {**super().get_filterset_kwargs(request, queryset, view), "team": getattr(view, "team", None)}
+        return {
+            **super().get_filterset_kwargs(request, queryset, view),
+            "team": getattr(view, "team", None),
+            "scanner": view._scanner_for_url(),
+        }
 
 
 class ReplayObservationFilter(django_filters.FilterSet):
@@ -773,21 +789,38 @@ class ReplayObservationFilter(django_filters.FilterSet):
         lookup_expr="icontains",
         help_text="Filter to observations whose person email contains this value (case-insensitive).",
     )
-    watch_group = django_filters.UUIDFilter(
-        method="_filter_watch_group",
+    highlight_group = django_filters.UUIDFilter(
+        method="_filter_highlight_group",
         help_text=(
             "Only observations the highlight feed groups with this observation as near duplicates, including itself. "
             "Pair it with the feed's `date_from` to list the sessions a feed card counts."
         ),
     )
-    watch_category = MultiChoiceFilter(
-        field_name="watch_rank__category",
-        valid_choices=frozenset(ISSUE_CATEGORIES),
-        error_key="watch_category",
+    highlight_category = django_filters.CharFilter(
+        method="_filter_highlight_category",
         help_text=(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: "
-            "failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: "
+            "failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
         ),
+    )
+    theme = django_filters.UUIDFilter(
+        method="_filter_theme",
+        help_text=(
+            "Only issue observations in this search theme, an `id` from the themes list. "
+            "Pair it with the same `date_from` and `date_to` to list the observations the theme counted."
+        ),
+    )
+    group = django_filters.UUIDFilter(
+        method="_filter_group",
+        help_text=(
+            "Only issue observations in this group of near duplicates, an `id` from the groups list. "
+            "Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations "
+            "the group counted."
+        ),
+    )
+    include_routine = django_filters.BooleanFilter(
+        method="_filter_include_routine",
+        help_text="With `group`, also list the group's routine observations, as the groups list does with the same flag.",
     )
     date_from = django_filters.CharFilter(
         method="_filter_date_from",
@@ -824,8 +857,11 @@ class ReplayObservationFilter(django_filters.FilterSet):
         model = ReplayObservation
         fields = ["status", "triggered_by", "session_id"]
 
-    def __init__(self, *args: Any, team: Team | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self, *args: Any, team: Team | None = None, scanner: ReplayScanner | None = None, **kwargs: Any
+    ) -> None:
         self._team = team
+        self._scanner = scanner
         super().__init__(*args, **kwargs)
 
     @property
@@ -839,9 +875,13 @@ class ReplayObservationFilter(django_filters.FilterSet):
         return [
             OpenApiParameter(
                 name,
-                # Numeric filters must not surface as strings, or the generated clients type them
+                # Numeric and boolean filters must not surface as strings, or the generated clients type them
                 # differently here than on the list endpoint drf-spectacular discovers on its own.
-                float if isinstance(field, django_filters.NumberFilter) else str,
+                float
+                if isinstance(field, django_filters.NumberFilter)
+                else bool
+                if isinstance(field, django_filters.BooleanFilter)
+                else str,
                 OpenApiParameter.QUERY,
                 required=False,
                 description=str(field.extra.get("help_text", "")),
@@ -897,34 +937,59 @@ class ReplayObservationFilter(django_filters.FilterSet):
         tags = [t for t in (t.strip() for t in value.split(",")) if t]
         if not tags:
             return queryset
-        # `__contains` on a JSONB array uses the `@>` operator: matches when the stored array contains the given element.
-        q = Q()
-        for tag in tags:
-            q |= Q(scanner_result__model_output__tags__contains=[tag])
-            q |= Q(scanner_result__model_output__tags_freeform__contains=[tag])
-        return queryset.filter(q)
+        # Only the scanner the caller already reached, so a filter result says nothing about other scanners' configs.
+        vocabulary = fixed_tag_vocabulary([self._scanner]) if self._scanner is not None else []
+        return queryset.filter(carries_any_tag_q(tags, vocabulary))
 
-    def _filter_watch_group(
+    def _filter_theme(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
     ) -> QuerySet[ReplayObservation]:
         if self._team is None:
             return queryset.none()
-        root = watch_group_root()
-        current = Q(
-            status=ObservationStatus.SUCCEEDED, watch_rank__isnull=False, watch_rank__anchor_version=ANCHOR_VERSION
-        )
-        # The asked row's root comes from a subquery, so the filter adds no statement of its own.
-        asked_root = Subquery(
-            ReplayObservation.objects.filter(current, id=value, team_id=self._team.id)
-            .annotate(_root=root)
-            .values("_root")[:1]
-        )
+        return cluster_members(queryset, self._team.id, ClusterKind.THEME, value)
+
+    def _filter_group(
+        self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
+    ) -> QuerySet[ReplayObservation]:
+        include_routine = self.form.cleaned_data.get("include_routine") is True
+        if self._team is None:
+            return queryset.none()
+        return cluster_members(queryset, self._team.id, ClusterKind.GROUP, value, include_routine=include_routine)
+
+    def _filter_include_routine(
+        self, queryset: QuerySet[ReplayObservation], _name: str, _value: bool | None
+    ) -> QuerySet[ReplayObservation]:
+        # Read by `_filter_group`; on its own it narrows nothing.
+        return queryset
+
+    def _filter_highlight_group(
+        self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
+    ) -> QuerySet[ReplayObservation]:
+        if self._team is None:
+            return queryset.none()
+        ranks = current_ranks(self._team.id)
+        asked = ranks.filter(observation_id=value).values("feed_group_id").first()
+        if asked is None:
+            return queryset.none()
+        # A row without a group stands for itself, as in the feed's builds.
+        root = asked["feed_group_id"] or value
         # Matches the rows the feed counts for a card, which leaves out routine rows.
-        return (
-            queryset.alias(_watch_group_root=root, _watch_category=KeyTextTransform("category", "watch_rank"))
-            .filter(current, _watch_category__in=ISSUE_CATEGORIES)
-            .filter(_watch_group_root=asked_root)
+        members = ranks.filter(category__in=[CATEGORY_CODES[category] for category in ISSUE_CATEGORIES]).filter(
+            Q(feed_group_id=root) | Q(observation_id=root, feed_group_id__isnull=True)
         )
+        return queryset.filter(id__in=members.values("observation_id"))
+
+    def _filter_highlight_category(
+        self, queryset: QuerySet[ReplayObservation], _name: str, value: str
+    ) -> QuerySet[ReplayObservation]:
+        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "highlight_category")
+        if not categories:
+            return queryset
+        if self._team is None:
+            return queryset.none()
+        codes = [CATEGORY_CODES[category] for category in categories]
+        ranked = current_ranks(self._team.id).filter(observation_id=OuterRef("id"), category__in=codes)
+        return queryset.filter(Exists(ranked))
 
     def _filter_variant(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: str
@@ -1034,6 +1099,7 @@ class ReplayObservationViewSet(
     NEIGHBOR_SCAN_LIMIT = 5000
 
     scope_object = "replay_scanner"
+    permission_classes = [ReplayVisionCloudOnly]
     required_scopes = ["replay_scanner:read", "session_recording:read"]
     serializer_class = ReplayObservationSerializer
     queryset = ReplayObservation.objects.all()
@@ -1044,28 +1110,15 @@ class ReplayObservationViewSet(
         super().initial(request, *args, **kwargs)
         if self.action in {"retry"}:
             refuse_scout_scanner_scan(is_scout_sandbox_request(request))
+        if self.action in {"list", "retrieve", "stats"}:
+            _refuse_retired_filters(request)
 
     def _scanner_for_url(self) -> ReplayScanner:
         # Per-request cache so `stats` doesn't re-run the RBAC + scanner-lookup roundtrip.
         cached = getattr(self, "_scanner_for_url_cache", None)
         if cached is not None:
             return cached
-        try:
-            scanner_id = uuid.UUID(self.kwargs["parent_lookup_scanner_id"])
-        except (KeyError, ValueError):
-            raise NotFound()
-        scanner = scanner_for_reading_observations(self.team_id, scanner_id)
-        if scanner is None:
-            raise NotFound()
-        # Observations expose recording-derived output, so they inherit the scanner's RBAC and also require session_recording read.
-        self.check_object_permissions(self.request, scanner)
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
-            raise PermissionDenied("Reading replay observations requires session_recording read access.")
-        # An experiment scanner's observations are that experiment's exposed sessions, so reading them
-        # needs experiment access too. Not-found, not 403: a denied experiment scanner reads as if it
-        # doesn't exist, matching the serializer's targeting redaction.
-        if not can_read_targeted_experiment(self.user_access_control, self.team_id, scanner):
-            raise NotFound()
+        scanner = scanner_for_recording_derived_read(self)
         self._scanner_for_url_cache = scanner
         return scanner
 
@@ -1120,7 +1173,11 @@ class ReplayObservationViewSet(
         if not any(self.request.query_params.get(key) for key in ReplayObservationFilter.base_filters):
             return self._unfiltered_neighbors(observation, siblings)
         filterset = ReplayObservationFilter(
-            self.request.query_params, queryset=siblings, request=self.request, team=self.team
+            self.request.query_params,
+            queryset=siblings,
+            request=self.request,
+            team=self.team,
+            scanner=observation.scanner,
         )
         if not filterset.is_valid():
             # Same 400 the list endpoint gives for the identical bad query string.
@@ -1223,10 +1280,12 @@ class ReplayObservationViewSet(
             locked = ReplayObservation.objects.select_for_update().get(pk=observation.pk)
             if locked.created_task_id is not None:
                 return Response({"task_id": locked.created_task_id}, status=status.HTTP_200_OK)
+            if locked.status != ObservationStatus.SUCCEEDED:
+                raise ValidationError("Only succeeded observations can be turned into a task.")
             task_id = tasks_facade.create_task_without_run(
                 team=self.team,
                 user_id=user.id,
-                origin_product=tasks_facade.TaskOriginProduct.USER_CREATED,
+                profile=get_task_profile("user"),
                 title=content.title,
                 description=content.description,
             )
@@ -1240,7 +1299,7 @@ class ReplayObservationViewSet(
         methods=["get"],
         url_path="signal_reports",
         pagination_class=None,
-        required_scopes=["replay_scanner:read", "session_recording:read", "task:read"],
+        required_scopes=["replay_scanner:read", "session_recording:read", "inbox:read"],
     )
     def signal_reports(self, request: Request, **kwargs: Any) -> Response:
         """The inbox reports this observation's emitted signals were grouped into, newest first."""
@@ -1268,8 +1327,8 @@ class ReplayObservationViewSet(
     def viewed(self, request: Request, **kwargs: Any) -> Response:
         """Record that the calling user opened this observation. Idempotent."""
         observation = self.get_object()
-        ReplayObservationView.objects.get_or_create(
-            team_id=observation.team_id, observation=observation, user=cast(User, request.user)
+        ReplayObservationView.objects.for_team(observation.team_id).get_or_create(
+            observation=observation, user=cast(User, request.user), defaults={"team_id": observation.team_id}
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1299,17 +1358,18 @@ class ReplayObservationViewSet(
         observation = self.get_object()
         user = cast(User, request.user)
         if request.method == "DELETE":
-            ReplayObservationFeedDismissal.objects.filter(
-                team_id=observation.team_id, observation=observation, user=user
+            ReplayObservationFeedDismissal.objects.for_team(observation.team_id).filter(
+                observation=observation, user=user
             ).delete()
             return Response(status=status.HTTP_204_NO_CONTENT)
         input_serializer = ObservationFeedDismissalSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
-        ReplayObservationFeedDismissal.objects.update_or_create(
-            team_id=observation.team_id,
+        reason = input_serializer.validated_data["reason"]
+        ReplayObservationFeedDismissal.objects.for_team(observation.team_id).update_or_create(
             observation=observation,
             user=user,
-            defaults={"reason": input_serializer.validated_data["reason"]},
+            defaults={"reason": reason},
+            create_defaults={"team_id": observation.team_id, "reason": reason},
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1355,12 +1415,14 @@ class ReplayObservationViewSet(
         # Object-level access to the recording itself, which the export content endpoint used to apply to
         # these bytes before they moved here. A missing row falls back to the resource-level check
         # `_scanner_for_url` already ran.
-        recording = SessionRecording.objects.filter(
-            team_id=observation.team_id, session_id=observation.session_id
-        ).first()
-        if recording is not None and not self.user_access_control.check_access_level_for_object(
-            recording, required_level="viewer"
-        ):
+        recording_access = session_replay_api.recording_viewer_access(
+            observation.team_id,
+            [observation.session_id],
+            Subject(user_id=self.user_access_control.user.pk)
+            if isinstance(self.user_access_control.user, User) and self.user_access_control.user.pk is not None
+            else None,
+        )
+        if recording_access.get(observation.session_id) is False:
             raise NotFound()
         # Served from here, not through the export content endpoint: that one authorizes a recording
         # export by the recording alone, which would let a reader denied this scanner fetch its frames.
@@ -1385,7 +1447,7 @@ class ReplayObservationViewSet(
     )
     @action(detail=True, methods=["post"], required_scopes=["replay_scanner:write", "session_recording:read"])
     def retry(self, request: Request, **kwargs: Any) -> Response:
-        """Delete a failed or ineligible observation and re-run its scanner on the same recording. Returns 202 with the workflow handle."""
+        """Re-run the scanner on a failed or ineligible observation's recording, in place. Returns 202 with the workflow handle."""
         observation = self.get_object()
         # The nested route already resolved the scanner for RBAC; the session route pays one FK fetch.
         scanner = getattr(self, "_scanner_for_url_cache", None) or observation.scanner
@@ -1395,18 +1457,10 @@ class ReplayObservationViewSet(
         # observation should hear that it isn't retryable rather than about consent.
         if observation.status not in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE):
             raise ValidationError("Only failed or ineligible observations can be retried.")
-        # Consent is gated before the row is touched: the replacement workflow fails closed at create
-        # time when consent is off, and the sweep never revisits past sessions, so a delete would leave
-        # nothing behind.
-        if not is_ai_data_processing_approved(self.team.id):
-            raise ValidationError(
-                "AI data processing is turned off for this organization, so the scan can't run. "
-                "An organization admin can turn it on in organization settings."
-            )
+        # Consent is gated here because the re-run fails closed at create time when consent is off, which
+        # would only burn the retry.
+        require_ai_consent(self.team.id, "retry a Replay Vision scan")
         outcome, workflow_id = retry_observation(observation=observation, user=cast(User, request.user))
-        if outcome is RetryOutcome.NOT_RETRYABLE:
-            # Re-read under the row lock disagreed with the check above; a racing retry won.
-            raise ValidationError("Only failed or ineligible observations can be retried.")
         if outcome is RetryOutcome.CAPPED:
             raise Throttled(detail="This team is at its in-flight observation limit. Try again in a few minutes.")
         if outcome is RetryOutcome.ALREADY_RUNNING:
@@ -1481,60 +1535,15 @@ class ReplayObservationViewSet(
             return Response(status=204)
         input_serializer = ReplayObservationLabelSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
-        # Lock the parent row so two concurrent first-time ratings serialize: unlocked, both see no label,
-        # both insert, and the loser hits the OneToOne constraint as a 500.
-        with transaction.atomic():
-            # `only("pk")`: the lock is the point, and the full row drags its JSONB columns along.
-            ReplayObservation.objects.select_for_update().only("pk").filter(
-                pk=observation.pk, team_id=observation.team_id
-            ).first()
-            # Read under the same lock as the write, so the before/after comparison can't miss a
-            # concurrent edit and report a change as a no-op.
-            previous = (
-                ReplayObservationLabel.objects.filter(observation=observation, team_id=observation.team_id)
-                .values("is_correct", "feedback")
-                .first()
-            )
-            # team_id in the lookup keeps the query team-scoped.
-            label, is_new = ReplayObservationLabel.objects.update_or_create(
-                observation=observation,
-                team_id=observation.team_id,
-                defaults={
-                    "is_correct": input_serializer.validated_data["is_correct"],
-                    "feedback": input_serializer.validated_data.get("feedback", ""),
-                    "created_by": user,
-                },
-            )
-        verdict_changed = previous is None or previous["is_correct"] != label.is_correct
-        feedback_changed = previous is None or previous["feedback"] != label.feedback
-        # The core rating signal: thumbs up/down on whether the scanner got the session right.
-        # The feedback box autosaves while the user types and resends the whole label each time, so a save
-        # that changes nothing reaches here often. Reporting those counts one rated session many times over.
-        if verdict_changed or feedback_changed:
-            report_user_action(
-                user,
-                "replay_vision_observation_rated",
-                {
-                    "observation_id": str(observation.id),
-                    "scanner_id": str(observation.scanner_id),
-                    "is_correct": label.is_correct,
-                    "has_feedback": bool(label.feedback),
-                    # Count `is_new` for rated sessions; count the event itself for rating activity.
-                    "is_new": is_new,
-                    "verdict_changed": verdict_changed,
-                },
-                team=self.team,
-                request=request,
-            )
-        return Response(ReplayObservationLabelSerializer(label).data)
-
-
-def _validate_date_bound(value: str) -> str:
-    try:
-        parse_date_bound(value, None, end_of_range=False)
-    except ValueError as e:
-        raise serializers.ValidationError(str(e))
-    return value
+        rating = rate_observation(
+            observation=observation,
+            user=user,
+            is_correct=input_serializer.validated_data["is_correct"],
+            feedback=input_serializer.validated_data.get("feedback", ""),
+        )
+        if rating.changed:
+            report_user_action(user, RATED_EVENT, rating.event_properties, team=self.team, request=request)
+        return Response(ReplayObservationLabelSerializer(rating.label).data)
 
 
 class ObservationSearchQuerySerializer(serializers.Serializer):
@@ -1585,10 +1594,10 @@ class ObservationSearchQuerySerializer(serializers.Serializer):
     )
 
     def validate_date_from(self, value: str) -> str:
-        return _validate_date_bound(value)
+        return validate_date_bound(value)
 
     def validate_date_to(self, value: str) -> str:
-        return _validate_date_bound(value)
+        return validate_date_bound(value)
 
     def validate_verdict(self, value: str) -> str:
         # Same contract as the list endpoint's verdict filter: an unknown verdict is a 400, not a silent empty result.
@@ -1685,9 +1694,7 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
     filter_backends: list = []
 
     def safely_get_queryset(self, queryset: QuerySet[ReplayObservation]) -> QuerySet[ReplayObservation]:
-        # Observations expose recording-derived output, so reading them requires session_recording read.
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
-            raise PermissionDenied("Reading replay observations requires session_recording read access.")
+        require_recording_access(self, "Reading replay observations")
         # Observations inherit their scanner's RBAC. The generic access filter keys on the ReplayObservation
         # row rather than its scanner, so scope explicitly to the scanners this caller can read (current
         # targeting included), then gate each row against the experiment in its own snapshot so a
@@ -1731,16 +1738,11 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
         params.is_valid(raise_exception=True)
         validated = params.validated_data
 
-        scanner_ids = self._searchable_scanner_ids(validated.get("scanner_id"))
+        scanner_ids = readable_scanner_ids_in_scope(self.user_access_control, self.team_id, validated.get("scanner_id"))
         if not scanner_ids:
             return self._search_response([])
         # Gate before the embedding call so an opted-out org gets an actionable 400, not an opaque failure.
-        if not is_ai_data_processing_approved(self.team.id):
-            raise ValidationError(
-                "AI data processing is turned off for your organization. Turn it on in organization settings "
-                "to search Replay Vision observations.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
+        require_ai_consent(self.team.id, "search Replay Vision observations")
         filters = ObservationSearchFilters.from_raw(
             verdict=_csv_values(validated.get("verdict")),
             tags=_csv_values(validated.get("tags")),
@@ -1785,7 +1787,9 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
         embedding consumer named from recent issue observations. Reads only, with no side effect."""
         params = SearchSuggestionsQuerySerializer(data=request.query_params)
         params.is_valid(raise_exception=True)
-        scanner_ids = self._searchable_scanner_ids(params.validated_data.get("scanner_id"))
+        scanner_ids = readable_scanner_ids_in_scope(
+            self.user_access_control, self.team_id, params.validated_data.get("scanner_id")
+        )
         queries = theme_suggestions(self.team_id, scanner_ids, now())
         return Response(SearchSuggestionsResponseSerializer({"queries": queries}).data)
 
@@ -1801,7 +1805,9 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
         It embeds text, so it is a POST rather than part of the read."""
         params = SearchSuggestionsQuerySerializer(data=request.data)
         params.is_valid(raise_exception=True)
-        scanner_ids = self._searchable_scanner_ids(params.validated_data.get("scanner_id"))
+        scanner_ids = readable_scanner_ids_in_scope(
+            self.user_access_control, self.team_id, params.validated_data.get("scanner_id")
+        )
         # The phrases derive from recordings, so they reach the embedding service only with AI data processing on.
         if is_ai_data_processing_approved(self.team.id):
             warm_query_vectors(self.team, theme_suggestions(self.team_id, scanner_ids, now()))
@@ -1814,22 +1820,6 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
             {"results": results, "truncated": truncated, "reranked": reranked}, context=self.get_serializer_context()
         )
         return Response(serializer.data)
-
-    def _searchable_scanner_ids(self, scanner_id: uuid.UUID | None) -> list[str]:
-        # Observations expose recording-derived output, so searching them requires session_recording read.
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
-            raise PermissionDenied("Searching replay observations requires session_recording read access.")
-        if scanner_id is not None:
-            scanner = scanner_for_reading_observations(self.team_id, scanner_id)
-            # Not-found doubles as no-access so the response never leaks the scanner or its experiment.
-            if (
-                scanner is None
-                or not self.user_access_control.check_access_level_for_object(scanner, "viewer")
-                or not can_read_targeted_experiment(self.user_access_control, self.team_id, scanner)
-            ):
-                raise NotFound("Scanner not found.")
-            return [str(scanner.id)]
-        return [str(sid) for sid in readable_observation_scanner_ids(self.user_access_control, self.team_id)]
 
     @extend_schema(exclude=True)
     @action(detail=True, methods=["GET"], url_path="progress", renderer_classes=[ServerSentEventRenderer])

@@ -22,14 +22,15 @@ import { accessLevelSatisfied, toAccessControlLevel } from 'lib/utils/accessCont
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { addProjectIdIfMissing } from 'lib/utils/kea-router'
 import { databaseTableListLogic } from 'scenes/data-management/database/databaseTableListLogic'
+import { insightsApi } from 'scenes/insights/utils/api'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { refreshTreeItem } from '~/layout/panel-layout/ProjectTree/projectTreeLogic'
 import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
+import { isBIVisualizationNode } from '~/queries/schema/node-guards'
 import { BIVisualizationNode } from '~/queries/schema/schema-business-intelligence'
 import { ChartSettings, HogQLFilters, NodeKind, VisualizationNode } from '~/queries/schema/schema-general'
-import { isBIVisualizationNode } from '~/queries/utils'
 import { AccessControlLevel, AccessControlResourceType, ChartDisplayType } from '~/types'
 
 import { validateMetricName } from 'products/data_catalog/frontend/common'
@@ -60,6 +61,7 @@ import {
     parseBIEditorState,
 } from './biEditorTypes'
 import type { BIQueryBuildResult } from './biEditorTypes'
+import type { BIEditorState } from './biEditorTypes'
 import { mergeBITableSettings } from './biMeasureSettings'
 import { applyBIDateRange, mergeBIQuerySource } from './biQueryFilters'
 import { getBIVisualizationSource } from './biQueryResults'
@@ -82,7 +84,8 @@ export interface BIWorksheetHistory {
 
 function normalizeWorksheetForComparison(query: unknown): unknown {
     return query && typeof query === 'object' && isBIVisualizationNode(query)
-        ? JSON.parse(JSON.stringify({ ...query, source: { ...query.source, filters: query.source.filters ?? {} } }))
+        ? // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
+          JSON.parse(JSON.stringify({ ...query, source: { ...query.source, filters: query.source.filters ?? {} } }))
         : query
 }
 
@@ -139,8 +142,8 @@ export interface biSceneLogicActions {
     resetConfig: () => {
         value: true
     } // biEditorLogic
-    restoreState: (state: import('./biEditorTypes').BIEditorState) => {
-        state: import('./biEditorTypes').BIEditorState
+    restoreState: (state: BIEditorState) => {
+        state: BIEditorState
     } // biEditorLogic
     runAfterChange: () => {
         value: true
@@ -437,13 +440,13 @@ export const biSceneLogic: LogicWrapper<biSceneLogicType> = kea<biSceneLogicType
                         return values.insight
                     }
                     const dashboard = Number(router.values.searchParams.dashboard)
+                    const dashboardId =
+                        !asCopy && !values.insight && Number.isInteger(dashboard) && dashboard > 0 ? dashboard : null
                     const payload = {
                         name: asCopy ? `${values.name.trim()} (copy)` : values.name.trim(),
+                        // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                         query: JSON.parse(JSON.stringify(values.worksheet)) as BIVisualizationNodeApi,
                         saved: true,
-                        ...(!asCopy && !values.insight && Number.isInteger(dashboard) && dashboard > 0
-                            ? { dashboards: [dashboard] }
-                            : {}),
                     }
                     const state = { editorView: BIEditorView.BI, config: values.config }
                     const operation = values.insight && !asCopy ? 'update' : 'create'
@@ -451,16 +454,19 @@ export const biSceneLogic: LogicWrapper<biSceneLogicType> = kea<biSceneLogicType
                         values.insight && !asCopy
                             ? await insightsPartialUpdate(String(values.currentTeamId), values.insight.id, payload)
                             : await insightsCreate(String(values.currentTeamId), payload)
+                    if (dashboardId !== null) {
+                        await insightsApi.addNewInsightToDashboards(insight.id, [dashboardId])
+                    }
                     if (asCopy) {
                         cache.agentRefreshAfterSave = false
                         actions.setAgentUpdateState(null)
                     }
-                    captureBIEditorQuerySaved(state, 'insight', operation, !!payload.dashboards?.length)
+                    captureBIEditorQuerySaved(state, 'insight', operation, dashboardId !== null)
                     captureBIWorksheetAction('saved', state.config, { insight_id: insight.id })
                     if (asCopy) {
                         captureBIWorksheetAction('copied', state.config, { insight_id: insight.id })
                     }
-                    if (payload.dashboards?.length) {
+                    if (dashboardId !== null) {
                         captureBIWorksheetAction('added_to_dashboard', state.config, { insight_id: insight.id })
                     }
                     return insight
@@ -789,6 +795,7 @@ export const biSceneLogic: LogicWrapper<biSceneLogicType> = kea<biSceneLogicType
         recordWorksheet: ({ reset }) => {
             if (!cache.restoringHistory) {
                 actions.pushHistory(
+                    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                     JSON.parse(JSON.stringify({ worksheet: values.worksheet, name: values.name })),
                     reset
                 )

@@ -24,10 +24,10 @@ import { useChartCanvas } from './hooks/useChartCanvas'
 import { useChartDraw } from './hooks/useChartDraw'
 import { useChartInteraction } from './hooks/useChartInteraction'
 import { useChartMargins } from './hooks/useChartMargins'
-import { useLatest } from './hooks/useLatest'
-import { useResolvedYFormatter } from './hooks/useResolvedYFormatters'
+import { useChartScales } from './hooks/useChartScales'
 import { useStableResolveValue } from './hooks/useStableResolveValue'
 import { useYAxisMaps } from './hooks/useYAxisMaps'
+import { useHoverSync } from './hover-sync'
 import { useResolvedChartTheme } from './theme'
 import type {
     AreaSelectData,
@@ -43,10 +43,11 @@ import type {
     Series,
     TooltipContext,
 } from './types'
-import { computeYAxisGutters, type Gutter } from './y-axis-gutters'
 
 const DEFAULT_AXIS_COLOR = 'rgba(0, 0, 0, 0.5)'
 const DEFAULT_HOVER_ANIMATION_MS = 150
+// A synced chart draws only the crosshair, with no point highlights.
+const DRAW_NOTHING = (): boolean => true
 // Horizontal charts let category labels use this share of the chart width when it beats the fixed cap.
 const HORIZONTAL_CATEGORY_LABEL_WIDTH_RATIO = 0.3
 
@@ -162,6 +163,7 @@ export function Chart<Meta = unknown>({
         yAxisLabel,
         tooltip: tooltipConfig,
         showCrosshair = false,
+        syncHover = false,
         showTickMarks = false,
         axisOrientation = 'vertical',
         isPercent = false,
@@ -191,6 +193,7 @@ export function Chart<Meta = unknown>({
         pinnable: pinnableTooltip = false,
         resolveClickToNearestSeries = false,
         placement: tooltipPlacement = 'follow-data',
+        showWhenSynced = false,
         ...defaultTooltipOptions
     } = tooltipConfig ?? {}
 
@@ -218,45 +221,32 @@ export function Chart<Meta = unknown>({
         yAxisHidden,
     })
 
-    const { canvasRef, overlayCanvasRef, wrapperRef, dimensions, ctx, overlayCtx } = useChartCanvas({ margins })
-    const containerWidth = dimensions?.width ?? 0
+    const {
+        canvasRef,
+        overlayCanvasRef,
+        wrapperRef,
+        dimensions: canvasDimensions,
+        ctx,
+        overlayCtx,
+    } = useChartCanvas({ margins })
+    const containerWidth = canvasDimensions?.width ?? 0
     useLayoutEffect(() => setChartWidth(containerWidth), [containerWidth])
 
     const coloredSeries = useColoredSeries<Meta>(series, theme)
 
-    const scales = useMemo<ChartScales | null>(() => {
-        if (!dimensions) {
-            return null
-        }
-        return createScalesFn(coloredSeries, labels, dimensions)
-    }, [coloredSeries, labels, dimensions, createScalesFn])
-
-    const resolvedYFormatter = useResolvedYFormatter(scales, yTickFormatter)
-
     // Computed once and shared with AxisLabels and AxisTitles via context so they can't drift.
-    const yGutters = useMemo<Gutter[]>(
-        () =>
-            !scales || hideYAxis || axisOrientation === 'horizontal'
-                ? []
-                : computeYAxisGutters(scales, {
-                      yTicks: scales.yTicks(),
-                      yTickFormatter: resolvedYFormatter,
-                      userYTickFormatter: yTickFormatter,
-                      yAxisFormatters,
-                      titles: yAxisTitles,
-                      hiddenAxes: yAxisHidden,
-                  }),
-        [
-            scales,
-            hideYAxis,
-            axisOrientation,
-            resolvedYFormatter,
-            yTickFormatter,
-            yAxisFormatters,
-            yAxisTitles,
-            yAxisHidden,
-        ]
-    )
+    const { dimensions, scales, yGutters, resolvedYFormatter } = useChartScales({
+        canvasDimensions,
+        series: coloredSeries,
+        labels,
+        createScales: createScalesFn,
+        showYGutters: !hideYAxis && axisOrientation !== 'horizontal',
+        yTickFormatter,
+        yAxisFormatters,
+        yAxisTitles,
+        yAxisHidden,
+        marginsOverride,
+    })
 
     // Mirrors AxisLabels' visible-label computation (same pure helpers, same inputs) so every tick
     // mark sits next to a rendered label. Drawn on canvas rather than as DOM overlays so ticks share
@@ -319,7 +309,7 @@ export function Chart<Meta = unknown>({
         }
     }, [drawStatic, tickMarkCoords, theme])
 
-    const { hoverIndex, hoverPosition, tooltipCtx, dragRect, handlers } = useChartInteraction<Meta>({
+    const { hoverIndex, hoverPosition, tooltipCtx, dragRect, handlers, buildCtxAt } = useChartInteraction<Meta>({
         scales,
         dimensions,
         labels,
@@ -343,10 +333,8 @@ export function Chart<Meta = unknown>({
         resolveHoverIndex,
     })
 
-    // ref keeps composedDrawHover stable across drawHover identity changes
-    const drawHoverRef = useLatest(drawHover)
     const composedDrawHover = useMemo(() => {
-        const withCrosshair = composeDrawHoverWithCrosshair(() => drawHoverRef.current, {
+        const withCrosshair = composeDrawHoverWithCrosshair(drawHover, {
             crosshairColor: theme.crosshairColor,
             crosshairDash: theme.crosshairDashPattern,
             showCrosshair,
@@ -354,14 +342,73 @@ export function Chart<Meta = unknown>({
             labelToCoord,
         })
         return composeDrawHoverWithSelection(withCrosshair)
+    }, [showCrosshair, theme.crosshairColor, theme.crosshairDashPattern, axisOrientation, labelToCoord, drawHover])
+
+    // Inside a <ChartHoverSync>, another chart's hover draws a bare crosshair here while this chart
+    // isn't hovered itself. Its tooltip and point highlights stay on the hovered chart unless
+    // `tooltip.showWhenSynced` asks every chart to read out its own values there.
+    const syncedIndex = useHoverSync(labels, hoverIndex >= 0 ? (labels[hoverIndex] ?? null) : null, syncHover)
+    const showSyncedCrosshair = hoverIndex < 0 && syncedIndex >= 0
+    const syncedCrosshairColor = theme.crosshairColor ?? resolveAxisLineColor(theme) ?? DEFAULT_AXIS_COLOR
+    const syncedCrosshair = useMemo(
+        () => ({
+            crosshairColor: syncedCrosshairColor,
+            crosshairDash: theme.crosshairDashPattern,
+            showCrosshair: true,
+            axisOrientation,
+            labelToCoord,
+        }),
+        [syncedCrosshairColor, theme.crosshairDashPattern, axisOrientation, labelToCoord]
+    )
+    const drawSyncedCrosshair = useMemo(
+        () => composeDrawHoverWithCrosshair(DRAW_NOTHING, syncedCrosshair),
+        [syncedCrosshair]
+    )
+    const drawSyncedHighlights = useMemo(
+        () => composeDrawHoverWithCrosshair(drawHover, syncedCrosshair),
+        [drawHover, syncedCrosshair]
+    )
+
+    const syncedTooltipCtx = useMemo(() => {
+        if (!showSyncedCrosshair || !showWhenSynced || !showTooltip || !dimensions) {
+            return null
+        }
+        const coord = (labelToCoord ?? scales?.x)?.(labels[syncedIndex])
+        if (coord == null) {
+            return null
+        }
+        const { plotLeft, plotTop, plotHeight } = dimensions
+        const mid = plotTop + plotHeight / 2
+        const ctx = buildCtxAt(
+            syncedIndex,
+            axisOrientation === 'horizontal' ? { x: plotLeft, y: coord } : { x: coord, y: mid }
+        )
+        if (!ctx) {
+            return null
+        }
+        // A clamped tooltip from a hidden data point would float over other content. jsdom lacks elementFromPoint.
+        const atPoint = document.elementFromPoint?.(
+            ctx.canvasBounds.left + ctx.position.x,
+            ctx.canvasBounds.top + ctx.position.y
+        )
+        if (atPoint !== undefined && !(atPoint && wrapperRef.current?.contains(atPoint))) {
+            return null
+        }
+        // Without a cursor, bar tooltips read the whole column rather than one segment.
+        return { ...ctx, hoverPosition: null }
     }, [
-        showCrosshair,
-        theme.crosshairColor,
-        theme.crosshairDashPattern,
-        axisOrientation,
+        showSyncedCrosshair,
+        showWhenSynced,
+        showTooltip,
+        dimensions,
         labelToCoord,
-        drawHoverRef.current,
+        scales,
+        labels,
+        syncedIndex,
+        buildCtxAt,
+        axisOrientation,
     ])
+    const drawSynced = syncedTooltipCtx ? drawSyncedHighlights : drawSyncedCrosshair
 
     useChartDraw({
         ctx,
@@ -370,27 +417,26 @@ export function Chart<Meta = unknown>({
         scales,
         series: coloredSeries,
         labels,
-        hoverIndex,
+        hoverIndex: showSyncedCrosshair ? syncedIndex : hoverIndex,
         hoverPosition,
         theme,
         dragRect,
         drawStatic: drawStaticWithTicks,
-        drawHover: composedDrawHover,
+        drawHover: showSyncedCrosshair ? drawSynced : composedDrawHover,
         hoverAnimationMs,
     })
 
-    const ariaLabel = useMemo(() => {
-        const parts = [`Chart with ${countVisibleSeries(coloredSeries)} data series`]
-        const cleanXAxisLabel = normalizeAxisLabel(xAxisLabel)
-        const cleanYAxisLabel = normalizeAxisLabel(yAxisLabel)
-        if (!hideXAxis && cleanXAxisLabel) {
-            parts.push(`X-axis: ${cleanXAxisLabel}`)
-        }
-        if (!hideYAxis && cleanYAxisLabel) {
-            parts.push(`Y-axis: ${cleanYAxisLabel}`)
-        }
-        return parts.join('. ')
-    }, [coloredSeries, hideXAxis, hideYAxis, xAxisLabel, yAxisLabel])
+    const visibleSeriesCount = useMemo(() => countVisibleSeries(coloredSeries), [coloredSeries])
+    const ariaParts = [`Chart with ${visibleSeriesCount} data series`]
+    const cleanXAxisLabel = normalizeAxisLabel(xAxisLabel)
+    const cleanYAxisLabel = normalizeAxisLabel(yAxisLabel)
+    if (!hideXAxis && cleanXAxisLabel) {
+        ariaParts.push(`X-axis: ${cleanXAxisLabel}`)
+    }
+    if (!hideYAxis && cleanYAxisLabel) {
+        ariaParts.push(`Y-axis: ${cleanYAxisLabel}`)
+    }
+    const ariaLabel = ariaParts.join('. ')
 
     const canvasBounds = useCanvasBounds(canvasRef)
 
@@ -398,10 +444,6 @@ export function Chart<Meta = unknown>({
     // falling back to the value resolver when the chart doesn't stack.
     const stablePositionValue = useStableResolveValue(resolvePositionValue ?? resolveValue)
 
-    const axisValue = useMemo(
-        () => ({ orientation: axisOrientation, xTickFormatter, isPercent }),
-        [axisOrientation, xTickFormatter, isPercent]
-    )
     const axisColor = theme.axisColor ?? DEFAULT_AXIS_COLOR
 
     const layoutValue = useMemo<ChartLayoutContextValue | null>(() => {
@@ -416,10 +458,22 @@ export function Chart<Meta = unknown>({
             theme,
             resolvePositionValue: stablePositionValue,
             canvasBounds,
-            axis: axisValue,
+            axis: { orientation: axisOrientation, xTickFormatter, isPercent },
             yGutters,
         }
-    }, [scales, dimensions, labels, coloredSeries, theme, stablePositionValue, canvasBounds, axisValue, yGutters])
+    }, [
+        scales,
+        dimensions,
+        labels,
+        coloredSeries,
+        theme,
+        stablePositionValue,
+        canvasBounds,
+        axisOrientation,
+        xTickFormatter,
+        isPercent,
+        yGutters,
+    ])
 
     const hoverValue = useMemo<ChartHoverContextValue>(() => ({ hoverIndex }), [hoverIndex])
 
@@ -442,6 +496,7 @@ export function Chart<Meta = unknown>({
                     contextMenu={!!onPointContextMenu}
                     ariaLabel={ariaLabel}
                     labelCount={labels.length}
+                    syncedIndex={showSyncedCrosshair ? syncedIndex : undefined}
                     handlers={handlers}
                     showOverlay={!!(dimensions && scales)}
                 >
@@ -469,6 +524,14 @@ export function Chart<Meta = unknown>({
 
                     {tooltipCtx && showTooltip && (
                         <Tooltip context={tooltipCtx} renderTooltip={renderTooltip} placement={tooltipPlacement} />
+                    )}
+                    {!tooltipCtx && syncedTooltipCtx && (
+                        <Tooltip
+                            context={syncedTooltipCtx}
+                            renderTooltip={renderTooltip}
+                            placement={tooltipPlacement}
+                            behind
+                        />
                     )}
                 </ChartShell>
             </ChartHoverContext.Provider>

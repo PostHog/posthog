@@ -11,21 +11,28 @@ import re
 import json
 import time
 import hashlib
+from datetime import timedelta
 from typing import Any
+from urllib.parse import quote
+from uuid import UUID
 
 from django.conf import settings
+from django.utils import timezone
 
 import jwt
 import yaml
 import requests
 import structlog
 
+from posthog.cloud_utils import is_cloud
 from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.settings_fallback import get_many_or_settings
 from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubRateLimitError, github_request
 from posthog.egress.limiter.policies import Priority
 from posthog.models.github_integration_base import GitHubIntegrationError
+
+# nosemgrep: integration-model-through-sdk (an unsaved row for the publisher adapter, never stored)
 from posthog.models.integration import GitHubIntegration, Integration
 
 from ..marketplace.packaging import SPEC_DESCRIPTION_MAX_LENGTH
@@ -34,7 +41,6 @@ from .community_scout_config import validate_shareable_scout_config
 from .skill_services import (
     MAX_SKILL_BODY_BYTES,
     MAX_SKILL_FILE_BYTES,
-    MAX_SKILL_FILE_COUNT,
     RESERVED_SKILL_NAMES,
     SKILL_NAME_PATTERN,
     bundled_skill_name_error,
@@ -49,6 +55,12 @@ logger = structlog.get_logger(__name__)
 _EGRESS_SOURCE = "community_skills"
 
 MAX_SLUG_LENGTH = 64
+# Keep these aligned with PostHog/community-skills scripts/build_registry.py.
+MAX_COMMUNITY_FILE_BYTES = 256 * 1024
+MAX_COMMUNITY_SKILL_BYTES = 1024 * 1024
+# The catalog builder sets no file count. This is the limit the community skills docs publish, so it
+# does not follow MAX_SKILL_FILE_COUNT when the store limit changes.
+MAX_COMMUNITY_SKILL_FILE_COUNT = 200
 # GitHub caps one create-tree request at 7 MB, and commit_files_to_branch inlines every file's
 # content in that single request, so a skill above the cap can only ever fail with a 502. Measured
 # against the escaped form the request actually carries, and held under the cap for the frontmatter,
@@ -77,6 +89,11 @@ SKILLS_DIR = "skills"
 SKILL_TREE_MODE = "040000"
 COMMUNITY_SKILLS_PR_BASE_BRANCH = "main"
 COMMUNITY_SKILLS_BRANCH_PREFIX = "community-skill/"
+# PostHog's own analytics project, where every deployment reports the publish event. Viewing it needs a
+# PostHog login with access to that project, so the link on a public pull request shows nothing to
+# anyone else.
+STAFF_LOOKUP_PROJECT_URL = "https://us.posthog.com/project/2"
+COMMUNITY_PUBLISH_EVENT = "llma skill published to community"
 
 
 class CommunitySkillPublishError(Exception):
@@ -94,6 +111,10 @@ class CommunitySkillPublishValidationError(CommunitySkillPublishError):
     this one is fixed by editing the skill, and republishing it unchanged fails the same way, so the
     endpoint answers it 400 rather than the 502 it answers an unreachable GitHub with.
     """
+
+
+def community_skill_name_taken_message(slug: str) -> str:
+    return f"A community skill named '{slug}' already exists. Rename your skill to publish it as a new one."
 
 
 class _CommunitySkillsPublisher(GitHubIntegration):
@@ -423,23 +444,40 @@ def _encoded_payload_bytes(content: str) -> int:
 
 
 def _validate_entry_caps(*, body: str, files: list[dict[str, str]]) -> None:
-    """Hold a publish to ingest's own per-entry caps, which it measures on the stored bytes.
+    """Validate ingest limits and the catalog builder's smaller content limits.
 
-    These are `community_skill_sync._validate_entry_within_caps`, where breaching one drops the whole
-    entry: the pull request merges and the skill never appears in the catalog. The file count is
-    checked here rather than after rendering so an absurd manifest never gets rendered at all.
+    Ingest checks the store caps; community-skills scripts/build_registry.py also checks bundled
+    files and total embedded content. Check both before creating a public pull request that cannot
+    reach the catalog, and check file count before rendering the manifest.
     """
     if len(body.encode("utf-8")) > MAX_SKILL_BODY_BYTES:
         raise CommunitySkillPublishValidationError(
             f"The skill body must be under {MAX_SKILL_BODY_BYTES // 1_000_000} MB."
         )
-    if len(files) > MAX_SKILL_FILE_COUNT:
-        raise CommunitySkillPublishValidationError(f"A skill can publish at most {MAX_SKILL_FILE_COUNT} files.")
+    if len(files) > MAX_COMMUNITY_SKILL_FILE_COUNT:
+        raise CommunitySkillPublishValidationError(
+            f"A skill can publish at most {MAX_COMMUNITY_SKILL_FILE_COUNT} files."
+        )
+    # The catalog reads SKILL.md with universal newlines, then strips its body and excludes frontmatter.
+    total_bytes = len(body.replace("\r\n", "\n").replace("\r", "\n").strip().encode("utf-8"))
     for file in files:
-        if len(file["content"].encode("utf-8")) > MAX_SKILL_FILE_BYTES:
+        file_bytes = len(file["content"].encode("utf-8"))
+        if file_bytes > MAX_SKILL_FILE_BYTES:
             raise CommunitySkillPublishValidationError(
                 f"'{file['path']}' must be under {MAX_SKILL_FILE_BYTES // 1_000_000} MB."
             )
+        if file_bytes > MAX_COMMUNITY_FILE_BYTES:
+            raise CommunitySkillPublishValidationError(
+                f"'{file['path']}' exceeds the community catalog's {MAX_COMMUNITY_FILE_BYTES // 1024} KiB file limit. "
+                "Reduce the file size before publishing."
+            )
+        total_bytes += file_bytes
+    if total_bytes > MAX_COMMUNITY_SKILL_BYTES:
+        raise CommunitySkillPublishValidationError(
+            f"The skill body and bundled files exceed the community catalog's "
+            f"{MAX_COMMUNITY_SKILL_BYTES // (1024 * 1024)} MiB total limit. "
+            "Reduce their combined size before publishing."
+        )
 
 
 def _validate_publishable_tree_size(rendered: list[RenderedFile]) -> None:
@@ -630,20 +668,74 @@ def get_community_skills_publisher() -> GitHubIntegration | None:
     return _CommunitySkillsPublisher(integration, source=_EGRESS_SOURCE, priority=Priority.CRITICAL)
 
 
-def _community_pr_body(*, name: str, slug: str, author_handle: str) -> str:
+def community_publish_first_party(organization_id: UUID | str) -> bool | None:
+    """Whether a publish comes from a PostHog-owned organization, or None on a self-hosted instance that lists none.
+
+    ``POSTHOG_INTERNAL_ORG_IDS`` is empty by default, so a self-hosted instance answers None rather than
+    marking every one of its own publishes as external. Cloud fails closed instead: a region missing the
+    list marks every publish external, because an unmarked pull request reads as a PostHog-owned one.
+    """
+    if not settings.POSTHOG_INTERNAL_ORG_IDS and not is_cloud():
+        return None
+    return str(organization_id) in settings.POSTHOG_INTERNAL_ORG_IDS
+
+
+def _community_pr_title(*, name: str, first_party: bool | None) -> str:
+    # Marked in the title as well as the body, so the pull request list shows it without opening one.
+    title = f"Add community skill: {name}"
+    return f"[external] {title}" if first_party is False else title
+
+
+def _staff_lookup_url(*, slug: str, branch: str) -> str:
+    # The body is written before the pull request exists, so the query can't filter on its number.
+    # The branch is unique to the publishing team and skill, which is what the number would identify.
+    # Both are validated to a kebab slug and a hex key, so neither can break out of the string literal.
+    # The lower bound keeps the scan off the full event history; a later republish still matches it.
+    since = (timezone.now() - timedelta(days=1)).date().isoformat()
+    query = (
+        "SELECT timestamp, properties.community_pr_number AS pr_number, properties.community_branch AS branch, "
+        "person.properties.email AS person, properties.$groups.project AS project, "
+        "properties.$groups.organization AS organization, properties.first_party AS first_party\n"
+        "FROM events\n"
+        f"WHERE event = '{COMMUNITY_PUBLISH_EVENT}' AND timestamp >= '{since}'\n"
+        f"  AND properties.skill_name = '{slug}' AND properties.community_branch = '{branch}'\n"
+        "ORDER BY timestamp DESC\n"
+        "LIMIT 100"
+    )
+    return f"{STAFF_LOOKUP_PROJECT_URL}/sql?open_query={quote(query, safe='')}"
+
+
+def _community_pr_body(*, name: str, slug: str, author_handle: str, branch: str, first_party: bool | None) -> str:
     # No PostHog user PII here — this PR is public. Attribution is only the GitHub handle the
-    # publisher explicitly provided for public sharing.
+    # publisher explicitly provided for public sharing, and the origin says only whether the
+    # publishing organization is PostHog's own, never which organization it is.
     # The handle is self-reported, so say so: a maintainer must not read it as a verified identity.
     credit = (
         f"Published from the PostHog skills marketplace. The publisher gave @{author_handle} as the author handle"
         if author_handle
         else "Published from the PostHog skills marketplace"
     )
+    if first_party is True:
+        origin = "> [!NOTE]\n> Published from a PostHog-owned project.\n\n"
+    elif first_party is False:
+        origin = "> [!WARNING]\n> External publish: this did not come from a PostHog-owned project.\n\n"
+    else:
+        origin = ""
+    # Self-hosted instances report the event to their own analytics, if anywhere, so the link only
+    # holds on Cloud.
+    staff_lookup = (
+        f"\n\nPostHog staff: [look up who published this]({_staff_lookup_url(slug=slug, branch=branch)}) "
+        "(requires PostHog login)."
+        if is_cloud()
+        else ""
+    )
     return (
+        f"{origin}"
         f"Adds the **{name}** community skill (`skills/{slug}/`).\n\n"
         f"{credit} via the in-product *Publish to community* flow.\n\n"
         "A maintainer should review the instructions for safety before merging; "
         "set `trust_tier` on review. On merge, CI regenerates `registry.json` and PostHog syncs it."
+        f"{staff_lookup}"
     )
 
 
@@ -663,6 +755,7 @@ def publish_skill_to_community(
     metadata: dict[str, Any] | None = None,
     kind: str = CommunitySkillKind.SKILL.value,
     scout_config: dict[str, Any] | None = None,
+    first_party: bool | None = None,
 ) -> dict[str, Any]:
     """Open a PR in PostHog/community-skills adding (or updating) this skill. Returns the PR url/number.
 
@@ -705,8 +798,15 @@ def publish_skill_to_community(
 
     branch = f"{COMMUNITY_SKILLS_BRANCH_PREFIX}{slug}-{publisher_branch_key(publisher_id)}"
     try:
+        _refuse_skill_already_on_base_branch(publisher, slug)
         return _write_branch_and_pull_request(
-            publisher, rendered=rendered, slug=slug, name=name, author_handle=author_handle, branch=branch
+            publisher,
+            rendered=rendered,
+            slug=slug,
+            name=name,
+            author_handle=author_handle,
+            branch=branch,
+            first_party=first_party,
         )
     except (GitHubIntegrationError, GitHubRateLimitError) as err:
         # The client only ever sees this class of failure as "GitHub is unreachable", so the detail
@@ -717,6 +817,17 @@ def publish_skill_to_community(
         ) from err
 
 
+def _refuse_skill_already_on_base_branch(publisher: GitHubIntegration, slug: str) -> None:
+    """Refuse a publish whose skill directory the base branch already holds.
+
+    The catalog table is filled by a periodic sync, so it does not list a skill that merged after the
+    last sync or an entry that sync skipped. The base branch is what the publish commit replaces.
+    """
+    skill_md = f"{SKILLS_DIR}/{slug}/SKILL.md"
+    if publisher.get_file_entry(settings.COMMUNITY_SKILLS_GITHUB_REPO, skill_md, ref=COMMUNITY_SKILLS_PR_BASE_BRANCH):
+        raise CommunitySkillPublishValidationError(community_skill_name_taken_message(slug))
+
+
 def _write_branch_and_pull_request(
     publisher: GitHubIntegration,
     *,
@@ -725,6 +836,7 @@ def _write_branch_and_pull_request(
     name: str,
     author_handle: str,
     branch: str,
+    first_party: bool | None,
 ) -> dict[str, Any]:
     repo = settings.COMMUNITY_SKILLS_GITHUB_REPO
     base = COMMUNITY_SKILLS_PR_BASE_BRANCH
@@ -763,8 +875,10 @@ def _write_branch_and_pull_request(
     try:
         pr_result = publisher.create_pull_request(
             repo,
-            f"Add community skill: {name}",
-            _community_pr_body(name=name, slug=slug, author_handle=author_handle),
+            _community_pr_title(name=name, first_party=first_party),
+            _community_pr_body(
+                name=name, slug=slug, author_handle=author_handle, branch=branch, first_party=first_party
+            ),
             branch,
             base,
         )

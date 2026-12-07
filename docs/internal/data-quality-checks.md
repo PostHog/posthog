@@ -32,6 +32,10 @@ The family scope `warehouse_objects` reaches every warehouse kind. A per-kind sc
 
 The table above applies to the REST routes only. The MCP tools declare `query:read` alone, because a tool's scope list must be met in full and the two subject families are authorized independently; a token with no subject family is refused by the route. A raw HogQL query against `system.information_schema.data_quality_*` needs `query:read` and no other scope. The user's own permissions still apply to each row. A token with `query:read` reads metric checks only if its user has catalog access.
 
+## Run limits
+
+Each caller can send 20 manual run requests a minute and 60 an hour, keyed by personal API key, or by user for other logins. Each project can send 180 an hour across all its callers, so extra keys do not add budget. Both `POST data_quality_checks/{id}/run/` and `POST data_quality_runs/` count toward the same limits. Every request that passes authentication and permission checks counts, including one the endpoint then rejects or that runs no checks, because the throttle runs before the endpoint. A request over the caller's own limit does not count toward the project's, so one caller in a loop cannot use up their teammates' budget. A call over the limit returns HTTP 429 with `Retry-After`. One `data_quality_runs` call counts once however many checks it runs, so to run every check on a subject, start one run with `subject_type` and `subject_uuid`. MCP agents do the same with the `data-quality-run` tool. Runs started by materialization, source sync and schedules are not limited.
+
 ## Question execution foundation
 
 The question execution primitives in `products/data_quality/backend/logic/jev_*.py` are not yet registered as an authorable check type.
@@ -117,6 +121,18 @@ The models overview reports one status for the whole project. It shows the statu
 The panel's text follows the check results. It claims that all data quality checks passed only when every check passed on its last run. A check that was skipped or has never run is not a passed check, so the panel then says that no checks are failing and some have not passed yet. The overview reads one page of checks, so a project that fills that page gets the same text as a project with the data quality tab off: a check on a later page could be failing. A project with no checks is asked to add some. When the data quality tab is not available, the panel speaks about the models alone.
 
 A project that has no models and no saved views gets the first-view text instead of a status claim.
+
+## For you today
+
+Failing checks appear in "For you today" on the homepage as one row.
+The row counts the enabled, failing checks on live subjects that the viewer can see, by the same visibility rules as the check list.
+The viewer needs query access, and a scoped key also needs `query:read`.
+When an error check fails, the row names the error checks and ranks as P2, below a firing insight alert. Its detail adds the number of warn checks.
+When only warn checks fail, the row names them and has a lower score, so it is the first to drop when the list is full.
+A check whose query could not run (`errored`) does not appear.
+The row opens the Data quality tab with the failing filter selected (`/models?tab=data-quality&status=failing`).
+A viewer without warehouse viewer access cannot open that tab, so their row counts only metric checks.
+One metric links to its own Data quality tab, and several metrics link to the catalog's metrics section.
 
 ## Model detail
 

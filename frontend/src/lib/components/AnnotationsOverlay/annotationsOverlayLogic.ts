@@ -1,10 +1,9 @@
-import { MakeLogicType, actions, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import { MakeLogicType, actions, connect, kea, key, listeners, path, props, selectors } from 'kea'
 
 import { isPersonPropertyFilter, parseProperties } from 'lib/components/PropertyFilters/utils'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { Dayjs, dayjs } from 'lib/dayjs'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { groupBy } from 'lib/utils/arrays'
 import { parseDateInTimezone } from 'lib/utils/datetime'
 import { insightLogic } from 'scenes/insights/insightLogic'
 import { insightVizDataLogic } from 'scenes/insights/insightVizDataLogic'
@@ -35,21 +34,13 @@ export interface AnnotationsOverlayLogicProps extends Omit<InsightLogicProps, 'd
     dashboardId: DashboardType['id'] | undefined
     insightNumericId: InsightModel['id'] | 'new'
     dates: string[]
-    ticks: { value: number }[]
     /** Disambiguator for charts that mount more than one overlay against the same insight
      *  (e.g. compare-against-previous renders one layer per period). Without it, both layers
      *  would share the same kea instance and the second mount's `dates`/`ticks` would
      *  overwrite the first. */
     kind?: string
-}
-
-/** Week/month charts bucket annotations by day so distinct dates don't collapse into one badge. */
-export function getGroupingUnit(intervalUnit: IntervalType): IntervalType {
-    return ['week', 'month', 'quarter', 'year'].includes(intervalUnit) ? 'day' : intervalUnit
-}
-
-export function determineAnnotationsDateGroup(date: Dayjs, intervalUnit: IntervalType): string {
-    return date.startOf(getGroupingUnit(intervalUnit)).format('YYYY-MM-DD HH:mm:ssZZ')
+    // Charts without an insight query, like SQL charts, pass the scope in. Unset reads it from the insight.
+    annotationsScope?: AnnotationScope | null
 }
 
 function hasPersonPropertyFiltersOrBreakdown(
@@ -91,25 +82,13 @@ export interface annotationsOverlayLogicValues {
     sourceProjectAnnotationsLoading: boolean // projectAnnotationsLogic
     sourceProjectRawAnnotations: RawAnnotationType[] // projectAnnotationsLogic
     currentProjectTimezone: string // teamLogic
-    activeDate: Dayjs | null
-    annotationBadgeDataIndices: Array<{
-        dataIndex: number
-        date: Dayjs
-        dateKey: string
-    }>
     annotations: AnnotationType[]
     annotationsLoading: boolean
     annotationsOverlayProps: AnnotationsOverlayLogicProps
     dateRange: [Dayjs, Dayjs] | null
-    groupedAnnotations: Record<number | string, DatedAnnotationType[]>
-    groupingUnit: IntervalType
     intervalUnit: IntervalType
-    isDateLocked: boolean
-    isPopoverShown: boolean
     readOnly: boolean
     relevantAnnotations: DatedAnnotationType[]
-    tickDates: Dayjs[]
-    tickPositions: number[]
     timezone: string
 }
 
@@ -124,25 +103,10 @@ export interface annotationsOverlayLogicActions {
         annotationId: RawAnnotationType['id']
     }) => {
         annotationData: AnnotationDataWithoutInsight
-        annotationId: RawAnnotationType[]
+        annotationId: RawAnnotationType['id']
     } // annotationsModel
-    activateDate: (date: Dayjs) => {
-        date: Dayjs
-    }
-    closePopover: () => {
-        value: true
-    }
     createAnnotation: (annotationData: AnnotationDataWithoutInsight) => {
         annotationData: AnnotationDataWithoutInsight
-    }
-    deactivateDate: () => {
-        value: true
-    }
-    lockDate: () => {
-        value: true
-    }
-    unlockDate: () => {
-        value: true
     }
 }
 
@@ -165,13 +129,6 @@ export interface annotationsOverlayLogicMeta {
             arg: InsightSourceProject | undefined
         ) => boolean
         intervalUnit: (interval: IntervalType | null | undefined) => IntervalType
-        groupingUnit: (intervalUnit: IntervalType) => IntervalType
-        tickPositions: (
-            ticks: {
-                value: number
-            }[]
-        ) => number[]
-        tickDates: (timezone: string, arg: string[], tickPositions: number[]) => Dayjs[]
         dateRange: (timezone: string, arg: string[], intervalUnit: IntervalType) => [Dayjs, Dayjs] | null
         relevantAnnotations: (
             annotations: AnnotationType[],
@@ -183,22 +140,9 @@ export interface annotationsOverlayLogicMeta {
             savedInsight: Partial<InsightModel<Node<Record<string, any>>>>,
             properties: PropertyGroupFilter | AnyPropertyFilter[] | null | undefined,
             breakdownFilter: BreakdownFilter | null | undefined,
-            annotationsScope: AnnotationScope | null | undefined
+            annotationsScope: AnnotationScope | null | undefined,
+            arg: AnnotationScope | null | undefined
         ) => DatedAnnotationType[]
-        groupedAnnotations: (
-            relevantAnnotations: DatedAnnotationType[],
-            intervalUnit: IntervalType
-        ) => Record<number | string, DatedAnnotationType[]>
-        annotationBadgeDataIndices: (
-            groupedAnnotations: Record<number | string, DatedAnnotationType[]>,
-            intervalUnit: IntervalType,
-            timezone: string,
-            arg: string[]
-        ) => Array<{
-            dataIndex: number
-            date: Dayjs
-            dateKey: string
-        }>
     }
 }
 
@@ -243,37 +187,6 @@ export const annotationsOverlayLogic = kea<annotationsOverlayLogicType>([
     })),
     actions({
         createAnnotation: (annotationData: AnnotationDataWithoutInsight) => ({ annotationData }),
-        activateDate: (date: Dayjs) => ({ date }),
-        deactivateDate: true,
-        lockDate: true,
-        unlockDate: true,
-        closePopover: true,
-    }),
-    reducers({
-        isPopoverShown: [
-            false,
-            {
-                activateDate: () => true,
-                deactivateDate: () => false,
-                closePopover: () => false,
-            },
-        ],
-        activeDate: [
-            null as Dayjs | null,
-            {
-                activateDate: (_, { date }) => date,
-                deactivateDate: () => null,
-                closePopover: () => null,
-            },
-        ],
-        isDateLocked: [
-            false,
-            {
-                lockDate: () => true,
-                unlockDate: () => false,
-                closePopover: () => false,
-            },
-        ],
     }),
     listeners(({ actions, props, values }) => ({
         createAnnotation: async ({ annotationData }) => {
@@ -330,23 +243,6 @@ export const annotationsOverlayLogic = kea<annotationsOverlayLogicType>([
             ): boolean => (sourceProject ? sourceProjectAnnotationsLoading : currentProjectAnnotationsLoading),
         ],
         intervalUnit: [(s) => [s.interval], (interval: IntervalType | null | undefined) => interval || 'day'],
-        groupingUnit: [
-            (s) => [s.intervalUnit],
-            (intervalUnit: IntervalType): IntervalType => getGroupingUnit(intervalUnit),
-        ],
-        tickPositions: [
-            (_, p) => [p.ticks],
-            (
-                ticks: {
-                    value: number
-                }[]
-            ): number[] => ticks.map(({ value }) => value),
-        ],
-        tickDates: [
-            (s) => [s.timezone, (_, props: AnnotationsOverlayLogicProps) => props.dates, s.tickPositions],
-            (timezone: string, dates: string[], tickPositions: number[]): Dayjs[] =>
-                tickPositions.map((dateIndex) => parseDateInTimezone(dates[dateIndex], timezone)),
-        ],
         dateRange: [
             (s) => [s.timezone, (_, props: AnnotationsOverlayLogicProps) => props.dates, s.intervalUnit],
             (timezone: string, dates: string[], intervalUnit: IntervalType): [Dayjs, Dayjs] | null => {
@@ -370,6 +266,7 @@ export const annotationsOverlayLogic = kea<annotationsOverlayLogicType>([
                 s.properties,
                 s.breakdownFilter,
                 s.annotationsScope,
+                (_, props: AnnotationsOverlayLogicProps) => props.annotationsScope,
             ],
             (
                 annotations: AnnotationType[],
@@ -383,8 +280,10 @@ export const annotationsOverlayLogic = kea<annotationsOverlayLogicType>([
                 >,
                 properties: PropertyGroupFilter | AnyPropertyFilter[] | null | undefined,
                 breakdownFilter: BreakdownFilter | null | undefined,
-                annotationsScope: AnnotationScope | null | undefined
+                insightAnnotationsScope: AnnotationScope | null | undefined,
+                annotationsScopeOverride: AnnotationScope | null | undefined
             ) => {
+                const annotationsScope = annotationsScopeOverride ?? insightAnnotationsScope
                 // This assumes that there are no more annotations in the project than AnnotationsViewSet
                 // pagination class's default_limit of 100. As of June 2023, this is not true on Cloud US,
                 // where 3 projects exceed this limit. To accommodate those, we should always make a request for the
@@ -447,54 +346,6 @@ export const annotationsOverlayLogic = kea<annotationsOverlayLogicType>([
                 }
 
                 return filteredAnnotations as DatedAnnotationType[]
-            },
-        ],
-        groupedAnnotations: [
-            (s) => [s.relevantAnnotations, s.intervalUnit],
-            (relevantAnnotations: DatedAnnotationType[], intervalUnit: IntervalType) => {
-                return groupBy(relevantAnnotations, (annotation) => {
-                    return determineAnnotationsDateGroup(annotation.date_marker, intervalUnit)
-                })
-            },
-        ],
-        /** Fractional data-point indices for annotation badges, e.g. Dec 15 on a monthly chart
-         *  lands at index ~0.48 between the Dec 1 and Jan 1 data points. */
-        annotationBadgeDataIndices: [
-            (s) => [
-                s.groupedAnnotations,
-                s.intervalUnit,
-                s.timezone,
-                (_, props: AnnotationsOverlayLogicProps) => props.dates,
-            ],
-            (
-                groupedAnnotations: Record<number | string, DatedAnnotationType[]>,
-                intervalUnit: IntervalType,
-                timezone: string,
-                dates: string[]
-            ): Array<{ dateKey: string; date: Dayjs; dataIndex: number }> => {
-                if (dates.length === 0) {
-                    return []
-                }
-                // Don't startOf(intervalUnit) here — dayjs uses Sunday-start weeks, which would
-                // drift Monday-aligned dates backward and bias every fractional index by 1/7.
-                const firstDate = parseDateInTimezone(dates[0], timezone)
-                const lastIndex = dates.length - 1
-                return Object.entries(groupedAnnotations)
-                    .map(([dateKey, annotations]) => {
-                        const date = annotations[0].date_marker.startOf(getGroupingUnit(intervalUnit))
-                        const wholeIndex = date.diff(firstDate, intervalUnit)
-                        const intervalStart = firstDate.add(wholeIndex, intervalUnit)
-                        const intervalEnd = intervalStart.add(1, intervalUnit)
-                        const intervalSpanMs = intervalEnd.valueOf() - intervalStart.valueOf()
-                        const fraction =
-                            intervalSpanMs > 0 ? (date.valueOf() - intervalStart.valueOf()) / intervalSpanMs : 0
-                        // Clamp to lastIndex so annotations past the final data point snap onto
-                        // it rather than extrapolating off the canvas.
-                        const dataIndex = Math.min(wholeIndex + fraction, lastIndex)
-                        return { dateKey, date, dataIndex }
-                    })
-                    .filter(({ dataIndex }) => dataIndex >= 0)
-                    .sort((a, b) => a.dataIndex - b.dataIndex)
             },
         ],
     }),

@@ -1,13 +1,3 @@
-"""HogQL assembly of a single PR's lifecycle over the curated query builders.
-
-Embeds the curated ``github_pull_requests`` / ``github_workflow_runs`` builders
-as subqueries (via ``_curated``) — the product runs this privately rather than
-registering a global view. The curated SELECTs already carry the derived columns
-(canonical ``state``, ``is_bot``, repo identity, ``head_sha``), so this layer only
-shapes the rows into the ``PRLifecycle`` contract; no GitHub-isms or domain rules
-live here.
-"""
-
 from datetime import datetime
 
 from posthog.hogql import ast
@@ -23,32 +13,19 @@ from products.engineering_analytics.backend.facade.contracts import (
     RepoRef,
 )
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
-from products.engineering_analytics.backend.logic.queries._pr_header import pr_header_placeholders, pr_header_query
+from products.engineering_analytics.backend.logic.queries._pr_header import read_pr_header
 from products.engineering_analytics.backend.logic.queries._workflow_filters import UNPAGED_SCAN_LIMIT
+from products.engineering_analytics.backend.logic.queries.pr_runs import query_pr_runs
 from products.engineering_analytics.backend.logic.views import issue_events
 
-# The curated subqueries and the repo filter are filled with str.replace (trusted
-# constants), leaving the HogQL {value} placeholders untouched for parse_select.
-_HEADER = pr_header_query(
-    """
-        id, number, title, state, is_draft,
-        created_at, merged_at, closed_at,
-        author_handle, author_avatar_url, is_bot,
-        repo_owner, repo_name, head_sha
-    """
-)
-
-# Newest first, so a PR past the cap loses its oldest rows; the caller restores chronological order.
-_RUNS = f"""
-    SELECT id, workflow_name, status, conclusion, run_started_at, updated_at, ci_engine
-    FROM __RUNS_SOURCE__ AS r
-    WHERE head_sha = {{head_sha}}
-    ORDER BY run_started_at DESC
-    LIMIT {UNPAGED_SCAN_LIMIT}
+_HEADER_COLUMNS = """
+    id, number, title, state, is_draft,
+    created_at, merged_at, closed_at,
+    author_handle, author_avatar_url, is_bot,
+    repo_owner, repo_name
 """
 
-# pr_number alone is the key: a resolved table set is a single repo's, the same repo the
-# PR header was resolved from.
+# pr_number alone is the key, because a resolved table set belongs to the one repo the PR header came from.
 _STATE_EVENTS = f"""
     SELECT event, created_at, actor_login
     FROM __STATE_EVENTS_SOURCE__ AS se
@@ -69,17 +46,7 @@ def query_pr_lifecycle(
     pr_number: int,
     repo_owner: str,
     repo_name: str,
-) -> PRLifecycle | None:
-    placeholders = pr_header_placeholders(pr_number=pr_number, repo_owner=repo_owner, repo_name=repo_name)
-    header_sql = _HEADER.replace("__PR_SOURCE__", curated.pr_source())
-    header = curated.run(
-        header_sql,
-        query_type="engineering_analytics.pr_lifecycle.header",
-        placeholders=placeholders,
-    )
-    if not header.results:
-        return None
-
+) -> PRLifecycle:
     (
         pr_id,
         number,
@@ -94,8 +61,14 @@ def query_pr_lifecycle(
         is_bot,
         owner,
         name,
-        head_sha,
-    ) = header.results[0]
+    ) = read_pr_header(
+        curated,
+        _HEADER_COLUMNS,
+        query_type="engineering_analytics.pr_lifecycle.header",
+        pr_number=pr_number,
+        repo_owner=repo_owner,
+        repo_name=repo_name,
+    )
 
     pull_request = PullRequest(
         id=pr_id,
@@ -125,11 +98,8 @@ def query_pr_lifecycle(
         run_id: int | None = None,
         ci_engine: CIEngine | None = None,
     ) -> None:
-        # Timestamps come from parseDateTimeBestEffort, which yields NULL on a malformed/missing
-        # value, so `at` can be None. Skip those events — a timeline can't place an event with no
-        # time, and `at` is non-nullable on the contract, so building one would raise. Guarding
-        # here keeps a single bad run timestamp from failing the whole PR's lifecycle (and the
-        # sort below never sees a None key).
+        # A malformed or missing source timestamp parses to NULL. The contract requires `at`, so one
+        # such event would otherwise fail the whole lifecycle.
         if at is not None:
             events.append(PRLifecycleEvent(kind=kind, at=at, detail=detail, run_id=run_id, ci_engine=ci_engine))
 
@@ -147,34 +117,23 @@ def query_pr_lifecycle(
             if kind is not None:
                 add(kind, at, detail=actor_login or None)
 
-    runs = (
-        curated.run(
-            _RUNS.replace("__RUNS_SOURCE__", curated.run_source()),
-            query_type="engineering_analytics.pr_lifecycle.runs",
-            placeholders={"head_sha": ast.Constant(value=head_sha)},
+    runs = query_pr_runs(curated=curated, pr_number=pr_number, repo_owner=repo_owner, repo_name=repo_name)
+    for run in reversed(runs):
+        add(
+            PRLifecycleEventKind.CI_STARTED,
+            run.run_started_at,
+            detail=run.workflow_name,
+            run_id=run.id,
+            ci_engine=run.ci_engine,
         )
-        if head_sha
-        else None
-    )
-    if runs is not None:
-        for run_id, workflow_name, status, conclusion, run_started_at, updated_at, ci_engine in reversed(runs.results):
-            run_id = int(run_id) if run_id is not None else None
+        if run.status == "completed":
             add(
-                PRLifecycleEventKind.CI_STARTED,
-                run_started_at,
-                detail=workflow_name,
-                run_id=run_id,
-                ci_engine=CIEngine(ci_engine),
+                PRLifecycleEventKind.CI_FINISHED,
+                run.updated_at,
+                detail=f"{run.workflow_name}: {run.conclusion}" if run.conclusion else run.workflow_name,
+                run_id=run.id,
+                ci_engine=run.ci_engine,
             )
-            if status == "completed":
-                detail = f"{workflow_name}: {conclusion}" if conclusion else workflow_name
-                add(
-                    PRLifecycleEventKind.CI_FINISHED,
-                    updated_at,
-                    detail=detail,
-                    run_id=run_id,
-                    ci_engine=CIEngine(ci_engine),
-                )
 
     if merged_at is not None:
         add(PRLifecycleEventKind.MERGED, merged_at)

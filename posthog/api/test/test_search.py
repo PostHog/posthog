@@ -1,20 +1,25 @@
 import pytest
 from posthog.test.base import APIBaseTest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+
+from parameterized import parameterized
 
 from posthog.api.search import ENTITY_MAP, SEARCHABLE_ENTITIES, class_queryset, search_entities
 from posthog.helpers.full_text_search import build_search_vector, process_query
 from posthog.models import OrganizationMembership, Team, User
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import ObjectIds
+from products.cohorts.backend.facade.api import create_empty_static_cohort
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Node, NodeType
 from products.early_access_features.backend.models import EarlyAccessFeature
 from products.endpoints.backend.facade.models import Endpoint
-from products.event_definitions.backend.models.event_definition import EventDefinition
+from products.event_definitions.backend.models import EventDefinition, PropertyDefinition
+from products.experiments.backend.facade.testing import create_experiment as create_experiment_for_test
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
@@ -223,14 +228,55 @@ class TestSearch(APIBaseTest):
         response = self.client.get("/api/projects/@current/search?q=%21%3A%28%29%5B%5D%26%7C%3C%3E%20str1%20str2")
         self.assertEqual(response.status_code, 200)
 
-    def test_event_definitions(self):
-        EventDefinition.objects.create(name="first event", team=self.team)
-        EventDefinition.objects.create(name="second event", team=self.team)
-        EventDefinition.objects.create(name="third event", team=self.team)
+    @parameterized.expand(
+        [
+            ("prefix", "sec", {"second event"}),
+            ("every word", "first event", {"first event"}),
+            ("some words, as the rank allows", "first event missing", {"first event"}),
+            ("shared word", "event", {"first event", "second event", "third event"}),
+            ("word inside a snake_case name", "view", {"page_view_v2"}),
+            ("dotted capital I folded like the rank", "istanbul", {"İstanbul office"}),
+            ("dotted capital I query", "İstanbul", {"İstanbul office"}),
+            ("mixed case", "SeCoNd", {"second event"}),
+            ("short prefix", "s", {"second event"}),
+            ("no match", "missing", set()),
+        ]
+    )
+    def test_definitions(self, _name: str, query: str, expected: set[str]) -> None:
+        other_team = Team.objects.create(organization=self.organization)
+        for name in ("first event", "second event", "third event", "page_view_v2", "İstanbul office"):
+            project_id = self.team.project_id if name != "second event" else None
+            EventDefinition.objects.create(name=name, team=self.team, project_id=project_id)
+            PropertyDefinition.objects.create(name=name, team=self.team, project_id=project_id)
+            EventDefinition.objects.create(name=name, team=other_team, project_id=other_team.project_id)
+            PropertyDefinition.objects.create(name=name, team=other_team, project_id=other_team.project_id)
 
-        response = self.client.get("/api/projects/@current/search?q=sec&entities=event_definition")
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(
+                "/api/projects/@current/search",
+                {"q": query, "entities": ["property_definition", "event_definition"]},
+            )
 
         self.assertEqual(response.status_code, 200)
+        self.assertEqual({result["extra_fields"]["name"] for result in response.json()["results"]}, expected)
+        for entity_type in ("event_definition", "property_definition"):
+            self.assertEqual(response.json()["counts"][entity_type], len(expected))
+            self.assertEqual(
+                {
+                    result["extra_fields"]["name"]
+                    for result in response.json()["results"]
+                    if result["type"] == entity_type
+                },
+                expected,
+            )
+        definition_sql = next(q["sql"] for q in queries.captured_queries if "UNION" in q["sql"])
+        for table in ("posthog_eventdefinition", "posthog_propertydefinition"):
+            self.assertIn(f'LOWER("{table}"."name")::text LIKE', definition_sql)
+            self.assertNotIn(f'"{table}"."name"::text ILIKE', definition_sql)
+        self.assertLess(
+            definition_sql.index('FROM "posthog_eventdefinition"'),
+            definition_sql.index('FROM "posthog_propertydefinition"'),
+        )
 
     def test_early_access_features(self):
         EarlyAccessFeature.objects.create(name="first feature", team=self.team, stage="beta")
@@ -261,6 +307,59 @@ class TestSearch(APIBaseTest):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["type"], "hog_flow")
         self.assertEqual(results[0]["extra_fields"]["name"], "second workflow")
+
+    @parameterized.expand(
+        [
+            ("own experiment", "experiment", "own", True),
+            ("own experiment with a leading #", "experiment", "#own", True),
+            ("another project's experiment", "experiment", "other_project", False),
+            ("number past the integer primary key range", "experiment", "99999999999", False),
+            ("more digits than Python converts to an int", "experiment", "9" * 5000, False),
+            ("the ID behind more zeros than Python converts", "experiment", "0" * 5000 + "own", True),
+            ("own feature flag", "feature_flag", "own", True),
+            ("own cohort", "cohort", "own", True),
+            ("deleted experiment", "experiment", "deleted", False),
+            ("deleted cohort", "cohort", "deleted", False),
+        ]
+    )
+    def test_entity_found_by_exact_id(self, _name: str, entity: str, query: str, expect_match: bool) -> None:
+        def create_entity(team: Team, key: str) -> int:
+            if entity == "cohort":
+                return create_empty_static_cohort(
+                    team_id=team.id, name="Checkout redesign", description="", created_by_id=self.user.id
+                ).id
+            flag = FeatureFlag.objects.create(team=team, key=key, created_by=self.user)
+            if entity == "feature_flag":
+                return flag.id
+            return create_experiment_for_test(team_id=team.id, feature_flag_id=flag.id, name="Checkout redesign")
+
+        own = create_entity(self.team, "checkout-redesign")
+        other = create_entity(Team.objects.create(organization=self.organization), "other")
+        q = query.replace("own", str(own)).replace("other_project", str(other))
+        if query == "deleted":
+            endpoint = "experiments" if entity == "experiment" else "cohorts"
+            response = self.client.patch(f"/api/projects/@current/{endpoint}/{own}", {"deleted": True})
+            assert response.status_code == 200, response.json()
+            q = str(own)
+
+        response = self.client.get("/api/projects/@current/search", {"q": q, "entities": entity})
+
+        assert response.status_code == 200
+        result_ids = [result["result_id"] for result in response.json()["results"]]
+        assert result_ids == ([str(own)] if expect_match else [])
+
+    def test_id_match_sorts_above_text_matches_that_outrank_it(self) -> None:
+        def create_experiment(name: str, key: str) -> int:
+            flag = FeatureFlag.objects.create(team=self.team, key=key, created_by=self.user)
+            return create_experiment_for_test(team_id=self.team.id, feature_flag_id=flag.id, name=name)
+
+        by_id = create_experiment("Checkout redesign", "checkout-redesign")
+        by_name = create_experiment(f"{by_id}0 {by_id}1 {by_id}2", "prefix-matches")
+
+        response = self.client.get("/api/projects/@current/search", {"q": str(by_id), "entities": "experiment"})
+
+        assert response.status_code == 200
+        assert [result["result_id"] for result in response.json()["results"]] == [str(by_id), str(by_name)]
 
     def test_build_search_vector_requires_search_fields(self):
         with pytest.raises(ValueError, match="search_fields cannot be empty"):
@@ -327,8 +426,14 @@ class TestSearch(APIBaseTest):
         self.assertEqual(qs_key_filter.count(), 1)
         self.assertEqual(next(iter(qs_key_filter))["extra_fields"]["key"], "filter_active1")
 
-    def test_search_query_count_with_and_without_counts(self):
+    @patch(
+        "products.authorization.backend.facade.api.list_objects",
+        return_value=ObjectIds(ids=frozenset(), complete=True, excluded=True),
+    )
+    def test_search_query_count_with_and_without_counts(self, _list_objects):
         mock_view = Mock()
+        mock_view.user_access_control.team = self.team
+        mock_view.user_access_control.user = self.user
         mock_view.user_access_control.filter_queryset_by_access_level = lambda qs: qs
 
         with CaptureQueriesContext(connection) as ctx_with:
@@ -352,8 +457,8 @@ class TestSearch(APIBaseTest):
             )
 
         assert len(ctx_with) - len(ctx_without) >= 13
-        # One query for the unioned entities, one for the workflows merged in through the facade.
-        assert len(ctx_without) == 2
+        # One query for the unioned entities, and one per facade search: actions, dashboards and workflows.
+        assert len(ctx_without) == 4
 
     def test_search_entities_returns_total_count(self):
         for i in range(5):
@@ -474,12 +579,18 @@ class TestSearchAccessLevels(APIBaseTest):
         FeatureFlag.objects.create(key="searchable-a", team=self.team, created_by=self.other_user)
         own = FeatureFlag.objects.create(key="searchable-b", team=self.team, created_by=self.user)
         EventDefinition.objects.create(team=self.team, name="searchable-event")
-        AccessControl.objects.create(team=self.team, resource="feature_flag", resource_id=None, access_level="none")
+        create_workflow_for_test(team_id=self.team.id, name="searchable workflow", created_by_id=self.other_user.pk)
+        own_workflow = create_workflow_for_test(
+            team_id=self.team.id, name="searchable own workflow", created_by_id=self.user.pk
+        )
+        for resource in ("feature_flag", "hog_flow"):
+            AccessControl.objects.create(team=self.team, resource=resource, resource_id=None, access_level="none")
 
         response = self.client.get("/api/projects/@current/search?q=searchable")
 
         assert response.status_code == 200
         assert set(self._levels_by_result_id(response, "feature_flag")) == {str(own.id)}
+        assert self._levels_by_result_id(response, "hog_flow") == {own_workflow.id: "manager"}
         assert set(self._levels_by_result_id(response, "event_definition").values()) == {None}
 
     def test_object_grants_resolve_by_pk_for_short_id_entities(self):

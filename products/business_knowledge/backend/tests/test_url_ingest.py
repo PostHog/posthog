@@ -15,7 +15,7 @@ import ipaddress
 from collections.abc import Iterator
 
 from posthog.test.base import APIBaseTest, BaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.test import SimpleTestCase
 
@@ -38,6 +38,7 @@ from products.business_knowledge.backend.logic import (
     update_url_source,
 )
 from products.business_knowledge.backend.models import (
+    CrawlMode,
     KnowledgeChunk,
     KnowledgeDocument,
     KnowledgeSource,
@@ -501,7 +502,6 @@ class TestRefreshSource(BaseTest):
         assert refresh_source(source_id=source.id, team_id=other_team.id) is None
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestUrlApi(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -514,7 +514,7 @@ class TestUrlApi(APIBaseTest):
         return_value=(True, None),
     )
     def test_create_url_source_api_claims_and_backgrounds(
-        self, _serializer_ssrf: MagicMock, _logic_ssrf: MagicMock, mock_ingest: MagicMock, _ff: MagicMock
+        self, _serializer_ssrf: MagicMock, _logic_ssrf: MagicMock, mock_ingest: MagicMock
     ) -> None:
         # Creation must return immediately in PROCESSING and hand ingestion off
         # to the background — the request never blocks on the fetch.
@@ -544,7 +544,6 @@ class TestUrlApi(APIBaseTest):
         _logic_ssrf: MagicMock,
         _sync_connect: MagicMock,
         mock_ingest: MagicMock,
-        _ff: MagicMock,
     ) -> None:
         # If the background workflow can't start, ingestion must still run inline
         # so the source doesn't hang in PROCESSING.
@@ -558,10 +557,39 @@ class TestUrlApi(APIBaseTest):
         assert mock_ingest.call_args.kwargs["team_id"] == self.team.id
 
     @patch(
+        "products.business_knowledge.backend.logic.execute_refresh_source",
+        side_effect=AssertionError("crawl must not run inside the PATCH request"),
+    )
+    @patch("products.business_knowledge.backend.api.views.sync_connect")
+    def test_crawl_config_edit_hands_recrawl_to_refresh_workflow(
+        self, mock_sync_connect: MagicMock, _inline_refresh: MagicMock
+    ) -> None:
+        start_workflow = AsyncMock()
+        mock_sync_connect.return_value.start_workflow = start_workflow
+        source = KnowledgeSource.objects.unscoped().create(
+            team=self.team,
+            name="Docs",
+            source_type=SourceType.URL,
+            status=SourceStatus.READY,
+            source_url="https://docs.example.com/sitemap.xml",
+            crawl_mode=CrawlMode.SITEMAP,
+            crawl_config={"include_globs": ["/docs/old/*"], "exclude_globs": [], "max_pages": 50, "max_depth": 2},
+        )
+
+        response = self.client.patch(f"{self.url}{source.id}/", {"include_globs": ["/docs/new/*"]}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert response.json()["status"] == "processing"
+        source.refresh_from_db()
+        assert source.crawl_config["include_globs"] == ["/docs/new/*"]
+        assert start_workflow.call_args.args[0] == "business-knowledge-refresh-source"
+        assert start_workflow.call_args.args[1].claim_id == str(source.processing_claim_id)
+
+    @patch(
         "products.business_knowledge.backend.api.serializers.is_url_allowed",
         return_value=(False, "Loopback"),
     )
-    def test_create_url_source_rejects_internal(self, _ssrf: MagicMock, _ff: MagicMock) -> None:
+    def test_create_url_source_rejects_internal(self, _ssrf: MagicMock) -> None:
         response = self.client.post(
             self.url,
             {"name": "Bad", "url": "http://127.0.0.1/admin", "source_type": "url"},
@@ -569,7 +597,7 @@ class TestUrlApi(APIBaseTest):
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
 
-    def test_cross_team_refresh_returns_404(self, _ff: MagicMock) -> None:
+    def test_cross_team_refresh_returns_404(self) -> None:
         from posthog.models.team import Team
 
         other_team = Team.objects.create_with_data(

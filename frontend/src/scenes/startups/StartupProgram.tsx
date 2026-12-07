@@ -33,8 +33,8 @@ import {
 import { pngHoggie } from 'lib/brand/hoggies'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { billingLogic } from 'lib/logic/billing/billingLogic'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
-import { billingLogic } from 'scenes/billing/billingLogic'
 import { billingProductLogic } from 'scenes/billing/billingProductLogic'
 import { paymentEntryLogic } from 'scenes/billing/paymentEntryLogic'
 import { SceneExport } from 'scenes/sceneTypes'
@@ -318,8 +318,10 @@ export function StartupProgram(): JSX.Element {
                                             <IconCheck className="text-success" />
                                         </ItemMedia>
                                         <ItemContent>
-                                            <ItemTitle>$5,000 in Chroma credit</ItemTitle>
-                                            <ItemDescription>Great for building better AI agents</ItemDescription>
+                                            <ItemTitle>$5,000 in Depot credit</ItemTitle>
+                                            <ItemDescription>
+                                                Blazing-fast container builds and remote caching, trusted by us
+                                            </ItemDescription>
                                         </ItemContent>
                                     </Item>
                                     {isYC && (

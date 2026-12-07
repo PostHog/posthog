@@ -5,6 +5,8 @@ import time
 import base64
 import hashlib
 import secrets
+from collections.abc import Mapping
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any, NoReturn
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -22,14 +24,15 @@ from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.instance_settings import get_many_or_instance_settings
 from posthog.credentials_service.settings_fallback import get_many_or_settings
 from posthog.dataclasses import frozen
-from posthog.egress.slack.observability import record_slack_api_response
-from posthog.integrations.contracts import IntegrationRecord
+from posthog.egress.slack.transport import slack_request
+from posthog.integrations.contracts import IntegrationPatch, IntegrationRecord
+from posthog.integrations.secret_reads import UndecryptedIntegrationSecretError
 from posthog.models.user import User
 from posthog.plugins.plugin_server_api import reload_integrations_on_workers
-from posthog.schema_enums import SlackIntegrationScope
-from posthog.scopes import get_oauth_scopes_supported
+from posthog.schema_enums import SlackIntegrationScope, SlackIntegrationScopeInReview
+from posthog.scopes.oauth import OAUTH_SCOPES_SUPPORTED
 
-from . import apple_ads, common, model, refresh_tracking
+from . import apple_ads, common, model, refresh_tracking, row_writes, tiktok_ads
 
 logger = structlog.get_logger(__name__)
 
@@ -84,7 +87,7 @@ _STRIPE_MODE_MISMATCH_MESSAGE = (
 
 
 _CLIENT_CREDENTIALS_REJECTED_MESSAGE = (
-    "PostHog couldn't finish this connection because the provider rejected PostHog's own app credentials. "
+    "This connection failed because of a problem on PostHog's side, and nothing in your account needs to change. "
     "Contact support so we can fix it."
 )
 
@@ -122,6 +125,49 @@ def _is_stripe_mode_mismatch(kind: str, res: requests.Response) -> bool:
         return False
     description = _oauth_error_field(res, "error_description") or ""
     return "authorization code only supports returning" in description
+
+
+# `config` key: how many times Stripe answered a refresh of the stored refresh token with a
+# rejection. Stripe saves the answer to an idempotent request for 24 hours and replays it for the
+# same key, so a key that stays the same also repeats a rejection that has stopped being true.
+STRIPE_REFRESH_KEY_ROUND_CONFIG_KEY = "stripe_refresh_key_round"
+
+
+def _stripe_refresh_key_round(config: Mapping[str, Any] | None) -> int:
+    value = (config or {}).get(STRIPE_REFRESH_KEY_ROUND_CONFIG_KEY)
+    return value if isinstance(value, int) and value > 0 else 0
+
+
+def stripe_refresh_idempotency_key(refresh_token: str, config: Mapping[str, Any] | None) -> str:
+    """The `Idempotency-Key` of a Stripe refresh. It changes only after Stripe rejects the refresh token.
+
+    A retry after a lost response keeps the key, so Stripe replays the response that holds the
+    rolled tokens. Round 0 hashes only the token, which is the key of every earlier refresh.
+    """
+    key_round = _stripe_refresh_key_round(config)
+    seed = refresh_token if key_round == 0 else f"{refresh_token}:{key_round}"
+    return hashlib.sha256(seed.encode()).hexdigest()
+
+
+# Stripe saves the answer under the key only when the request started to run. A 400-class refusal of
+# the refresh itself (for example `invalid_grant`) is such an answer. A 401 or 403 comes before the
+# request runs, so nothing is saved, and a saved success can still replay under the old key. A 5xx
+# can come after the roll, and 409 and 429 are answers that Stripe does not save.
+_STRIPE_SAVED_REJECTION_STATUS_CODES = frozenset({400, 402, 404, 422})
+
+
+def _stripe_rejected_the_refresh(res: requests.Response) -> bool:
+    return res.status_code in _STRIPE_SAVED_REJECTION_STATUS_CODES
+
+
+def _stripe_refresh_log_fields(kind: str, res: requests.Response | None) -> dict[str, Any]:
+    """Stripe's request ID, to look up in Stripe's request logs, and whether Stripe replayed a saved answer."""
+    if kind != "stripe" or res is None:
+        return {}
+    return {
+        "stripe_request_id": res.headers.get("Request-Id"),
+        "stripe_idempotent_replayed": res.headers.get("Idempotent-Replayed") == "true",
+    }
 
 
 def _raise_oauth_validation_error(kind: str, res: requests.Response) -> NoReturn:
@@ -198,10 +244,15 @@ class OauthConfig:
 # StrEnum declared in posthog/schema.py (generated from the SlackIntegrationScope enum in
 # frontend/src/types.ts via `hogli build:schema`), so widening it on either side stays in sync.
 #
-# Every scope here is approved for the public Cloud app, so the same list is requested on every
-# instance. Staging a scope Slack hasn't approved needs a DEV/local-only branch again — see the
-# note by SlackIntegrationScope in frontend/src/types.ts.
+# Every scope here is approved for the public Cloud app, so every instance requests it.
 POSTHOG_SLACK_SCOPE = ",".join(scope.value for scope in SlackIntegrationScope)
+
+
+def posthog_slack_scope() -> str:
+    # See SlackIntegrationScopeInReview in frontend/src/types.ts for why only DEV and local request these.
+    if settings.DEBUG or settings.CLOUD_DEPLOYMENT == "DEV":
+        return ",".join([POSTHOG_SLACK_SCOPE, *(scope.value for scope in SlackIntegrationScopeInReview)])
+    return POSTHOG_SLACK_SCOPE
 
 
 def _apple_ads_acl_accounts(access_token: str) -> list[dict[str, Any]]:
@@ -331,7 +382,7 @@ _POSTHOG_CONNECT_ALLOW_DEV = bool(settings.DEBUG or settings.TEST or settings.E2
 
 POSTHOG_CONNECT_ALLOWED_REGIONS = ("US", "EU", *(("DEV",) if _POSTHOG_CONNECT_ALLOW_DEV else ()))
 
-POSTHOG_CONNECT_DEFAULT_SCOPES = ("task:read", "task:write")
+POSTHOG_CONNECT_DEFAULT_SCOPES = ("task:read", "task:write", "inbox:read", "inbox:write")
 
 POSTHOG_CONNECT_IDENTITY_SCOPES = ("openid", "email")
 
@@ -340,7 +391,7 @@ POSTHOG_CONNECT_IDENTITY_SCOPES = ("openid", "email")
 # hidden, and privileged scopes). The real bound is enforced twice more downstream: the target cell's
 # OAuthApplication.allowed_scopes at consent time, and the target's per-request scope checks. Identity
 # scopes are auto-added and not part of this set.
-POSTHOG_CONNECT_GRANTABLE_SCOPES = frozenset(get_oauth_scopes_supported())
+POSTHOG_CONNECT_GRANTABLE_SCOPES = frozenset(OAUTH_SCOPES_SUPPORTED)
 
 
 @frozen
@@ -428,6 +479,11 @@ OAUTH_CLIENT_CREDENTIAL_KEYS: dict[str, _ClientCredentialKeys] = {
         client_id="HUBSPOT_APP_CLIENT_ID",
         client_secret="HUBSPOT_APP_CLIENT_SECRET",
         not_configured="Hubspot app not configured",
+    ),
+    "google-admob": _ClientCredentialKeys(
+        client_id="GOOGLE_ADMOB_APP_CLIENT_ID",
+        client_secret="GOOGLE_ADMOB_APP_CLIENT_SECRET",
+        not_configured="Google AdMob app not configured",
     ),
     "google-ads": _ClientCredentialKeys(
         client_id="GOOGLE_ADS_APP_CLIENT_ID",
@@ -554,6 +610,7 @@ class OauthIntegration:
         "salesforce",
         "hubspot",
         "apple-ads",
+        "google-admob",
         "google-ads",
         "google-analytics",
         "google-calendar",
@@ -669,7 +726,7 @@ class OauthIntegration:
             return OauthConfig(
                 authorize_url="https://slack.com/oauth/v2/authorize",
                 token_url="https://slack.com/api/oauth.v2.access",
-                scope=POSTHOG_SLACK_SCOPE,
+                scope=posthog_slack_scope(),
                 id_path="team.id",
                 name_path="team.name",
             )
@@ -719,24 +776,41 @@ class OauthIntegration:
                     # NOTE: these scopes are only available on certain hubspot plans and as such are optional.
                     # crm.objects.leads.read is Sales Hub Pro+/Enterprise only — requesting it as a
                     # mandatory scope would fail the whole authorization for portals that lack it.
-                    # The owners/commerce/product scopes are the same story: the data warehouse
-                    # source offers those tables, but the objects only exist on portals with the
-                    # matching hub, so they stay optional and their tables start deselected.
+                    # The owners/commerce/product/forecast/conversation/user/team/marketing scopes are
+                    # the same story: the data warehouse source offers those tables, but the objects only
+                    # exist on portals with the matching hub (or were never granted to existing
+                    # connections), so they stay optional and their tables start deselected.
                     "optional_scope": (
                         "analytics.behavioral_events.send behavioral_events.event_definitions.read_write "
                         "crm.objects.leads.read crm.objects.owners.read crm.objects.line_items.read "
                         "crm.objects.products.read crm.objects.invoices.read crm.objects.orders.read "
-                        "crm.objects.subscriptions.read crm.objects.commercepayments.read"
+                        "crm.objects.subscriptions.read crm.objects.commercepayments.read "
+                        "crm.objects.forecasts.read conversations.read crm.objects.users.read "
+                        "settings.users.teams.read marketing.campaigns.read crm.objects.goals.read "
+                        "crm.objects.marketing_events.read account-info.security.read cms.blogs.blog_posts.read"
                     )
                 },
                 id_path="hub_id",
                 name_path="hub_domain",
             )
-        elif kind == "google-ads":
+        elif kind == "google-admob":
             return OauthConfig(
                 authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
                 # forces the consent screen, otherwise we won't receive a refresh token
                 additional_authorize_params={"access_type": "offline", "prompt": "consent"},
+                token_info_url="https://openidconnect.googleapis.com/v1/userinfo",
+                token_info_config_fields=["sub", "email"],
+                token_url="https://oauth2.googleapis.com/token",
+                scope="https://www.googleapis.com/auth/admob.readonly https://www.googleapis.com/auth/userinfo.email",
+                id_path="sub",
+                name_path="email",
+            )
+        elif kind == "google-ads":
+            return OauthConfig(
+                authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
+                # `consent` forces a refresh token. `select_account` always shows the account chooser,
+                # so a user whose signed-in account can't reach the customer ID can reconnect with the one that can.
+                additional_authorize_params={"access_type": "offline", "prompt": "consent select_account"},
                 token_info_url="https://openidconnect.googleapis.com/v1/userinfo",
                 token_info_config_fields=["sub", "email"],
                 token_url="https://oauth2.googleapis.com/token",
@@ -747,8 +821,9 @@ class OauthIntegration:
         elif kind == "google-analytics":
             return OauthConfig(
                 authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
-                # forces the consent screen, otherwise we won't receive a refresh token
-                additional_authorize_params={"access_type": "offline", "prompt": "consent"},
+                # `consent` forces a refresh token. `select_account` always shows the account chooser,
+                # so a user whose signed-in account can't read the property can reconnect with the one that can.
+                additional_authorize_params={"access_type": "offline", "prompt": "consent select_account"},
                 token_info_url="https://openidconnect.googleapis.com/v1/userinfo",
                 token_info_config_fields=["sub", "email"],
                 token_url="https://oauth2.googleapis.com/token",
@@ -771,7 +846,9 @@ class OauthIntegration:
         elif kind == "google-search-console":
             return OauthConfig(
                 authorize_url="https://accounts.google.com/o/oauth2/v2/auth",
-                additional_authorize_params={"access_type": "offline", "prompt": "consent"},
+                # `consent` forces a refresh token. `select_account` always shows the account chooser,
+                # so a user whose signed-in account owns no property can reconnect with the one that does.
+                additional_authorize_params={"access_type": "offline", "prompt": "consent select_account"},
                 token_info_url="https://openidconnect.googleapis.com/v1/userinfo",
                 token_info_config_fields=["sub", "email"],
                 token_url="https://oauth2.googleapis.com/token",
@@ -835,6 +912,10 @@ class OauthIntegration:
             return OauthConfig(
                 authorize_url="https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
                 token_url="https://login.microsoftonline.com/common/oauth2/v2.0/token",
+                # Without `select_account`, Microsoft silently reuses the login that the browser is signed in
+                # with. A user whose login cannot access an ads account then gets the same error on every
+                # reconnect. Microsoft accepts one prompt value, and still asks for consent when it is needed.
+                additional_authorize_params={"prompt": "select_account"},
                 scope="https://ads.microsoft.com/msads.manage offline_access openid profile",
                 id_path="id",
                 name_path="userPrincipalName",
@@ -1095,7 +1176,7 @@ class OauthIntegration:
     @classmethod
     def integration_from_oauth_response(
         cls, kind: str, team_id: int, created_by: User, params: dict[str, str]
-    ) -> model.Integration:
+    ) -> IntegrationRecord:
         region: str | None = None
         if kind == "posthog":
             # The target region was stashed in state at authorize time; the token exchange must hit
@@ -1172,32 +1253,34 @@ class OauthIntegration:
                 timeout=10,
             )
         else:
-            redirect_uri = OauthIntegration.redirect_uri(kind)
-            res = requests.post(
-                oauth_config.token_url,
-                data={
-                    "client_id": client.client_id,
-                    "client_secret": client.client_secret,
-                    "code": params["code"],
-                    "redirect_uri": redirect_uri,
-                    "grant_type": "authorization_code",
-                    **({"code_verifier": code_verifier} if code_verifier else {}),
-                },
-                timeout=10,
-                # allow_redirects=False so a misconfigured/compromised token endpoint can't 30x us
-                # into resending client_secret + authorization code to another origin.
-                allow_redirects=False,
-            )
-
-        if kind == "slack":
-            record_slack_api_response(
-                res,
-                source="oauth",
-                workspace_id=None,
-                app_id="posthog",
-                method="POST",
-                endpoint="oauth.v2.access",
-            )
+            token_request_data = {
+                "client_id": client.client_id,
+                "client_secret": client.client_secret,
+                "code": params["code"],
+                "redirect_uri": OauthIntegration.redirect_uri(kind),
+                "grant_type": "authorization_code",
+                **({"code_verifier": code_verifier} if code_verifier else {}),
+            }
+            # allow_redirects=False so a misconfigured/compromised token endpoint can't 30x us
+            # into resending client_secret + authorization code to another origin.
+            if kind == "slack":
+                res = slack_request(
+                    "POST",
+                    oauth_config.token_url,
+                    source="oauth",
+                    endpoint="oauth.v2.access",
+                    app_id="posthog",
+                    data=token_request_data,
+                    timeout=10,
+                    allow_redirects=False,
+                )
+            else:
+                res = requests.post(
+                    oauth_config.token_url,
+                    data=token_request_data,
+                    timeout=10,
+                    allow_redirects=False,
+                )
 
         try:
             config: dict = res.json()
@@ -1434,8 +1517,8 @@ class OauthIntegration:
             config["region"] = region
             integration_id = f"{region}:{integration_id}"
             # Persist the resource scopes the target actually granted (obj:action only, dropping the
-            # openid/email identity scopes). The connection proxy uses this to require a caller's own
-            # token to cover these scopes before it will wield the connection's grant.
+            # openid/email identity scopes). The connection proxy sends the target only the scopes that
+            # both this grant and the caller's own token hold.
             config["granted_scopes"] = sorted({s for s in (config.get("scope") or "").split() if ":" in s})
 
         # TikTok can complete OAuth without the user granting any advertiser account, leaving
@@ -1460,6 +1543,7 @@ class OauthIntegration:
             data = config.pop("data", {})
             # Move other data fields to main config for TikTok
             config.update(data)
+            config = tiktok_ads.config_with_string_ids(config)
             # Best-effort: fetch who authorized this, so it isn't listed as a row of advertiser ids.
             try:
                 user_res = requests.get(
@@ -1496,21 +1580,18 @@ class OauthIntegration:
             config["expires_in"] = 3600
 
         config["refreshed_at"] = int(time.time())
+        if kind == "linear":
+            # A token refresh rewrites `refreshed_at` and a reconnect keeps `created_at`, so neither says
+            # when the workspace last authorized the app. See `LinearIntegration.authorized_before_webhooks`.
+            config["authorized_at"] = config["refreshed_at"]
 
-        integration, created = model.Integration.objects.update_or_create(
-            team_id=team_id,
-            kind=kind,
-            integration_id=integration_id,
-            defaults={
-                "config": config,
-                "sensitive_config": sensitive_config,
-                "created_by": created_by,
-            },
+        integration, _ = row_writes.creator_accessor(kind).upsert(
+            team_id,
+            integration_id,
+            config=config,
+            sensitive_config=sensitive_config,
+            created_by_id=created_by.id if created_by else None,
         )
-
-        if integration.errors:
-            integration.errors = ""
-            integration.save()
 
         if kind == "slack":
             # The cached auth verdict in slack_app is per-integration. A
@@ -1525,7 +1606,7 @@ class OauthIntegration:
                     invalidate_slack_integration_auth_state,
                 )
 
-                invalidate_slack_integration_auth_state(integration.id)
+                invalidate_slack_integration_auth_state(integration.team_id, integration.id)
             except Exception:
                 logger.warning(
                     "slack_app_auth_state_invalidation_on_oauth_failed",
@@ -1680,7 +1761,7 @@ class OauthIntegration:
                 oauth_config.token_url,
                 auth=HTTPBasicAuth(client.client_secret, ""),
                 data={"refresh_token": refresh_token, "grant_type": "refresh_token"},
-                headers={"Idempotency-Key": hashlib.sha256(refresh_token.encode()).hexdigest()},
+                headers={"Idempotency-Key": stripe_refresh_idempotency_key(refresh_token, self.integration.config)},
                 timeout=10,
             )
         elif kind == "apple-ads":
@@ -1735,15 +1816,14 @@ class OauthIntegration:
             config = {**config, **config["data"]}
         return config
 
-    def _record_terminal_unreadable_secret(self) -> None:
+    def _terminal_unreadable_secret_patch(self) -> IntegrationPatch:
         logger.error(
             "integration_refresh_secret_unreadable",
-            integration_id=self.integration.pk,
+            integration_id=self.integration.id,
             team_id=self.integration.team_id,
             kind=self.integration.kind,
         )
-        self.integration.errors = common.ERROR_TOKEN_REFRESH_FAILED
-        attempt = refresh_tracking.record_refresh_failure(
+        failure, attempt = refresh_tracking.refresh_failure_patch(
             self.integration, reason=refresh_tracking.REFRESH_FAILURE_REASON_UNREADABLE_SECRET
         )
         refresh_tracking.oauth_refresh_counter.labels(
@@ -1752,13 +1832,31 @@ class OauthIntegration:
             reason=refresh_tracking.REFRESH_FAILURE_REASON_UNREADABLE_SECRET,
             attempt=attempt,
         ).inc()
-        # `sensitive_config` is deliberately excluded: saving it would re-encrypt the ciphertext
-        # this integration already can't read, adding another layer to the stored value.
-        self.integration.save(update_fields=["errors", "config"])
+        # No `sensitive_config` change: writing it would re-encrypt the ciphertext this
+        # integration already can't read, adding another layer to the stored value.
+        return replace(failure, errors=common.ERROR_TOKEN_REFRESH_FAILED)
 
-    def refresh_access_token(self):
+    def refresh_access_token(self) -> IntegrationRecord:
+        """Refresh the access token, store the new tokens and return the stored row.
+
+        The integrations SDK holds a row lock during the refresh. Some providers rotate the refresh
+        token on each refresh, so two workers must not spend it twice: when another worker already
+        stored a newer access token, the row comes back without a refresh. A failed refresh does not
+        raise: the row comes back with `errors` set.
         """
-        Refresh the access token for the integration if necessary
+        original = self.integration
+        fresh = row_writes.oauth_row_accessor(original).refresh_access_token(
+            original.team_id, original.id, stale_access_token=_held_access_token(original)
+        )
+        row_writes.keep_caller_row_current(original, fresh)
+        self.integration = model.integration_model(fresh)
+        return fresh
+
+    def token_refresh_patch(self) -> IntegrationPatch:
+        """Ask the provider for new tokens and return the patch that stores them. Writes nothing.
+
+        The integrations SDK calls this with the row locked, then stores the patch. A failed refresh
+        returns a patch that sets `errors` and the backoff state.
         """
         region = self.integration.config.get("region") if self.integration.kind == "posthog" else None
         oauth_config = self.oauth_config_for_kind(self.integration.kind, region)
@@ -1766,21 +1864,17 @@ class OauthIntegration:
         # never this integration's fault, so it must not leave the integration marked as failed.
         client = self.client_credentials_for_kind(self.integration.kind, region)
 
-        # Clear out previous token refreshing errors, as they'll be re-set below if another error occurs
-        self.integration.errors = ""
-
         res: requests.Response | None = None
         config: dict = {}
         used_fallback = False
         try:
             res = self._post_token_refresh(oauth_config, client)
             config = self._parse_token_refresh_response(res)
-        except model.UndecryptedIntegrationSecretError:
+        except UndecryptedIntegrationSecretError:
             # The stored refresh token can't be read, so there is nothing to refresh with and no
             # later attempt can change that. Go terminal immediately: the sweep stops retrying,
             # and the UI shows the reconnect prompt.
-            self._record_terminal_unreadable_secret()
-            return
+            return self._terminal_unreadable_secret_patch()
         except requests.RequestException as e:
             # A network error (timeout, connection reset) is a failed refresh, not a crash. Without
             # this the Celery sweep task errors out before recording the failure, so the backoff and
@@ -1807,51 +1901,73 @@ class OauthIntegration:
 
         if res is None or res.status_code != 200 or not config.get("access_token"):
             logger.warning(
-                f"Failed to refresh token for {self}", response=res.text if res is not None else "network error"
+                f"Failed to refresh token for {self}",
+                response=res.text if res is not None else "network error",
+                **_stripe_refresh_log_fields(self.integration.kind, res),
             )
-            self.integration.errors = common.ERROR_TOKEN_REFRESH_FAILED
             reason = (
                 refresh_tracking.oauth_refresh_failure_reason(res.status_code, config, kind=self.integration.kind)
                 if res is not None
                 else refresh_tracking.REFRESH_FAILURE_REASON_NETWORK
             )
-            attempt = refresh_tracking.record_refresh_failure(self.integration, reason=reason)
+            failure, attempt = refresh_tracking.refresh_failure_patch(self.integration, reason=reason)
             refresh_tracking.oauth_refresh_counter.labels(
                 kind=self.integration.kind, result="failed", reason=reason, attempt=attempt
             ).inc()
+            if self.integration.kind == "stripe" and res is not None and _stripe_rejected_the_refresh(res):
+                failure = row_writes.merged_patch(failure, self._next_stripe_refresh_key_round_patch())
             # A failed refresh leaves `sensitive_config` untouched, so writing it back only risks
             # harm: `ignore_decrypt_errors` hands back raw ciphertext for a secret that couldn't be
             # decrypted, and saving re-encrypts it, permanently adding a layer to the stored value.
-            self.integration.save(update_fields=["errors", "config"])
-            return
-        else:
-            logger.info(f"Refreshed access token for {self}")
-            refresh_tracking.record_refresh_success(self.integration)
-            refresh_tracking.record_oauth_client_used(self.integration, used_fallback=used_fallback)
-            self.integration.sensitive_config["access_token"] = config["access_token"]
+            return replace(failure, errors=common.ERROR_TOKEN_REFRESH_FAILED)
 
-            # Some providers (e.g. Atlassian/Jira) rotate refresh tokens — each
-            # refresh response includes a new refresh_token and the old one is
-            # invalidated.  Always store the latest one to avoid "invalid refresh
-            # token" errors on subsequent refreshes.
-            if config.get("refresh_token"):
-                self.integration.sensitive_config["refresh_token"] = config["refresh_token"]
+        logger.info(f"Refreshed access token for {self}", **_stripe_refresh_log_fields(self.integration.kind, res))
+        tokens: dict[str, object] = {"access_token": config["access_token"]}
+        # Some providers (e.g. Atlassian/Jira) rotate refresh tokens — each
+        # refresh response includes a new refresh_token and the old one is
+        # invalidated.  Always store the latest one to avoid "invalid refresh
+        # token" errors on subsequent refreshes.
+        if config.get("refresh_token"):
+            tokens["refresh_token"] = config["refresh_token"]
 
-            # Handle case where Salesforce/Stripe doesn't provide expires_in in refresh response
-            expires_in = config.get("expires_in")
-            if not expires_in and self.integration.kind in SALESFORCE_OAUTH_KINDS:
-                expires_in = 3600
-            if not expires_in and self.integration.kind == "stripe":
-                expires_in = 3600
+        # Handle case where Salesforce/Stripe doesn't provide expires_in in refresh response
+        expires_in = config.get("expires_in")
+        if not expires_in and self.integration.kind in SALESFORCE_OAUTH_KINDS:
+            expires_in = 3600
+        if not expires_in and self.integration.kind == "stripe":
+            expires_in = 3600
 
-            self.integration.config["expires_in"] = expires_in
-            self.integration.config["refreshed_at"] = int(time.time())
-            reload_integrations_on_workers(self.integration.team_id, [self.integration.id])
-            refresh_tracking.oauth_refresh_counter.labels(
-                kind=self.integration.kind,
-                result="success_fallback" if used_fallback else "success",
-                reason="",
-                attempt="",
-            ).inc()
+        reload_integrations_on_workers(self.integration.team_id, [self.integration.id])
+        refresh_tracking.oauth_refresh_counter.labels(
+            kind=self.integration.kind,
+            result="success_fallback" if used_fallback else "success",
+            reason="",
+            attempt="",
+        ).inc()
+        return row_writes.merged_patch(
+            refresh_tracking.REFRESH_SUCCESS_PATCH,
+            refresh_tracking.oauth_client_patch(used_fallback=used_fallback),
+            IntegrationPatch(
+                config_patch={"expires_in": expires_in, "refreshed_at": int(time.time())},
+                config_remove=(STRIPE_REFRESH_KEY_ROUND_CONFIG_KEY,),
+                sensitive_config_patch=tokens,
+                errors="",
+            ),
+        )
 
-        self.integration.save()
+    def _next_stripe_refresh_key_round_patch(self) -> IntegrationPatch:
+        current = _stripe_refresh_key_round(self.integration.config)
+        return IntegrationPatch(config_patch={STRIPE_REFRESH_KEY_ROUND_CONFIG_KEY: current + 1})
+
+
+def _held_access_token(record: IntegrationRecord) -> str:
+    """The access token that the caller holds, so the SDK refreshes only while the row still stores it.
+
+    An empty string stands for no token.
+    """
+    try:
+        token = record.access_token
+    except UndecryptedIntegrationSecretError:
+        # The stored value compares as it is, so a refresh can still replace an unreadable token.
+        token = record.sensitive_config.get("access_token")
+    return token or ""

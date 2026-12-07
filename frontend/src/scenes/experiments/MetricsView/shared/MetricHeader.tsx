@@ -3,7 +3,7 @@ import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
 import { IconCopy, IconEllipsis, IconPencil, IconSort, IconStack, IconTarget, IconTrash } from '@posthog/icons'
-import { LemonButton, LemonDialog, LemonDropdown, LemonMenu, LemonTag, Tooltip } from '@posthog/lemon-ui'
+import { LemonButton, LemonDialog, LemonDropdown, LemonMenu, LemonMenuItem, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
 import { TaxonomicFilter } from 'lib/components/TaxonomicFilter/TaxonomicFilter'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
@@ -11,18 +11,18 @@ import { Spinner } from 'lib/lemon-ui/Spinner'
 import { experimentLogic, getSectionMetricUuids } from 'scenes/experiments/experimentLogic'
 import { experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
 import { isMetricThresholdCueVisible } from 'scenes/experiments/ExperimentMetricThreshold'
-import {
-    EXPOSURE_DEFAULT_EVENT,
-    getActivationConfig,
-    getExposureEventAndProperty,
-    resolvedExposureEvent,
-} from 'scenes/experiments/exposureContract'
 import { urls } from 'scenes/urls'
 
 import type { Breakdown, EventsNode, ExperimentMetric } from '~/queries/schema/schema-general'
 import { NodeKind } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
 
+import {
+    EXPOSURE_DEFAULT_EVENT,
+    getActivationConfig,
+    getExposureEventAndProperty,
+    resolvedExposureEvent,
+} from 'products/experiments/frontend/exposureContract'
 import {
     METRIC_CONTEXTS,
     experimentMetricModalLogic,
@@ -91,6 +91,11 @@ const AddBreakdownMenuItem = ({
         </LemonDropdown>
     )
 }
+
+const getBreakdownMenuItem = (experiment: Experiment, onChange: (breakdown: Breakdown) => void): LemonMenuItem => ({
+    label: () => <AddBreakdownMenuItem experiment={experiment} onChange={onChange} />,
+    custom: true,
+})
 
 export const MetricHeader = ({
     dragHandle,
@@ -266,18 +271,11 @@ export const MetricHeader = ({
                                     [
                                         {
                                             items: [
-                                                canAddBreakdown && {
-                                                    label: () => (
-                                                        <AddBreakdownMenuItem
-                                                            experiment={experiment}
-                                                            onChange={(breakdown) => {
-                                                                onBreakdownChange(breakdown)
-                                                                closeMenu()
-                                                            }}
-                                                        />
-                                                    ),
-                                                    custom: true,
-                                                },
+                                                canAddBreakdown &&
+                                                    getBreakdownMenuItem(experiment, (breakdown) => {
+                                                        onBreakdownChange(breakdown)
+                                                        closeMenu()
+                                                    }),
                                                 {
                                                     label: 'Duplicate',
                                                     icon: <IconCopy />,

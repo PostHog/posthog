@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Verifies capture-ai -> Kafka -> combined ingestion's AI consumer (blob offload) -> ClickHouse ai_events,
+# Verifies capture-ai -> Kafka -> the AI ingestion process (blob offload) -> ClickHouse ai_events,
 # once through the v0 batch endpoint SDKs use and once through the v1 endpoint Django's internal capture uses.
+# Under hogli the AI ingestion process runs only for an intent with the ai_event_ingestion capability, such as llm_analytics.
 set -euo pipefail
 
 PROXY="${PROXY:-http://localhost:8010}"
 API_KEY="${API_KEY:?set API_KEY to a project api_token}"
 
-# Must stay over AI_BLOB_OFFLOAD_MIN_BASE64_LENGTH (20480) or ingestion leaves the image inline.
+# Must stay over AI_BLOB_OFFLOAD_MIN_BASE64_LENGTH (20000) or ingestion leaves the image inline.
 BLOB="$(head -c 18750 /dev/urandom | base64 | tr -d '\n' | head -c 25000)"
 CID="$(docker ps -q -f name=clickhouse | head -1)"
 

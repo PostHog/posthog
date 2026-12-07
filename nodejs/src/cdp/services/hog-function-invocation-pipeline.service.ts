@@ -1,6 +1,7 @@
 import { instrumentFn, instrumented } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
 import { captureException } from '~/common/utils/posthog'
+import { settleAll } from '~/common/utils/settle-all'
 
 import { RedisV2 } from '../../common/redis/redis-v2'
 import { KeyedRateLimitRequest, KeyedRateLimiterService } from '../../common/services/keyed-rate-limiter.service'
@@ -24,6 +25,7 @@ import { HogFunctionManagerService } from './managers/hog-function-manager.servi
 import { HogFunctionMonitoringService } from './monitoring/hog-function-monitoring.service'
 import { HogMaskerService } from './monitoring/hog-masker.service'
 import { HogWatcherService, HogWatcherState, sameWatcherStates } from './monitoring/hog-watcher.service'
+import { OrganizationAdmission } from './organization-admission'
 import { CdpUsageReporterService } from './usage/cdp-usage-reporter.service'
 
 export interface HogFunctionInvocationPipelineConfig {
@@ -46,6 +48,12 @@ export interface HogFunctionInvocationPipelineDeps {
     valkeyShadow: CdpValkeyShadowPools
     /** Absent for consumers that have no dead-letter topic; their build failures stay metrics-only. */
     deadLetterService?: InvocationFailureSink
+    organizationAdmission: OrganizationAdmission
+}
+
+// The one rule for billing and the destinations quota, so an unbilled invocation (an alert notification) is never quota-dropped.
+function isBilledHogFunction(hogFunction: HogFunctionType): boolean {
+    return hogFunction.type === 'destination'
 }
 
 export interface BuildHogFunctionInvocationsOptions {
@@ -97,6 +105,11 @@ export class HogFunctionInvocationPipeline {
         invocations: CyclotronJobInvocationHogFunction[]
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
+        this.deps.organizationAdmission.count(
+            invocationGlobals,
+            (globals) => globals.project.id,
+            'hog_function_trigger'
+        )
         const teamsToLoad = [...new Set(invocationGlobals.map((x) => x.project.id))]
         const hogFunctionsByTeam = await this.deps.hogFunctionManager.getHogFunctionsForTeams(
             teamsToLoad,
@@ -105,7 +118,7 @@ export class HogFunctionInvocationPipeline {
         )
 
         const possibleInvocations = (
-            await Promise.all(
+            await settleAll(
                 invocationGlobals.map(async (globals) => {
                     const teamHogFunctions = opts.invocationFilterFn
                         ? hogFunctionsByTeam[globals.project.id].filter((fn) => opts.invocationFilterFn!(fn, globals))
@@ -115,7 +128,8 @@ export class HogFunctionInvocationPipeline {
                         const { invocations, metrics, logs, buildFailures } = await buildHogFunctionInvocations(
                             this.deps.hogInputsService,
                             teamHogFunctions,
-                            globals
+                            globals,
+                            { markInputsRebuildable: true }
                         )
 
                         this.deps.hogFunctionMonitoringService.queueAppMetrics(metrics, 'hog_function')
@@ -185,10 +199,12 @@ export class HogFunctionInvocationPipeline {
                     logger.error('🔴', 'Error checking rate limit for hog function', { err: e })
                 }
 
-                const isQuotaLimited = await shouldBlockInvocationDueToQuota(item, {
-                    quotaLimiting: this.deps.quotaLimiting,
-                    hogFunctionMonitoringService: this.deps.hogFunctionMonitoringService,
-                })
+                const isQuotaLimited =
+                    isBilledHogFunction(item.hogFunction) &&
+                    (await shouldBlockInvocationDueToQuota(item, {
+                        quotaLimiting: this.deps.quotaLimiting,
+                        hogFunctionMonitoringService: this.deps.hogFunctionMonitoringService,
+                    }))
 
                 if (isQuotaLimited) {
                     return
@@ -260,7 +276,7 @@ export class HogFunctionInvocationPipeline {
             })
 
             // Bill once per triggering event, not per destination
-            if (item.hogFunction.type === 'destination') {
+            if (isBilledHogFunction(item.hogFunction)) {
                 const eventUuid = item.state?.globals?.event?.uuid
                 if (eventUuid && !billedEventUuids.has(eventUuid)) {
                     billedEventUuids.add(eventUuid)

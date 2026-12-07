@@ -1,3 +1,7 @@
+import { accessLevelSatisfied, toAccessControlLevel } from 'lib/utils/accessControlUtils'
+
+import { AccessControlLevel, AccessControlResourceType } from '~/types'
+
 import type { LLMProviderKey } from '../settings/llmProviderKeysLogic'
 import type { EvaluationConfig, EvaluationOutputType, EvaluationType, LLMJudgeEvaluation } from './types'
 
@@ -16,6 +20,21 @@ export function evaluationSupportsReportHistory(
     evaluation: Pick<EvaluationConfig, 'output_type' | 'target'> | null | undefined
 ): boolean {
     return !!evaluation && (REPORTABLE_OUTPUT_TYPES_BY_TARGET[evaluation.target]?.has(evaluation.output_type) ?? false)
+}
+
+/** Why someone can't generate a report for an evaluation they can only view, or undefined when they can. */
+export function reportGenerateAccessReason(
+    evaluation: Pick<EvaluationConfig, 'user_access_level'>
+): string | undefined {
+    const level = evaluation.user_access_level
+    return level &&
+        !accessLevelSatisfied(
+            AccessControlResourceType.Evaluation,
+            toAccessControlLevel(level),
+            AccessControlLevel.Editor
+        )
+        ? 'You need edit access to this evaluation to generate reports.'
+        : undefined
 }
 
 export function evaluationSupportsReports(
@@ -92,8 +111,4 @@ export function evaluationCanResolveModel(
 
 export function evaluationTypeDefaultsToBooleanOutput(evaluationType: EvaluationType | null | undefined): boolean {
     return evaluationType === 'llm_judge' || evaluationType === 'hog'
-}
-
-export function evaluationTypeHasEditableCriteria(evaluationType: EvaluationType | null | undefined): boolean {
-    return evaluationTypeDefaultsToBooleanOutput(evaluationType)
 }

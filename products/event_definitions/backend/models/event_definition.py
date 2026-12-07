@@ -20,8 +20,7 @@ class EventDefinition(Taggable, UUIDTModel):
     team = models.ForeignKey(
         "posthog.Team",
         on_delete=models.CASCADE,
-        related_name="event_definitions",
-        related_query_name="team",
+        related_name="+",
     )
     # No automatic index: the named Meta index on `project` covers project_id.
     project = models.ForeignKey(
@@ -48,6 +47,11 @@ class EventDefinition(Taggable, UUIDTModel):
     # DB column kept as `promoted_property` to avoid a Postgres column rename.
     primary_property = models.CharField(max_length=400, null=True, blank=True, db_column="promoted_property")
 
+    # Set when the event's ingestion is stopped. A periodic task deletes the definition after this time.
+    scheduled_deletion_at = models.DateTimeField(null=True, blank=True)
+    # When the event's ingestion was stopped. The periodic task gives up 7 days after this.
+    ingestion_stopped_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         db_table = "posthog_eventdefinition"
         indexes = [
@@ -64,6 +68,11 @@ class EventDefinition(Taggable, UUIDTModel):
                 condition=models.Q(enforcement_mode="reject"),
             ),
             models.Index(fields=["team_id", "name"], name="posthog_eventdef_team_name_idx"),
+            models.Index(
+                fields=["scheduled_deletion_at"],
+                name="posthog_eventdef_sched_del_idx",
+                condition=models.Q(scheduled_deletion_at__isnull=False),
+            ),
         ]
         constraints = [
             UniqueConstraintByExpression(

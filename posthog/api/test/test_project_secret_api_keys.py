@@ -1,10 +1,18 @@
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.core.signing import TimestampSigner
+
+from loginas import settings as loginas_settings
 from parameterized import parameterized
 
-from posthog.api.project_secret_api_key import MAX_PROJECT_SECRET_API_KEYS_PER_TEAM
-from posthog.models import Organization, OrganizationMembership, Team
+from posthog.api.project_secret_api_key import (
+    ID_JAG_CANNOT_ISSUE_KEYS,
+    IMPERSONATION_CANNOT_ISSUE_KEYS,
+    MAX_PROJECT_SECRET_API_KEYS_PER_TEAM,
+)
+from posthog.constants import AvailableFeature
+from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.models.utils import (
@@ -13,6 +21,9 @@ from posthog.models.utils import (
     generate_random_token_secret,
     hash_key_value,
 )
+from posthog.test.id_jag import id_jag_access_token
+
+from products.access_control.backend.models.access_control import AccessControl
 
 
 class TestProjectSecretAPIKeysAPIMember(APIBaseTest):
@@ -58,6 +69,85 @@ class TestProjectSecretAPIKeysAPIMember(APIBaseTest):
         response = self.client.get(f"/api/projects/{self.team.id}/project_secret_api_keys")
         assert response.status_code == 200
 
+    def _become_project_admin(self, access: str | None, resource: str = "business_knowledge") -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            access_level="admin",
+            organization_member=self.organization_membership,
+        )
+        if access is not None:
+            AccessControl.objects.create(
+                team=self.team,
+                resource=resource,
+                access_level=access,
+                organization_member=self.organization_membership,
+            )
+
+    @parameterized.expand([("default_access", None, 201), ("viewer", "viewer", 201), ("no_access", "none", 403)])
+    def test_create_business_knowledge_read_scope_needs_business_knowledge_access(
+        self, _name, business_knowledge_access, expected_status
+    ):
+        self._become_project_admin(business_knowledge_access)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/project_secret_api_keys",
+            {"label": "agent key", "scopes": ["business_knowledge:read"]},
+        )
+
+        assert response.status_code == expected_status, response.json()
+
+    def test_roll_business_knowledge_read_key_needs_business_knowledge_access(self):
+        self._become_project_admin("none")
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="agent key", secure_value="sha256$agent", scopes=["business_knowledge:read"]
+        )
+
+        response = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}/roll")
+
+        assert response.status_code == 403, response.json()
+        key.refresh_from_db()
+        assert key.secure_value == "sha256$agent"
+
+    @parameterized.expand(
+        [
+            ("dataset:read", "llm_analytics", "none", False),
+            ("dataset:write", "llm_analytics", "viewer", False),
+            ("llm_analytics:write", "llm_analytics", "viewer", False),
+            ("evaluation:read", "evaluation", "none", False),
+            ("evaluation:write", "evaluation", "viewer", False),
+            ("llm_analytics:read", "llm_analytics", "viewer", True),
+            ("evaluation:write", "evaluation", "editor", True),
+        ]
+    )
+    def test_observability_grants_and_rotation_require_resource_access(self, scope, resource, access, allowed):
+        self._become_project_admin(access, resource)
+        url = f"/api/projects/{self.team.id}/project_secret_api_keys/"
+        create = self.client.post(url, {"label": "New key", "scopes": [scope]})
+        assert create.status_code == (201 if allowed else 403), create.data
+
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="Existing key", scopes=["endpoint:read"], secure_value="original"
+        )
+        key_url = f"{url}{key.id}/"
+        update = self.client.patch(key_url, {"scopes": [scope]})
+        assert update.status_code == (200 if allowed else 403), update.data
+        key.refresh_from_db()
+        if not allowed:
+            assert key.scopes == ["endpoint:read"]
+            key.scopes = [scope]
+            key.save(update_fields=["scopes"])
+        roll = self.client.post(f"{key_url}roll/")
+        assert roll.status_code == (200 if allowed else 403), roll.data
+        key.refresh_from_db()
+        assert (key.secure_value != "original") == allowed
+
 
 class TestProjectSecretAPIKeysAPI(APIBaseTest):
     def setUp(self):
@@ -65,10 +155,66 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-    def test_create_project_secret_api_key(self):
+    @parameterized.expand([("id_jag", ID_JAG_CANNOT_ISSUE_KEYS), ("impersonation", IMPERSONATION_CANNOT_ISSUE_KEYS)])
+    def test_caller_can_list_keys_but_not_create_or_roll_one(self, caller: str, refusal: str):
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read"]
+        )
+        if caller == "id_jag":
+            token = id_jag_access_token(self.user, self.organization, "project:read project:write endpoint:read")
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        else:
+            staff = User.objects.create(email="staff@example.com", is_staff=True)
+            session = self.client.session
+            session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+            session.save()
+
+        listed = self.client.get(f"/api/projects/{self.team.id}/project_secret_api_keys")
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/project_secret_api_keys",
+            {"label": "from id-jag", "scopes": ["endpoint:read"]},
+        )
+        rolled = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}/roll")
+
+        assert listed.status_code == 200, listed.content
+        assert [row["id"] for row in listed.json()["results"]] == [key.id]
+        for refused in (created, rolled):
+            assert refused.status_code == 403, refused.content
+            assert refused.json()["detail"] == refusal
+        assert list(ProjectSecretAPIKey.objects.filter(team=self.team).values_list("secure_value", flat=True)) == [
+            "sha256$existing"
+        ]
+
+    @parameterized.expand(
+        [
+            ("rename", {"label": "renamed", "scopes": ["endpoint:read", "person:write"]}, 200),
+            ("narrow", {"scopes": ["endpoint:read"]}, 200),
+            ("widen", {"scopes": ["endpoint:read", "person:write", "feature_flag:read"]}, 403),
+        ]
+    )
+    def test_impersonated_session_can_edit_a_key_without_widening_it(
+        self, _name: str, payload: dict, expected_status: int
+    ):
+        key = ProjectSecretAPIKey.objects.create(
+            team=self.team, label="existing", secure_value="sha256$existing", scopes=["endpoint:read", "person:write"]
+        )
+        staff = User.objects.create(email="staff@example.com", is_staff=True)
+        session = self.client.session
+        session[loginas_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+        session.save()
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/project_secret_api_keys/{key.id}", payload)
+
+        assert response.status_code == expected_status, response.content
+        key.refresh_from_db()
+        assert key.scopes == (payload["scopes"] if expected_status == 200 else ["endpoint:read", "person:write"])
+
+    @parameterized.expand([("endpoint:read",), ("person:write",)])
+    def test_create_project_secret_api_key(self, scope: str):
         label = "the key to rule them all"
         response = self.client.post(
-            f"/api/projects/{self.team.id}/project_secret_api_keys", {"label": label, "scopes": ["endpoint:read"]}
+            f"/api/projects/{self.team.id}/project_secret_api_keys", {"label": label, "scopes": [scope]}
         )
         assert response.status_code == 201
         data = response.json()
@@ -76,7 +222,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         key = ProjectSecretAPIKey.objects.get(id=data["id"])
         assert data["id"] == key.id
         assert data["label"] == label
-        assert data["scopes"] == ["endpoint:read"]
+        assert data["scopes"] == [scope]
         assert data["last_rolled_at"] is None
         assert data["last_used_at"] is None
         assert data["value"].startswith("phs_")
@@ -447,6 +593,8 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         assert context["project_name"] == self.team.name
         assert context["scopes"] == ["endpoint:read"]
         assert context["created_by_email"] == self.user.email
+        assert context["ai_credential"] == response.json()["ai_credential"]
+        assert context["previous_ai_credential"] is None
 
     def test_activity_log_on_update(self):
         from posthog.models.activity_logging.activity_log import ActivityLog
@@ -479,8 +627,9 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
             {"label": "roll me", "scopes": ["endpoint:read"]},
         )
         key_id = response.json()["id"]
+        credential_before_roll = response.json()["ai_credential"]
 
-        self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{key_id}/roll")
+        roll_response = self.client.post(f"/api/projects/{self.team.id}/project_secret_api_keys/{key_id}/roll")
 
         logs = ActivityLog.objects.filter(scope="ProjectSecretAPIKey", item_id=str(key_id), activity="updated")
         assert len(logs) == 1
@@ -495,6 +644,11 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         assert changes["mask_value"]["after"].startswith("phs_...")
         assert changes["last_rolled_at"]["before"] is None
         assert changes["last_rolled_at"]["after"] is not None
+
+        context = logs[0].detail["context"]
+        assert context["previous_ai_credential"] == credential_before_roll
+        assert context["ai_credential"] == roll_response.json()["ai_credential"]
+        assert context["ai_credential"] != credential_before_roll
 
     def test_activity_log_on_delete(self):
         from posthog.models.activity_logging.activity_log import ActivityLog
@@ -512,6 +666,7 @@ class TestProjectSecretAPIKeysAPI(APIBaseTest):
         assert logs[0].detail is not None
         assert logs[0].detail["name"] == "delete me"
         assert logs[0].team_id == self.team.id
+        assert logs[0].detail["context"]["ai_credential"] == response.json()["ai_credential"]
 
 
 class TestProjectSecretAPIKeysViaPersonalAPIKey(APIBaseTest):
@@ -642,6 +797,8 @@ class TestProjectSecretAPIKeysViaPersonalAPIKey(APIBaseTest):
                 ["account:read", "loop:write"],
             ),
             ("holds_scope", ["project:write", "endpoint:read"], ["endpoint:read"], []),
+            ("grants_ai_observability", ["project:write", "llm_analytics:write"], ["llm_analytics:read"], []),
+            ("lacks_ai_observability", ["project:write"], ["llm_analytics:write"], ["llm_analytics:write"]),
             ("write_covers_read", ["project:write", "feature_flag:write"], ["feature_flag:read"], []),
             ("wildcard", ["*"], ["account:read", "loop:write"], []),
         ]

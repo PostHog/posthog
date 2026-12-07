@@ -1,10 +1,10 @@
 import { getCalendars, getLocales } from 'expo-localization'
-import { useRouter } from 'expo-router'
+import { useLocalSearchParams, useRouter } from 'expo-router'
 import { type ReactElement, useState } from 'react'
 import { ActivityIndicator, Linking, ScrollView, Text, View } from 'react-native'
 
 import { useDemoMode } from '@/demo/demoMode'
-import { currentDefaultPageHref, defaultPageHref, settleDefaultPage } from '@/features/settings/defaultPageStore'
+import { currentDefaultPageHref } from '@/features/settings/defaultPageStore'
 import { track } from '@/lib/analytics'
 import { toError } from '@/lib/errors'
 import { openLegalLink, PRIVACY_POLICY_URL, TERMS_URL } from '@/lib/legalLinks'
@@ -31,12 +31,20 @@ import {
 } from './regions'
 import { SignInField } from './SignInField'
 import { signInFailureReason } from './signInErrors'
+import { signInReturnParam } from './signInReturn'
 
 export function SignInScreen(): ReactElement {
     const colors = useColors()
     const styles = useStyles()
     const router = useRouter()
+    const returnTo = signInReturnParam(useLocalSearchParams<{ next?: string }>().next)
     const insets = useScreenInsets()
+    const [viewportHeight, setViewportHeight] = useState(0)
+    const [mainHeight, setMainHeight] = useState(0)
+    const [legalHeight, setLegalHeight] = useState(0)
+    const bottomPadding = bottomOffset(insets, 38)
+    const freeHeight = viewportHeight - insets.top - bottomPadding - mainHeight
+    const topPadding = Math.max(24, Math.min(freeHeight / 2, freeHeight - legalHeight))
     const signIn = useAuthStore((state) => state.signIn)
     const signedOutReason = useAuthStore((state) => state.signedOutReason)
     const setDemo = useDemoMode((state) => state.setEnabled)
@@ -75,7 +83,7 @@ export function SignInScreen(): ReactElement {
                 track('mobile_demo_ended', { from: 'sign_in' })
             }
             setDemo(false)
-            router.replace(defaultPageHref(settleDefaultPage()))
+            router.replace(returnTo ?? currentDefaultPageHref())
         } catch (caught) {
             // Retrying cannot help when this platform has no OAuth sign-in.
             const retryable = !(caught instanceof OAuthError && caught.kind === 'unsupported')
@@ -119,13 +127,14 @@ export function SignInScreen(): ReactElement {
             style={styles.screen}
             contentContainerStyle={[
                 styles.content,
-                { paddingTop: insets.top, paddingBottom: bottomOffset(insets, 38) },
+                { paddingTop: insets.top + topPadding, paddingBottom: bottomPadding },
             ]}
+            onLayout={(event) => setViewportHeight(event.nativeEvent.layout.height)}
             keyboardShouldPersistTaps="handled"
             automaticallyAdjustKeyboardInsets
             testID="sign-in-screen"
         >
-            <View style={styles.main}>
+            <View style={styles.main} onLayout={(event) => setMainHeight(event.nativeEvent.layout.height)}>
                 <EnvironmentRibbon host={formHost} style={styles.ribbon} />
                 <View style={styles.brand}>
                     <PostHogLogo height={28} />
@@ -241,7 +250,7 @@ export function SignInScreen(): ReactElement {
                     </Pressable44>
                 ) : null}
             </View>
-            <View style={styles.legal}>
+            <View style={styles.legal} onLayout={(event) => setLegalHeight(event.nativeEvent.layout.height)}>
                 <Pressable44
                     onPress={() => openLegalLink('privacy', PRIVACY_POLICY_URL, 'sign_in')}
                     accessibilityRole="link"
@@ -278,9 +287,9 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: layout.detailGutter,
     },
     main: {
-        flexGrow: 1,
-        justifyContent: 'center',
-        paddingVertical: 24,
+        width: '100%',
+        maxWidth: 600,
+        alignSelf: 'center',
     },
     ribbon: {
         alignSelf: 'center',
@@ -433,7 +442,8 @@ const useStyles = createStyles(({ colors }) => ({
         color: colors.ink,
     },
     legal: {
-        marginTop: 12,
+        marginTop: 'auto',
+        paddingTop: 12,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',

@@ -1,11 +1,9 @@
 import { expectLogic } from 'kea-test-utils'
 
-import { MAX_SIDE_PANEL_ID } from 'scenes/max/components/PhaiSidePanelChat'
-
+import { MAX_SIDE_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { ActiveCreation, runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-
-import { ActiveCreation, runnerPanelLogic } from 'products/posthog_ai/frontend/api/logics'
 
 import { DebugChatSummary, debugReplayChatLogic } from './debugReplayChatLogic'
 
@@ -25,20 +23,62 @@ describe('debugReplayChatLogic', () => {
         logic?.unmount()
     })
 
-    test.each<[string, ActiveCreation[], Record<string, string>]>([
+    test.each<[string, ActiveCreation[], Record<string, string>, string | undefined]>([
         [
             'the task the panel creates for the debug prompt',
-            [{ streamKey: 'draft-1' }, { streamKey: 'draft-1', taskId: 'task-1', runId: 'run-1' }],
+            [
+                { streamKey: 'draft-1', handoffRequestId: 'request-2' },
+                { streamKey: 'draft-1', taskId: 'task-1', runId: 'run-1' },
+            ],
             { 'session-1': 'task-1' },
+            undefined,
         ],
-        ['no task when the user opens another chat from history', [{ streamKey: 'run-9', taskId: 'task-9' }], {}],
+        [
+            'no task when the user opens another chat from history',
+            [{ streamKey: 'run-9', taskId: 'task-9' }],
+            {},
+            undefined,
+        ],
+        [
+            'no task when the handoff fails before a later unrelated send',
+            [{ streamKey: 'draft-2' }, { streamKey: 'draft-2', taskId: 'task-2', runId: 'run-2' }],
+            {},
+            'request-2',
+        ],
+        [
+            'the task of a retry when an older request for the recording fails',
+            [
+                { streamKey: 'draft-2', handoffRequestId: 'request-2' },
+                { streamKey: 'draft-2', taskId: 'task-2', runId: 'run-2' },
+            ],
+            { 'session-1': 'task-2' },
+            'request-1',
+        ],
+        [
+            'the handed-off task when the user sends another message while the handoff loads',
+            [
+                { streamKey: 'draft-3' },
+                { streamKey: 'draft-3', taskId: 'task-3', runId: 'run-3' },
+                { streamKey: 'draft-2', handoffRequestId: 'request-2' },
+                { streamKey: 'draft-2', taskId: 'task-2', runId: 'run-2' },
+            ],
+            { 'session-1': 'task-2' },
+            undefined,
+        ],
         [
             'no task when the user leaves the pending run for another chat',
-            [{ streamKey: 'draft-1' }, { streamKey: 'run-9', taskId: 'task-9', runId: 'run-9' }],
+            [
+                { streamKey: 'draft-1', handoffRequestId: 'request-2' },
+                { streamKey: 'run-9', taskId: 'task-9', runId: 'run-9' },
+            ],
             {},
+            undefined,
         ],
-    ])('remembers %s', (_, creations, expected) => {
-        logic.actions.debugChatRequested('session-1')
+    ])('remembers %s', (_, creations, expected, failedRequestId) => {
+        logic.actions.debugChatRequested('session-1', 'request-2')
+        if (failedRequestId) {
+            logic.actions.debugChatRequestFailed(failedRequestId)
+        }
         for (const creation of creations) {
             panel.actions.setActiveCreation(creation)
         }

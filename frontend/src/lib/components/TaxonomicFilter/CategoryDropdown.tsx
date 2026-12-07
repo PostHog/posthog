@@ -2,6 +2,7 @@ import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useState } from 'react'
+// oxlint-disable-next-line react-doctor/no-flush-sync
 import { flushSync } from 'react-dom'
 
 import { IconChevronDown, IconSidebarClose, IconSidebarOpen } from '@posthog/icons'
@@ -19,10 +20,12 @@ export function CategoryDropdown({
     eventName,
     onAfterChange,
     joinedToInput = false,
+    compact = false,
 }: {
     eventName?: string
     onAfterChange?: () => void
     joinedToInput?: boolean
+    compact?: boolean
 }): JSX.Element | null {
     const [menuVisible, setMenuVisible] = useState(false)
     const { activeTab, taxonomicGroups, taxonomicGroupTypes, categoryGroupTypes } = useValues(taxonomicFilterLogic)
@@ -57,6 +60,8 @@ export function CategoryDropdown({
             active: groupType === openTab,
             'data-attr': `taxonomic-category-dropdown-item-${groupType}`,
             onClick: () => {
+                // The menu's click-outside-block class stops LemonDropdown from closing it on item click
+                setMenuVisible(false)
                 setActiveTab(groupType)
                 reportTaxonomicFilterCategorySelected(groupType, eventName)
                 onAfterChange?.()
@@ -95,28 +100,35 @@ export function CategoryDropdown({
             placement="bottom-start"
             className={CLICK_OUTSIDE_BLOCK_CLASS}
         >
-            {renderTrigger(activeLabel, joinedToInput, categoryRailPinned)}
+            {renderTrigger(activeLabel, joinedToInput, categoryRailPinned, compact)}
         </LemonMenu>
     )
 }
 
-function renderTrigger(activeLabel: string, joinedToInput: boolean, categoryRailPinned: boolean): JSX.Element {
+function renderTrigger(
+    activeLabel: string,
+    joinedToInput: boolean,
+    categoryRailPinned: boolean,
+    compact: boolean
+): JSX.Element {
     return (
         <LemonButton
             type={joinedToInput ? 'tertiary' : 'secondary'}
             size="xsmall"
             truncate={joinedToInput}
-            sideIcon={<IconChevronDown />}
+            icon={compact ? <IconChevronDown /> : undefined}
+            sideIcon={compact ? undefined : <IconChevronDown />}
             // This shipped selector is used by external tests and autocapture.
             data-attr="taxonomic-category-dropdown-trigger-pill"
             aria-label={`Current category: ${activeLabel}. Click to change.`}
             className={clsx(
                 CLICK_OUTSIDE_BLOCK_CLASS,
                 joinedToInput && 'TaxonomicFilter__category-dropdown',
+                compact && '!min-w-0',
                 categoryRailPinned && 'hidden @max-[32rem]:inline-flex'
             )}
         >
-            {activeLabel}
+            {!compact && activeLabel}
         </LemonButton>
     )
 }

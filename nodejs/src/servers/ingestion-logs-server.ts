@@ -1,7 +1,7 @@
 import { defaultConfig, overrideConfigWithEnv } from '~/common/config/config'
 import { createPosthogRedisConnectionConfig } from '~/common/config/redis-pools'
 import { KafkaProducerRegistry } from '~/common/outputs/kafka-producer-registry'
-import { QuotaLimiting } from '~/common/services/quota-limiting.service'
+import { createQuotaLimiting } from '~/common/services/quota-limiting.service'
 import { UsageIngestionConfig, createUsageIngestionClient, usageReportTeamMatcher } from '~/common/usage-ingestion'
 import { UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { PostgresRouter } from '~/common/utils/db/postgres'
@@ -14,7 +14,7 @@ import {
     LogsIngestionOutputsConfig,
     getDefaultLogsIngestionOutputsConfig,
 } from '~/logs/config'
-import { LogsIngestionConsumer } from '~/logs/logs-ingestion-consumer'
+import { createLogsIngestionConsumer } from '~/logs/framework/create-consumer'
 import { MetricRulesCache } from '~/logs/metrics-rules/metric-rules-cache'
 import { LogsMetricsEmitter } from '~/logs/metrics-rules/metrics-emitter'
 import { createProducerRegistry } from '~/logs/outputs/producer-registry'
@@ -32,7 +32,10 @@ import { SamplingRulesCache } from '~/logs/sampling/sampling-rules-cache'
 import { LogsTransformerService } from '~/logs/transformations/logs-transformer.service'
 
 import { HogFunctionManagerService } from '../cdp/services/managers/hog-function-manager.service'
-import { HogFunctionMonitoringService } from '../cdp/services/monitoring/hog-function-monitoring.service'
+import {
+    TransformationsMonitoringConfig,
+    createTransformationsMonitoringService,
+} from '../cdp/services/monitoring/hog-function-monitoring.service'
 import { EncryptedFields } from '../cdp/utils/encryption-utils'
 import { CommonConfig } from '../common/config'
 import { DatabaseConnectionConfig, KafkaBrokerConfig, RedisConnectionsConfig } from '../ingestion/config'
@@ -52,6 +55,7 @@ import { BaseServerConfig, CleanupResources, NodeServer, ServerLifecycle } from 
  */
 export type IngestionLogsServerConfig = BaseServerConfig &
     LogsIngestionConsumerConfig &
+    TransformationsMonitoringConfig &
     LogsIngestionOutputsConfig &
     KafkaWarpstreamLogsProducerEnvConfig &
     KafkaWarpstreamIngestionProducerEnvConfig &
@@ -75,6 +79,7 @@ export class IngestionLogsServer implements NodeServer {
 
     private postgres?: PostgresRouter
     private posthogRedisPool?: RedisPool
+    private quotaLimitingCopyPool?: RedisPool
     private producerRegistry?: KafkaProducerRegistry<LogsProducerName>
     private pubsub?: PubSub
 
@@ -120,7 +125,8 @@ export class IngestionLogsServer implements NodeServer {
         logger.info('👍', 'PostHog Redis ready')
 
         const teamManager = new TeamManager(this.postgres)
-        const quotaLimiting = new QuotaLimiting(this.posthogRedisPool, teamManager)
+        const quotaLimiting = createQuotaLimiting(this.config, this.posthogRedisPool, teamManager)
+        this.quotaLimitingCopyPool = quotaLimiting.copy?.pool
         const samplingRulesCache = new SamplingRulesCache(this.postgres)
         // Metric rules are inert without an export URL — the consumer also gates on
         // LOGS_METRICS_RULES_ENABLED_TEAMS and the killswitch per team.
@@ -145,7 +151,7 @@ export class IngestionLogsServer implements NodeServer {
             this.pubsub,
             new EncryptedFields(this.config.ENCRYPTION_SALT_KEYS)
         )
-        const hogFunctionMonitoring = new HogFunctionMonitoringService(outputs)
+        const hogFunctionMonitoring = createTransformationsMonitoringService(outputs, this.config, teamManager)
 
         const logsTransformer = new LogsTransformerService(hogFunctionManager, hogFunctionMonitoring, {
             siteUrl: this.config.SITE_URL,
@@ -163,7 +169,7 @@ export class IngestionLogsServer implements NodeServer {
                 unit: 'bytes',
                 isTeamEnabled: usageReportTeamMatcher(this.config),
             })
-            const consumer = new LogsIngestionConsumer(this.config, {
+            const consumer = createLogsIngestionConsumer(this.config, {
                 teamManager,
                 quotaLimiting,
                 outputs,
@@ -176,7 +182,18 @@ export class IngestionLogsServer implements NodeServer {
                 usageBatch,
             })
             await consumer.start()
-            return consumer.service
+            const service = consumer.service
+            return {
+                ...service,
+                // Drains here rather than in additionalCleanup, which runs after Postgres and the HTTP agents close.
+                onShutdown: async () => {
+                    try {
+                        await service.onShutdown()
+                    } finally {
+                        await hogFunctionMonitoring.stop()
+                    }
+                },
+            }
         })
 
         const readyServices = await Promise.all(serviceLoaders.map((loader) => loader()))
@@ -186,7 +203,7 @@ export class IngestionLogsServer implements NodeServer {
     private getCleanupResources(): CleanupResources {
         return {
             kafkaProducers: [],
-            redisPools: [this.posthogRedisPool].filter(Boolean) as RedisPool[],
+            redisPools: [this.posthogRedisPool, this.quotaLimitingCopyPool].filter(Boolean) as RedisPool[],
             postgres: this.postgres,
             // PubSub holds a client from posthogRedisPool — it must stop in the services
             // phase, before the base server drains the pool, or stop() hangs.

@@ -3,6 +3,7 @@ import type { BreakPointFunction } from 'kea'
 import { loaders } from 'kea-loaders'
 
 import api, { isAbortError } from 'lib/api'
+import { shortcutLogic } from 'lib/components/Shortcuts/shortcutLogic'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { getEntryAccessDisabledReason } from 'lib/utils/accessControlUtils'
@@ -37,7 +38,7 @@ import {
     unifiedSearchResultToSearchItem,
 } from './searchItems'
 import { searchListsLogic } from './searchListsLogic'
-import { SEARCH_TAB_CATEGORY, filterSearchItems, shouldSearchTickets } from './utils'
+import { SEARCH_TAB_CATEGORY, filterSearchItems, idFromNumberQuery, shouldSearchTickets } from './utils'
 
 export interface SearchCategory {
     key: string
@@ -74,14 +75,15 @@ export interface searchLogicValues {
     cachedRecents: FileSystemEntry[] // recentItemsModel
     recentsHasLoaded: boolean // recentItemsModel
     sceneLogViewsHasLoaded: boolean // recentItemsModel
+    actionItems: SearchItem[] // searchListsLogic
     dataManagementItems: SearchItem[] // searchListsLogic
     healthItems: SearchItem[] // searchListsLogic
-    miscItems: SearchItem[] // searchListsLogic
     newItems: SearchItem[] // searchListsLogic
     peopleItems: SearchItem[] // searchListsLogic
     productsItems: SearchItem[] // searchListsLogic
     settingsItems: SearchItem[] // searchListsLogic
     starredItems: SearchItem[] // searchListsLogic
+    shortcutItems: SearchItem[] // shortcutLogic
     currentTeamId: number | null // teamLogic
     accountItems: SearchItem[]
     accountSearchResults: AccountApi[]
@@ -119,6 +121,7 @@ export interface searchLogicValues {
     searchPending: boolean
     searchedRecents: FileSystemEntry[] | null
     searchedRecentsLoading: boolean
+    shortcutAndActionItems: SearchItem[]
     ticketItems: SearchItem[]
     ticketSearchResults: TicketApi[]
     ticketSearchResultsLoading: boolean
@@ -316,7 +319,10 @@ export interface searchLogicMeta {
             ticketItems: SearchItem[]
         }
         playlistItems: (playlistSearchResults: FileSystemEntry[]) => SearchItem[]
-        unifiedSearchItems: (unifiedSearchResults: SearchResponse | null) => Record<string, SearchItem[]>
+        unifiedSearchItems: (
+            unifiedSearchResults: SearchResponse | null,
+            search: string
+        ) => Record<string, SearchItem[]>
         loadingStates: (
             unifiedSearchResultsLoading: boolean,
             recentsHasLoaded: boolean,
@@ -340,6 +346,7 @@ export interface searchLogicMeta {
             ticketSearchResultsLoading: boolean
             unifiedSearchResultsLoading: boolean
         }
+        shortcutAndActionItems: (shortcutItems: SearchItem[], actionItems: SearchItem[]) => SearchItem[]
         allCategories: (
             recentItems: SearchItem[],
             starredItems: SearchItem[],
@@ -347,7 +354,7 @@ export interface searchLogicMeta {
             dataManagementItems: SearchItem[],
             peopleItems: SearchItem[],
             healthItems: SearchItem[],
-            miscItems: SearchItem[],
+            shortcutAndActionItems: SearchItem[],
             settingsItems: SearchItem[],
             newItems: SearchItem[],
             personItems: SearchItem[],
@@ -382,9 +389,9 @@ export const searchLogic = kea<searchLogicType>([
     path((logicKey) => ['lib', 'components', 'Search', 'searchLogic', logicKey]),
     props({} as SearchLogicProps),
     key((props) => props.logicKey),
-    connect((props: SearchLogicProps) => ({
+    connect(() => ({
         values: [
-            searchListsLogic({ commandPalette: props.logicKey === 'command' }),
+            searchListsLogic({ commandPalette: false }),
             [
                 'starredItems',
                 'productsItems',
@@ -392,7 +399,7 @@ export const searchLogic = kea<searchLogicType>([
                 'newItems',
                 'peopleItems',
                 'healthItems',
-                'miscItems',
+                'actionItems',
                 'settingsItems',
             ],
             groupsModel,
@@ -405,6 +412,8 @@ export const searchLogic = kea<searchLogicType>([
             ['recents as cachedRecents', 'recentsHasLoaded', 'sceneLogViewsHasLoaded'],
             projectTreeDataLogic,
             ['shortcutDataHasLoaded'],
+            shortcutLogic,
+            ['shortcutItems'],
         ],
     })),
     actions({
@@ -756,11 +765,13 @@ export const searchLogic = kea<searchLogicType>([
             },
         ],
         unifiedSearchItems: [
-            (s) => [s.unifiedSearchResults],
-            (unifiedSearchResults: SearchResponse | null): Record<string, SearchItem[]> => {
+            (s) => [s.unifiedSearchResults, s.search],
+            (unifiedSearchResults: SearchResponse | null, search: string): Record<string, SearchItem[]> => {
                 if (!unifiedSearchResults) {
                     return {}
                 }
+
+                const searchedId = idFromNumberQuery(search)
 
                 const categoryItems: Record<string, SearchItem[]> = {}
 
@@ -769,7 +780,7 @@ export const searchLogic = kea<searchLogicType>([
                     if (!categoryItems[category]) {
                         categoryItems[category] = []
                     }
-                    categoryItems[category].push(unifiedSearchResultToSearchItem(result))
+                    categoryItems[category].push(unifiedSearchResultToSearchItem(result, searchedId))
                 }
 
                 return categoryItems
@@ -811,6 +822,13 @@ export const searchLogic = kea<searchLogicType>([
                 playlistSearchResultsLoading,
             }),
         ],
+        shortcutAndActionItems: [
+            (s) => [s.shortcutItems, s.actionItems],
+            (shortcutItems: SearchItem[], actionItems: SearchItem[]): SearchItem[] => [
+                ...shortcutItems,
+                ...actionItems,
+            ],
+        ],
         allCategories: [
             (s) => [
                 s.recentItems,
@@ -819,7 +837,7 @@ export const searchLogic = kea<searchLogicType>([
                 s.dataManagementItems,
                 s.peopleItems,
                 s.healthItems,
-                s.miscItems,
+                s.shortcutAndActionItems,
                 s.settingsItems,
                 s.newItems,
                 s.personItems,
@@ -837,7 +855,7 @@ export const searchLogic = kea<searchLogicType>([
                 dataManagementItems: SearchItem[],
                 peopleItems: SearchItem[],
                 healthItems: SearchItem[],
-                miscItems: SearchItem[],
+                shortcutAndActionItems: SearchItem[],
                 settingsItems: SearchItem[],
                 newItems: SearchItem[],
                 personItems: SearchItem[],
@@ -958,12 +976,14 @@ export const searchLogic = kea<searchLogicType>([
                     })
                 }
 
-                // Show misc items if searching with matching results
-                const filteredMisc = filterBySearch(miscItems)
-                if (hasSearch && filteredMisc.length > 0) {
+                // Show action items if searching with matching results
+                const filteredActions = filterBySearch(
+                    shortcutAndActionItems.filter((item) => item.category === 'actions')
+                )
+                if (hasSearch && filteredActions.length > 0) {
                     categories.push({
-                        key: 'misc',
-                        items: filteredMisc,
+                        key: 'actions',
+                        items: filteredActions,
                         isLoading: false,
                     })
                 }
@@ -1068,6 +1088,17 @@ export const searchLogic = kea<searchLogicType>([
                             isLoading: groupSearchResultsLoading,
                         })
                     }
+                }
+
+                const filteredShortcuts = filterBySearch(
+                    shortcutAndActionItems.filter((item) => item.category === 'shortcuts')
+                )
+                if (filteredShortcuts.length > 0) {
+                    categories.push({
+                        key: 'shortcuts',
+                        items: filteredShortcuts,
+                        isLoading: false,
+                    })
                 }
 
                 return categories

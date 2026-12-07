@@ -7,11 +7,11 @@ from posthog.api.oauth.dcr import (
     DCRSustainedThrottle,
     DynamicClientRegistrationView,
 )
+from posthog.api.oauth.device import OAuthDeviceAuthorizationView, OAuthDeviceViewSet
 from posthog.api.oauth.views import (
     OAuthAuthorizationSerializer,
     OAuthAuthorizationServerMetadataView,
     OAuthAuthorizationView,
-    OAuthClientManifestView,
     OAuthConnectDiscoveryInfoView,
     OAuthIntrospectTokenView,
     OAuthJwksInfoView,
@@ -32,10 +32,11 @@ __all__ = [
     "OAuthConnectDiscoveryInfoView",
     "OAuthAuthorizationServerMetadataView",
     "OAuthProtectedResourceMetadataView",
-    "OAuthClientManifestView",
     "OAuthJwksInfoView",
     "OAuthUserInfoView",
     "OAuthValidator",
+    "OAuthDeviceAuthorizationView",
+    "OAuthDeviceViewSet",
     # dcr
     "DCRBurstThrottle",
     "DCRSustainedThrottle",

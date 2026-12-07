@@ -5,6 +5,12 @@ This file records how it maps to React Native.
 
 ## App icon
 
+On iOS, the Icon Composer bundles in `assets/` keep the background and hedgehog on separate layers.
+Default uses the color mark on white. Dark uses the white square logomark on a dark fill.
+Clear and Tinted use the monochrome mark with the system's glass and tint effects. Dev and Preview add
+their labels on a separate layer. Preview all four appearances on the iOS Home Screen when
+changing the icon. [Apple's Icon Composer guide](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)
+
 Android adaptive icon layers use a 108dp canvas, with a central 72dp viewport and a 66dp safe circle.
 `plugins/withAndroidAdaptiveIconInsets.js` adds a proportional 18dp inset on every side during
 prebuild, so the hedgehog and the DEV or PREVIEW label fit inside launcher masks. The inset
@@ -13,6 +19,14 @@ applies to both regular and round adaptive icons for all three build variants.
 Keep the 1024px source images at their existing scale; the plugin supplies Android's extra
 spacing. Icon changes need a new native build and cannot ship through an over-the-air update.
 See [Android's adaptive icon guidelines](https://developer.android.com/develop/ui/compose/system/icon_design_adaptive).
+
+## Splash and in-app branding
+
+The native splash follows the device appearance. The animated splash and in-app logos
+use the app's Appearance setting. Light uses the gradient artwork. Dark uses the
+[official white artwork](https://brand.posthog.com/logo) for the logomark and landscape logo.
+The checked-in artwork comes from `@posthog/brand`. With `rsvg-convert` installed, run
+`pnpm brand:generate app` from `products/mobile` to refresh the in-app SVGs and dark splash PNG.
 
 ## Tokens
 
@@ -28,7 +42,6 @@ Scheme-independent values live in `src/ui/tokens.ts`. Colors and everything deri
   `surface` for cards, pills, sheets, floating cards, text fields and menus;
   `onInk` for text and icons on an `ink` fill; `onAccent` for text and icons on an `accent` fill.
   `white` is literal white in both schemes, only for text on a fixed color, such as avatar initials.
-  The logomark's head and the wordmark use `ink`, so they stay visible on a dark background.
 - `accent` (`accentHover` when pressed) fills the primary call to action: Sign in, Hand off, Send a decision.
   `orange` stays for warnings, failures, destructive actions, the P0/P1 priority and the report `alert` accent.
 - Some roles shared `border` or `ink` in light but need their own value in dark:
@@ -88,17 +101,77 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   (54pt) and home indicator (34pt). `topOffset(insets, designTop)` and
   `bottomOffset(insets, designBottom)` swap those for the device's insets. The web build has no
   insets, so `useScreenInsets` uses the prototype's values there.
+  A minimum 12pt top inset keeps floating controls away from the edge when the native status area moves to a side.
 - **Page titles.** Pushed pages share a 46pt navigation row and a 20pt gap before their title block.
-  Their blur fade ends 10pt before the content. `screenLayout` supplies these offsets to every page.
+  Their header backdrop ends 8pt after the navigation row. `screenLayout` supplies these offsets to every page.
   As the title scrolls under navigation, `ScreenChrome` fades in a smaller copy centered between the controls.
   The title truncates before either control and stays out of the accessibility tree; the content title remains the heading.
   This pattern covers Settings, browse lists, dashboards, insights, web analytics, scrollable full-screen charts,
   Errors, issues, Sessions, recordings, reports and full reports. Tab titles stay in their shared navigation row.
+- **Header backdrop.** Tab, pushed-page and chat headers use `HeaderBackdrop` with blur intensity 26.6 and the theme's existing tint. Blur and tint remain visible from the lower edge, gain strength through the upper half, and reach full strength at the top. Tab backdrops end just below the logo and title; status lines and controls do not extend them.
+  `ScreenBlur` keeps each screen's content inside an Android `BlurTargetView` and its header outside that target.
+  Reports and chat bodies can pass their existing target explicitly. Loading, empty and error states retain the same backdrop.
 - **Text wrapping.** The prototype sets `text-wrap: pretty`. iOS gets the same behavior from
   `lineBreakStrategyIOS="standard"`, and web from the CSS property (`prettyWrap`).
   Android wraps greedily.
 
+## Adaptive layouts
+
+Layout follows the space in the current window, including independent left and right safe areas.
+It does not identify devices by name or assume that an iPhone always has compact width.
+The native build supports rotation; iOS builds use Xcode 27.1 for the full Duo display.
+
+- A window at least 480pt tall keeps the inbox beside the selected report when the list has 300pt and the report has at least 440pt.
+  Before selection, the detail area asks the person to choose a report. Opening the device does not mark a report read.
+- Folding or entering a narrow Split View hides the inbox pane without remounting the selected report or its sheets.
+  The expanded inbox shows the same filters and actions as the main inbox and initially reveals the selected report.
+  It retries the reveal as rows are measured, and stops if the reader starts scrolling.
+  Both inbox lists prefetch reports as rows become visible, including rows beyond the initial prefetch window.
+  The report's inbox pane only prefetches while it is visible and its screen is focused.
+- iOS follows the system's vertical-bar signal. When the rail is active, native tabs and stack toolbar buttons occupy it.
+  Subscribe to Expo's initial edge event; its synchronous edge getter can deadlock React's event beat during startup.
+  They use raster copies of the existing app glyphs, icon-only tab labels, and a distinct Chat action.
+  Tapping the selected tab in the floating bar or custom rail scrolls its list to the top. Switching tabs preserves the list position.
+  Without a vertical rail, the native tab bar is hidden and the existing floating pill and Chat button remain.
+  Native header options reset when the vertical system rail disappears.
+  Navigation pin toasts and Undo live above the native tab host so tab visibility changes preserve them.
+  The iOS navigator stays mounted across these transitions. Android retains its existing custom navigation.
+  Page titles, the logomark, and header backgrounds keep the app's original styling in every pose.
+  The tab header is visible through the native toolbar when its controls appear across the top. Tabs start with the
+  available safe-area width and animate later width changes, following the system's Reduce Motion setting.
+  Native tabs measure the safe content width and read fold positions inside the tab viewport.
+  Regenerate native glyph images from their SVG components with `node scripts/make-navigation-icons.mjs` (`rsvg-convert` required).
+  The generator centers the narrow Back chevron on the square toolbar image at its original scale.
+- Active division regions determine the inbox and report boundary, including a horizontal fold. If the panes are too small for a pair, the report stays inside the detail pane. Each pane must have enough
+  reading space; a narrow window keeps one report instance. A flat display uses the normal width-based split.
+  Pushed screens translate window-level regions into safe content coordinates to keep the fold stable during navigation transitions.
+- Paired reports keep their heading in the detail pane, leaving the inbox heading clear.
+- Reports keep their contextual Chat action; their navigation bar does not add a second compose button.
+  The report action bar stays in the page layout when the keyboard opens or the window rotates.
+  With a navigation rail beside native side chrome, its bottom gutter is 16pt; phone layouts retain their bottom safe-area spacing.
+- Chat keeps a centered reading column up to 720pt wide. Resizing keeps the session, composer, queued messages and draft mounted.
+  Short landscape windows put the input and composer controls on one row, with a smaller header.
+  Empty-state suggestions scroll above the composer; Android keeps the app visible while editing instead of opening a full-screen editor.
+- Sign-in keeps its form within 600pt, and Settings uses the same 720pt reading width as chat.
+- Consecutive chart or number pins can share a row when each has enough width. Recent and Browse remain lists.
+  The first visible pin anchors the list when its columns change; chart tooltips can close as their canvases resize.
+  The chosen pin stays anchored through deferred row measurements until the user scrolls.
+- Sheets have a bounded width on expanded windows. Their height follows their current scene, including rotation and Split View.
+  Sheet contents receive that pane’s dimensions and shrink their scroll areas to keep controls reachable.
+  Their floating presentation uses a safe pane, even when opened from a narrow report list. Active folds and occlusions keep sheets and picker cards on one side without resetting their form state.
+  Floating sheets subtract their bottom margin from the available height so their top stays below the safe area.
+  Resolve and Dismiss resize above the keyboard; their headings scroll with the form in short windows while Confirm stays visible.
+  Assignee and Project cards cap their width at 600pt; navigation menus cap at 400pt.
+  Android Back dismisses the top sheet or card on the focused screen before navigating away from that page.
+  Native rail actions switch to Close while an overlay is open, and native tabs are disabled.
+  Row menus convert window measurements into overlay coordinates
+  and close when their measured frame or reserved regions change, so a stale anchor cannot survive rotation.
+- Full-screen charts use the space remaining below the title and above the safe bottom edge, including short landscape phones.
+
 ## Component inventory
+
+`features/chat/ChatErrorNotice.tsx` provides a bordered, wrapping error message with a screen-reader alert and 44pt Dismiss button.
+Optional recovery actions sit below the message and wrap on narrow screens.
 
 | Component                             | File                                                       | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -127,15 +200,20 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
 | `TextLinkRow`                         | `features/report/TextLinkRow.tsx`                          | Quiet 15pt ink link with a 14pt secondary chevron, or the external-link mark when it opens the browser. 32pt tall, so the hit slop reaches 44pt. No button chrome                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `ReportMarkdown`                      | `features/report/details/ReportMarkdown.tsx`               | The full report's markdown, on the shared parser in `lib/markdownIt.ts`. `summary` is 16pt ink with 17pt headings (`type.sectionHeader`); `signal` is 15pt. Fenced blocks are `MonoBlock`s, images are dropped, and `[label](chart:id)` reads as its label (`chartRefs.ts`)                                                                                                                                                                                                                                                                                                                                                         |
 | `MonoBlock`, `SignalCard`             | `features/report/details/`                                 | A fenced block on the trace's dark card (`type.mono`); a white bordered card per signal: source glyph, label, time and ticket number, then the content and Watch session                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `Sparkline`                           | `ui/Sparkline.tsx`                                         | 14 bars; height `max(2, round(v × 32 / max))`, capped at 32 (`sparklineMath.ts`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `Sparkline`                           | `ui/chart/Sparkline.tsx`                                   | SVG trend line for Number and Chart pins. The scale is not zero-based                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `SparkBars`                           | `ui/chart/SparkBars.tsx`                                   | Zero-based SVG bars for the Errors cards and the issue chart. Each chart scales to its own peak                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `OptionCard`                          | `ui/OptionCard.tsx`                                        | A sheet's single-choice rows with an icon and a check. The Inbox sort and the Errors sort use it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `TimelineItem`, `RichText`            | `ui/`                                                      | Activity entry with node, connector, `**bold**` text, via chip and time                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `FadeEdge`                            | `ui/FadeEdge.tsx`                                          | SVG gradient behind floating chrome (no gradient dependency)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `BlurEdge`                            | `ui/BlurEdge.tsx`                                          | Masked blur of the content under floating top chrome                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `BackChip`                            | `ui/BackChip.tsx`                                          | Report and Settings back button                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `EnvironmentRibbon`                   | `ui/EnvironmentRibbon.tsx`                                 | 28pt band above the sign-in logo and under the Settings title: amber for dev builds, purple for preview builds, red for a store build on a host that is not PostHog Cloud. Hidden in a store build on Cloud. Colors in `environmentRibbonColors`, text from `environmentBadge()`                                                                                                                                                                                                                                                                                                                                                    |
-| `StateView`, `LoadingView`            | `ui/StateView.tsx`                                         | Empty and error screens with a next action; loading spinner                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `StateView`, `LoadingView`            | `ui/StateView.tsx`                                         | Empty and error screens with a next action, or a disabled action with its reason; loading spinner                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `PostHogLogomark`, `PostHogLogo`      | `ui/icons/PostHogLogomark.tsx`, `ui/icons/PostHogLogo.tsx` | Brand logomark and landscape lockup as SVG, sized by `height`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Icons                                 | `ui/icons/*.tsx`                                           | One component per glyph, ported from the prototype's SVG paths                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+
+Sheets with multiple pages can pass a `dragResetKey` to `BottomSheet` so it resets its position when the visible page changes.
+In Live filters, dragging down from an editor returns to the filter list with the current draft and the Apply filters button in view.
 
 ## Screens and states
 
@@ -143,21 +221,26 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   It uses a gentle 720ms hop every 1.4 seconds, with 45ms between parts and a smooth start and landing.
   All four parts share one animation clock, and the logo stays still with reduced motion enabled.
   The native launch screen fades into this animation once the animated splash lays out.
-  The splash stays above the app until the session and first screen are ready, with the existing eight-second inbox timeout.
-- **Tabs header** (`features/tabs/TabsHeader.tsx`): Inbox, Chats and Views share one header that the
-  tabs layout draws once, like the bottom bar. The logomark and the tab's title sit at the same spot on
-  every tab. The pill on the right holds More on every tab, and a filter button left of it on a tab that
-  publishes one (the Inbox); Views in Edit pins swaps the pill for Done. Pull to refresh is the only manual
+  The splash stays above the app until the session is ready and, when the app opens on the inbox, until the inbox loads, with an eight-second timeout.
+- **Tabs header** (`features/tabs/TabsHeader.tsx`): Home, Inbox, Chats and Views share one header that the
+  tabs layout draws once, like the bottom bar. Home is titled "Live", after the screen it shows.
+  Home's metrics card and the Chats and Views search fields start at the same position, 4pt below the shared content offset.
+  The logomark and the tab's title sit at the same spot on every tab, 7.5pt inside the content gutter.
+  This puts the logomark halfway between the Home metrics card's outer edge and its text.
+  The pill on the right holds More on every tab, and a filter button left of it on a tab that
+  publishes one (the Inbox), or a Pause or Resume button on Home; Views in Edit pins swaps the pill for Done. Pull to refresh is the only manual
   refresh, so the header has no refresh button. A tab may add a status line under the title (Views does); it
   and the refresh hint are absolutely positioned, so they never move the title row. Each screen publishes its
-  refresh hint, status line, filter button and menu rows to its own slot in `tabHeaderStore` with `useTabHeader`, and the header reads the focused tab's slot.
+  refresh hint, status line, filter button, Pause button and menu rows to its own slot in `tabHeaderStore` with `useTabHeader`, and the header reads the focused tab's slot.
   The logomark plays the splash's hop while the focused Inbox, Chats or Views page refreshes, including pull-to-refresh and automatic refreshes.
   It finishes its current hop when refreshing ends and stays still with reduced motion enabled.
 - **Inbox**: rows (source · `#123` PR tag when the report has a PR, green when open, purple when merged, gray otherwise · time),
-  pull to refresh, floating nav pill (Home selected,
-  Chats, Products) and the Chat button. Chats in the pill opens the Chats screen; the Chat button
-  opens a new chat sheet. Products opens the project's product library in the web app, and is
-  dimmed in demo mode or when the session has no project. A long press on a row (or the screen
+  pull to refresh, floating nav pill (Home, Inbox selected, Chats, Views) and the Chat button.
+  The Inbox slot has an 8pt blue dot while the loaded list has an unread report.
+  The native rail uses a light or dark icon image with the same 8pt dot and a clear gap around it.
+  The dot fits inside the 24pt icon, so the system does not set its size as a tab badge.
+  Chats in the pill opens the Chats
+  screen; the Chat button opens a new chat sheet. A long press on a row (or the screen
   reader's "Show report actions") opens a menu with Hand off to the saved agent (PostHog,
   Claude Code or Codex), Reassign, Resolve, Dismiss, Chat and Mark as read (for an unread report) or Mark as unread.
   A full swipe on a row changes its read state: swipe right past 30% of the row marks the report read (blue),
@@ -181,11 +264,13 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   and an origin label, a status dot and the time under the title. A row opens the chat sheet on that
   task: the agent's thread, its PR card, and a pending decision above the composer. The nav pill
   shows Chats selected. Loading, error, empty and "No matches" are separate screens.
-- **Nav menu** (More in the tabs header): project name (opens the Project card), then on Views a section with
-  Edit pins, then Settings and Sign out.
+- **Nav menu** (More in the tabs header): project and organization names (opens Switch project), then on Home a section with
+  Open on web and on Views a section with Edit pins, then Settings and Sign out.
 - **Report**: top chrome, headline, the byline with the Owner and Priority chips (`ReportMeta`), lede,
   "Read the full report" (only when there is a summary or a signal), evidence (trace, quotes, replay), facts,
   the observation card, impact tiles, charts, activity, and the action bar.
+  The report and full report wrap their scrolling content in `BlurTargetView` and pass its ref to the top chrome.
+  Android uses this target to blur content behind the header; iOS uses its native background blur.
 - **Full report** (`report/[id]/details`): top chrome with Back only and the headline as its scroll title,
   a "Full report" eyebrow, the headline and the byline, the whole summary, then "Signals" with a count and one card per
   signal, newest first, and "Open in PostHog" at the end (hidden in demo mode).
@@ -203,40 +288,44 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   passing, failing, pending, no checks and unavailable, with the local fetch time. A dot beside the
   check label is green for passing, red for failing, amber for pending or unavailable, blue while
   checking, and gray when no checks are reported. The label stays visible alongside the color.
-  Task status opens the
-  implementation chat. The Reassign / Resolve / Dismiss pill and the round ink Chat button to its right
-  show in every state; Chat starts report discussion.
-  Its compose icon matches the tabs' Chat button.
+  The footer promotes one suggested action and groups the remaining suggestions and report controls in
+  a menu with the project switcher's up/down chevron. The first prompt uses a neutral fill when hand-off is
+  available. Otherwise the suggested action uses the primary accent. The round Chat button on the right
+  opens report discussion and uses the same compose icon as the tabs' Chat button.
   Resolve and Dismiss open a sheet with the web
   inbox's reasons and an optional note, and after a confirmed verdict the screen goes back to the inbox.
   A 409 from the server (the report's status cannot take that verdict) stays in the sheet as an error. Undo is a separate action while an answer is in flight. Transient tool text
   clears when a turn is idle or terminal and stays on one truncated line while active.
 - **Assignee card**: loads the latest complete reviewer assignment, including when it is older than the first page of activity. On the report screen, opening it shows loading until that assignment is known, or an error with a retry action if the read fails. Search and unsaved selections stay in place while the report refreshes. Closing and reopening starts from the current assignment.
 - **Overlays**: hand-off sheet, Resolve and Dismiss sheets (`VerdictSheet`), Assignee card, Priority sheet (P0 to P4),
-  Project card (search field, projects grouped by organization, check on the current one),
+  Switch project card (recent projects, search by project or organization, and an organization browser),
   chat sheet with @-mention popover, the Model and Mode chips, and the session thread. The chat sheet shares the sheets' grabber
   and drag-down dismissal (`useSheetDrag`), on its header only, so a drag never competes with the thread's scroll.
-- **Sign-in**: the logo, form and account link are vertically centered above the legal footer. Privacy policy and Terms sit at the bottom safe area. The page scrolls when the form needs more room, including with the keyboard open.
+- **Sign-in**: the logo, form and account link are vertically centered in the safe area when there is room.
+  On shorter displays, they sit as close to the middle as the Privacy policy and Terms links allow.
+  The legal links sit at the bottom safe area, and the page scrolls when it needs more room, including with the keyboard open.
 - **Settings**: minimal, built from the same tokens. The large title scrolls with the content.
   A centered title fades into the navigation row as the large title scrolls out, using the shared page-title pattern.
   Groups run Start page, Project, Notifications, Appearance, Demo (dev builds), App, Account, Environment (internal builds), Legal, then Sign out.
-  Start page, Project and Appearance use the same radio rows (`SettingsRadioRow`).
-  The project list puts the current project and its organization first, with the other projects alphabetical
-  within each organization. It initially shows five projects in total. See more expands the full list,
-  and See less collapses it again. Organization labels stay visible for accounts with multiple organizations.
+  Start page and Appearance use the same radio rows (`SettingsRadioRow`).
+  The Project row shows the active project and organization and opens the same picker as More.
+  The picker lists up to four recently opened projects, with a check on the active one.
   Appearance is Match system, Light or Dark, saved on the device; screens wait for it to load so they never paint in the wrong scheme.
-  Start page picks the tab the app opens on (Inbox, Chats or Views) and is saved on the device (`defaultPageStore`).
+  Start page picks the tab the app opens on (Home, Inbox, Chats or Views) and is saved on the device (`defaultPageStore`).
   Sign in also lands there, and so do Back on Settings or a view and closing the chat when there is no screen to go back to.
-  Until the person picks one, the app saves a start page once, on the first launch that knows whether the selected project's organization approved AI data processing: Views if it did not, Inbox if it did.
-  While that status is unknown, the app opens the inbox and saves nothing.
+  Until the person picks one, the app opens Home.
+  A start page that an earlier version saved as Inbox or Web analytics goes back to no choice once, and sends `mobile_default_page_migrated` (`from`, `to`),
+  because that version saved Inbox on its own for every organization that approved AI.
+  A saved Views stays: that version also saved Views on its own for organizations without AI approval, but most saved Views values were chosen in Settings.
 - **Errors list** (`features/errors/ErrorsListScreen.tsx`): one body in two chromes. Pushed from the Views Browse
   row, it draws the Back chip and More over a 28pt "Errors" title and the "Most users first · updated 5m ago" line; as
   a pinned tab, the tabs header draws the title and that line. Under them sit the 24h and 7d `SegmentedPill` and the New,
-  Spiking and Mine chips (ink fill when on; tapping the chip that is on clears it). Rows follow the inbox geometry:
-  the exception type on one line with a New (orange outline) or Spiking (orange fill, up arrow) badge, the exception
-  value in secondary text, then the owner's avatar, users and first seen in tertiary text. The list loads 15 issues
-  per page with a Load more footer; charts stay on the issue detail. Pull to refresh reloads the first page.
-  Loading (row-shaped blocks), "Couldn't load your
+  Spiking and Mine chips (ink fill when on; tapping the chip that is on clears it). On the pushed screen the caption
+  opens the sort sheet (Most users, Most sessions, Most occurrences). Each issue is a card: the exception type with a
+  New (orange outline) or Spiking (orange fill, up arrow) badge and the owner's avatar, the exception value in
+  secondary text, occurrences as `SparkBars` (orange from the spike or the first occurrence), then Users, Sessions and
+  Occurrences in compact counts. Zero sessions show "–". The list loads 15 issues per page with a Load more footer.
+  Pull to refresh reloads the first page. Loading (card-shaped blocks), "Couldn't load your
   errors" with Try again, the empty state per filter with its next step ("Show the last 7 days", "Show all active
   issues"), the Views sign-in state for missing scopes, and a demo state are separate screens. New and Spiking show
   "No matches in loaded issues" while more pages remain. Pending spike reads show "Checking for spikes…"; failed
@@ -246,8 +335,9 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   the status chip (the web's labels and colors: amber Active, green Resolved, red Suppressed) and the New or Spiking
   badge; the 22pt headline with the exception type in orange; a clock byline with first and last seen; the owner chip
   (dashed orange "Assign" when nobody owns it). Impact: the 24h and 7d segment, three tiles (users, sessions,
-  occurrences with a mono "last 24h"), and a card with the window's volume line and the trend caption ("Up 45%",
-  orange while rising). Release: version, short commit, branch and library, with "First seen in this release" when the
+  occurrences in compact counts with a mono "last 24h"; "–" for zero sessions or a failed read), and a card with the
+  window's `SparkBars` and the trend in a neutral pill ("↑ 45%"). Release: version, short commit, branch and library,
+  with "First seen in this release" when the
   first and latest releases match. Where it breaks: the dark trace card from the report (exception, innermost in-app
   frame, "In-app frame 1 of 4" and Show all, up to three frames), then path, browser, OS and app version shares as text
   and a stacked bar. Sessions: up to three rows ("Chrome on macOS", "Error 12m ago") that open the session screen.
@@ -264,6 +354,7 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   10 recordings per page with a Load more footer. Up to 5 optional recommendations load afterward under Worth watching,
   below the recordings; recommendations matching loaded recordings enrich those rows without moving them.
   Pull to refresh reloads the first page and the recommendations.
+  With **Exclude internal users** on, recommendations appear only with recordings that pass the filter.
   Loading (row-shaped blocks), "Couldn't load your sessions" with Try again, "No recordings yet", the sign-in state and
   the demo state are separate screens. More (pushed only) holds Pin to navigation or Unpin from navigation, with the
   Views toast and Undo, and Open on web.
@@ -281,3 +372,51 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   rows with the event name as the chip and the offset as the time; errors and rage clicks draw in orange, and an error
   with an issue opens it. The round ink Chat button sits bottom right. Loading is a skeleton of the screen; "Couldn't
   find this recording" (expired or deleted) and "Couldn't load this session" are separate states.
+  With `mobile-replay-video` on, the pill's icon is a play glyph labeled Watch replay, and More starts with Open in PostHog.
+  Watch replay opens `ReplayVideoPlayer`, a full-screen modal: "Session replay" and a close button, then "Preparing video" with a spinner and the time waited, the video on black with native controls, or "Couldn't play this recording" with Try again and Open in PostHog.
+- **Experiments list** (`features/experiments/ExperimentsListScreen.tsx`): one body in two chromes, like the Errors list.
+  The pushed screen opens from the Experiments row in Views › Browse (flask icon). It has Back, More, a 28 pt title and a status line.
+  Its tab stays registered without a visible slot while navigation pins are retired.
+  The status line gives the age of the oldest result on screen (Running), "Final results" (Done) or "Not launched yet" (Drafts).
+  Below it are the search field, when a segment has rows, and the Running, Done and Drafts pill.
+  A row (`ExperimentListRow.tsx`) is one tap target with three lines: the name with a badge, the result and the meta.
+  A blue dot and a bold name mark a changed result.
+  The badges are New, Paused, Frozen, Ready to ship (green) and Losing (red).
+  A result that is still loading is a gray bar. A draft row has a Launch pill.
+  A page holds 20 rows, with a Load more footer.
+  Loading, the error, sign-in, the empty state of each segment and "no matches" with Clear search are separate screens.
+  More (pushed screen only) holds Open on web. Pin and Unpin stay hidden while navigation pins are retired.
+- **Experiment** (`features/experiments/ExperimentScreen.tsx`): floating Back and More, and the name as the scroll title.
+  The header has a status chip, the name, a clock byline and a flag byline with the method.
+  The chip colors are green (Running), orange (Paused), blue (Exposure frozen), gray (Draft) and purple (Complete).
+  The cards follow in this order:
+  - The hypothesis card, clamped to two lines with More.
+  - The results status card: one line, with a dot whose color gives the age of the results, and the recalculation progress.
+  - Progress toward the sample target.
+  - The primary metric cards, then Secondary metrics, collapsed.
+  - Exposures, then Health (only with findings), then the feature flag row and Open on the web.
+
+  A metric card has Value, Change and Chance to win (or p-value) columns, a baseline block, and one block per variant.
+  The Change cell has an interval bar (`IntervalBar.tsx`) on one axis per card.
+  A significant variant shows a green check or a red arrow.
+  Each cell and column label opens "About this number" (`AboutNumberSheet.tsx`).
+  The sheet shows the number as a title, one plain sentence, the interval with labeled ends, the exact values and a note.
+  A launch less than 2 hours old adds the blue Watching card. A complete experiment adds the conclusion card at the top.
+  A draft shows what it measures, the variants, the audience and the flag.
+  Loading is `ExperimentSkeleton.tsx`. The load error, a missing experiment and sign-in are separate screens.
+
+- **Experiment action bar** (`ExperimentActionBar.tsx`): the issue's layout, a pill of one-word verbs and the round ink Chat button.
+  Running or frozen shows Ship and End. Paused shows Resume and End. Draft shows Launch.
+  Complete shows no verbs, and the bar states the outcome. A rule-linked experiment hides Ship, Pause and Resume.
+  Each verb opens a sheet. More adds Pause or Resume, Edit conclusion and Archive (`experimentMenu.ts`).
+  After a 409, the detail shows the blue "Waiting for approval." card (`PendingApprovalBanner`) under the hypothesis.
+  A tap on the card finishes the ship with the saved choices.
+- **Finish sheet** (`FinishSheet.tsx`): "Ship a variant" or "End experiment", and one line that says what happens.
+  Full-width radio cards, with a 2 pt ink border when picked, hold the variant, the release and the conclusion.
+  A variant card shows its result and a green "Leading" tag. A conclusion card can show a "Suggested by the results" tag.
+  Then come the comment, the cleanup PR checkbox with its repository, info banners and the flag line.
+  The footer does not scroll. It holds the disabled reason, Cancel and the primary button.
+  The primary button is orange for Ship and ink for End, with a spinner while the request runs.
+  After a 409, the sheet shows "Needs approval" and Finish shipping, which resends the saved request after approval on the web.
+- **Launch, Pause, Resume, Archive and Edit conclusion sheets** (`LaunchSheet.tsx`, `PauseResumeSheet.tsx`, `EditConclusionSheet.tsx`) use the web's modals and words.
+  Launch says what goes live. Pause is disabled when no flag is linked. Save in Edit conclusion waits for a conclusion.

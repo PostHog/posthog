@@ -26,8 +26,9 @@ We also have a growing collection of Rust services that handle performance-criti
 - property-defs-rs – extracts and infers property definitions from events
 - hook services – manages webhooks with high performance
 - hogvm – evaluates HogQL bytecode via a stack machine implementation
-- personhog-replica – serves person data over gRPC, backed by PostgreSQL
-- personhog-router – routes person data requests to replica instances via gRPC
+- personhog-replica – serves person reads over gRPC, backed by PostgreSQL
+- personhog-router and personhog-router-leader – route person requests to the replica, leader and identity services
+- personhog-leader, personhog-identity, personhog-writer, personhog-publisher and personhog-changelog-relay – own person writes, merges and deletes, and publish person changes. Every local stack runs them, because Django deletes persons through the leader
 
 These components rely on a few external services:
 
@@ -37,6 +38,7 @@ These components rely on a few external services:
 - PostgreSQL – for storing ordinary data (users, projects, saved insights)
 - Redis – for caching and inter-service communication
 - Zookeeper – for coordinating Kafka and ClickHouse clusters
+- etcd – coordination for PersonHog services
 
 When spinning up an instance of PostHog for development, we recommend the following hybrid configuration:
 
@@ -65,10 +67,19 @@ This is the recommended option for most developers.
 ### Prerequisites
 
 **GitHub access.**
-Before your first push, set up an [SSH key and commit signing](https://posthog.com/handbook/engineering/security#github) using Secretive or 1Password.
+Before your first push, set up an [SSH key and commit signing](https://posthog.com/handbook/engineering/security#github).
 Signing is required: an org-wide ruleset rejects unsigned commits in every PostHog repository, so an unsigned push fails with `GH013: Commits must have verified signatures`.
+The signing key must live in your Mac's Secure Enclave.
+A signing key in 1Password doesn't meet this, because 1Password syncs it off the Mac.
+On macOS 26 or later, `hogli git:signing-key` creates a Secure Enclave signing key. Secretive works too.
+It's an SSH key used only for signing, so no GPG key is involved, and SSH logins and pushes keep using your current agent.
+The key can't be copied off the Mac, so each Mac needs its own key.
+It signs without a prompt, also while the screen is locked, so agents can commit while you're away.
+If you commit from a devbox, keep your previous signing key on GitHub.
+A devbox signs through your forwarded SSH agent, which can't hold a Secure Enclave key, so it keeps signing with the previous key.
+Otherwise, once no repository signs with your previous key, remove it from your GitHub settings, so it can't sign verified commits anymore. Commits you already pushed stay verified.
 
-PR evidence uploads (`hogli pr:upload-image` and `hogli pr:upload-video`) prefer your stored GitHub CLI login over `GITHUB_TOKEN` from `.env.local`. Set `GH_TOKEN` to override the account; `GITHUB_TOKEN` remains the fallback when no CLI login exists.
+PR evidence uploads (`hogli pr:upload-image` and `hogli pr:upload-video`) attach to the PR description through `gh pr edit --attach` when the branch has an open PR and your gh supports `--attach`. Otherwise they upload to the public PostHog/pr-assets repo, and prefer your stored GitHub CLI login over `GITHUB_TOKEN` from `.env.local`. Set `GH_TOKEN` to override the account; `GITHUB_TOKEN` remains the fallback when no CLI login exists.
 
 #### macOS
 
@@ -159,7 +170,7 @@ To get PostHog running in a dev environment:
    > Note on connection errors: If you see connection errors on `hogli start`, ensure the following entry exists in `/etc/hosts`:
    >
    > ```text
-   > 127.0.0.1 db redis7 kafka clickhouse clickhouse-coordinator objectstorage seaweedfs temporal
+   > 127.0.0.1 db redis7 kafka clickhouse clickhouse-coordinator objectstorage temporal
    > ```
 
 This is it – you should be seeing the PostHog app at <a href="http://localhost:8010" target="_blank">http://localhost:8010</a>.
@@ -170,7 +181,11 @@ You can now change PostHog in any way you want. See [Project structure](./projec
 
 By default, `hogli start` runs a minimal set of services (enough for product analytics). To customize which services start, run `hogli dev:setup` which lets you select intents based on the products you're working on. Your choices are saved and used automatically by `hogli start`.
 
-The session replay video export worker builds a Docker image on its first start, then reuses the cached image. It runs in development mode to accept Django's default development key. The launcher translates HTTP loopback storage URLs to `host.docker.internal`, preserving optional ports and paths. It maps that hostname to Docker's host gateway so the container can reach host object storage on native Linux too. A worker startup failure returns a nonzero exit code.
+The session replay video export worker builds a Docker image on its first start, then reuses the cached image. It runs in development mode to accept Django's default development key. The launcher translates HTTP loopback storage URLs to the `objectstorage` compose service, preserving optional ports and paths, because object storage listens on host loopback only. A worker startup failure returns a nonzero exit code.
+
+Development uses one SeaweedFS service, `objectstorage`, for general object storage and session replay. For local development, open the app at the host in `SITE_URL` so presigned images use the same site. The default app URL is `http://localhost:8010` and presigned links use `http://localhost:19000`. If you set `SITE_URL=http://127.0.0.1:8010`, `hogli start` defaults the signing endpoint to `http://127.0.0.1:19000`. Set `CADDY_HOST=http://127.0.0.1:8000` in the same environment so the dev proxy serves that host.
+
+For a custom app origin or reverse proxy, set `SITE_URL` to the browser-facing app URL and `OBJECT_STORAGE_PUBLIC_ENDPOINT` to the browser-facing storage URL on the same site. Set `OBJECT_STORAGE_ALLOWED_ORIGINS` to the exact app origins as a comma-separated list before starting the stack. An explicit `OBJECT_STORAGE_PUBLIC_ENDPOINT` in your shell or `.env.local` overrides the signing default.
 
 ### Setting environment variables
 
@@ -181,6 +196,12 @@ Three env files come into play when `hogli start` runs:
 - `.env.local` (gitignored) — your overrides and secrets. Copy `.env.local.example` to get started.
 
 Precedence (highest wins): `shell env > .env.local > .env.development > .env.services`.
+
+Outside tests, `DEBUG=1` defaults `TRUSTED_PROXIES` to `127.0.0.1,::1` so the backend can extract client IPs forwarded by the local Docker proxy on macOS. An explicit `TRUSTED_PROXIES` value overrides this default. Production has no default trusted proxies.
+
+Livestream uses the same proxy modes as Django, with a `LIVESTREAM_` prefix. Set `LIVESTREAM_IS_BEHIND_PROXY=1` to use forwarded client IPs. Set `LIVESTREAM_TRUST_ALL_PROXIES=True` when ingress controls the `X-Forwarded-For` header; this uses its first client address, matching Django's trust-all mode. Otherwise, list the actual reverse proxy CIDRs in `LIVESTREAM_TRUSTED_PROXIES`. Both boolean settings default to false. Direct mode ignores forwarded headers, and the explicit allowlist mode does not automatically trust private, loopback, or link-local peers.
+
+Streaming for IP-restricted organizations also requires matching dedicated signing keys in `LIVESTREAM_AUTHORIZATION_SIGNING_KEYS` for both Django and livestream. Both accept comma-separated keys, newest first. Use independently generated keys per environment; neither setting falls back to another secret. Configure both services before testing restricted streams. The service signs short-lived policy requests bound to the viewer token and team; a viewer token alone cannot read allowlists. Staff impersonation uses a separately cached viewer token bounded by the originating session or OAuth credential. Livestream authorization rechecks that source and the staff account; expired or revoked sources cannot authorize streams. Session-backed tokens also stop working after a password change or removal of the session’s authentication backend. Session auth hashes accept the configured fallback signing keys.
 
 To run AI features locally, you'll need API keys for OpenAI, Anthropic, and others. PostHog employees can pull them from 1Password without ever pasting raw values:
 
@@ -265,6 +286,13 @@ Then start the stack again with `hogli up`.
 **ClickHouse "get_mempolicy" warning**
 You might see `get_mempolicy: Operation not permitted` in the ClickHouse logs. This is harmless and can be ignored. To verify ClickHouse started properly, run `docker exec -it posthog-clickhouse-1 bash` then `clickhouse-client --query "SELECT 1"`.
 
+**ClickHouse system log tables missing locally**
+The dev stack mounts `docker/clickhouse/config.d/dev-system-logs.xml`, which turns off `query_views_log`, `metric_log` and `asynchronous_metric_log` to keep an idle ClickHouse quiet. `query_log`, `query_thread_log`, `text_log` and `trace_log` stay on. It also mounts `dev-idle-polling.xml`, which slows idle Kafka fetches and collects asynchronous metrics once a minute, so the instance status page can show values that are up to a minute old.
+To profile with the other tables, remove the `dev-system-logs.xml` line from the `clickhouse` volumes in `docker-compose.dev.yml` and run `hogli up` again.
+
+**ClickHouse container stopped by itself**
+`hogli watch` stops the local ClickHouse after 30 minutes without use when no `hogli start` stack runs. Tests start it again on their own. To start it by hand, run `hogli watch --ensure clickhouse`. See [background housekeeping](./flox-multi-instance-workflow#background-housekeeping-hogli-watch) for the settings.
+
 **Database migration errors**
 If you see `fe_sendauth: no password supplied`, set `DATABASE_URL=postgres://posthog:posthog@localhost:5432/posthog` and ensure containers are running. On ARM machines, you may also hit `psycopg2` errors – see [this comment](https://github.com/psycopg/psycopg2/issues/1216#issuecomment-820556849) for fixes.
 
@@ -305,6 +333,9 @@ If you get `Configuration property "enable.ssl.certificate.verification" not sup
 
 **pyproject.toml parse warnings**
 When running `uv sync`, you may see a `Failed to parse` warning related to `pyproject.toml`. This is usually harmless – if you see the `Activate with:` line at the end, your environment was created successfully.
+
+**Still stuck?**
+PostHog employees can ask in #team-devex, or run `hogli devex:feedback -c bug "<what broke>"` so the team sees it.
 
 ## Option 2: Developing with Coder workspaces (PostHog employees only)
 
@@ -360,6 +391,8 @@ hogli test posthog/test/test_example.py -k test_something
 ```
 
 To see debug logs (such as ClickHouse queries), add argument `--log-cli-level=DEBUG`.
+
+Plain `pytest` works the same way. Backend tests need Postgres. The test ClickHouse database is created when a test first uses ClickHouse, so tests that never query ClickHouse also run while ClickHouse is down. A test that does query it fails with an error that says how to start it.
 
 You can also run tests for all files changed on the current branch:
 
@@ -512,15 +545,20 @@ Jaeger will be available at [http://localhost:16686](http://localhost:16686).
 
 #### Production usage
 
-We send our PostHog Cloud emails via Customer.io using their HTTP API. If Customer.io is not configured but SMTP is, it will fall back to SMTP. We do this so we can continue to support SMTP emails for self-hosted instances.
+We send our PostHog Cloud emails through the Workflows transactional email API, using message templates in the PostHog US project.
+If Workflows is not configured but SMTP is, emails send through SMTP instead.
+We do this so we can continue to support SMTP emails for self-hosted instances.
 
-#### Setting up Customer.io emails
+#### Setting up Workflows emails
 
-To start sending via Customer.io, all you need to do is add the `CUSTOMER_IO_API_KEY` variable. Please be careful when using locally, this is only intended for testing emails and should not be used otherwise.
+To start sending through Workflows, set `POSTHOG_TRANSACTIONAL_EMAIL_API_KEY` to a project secret API key and `POSTHOG_HOST` to an `https://` URL.
+Please be careful when using locally, this is only intended for testing emails and should not be used otherwise.
 
 #### Setting up SMTP emails
 
-Most, but not all, emails have been migrated to Customer.io. Some are still sending via SMTP from Django templates. Eventually we will move them all to Customer.io but we will still support SMTP for self-hosted instances.
+Most, but not all, emails send through Workflows.
+Some are still sending via SMTP from Django templates.
+We will still support SMTP for self-hosted instances.
 
 - Set `EMAIL_HOST`, `EMAIL_PORT`, and `EMAIL_ENABLED` appropriately
 - Enable TLS or SSL if required (`EMAIL_USE_TLS=true` or `EMAIL_USE_SSL=true`)
@@ -528,16 +566,16 @@ Most, but not all, emails have been migrated to Customer.io. Some are still send
 
 ### Creating a new email
 
-When creating a new email, there are a few steps to take. It's important to add the template to both Customer.io and the `posthog/templates/` folder.
+When creating a new email, there are a few steps to take. It's important to add the template to both Workflows and the `posthog/templates/` folder.
 
-1. Create a new template in Customer.io. Ask @joe or @team-platform for help here if needed
-2. Add the new Customer.io template to the `CUSTOMER_IO_TEMPLATE_ID_MAP` in `posthog/email.py`
+1. Create a new message template in Workflows in the PostHog US project
+2. Add the new template's ID to the `WORKFLOWS_TEMPLATE_ID_MAP` in `posthog/email.py`
 3. Create a template in PostHog as an SMTP backup. Make sure the file name matches the key used in the template map.
 4. Trigger the email with something like this:
 
    ```python
    message = EmailMessage(
-       use_http=True,  # This will attempt to send via Customer.io before falling back to SMTP
+       use_http=True,  # Sends through Workflows when it is configured, and through SMTP otherwise
        campaign_key=campaign_key,
        subject="This is a subject",
        template_name="test_template",
@@ -561,12 +599,17 @@ The repository includes a `.mcp.json` configuration file in the repo root that r
 2. Open the PostHog repository in your AI tool
 3. The phrocs MCP server is available automatically when `hogli start` is running
 
+The server is the `phrocs mcp` subcommand. `.mcp.json` starts it through `tools/phrocs/mcp.sh`, which rebuilds phrocs from your checkout when Go is available and otherwise uses the phrocs on your `PATH`. Without Go, install a phrocs release that includes the `mcp` subcommand (`brew upgrade phrocs`).
+
 ### Available tools
 
-The MCP server provides two tools:
+The MCP server provides these tools:
 
-- **get_process_status** – Returns process status including PID, running state, readiness, and real-time metrics (CPU, memory, threads)
-- **get_process_logs** – Retrieves recent log lines from a process's in-memory buffer, with optional grep filtering
+- **get_process_status** – Summarizes every process in one line each, failed ones first with their last output line. Ask for full detail to get timings and metrics (CPU, memory, threads)
+- **get_process_logs** – Retrieves recent output of a process's current run, with optional grep filtering
+- **wait_ready** – Waits until one or all processes are ready, one crashes, or a timeout passes
+- **start_process**, **stop_process**, **restart_process** – Start, stop or restart a process
+- **send_keys** – Types into a running process, for example to answer a prompt
 
 ### Example usage
 

@@ -16,11 +16,11 @@ import structlog
 from clickhouse_connect import get_client
 from clickhouse_connect.driver import httputil
 from clickhouse_connect.driver.client import Client as ClickHouseClient
-from clickhouse_connect.driver.exceptions import ClickHouseError, ProgrammingError
+from clickhouse_connect.driver.exceptions import ClickHouseError, ProgrammingError, StreamFailureError
 from dlt.common.normalizers.naming.snake_case import NamingConvention
 from structlog.types import FilteringBoundLogger
 from urllib3 import PoolManager
-from urllib3.response import HTTPResponse
+from urllib3.response import BaseHTTPResponse
 
 from posthog.exceptions_capture import capture_exception
 
@@ -97,15 +97,31 @@ class ClickHouseConnectionError(Exception):
     pass
 
 
+class ClickHouseInvalidArrowStreamError(Exception):
+    pass
+
+
+INVALID_ARROW_STREAM_RESPONSE = (
+    "The host sent ArrowStream data that failed validation, so the sync stopped. "
+    "Check that the host is a ClickHouse server and that no proxy in front of it changes its responses."
+)
+
+
 # clickhouse-connect probes the server with `SELECT version(), timezone()` while
 # constructing the client and unpacks the reply into exactly two tab-separated
 # values (BaseClient._init_common_settings). A host that answers 2xx with a body
 # that isn't a ClickHouse response — a proxy/load-balancer landing page, or a
 # different service listening on the host/port — splits into a different shape, so
 # the driver raises a bare `ValueError` ("too many values to unpack") before we ever
-# run a query. The endpoint isn't serving the ClickHouse HTTP interface, so a retry
-# replays the identical failure; we surface it as a connection error rather than
-# leaking the cryptic ValueError.
+# A body that is a single integer line, or an empty body, is not a
+# sequence at all, so the same unpack raises `TypeError` ("'int' object is not
+# iterable") instead. The endpoint isn't serving the ClickHouse HTTP interface, so a
+# retry replays the identical failure; we surface it as a connection error rather
+# than leaking the cryptic driver error.
+#
+# The same probe can also fail by running out of response bytes mid-parse. For example, the body
+# can be JSON from another service instead of the ClickHouse wire format. clickhouse-connect
+# raises `StreamFailureError` in this case, so it needs the same treatment.
 NOT_A_CLICKHOUSE_HTTP_RESPONSE = (
     "The host answered but did not return a valid ClickHouse response, so it isn't serving the "
     "ClickHouse HTTP interface on that host/port. Check the host, port, and HTTPS setting "
@@ -146,9 +162,10 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     "Connection aborted",
     # The egress proxy answered our CONNECT with a transient gateway status
     # (`http.client` raises `OSError("Tunnel connection failed: <code> ...")`).
-    # 502/503/504 are the proxy or its upstream being briefly unreachable or
+    # 500/502/503/504 are the proxy or its upstream being briefly unreachable or
     # overloaded, so a fresh attempt recovers. We match only these gateway
     # codes, not deterministic proxy responses like 407 (auth required).
+    "Tunnel connection failed: 500",
     "Tunnel connection failed: 502",
     "Tunnel connection failed: 503",
     "Tunnel connection failed: 504",
@@ -162,19 +179,12 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     # HTTP statuses keep their existing handling (404 is non-retryable in the
     # source, 5xx stay retryable via Temporal).
     "received HTTP status 429",
-    # urllib3 couldn't open the TCP connection to our own egress proxy at all — it never got far
-    # enough to attempt a CONNECT tunnel — and wraps the raw socket timeout as
-    # `ProxyError('Cannot connect to proxy.', TimeoutError('timed out'))`. This is our proxy
-    # being briefly unreachable, not a customer config problem, so a fresh attempt recovers.
-    # Matching the full inner exception keeps this distinct from `Tunnel connection failed:
-    # 407` above, which wraps the same "Cannot connect to proxy." prefix around a deterministic
-    # proxy-auth response and must stay non-retryable.
-    "Cannot connect to proxy.', TimeoutError('timed out')",
-    # The egress proxy accepted the TCP connection but hung up before answering the CONNECT
-    # request ("ProxyError('Cannot connect to proxy.', RemoteDisconnected('Remote end closed
-    # connection without response'))"). Same proxy-side blip as the TimeoutError case above, just
-    # a different socket-layer shape, so it gets the same in-process re-dial.
-    "Cannot connect to proxy.', RemoteDisconnected",
+    # Our egress proxy timing out or hanging up on the CONNECT. Matching the inner exception keeps
+    # these apart from a non-retryable 407 proxy-auth response, which shares the prefix.
+    "Unable to connect to proxy', NewConnectionError",
+    "Unable to connect to proxy', NameResolutionError",
+    "Unable to connect to proxy', ConnectTimeoutError",
+    "Unable to connect to proxy', EgressProxyTunnelDropped",
 )
 
 
@@ -259,11 +269,10 @@ class _NoRedirectPoolManager(PoolManager):
     over a pool-level default.
     """
 
-    # The urllib3 1.26 stub types `urlopen` with the generic `RequestMethods` parameters and
-    # omits `redirect`, even though it is the real third parameter of `PoolManager.urlopen`.
-    # Declaring the stub's parameters instead would forward `encode_multipart` down to
-    # `HTTPConnectionPool.urlopen`, which rejects it, so match the runtime signature.
-    def urlopen(self, method: str, url: str, redirect: bool = True, **kw: Any) -> HTTPResponse:  # type: ignore[override]
+    # mypy checks this override against `RequestMethods.urlopen`, whose generic parameters omit
+    # `redirect`. Declaring those parameters instead would forward `encode_multipart` down to
+    # `HTTPConnectionPool.urlopen`, which rejects it, so match `PoolManager.urlopen`.
+    def urlopen(self, method: str, url: str, redirect: bool = True, **kw: Any) -> BaseHTTPResponse:  # type: ignore[override]
         return super().urlopen(method, url, redirect=False, **kw)
 
 
@@ -410,7 +419,7 @@ def _get_client(
                 time.sleep(wait)
                 continue
             raise ClickHouseConnectionError(message) from e
-        except ValueError as e:
+        except (ValueError, TypeError, StreamFailureError) as e:
             # The construction-time server probe got a response it couldn't parse as a
             # ClickHouse handshake (see NOT_A_CLICKHOUSE_HTTP_RESPONSE). Deterministic, so
             # never retryable — don't spend the transient-retry budget on it.
@@ -658,6 +667,9 @@ def get_clickhouse_row_count(
         mv_inner_lookups: dict[str, str] = {}  # mv_name -> uuid (for .inner_id.<uuid>)
 
         for row in result.result_rows:
+            # Some ClickHouse-compatible servers return system.tables rows narrower than the select.
+            if len(row) < 5:
+                continue
             name, total_rows, engine, uuid_val, create_query = row[0], row[1], row[2], row[3], row[4]
             if total_rows is not None:
                 counts[name] = int(total_rows)
@@ -1112,13 +1124,16 @@ def _has_duplicate_primary_keys(
     table_name: str,
     primary_keys: list[str] | None,
     logger: FilteringBoundLogger,
+    conditions: Sequence[str] = (),
+    parameters: dict[str, Any] | None = None,
 ) -> bool | None:
     """Check whether the merge key has obvious duplicate combinations.
 
     ClickHouse enforces uniqueness on nothing, so the key an incremental merge
-    matches rows on is unproven until this probes it. We probe a
-    bounded prefix of the table (DUPLICATE_PK_CHECK_ROW_BUDGET rows) rather
-    than scanning the whole thing, because:
+    matches rows on is unproven until this probes it. `conditions` and
+    `parameters` limit the probe to the rows the sync reads. Without them we
+    probe a bounded prefix of the table (DUPLICATE_PK_CHECK_ROW_BUDGET rows)
+    rather than scanning the whole thing, because:
 
     1. A user who chose a non-unique key will virtually always show
        duplicates inside any reasonably sized prefix.
@@ -1136,10 +1151,11 @@ def _has_duplicate_primary_keys(
         return False
 
     quoted_keys = ", ".join(_quote_identifier(k) for k in primary_keys)
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
     # LIMIT 1 lets ClickHouse short-circuit the moment it finds a duplicate.
-    query = f"SELECT 1 FROM {_qualified_table(database, table_name)} GROUP BY {quoted_keys} HAVING count() > 1 LIMIT 1"
+    query = f"SELECT 1 FROM {_qualified_table(database, table_name)}{where} GROUP BY {quoted_keys} HAVING count() > 1 LIMIT 1"
     try:
-        result = client.query(query, settings=_DUPLICATE_PK_CHECK_SETTINGS)
+        result = client.query(query, parameters=parameters, settings=_DUPLICATE_PK_CHECK_SETTINGS)
         return len(result.result_rows) > 0
     except ClickHouseError as e:
         # An exhausted budget or a rejected setting compared no rows, so it says nothing about
@@ -1261,7 +1277,7 @@ def _get_partition_settings(
         logger.debug(f"_get_partition_settings: failed: {e}")
         return None
 
-    if not result.result_rows:
+    if not result.result_rows or len(result.result_rows[0]) != 2:
         return None
 
     total_rows, total_bytes = result.result_rows[0]
@@ -1562,6 +1578,55 @@ def _is_arrow_format_rejected(message: str) -> bool:
     return _ARROW_FORMAT_REJECTED_SUBSTRING in message
 
 
+# ClickHouse sends a completely empty HTTP body for an ArrowStream query that matches zero rows,
+# instead of a stream that opens with a schema message and no record batches. pyarrow's reader
+# needs that schema message just to open the stream, so it raises rather than yielding nothing.
+# An empty body is exactly what a zero-row match looks like, so we treat it as one.
+_EMPTY_ARROW_RESPONSE_MESSAGE = "Tried reading schema message, was null or length 0"
+
+
+def _bytes_view_type(data_type: pa.DataType) -> pa.DataType:
+    # ClickHouse strings, also nested ones, can hold bytes that are not UTF-8. A binary view keeps the offset bounds
+    # checks of full validation and drops only the UTF-8 check, so this check rejects only a malformed layout.
+    if pa.types.is_string(data_type):
+        return pa.binary()
+    if pa.types.is_large_string(data_type):
+        return pa.large_binary()
+    if pa.types.is_string_view(data_type):
+        return pa.binary_view()
+    if pa.types.is_list(data_type):
+        return pa.list_(data_type.value_field.with_type(_bytes_view_type(data_type.value_type)))
+    if pa.types.is_large_list(data_type):
+        return pa.large_list(data_type.value_field.with_type(_bytes_view_type(data_type.value_type)))
+    if pa.types.is_fixed_size_list(data_type):
+        return pa.list_(data_type.value_field.with_type(_bytes_view_type(data_type.value_type)), data_type.list_size)
+    if pa.types.is_map(data_type):
+        return pa.map_(  # type: ignore[call-overload]  # The stubs omit Field inputs, which preserve nullability.
+            data_type.key_field.with_type(_bytes_view_type(data_type.key_type)),
+            data_type.item_field.with_type(_bytes_view_type(data_type.item_type)),
+            data_type.keys_sorted,
+        )
+    if pa.types.is_struct(data_type):
+        return pa.struct([field.with_type(_bytes_view_type(field.type)) for field in data_type])
+    if pa.types.is_dictionary(data_type):
+        return pa.dictionary(  # type: ignore[call-overload]  # The stubs exclude nested dictionary value types.
+            data_type.index_type, _bytes_view_type(data_type.value_type), data_type.ordered
+        )
+    return data_type
+
+
+def _validate_arrow_batch(batch: pa.RecordBatch) -> None:
+    # pyarrow's IPC reader does not check that offsets stay inside their data buffers, and later steps, such as
+    # the hex encoding of binary id columns, read values through those offsets.
+    try:
+        batch.validate()
+        for column in batch.columns:
+            bytes_type = _bytes_view_type(column.type)
+            (column if bytes_type == column.type else column.view(bytes_type)).validate(full=True)
+    except pa.ArrowException as e:
+        raise ClickHouseInvalidArrowStreamError(INVALID_ARROW_STREAM_RESPONSE) from e
+
+
 # Per-query caps some hosts enforce and a user can't raise. Tinybird caps each result at 500 MiB and
 # each query's memory, and fails the query before it sends any row.
 _QUERY_LIMIT_EXCEEDED_SUBSTRINGS: tuple[str, ...] = ("TOO_MANY_ROWS_OR_BYTES", "MEMORY_LIMIT_EXCEEDED")
@@ -1600,6 +1665,27 @@ def _ticks_to_timestamp(ticks: Sequence[Any], precision: int, timestamp_type: pa
     if scale != 1:
         ticks = [None if tick is None else tick * scale for tick in ticks]
     return pa.array(ticks, type=pa.int64()).cast(timestamp_type)
+
+
+# Delta Lake has no unsigned integers, so delta-rs stores uintN as the signed intN of the same
+# width. The first batch then fixes a column that a later batch with a value above the signed
+# maximum can't be cast into. Widening to the next signed type keeps every value. UInt64 has no
+# wider signed integer and stays as it is.
+_UNSIGNED_TO_SIGNED_WIDER: dict[pa.DataType, pa.DataType] = {
+    pa.uint8(): pa.int16(),
+    pa.uint16(): pa.int32(),
+    pa.uint32(): pa.int64(),
+}
+
+
+def _widen_unsigned_integers(batch: pa.RecordBatch) -> pa.RecordBatch:
+    source = batch.schema
+    target = source
+    for index, field in enumerate(source):
+        wider = _UNSIGNED_TO_SIGNED_WIDER.get(field.type)
+        if wider is not None:
+            target = target.set(index, field.with_type(wider))
+    return batch if target is source else batch.cast(target)
 
 
 def _native_column_to_arrow(
@@ -1647,6 +1733,10 @@ def _stream_record_batches(
     """
     try:
         arrow_stream = client.query_arrow_stream(query, parameters=parameters)
+    except pa.ArrowInvalid as e:
+        if _EMPTY_ARROW_RESPONSE_MESSAGE not in str(e):
+            raise
+        return
     except ClickHouseError as e:
         if not _is_arrow_format_rejected(str(e)):
             raise
@@ -1664,7 +1754,9 @@ def _stream_record_batches(
         return
 
     with arrow_stream as batches:
-        yield from batches
+        for batch in batches:
+            _validate_arrow_batch(batch)
+            yield batch
 
 
 def clickhouse_source(
@@ -1785,7 +1877,23 @@ def clickhouse_source(
             if sync_type == ExternalDataSchemaSyncType.INCREMENTAL and should_probe_for_duplicates(
                 merge_keys, primary_keys, constraints_enforced=False
             ):
-                probed = _has_duplicate_primary_keys(client, database, table_name, merge_keys, logger)
+                probe_conditions: list[str] = []
+                probe_parameters: dict[str, Any] = {}
+                # The merge can only fail on a duplicate among the rows this run reads.
+                if should_use_incremental_field and incremental_field and db_incremental_field_last_value is not None:
+                    probe_conditions, filter_params = _build_conditions(
+                        should_use_incremental_field=True,
+                        incremental_field=incremental_field,
+                        incremental_field_type=incremental_field_type,
+                        row_filters=row_filters,
+                    )
+                    probe_parameters = {
+                        **filter_params,
+                        "last_value": _last_value_param(db_incremental_field_last_value, incremental_field_type),
+                    }
+                probed = _has_duplicate_primary_keys(
+                    client, database, table_name, merge_keys, logger, probe_conditions, probe_parameters
+                )
                 # Only a probe that ran proves anything.
                 has_duplicate_primary_keys = probed is True
         finally:
@@ -1914,6 +2022,8 @@ def clickhouse_source(
                     for chunk in stream:
                         if chunk.num_rows == 0:
                             continue
+                        # Widen before buffering, so the byte target counts the widened size.
+                        chunk = _widen_unsigned_integers(chunk)
                         pending.append(chunk)
                         pending_rows += chunk.num_rows
                         pending_bytes += chunk.nbytes

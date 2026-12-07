@@ -21,6 +21,7 @@ import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { OutputTab } from 'scenes/data-warehouse/editor/outputPaneLogic'
 import { urlToResource } from 'scenes/urls'
 
+import { isDataVisualizationNode, isHogQLQuery, isInsightQueryNode } from '~/queries/schema/node-guards'
 import { DocumentBlock, VisualizationBlock } from '~/queries/schema/schema-assistant-artifacts'
 import {
     ArtifactContentType,
@@ -28,7 +29,6 @@ import {
     VisualizationArtifactContent,
 } from '~/queries/schema/schema-assistant-messages'
 import { DataVisualizationNode, InsightVizNode, NodeKind, QuerySchemaRoot } from '~/queries/schema/schema-general'
-import { isDataVisualizationNode, isHogQLQuery, isInsightQueryNode } from '~/queries/utils'
 import { ChartDisplayType } from '~/types'
 
 import { NotebookNodeType } from '../types'
@@ -471,6 +471,7 @@ function collectCommentMarkIds(node: JSONContent): string[] {
     const markIds: string[] = []
     const visit = (current: JSONContent): void => {
         for (const mark of current.marks ?? []) {
+            // oxlint-disable-next-line react-doctor/js-cache-property-access
             if (mark.type === 'comment' && typeof mark.attrs?.id === 'string' && mark.attrs.id) {
                 markIds.push(mark.attrs.id)
             }
@@ -596,7 +597,7 @@ function normalizeArtifactTitle(title: string | null | undefined): string | null
     return normalizedTitle || null
 }
 
-function toNotebookPropValue(value: unknown): NotebookPropValue | null {
+export function toNotebookPropValue(value: unknown): NotebookPropValue | null {
     const serializedValue = JSON.stringify(value)
     if (serializedValue === undefined) {
         return null

@@ -1,7 +1,9 @@
 """Test module covering utilities used for batch exporting to BigQuery."""
 
 import os
+import uuid
 import datetime as dt
+from collections.abc import AsyncIterator
 
 import pytest
 from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
@@ -9,6 +11,7 @@ from unittest.mock import DEFAULT, AsyncMock, MagicMock, patch
 from django.test import override_settings
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 from google.api_core.exceptions import DeadlineExceeded, ServiceUnavailable
 from google.auth.exceptions import RefreshError
 from google.cloud import bigquery, iam_admin_v1
@@ -17,12 +20,17 @@ from posthog.models.integration import GoogleCloudServiceAccountIntegration
 
 from products.batch_exports.backend.temporal.destinations.bigquery_batch_export import (
     BigQueryField,
+    BigQueryInsertInputs,
+    BigQueryIntegrationNotFoundError,
+    BigQueryTable,
     Boto3CredentialsSupplier,
     GoogleCloudCredentialsError,
     ServiceAccountOwnershipError,
+    _make_parquet_pipeline_transformer,
     ensure_our_google_cloud_credentials_are_valid,
     get_our_google_cloud_credentials,
     get_service_account_description,
+    insert_into_bigquery_activity_from_stage,
     verify_impersonated_service_account_ownership,
 )
 from products.batch_exports.backend.tests.temporal.destinations.bigquery.utils import (
@@ -74,6 +82,36 @@ def test_field_resolves_to_bigquery_schema_field(pyrecords, expected_schema):
         schema.append(field.to_destination_field())
 
     assert schema == expected_schema
+
+
+@pytest.mark.parametrize(
+    "model_name,expected",
+    [
+        (
+            "persons",
+            pa.array(
+                [dt.datetime(2025, 1, 1, tzinfo=dt.UTC), dt.datetime(2106, 2, 7, 6, 28, 15, tzinfo=dt.UTC), None],
+                type=pa.timestamp("us", tz="UTC"),
+            ),
+        ),
+        ("hogql", pa.array([1_735_689_600, 2**32 - 1, None], type=pa.uint32())),
+    ],
+)
+async def test_bigquery_parquet_coerces_epoch_seconds_only_for_persons(model_name: str, expected: pa.Array) -> None:
+    table = BigQueryTable.from_bigquery_table(
+        bigquery.Table("project.dataset.destination", schema=[bigquery.SchemaField("created_at", "TIMESTAMP")])
+    )
+    transformer = _make_parquet_pipeline_transformer(table, max_file_size_bytes=0, model_name=model_name)
+
+    async def batches() -> AsyncIterator[pa.RecordBatch]:
+        yield pa.record_batch({"created_at": pa.array([1_735_689_600, 2**32 - 1, None], type=pa.uint32())})
+
+    parquet_data = b"".join([chunk.data async for chunk in transformer.iter(batches())])
+    parquet_file = pq.ParquetFile(pa.BufferReader(parquet_data))
+    assert parquet_file.schema.column(0).converted_type == (
+        "TIMESTAMP_MICROS" if model_name == "persons" else "UINT_32"
+    )
+    assert parquet_file.read()["created_at"].combine_chunks() == expected
 
 
 async def test_boto3_credentials_supplier_get_aws_region():
@@ -201,3 +239,21 @@ async def test_ensure_our_google_cloud_credentials_are_valid():
     with override_settings(BATCH_EXPORT_BIGQUERY_SERVICE_ACCOUNT="garbage"):
         with pytest.raises(GoogleCloudCredentialsError):
             await ensure_our_google_cloud_credentials_are_valid()
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_insert_activity_fails_when_export_has_no_integration(activity_environment):
+    inputs = BigQueryInsertInputs(
+        team_id=1,
+        batch_export_id=str(uuid.uuid4()),
+        data_interval_start="2023-12-31T23:00:00+00:00",
+        data_interval_end="2024-01-01T00:00:00+00:00",
+        dataset_id="dataset",
+        table_id="events",
+    )
+
+    result = await activity_environment.run(insert_into_bigquery_activity_from_stage, inputs)
+
+    assert result.error is not None
+    assert result.error.type == BigQueryIntegrationNotFoundError.__name__

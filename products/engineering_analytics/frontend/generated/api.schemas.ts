@@ -34,9 +34,9 @@ export interface CIStatusRollupApi {
     passing: number
     /** Latest runs that ended in failure, timeout, startup failure, or staleness. */
     failing: number
-    /** Latest runs not yet completed (queued or in progress). */
+    /** Latest runs not yet completed (queued or in progress), except runs that stopped reporting. */
     pending: number
-    /** Latest runs that completed without a pass-or-fail verdict: cancelled, skipped, neutral, or action required. Together with the three counts above this covers every run, so a PR whose CI was entirely cancelled is not readable as passing. */
+    /** Latest runs without a pass-or-fail verdict: cancelled, skipped, neutral, action required, or stopped reporting. A run stops reporting when it has not completed and has had no update for a day. Together with the three counts above this covers every run, so a PR whose CI was entirely cancelled is not readable as passing. */
     inconclusive: number
     /** The workflow names behind `failing`, sorted - names what is failing instead of leaving a bare count. */
     failing_workflows?: string[]
@@ -48,13 +48,13 @@ export interface PushCISampleApi {
     /** Earliest workflow-run start on this push. */
     started_at: string
     /**
-     * Wall-clock CI seconds for this push: earliest run start to latest completed run end. Null while nothing has completed.
+     * Wall-clock CI seconds for this push, from the earliest start to the latest completed end among runs that did CI work. A skipped run, or one that finishes in seconds without failing, sets neither end. Null until a run that did CI work completes.
      * @nullable
      */
     wall_seconds: number | null
     /** True when any latest-per-workflow run on this push ended in a decisive failure. */
     failed: boolean
-    /** True when any latest-per-workflow run on this push hasn't completed yet. */
+    /** True when any latest-per-workflow run on this push hasn't completed yet and hasn't stopped reporting. A run stops reporting after a day with no update. */
     pending: boolean
 }
 
@@ -864,7 +864,7 @@ export interface DeliverySummaryApi {
     before_first_approval_share: ScopeRepoFigureApi
     /** Mean pushes after the first approval per merged PR, over PRs with an approval. */
     pushes_after_approval_per_merged_pr: ScopeRepoFigureApi
-    /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe folds into its attempt. */
+    /** Mean merge-queue gate attempts per merged PR that went through the queue. A bisection probe counts as its own attempt. */
     merge_queue_attempts_per_merged_pr: ScopeRepoFigureApi
     /** Share (0 to 1) of queue-landed merged PRs with at least one failed gate attempt. A failure caused by another PR ahead in the queue also counts, because the queue history is not in the warehouse. */
     failed_merge_queue_share: ScopeRepoFigureApi
@@ -908,15 +908,24 @@ export interface DeliverySummaryApi {
     push_count: number
 }
 
+export interface DepotCIRepoUsageApi {
+    /** Repository the Depot source syncs, as lowercase 'owner/name'. */
+    repo: string
+    /** Run time of the finished Depot CI job attempts that started in the window, hand-off jobs included. */
+    elapsed_seconds: number
+    /** elapsed_seconds at the Depot CI list price for a 2-vCPU sandbox. Depot does not report the sandbox size of an attempt. */
+    estimated_cost_usd: number
+}
+
 export interface DeploymentFrequencyBucketApi {
-    /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /** Deployments whose first success status landed in this bucket, within the environment scope. Zero-filled: 0 means nothing shipped. */
     deployment_count: number
 }
 
 export interface LeadTimeBucketApi {
-    /** Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
+    /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
     bucket_start: string
     /** PRs whose first post-merge successful deployment landed in this bucket (bots and drafts excluded; narrowed by github_team when given). The same population backs every lead-time series, so the stages compare bucket by bucket. */
     deployed_pr_count: number
@@ -1308,7 +1317,7 @@ export interface PRCostSummaryApi {
     /** Billable CI minutes: each costed (self-hosted) job's elapsed time, summed. Parallel jobs add up, so this is compute time spent, not wall-clock run duration. */
     billable_minutes: number
     /**
-     * Estimated dollar cost (sum of per-job estimates: elapsed x tier multiplier x reference rate). Null when no job was costable.
+     * Estimated dollar cost, summed over jobs. A GitHub Actions job is priced per runner minute and tier, and a Depot CI job per vCPU-second. Null when no job was costable.
      * @nullable
      */
     estimated_cost_usd: number | null
@@ -1536,7 +1545,7 @@ export interface PullRequestFrictionBreakdownApi {
      */
     queue_seconds: number | null
     /**
-     * Merge queue attempts where at least one workflow run failed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
+     * Merge queue attempts where a workflow run failed, or where a job failed in a run that did not succeed. A failed check the queue does not require leaves the pull request in the queue, so this is an upper bound on the times the queue removed it. Null when the pull request never entered the merge queue.
      * @nullable
      */
     kickout_count: number | null
@@ -1886,7 +1895,7 @@ export interface QuarantineRequestResultApi {
 }
 
 export interface CostPerMergeBucketApi {
-    /** Bucket start, aligned to cost_series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to cost_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /**
      * Estimated Depot CI cost (USD) of all runs started in this bucket. Null when nothing was costable (no billable self-hosted Linux jobs) or the job source isn't synced.
@@ -1903,17 +1912,17 @@ export interface CostPerMergeBucketApi {
 }
 
 export interface TimeToGreenBucketApi {
-    /** Bucket start, aligned to time_to_green_series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to time_to_green_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /**
-     * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed benign, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). Null when the bucket had no fully green round (a gap, not instant CI).
+     * Median wall-clock seconds from a PR push round's first run start until every workflow on that head SHA first completed as success or neutral, over rounds started in this bucket (merge-queue gates and partially-attributed fork rounds excluded). A workflow whose runs on the push all skipped, or finished in seconds without failing, is left out. Null when the bucket had no fully green round (a gap, not instant CI).
      * @nullable
      */
     p50_seconds: number | null
 }
 
 export interface PassRateBucketApi {
-    /** Bucket start, aligned to success_rate_series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to success_rate_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /**
      * Fraction (0-1) of conclusive runs started in this bucket that succeeded. Skipped, cancelled, neutral, and action_required runs are excluded. Null when the bucket had no conclusive run (a gap, not a 0% pass rate).
@@ -1923,7 +1932,7 @@ export interface PassRateBucketApi {
 }
 
 export interface OpenToMergeBucketApi {
-    /** Bucket start, aligned to open_to_merge_series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to open_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /**
      * Median merged_at - created_at seconds over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged in the bucket (a gap, not instant merges).
@@ -1971,7 +1980,7 @@ export interface DeliveryPipelineApi {
 }
 
 export interface ReadyToMergeBucketApi {
-    /** Bucket start, aligned to ready_to_merge_series_granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to ready_to_merge_series_granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /**
      * Median per-PR ready_to_merge_seconds (merged_at minus the last observed ready-for-review transition) over PRs merged in this bucket, bots and drafts excluded. Null when nothing merged with an observed value (a gap, never zero).
@@ -1981,11 +1990,11 @@ export interface ReadyToMergeBucketApi {
 }
 
 export interface RevertShareBucketApi {
-    /** Bucket start, aligned to revert_share_series_granularity (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
+    /** Bucket start as a UTC timestamp, aligned to revert_share_series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on the revert's own merge time. */
     bucket_start: string
     /** PRs merged in this bucket, all authors and bots included. */
     merged_pr_count: number
-    /** Of those, PRs whose title names a revert: GitHub's 'Revert "..."' or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. */
+    /** Of those, PRs whose title names a revert: GitHub's 'Revert "..."', the same wording after a conventional-commit type such as 'fix(scope): revert "..."', or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. */
     reverting_pr_count: number
     /**
      * reverting_pr_count divided by merged_pr_count. Null when nothing merged in the bucket.
@@ -2031,7 +2040,7 @@ export interface RepoOverviewApi {
     merged_pr_count: number
     /** Merged-PR count over the previous window. */
     merged_pr_count_prev: number
-    /** PRs merged in the window whose title names a revert: GitHub's 'Revert "..."' or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, not the change it undid, which may have merged in an earlier window. Same population as merged_pr_count. */
+    /** PRs merged in the window whose title names a revert: GitHub's 'Revert "..."', the same wording after a conventional-commit type such as 'fix(scope): revert "..."', or a conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, not the change it undid, which may have merged in an earlier window. Same population as merged_pr_count. */
     reverting_pr_count: number
     /** Reverting-PR count over the previous window. */
     reverting_pr_count_prev: number
@@ -2160,7 +2169,7 @@ export interface RepoOverviewApi {
      */
     merge_queue_p99_first_gate_to_merge_seconds_prev: number | null
     /**
-     * Mean distinct gate attempts (distinct gate branches, flake-bisection branches collapsed) per queue-landed merge. Null when no queue-landed merges.
+     * Mean gate attempts (distinct gate branches, each bisection probe included) per queue-landed merge. Null when no queue-landed merges.
      * @nullable
      */
     merge_queue_avg_attempts_per_merge: number | null
@@ -2180,7 +2189,7 @@ export interface RepoOverviewApi {
      */
     merge_queue_multi_attempt_merge_share_prev: number | null
     /**
-     * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run conclusions, not the queue's own eviction records. Null when no queue-landed merges.
+     * Fraction (0-1) of queue-landed merges with at least one failed gate run before merging. Derived from CI run and job conclusions, not the queue's own eviction records. Null when no queue-landed merges.
      * @nullable
      */
     merge_queue_failed_gate_merge_share: number | null
@@ -2291,6 +2300,125 @@ export interface BranchPRMatchApi {
      * @nullable
      */
     state: string | null
+}
+
+/**
+ * * `bot` - Bot account
+ * * `agent_context` - Agent context filled in
+ * * `no_agent_context` - No agent context
+ */
+export type PullRequestAuthorshipEnumApi =
+    (typeof PullRequestAuthorshipEnumApi)[keyof typeof PullRequestAuthorshipEnumApi]
+
+export const PullRequestAuthorshipEnumApi = {
+    Bot: 'bot',
+    AgentContext: 'agent_context',
+    NoAgentContext: 'no_agent_context',
+} as const
+
+export interface AuthorshipRevertOutcomeApi {
+    /** How the pull request was authored: 'bot' for a bot account, 'agent_context' when a person opened it and the description's Agent context section names a tool and model, 'no_agent_context' otherwise. A pull request without the section can still be agent-assisted.
+     *
+     * * `bot` - Bot account
+     * * `agent_context` - Agent context filled in
+     * * `no_agent_context` - No agent context */
+    authorship: PullRequestAuthorshipEnumApi
+    /** Pull requests merged in the window, excluding pull requests that are themselves reverts. */
+    merged_pr_count: number
+    /** How many of those pull requests a later merged revert names in its description. A recent merge can still be reverted, so this count can grow. */
+    reverted_pr_count: number
+    /**
+     * reverted_pr_count divided by merged_pr_count. Null when nothing merged.
+     * @nullable
+     */
+    reverted_share: number | null
+}
+
+/**
+ * * `human` - Approved by a person
+ * * `automated_only` - Approved by bots only
+ * * `none` - No approval before merge
+ */
+export type PullRequestApprovalEnumApi = (typeof PullRequestApprovalEnumApi)[keyof typeof PullRequestApprovalEnumApi]
+
+export const PullRequestApprovalEnumApi = {
+    Human: 'human',
+    AutomatedOnly: 'automated_only',
+    None: 'none',
+} as const
+
+export interface ApprovalRevertOutcomeApi {
+    /** Who approved the pull request before it merged: 'human' when at least one person approved, 'automated_only' when every approval came from a bot account, 'none' when no approval was recorded. An approval bot may approve only the pull requests its risk policy allows, so the 'automated_only' share reflects that selection as well as the effect of the approval.
+     *
+     * * `human` - Approved by a person
+     * * `automated_only` - Approved by bots only
+     * * `none` - No approval before merge */
+    approval: PullRequestApprovalEnumApi
+    /** Pull requests merged in the window, excluding pull requests that are themselves reverts. */
+    merged_pr_count: number
+    /** How many of those pull requests a later merged revert names in its description. A recent merge can still be reverted, so this count can grow. */
+    reverted_pr_count: number
+    /**
+     * reverted_pr_count divided by merged_pr_count. Null when nothing merged.
+     * @nullable
+     */
+    reverted_share: number | null
+}
+
+export interface RevertedPullRequestApi {
+    /** Number of the pull request that was reverted. */
+    number: number
+    /** Title of the reverted pull request. */
+    title: string
+    /** When the reverted pull request merged. */
+    merged_at: string
+    /** How the pull request was authored: 'bot' for a bot account, 'agent_context' when a person opened it and the description's Agent context section names a tool and model, 'no_agent_context' otherwise. A pull request without the section can still be agent-assisted.
+     *
+     * * `bot` - Bot account
+     * * `agent_context` - Agent context filled in
+     * * `no_agent_context` - No agent context */
+    authorship: PullRequestAuthorshipEnumApi
+    /** Who approved the pull request before it merged: 'human' when at least one person approved, 'automated_only' when every approval came from a bot account, 'none' when no approval was recorded. An approval bot may approve only the pull requests its risk policy allows, so the 'automated_only' share reflects that selection as well as the effect of the approval. Null when the reviews table is not synced.
+     *
+     * * `human` - Approved by a person
+     * * `automated_only` - Approved by bots only
+     * * `none` - No approval before merge */
+    approval: PullRequestApprovalEnumApi | null
+    /** Number of the earliest merged pull request that reverted it. */
+    reverting_pr_number: number
+    /** When that reverting pull request merged. */
+    reverted_at: string
+    /** Seconds from the merge to the merge of its revert. */
+    merge_to_revert_seconds: number
+}
+
+export interface RevertOutcomesApi {
+    /** One entry per authorship value, including values with no merges. Empty when body_data_available is false. */
+    by_authorship: AuthorshipRevertOutcomeApi[]
+    /** One entry per approval value, including values with no merges. Empty when body_data_available or review_data_available is false. */
+    by_approval: ApprovalRevertOutcomeApi[]
+    /** The reverted pull requests, most recently reverted first, capped at limit. */
+    reverted_pull_requests: RevertedPullRequestApi[]
+    /** Pull requests merged in the window, excluding pull requests that are themselves reverts. */
+    merged_pr_count: number
+    /**
+     * How many of those pull requests a later merged revert names in its description. A recent merge can still be reverted, so this count can grow. Null when body_data_available is false.
+     * @nullable
+     */
+    reverted_pr_count: number | null
+    /**
+     * reverted_pr_count divided by merged_pr_count. Null when nothing merged. Null when body_data_available is false.
+     * @nullable
+     */
+    reverted_share: number | null
+    /** False when the synced pull requests table has no description column. A revert is linked to the change it undid through the revert's description, so no revert can be linked. */
+    body_data_available: boolean
+    /** False when the reviews table is not synced for the selected repository. */
+    review_data_available: boolean
+    /** True when more pull requests were reverted than reverted_pull_requests holds. */
+    truncated: boolean
+    /** Maximum number of entries in reverted_pull_requests. */
+    limit: number
 }
 
 export interface RunFailureLogsApi {
@@ -2492,7 +2620,7 @@ export interface TrunkQuarantineDebtApi {
 }
 
 export interface WorkflowHealthBucketApi {
-    /** Bucket start, aligned to the item's granularity (top of hour, midnight, or Monday). */
+    /** Bucket start as a UTC timestamp, aligned to the item's granularity in the project's timezone (top of hour, midnight, or Monday). */
     bucket_start: string
     /** Runs started in this bucket. */
     run_count: number
@@ -2699,7 +2827,7 @@ export type EngineeringAnalyticsAttentionPullRequestsParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -2714,7 +2842,7 @@ export type EngineeringAnalyticsAuthorFrictionParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -2729,7 +2857,7 @@ export type EngineeringAnalyticsAuthorFrictionDetailParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -2740,11 +2868,11 @@ export type EngineeringAnalyticsAuthorLlmSpendParams = {
      */
     author: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -2756,7 +2884,7 @@ export type EngineeringAnalyticsAuthorLlmSpendParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -2767,11 +2895,11 @@ export type EngineeringAnalyticsAuthorWorkflowCostsParams = {
      */
     author: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -2779,20 +2907,28 @@ export type EngineeringAnalyticsAuthorWorkflowCostsParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
 
 export type EngineeringAnalyticsBrokenTestsParams = {
     /**
+     * Optional exact branch name. Keeps only tests that failed on it, but the counts still cover every branch, so a row shows whether the test also fails elsewhere. Applied before the limit.
+     */
+    branch?: string
+    /**
      * 'owner/name' repository to scope to when the selected source syncs several repositories (from the `sources` list). Defaults to the source's first repository.
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
+    /**
+     * Optional case-insensitive substring of the test id to keep, e.g. 'test_cohort' or 'posthog/api/test/test_user.py'. Applied before the limit, so a test past the cap is still found.
+     */
+    test?: string
 }
 
 export type EngineeringAnalyticsCiCardsParams = {
@@ -2801,7 +2937,7 @@ export type EngineeringAnalyticsCiCardsParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -2828,7 +2964,7 @@ export type EngineeringAnalyticsCiFailureLogsParams = {
      */
     repo: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -2905,7 +3041,7 @@ export type EngineeringAnalyticsCurrentBranchHealthParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -2916,11 +3052,11 @@ export type EngineeringAnalyticsDeliveryComparisonParams = {
      */
     author: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -2932,7 +3068,7 @@ export type EngineeringAnalyticsDeliveryComparisonParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -2943,11 +3079,11 @@ export type EngineeringAnalyticsDeliverySummaryParams = {
      */
     author?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -2959,18 +3095,29 @@ export type EngineeringAnalyticsDeliverySummaryParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
 
-export type EngineeringAnalyticsDoraParams = {
+export type EngineeringAnalyticsDepotCiUsageParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
+     */
+    date_to?: string
+}
+
+export type EngineeringAnalyticsDoraParams = {
+    /**
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
+     */
+    date_from?: string
+    /**
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -2990,7 +3137,7 @@ export type EngineeringAnalyticsDoraParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3006,11 +3153,15 @@ export const EngineeringAnalyticsDoraGranularity = {
 
 export type EngineeringAnalyticsFlakyTestsParams = {
     /**
+     * Optional exact branch name. Keeps only tests that failed on it, but the counts still cover every branch, so a row shows whether the test also fails elsewhere. Applied before the limit.
+     */
+    branch?: string
+    /**
      * Window start: relative ('-7d', '-30d') or ISO8601. Defaults to -7d; the window may span at most 30 days.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3022,6 +3173,10 @@ export type EngineeringAnalyticsFlakyTestsParams = {
      */
     min_failed_prs?: number
     /**
+     * Optional pull request number. Keeps only tests that failed in that PR's CI runs, but the counts still cover every PR. Pass min_failed_prs=1 too, so a test that failed on this PR alone qualifies. Applied before the limit.
+     */
+    pr_number?: number
+    /**
      * 'owner/name' repository to scope to when the selected source syncs several repositories (from the `sources` list). Defaults to the source's first repository.
      */
     repo?: string
@@ -3030,9 +3185,13 @@ export type EngineeringAnalyticsFlakyTestsParams = {
      */
     runner?: EngineeringAnalyticsFlakyTestsRunner
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
+    /**
+     * Optional case-insensitive substring of the test id to keep, e.g. 'test_cohort' or 'posthog/api/test/test_user.py'. Applied before the limit, so a test past the cap is still found.
+     */
+    test?: string
 }
 
 export type EngineeringAnalyticsFlakyTestsRunner =
@@ -3049,11 +3208,11 @@ export type EngineeringAnalyticsJobAggregatesParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3065,7 +3224,7 @@ export type EngineeringAnalyticsJobAggregatesParams = {
      */
     run_scope?: EngineeringAnalyticsJobAggregatesRunScope
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
     /**
@@ -3122,11 +3281,11 @@ export const EngineeringAnalyticsJobLogInsightsCiEngine = {
 
 export type EngineeringAnalyticsLlmSpendCoverageParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3134,7 +3293,7 @@ export type EngineeringAnalyticsLlmSpendCoverageParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3145,11 +3304,11 @@ export type EngineeringAnalyticsMasterFailuresParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.
+     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3157,7 +3316,7 @@ export type EngineeringAnalyticsMasterFailuresParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3172,7 +3331,7 @@ export type EngineeringAnalyticsPrCostParams = {
      */
     repo: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3187,7 +3346,7 @@ export type EngineeringAnalyticsPrLifecycleParams = {
      */
     repo: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3202,7 +3361,7 @@ export type EngineeringAnalyticsPrRunsParams = {
      */
     repo: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3217,7 +3376,7 @@ export type EngineeringAnalyticsPullRequestFrictionParams = {
      */
     repo: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3228,11 +3387,11 @@ export type EngineeringAnalyticsPullRequestTimelinesParams = {
      */
     author?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3248,7 +3407,7 @@ export type EngineeringAnalyticsPullRequestTimelinesParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3259,7 +3418,7 @@ export type EngineeringAnalyticsPullRequestsParams = {
      */
     author?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
@@ -3279,7 +3438,7 @@ export type EngineeringAnalyticsPullRequestsParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
     /**
@@ -3303,18 +3462,18 @@ export type EngineeringAnalyticsQuarantineParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
 
 export type EngineeringAnalyticsRepoOverviewParams = {
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3326,7 +3485,7 @@ export type EngineeringAnalyticsRepoOverviewParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3337,11 +3496,11 @@ export type EngineeringAnalyticsRepoRunActivityParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3349,7 +3508,7 @@ export type EngineeringAnalyticsRepoRunActivityParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3364,13 +3523,32 @@ export type EngineeringAnalyticsResolveBranchParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
     /**
      * Optional ISO8601 timestamp, e.g. the trace's capture time. When a branch name has been reused across PRs over time, the PR whose lifetime window contains this moment is ranked first so the result matches the PR that was active when the trace was captured. A preference only, not a filter; omit to rank purely by open state then recency.
      */
     timestamp?: string
+}
+
+export type EngineeringAnalyticsRevertOutcomesParams = {
+    /**
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
+     */
+    date_from?: string
+    /**
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
+     */
+    date_to?: string
+    /**
+     * 'owner/name' repository to scope to when the selected source syncs several repositories (from the `sources` list). Defaults to the source's first repository.
+     */
+    repo?: string
+    /**
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
+     */
+    source_id?: string
 }
 
 export type EngineeringAnalyticsRunFailureLogsParams = {
@@ -3387,7 +3565,7 @@ export type EngineeringAnalyticsRunFailureLogsParams = {
      */
     run_id: number
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3406,7 +3584,7 @@ export type EngineeringAnalyticsTeamCiActivityParams = {
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3418,7 +3596,7 @@ export type EngineeringAnalyticsTeamCiActivityParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
     /**
@@ -3433,7 +3611,7 @@ export type EngineeringAnalyticsTeamCiHealthParams = {
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3453,7 +3631,7 @@ export type EngineeringAnalyticsTeamCiHealthParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3464,7 +3642,7 @@ export type EngineeringAnalyticsTeamMergeTrendParams = {
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3476,7 +3654,7 @@ export type EngineeringAnalyticsTeamMergeTrendParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3487,7 +3665,7 @@ export type EngineeringAnalyticsTrunkQuarantineParams = {
      */
     repo?: string
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3498,11 +3676,11 @@ export type EngineeringAnalyticsWorkflowHealthParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h.
+     * Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3514,11 +3692,11 @@ export type EngineeringAnalyticsWorkflowHealthParams = {
      */
     run_scope?: EngineeringAnalyticsWorkflowHealthRunScope
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
     /**
-     * Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow. Pass it when you want one workflow's figures over the whole window rather than the top slice.
+     * Optional exact workflow name to scope results to, e.g. 'Backend CI'. Omit to rank every workflow.
      */
     workflow_name?: string
 }
@@ -3551,7 +3729,7 @@ export type EngineeringAnalyticsWorkflowJobsParams = {
      */
     run_id: number
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3578,7 +3756,7 @@ export type EngineeringAnalyticsWorkflowRunParams = {
      */
     run_id: number
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
 }
@@ -3597,11 +3775,11 @@ export type EngineeringAnalyticsWorkflowRunActivityParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3613,7 +3791,7 @@ export type EngineeringAnalyticsWorkflowRunActivityParams = {
      */
     run_scope?: EngineeringAnalyticsWorkflowRunActivityRunScope
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
     /**
@@ -3638,11 +3816,11 @@ export type EngineeringAnalyticsWorkflowRunnerCostsParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3654,7 +3832,7 @@ export type EngineeringAnalyticsWorkflowRunnerCostsParams = {
      */
     run_scope?: EngineeringAnalyticsWorkflowRunnerCostsRunScope
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
     /**
@@ -3679,11 +3857,11 @@ export type EngineeringAnalyticsWorkflowRunsParams = {
      */
     branch?: string
     /**
-     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d.
+     * Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400.
      */
     date_from?: string
     /**
-     * Window end: relative or ISO8601. Defaults to now.
+     * Window end: relative or ISO8601. Defaults to now. Any other value returns 400.
      */
     date_to?: string
     /**
@@ -3695,7 +3873,7 @@ export type EngineeringAnalyticsWorkflowRunsParams = {
      */
     run_scope?: EngineeringAnalyticsWorkflowRunsRunScope
     /**
-     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source when the team has more than one.
+     * Connected GitHub data warehouse source to read from. Defaults to the oldest connected GitHub source that the `sources` list reports as synced, when the team has more than one.
      */
     source_id?: string
     /**

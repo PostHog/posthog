@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 19 enabled ops
+ * PostHog API - MCP 23 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -212,10 +212,13 @@ export const TasksListQueryParams = () => zod.object({
             'space_setup',
             'business_knowledge',
             'metrics_import',
+            'knowledge_writer',
+            'context_layer',
+            'feature_flags',
         ])
         .optional()
         .describe(
-            'Exclude tasks with this origin product from the results\n\n\* `onboarding` - Onboarding\n\* `account_audit` - Account audit\n\* `error_tracking` - Error Tracking\n\* `eval_clusters` - Eval Clusters\n\* `user_created` - User Created\n\* `slack` - Slack\n\* `support_queue` - Support Queue\n\* `session_summaries` - Session Summaries\n\* `posthog_ai` - PostHog AI\n\* `experiments` - Experiments\n\* `signal_report` - Signal Report\n\* `autoresearch` - Autoresearch\n\* `signals_scout` - Signals Scout\n\* `scout_suggestions` - Signals Scout Suggestions\n\* `support_reply` - Support Reply\n\* `hogdesk` - HogDesk\n\* `review_hog` - ReviewHog\n\* `image_builder` - Image Builder\n\* `loop` - Loop\n\* `mcp_analytics` - MCP Analytics\n\* `signals_chat` - Signals Chat\n\* `task_analysis` - Task Analysis\n\* `workflow` - Workflow\n\* `space_setup` - Space Setup\n\* `business_knowledge` - Business Knowledge\n\* `metrics_import` - Metrics Import'
+            'Exclude tasks with this origin product from the results\n\n\* `onboarding` - Onboarding\n\* `account_audit` - Account audit\n\* `error_tracking` - Error Tracking\n\* `eval_clusters` - Eval Clusters\n\* `user_created` - User Created\n\* `slack` - Slack\n\* `support_queue` - Support Queue\n\* `session_summaries` - Session Summaries\n\* `posthog_ai` - PostHog AI\n\* `experiments` - Experiments\n\* `signal_report` - Signal Report\n\* `autoresearch` - Autoresearch\n\* `signals_scout` - Signals Scout\n\* `scout_suggestions` - Signals Scout Suggestions\n\* `support_reply` - Support Reply\n\* `hogdesk` - HogDesk\n\* `review_hog` - ReviewHog\n\* `image_builder` - Image Builder\n\* `loop` - Loop\n\* `mcp_analytics` - MCP Analytics\n\* `signals_chat` - Signals Chat\n\* `task_analysis` - Task Analysis\n\* `workflow` - Workflow\n\* `space_setup` - Space Setup\n\* `business_knowledge` - Business Knowledge\n\* `metrics_import` - Metrics Import\n\* `knowledge_writer` - Knowledge Writer\n\* `context_layer` - Context Layer\n\* `feature_flags` - Feature Flags'
         ),
     hog_flow_id: zod
         .string()
@@ -266,11 +269,14 @@ export const TasksListQueryParams = () => zod.object({
             zod
                 .enum([
                     'autoresearch',
+                    'context_layer',
                     'error_tracking',
                     'eval_clusters',
                     'experiments',
+                    'feature_flags',
                     'hogdesk',
                     'image_builder',
+                    'knowledge_writer',
                     'loop',
                     'mcp_analytics',
                     'onboarding',
@@ -292,7 +298,7 @@ export const TasksListQueryParams = () => zod.object({
                     'workflow',
                 ])
                 .describe(
-                    '\* `autoresearch` - autoresearch\n\* `error_tracking` - error_tracking\n\* `eval_clusters` - eval_clusters\n\* `experiments` - experiments\n\* `hogdesk` - hogdesk\n\* `image_builder` - image_builder\n\* `loop` - loop\n\* `mcp_analytics` - mcp_analytics\n\* `onboarding` - onboarding\n\* `posthog_ai` - posthog_ai\n\* `posthog_desktop` - posthog_desktop\n\* `posthog_mobile` - posthog_mobile\n\* `posthog_web` - posthog_web\n\* `review_hog` - review_hog\n\* `scout_suggestions` - scout_suggestions\n\* `session_summaries` - session_summaries\n\* `signal_report` - signal_report\n\* `signals_chat` - signals_chat\n\* `signals_scout` - signals_scout\n\* `slack` - slack\n\* `space_setup` - space_setup\n\* `support_queue` - support_queue\n\* `support_reply` - support_reply\n\* `task_analysis` - task_analysis\n\* `workflow` - workflow'
+                    '\* `autoresearch` - autoresearch\n\* `context_layer` - context_layer\n\* `error_tracking` - error_tracking\n\* `eval_clusters` - eval_clusters\n\* `experiments` - experiments\n\* `feature_flags` - feature_flags\n\* `hogdesk` - hogdesk\n\* `image_builder` - image_builder\n\* `knowledge_writer` - knowledge_writer\n\* `loop` - loop\n\* `mcp_analytics` - mcp_analytics\n\* `onboarding` - onboarding\n\* `posthog_ai` - posthog_ai\n\* `posthog_desktop` - posthog_desktop\n\* `posthog_mobile` - posthog_mobile\n\* `posthog_web` - posthog_web\n\* `review_hog` - review_hog\n\* `scout_suggestions` - scout_suggestions\n\* `session_summaries` - session_summaries\n\* `signal_report` - signal_report\n\* `signals_chat` - signals_chat\n\* `signals_scout` - signals_scout\n\* `slack` - slack\n\* `space_setup` - space_setup\n\* `support_queue` - support_queue\n\* `support_reply` - support_reply\n\* `task_analysis` - task_analysis\n\* `workflow` - workflow'
                 )
         )
         .optional()
@@ -305,6 +311,12 @@ export const TasksListQueryParams = () => zod.object({
         .optional()
         .describe(
             'Filter tasks by the status of their most recent run.\n\n\* `not_started` - not_started\n\* `queued` - queued\n\* `in_progress` - in_progress\n\* `completed` - completed\n\* `failed` - failed\n\* `cancelled` - cancelled'
+        ),
+    task_status: zod
+        .enum(['queued', 'running', 'idle', 'done'])
+        .optional()
+        .describe(
+            'Filter tasks by their own status: queued, running, idle or done.\n\n\* `queued` - Queued\n\* `running` - Running\n\* `idle` - Idle\n\* `done` - Done'
         ),
 })
 
@@ -346,6 +358,18 @@ export const tasksCreateBodyPendingUserArtifactIdsItemMax = 128
 
 export const tasksCreateBodyStartRunDefault = false
 export const tasksCreateBodySignalReportDiscussionQuestionMax = 4000
+
+export const tasksCreateBodyProfileMax = 64
+
+export const tasksCreateBodyOptionsOneRepositoriesItemNameMax = 255
+
+export const tasksCreateBodyOptionsOneRepositoriesItemInitialBranchMax = 255
+
+export const tasksCreateBodyOptionsOneRepositoriesMax = 10
+
+export const tasksCreateBodySourceOneIdMax = 64
+
+export const tasksCreateBodyIdempotencyKeyMax = 64
 
 export const TasksCreateBody = () => zod.object({
     title: zod
@@ -389,25 +413,36 @@ export const TasksCreateBody = () => zod.object({
             'space_setup',
             'business_knowledge',
             'metrics_import',
+            'knowledge_writer',
+            'context_layer',
+            'feature_flags',
         ])
         .describe(
-            '\* `onboarding` - Onboarding\n\* `account_audit` - Account audit\n\* `error_tracking` - Error Tracking\n\* `eval_clusters` - Eval Clusters\n\* `user_created` - User Created\n\* `slack` - Slack\n\* `support_queue` - Support Queue\n\* `session_summaries` - Session Summaries\n\* `posthog_ai` - PostHog AI\n\* `experiments` - Experiments\n\* `signal_report` - Signal Report\n\* `autoresearch` - Autoresearch\n\* `signals_scout` - Signals Scout\n\* `scout_suggestions` - Signals Scout Suggestions\n\* `support_reply` - Support Reply\n\* `hogdesk` - HogDesk\n\* `review_hog` - ReviewHog\n\* `image_builder` - Image Builder\n\* `loop` - Loop\n\* `mcp_analytics` - MCP Analytics\n\* `signals_chat` - Signals Chat\n\* `task_analysis` - Task Analysis\n\* `workflow` - Workflow\n\* `space_setup` - Space Setup\n\* `business_knowledge` - Business Knowledge\n\* `metrics_import` - Metrics Import'
+            '\* `onboarding` - Onboarding\n\* `account_audit` - Account audit\n\* `error_tracking` - Error Tracking\n\* `eval_clusters` - Eval Clusters\n\* `user_created` - User Created\n\* `slack` - Slack\n\* `support_queue` - Support Queue\n\* `session_summaries` - Session Summaries\n\* `posthog_ai` - PostHog AI\n\* `experiments` - Experiments\n\* `signal_report` - Signal Report\n\* `autoresearch` - Autoresearch\n\* `signals_scout` - Signals Scout\n\* `scout_suggestions` - Signals Scout Suggestions\n\* `support_reply` - Support Reply\n\* `hogdesk` - HogDesk\n\* `review_hog` - ReviewHog\n\* `image_builder` - Image Builder\n\* `loop` - Loop\n\* `mcp_analytics` - MCP Analytics\n\* `signals_chat` - Signals Chat\n\* `task_analysis` - Task Analysis\n\* `workflow` - Workflow\n\* `space_setup` - Space Setup\n\* `business_knowledge` - Business Knowledge\n\* `metrics_import` - Metrics Import\n\* `knowledge_writer` - Knowledge Writer\n\* `context_layer` - Context Layer\n\* `feature_flags` - Feature Flags'
         )
         .optional()
         .describe(
-            'PostHog product or surface that created this task (e.g. error_tracking, slack, user_created). Origins reserved for server-created agents cannot be set through this API.\n\n\* `onboarding` - Onboarding\n\* `account_audit` - Account audit\n\* `error_tracking` - Error Tracking\n\* `eval_clusters` - Eval Clusters\n\* `user_created` - User Created\n\* `slack` - Slack\n\* `support_queue` - Support Queue\n\* `session_summaries` - Session Summaries\n\* `posthog_ai` - PostHog AI\n\* `experiments` - Experiments\n\* `signal_report` - Signal Report\n\* `autoresearch` - Autoresearch\n\* `signals_scout` - Signals Scout\n\* `scout_suggestions` - Signals Scout Suggestions\n\* `support_reply` - Support Reply\n\* `hogdesk` - HogDesk\n\* `review_hog` - ReviewHog\n\* `image_builder` - Image Builder\n\* `loop` - Loop\n\* `mcp_analytics` - MCP Analytics\n\* `signals_chat` - Signals Chat\n\* `task_analysis` - Task Analysis\n\* `workflow` - Workflow\n\* `space_setup` - Space Setup\n\* `business_knowledge` - Business Knowledge\n\* `metrics_import` - Metrics Import'
+            'PostHog product or surface that created this task (e.g. error_tracking, slack, user_created). Origins reserved for server-created agents cannot be set through this API.\n\n\* `onboarding` - Onboarding\n\* `account_audit` - Account audit\n\* `error_tracking` - Error Tracking\n\* `eval_clusters` - Eval Clusters\n\* `user_created` - User Created\n\* `slack` - Slack\n\* `support_queue` - Support Queue\n\* `session_summaries` - Session Summaries\n\* `posthog_ai` - PostHog AI\n\* `experiments` - Experiments\n\* `signal_report` - Signal Report\n\* `autoresearch` - Autoresearch\n\* `signals_scout` - Signals Scout\n\* `scout_suggestions` - Signals Scout Suggestions\n\* `support_reply` - Support Reply\n\* `hogdesk` - HogDesk\n\* `review_hog` - ReviewHog\n\* `image_builder` - Image Builder\n\* `loop` - Loop\n\* `mcp_analytics` - MCP Analytics\n\* `signals_chat` - Signals Chat\n\* `task_analysis` - Task Analysis\n\* `workflow` - Workflow\n\* `space_setup` - Space Setup\n\* `business_knowledge` - Business Knowledge\n\* `metrics_import` - Metrics Import\n\* `knowledge_writer` - Knowledge Writer\n\* `context_layer` - Context Layer\n\* `feature_flags` - Feature Flags'
         ),
     repository: zod
         .string()
         .max(tasksCreateBodyRepositoryMax)
         .nullish()
-        .describe('Target GitHub repository in `organization\/repo` format (e.g. `posthog\/posthog-js`).'),
+        .describe(
+            'Target repository. For GitHub, use `organization\/repo` (e.g. `posthog\/posthog-js`). For GitLab, set `repository_integration` and use the full project path, which can include nested groups (e.g. `acme\/platform\/api`).'
+        ),
     repositories: zod
         .array(zod.string().max(tasksCreateBodyRepositoriesItemMax))
         .max(tasksCreateBodyRepositoriesMax)
         .optional()
         .describe('GitHub repositories available to this task, each in `organization\/repo` format.'),
     github_integration: zod.number().nullish().describe('GitHub integration for this task.'),
+    repository_integration: zod
+        .number()
+        .nullish()
+        .describe(
+            'GitLab integration for a task in a GitLab project on gitlab.com. Requires `repository`. Leave `github_integration` and `github_user_integration` empty.'
+        ),
     github_user_integration: zod
         .string()
         .nullish()
@@ -491,6 +526,18 @@ export const TasksCreateBody = () => zod.object({
         .describe(
             'Earliest start time for a one-off cloud run, in ISO 8601 format. Must be in the future and within 30 days. Times without an offset use UTC. Omit or send null to start immediately.'
         ),
+    warm_submission_id: zod
+        .string()
+        .nullish()
+        .describe(
+            'Identity of this submission when targeting a warm run. Keep it unchanged on retries; a different submission may fall back to a cold task if the warm run was already claimed.'
+        ),
+    warm_run_id: zod
+        .string()
+        .nullish()
+        .describe(
+            'Target an unused warm run owned by this user. All sandbox settings must match except permission mode, which is acknowledged before the first message.'
+        ),
     start_run: zod
         .boolean()
         .default(tasksCreateBodyStartRunDefault)
@@ -526,6 +573,102 @@ export const TasksCreateBody = () => zod.object({
         .optional()
         .describe(
             "Agent protocol and harness used for this task's runs. Defaults to ACP when omitted.\n\n\* `acp` - ACP\n\* `pi` - Pi"
+        ),
+    profile: zod
+        .string()
+        .max(tasksCreateBodyProfileMax)
+        .optional()
+        .describe(
+            'Key of a public task profile, which sets the limits for this kind of task. Omit it to create a task from `origin_product` as before.'
+        ),
+    options: zod
+        .object({
+            runtime: zod
+                .enum(['acp', 'pi'])
+                .describe('\* `acp` - ACP\n\* `pi` - Pi')
+                .optional()
+                .describe(
+                    'Agent protocol and harness for the task. It must be one the profile allows.\n\n\* `acp` - ACP\n\* `pi` - Pi'
+                ),
+            adapter: zod
+                .enum(['claude', 'codex'])
+                .describe('\* `claude` - claude\n\* `codex` - codex')
+                .optional()
+                .describe(
+                    'Agent harness for the first run. Derived from the model when omitted.\n\n\* `claude` - claude\n\* `codex` - codex'
+                ),
+            model: zod.string().optional().describe('LLM model for the first run.'),
+            reasoning_effort: zod
+                .enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'])
+                .describe(
+                    '\* `low` - low\n\* `medium` - medium\n\* `high` - high\n\* `xhigh` - xhigh\n\* `max` - max\n\* `ultracode` - ultracode'
+                )
+                .optional()
+                .describe(
+                    'Reasoning effort for the first run, for models that support it.\n\n\* `low` - low\n\* `medium` - medium\n\* `high` - high\n\* `xhigh` - xhigh\n\* `max` - max\n\* `ultracode` - ultracode'
+                ),
+            repositories: zod
+                .array(
+                    zod.object({
+                        name: zod
+                            .string()
+                            .max(tasksCreateBodyOptionsOneRepositoriesItemNameMax)
+                            .describe('GitHub repository in `organization\/repo` format.'),
+                        initial_branch: zod
+                            .string()
+                            .max(tasksCreateBodyOptionsOneRepositoriesItemInitialBranchMax)
+                            .nullish()
+                            .describe("Branch the first run starts from. Omit to use the repository's default branch."),
+                    })
+                )
+                .max(tasksCreateBodyOptionsOneRepositoriesMax)
+                .optional()
+                .describe(
+                    "GitHub repositories available to the task. The first one's initial branch starts the first run."
+                ),
+            output_schema: zod
+                .record(zod.string(), zod.unknown())
+                .optional()
+                .describe("JSON schema that the agent's final answer must match."),
+            permission_mode: zod
+                .enum(['default', 'acceptEdits', 'plan', 'bypassPermissions', 'auto', 'read-only', 'full-access'])
+                .describe(
+                    '\* `default` - default\n\* `acceptEdits` - acceptEdits\n\* `plan` - plan\n\* `bypassPermissions` - bypassPermissions\n\* `auto` - auto\n\* `read-only` - read-only\n\* `full-access` - full-access'
+                )
+                .optional()
+                .describe(
+                    "The agent's starting permission mode for the first run.\n\n\* `default` - default\n\* `acceptEdits` - acceptEdits\n\* `plan` - plan\n\* `bypassPermissions` - bypassPermissions\n\* `auto` - auto\n\* `read-only` - read-only\n\* `full-access` - full-access"
+                ),
+            auto_publish: zod
+                .boolean()
+                .optional()
+                .describe('When true, the agent pushes its work and opens a draft pull request when it finishes.'),
+        })
+        .optional()
+        .describe(
+            'Settings for this task, checked against the profile. Only the options the profile makes public are accepted. Requires `profile`. Do not repeat a setting that you also send at the top level. Settings for the first run also require `start_run`: `adapter`, `model`, `reasoning_effort`, `permission_mode`, `auto_publish` and the `initial_branch` of a repository.'
+        ),
+    source: zod
+        .object({
+            kind: zod
+                .enum(['signal_report', 'hog_flow'])
+                .describe('\* `signal_report` - Signal Report\n\* `hog_flow` - Hog Flow')
+                .describe(
+                    'The kind of row the task starts from. It must be the kind the profile takes.\n\n\* `signal_report` - Signal Report\n\* `hog_flow` - Hog Flow'
+                ),
+            id: zod
+                .string()
+                .max(tasksCreateBodySourceOneIdMax)
+                .describe('ID of that row. It must belong to the current project.'),
+        })
+        .optional()
+        .describe('The row this task starts from, for profiles that take one. Requires `profile`.'),
+    idempotency_key: zod
+        .string()
+        .max(tasksCreateBodyIdempotencyKeyMax)
+        .optional()
+        .describe(
+            'Makes the request safe to retry. Sending the same key with the same body returns the task that the first request created. The same key with a different body is refused. Requires `profile`.'
         ),
 })
 
@@ -1085,10 +1228,10 @@ export const TasksRunsRetrieveParams = () => zod.object({
 })
 
 /**
- * Fetch session log entries for a task run with optional filtering by timestamp, event type, and limit.
- * @summary Get filtered task run session logs
+ * Fetch the logs for a task run as JSONL. If the run resumes from another (state.resume_from_run_id), each ancestor's log is concatenated first (oldest ancestor → ... → this run) so resume consumers see a single continuous history. A resumed Pi run includes the earlier runs of its task session the same way, each preceded by a pi_run_started entry that names its run. For a live presence-gated run, the request marks the stream as watched before it reads the log, so events after the snapshot reach the live stream. A read with limit, after, event_types, exclude_types or output=json does not mark it. Pass tail_bytes to read only the latest turns first, add before to page back through older turns, or add start to read every entry after the ones a client holds. X-Log-Origin names the first run of the chain: indexes from responses with different origins do not match. With tail_bytes, a Pi run returns its full log without the X-Log headers. Without tail_bytes, pass start and limit to read the log in pages of entries, and after, event_types or exclude_types to read only the matching entries. The type of an entry is the sessionUpdate of a session/update notification, or else its notification method. Pass output=json to read a page as a JSON object. Pass view=thread to drop the duplicate tool response copy that a rendered conversation does not use. Pass scope=run to read only this run's own log.
+ * @summary Get task run log entries
  */
-export const TasksRunsSessionLogsRetrieveParams = () => zod.object({
+export const TasksRunsLogEntriesRetrieveParams = () => zod.object({
     id: zod.string(),
     project_id: zod
         .string()
@@ -1098,27 +1241,67 @@ export const TasksRunsSessionLogsRetrieveParams = () => zod.object({
     task_id: zod.string(),
 })
 
-export const tasksRunsSessionLogsRetrieveQueryLimitDefault = 1000
-export const tasksRunsSessionLogsRetrieveQueryLimitMax = 5000
+export const tasksRunsLogEntriesRetrieveQueryBeforeMin = 0
 
-export const tasksRunsSessionLogsRetrieveQueryOffsetDefault = 0
-export const tasksRunsSessionLogsRetrieveQueryOffsetMin = 0
+export const tasksRunsLogEntriesRetrieveQueryLimitMax = 5000
 
-export const TasksRunsSessionLogsRetrieveQueryParams = () => zod.object({
+export const tasksRunsLogEntriesRetrieveQueryOutputDefault = `jsonl`
+export const tasksRunsLogEntriesRetrieveQueryScopeDefault = `chain`
+export const tasksRunsLogEntriesRetrieveQueryStartMin = 0
+
+export const tasksRunsLogEntriesRetrieveQueryViewDefault = `full`
+
+export const TasksRunsLogEntriesRetrieveQueryParams = () => zod.object({
     after: zod.iso.datetime({ offset: true }).optional().describe('Only return events after this ISO8601 timestamp'),
+    before: zod
+        .number()
+        .min(tasksRunsLogEntriesRetrieveQueryBeforeMin)
+        .optional()
+        .describe(
+            'With tail_bytes, end the window before this entry index, so a client can page back through older turns: pass the X-Log-Offset of the oldest page it holds.'
+        ),
     event_types: zod.string().min(1).optional().describe('Comma-separated list of event types to include'),
     exclude_types: zod.string().min(1).optional().describe('Comma-separated list of event types to exclude'),
     limit: zod
         .number()
         .min(1)
-        .max(tasksRunsSessionLogsRetrieveQueryLimitMax)
-        .default(tasksRunsSessionLogsRetrieveQueryLimitDefault)
-        .describe('Maximum number of entries to return (default 1000, max 5000)'),
-    offset: zod
+        .max(tasksRunsLogEntriesRetrieveQueryLimitMax)
+        .optional()
+        .describe(
+            'Return at most this many entries from start, which defaults to 0. A page also stops before it passes 16 MiB, so it can hold fewer entries. X-Log-Offset is the index of the first entry, and X-Log-Count is the number of entries, counting only the matching entries when a filter is given. More entries remain while X-Log-Offset plus the number of returned entries is below X-Log-Count. Cannot be combined with tail_bytes or before.'
+        ),
+    output: zod
+        .enum(['jsonl', 'json'])
+        .default(tasksRunsLogEntriesRetrieveQueryOutputDefault)
+        .describe(
+            "'jsonl' returns the entries as JSONL text. 'json' returns a page read as a JSON object with entries, offset and count, for clients that read only JSON. Without limit, a JSON page holds at most 1000 entries. An entry that is not valid JSON comes back as an object with its text in unparseable_line. Cannot be combined with tail_bytes or before.\n\n\* `jsonl` - jsonl\n\* `json` - json"
+        ),
+    scope: zod
+        .enum(['chain', 'run'])
+        .default(tasksRunsLogEntriesRetrieveQueryScopeDefault)
+        .describe(
+            "'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.\n\n\* `chain` - chain\n\* `run` - run"
+        ),
+    start: zod
         .number()
-        .min(tasksRunsSessionLogsRetrieveQueryOffsetMin)
-        .default(tasksRunsSessionLogsRetrieveQueryOffsetDefault)
-        .describe('Zero-based offset into the filtered log entries'),
+        .min(tasksRunsLogEntriesRetrieveQueryStartMin)
+        .optional()
+        .describe(
+            'Return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. With tail_bytes, when those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start. With after, event_types or exclude_types, the index counts only the matching entries.'
+        ),
+    tail_bytes: zod
+        .number()
+        .min(1)
+        .optional()
+        .describe(
+            'Return only the latest turns of the log: the shortest suffix that starts at a user turn and holds at least this many bytes. The X-Log-Offset and X-Log-Count headers give the index of the first tail entry and the size of the full log. The slice starts with X-Log-Preamble earlier entries that still set run state, such as the run start, usage, mode, commands and open permission requests. X-Log-Turns-Before counts the user turns before the slice, so a client numbers turns the way the full log does.'
+        ),
+    view: zod
+        .enum(['full', 'thread'])
+        .default(tasksRunsLogEntriesRetrieveQueryViewDefault)
+        .describe(
+            "'full' returns every entry as stored. 'thread' drops the duplicate tool response copy in _meta.claudeCode.toolResponse and keeps only its decisionReason and message, for clients that render the conversation. It applies to the full log and to every slice.\n\n\* `full` - full\n\* `thread` - thread"
+        ),
 })
 
 /**
@@ -1295,10 +1478,116 @@ export const TasksConfigAgentInstructionsCreateBody = () => zod
     .describe('Markdown instructions that PostHog cloud agents load as their user-level AGENTS.md in Tasks runs.')
 
 /**
- * Return the models a task run may use, with the reasoning efforts each one supports. Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. An empty list means the gateway is unreachable — clients should fall back to their own default rather than treating it as 'no models exist'.
+ * Return the models a task run may use, with the reasoning efforts each one supports. Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. An empty list means the gateway is unreachable — clients should fall back to their own default rather than treating it as 'no models exist'. Each model is marked with whether the project's plan allows it.
  * @summary List available models
  */
 export const TasksModelsRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Team routing rules that steer agent repo selection (`RepoRoutingRule`).
+ *
+ * The same rows the Slack `/posthog rules` commands manage; the repo selection agent
+ * reads them ordered by priority when picking a repository for a task. Rules whose
+ * repository is not connected to the project are ignored at selection time, so a
+ * stale rule is inert rather than harmful — which is why writes here don't check the
+ * connected-repository list (the UI constrains the picker to connected repos anyway).
+ */
+export const TasksRepoRoutingRulesListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Team routing rules that steer agent repo selection (`RepoRoutingRule`).
+ *
+ * The same rows the Slack `/posthog rules` commands manage; the repo selection agent
+ * reads them ordered by priority when picking a repository for a task. Rules whose
+ * repository is not connected to the project are ignored at selection time, so a
+ * stale rule is inert rather than harmful — which is why writes here don't check the
+ * connected-repository list (the UI constrains the picker to connected repos anyway).
+ */
+export const TasksRepoRoutingRulesCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const tasksRepoRoutingRulesCreateBodyRuleTextMax = 300
+
+export const tasksRepoRoutingRulesCreateBodyRepositoryMax = 255
+
+export const TasksRepoRoutingRulesCreateBody = () => zod.object({
+    rule_text: zod
+        .string()
+        .max(tasksRepoRoutingRulesCreateBodyRuleTextMax)
+        .describe(
+            "Plain-text description of the requests that should route to the repository, e.g. 'anything about the internal dashboard'. At most 300 characters."
+        ),
+    repository: zod
+        .string()
+        .max(tasksRepoRoutingRulesCreateBodyRepositoryMax)
+        .describe("Target repository as owner\/repo, e.g. 'posthog\/posthog.com'."),
+})
+
+/**
+ * Team routing rules that steer agent repo selection (`RepoRoutingRule`).
+ *
+ * The same rows the Slack `/posthog rules` commands manage; the repo selection agent
+ * reads them ordered by priority when picking a repository for a task. Rules whose
+ * repository is not connected to the project are ignored at selection time, so a
+ * stale rule is inert rather than harmful — which is why writes here don't check the
+ * connected-repository list (the UI constrains the picker to connected repos anyway).
+ */
+export const TasksRepoRoutingRulesPartialUpdateParams = () => zod.object({
+    id: zod.string().describe('A UUID string identifying this repo routing rule.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const tasksRepoRoutingRulesPartialUpdateBodyRuleTextMax = 300
+
+export const tasksRepoRoutingRulesPartialUpdateBodyRepositoryMax = 255
+
+export const TasksRepoRoutingRulesPartialUpdateBody = () => zod.object({
+    rule_text: zod
+        .string()
+        .max(tasksRepoRoutingRulesPartialUpdateBodyRuleTextMax)
+        .optional()
+        .describe(
+            "Plain-text description of the requests that should route to the repository, e.g. 'anything about the internal dashboard'. At most 300 characters."
+        ),
+    repository: zod
+        .string()
+        .max(tasksRepoRoutingRulesPartialUpdateBodyRepositoryMax)
+        .optional()
+        .describe("Target repository as owner\/repo, e.g. 'posthog\/posthog.com'."),
+})
+
+/**
+ * Team routing rules that steer agent repo selection (`RepoRoutingRule`).
+ *
+ * The same rows the Slack `/posthog rules` commands manage; the repo selection agent
+ * reads them ordered by priority when picking a repository for a task. Rules whose
+ * repository is not connected to the project are ignored at selection time, so a
+ * stale rule is inert rather than harmful — which is why writes here don't check the
+ * connected-repository list (the UI constrains the picker to connected repos anyway).
+ */
+export const TasksRepoRoutingRulesDestroyParams = () => zod.object({
+    id: zod.string().describe('A UUID string identifying this repo routing rule.'),
     project_id: zod
         .string()
         .describe(

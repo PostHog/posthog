@@ -1,5 +1,7 @@
 ---
 name: exploring-replay-vision-observations
+metadata:
+  audience: customer
 description: "Guides agents through pulling a Replay Vision scanner's observations, reading the findings, and acting on them — summarizing patterns across sessions, drilling into individual recordings, and turning real, corroborated issues into PostHog tasks, insights, or an investigating-replay hand-off.\nTRIGGER when: user wants to pull/read/triage Replay Vision observations, asks \"what has my scanner found\", wants to act on or summarize scanner findings, turn observations into tasks/work, or points at a /replay-vision/<scanner-id> URL.\nDO NOT TRIGGER when: creating or sizing a scanner (use creating-replay-vision-scanners), running a one-off scan you don't then analyse, or authoring a signals scout."
 ---
 
@@ -62,6 +64,11 @@ Pick the axis that matches the question:
   counts, classifier tag rankings, scorer score summary and histogram) without paging through observations.
 - **Which recordings are worth watching?** → `vision-scanners-highlight-feed` ranks succeeded observations across
   every readable scanner over a window (default the last 7 days) and says why each made the cut.
+- **Which issues keep coming up?** → `vision-groups-list` returns groups of near-duplicate issue observations
+  (one story, such as one bug many people hit), and `vision-themes-list` returns broader named themes. Both
+  count distinct people over a window against the window before, so `order=growth` shows what is spreading.
+  They only cover issue observations and they point at where to look: read a few members with
+  `vision-scanners-observations-list` (`group` or `theme`) before you describe a cluster as a finding.
 - **Has something already summarized this?** → if the scanner has scouts attached, read their reports instead
   of re-deriving the pattern (`vision-scanners-scout-reports-list`, then `vision-scanners-scout-reports-get`).
 - **The full detail of one finding** → `vision-scanners-observations-get` (`scanner_id` + `id`) or
@@ -83,7 +90,7 @@ Triage `status` so you don't mistake a non-result for "nothing wrong":
 A scanner that looks like it "found nothing" is often producing mostly `ineligible` observations — check the
 mix before concluding.
 
-A `failed` or `ineligible` observation can be re-run with `vision-observations-retry`, which deletes it and scans the same recording again at the normal credit price.
+A `failed` or `ineligible` observation can be re-run with `vision-observations-retry`, which scans the same recording again at the normal credit price and keeps the observation id.
 Retry transient failures (`provider_transient`, `orphaned`, `internal_error`).
 
 ## Step 3 — Read the findings

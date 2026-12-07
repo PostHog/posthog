@@ -1,29 +1,40 @@
+import gc
 import os
 import time
 import errno
+import logging
 import threading
+from typing import TYPE_CHECKING
 
-from django.dispatch import receiver
+from django.conf import settings
 
 import structlog
-from celery import Celery
+from celery import Celery, bootsteps
+from celery.bootsteps import RUN
+from celery.exceptions import WorkerShutdown
+from celery.platforms import EX_FAILURE
 from celery.signals import (
     celeryd_init,
+    import_modules,
     setup_logging,
     task_failure,
     task_postrun,
     task_prerun,
     task_retry,
     task_success,
+    worker_init,
     worker_process_init,
     worker_process_shutdown,
+    worker_ready,
 )
-from django_structlog.celery import signals
-from django_structlog.celery.steps import DjangoStructLogInitStep
 from opentelemetry import trace
 from prometheus_client import Counter, Histogram, start_http_server
 
 from posthog.celery_task_names import LIVENESS_ALERTED_TASK_NAMES
+
+if TYPE_CHECKING:
+    from celery.worker import WorkController
+    from kombu.asynchronous import Hub
 
 # When PROMETHEUS_MULTIPROC_DIR is set (by bin/docker-worker-celery),
 # prometheus_client uses file-backed storage so all prefork children's
@@ -88,13 +99,6 @@ app.config_from_object("django.conf:settings", namespace="CELERY")
 
 # Load task modules from all registered Django app configs.
 app.autodiscover_tasks()
-
-# Make sure Redis doesn't add too many connections
-# https://stackoverflow.com/questions/47106592/redis-connections-not-being-released-after-celery-task-is-complete
-app.conf.broker_pool_limit = 0
-
-if app.steps:
-    app.steps["worker"].add(DjangoStructLogInitStep)
 
 task_timings: dict[str, float] = {}
 
@@ -163,12 +167,15 @@ def receiver_setup_logging(loglevel, logfile, format, colorize, **kwargs) -> Non
     logging_config.dictConfig(logs.LOGGING)
 
 
-@receiver(signals.bind_extra_task_metadata)
-def receiver_bind_extra_request_metadata(sender, signal, task=None, logger=None):
-    import structlog
-
-    if task:
-        structlog.contextvars.bind_contextvars(task_name=task.name)
+@worker_process_init.connect
+def drop_task_enqueued_logs_from_pool_processes(**kwargs) -> None:
+    # django-structlog logs task_enqueued at INFO for each task a process publishes. Only a web
+    # request gives that line context to link to, so the pool processes, which run the tasks, drop it.
+    # The level is set here and not in LOGGING or in receiver_setup_logging, because those also apply
+    # to the scheduler. On-call runbooks read the scheduler's task_enqueued line to check that a
+    # scheduled task was queued. The level also drops task_started and task_succeeded, which this
+    # logger emits at INFO when django-structlog's worker signals are connected.
+    logging.getLogger("django_structlog.celery.receivers").setLevel(logging.WARNING)
 
 
 @celeryd_init.connect
@@ -205,6 +212,21 @@ def _tag_celery_span_with_team_id(task_kwargs: dict | None) -> None:
 
 def _celery_team_id_prerun_receiver(task_id=None, task=None, args=None, kwargs=None, **_) -> None:
     _tag_celery_span_with_team_id(kwargs)
+
+
+@worker_init.connect
+def freeze_objects_before_pool_forks(**kwargs) -> None:
+    if not settings.GC_FREEZE_BEFORE_POOL_FORK:
+        return
+    # Celery sends worker_init after it imports the task modules and before the prefork pool forks
+    # its children, so the frozen objects include the tasks. Children that the pool forks again
+    # later, for example after --max-tasks-per-child, inherit the same frozen objects. The garbage
+    # collector writes to every object it scans, so a child's first full collection turns the memory
+    # it shares with this process into private copies. Frozen objects are never scanned, so the
+    # children keep sharing them. The collection runs first because a frozen garbage cycle is never
+    # freed.
+    gc.collect()
+    gc.freeze()
 
 
 @worker_process_init.connect
@@ -245,6 +267,51 @@ def on_worker_start(**kwargs) -> None:
     _initialize_worker_metrics()
 
 
+@worker_ready.connect
+def write_heartbeat_when_worker_is_ready(**kwargs) -> None:
+    from posthog.cloud_utils import is_hobby
+    from posthog.tasks.tasks import redis_heartbeat
+
+    # Hobby schedules the heartbeat every 60 seconds, and beat first runs an interval task one
+    # interval after it starts. Without this write, preflight shows Celery offline on a new install
+    # until that first run.
+    if is_hobby():
+        redis_heartbeat()
+
+
+_EMBEDDED_SCHEDULER_CHECK_INTERVAL_SECONDS = 30.0
+
+
+class StopWorkerWhenEmbeddedSchedulerExits(bootsteps.StartStopStep):
+    # Celery never restarts an embedded scheduler that exits, so the worker would keep running with
+    # nothing scheduling tasks. Exit instead, the same way the container exits when a separate
+    # scheduler process exits, so that the restart policy starts both again.
+
+    def register_with_event_loop(self, worker: "WorkController", hub: "Hub") -> None:
+        scheduler = worker.beat
+        if scheduler is None:
+            return
+
+        def stop_worker_if_scheduler_exited() -> None:
+            # A worker that stops ends its scheduler first, and then Celery fires this timer from a
+            # helper thread while the pool finishes its tasks. An exception raised there ends that
+            # thread, and the task time limits stop with it.
+            worker_is_stopping = worker.blueprint.state != RUN
+            if worker_is_stopping or scheduler.is_alive():
+                return
+            logger.error("embedded_scheduler_exited", exitcode=scheduler.exitcode)
+            raise WorkerShutdown(EX_FAILURE)
+
+        # The check asks the process object and not the process list, because a scheduler that waits
+        # for the RedBeat lock does not have the "[celery beat]" title yet. Celery clears the timers
+        # of the event loop when it loses the broker connection, and calls this method again when
+        # the loop restarts, so the check is registered here and not in a worker_ready receiver.
+        hub.call_repeatedly(_EMBEDDED_SCHEDULER_CHECK_INTERVAL_SECONDS, stop_worker_if_scheduler_exited)
+
+
+app.steps["worker"].add(StopWorkerWhenEmbeddedSchedulerExits)
+
+
 _ANALYTICS_METRICS_FLUSH_TIMEOUT_SECONDS = 5.0
 
 
@@ -282,6 +349,15 @@ def on_worker_process_shutdown(**kwargs) -> None:
                 logger.warning("posthoganalytics_metrics_flush_timed_out")
     except Exception:
         logger.warning("posthoganalytics_metrics_flush_failed", exc_info=True)
+
+    # Billiard ends a recycled child with os._exit, which skips the atexit flush of the process-lifetime capture clients.
+    from posthog.ph_client import flush_background_capture  # noqa: PLC0415 — keep the SDK off the celery import path
+
+    capture_flush = threading.Thread(
+        target=flush_background_capture, name="posthoganalytics-capture-flush", daemon=True
+    )
+    capture_flush.start()
+    capture_flush.join(timeout=_ANALYTICS_METRICS_FLUSH_TIMEOUT_SECONDS)
 
 
 # Set up clickhouse query instrumentation
@@ -330,12 +406,14 @@ def retry_signal_handler(sender, reason, **kwargs):
     CELERY_TASK_RETRY_COUNTER.labels(task_name=sender.name, reason=reason).inc()
 
 
-@app.on_after_finalize.connect
-def setup_periodic_tasks(sender: Celery, **kwargs):
-    from posthog.tasks.scheduled import setup_periodic_tasks
-
+# Only worker and beat boot send import_modules. A web worker finalizes Celery on its first `.delay()`,
+# and a task import under the finalize lock there can deadlock with a thread lazily importing a task module.
+@import_modules.connect(sender=app)
+def setup_periodic_tasks(sender: Celery, **kwargs: object) -> None:
     try:
-        setup_periodic_tasks(sender)
+        from posthog.tasks.scheduled import setup_periodic_tasks as register_periodic_tasks
+
+        register_periodic_tasks(sender)
     except Exception as exc:
         # Setup fails silently. Alert the team if a configuration error is detected in periodic tasks.
         CELERY_TASK_INITIALIZATION_FAILURE_COUNTER.inc()

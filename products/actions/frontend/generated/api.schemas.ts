@@ -501,6 +501,17 @@ export interface ActionStepJSONApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -544,6 +555,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -604,12 +620,10 @@ export interface ActionApi {
     readonly user_access_level: string | null
 }
 
-export interface PaginatedActionListApi {
+export interface ActionListResponseApi {
+    /** Number of actions that match the filters. Without `limit`, it is `offset` plus the number of actions returned. */
     count: number
-    /** @nullable */
-    next?: string | null
-    /** @nullable */
-    previous?: string | null
+    /** Actions on this page, or every matching action without `limit`. */
     results: ActionApi[]
 }
 
@@ -726,18 +740,6 @@ export interface BulkUpdateTagsResponseApi {
     skipped: BulkUpdateTagsErrorApi[]
 }
 
-export interface ActionSelectorMatchChangeApi {
-    /** ID of an affected action. */
-    action_id: number
-    /**
-     * Name of the affected action, or null when it has no name.
-     * @nullable
-     */
-    action_name: string | null
-    /** CSS selectors whose matching behavior changed, in action step order. */
-    selectors: string[]
-}
-
 export type ActionsListParams = {
     /**
      * Comma-separated list of creator user ids. Returns only actions created by these users.
@@ -847,22 +849,6 @@ export type ActionsBulkUpdateTagsCreateFormat =
     (typeof ActionsBulkUpdateTagsCreateFormat)[keyof typeof ActionsBulkUpdateTagsCreateFormat]
 
 export const ActionsBulkUpdateTagsCreateFormat = {
-    Csv: 'csv',
-    Json: 'json',
-} as const
-
-export type ActionsSelectorMatchChangesListParams = {
-    /**
-     * Action IDs used by the insight. Accepts repeated or comma-separated values.
-     */
-    action_ids: number[]
-    format?: ActionsSelectorMatchChangesListFormat
-}
-
-export type ActionsSelectorMatchChangesListFormat =
-    (typeof ActionsSelectorMatchChangesListFormat)[keyof typeof ActionsSelectorMatchChangesListFormat]
-
-export const ActionsSelectorMatchChangesListFormat = {
     Csv: 'csv',
     Json: 'json',
 } as const

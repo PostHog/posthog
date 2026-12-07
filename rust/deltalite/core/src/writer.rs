@@ -43,6 +43,7 @@ use parquet::schema::types::ColumnPath;
 use uuid::Uuid;
 
 use crate::errors::{Error, Result};
+use crate::pkindex::write::FileIds;
 use crate::stats::create_add;
 
 /// Size of one output chunk. Small enough that the last, partly filled chunk wastes
@@ -129,6 +130,8 @@ pub(crate) struct StreamingWriter {
     num_indexed_cols: DataSkippingNumIndexedCols,
     stats_columns: Option<Vec<String>>,
     open: HashMap<String, OpenFile>,
+    /// PK index file ids; `None` names files with a UUIDv4, as delta-rs does.
+    file_ids: Option<Arc<FileIds>>,
 }
 
 impl StreamingWriter {
@@ -164,7 +167,15 @@ impl StreamingWriter {
             num_indexed_cols,
             stats_columns,
             open: HashMap::new(),
+            file_ids: None,
         })
+    }
+
+    /// Name files with the PK index ids of an upsert attempt instead of UUIDv4s, so a
+    /// reader finds the attempt's index segment from the file name.
+    pub(crate) fn with_file_ids(mut self, ids: Arc<FileIds>) -> Self {
+        self.file_ids = Some(ids);
+        self
     }
 
     /// Encode with `props` instead of delta-rs's write defaults. Compaction passes
@@ -172,6 +183,26 @@ impl StreamingWriter {
     pub(crate) fn with_writer_properties(mut self, props: WriterProperties) -> Self {
         self.writer_properties = props;
         self
+    }
+
+    /// Number of files open for writing, one per partition value written since the last
+    /// flush.
+    pub(crate) fn open_files(&self) -> usize {
+        self.open.len()
+    }
+
+    /// Whether a file is open for the partition of the first row of `values`.
+    pub(crate) fn holds_partition_of(&self, values: &RecordBatch) -> Result<bool> {
+        if values.num_rows() == 0 || self.partition_columns.is_empty() {
+            return Ok(!self.open.is_empty());
+        }
+        let schema = values.schema();
+        let mut arrays: Vec<ArrayRef> = Vec::with_capacity(self.partition_columns.len());
+        for c in &self.partition_columns {
+            arrays.push(values.column(schema.index_of(c)?).clone());
+        }
+        let values = self.partition_values_at(&arrays, 0)?;
+        Ok(self.open.contains_key(&hive_partition_path(&values)))
     }
 
     /// Bytes held across all open files; the rollover measure.
@@ -251,7 +282,11 @@ impl StreamingWriter {
             drop(file.writer);
             let prefix = Path::parse(hive_partition_path(&file.partition_values))
                 .map_err(|e| Error::Generic(format!("bad partition path: {e}")))?;
-            let path = next_data_path(&prefix, &Uuid::new_v4(), &self.writer_properties);
+            let id = match &self.file_ids {
+                Some(ids) => ids.next_uuid(),
+                None => Uuid::new_v4(),
+            };
+            let path = next_data_path(&prefix, &id, &self.writer_properties);
             let (payload, size) = sink.into_payload();
             self.store
                 .put_with_retries(&path, payload, PUT_RETRIES)

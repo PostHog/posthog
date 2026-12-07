@@ -22,10 +22,9 @@ use personhog_proto::personhog::identity::v1::{
 use personhog_proto::personhog::lifecycle::v1::person_hog_lifecycle_client::PersonHogLifecycleClient;
 use personhog_proto::personhog::lifecycle::v1::DeletePersonsRequest as LifecycleDeletePersonsRequest;
 use personhog_proto::personhog::types::v1::{
-    CheckCohortMembershipRequest, CohortMembership, DeletePersonsRequest, GetGroupsRequest,
-    GetPersonByDistinctIdRequest, GetPersonRequest, GetPersonResponse,
-    GetPersonsByDistinctIdsInTeamRequest, Group, GroupIdentifier, Person,
-    UpdatePersonPropertiesRequest,
+    CheckCohortMembershipRequest, CohortMembership, GetGroupsRequest, GetPersonByDistinctIdRequest,
+    GetPersonRequest, GetPersonResponse, GetPersonsByDistinctIdsInTeamRequest, Group,
+    GroupIdentifier, Person, RaisePersonVersionRequest, UpdatePersonPropertiesRequest,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -322,25 +321,6 @@ async fn raw_proxy_check_cohort_membership_routes_to_replica() {
     assert!(result.memberships[0].is_member);
 }
 
-#[tokio::test]
-async fn raw_proxy_delete_persons_routes_to_replica() {
-    let replica_service = TestReplicaService::new();
-
-    let replica_addr = start_test_replica(replica_service).await;
-    let router_addr = start_test_router_raw(replica_addr).await;
-    let mut client = create_client(router_addr).await;
-
-    let response = client
-        .delete_persons(DeletePersonsRequest {
-            team_id: 1,
-            person_uuids: vec!["00000000-0000-0000-0000-000000000042".to_string()],
-            mode: 0,
-        })
-        .await;
-
-    assert!(response.is_ok());
-}
-
 // ============================================================
 // 2. Leader routing — header-keyed raw passthrough
 // ============================================================
@@ -411,6 +391,34 @@ async fn raw_proxy_update_person_properties_routes_to_leader() {
     let result = response.into_inner();
     assert!(result.updated);
     assert_eq!(result.person.unwrap().version, test_person.version + 1);
+}
+
+#[tokio::test]
+async fn raw_proxy_raise_person_version_routes_to_leader() {
+    let test_person = create_test_person();
+    let leader_service = TestLeaderService::new().with_person(test_person.clone());
+    let replica_addr = start_test_replica(TestReplicaService::new()).await;
+    let leader_addr = start_test_leader(leader_service).await;
+    let router_addr =
+        start_test_router_raw_with_leader(replica_addr, leader_addr, NUM_PARTITIONS).await;
+    let mut client = create_client(router_addr).await;
+
+    let result = client
+        .raise_person_version(with_person_key(
+            Request::new(RaisePersonVersionRequest {
+                team_id: 1,
+                person_id: 42,
+                min_version: test_person.version + 10,
+            }),
+            1,
+            42,
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+
+    assert!(result.raised);
+    assert_eq!(result.person.unwrap().version, test_person.version + 10);
 }
 
 /// A lifecycle fence is the one refusal whose holder the caller can act
@@ -1111,8 +1119,7 @@ async fn raw_proxy_get_or_create_routes_to_identity() {
     );
 }
 
-/// The lifecycle service shares a method name with the service facade
-/// (DeletePersons): the prefix decides the backend, not the method.
+/// Lifecycle calls go to the identity backend, not the replica.
 #[tokio::test]
 async fn raw_proxy_lifecycle_delete_persons_routes_to_identity() {
     let identity_addr =

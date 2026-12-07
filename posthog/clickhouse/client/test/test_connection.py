@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 import pytest
 from unittest.mock import patch
 
+from posthog.schema import HogQLQueryModifiers
+
 from posthog.clickhouse.client import connection
 from posthog.clickhouse.client.connection import (
     _TOKEN_EXPIRY_LEEWAY_SECONDS,
@@ -17,15 +19,19 @@ from posthog.clickhouse.client.connection import (
     Workload,
     default_client,
     default_workload_from_settings,
+    events_cluster_http_url,
     get_clickhouse_creds,
     get_http_client,
     get_http_kwargs,
+    get_kwargs_for_client,
     get_pool,
     init_clickhouse_users,
     make_ch_pool,
+    query_cluster_name,
     set_default_clickhouse_workload_type,
 )
 from posthog.clickhouse.client.execute import sync_execute
+from posthog.models.event.new_events_schema import events_route_scope
 
 if TYPE_CHECKING:
     from pytest_django.fixtures import Settings
@@ -52,6 +58,49 @@ def test_insert_with_http_client():
         sync_execute("DROP TABLE IF EXISTS _test_http_insert")
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("use_http", [pytest.param(True, id="http"), pytest.param(False, id="native")])
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        pytest.param(
+            [
+                {"name": "events", "note": None, "count": 3, "ratio": None, "flag": True},
+                {"name": 'it\'s "quoted"\n', "note": "ünïcødé ✓", "count": -1, "ratio": 0.5, "flag": False},
+            ],
+            [("events", None, 3, None, 1), ('it\'s "quoted"\n', "ünïcødé ✓", -1, 0.5, 0)],
+            id="mixed-values",
+        ),
+        pytest.param([], [], id="empty-table"),
+    ],
+)
+def test_sync_execute_sends_external_tables_on_either_transport(settings, use_http, data, expected):
+    settings.CLICKHOUSE_USE_HTTP = use_http
+    external_tables = [
+        {
+            "name": "_test_external",
+            "structure": [
+                ("name", "String"),
+                ("note", "Nullable(String)"),
+                ("count", "Int64"),
+                ("ratio", "Nullable(Float64)"),
+                ("flag", "UInt8"),
+            ],
+            "data": data,
+        },
+        {"name": "_test_external_other", "structure": [("id", "Int64")], "data": [{"id": 7}]},
+    ]
+
+    rows = sync_execute(
+        "SELECT name, note, count, ratio, flag FROM _test_external ORDER BY count DESC",
+        external_tables=external_tables,
+    )
+    other = sync_execute("SELECT id FROM _test_external_other", external_tables=external_tables)
+
+    assert [tuple(row) for row in rows] == expected
+    assert [tuple(row) for row in other] == [(7,)]
+
+
 def test_connection_pool_creation_without_offline_cluster(settings):
     settings.CLICKHOUSE_OFFLINE_CLUSTER_HOST = None
 
@@ -60,6 +109,11 @@ def test_connection_pool_creation_without_offline_cluster(settings):
     assert get_pool(Workload.ONLINE) is online_pool
     assert get_pool(Workload.OFFLINE) is online_pool
     assert get_pool(Workload.DEFAULT) is online_pool
+
+    bounded_pool = get_pool(Workload.ONLINE, send_receive_timeout=7)
+    assert bounded_pool is not online_pool
+    with bounded_pool.get_client() as bounded, online_pool.get_client() as default:
+        assert (bounded.connection.send_receive_timeout, default.connection.send_receive_timeout) == (7, 30)
 
 
 def test_connection_pool_creation_with_offline_cluster(settings):
@@ -75,6 +129,35 @@ def test_connection_pool_creation_with_offline_cluster(settings):
 
     set_default_clickhouse_workload_type(Workload.OFFLINE)
     assert get_pool(Workload.DEFAULT) is offline_pool
+
+
+@pytest.mark.parametrize(
+    "workload,reads_events_json,team_id,expected_host,expected_http_url",
+    [
+        (Workload.ONLINE, True, 1, "events.example.com", "https://events.example.com:8443/"),
+        (Workload.OFFLINE, True, 1, "events-offline.example.com", "https://events-offline.example.com:8443/"),
+        (Workload.ONLINE, False, 1, None, None),
+        (Workload.OFFLINE, False, 1, "offline.example.com", None),
+        (Workload.OFFLINE, True, None, "offline.example.com", None),
+        (Workload.ENDPOINTS, True, 1, "endpoints.example.com", None),
+    ],
+)
+def test_projects_on_the_events_table_connect_to_the_events_cluster(
+    settings, workload, reads_events_json, team_id, expected_host, expected_http_url
+):
+    settings.CLICKHOUSE_OFFLINE_CLUSTER_HOST = "offline.example.com"
+    settings.CLICKHOUSE_ENDPOINTS_HOST = "endpoints.example.com"
+    settings.CLICKHOUSE_EVENTS_ONLINE_HOST = "events.example.com"
+    settings.CLICKHOUSE_EVENTS_OFFLINE_HOST = "events-offline.example.com"
+    settings.CLICKHOUSE_EVENTS_ONLINE_HTTP_URL = "https://events.example.com:8443/"
+    settings.CLICKHOUSE_EVENTS_OFFLINE_HTTP_URL = "https://events-offline.example.com:8443/"
+    settings.CLICKHOUSE_CLUSTER = "posthog"
+    settings.CLICKHOUSE_EVENTS_CLUSTER = "events"
+
+    with events_route_scope(HogQLQueryModifiers(useNewEventsSchema=reads_events_json)):
+        assert get_kwargs_for_client(workload, team_id=team_id).get("host") == expected_host
+        assert events_cluster_http_url(workload, team_id) == expected_http_url
+        assert query_cluster_name(workload, team_id) == ("events" if expected_http_url else "posthog")
 
 
 @pytest.mark.parametrize("value,expected", [("ONLINE", Workload.ONLINE), ("OFFLINE", Workload.OFFLINE)])
@@ -204,7 +287,9 @@ def test_read_password_uses_static_only_for_an_armed_user_with_an_expired_token(
     assert creds.read_password() == (password if expect_static else token)
 
 
-@pytest.mark.parametrize("user", [ClickHouseUser.COHORTS, ClickHouseUser.SIGNALS, ClickHouseUser.EXPERIMENTS])
+@pytest.mark.parametrize(
+    "user", [ClickHouseUser.COHORTS, ClickHouseUser.SIGNALS, ClickHouseUser.EXPERIMENTS, ClickHouseUser.WEB_ANALYTICS]
+)
 def test_password_file_env_registers_file_backed_user(monkeypatch, tmp_path, user):
     token = tmp_path / "cohorts-token"
     token.write_text("cohorts-token-value")
@@ -240,7 +325,7 @@ def test_signals_development_credentials_do_not_mask_deployment_config(
     assert (creds.user if creds else None) == expected_user
 
 
-@pytest.mark.parametrize("user", [ClickHouseUser.COHORTS, ClickHouseUser.EXPERIMENTS])
+@pytest.mark.parametrize("user", [ClickHouseUser.COHORTS, ClickHouseUser.EXPERIMENTS, ClickHouseUser.WEB_ANALYTICS])
 def test_unregistered_dedicated_user_falls_back_to_default(monkeypatch, user):
     default_creds = ClickHouseCredentials(user="default", password="default-password")
     monkeypatch.setattr(connection, "__user_dict", {ClickHouseUser.DEFAULT: default_creds})
@@ -265,29 +350,45 @@ def test_deletion_executor_credentials_do_not_fall_back_to_default(monkeypatch):
         get_clickhouse_creds(ClickHouseUser.DELETION_EXECUTOR)
 
 
-def test_file_backed_pool_is_stable_across_credential_rotation(settings, monkeypatch, tmp_path):
+def _file_backed_workload_user(settings, monkeypatch, path, workload):
+    if workload in (Workload.LOGS, Workload.METRICS):
+        settings.CLICKHOUSE_LOGS_CLUSTER_USER = settings.CLICKHOUSE_METRICS_CLUSTER_USER = "cluster-user"
+        settings.CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE = settings.CLICKHOUSE_METRICS_CLUSTER_PASSWORD_FILE = str(path)
+        monkeypatch.setattr(
+            connection, "__user_dict", {ClickHouseUser.DEFAULT: ClickHouseCredentials(user="default", password="x")}
+        )
+    else:
+        _file_backed_default(monkeypatch, path)
+
+
+_TOKEN_WORKLOADS = [Workload.ONLINE, Workload.LOGS, Workload.METRICS]
+
+
+@pytest.mark.parametrize("workload", _TOKEN_WORKLOADS)
+def test_file_backed_pool_is_stable_across_credential_rotation(settings, monkeypatch, tmp_path, workload):
     settings.CLICKHOUSE_OFFLINE_CLUSTER_HOST = None
     token = tmp_path / "token"
     token.write_text("tok-0")
-    _file_backed_default(monkeypatch, token)
+    _file_backed_workload_user(settings, monkeypatch, token, workload)
 
-    pool = get_pool(Workload.ONLINE)
+    pool = get_pool(workload)
     assert isinstance(pool, RefreshingChPool)
 
     token.write_text("tok-1")  # rotate the projected token in place
-    assert get_pool(Workload.ONLINE) is pool
+    assert get_pool(workload) is pool
     assert make_ch_pool.cache_info().currsize == 1
 
 
-def test_get_http_kwargs_reads_file_backed_credential_fresh(monkeypatch, tmp_path):
+@pytest.mark.parametrize("workload", _TOKEN_WORKLOADS)
+def test_get_http_kwargs_reads_file_backed_credential_fresh(settings, monkeypatch, tmp_path, workload):
     token = tmp_path / "token"
     token.write_text("tok-0")
-    _file_backed_default(monkeypatch, token)
+    _file_backed_workload_user(settings, monkeypatch, token, workload)
 
-    assert get_http_kwargs(Workload.ONLINE)["password"] == "tok-0"
+    assert get_http_kwargs(workload)["password"] == "tok-0"
 
     token.write_text("tok-1")  # a rotation must reach the short-lived HTTP client, not a value cached at build
-    assert get_http_kwargs(Workload.ONLINE)["password"] == "tok-1"
+    assert get_http_kwargs(workload)["password"] == "tok-1"
 
 
 def test_get_client_from_pool_http_branch_sends_fresh_token(settings, monkeypatch, tmp_path):
@@ -303,6 +404,23 @@ def test_get_client_from_pool_http_branch_sends_fresh_token(settings, monkeypatc
     # Asserting the credential handed to get_http_client, not that the helper was called, keeps this
     # green if the kwargs building is ever inlined.
     assert mock_http_client.call_args.kwargs["password"] == "tok-0"
+
+
+@pytest.mark.parametrize("use_http", [pytest.param(True, id="http"), pytest.param(False, id="native")])
+def test_get_client_from_pool_bounds_the_socket_on_either_transport(settings, use_http):
+    settings.CLICKHOUSE_USE_HTTP = use_http
+
+    with (
+        patch.object(connection, "get_http_client") as http_client,
+        patch.object(connection, "get_pool") as pool,
+    ):
+        connection.get_client_from_pool(Workload.ONLINE, team_id=2, send_receive_timeout=5)
+
+    if use_http:
+        assert http_client.call_args.kwargs["send_receive_timeout"] == 5
+    else:
+        assert pool.call_args.kwargs["send_receive_timeout"] == 5
+        assert pool.call_args.kwargs["team_id"] == 2
 
 
 @pytest.mark.parametrize(
@@ -375,6 +493,7 @@ def reset_state():
     [
         (True, ClickHouseUser.ALERTS_PLATFORM_LOGS, "alerts_platform_logs", "logs-token"),
         (False, ClickHouseUser.ALERTS_PLATFORM_LOGS, "logs-user", "logs-static"),
+        (True, ClickHouseUser.ALERTS_PLATFORM_INSIGHT, "alerts_platform_insight", "logs-token"),
         (True, ClickHouseUser.DEFAULT, "logs-user", "logs-static"),
         (True, ClickHouseUser.APP, "logs-user", "logs-static"),
     ],
@@ -395,6 +514,9 @@ def test_logs_workload_uses_a_named_user_only_when_registered(
         users[ClickHouseUser.ALERTS_PLATFORM_LOGS] = ClickHouseCredentials(
             user="alerts_platform_logs", password="fallback", password_file=str(logs_token)
         )
+        users[ClickHouseUser.ALERTS_PLATFORM_INSIGHT] = ClickHouseCredentials(
+            user="alerts_platform_insight", password="", password_file=str(logs_token)
+        )
         users[ClickHouseUser.APP] = ClickHouseCredentials(user="app", password="app-static")
     monkeypatch.setattr(connection, "__user_dict", users)
 
@@ -405,3 +527,40 @@ def test_logs_workload_uses_a_named_user_only_when_registered(
         expected_user,
         expected_password,
     )
+
+
+@pytest.mark.parametrize(
+    "ch_user,expected_user,expected_password",
+    [
+        (ClickHouseUser.ALERTS_PLATFORM_METRICS, "alerts_platform_metrics", "metrics-token"),
+        (ClickHouseUser.ALERTS_PLATFORM_INSIGHT, "alerts_platform_insight", "metrics-token"),
+        # This user exists on the logs cluster only, so a metrics connection must not present it.
+        (ClickHouseUser.ALERTS_PLATFORM_LOGS, "metrics-user", "metrics-static"),
+        (ClickHouseUser.APP, "metrics-user", "metrics-static"),
+    ],
+)
+def test_metrics_workload_connects_to_the_metrics_cluster(
+    settings, monkeypatch, tmp_path, ch_user, expected_user, expected_password
+):
+    settings.CLICKHOUSE_METRICS_CLUSTER_HOST = "metrics-host"
+    settings.CLICKHOUSE_METRICS_CLUSTER_USER = "metrics-user"
+    settings.CLICKHOUSE_METRICS_CLUSTER_PASSWORD = "metrics-static"
+    token = tmp_path / "metrics-token"
+    token.write_text("metrics-token")
+    users = {
+        ClickHouseUser.ALERTS_PLATFORM_METRICS: ClickHouseCredentials(
+            user="alerts_platform_metrics", password="fallback", password_file=str(token)
+        ),
+        ClickHouseUser.ALERTS_PLATFORM_LOGS: ClickHouseCredentials(
+            user="alerts_platform_logs", password="", password_file=str(token)
+        ),
+        ClickHouseUser.ALERTS_PLATFORM_INSIGHT: ClickHouseCredentials(
+            user="alerts_platform_insight", password="", password_file=str(token)
+        ),
+        ClickHouseUser.APP: ClickHouseCredentials(user="app", password="app-static"),
+    }
+    monkeypatch.setattr(connection, "__user_dict", users)
+
+    kwargs = get_http_kwargs(Workload.METRICS, ch_user=ch_user)
+
+    assert (kwargs["host"], kwargs["user"], kwargs["password"]) == ("metrics-host", expected_user, expected_password)

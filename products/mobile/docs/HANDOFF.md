@@ -145,7 +145,7 @@ Tapping the action bar's agent status card opens that task's chat sheet, passing
 the displayed run id when available. It sends `mobile_report_action_pressed` with `action: task_chat`,
 `from` (`status_card`, `decided_card`, or `pr_card` for "View task activity") and `run_status`. The round
 Chat button sends it with `action: chat`. A claim without a task id cannot open a task chat yet. The
-round Chat button beside the Reassign / Resolve / Dismiss pill starts a new conversation with the report attached.
+round Chat button beside the report actions menu starts a new conversation with the report attached.
 The streamed command beneath the status title stays on one line and truncates at the end.
 
 ## Stream handling
@@ -161,6 +161,8 @@ Frames follow `products/tasks/backend/presentation/views/api.py` (stream view) a
 | `stream-end`               | Stream finished. Publish buffered history, drop the cursor, fetch the run once more, stop. The run snapshot determines whether the run is terminal. |
 | `error`                    | Server closes. Fetch the run; stop if terminal, else reconnect with backoff.                                                                        |
 | content (no `event:`)      | Saved as the cursor (`id`), deduped by envelope `event_id`, reduced below.                                                                          |
+
+The report indicator keeps the last known activity during the first 10 seconds of recovery. It then waits up to 5 more seconds for the existing reconnect loop to recover before showing a warning. Recovery during that check cancels the warning without opening a second stream. Normal stream rotation and cursor resync do not show a reconnecting indicator.
 
 Reconnects back off 2 s doubling to 30 s, 10 attempts per drop and 30 per screen visit, and fetch
 the run first so a finished run stops. A 503 at admission waits `Retry-After`. 401, 403 and 404 stop.
@@ -272,6 +274,28 @@ keeps its known PR available, alongside its run outcome and task-chat entry poin
 turn with no outstanding request is idle; continuation happens in task chat. A connection failure
 shows reconnecting or unavailable, rather than claiming work is running or stopped.
 
+## Agent actions
+
+The report footer shows one suggested action beside a report actions menu and Chat. Available PR actions
+come first. With no PR, the first suggested prompt is the button. It uses a neutral fill when the separate
+hand-off button is visible. The menu includes the other available actions and prompts, Reassign, Resolve
+and Dismiss. With no suggestion, a labeled Report actions button opens the menu. A pending decision
+takes priority over suggestions.
+
+The server lists available agent actions at `GET signals/reports/{id}/actions/` (`inbox:read`). Tapping one
+opens an editable message. **Send message** asks for AI approval, calls
+`POST signals/reports/{id}/actions/run/` (`inbox:write`, `task:write`), then opens the new task's chat.
+Suggested prompts send the confirmed text as an `ask` request. Edited PR requests keep their action and its server-side gates.
+The run works in the background: when it needs a decision, it stops and writes a note to the report.
+A request that fails to create a task keeps the sheet open with the server's reason. If the task was created but
+its run could not start, the app opens that task for recovery in chat.
+Leaving the report closes the action sheet.
+Demo mode reads `src/demo/reportActions.ts` and adds a line to the report's activity instead of starting a run.
+
+Tracking: `mobile_report_action_pressed` with `action: ai_action` and `kind`, then
+`mobile_report_ai_action_started` (`kind`, `task_id`, `run_id`) or `mobile_report_ai_action_failed`
+(`kind`, `reason`: the server's error code or the request failure kind). Never the request text.
+
 ## What is not possible
 
 - **Undo after delivery.** The agent acts on an answer at once; there is no command to take it back.
@@ -312,7 +336,7 @@ PR/status/turn changes invalidate these lightweight queries, throttled to one re
 seconds; message chunks do not cause network refetches. Task or run changes abort the old follower,
 and canceled responses and permission deliveries cannot update its successor.
 
-A dropped stream uses the bounded retry budget above, showing reconnecting during retries and
+A dropped stream uses the bounded retry budget above, showing reconnecting after 10 seconds of interrupted activity and
 unavailable after exhaustion or a fatal admission response. Terminal snapshots clear connection
 warnings. A nonterminal `stream-end` keeps an idle turn idle and otherwise makes execution unknown.
 Polling the current task continues to discover later resumes after the stream has ended.

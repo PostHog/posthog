@@ -1,5 +1,6 @@
 import uuid
 import random
+import asyncio
 import logging
 import datetime as dt
 from typing import Any
@@ -12,7 +13,11 @@ from asgiref.sync import async_to_sync, sync_to_async
 from parameterized import parameterized
 from temporalio.client import (
     Client as TemporalClient,
+    Schedule,
     ScheduleActionStartWorkflow,
+    ScheduleIntervalSpec,
+    ScheduleSpec,
+    ScheduleState,
 )
 from temporalio.service import RPCError, RPCStatusCode
 
@@ -391,6 +396,28 @@ def test_a_missing_schedule_reads_as_not_paused() -> None:
         assert is_cdc_extraction_schedule_paused("01a0393e-a79f-0000-0361-2cabb703888f") is False
 
 
+@pytest.mark.parametrize("describe_side, exists", [(None, True), (_not_found(), False)])
+def test_reporting_whether_a_source_still_has_its_capture_schedule(
+    describe_side: BaseException | None, exists: bool
+) -> None:
+    source_id = "01a0393e-a79f-0000-0361-2cabb703888f"
+
+    with _temporal_with_schedule(describe_side=describe_side) as mock_connect:
+        assert cdc_extraction_schedule_exists(source_id) is exists
+
+    mock_connect.return_value.get_schedule_handle.assert_called_once_with(_get_cdc_extraction_schedule_id(source_id))
+
+
+def test_capture_schedule_lookup_gives_up_on_a_stalled_server() -> None:
+    async def _never_answers() -> None:
+        await asyncio.Event().wait()
+
+    with _temporal_with_schedule() as mock_connect:
+        mock_connect.return_value.get_schedule_handle.return_value.describe = AsyncMock(side_effect=_never_answers)
+        with pytest.raises(TimeoutError):
+            cdc_extraction_schedule_exists("source-id", timeout=dt.timedelta(milliseconds=50))
+
+
 # --- bulk_sync_cdc_extraction_schedules (upsert: update, else create+trigger) ---
 
 
@@ -551,8 +578,8 @@ def test_bulk_update_edj_mixed_skip_fail_and_success():
 
 @parameterized.expand(
     [
-        ("pause", "pause_schedule", pause_external_data_schedule),
-        ("unpause", "unpause_schedule", unpause_external_data_schedule),
+        ("pause", "set_schedule_paused", pause_external_data_schedule),
+        ("unpause", "set_schedule_paused", unpause_external_data_schedule),
     ]
 )
 def test_pause_unpause_swallows_not_found_rpc_error(_name, patched_fn_name, service_fn):
@@ -565,8 +592,8 @@ def test_pause_unpause_swallows_not_found_rpc_error(_name, patched_fn_name, serv
 
 @parameterized.expand(
     [
-        ("pause", "pause_schedule", pause_external_data_schedule),
-        ("unpause", "unpause_schedule", unpause_external_data_schedule),
+        ("pause", "set_schedule_paused", pause_external_data_schedule),
+        ("unpause", "set_schedule_paused", unpause_external_data_schedule),
     ]
 )
 def test_pause_unpause_reraises_other_rpc_errors(_name, patched_fn_name, service_fn):
@@ -578,10 +605,66 @@ def test_pause_unpause_reraises_other_rpc_errors(_name, patched_fn_name, service
         service_fn("some-schedule-id")
 
 
+@async_to_sync
+async def _create_idle_schedule(temporal: TemporalClient, schedule_id: str, paused: bool) -> None:
+    await temporal.create_schedule(
+        schedule_id,
+        Schedule(
+            action=ScheduleActionStartWorkflow(
+                "no-such-workflow",
+                id=f"{schedule_id}-run",
+                task_queue="no-worker-polls-this-queue",
+                execution_timeout=dt.timedelta(minutes=1),
+            ),
+            spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=dt.timedelta(hours=6))]),
+            state=ScheduleState(paused=paused),
+        ),
+    )
+
+
+@async_to_sync
+async def _trigger(temporal: TemporalClient, schedule_id: str) -> None:
+    await temporal.get_schedule_handle(schedule_id).trigger()
+
+
+@parameterized.expand(
+    [
+        ("pause", pause_external_data_schedule, True),
+        ("unpause", unpause_external_data_schedule, False),
+        ("unpause_async", async_to_sync(a_unpause_external_data_schedule), False),
+    ]
+)
+def test_pause_unpause_survives_a_trigger_sent_right_behind_it(_name, service_fn, paused):
+    temporal = sync_connect()
+    schedule_ids = [f"test-patch-race-{uuid.uuid4()}" for _ in range(5)]
+    try:
+        # The wrappers reuse this client, because a new connection per call delays the patch long enough to
+        # hide the race.
+        with (
+            patch(f"{SERVICE}.sync_connect", return_value=temporal),
+            patch(f"{SERVICE}.async_connect", AsyncMock(return_value=temporal)),
+        ):
+            for schedule_id in schedule_ids:
+                _create_idle_schedule(temporal, schedule_id, paused=not paused)
+                # The describe returns after the scheduler finishes creating the schedule, so the patch and the
+                # trigger below can reach it together in its next workflow task.
+                describe_schedule(temporal, schedule_id)
+                service_fn(schedule_id)
+                _trigger(temporal, schedule_id)
+
+                assert describe_schedule(temporal, schedule_id).schedule.state.paused is paused
+    finally:
+        for schedule_id in schedule_ids:
+            try:
+                delete_temporal_schedule(temporal, schedule_id)
+            except RPCError:
+                pass
+
+
 def test_a_unpause_swallows_not_found_rpc_error():
     with (
         patch(f"{SERVICE}.async_connect", AsyncMock(return_value=MagicMock())),
-        patch(f"{SERVICE}.a_unpause_schedule", AsyncMock(side_effect=_not_found())),
+        patch(f"{SERVICE}.a_set_schedule_paused", AsyncMock(side_effect=_not_found())),
     ):
         async_to_sync(a_unpause_external_data_schedule)("some-schedule-id")  # must not raise
 
@@ -590,7 +673,7 @@ def test_a_unpause_reraises_other_rpc_errors():
     other_rpc = RPCError("unavailable", RPCStatusCode.UNAVAILABLE, b"")
     with (
         patch(f"{SERVICE}.async_connect", AsyncMock(return_value=MagicMock())),
-        patch(f"{SERVICE}.a_unpause_schedule", AsyncMock(side_effect=other_rpc)),
+        patch(f"{SERVICE}.a_set_schedule_paused", AsyncMock(side_effect=other_rpc)),
         pytest.raises(RPCError),
     ):
         async_to_sync(a_unpause_external_data_schedule)("some-schedule-id")
@@ -620,14 +703,3 @@ def test_triggering_capture_raises_any_other_temporal_error() -> None:
         pytest.raises(RPCError),
     ):
         trigger_cdc_extraction_schedule(str(uuid.uuid4()))
-
-
-@pytest.mark.parametrize("exists", [True, False])
-def test_reporting_whether_a_source_still_has_its_capture_schedule(exists: bool) -> None:
-    # The caller recreates a missing one, so it needs to know without starting a run.
-    source_id = str(uuid.uuid4())
-
-    with patch(f"{SERVICE}.external_data_workflow_exists", return_value=exists) as workflow_exists:
-        assert cdc_extraction_schedule_exists(source_id) is exists
-
-    workflow_exists.assert_called_once_with(_get_cdc_extraction_schedule_id(source_id))

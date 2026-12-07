@@ -32,6 +32,7 @@ const REPLAY: TodayRowIcon = { color: 'var(--color-product-session-replay-light)
 const PRODUCT_ICONS: Record<string, TodayRowIcon> = {
     alerts: { color: 'var(--color-product-alerts-light)', glyph: <IconBell /> },
     conversations: { color: 'var(--color-product-support-light)', glyph: <IconSupport /> },
+    data_quality: { color: 'var(--color-product-data-warehouse-light)', glyph: <IconDatabase /> },
     error_tracking: { color: 'var(--color-product-error-tracking-light)', glyph: <IconWarning /> },
     experiments: { color: 'var(--color-product-experiments-light)', glyph: <IconFlask /> },
     feature_flags: { color: 'var(--color-product-feature-flags-light)', glyph: <IconToggle /> },
@@ -42,12 +43,20 @@ const PRODUCT_ICONS: Record<string, TodayRowIcon> = {
     workflows: { color: 'var(--color-product-workflows-light)', glyph: <IconDecisionTree /> },
 }
 
+export const WATCHED_PRODUCT_ICONS: TodayRowIcon[] = [
+    PRODUCT_ICONS.alerts,
+    PRODUCT_ICONS.experiments,
+    PRODUCT_ICONS.feature_flags,
+    PRODUCT_ICONS.workflows,
+    PRODUCT_ICONS.conversations,
+]
+
 // Rage clicks come from web analytics, but the row opens the recordings.
 const SOURCE_ICONS: Record<string, TodayRowIcon> = {
     rage: REPLAY,
 }
 
-function sourceIcon(source: string | null | undefined): TodayRowIcon {
+export function sourceIcon(source: string | null | undefined): TodayRowIcon {
     const style = sourceStyle(source)
     const colored = style.color.startsWith('var(--color-product-')
     return { color: colored ? style.color : undefined, glyph: <TodayIcon icon={style.icon} /> }

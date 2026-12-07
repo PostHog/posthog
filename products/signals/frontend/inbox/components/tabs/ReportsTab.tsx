@@ -3,28 +3,32 @@ import { Fragment, JSX, memo, useCallback, useEffect, useRef } from 'react'
 
 import { LemonButton, LemonDivider } from '@posthog/lemon-ui'
 
-import { KeyboardShortcut } from 'lib/components/KeyboardShortcut/KeyboardShortcut'
-import { urls } from 'scenes/urls'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { userLogic } from 'scenes/userLogic'
 
-import { isRankingSortField } from '../../filterOptions'
+import type { PaginatedSignalReportListListApiPersonalRankingStatus } from '../../../generated/api.schemas'
+import { isMergeKeySortField, isRankingSortField } from '../../filterOptions'
 import { captureInboxViewed } from '../../inboxAnalytics'
 import { inboxSceneLogic } from '../../inboxSceneLogic'
 import { inboxTaskKickoffLogic } from '../../inboxTaskKickoffLogic'
 import { inboxActivationVisibilityLogic } from '../../logics/inboxActivationVisibilityLogic'
+import { inboxBulkActionsLogic } from '../../logics/inboxBulkActionsLogic'
 import { inboxFiltersLogic, isDefaultStateFilter } from '../../logics/inboxFiltersLogic'
 import type { InboxRankingSortField } from '../../logics/inboxFiltersLogic'
 import { inboxSetupLogic } from '../../logics/inboxSetupLogic'
-import { reportListLogic, sectionListLogicProps } from '../../logics/reportListLogic'
+import { ReportListRequestContext, reportListLogic, sectionListLogicProps } from '../../logics/reportListLogic'
 import {
     INBOX_SCOPE_ENTIRE_PROJECT,
     INBOX_SCOPE_CLAIMED_BY_YOU,
+    INBOX_SCOPE_NEEDS_YOU,
     INBOX_SCOPE_FOR_YOU,
     InboxReportSectionKey,
     InboxScope,
     SignalReport,
 } from '../../types'
-import { mergeReportRows, selectedFlatListSections } from '../../utils/flatReportList'
-import { rankingSortScore } from '../../utils/reportOrdering'
+import { selectedFlatListSections } from '../../utils/flatReportList'
+import { firstUnscoredRowId, inboxListRows } from '../../utils/inboxListRows'
+import { useSelfDrivingQuillUi } from '../../utils/selfDrivingQuillUi'
 import { CardSkeleton } from '../cards/CardSkeleton'
 import { ReportCard } from '../cards/ReportCard'
 import { ReportContextMenu } from '../cards/ReportContextMenu'
@@ -33,10 +37,13 @@ import { InboxWaitingForWork } from '../emptyState/InboxWaitingForWork'
 import { InboxMcpBanner } from '../InboxMcpBanner'
 import { InboxActivationPanel } from '../onboarding/InboxActivationPanel'
 import { InboxBulkSelectionBar } from '../shell/InboxBulkSelectionBar'
+import { InboxFiltersPanel } from '../shell/InboxFiltersPanel'
 import { InboxReportFilters } from '../shell/InboxReportFilters'
 import { InboxScopeFilter } from '../shell/InboxScopeFilter'
+import { InboxSortSelect } from '../shell/InboxSortSelect'
 import { useReportImpressions } from '../useReportImpressions'
 import { useSelectableReportList } from '../useSelectableReportList'
+import { QuillReportsList, QuillReportsListState } from './QuillReportsList'
 
 /**
  * The states that make up "the inbox" for the `Inbox viewed` event. Not actionable is left out: it
@@ -44,19 +51,25 @@ import { useSelectableReportList } from '../useSelectableReportList'
  * surfaced nothing worth acting on. The empty-state verdict is a separate question, answered over
  * the states the current user can actually see.
  */
-const COUNTED_SECTION_KEYS = ['needs-decision', 'monitoring', 'resolved', 'dismissed', 'held-back'] as const
+const COUNTED_SECTION_KEYS = ['needs-decision', 'monitoring', 'resolved', 'closed', 'dismissed', 'held-back'] as const
 
 type CountedSectionKey = (typeof COUNTED_SECTION_KEYS)[number]
 
 interface SectionListState {
     count: number | null
     countLoading: boolean
+    countSettled: boolean
     reports: SignalReport[]
     isLoaded: boolean
     reportsLoadFailed: boolean
     pageLoadFailed: boolean
     reportsResponseLoading: boolean
     hasMore: boolean
+    loadedRankingPill: boolean
+    loadedPersonalOrder: boolean
+    loadedPersonalRankingStatus: PaginatedSignalReportListListApiPersonalRankingStatus
+    loadedContext: ReportListRequestContext | null
+    loadedRanker: string | null
 }
 
 /**
@@ -68,27 +81,39 @@ function useSectionState(sectionKey: InboxReportSectionKey): SectionListState {
     const {
         count,
         countLoading,
+        countSettled,
         reports,
         isLoaded,
         reportsLoadFailed,
         pageLoadFailed,
         reportsResponseLoading,
         hasMore,
+        loadedRankingPill,
+        loadedPersonalOrder,
+        loadedPersonalRankingStatus,
+        loadedContext,
+        loadedRanker,
     } = useValues(reportListLogic(sectionListLogicProps(sectionKey)))
     return {
         count,
         countLoading,
+        countSettled,
         reports,
         isLoaded,
         reportsLoadFailed,
         pageLoadFailed,
         reportsResponseLoading,
         hasMore,
+        loadedRankingPill,
+        loadedPersonalOrder,
+        loadedPersonalRankingStatus,
+        loadedContext,
+        loadedRanker,
     }
 }
 
 /**
- * Every state's count and loaded rows, keyed by state. All six logics are mounted regardless of
+ * Every state's count and loaded rows, keyed by state. All logics are mounted regardless of
  * who is looking or which states the filter selects, so the hooks never change shape when the
  * staff flag resolves or a checkbox toggles; callers decide which states matter to them.
  */
@@ -96,7 +121,9 @@ function useSectionStates(): Record<InboxReportSectionKey, SectionListState> {
     return {
         monitoring: useSectionState('monitoring'),
         'needs-decision': useSectionState('needs-decision'),
+        'outcome-monitoring': useSectionState('outcome-monitoring'),
         resolved: useSectionState('resolved'),
+        closed: useSectionState('closed'),
         dismissed: useSectionState('dismissed'),
         'held-back': useSectionState('held-back'),
         'not-actionable': useSectionState('not-actionable'),
@@ -108,8 +135,15 @@ function useSectionStates(): Record<InboxReportSectionKey, SectionListState> {
  * One event per visit, carrying the whole loaded list.
  */
 function useInboxViewedEvent(sections: Record<CountedSectionKey, SectionListState>): void {
-    const { hasActiveFilters, sourceProductFilter, priorityFilter, visibleStateFilter, scope } =
-        useValues(inboxFiltersLogic)
+    const {
+        hasActiveFilters,
+        activeSourceProductFilter,
+        priorityFilter,
+        visibleStateFilter,
+        activeScope: scope,
+        isScopedToMe,
+        activeSortField,
+    } = useValues(inboxFiltersLogic)
     // The list stays mounted (hidden) while a report/scout detail is open, so gate the view event on
     // the list actually being the visible surface — otherwise a deep-link to a report fires a phantom
     // `Inbox viewed` and then suppresses the real one when the user navigates back to the list.
@@ -123,10 +157,9 @@ function useInboxViewedEvent(sections: Record<CountedSectionKey, SectionListStat
         !isRunsOpen &&
         !isTriageOpen
 
-    // A count is settled once its request is no longer in flight: loaded, refreshed, or failed
-    // (count stays null). Waiting on the loading flags rather than non-null values means a scope or
-    // filter refresh in progress doesn't fire the event with the previous query's counts.
-    const settled = COUNTED_SECTION_KEYS.every((key) => !sections[key].countLoading)
+    // Waiting on `countSettled` rather than the loading flags means a scope or filter change
+    // doesn't fire the event with the previous query's counts.
+    const settled = COUNTED_SECTION_KEYS.every((key) => sections[key].countSettled)
     const firedRef = useRef(false)
 
     useEffect(() => {
@@ -134,28 +167,38 @@ function useInboxViewedEvent(sections: Record<CountedSectionKey, SectionListStat
             return
         }
         firedRef.current = true
+        const totalCount = COUNTED_SECTION_KEYS.reduce((sum, key) => sum + (sections[key].count ?? 0), 0)
+        // Every first page carries the same status, sort and ranker, so the first loaded state stands for the list.
+        const served = COUNTED_SECTION_KEYS.map((key) => sections[key]).find((section) => section.isLoaded)
         captureInboxViewed({
             // pinned: analytics property. `tab` names the inbox page tab; dashboards group on it.
             tab: 'reports',
             reports: COUNTED_SECTION_KEYS.flatMap((key) => sections[key].reports),
-            totalCount: COUNTED_SECTION_KEYS.reduce((sum, key) => sum + (sections[key].count ?? 0), 0),
+            totalCount,
             pullsTabCount: sections.monitoring.count,
             reportsTabCount: sections['needs-decision'].count,
             hasActiveFilters,
-            sourceProductFilter,
+            sourceProductFilter: activeSourceProductFilter,
             priorityFilter,
             stateFilter: visibleStateFilter,
             scope,
+            personalRankingStatus: served?.loadedPersonalRankingStatus ?? null,
+            // The counts cover every counted state, so they are the For you count when nothing else narrows them.
+            forYouReportCount: isScopedToMe && !hasActiveFilters ? totalCount : null,
+            sortField: served?.loadedContext?.sortField ?? activeSortField,
+            rankerId: served?.loadedRanker ?? null,
         })
     }, [
         listVisible,
         settled,
         sections,
         hasActiveFilters,
-        sourceProductFilter,
+        activeSourceProductFilter,
         priorityFilter,
         visibleStateFilter,
         scope,
+        isScopedToMe,
+        activeSortField,
     ])
 }
 
@@ -168,12 +211,20 @@ const ReportRow = memo(function ReportRow({
     report,
     sectionKey,
     rankingSortField,
+    rankingPill,
+    personalSort,
     timestampField,
+    hideOwnClaim,
+    showTags,
 }: {
     report: SignalReport
     sectionKey: InboxReportSectionKey
     rankingSortField: InboxRankingSortField | null
+    rankingPill: boolean
+    personalSort: boolean
     timestampField: 'created_at' | 'updated_at'
+    hideOwnClaim: boolean
+    showTags: boolean
 }): JSX.Element {
     return (
         <ReportContextMenu report={report} sectionKey={sectionKey}>
@@ -181,7 +232,11 @@ const ReportRow = memo(function ReportRow({
                 report={report}
                 selectable
                 rankingSortField={rankingSortField}
+                rankingPill={rankingPill}
+                personalSort={personalSort}
                 timestampField={timestampField}
+                hideOwnClaim={hideOwnClaim}
+                showTags={showTags}
                 onRestore={() =>
                     reportListLogic(sectionListLogicProps(sectionKey)).actions.restoreReport(report.id, 'list_row')
                 }
@@ -190,12 +245,38 @@ const ReportRow = memo(function ReportRow({
     )
 })
 
+function quillListState({
+    inboxIsEmpty,
+    loading,
+    hasRows,
+    failed,
+}: {
+    inboxIsEmpty: boolean
+    loading: boolean
+    hasRows: boolean
+    failed: boolean
+}): QuillReportsListState {
+    if (inboxIsEmpty) {
+        return 'empty-inbox'
+    }
+    if (loading) {
+        return 'loading'
+    }
+    if (hasRows) {
+        return 'rows'
+    }
+    return failed ? 'failed' : 'no-match'
+}
+
 function emptyListCopy(scope: InboxScope, narrowed: boolean): string {
     if (narrowed) {
         return 'No reports match the current filters.'
     }
     if (scope === INBOX_SCOPE_FOR_YOU) {
         return 'No reports suggested for you yet. Switch the scope to see the entire project.'
+    }
+    if (scope === INBOX_SCOPE_NEEDS_YOU) {
+        return 'No reports are waiting on your input or claimed by you.'
     }
     if (scope === INBOX_SCOPE_CLAIMED_BY_YOU) {
         return "You haven't claimed any reports. Open a report and select I'm on it to claim it."
@@ -214,11 +295,20 @@ export function ReportsTab(): JSX.Element {
     const { showActivationPanel: showActivation } = useValues(inboxActivationVisibilityLogic)
     const { savedState, firstReportProgress } = useValues(inboxSetupLogic)
     const { isStaff } = useValues(inboxSceneLogic)
+    const { selectedReportIds } = useValues(inboxBulkActionsLogic)
+    const quillUi = useSelfDrivingQuillUi()
+    const { user } = useValues(userLogic)
     // The row context menus dispatch to this logic and unmount when a menu closes; pinning it here
     // keeps an in-flight create-PR listener alive past the click that closed the menu.
     useMountedLogic(inboxTaskKickoffLogic)
-    const { hasActiveFilters, visibleStateFilter, scope, activeSortField, activeSortDirection } =
-        useValues(inboxFiltersLogic)
+    const {
+        hasActiveFilters,
+        visibleStateFilter,
+        activeScope: scope,
+        activeSortField,
+        activeSortDirection,
+        tagFilterAvailable,
+    } = useValues(inboxFiltersLogic)
     const rankingSortField = isRankingSortField(activeSortField) ? activeSortField : null
     const timestampField = activeSortField === 'created_at' ? 'created_at' : 'updated_at'
     const sections = useSectionStates()
@@ -249,12 +339,28 @@ export function ReportsTab(): JSX.Element {
         InboxReportSectionKey,
         SignalReport[]
     >
-    const rows = mergeReportRows(reportsBySection, selectedSections, activeSortField, activeSortDirection)
-    // Under a model sort the unscored rows trail the scored ones. A divider marks where they start.
-    const firstUnscoredIndex = rankingSortField
-        ? rows.findIndex(({ report }) => rankingSortScore(report, rankingSortField) === null)
-        : -1
-    useReportImpressions(rows, selectedSections)
+    const linkStrips = useFeatureFlag('INBOX_CARDS_LINK_RELATED_REPORTS')
+    // The Quill list shows the reports for the person as their own group, and only when the whole project is
+    // in the list. The rows take that order here, so range selection and impressions follow what is on screen.
+    const { forYou, others, rows } = inboxListRows(reportsBySection, {
+        selectedSections,
+        sortField: activeSortField,
+        sortDirection: activeSortDirection,
+        collapsePlans: linkStrips,
+        selectedReportIds,
+        quillUi,
+        scope,
+        hasActiveFilters,
+        currentUserUuid: user?.uuid ?? null,
+    })
+    // Every state's request comes from one flag arm, so any loaded response can say whether to show pills.
+    const rankingPill =
+        isMergeKeySortField(activeSortField) && selectedSections.some((key) => sections[key].loadedRankingPill)
+    // The Recommended sort shows the personal order to the users of one flag arm.
+    const personalOrder =
+        isMergeKeySortField(activeSortField) && selectedSections.some((key) => sections[key].loadedPersonalOrder)
+    const unscoredDividerId = firstUnscoredRowId(rows, rankingSortField)
+    useReportImpressions(rows, selectedSections, linkStrips)
     // Multi-select ranges over this order, and drops any id the merged list no longer holds.
     useSelectableReportList(rows.map(({ report }) => report.id))
 
@@ -340,25 +446,8 @@ export function ReportsTab(): JSX.Element {
     }, [])
     useEffect(() => () => observerRef.current?.disconnect(), [])
 
-    return (
-        <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-6 py-3">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <InboxReportFilters />
-                <div className="ml-auto flex shrink-0 items-center gap-2">
-                    <LemonButton
-                        type="primary"
-                        size="small"
-                        to={urls.inboxTriage()}
-                        sideIcon={<KeyboardShortcut t />}
-                        tooltip="Go through the reports that need a pull request one at a time"
-                        data-attr="inbox-triage-mode"
-                    >
-                        Triage mode
-                    </LemonButton>
-                    <InboxScopeFilter />
-                </div>
-            </div>
-            <InboxBulkSelectionBar reports={rows.map(({ report }) => report)} />
+    const listBanners = (
+        <>
             <InboxMcpBanner />
             {showActivation && <InboxActivationPanel hasReports={!inboxIsEmpty && rows.length > 0} />}
             {showActivation && firstReportProgress && !firstLoadPending && rows.length === 0 && (
@@ -369,6 +458,75 @@ export function ReportsTab(): JSX.Element {
                     />
                 </div>
             )}
+        </>
+    )
+
+    if (quillUi) {
+        return (
+            <QuillReportsList
+                state={quillListState({
+                    inboxIsEmpty: inboxIsEmpty && !anyLoadFailed,
+                    loading: showFirstLoadSkeleton,
+                    hasRows: rows.length > 0,
+                    failed: anyLoadFailed,
+                })}
+                forYou={forYou}
+                others={others}
+                totalCount={selectedSections.reduce((sum, key) => sum + (sections[key].count ?? 0), 0)}
+                display={{
+                    timestampField,
+                    rankingSortField,
+                    rankingPill,
+                    personalSort: personalOrder,
+                    hideOwnClaim: scope === INBOX_SCOPE_CLAIMED_BY_YOU,
+                    showTags: tagFilterAvailable,
+                    linkStrips,
+                }}
+                firstUnscoredReportIds={{
+                    forYou: firstUnscoredRowId(forYou, rankingSortField),
+                    others: firstUnscoredRowId(others, rankingSortField),
+                }}
+                emptyCopy={emptyListCopy(scope, narrowed)}
+                emptyInbox={showActivation ? null : <InboxWaitingForWork />}
+                banners={listBanners}
+                pageLoading={pageLoading}
+                someLoadFailed={anyLoadFailed}
+                pageLoadFailed={pageLoadFailed}
+                hasMore={hasMore}
+                sentinelRef={sentinelRef}
+                onRetry={retryFailedSections}
+                onRetryPage={retryFailedPages}
+            />
+        )
+    }
+
+    return (
+        <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-6 py-3">
+            {/* The wide row stays on one line. When it runs out of room, the sort shows only its icon,
+                and the source and scope labels truncate. Those two are siblings in one flex line, so
+                they share the shrink in proportion to their own widths. The divider sits in the gap
+                left of the sort. */}
+            <div className="@container -mx-1 overflow-x-clip px-1">
+                <div className="flex items-center gap-2 @2xl:hidden">
+                    <InboxFiltersPanel />
+                    <InboxSortSelect />
+                    <div className="ml-auto min-w-0">
+                        <InboxScopeFilter />
+                    </div>
+                </div>
+                <div className="hidden items-center gap-2 @2xl:flex">
+                    <InboxReportFilters />
+                    <div className="relative flex shrink-0">
+                        <LemonDivider vertical className="absolute inset-y-1 -left-[5px] m-0" />
+                        <InboxSortSelect />
+                    </div>
+                    <div className="ml-auto flex min-w-0">
+                        <InboxScopeFilter />
+                    </div>
+                </div>
+            </div>
+            <InboxBulkSelectionBar reports={rows.map(({ report }) => report)} />
+            {listBanners}
 
             {inboxIsEmpty && !anyLoadFailed ? (
                 showActivation ? null : (
@@ -399,16 +557,20 @@ export function ReportsTab(): JSX.Element {
                 )
             ) : (
                 <div className="@container flex flex-col gap-1.5">
-                    {rows.map(({ report, sectionKey }, index) => (
+                    {rows.map(({ report, sectionKey }) => (
                         <Fragment key={report.id}>
-                            {index > 0 && index === firstUnscoredIndex && (
+                            {report.id === unscoredDividerId && (
                                 <LemonDivider label="Not scored yet" className="my-2 text-xs text-tertiary" />
                             )}
                             <ReportRow
                                 report={report}
                                 sectionKey={sectionKey}
                                 rankingSortField={rankingSortField}
+                                rankingPill={rankingPill}
+                                personalSort={personalOrder}
                                 timestampField={timestampField}
+                                hideOwnClaim={scope === INBOX_SCOPE_CLAIMED_BY_YOU}
+                                showTags={tagFilterAvailable}
                             />
                         </Fragment>
                     ))}

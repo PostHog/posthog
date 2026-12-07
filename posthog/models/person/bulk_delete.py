@@ -27,20 +27,21 @@ from posthog.models.activity_logging.activity_log import (
 from posthog.models.async_deletion import AsyncDeletion, DeletionType
 from posthog.models.person import Person
 from posthog.models.person.util import (
+    LIFECYCLE_DELETE_PERSONS_PER_RPC,
     DistinctIdForPerson,
+    PersonDeletionConflict,
     PersonTombstone,
-    PersonTombstonePublication,
     _fetch_persons_by_distinct_ids_via_personhog,
     _fetch_persons_by_uuids_via_personhog,
     _paginated_get_distinct_ids_for_person,
     get_person_tombstones,
-    tombstone_persons_in_postgres,
+    tombstone_persons_via_lifecycle,
 )
 from posthog.models.user import User
 from posthog.temporal.common.client import sync_connect
-from posthog.temporal.session_replay.delete_recordings.types import DeletionConfig, RecordingsWithPersonInput
 
 from products.ai_training.backend.facade.api import queue_person_training_deletion
+from products.session_replay.backend.facade.contracts import DeletionConfig, RecordingsWithPersonInput
 
 logger = structlog.get_logger(__name__)
 
@@ -53,13 +54,12 @@ class PersonDeletionStep(StrEnum):
     QUEUE_TRAINING_DELETION = "queue_training_deletion"
     QUEUE_RECORDING_DELETION = "queue_recording_deletion"
     TOMBSTONE_POSTGRES = "tombstone_postgres"
-    PUBLISH_CLICKHOUSE_TOMBSTONE = "publish_clickhouse_tombstone"
     LOG_ACTIVITY = "log_activity"
 
 
 # Steps that run after the person's profile is deleted. A retry cannot resolve the person again,
 # so a failure here is reported but never retried.
-STEPS_AFTER_DELETION = frozenset({PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE, PersonDeletionStep.LOG_ACTIVITY})
+STEPS_AFTER_DELETION = frozenset({PersonDeletionStep.LOG_ACTIVITY})
 
 
 PERSON_DELETION_STEP_FAILURES_COUNTER = Counter(
@@ -175,6 +175,25 @@ def resolve_persons_for_deletion(
     return personhog_call("resolve_persons_for_deletion", _fetch, caller_tag="persons/deletion-resolve")
 
 
+@frozen
+class DeletionRun:
+    """One deletion request as the lifecycle saga sees it, shared by every retry of that request.
+
+    ``run_id`` goes into each saga op_id, so a retry of the same chunk attaches to the op it
+    started instead of being refused or starting a second one. Callers with a retry loop pass
+    the id that loop keeps (the Celery task id, the Temporal workflow run id, the Dagster run id);
+    a caller without one takes a fresh id. ``rpc_timeout`` bounds each saga call for the request
+    path; None keeps the lifecycle channel's default deadline.
+    """
+
+    run_id: str
+    rpc_timeout: float | None = None
+
+    @classmethod
+    def fresh(cls, *, rpc_timeout: float | None = None) -> "DeletionRun":
+        return cls(run_id=str(uuid_lib.uuid4()), rpc_timeout=rpc_timeout)
+
+
 def delete_persons_profile(
     team_id: int,
     persons: builtins.list[Person],
@@ -183,8 +202,9 @@ def delete_persons_profile(
     request=None,
     organization_id=None,
     queue_ai_training_deletion: bool = True,
+    run: DeletionRun | None = None,
 ) -> PersonProfileDeletionResult:
-    """Tombstone the persons in Postgres and publish their ClickHouse tombstones.
+    """Tombstone the persons through the lifecycle saga.
 
     Activity logging is performed only when ``organization_id`` is provided (i.e. from a
     DRF endpoint). Dagster ops should leave it and ``actor`` as None.
@@ -200,6 +220,7 @@ def delete_persons_profile(
         actor=actor,
         was_impersonated=is_impersonated(request),
         organization_id=organization_id,
+        run=run,
     )
     _observe_person_outcomes("sync", result)
     return result
@@ -209,16 +230,14 @@ class PersonTombstoneFailed(Exception):
     """The Postgres tombstone failed for some persons, so they are still live and a retry must resolve them again."""
 
 
-def tombstone_and_publish_persons(team_id: int, persons: builtins.list[Person]) -> int:
-    """Raise PersonTombstoneFailed when a Postgres tombstone fails, because that person is still live.
-
-    A failed ClickHouse publish does not raise: the ClickHouse deletion sweep republishes from the tombstone queue.
-    """
+def tombstone_persons(team_id: int, persons: builtins.list[Person], *, run: DeletionRun | None = None) -> int:
+    """Raise PersonTombstoneFailed when a Postgres tombstone fails, because that person is still live."""
     result = delete_persons_profile(
         team_id,
         persons,
         actor=None,
         queue_ai_training_deletion=False,
+        run=run,
     )
     if result.retryable_errors:
         first = next(f for f in result.failures if f.step not in STEPS_AFTER_DELETION)
@@ -238,8 +257,8 @@ QUEUED_DELETION_DISTINCT_ID_PAGE_SIZE = 5000
 # chunk cannot pile up on a worker; the bound is this cap plus one person's worth of IDs.
 QUEUED_DELETION_DISTINCT_IDS_PER_BATCH = 20_000
 
-# The replica tombstones each RPC in one transaction, and its distinct-ID update can read from disk for
-# every row. This cap keeps that update well under the replica's bulk statement timeout. The step batch
+# The identity server tombstones each RPC in one transaction, and its distinct-ID update can read from disk
+# for every row. This cap keeps that update well under the statement timeout. The step batch
 # above stays larger, so the other deletion steps keep their batching.
 TOMBSTONE_DISTINCT_IDS_PER_RPC = 1_000
 
@@ -254,18 +273,21 @@ DELETION_LOG_DEDUPE_WINDOW = timedelta(hours=24)
 @frozen(slots=False)  # The activity log encoder writes a context out through __dict__.
 class PersonDeletionActivityContext(ActivityContextBase):
     # The version of the Postgres tombstone. A retry reports the same version, and a later deletion of the revived
-    # person a higher one, so the version tells a retried deletion from a new one.
-    person_version: int
+    # person a higher one, so the version tells a retried deletion from a new one. None when the lifecycle saga
+    # answered from an op recorded without one.
+    person_version: int | None
 
 
 @frozen
 class _DeletedPerson:
     person: Person
-    tombstone_version: int
+    tombstone_version: int | None
 
 
-def tombstone_and_publish_persons_by_uuids(team_id: int, person_uuids: builtins.list[str]) -> int:
-    """Like tombstone_and_publish_persons, but read distinct IDs in batches, page heavy persons, and bound each RPC."""
+def tombstone_persons_by_uuids(
+    team_id: int, person_uuids: builtins.list[str], *, run: DeletionRun | None = None
+) -> int:
+    """Like tombstone_persons, but read distinct IDs in batches, page heavy persons, and bound each RPC."""
     from posthog.personhog_client.client import personhog_call
 
     def _fetch_distinct_ids(person_id: int) -> builtins.list[DistinctIdForPerson]:
@@ -293,15 +315,15 @@ def tombstone_and_publish_persons_by_uuids(team_id: int, person_uuids: builtins.
         batch.append(person)
         batch_distinct_id_count += len(person._distinct_ids or [])
         if batch_distinct_id_count >= QUEUED_DELETION_DISTINCT_IDS_PER_BATCH:
-            tombstoned += _tombstone_batch_and_release(team_id, batch)
+            tombstoned += _tombstone_batch_and_release(team_id, batch, run)
             batch, batch_distinct_id_count = [], 0
     if batch:
-        tombstoned += _tombstone_batch_and_release(team_id, batch)
+        tombstoned += _tombstone_batch_and_release(team_id, batch, run)
     return tombstoned
 
 
-def _tombstone_batch_and_release(team_id: int, persons: builtins.list[Person]) -> int:
-    tombstoned = tombstone_and_publish_persons(team_id, persons)
+def _tombstone_batch_and_release(team_id: int, persons: builtins.list[Person], run: DeletionRun | None) -> int:
+    tombstoned = tombstone_persons(team_id, persons, run=run)
     # The resolved persons outlive their batch, so drop their ID strings to hold one batch of them at a time.
     for person in persons:
         person._distinct_ids = None
@@ -315,6 +337,7 @@ class _QueuedDeletionOptions:
     actor: User | None
     was_impersonated: bool
     organization_id: uuid_lib.UUID | None
+    run: DeletionRun
 
 
 def process_queued_person_deletion(
@@ -327,6 +350,7 @@ def process_queued_person_deletion(
     was_impersonated: bool,
     organization_id: uuid_lib.UUID | None,
     unmatched_distinct_ids: builtins.list[str] | None = None,
+    run_id: str | None = None,
 ) -> PersonProfileDeletionResult:
     """Run every distinct-ID-dependent deletion step for ``person_uuids`` from a background task.
 
@@ -342,6 +366,8 @@ def process_queued_person_deletion(
     Every failure is recorded against the step it happened in. The profile delete only runs
     when the steps before it succeeded, because it removes the distinct IDs a retry of those
     steps would need.
+
+    ``run_id`` is the task id, which Celery keeps across retries and redeliveries of the chunk.
     """
     from posthog.personhog_client.client import personhog_call
 
@@ -351,6 +377,7 @@ def process_queued_person_deletion(
         actor=actor,
         was_impersonated=was_impersonated,
         organization_id=organization_id,
+        run=DeletionRun(run_id=run_id) if run_id else DeletionRun.fresh(),
     )
     failures: builtins.list[PersonDeletionFailure] = []
     requested = [uuid_lib.UUID(u) for u in person_uuids]
@@ -523,6 +550,7 @@ def _run_queued_deletion_steps(
         actor=options.actor,
         was_impersonated=options.was_impersonated,
         organization_id=options.organization_id,
+        run=options.run,
     )
     failures.extend(result.failures)
     return result.deleted_count
@@ -535,8 +563,9 @@ def _tombstone_and_delete_persons(
     actor: User | None,
     was_impersonated: bool,
     organization_id: uuid_lib.UUID | None,
+    run: DeletionRun | None,
 ) -> PersonProfileDeletionResult:
-    """Tombstone each person in Postgres, publish the ClickHouse tombstones, then log the deletions.
+    """Delete each person through the lifecycle saga, then log the deletions.
 
     The activity log is written last so that a failed Postgres tombstone followed by a retry
     does not produce duplicate log rows (and the CDP events they fan out to). Logging needs
@@ -546,7 +575,7 @@ def _tombstone_and_delete_persons(
     raising would hide a completed deletion behind an error.
     """
     failures: builtins.list[PersonDeletionFailure] = []
-    deleted = _tombstone_persons_at_exact_versions(team_id, persons, failures)
+    deleted = _tombstone_persons_via_lifecycle(team_id, persons, failures, run or DeletionRun.fresh())
 
     if organization_id is not None and deleted:
         try:
@@ -601,52 +630,76 @@ def _logged_deletion_versions(team_id: int, person_ids: builtins.list[int]) -> d
     return versions
 
 
-def _deletion_already_logged(logged_versions: set[int | None], tombstone_version: int) -> bool:
+def _deletion_already_logged(logged_versions: set[int | None], tombstone_version: int | None) -> bool:
     return tombstone_version in logged_versions or None in logged_versions
 
 
-def _tombstone_persons_at_exact_versions(
+def _tombstone_persons_via_lifecycle(
     team_id: int,
     persons: builtins.list[Person],
     failures: builtins.list[PersonDeletionFailure],
+    run: DeletionRun,
 ) -> builtins.list[_DeletedPerson]:
-    """Tombstone Postgres first, then publish ClickHouse tombstones at the versions it wrote.
+    """Run the saga per batch; a person another live op holds is a retryable failure for the next attempt.
 
-    Postgres goes first because only the replica knows the versions. A person whose Postgres
-    tombstone landed is deleted, so it is counted and logged even when the ClickHouse publish
-    fails; that failure gets its own step and the weekly deletion sweep republishes it.
+    A call that raises after the saga tombstoned the rows still counts them: the replica shows the
+    tombstone, and the identity sweeper re-drives the op to completion, which is what writes the
+    outbox pointer. Nothing here publishes to ClickHouse.
+
+    Every person here was live when the caller resolved it, so a NOT_FOUND means it was tombstoned
+    between that read and the saga's claim: by an earlier attempt's op that finished after its call
+    failed, or by another deleter. Its tombstone is read back so the delete is counted and logged.
     """
-    deleted: builtins.list[_DeletedPerson] = []
     person_by_uuid = {person.uuid: person for person in persons}
-    publication = PersonTombstonePublication(team_id=team_id)
-
-    for batch in _batches_by_distinct_id_count(persons):
-        uuids = [person.uuid for person in batch]
+    deleted: builtins.list[_DeletedPerson] = []
+    for batch in _batches_by_distinct_id_count(persons, max_persons=LIFECYCLE_DELETE_PERSONS_PER_RPC):
         try:
-            tombstones = tombstone_persons_in_postgres(team_id, uuids)
+            outcome = tombstone_persons_via_lifecycle(
+                team_id, {person.pk: person.uuid for person in batch}, run_id=run.run_id, timeout=run.rpc_timeout
+            )
         except Exception as exc:
-            tombstones = _committed_tombstones(team_id, uuids, exc, failures)
-        to_publish = [
-            (tombstone, person_by_uuid[tombstone.uuid].created_at)
-            for tombstone in tombstones
-            if tombstone.uuid in person_by_uuid
-        ]
+            committed = _committed_tombstones(team_id, [person.uuid for person in batch], exc, failures)
+            deleted.extend(
+                _DeletedPerson(person=person_by_uuid[tombstone.uuid], tombstone_version=tombstone.version)
+                for tombstone in committed
+            )
+            continue
+        if outcome.conflicts:
+            _record_step_failure(
+                failures,
+                step=PersonDeletionStep.TOMBSTONE_POSTGRES,
+                team_id=team_id,
+                exc=PersonDeletionConflict("another lifecycle operation holds the person; it stays live for a retry"),
+                person_uuids=outcome.conflicts,
+            )
+        deleted.extend(
+            _DeletedPerson(person=person_by_uuid[uuid], tombstone_version=version)
+            for uuid, version in outcome.deleted.items()
+        )
         deleted.extend(
             _DeletedPerson(person=person_by_uuid[tombstone.uuid], tombstone_version=tombstone.version)
-            for tombstone, _ in to_publish
-        )
-        publication.publish(to_publish)
-
-    publication.await_and_ack()
-    for failure in publication.failures:
-        _record_step_failure(
-            failures,
-            step=PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE,
-            team_id=team_id,
-            exc=failure.error,
-            person_uuids=[failure.person_uuid],
+            for tombstone in _tombstones_behind_not_found(team_id, outcome.not_found)
         )
     return deleted
+
+
+def _tombstones_behind_not_found(
+    team_id: int, person_uuids: builtins.list[uuid_lib.UUID]
+) -> builtins.list[PersonTombstone]:
+    """The tombstones of persons the saga did not find. A failed read drops the count rather than the run:
+    the persons are deleted either way, and a failure here would retry into the same NOT_FOUND."""
+    if not person_uuids:
+        return []
+    try:
+        return get_person_tombstones(team_id, person_uuids)
+    except Exception:
+        logger.warning(
+            "person_deletion.not_found_tombstone_check_failed",
+            team_id=team_id,
+            person_count=len(person_uuids),
+            exc_info=True,
+        )
+        return []
 
 
 class PersonTombstoneStateUnknown(Exception):
@@ -662,8 +715,8 @@ def _committed_tombstones(
     """Return the tombstones a failed RPC committed, and record every other person as a failure.
 
     When the check itself fails, every person in the batch is recorded, under an error that
-    says the state is unknown rather than still live: a person the RPC did commit is deleted
-    and queued for the weekly sweep, but not counted or logged here.
+    says the state is unknown rather than still live: a person the RPC did commit is deleted,
+    but not counted or logged here.
     """
     try:
         stored = get_person_tombstones(team_id, person_uuids)
@@ -688,18 +741,20 @@ def _committed_tombstones(
     return stored
 
 
-def _batches_by_distinct_id_count(persons: builtins.list[Person]) -> Iterator[builtins.list[Person]]:
+def _batches_by_distinct_id_count(
+    persons: builtins.list[Person], *, max_persons: int
+) -> Iterator[builtins.list[Person]]:
     """Group persons so one RPC carries at most TOMBSTONE_DISTINCT_IDS_PER_RPC distinct IDs.
 
     Every caller resolves persons with their distinct IDs loaded, and Person.distinct_ids raises
     when they are not, so a person never counts as narrower than it is. A single person wider than
-    the budget goes alone.
+    the budget goes alone. ``max_persons`` also caps the persons in a batch, for the saga's id limit.
     """
     batch: builtins.list[Person] = []
     count = 0
     for person in persons:
         width = len(person.distinct_ids)
-        if batch and count + width > TOMBSTONE_DISTINCT_IDS_PER_RPC:
+        if batch and (count + width > TOMBSTONE_DISTINCT_IDS_PER_RPC or len(batch) == max_persons):
             yield batch
             batch, count = [], 0
         batch.append(person)
@@ -714,17 +769,22 @@ def queue_person_event_deletion(
     *,
     actor: User | None,
 ) -> None:
-    if not persons:
+    queue_event_deletion_by_uuid(team_id, [str(person.uuid) for person in persons], actor=actor)
+
+
+def queue_event_deletion_by_uuid(team_id: int, person_uuids: builtins.list[str], *, actor: User | None) -> None:
+    """Queue event deletion for persons that may have no persons-DB row, because the rows only need the uuid."""
+    if not person_uuids:
         return
     AsyncDeletion.objects.bulk_create(
         [
             AsyncDeletion(
                 deletion_type=DeletionType.Person,
                 team_id=team_id,
-                key=str(person.uuid),
+                key=person_uuid,
                 created_by=actor,
             )
-            for person in persons
+            for person_uuid in person_uuids
         ],
         ignore_conflicts=True,
     )
@@ -747,10 +807,37 @@ def queue_person_recording_deletion(
     _start_recording_workflows(team_id, persons, actor, reason)
 
 
+def queue_recording_deletion_by_distinct_id(
+    team_id: int,
+    distinct_ids: builtins.list[str],
+    *,
+    deleted_by: str,
+    reason: str,
+) -> builtins.list[str]:
+    """Delete recordings and training data for distinct ids that have no ``Person`` to carry them.
+
+    Returns the ids of the started workflows. Each workflow can still fail after it starts.
+    """
+    if not distinct_ids:
+        return []
+    queue_person_training_deletion(team_id, distinct_ids)
+    return _start_recording_workflow_batches(
+        team_id,
+        [
+            distinct_ids[i : i + _MAX_DISTINCT_IDS_PER_WORKFLOW]
+            for i in range(0, len(distinct_ids), _MAX_DISTINCT_IDS_PER_WORKFLOW)
+        ],
+        deleted_by,
+        reason,
+    )
+
+
 # Batch persons per workflow (not one each) to bound concurrent ClickHouse load queries; cap distinct IDs per chunk to stay under Temporal's payload limit.
 _RECORDING_DELETION_PERSONS_PER_WORKFLOW = 100
 _MAX_CONCURRENT_WORKFLOW_STARTS = 20
 _MAX_DISTINCT_IDS_PER_WORKFLOW = 2000
+# Recorded as the deleter when no user started the deletion, such as a Dagster job.
+_SYSTEM_DELETED_BY = "system"
 
 
 def _chunk_persons(persons: builtins.list[Person]) -> Iterator[builtins.list[Person]]:
@@ -778,18 +865,40 @@ def _start_recording_workflows(
     actor: User | None,
     reason: str,
 ) -> None:
-    """Kick off ``delete-recordings-with-person`` workflows, batching persons per run.
+    """Kick off ``delete-recordings-with-person`` workflows, batching persons per run."""
+    # A single person can carry more distinct IDs than the per-workflow cap, so the batch's
+    # distinct IDs are split again here rather than trusting the person-level chunking alone.
+    batches = [
+        distinct_ids[i : i + _MAX_DISTINCT_IDS_PER_WORKFLOW]
+        for batch in _chunk_persons(persons)
+        for distinct_ids in [sorted({distinct_id for person in batch for distinct_id in person.distinct_ids})]
+        for i in range(0, len(distinct_ids), _MAX_DISTINCT_IDS_PER_WORKFLOW)
+    ]
+    deleted_by = getattr(actor, "email", None) or _SYSTEM_DELETED_BY
+    _start_recording_workflow_batches(team_id, batches, deleted_by, reason)
+
+
+def _start_recording_workflow_batches(
+    team_id: int,
+    batches: builtins.list[builtins.list[str]],
+    deleted_by: str,
+    reason: str,
+) -> builtins.list[str]:
+    """Start one ``delete-recordings-with-person`` workflow per batch of distinct ids, and return the workflow ids.
 
     The Temporal connection is established here (rather than in the caller) so
     that tests patching this seam don't need to mock ``sync_connect`` separately.
     """
+    # Checked here and not on DeletionConfig, because workflows already started hold an empty value in their input.
+    if not deleted_by:
+        raise ValueError("deleted_by is empty, and the recording API rejects that after the workflow starts")
     temporal = sync_connect()
-    config = DeletionConfig(deleted_by=getattr(actor, "email", None) or "", reason=reason)
+    config = DeletionConfig(deleted_by=deleted_by, reason=reason)
 
-    async def start_all_workflows():
+    async def start_all_workflows() -> builtins.list[str]:
         semaphore = asyncio.Semaphore(_MAX_CONCURRENT_WORKFLOW_STARTS)
 
-        async def start_workflow(distinct_ids: builtins.list[str]) -> None:
+        async def start_workflow(distinct_ids: builtins.list[str]) -> str:
             workflow_input = RecordingsWithPersonInput(distinct_ids=distinct_ids, team_id=team_id, config=config)
             workflow_id = f"delete-recordings-{team_id}-persons-{uuid_lib.uuid4()}"
             async with semaphore:
@@ -803,15 +912,21 @@ def _start_recording_workflows(
                         initial_interval=timedelta(minutes=1),
                     ),
                 )
+            return workflow_id
 
-        # A single person can carry more distinct IDs than the per-workflow cap, so the batch's
-        # distinct IDs are split again here rather than trusting the person-level chunking alone.
-        starts = [
-            start_workflow(distinct_ids[i : i + _MAX_DISTINCT_IDS_PER_WORKFLOW])
-            for batch in _chunk_persons(persons)
-            for distinct_ids in [sorted({distinct_id for person in batch for distinct_id in person.distinct_ids})]
-            for i in range(0, len(distinct_ids), _MAX_DISTINCT_IDS_PER_WORKFLOW)
-        ]
-        await asyncio.gather(*starts)
+        # return_exceptions lets every start finish, so a failed batch neither cancels the others nor loses the ids
+        # of workflows that already run.
+        results = await asyncio.gather(*(start_workflow(batch) for batch in batches), return_exceptions=True)
+        started = [result for result in results if isinstance(result, str)]
+        failures = [result for result in results if isinstance(result, BaseException)]
+        if failures:
+            logger.warning(
+                "recording_deletion.workflow_starts_failed",
+                team_id=team_id,
+                failed_batches=len(failures),
+                started_workflow_ids=started,
+            )
+            raise failures[0]
+        return started
 
-    asyncio.run(start_all_workflows())
+    return asyncio.run(start_all_workflows())

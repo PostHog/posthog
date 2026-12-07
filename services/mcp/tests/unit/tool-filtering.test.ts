@@ -29,28 +29,62 @@ const collectAlwaysAvailableToolNames = (): string[] =>
 
 describe('Tool Filtering - Features', () => {
     it.each([
-        { scopes: ['evaluation:read'], enabled: true, metadata: true, scores: false, upload: false },
+        { scopes: ['alert:read', 'error_tracking:read'], flag: true, read: true, write: false },
+        { scopes: ['alert:write', 'error_tracking:write'], flag: true, read: true, write: true },
+        { scopes: ['alert:write', 'external_data_source:write'], flag: true, read: false, write: false },
+        { scopes: ['alert:write', 'error_tracking:write'], flag: false, read: false, write: false },
+    ])('gates native Error tracking alerts by source access and rollout: %j', async ({ scopes, flag, read, write }) => {
+        const tools = await getToolsFromContext(createMockContext(scopes), {
+            featureFlags: { 'platform-alerts-source-error-tracking': flag, 'platform-alerts-source-warehouse': true },
+        })
+        const names = tools.map(({ name }) => name)
+        expect(names.includes('error-tracking-platform-alerts-list')).toBe(read)
+        expect(names.includes('error-tracking-platform-alerts-destinations-list')).toBe(read)
+        expect(names.includes('error-tracking-platform-alerts-create')).toBe(write)
+        expect(names.includes('error-tracking-platform-alerts-partial-update')).toBe(write)
+        expect(names.includes('error-tracking-platform-alerts-destinations-create')).toBe(write)
+    })
+
+    it('email sender tools need no rollout flag', async () => {
+        const tools = await getToolsFromContext(createMockContext(['integration:write']), { featureFlags: {} })
+        const names = tools.map((tool) => tool.name)
+        expect(names).toEqual(
+            expect.arrayContaining([
+                'integrations-email-partial-update',
+                'integrations-domain-connect-check-retrieve',
+                'integrations-domain-connect-apply-url-create',
+                'integrations-list',
+            ])
+        )
+    })
+    it.each([
+        { scopes: ['llm_analytics:read'], enabled: true, visible: true },
+        { scopes: ['offline_evaluation_ingestion:write'], enabled: true, visible: false },
+        { scopes: ['llm_analytics:read'], enabled: false, visible: false },
+        { scopes: ['llm_analytics:read'], enabled: undefined, visible: false },
+    ])('composite validation requires scorer read access and rollout: %j', async ({ scopes, enabled, visible }) => {
+        const tools = await getToolsFromContext(createMockContext(scopes), {
+            featureFlags: enabled === undefined ? {} : { 'ai-observability-composite-validation': enabled },
+        })
+        expect(tools.some((tool) => tool.name === 'llma-score-definition-validate')).toBe(visible)
+    })
+
+    it.each([
+        { scopes: ['evaluation:read'], metadata: true, scores: false, upload: false },
         {
             scopes: ['evaluation:read', 'llm_analytics:read'],
-            enabled: true,
             metadata: true,
             scores: true,
             upload: false,
         },
-        { scopes: ['offline_evaluation_ingestion:write'], enabled: true, metadata: false, scores: false, upload: true },
-        { scopes: ['*'], enabled: false, metadata: false, scores: false, upload: false },
-    ])(
-        'offline tools preserve read/write scope separation and rollout: %j',
-        async ({ scopes, enabled, metadata, scores, upload }) => {
-            const tools = await getToolsFromContext(createMockContext(scopes), {
-                featureFlags: { 'ai-observability-offline-evaluations': enabled },
-            })
-            const names = tools.map((tool) => tool.name)
-            expect(names.includes('llma-offline-experiment-item-payload-get')).toBe(metadata)
-            expect(names.includes('llma-offline-experiment-scorer-summary-list')).toBe(scores)
-            expect(names.includes('llma-offline-experiment-upload')).toBe(upload)
-        }
-    )
+        { scopes: ['offline_evaluation_ingestion:write'], metadata: false, scores: false, upload: true },
+    ])('offline tools preserve read/write scope separation: %j', async ({ scopes, metadata, scores, upload }) => {
+        const tools = await getToolsFromContext(createMockContext(scopes))
+        const names = tools.map((tool) => tool.name)
+        expect(names.includes('llma-offline-experiment-item-payload-get')).toBe(metadata)
+        expect(names.includes('llma-offline-experiment-scorer-summary-list')).toBe(scores)
+        expect(names.includes('llma-offline-experiment-upload')).toBe(upload)
+    })
 
     it.each([false, true])('hides run-start tools from sandbox tokens: %s', async (sandbox) => {
         const context = {
@@ -329,17 +363,37 @@ describe('Tool Filtering - API Scopes', () => {
     it.each([
         { scopes: ['task:write'], rollout: true, visible: false },
         { scopes: ['query:read'], rollout: true, visible: false },
-        { scopes: ['task:write', 'query:read'], rollout: true, visible: true },
+        { scopes: ['task:write', 'query:read'], rollout: true, legacyRollout: false, visible: true },
         { scopes: ['task:write', 'query:write'], rollout: true, visible: true },
         { scopes: ['task:write', 'query:read'], rollout: false, visible: false },
         { scopes: ['task:write', 'query:read'], rollout: undefined, visible: false },
-    ])('metric replacement requires query access and rollout: %j', async ({ scopes, rollout, visible }) => {
-        const featureFlags: EvaluatedFlags = {}
-        if (rollout !== undefined) {
-            featureFlags['signals-report-checks-replace'] = rollout
+    ])(
+        'metric replacement requires query access and rollout: %j',
+        async ({ scopes, rollout, legacyRollout = true, visible }) => {
+            const featureFlags: EvaluatedFlags = { 'signals-report-checks-replace': legacyRollout }
+            if (rollout !== undefined) {
+                featureFlags['signals-report-monitoring'] = rollout
+            }
+            const tools = await getToolsFromContext(createMockContext(scopes), { featureFlags })
+            expect(tools.some((tool) => tool.name === 'inbox-report-checks-replace')).toBe(visible)
         }
-        const tools = await getToolsFromContext(createMockContext(scopes), { featureFlags })
-        expect(tools.some((tool) => tool.name === 'inbox-report-checks-replace')).toBe(visible)
+    )
+
+    // The legacy fallback lets codegen accept `hog_flow:write` here, which would hide these tools from send-scoped keys.
+    it.each([
+        { scopes: ['transactional_email:write'], visible: true },
+        { scopes: ['hog_flow:write'], visible: true },
+        { scopes: ['transactional_email:read'], visible: false },
+    ])('making a template transactional needs the send scope: $scopes', async ({ scopes, visible }) => {
+        const tools = await getToolsFromContext(createMockContext(scopes), { featureFlags: {} })
+        const names = tools.map((tool) => tool.name)
+
+        for (const name of [
+            'workflows-make-email-template-transactional-prepare',
+            'workflows-make-email-template-transactional-execute',
+        ]) {
+            expect(names.includes(name)).toBe(visible)
+        }
     })
 
     it.each([
@@ -574,7 +628,7 @@ function expectAllToolsHaveNoRequiredScopes(toolNames: string[]): void {
 
 describe('OAUTH_SCOPES_SUPPORTED completeness', () => {
     // Minted directly into a server-issued token, never advertised via OAuth metadata
-    // (mirrors INTERNAL_API_SCOPE_OBJECTS in posthog/scopes.py). Tools may require them, but
+    // (mirrors INTERNAL_API_SCOPE_OBJECTS in posthog/scopes/exposure.py). Tools may require them, but
     // they are intentionally absent from OAUTH_SCOPES_SUPPORTED, so exclude them here.
     const SERVER_MINT_ONLY_SCOPES = new Set([
         'context_layer_internal:write',
@@ -589,7 +643,7 @@ describe('OAUTH_SCOPES_SUPPORTED completeness', () => {
         'signal_scratchpad_internal:write',
     ])
 
-    // OAuth-hidden scopes (generated from OAUTH_HIDDEN_SCOPE_OBJECTS in posthog/scopes.py)
+    // OAuth-hidden scopes (generated from OAUTH_HIDDEN_SCOPE_OBJECTS in posthog/scopes/exposure.py)
     // are PAT-grantable but never OAuth-advertised: tools requiring one (e.g. the staff-only
     // managed-migrations support tools) only surface for personal API keys carrying it.
     const oauthHiddenScopes = new Set<string>(OAUTH_SCOPES_HIDDEN)
@@ -863,19 +917,29 @@ describe('Tool Filtering - Scoped Teams', () => {
     // `organization_member:*`, etc.) scope can't be exercised with a
     // project-scoped key — the backend 403s them. Hide from `tools/list` for
     // sessions whose token carries `scoped_teams`, surface them otherwise.
-    it('hides tools requiring an org-scoped scope when scopedTeams is non-empty', () => {
-        const tools = getToolsForFeatures({ scopedTeams: [42] })
+    it('hides tools the backend refuses for a project-scoped token when scopedTeams is non-empty', () => {
+        const tools = getToolsForFeatures({
+            scopedTeams: [42],
+            featureFlags: { 'organization-billing-api': true, 'cross-project-dashboards': true },
+        })
         expect(tools).not.toContain('roles-list') // organization:read
         expect(tools).not.toContain('org-members-list') // organization_member:read
         expect(tools).not.toContain('organizations-list') // organization:read
         expect(tools).not.toContain('organization-get') // organization:read
         expect(tools).not.toContain('projects-get') // organization:read
+        expect(tools).not.toContain('billing-usage-timeseries-get') // organization route, billing:read
+        expect(tools).not.toContain('cross-project-dashboards-list') // organization route, cross_project_dashboard:read
     })
 
     it('keeps project-scoped tools visible when scopedTeams is non-empty', () => {
-        const tools = getToolsForFeatures({ scopedTeams: [42], featureFlags: { 'context-layer': true } })
+        const tools = getToolsForFeatures({
+            scopedTeams: [42],
+            featureFlags: { 'context-layer': true, 'organization-billing-api': true },
+        })
         expect(tools).toContain('dashboard-get')
         expect(tools).toContain('feature-flag-get-all')
+        expect(tools).toContain('billing-project-usage-timeseries-get')
+        expect(tools).toContain('project-get') // under the organization, but the URL names the project
         expect(tools).not.toContain('context-wiki-channel-resolve')
         expect(tools).not.toContain('context-wiki-page-retrieve')
         expect(tools).not.toContain('context-wiki-page-update')
@@ -885,10 +949,14 @@ describe('Tool Filtering - Scoped Teams', () => {
     })
 
     it('keeps org-scope tools visible when scopedTeams is empty (unscoped token)', () => {
-        const tools = getToolsForFeatures({ scopedTeams: [], featureFlags: { 'context-layer': true } })
+        const tools = getToolsForFeatures({
+            scopedTeams: [],
+            featureFlags: { 'context-layer': true, 'organization-billing-api': true },
+        })
         expect(tools).toContain('roles-list')
         expect(tools).toContain('organization-get')
         expect(tools).toContain('context-wiki-page-update')
+        expect(tools).toContain('billing-usage-timeseries-get')
     })
 
     it('keeps org-scope tools visible when scopedTeams is undefined', () => {
@@ -1022,26 +1090,40 @@ describe('Tool Filtering - Feature Flags', () => {
         expect(withFlags).toEqual(withoutFlags)
     })
 
-    it('notebooks-collaboration flag flips the active notebook edit tool', () => {
-        // When the flag is OFF, the legacy non-streaming PATCH tool is exposed.
-        // When the flag is ON, it's hidden and the streaming collab edit tool
-        // takes its place. The model never sees both at once.
+    it('notebooks-collaboration flag retires the legacy PATCH tool', () => {
         const off = getToolsForFeatures({ featureFlags: { 'notebooks-collaboration': false } })
         expect(off).toContain('notebooks-partial-update')
         expect(off).not.toContain('notebook-edit')
 
         const on = getToolsForFeatures({ featureFlags: { 'notebooks-collaboration': true } })
-        expect(on).toContain('notebook-edit')
+        expect(on).toContain('notebooks-update-cell')
         expect(on).not.toContain('notebooks-partial-update')
     })
 
-    it('organization-billing-api flag gates the tools that call the organization billing API', () => {
+    it.each([false, true])('app tools require their own flag with collaboration=%s', async (collaboration) => {
+        for (const enabled of [false, true]) {
+            const tools = await getToolsFromContext(createMockContext(['notebook:read', 'notebook:write']), {
+                featureFlags: { 'notebooks-collaboration': collaboration, 'notebook-app-builder': enabled },
+            })
+            const names = tools.map((tool) => tool.name)
+            expect(names.includes('notebooks-app-get')).toBe(enabled)
+            expect(names.includes('notebooks-app-update')).toBe(enabled)
+        }
+    })
+
+    it('organization-billing-api flag gates the tools that call the organization and project billing routes', () => {
         const gated = [
             'billing-subscription-get',
             'billing-usage-status-get',
             'billing-usage-timeseries-get',
             'billing-spend-timeseries-get',
             'billing-projects-list',
+            'billing-project-usage-summary-get',
+            'billing-project-usage-timeseries-get',
+            'billing-project-spend-timeseries-get',
+            'billing-project-features-get',
+            'billing-project-products-summary-get',
+            'billing-project-usage-status-get',
         ]
         const off = getToolsForFeatures({ featureFlags: { 'organization-billing-api': false } })
         for (const tool of gated) {
@@ -1062,75 +1144,71 @@ describe('Tool Filtering - Feature Flags', () => {
         expect(on).toContain('accounts-meetings-list')
     })
 
-    it('revamped-py-notebooks flag swaps the notebook surface without duplicates', () => {
-        // Flag ON: the cell tools take over create/read/edit — the model never sees two
-        // tools for the same job. Flag OFF: only the legacy surface.
-        const off = getToolsForFeatures({ featureFlags: { 'revamped-py-notebooks': false } })
-        expect(off).toContain('notebooks-create')
-        expect(off).toContain('notebooks-retrieve')
-        expect(off).not.toContain('notebooks-create-markdown')
-        expect(off).not.toContain('notebooks-add-cell')
-        expect(off).not.toContain('notebooks-set-variables')
-        expect(off).not.toContain('notebooks-run')
-        expect(off).not.toContain('notebooks-run-status')
-        expect(off).not.toContain('notebooks-run-cell')
-        expect(off).not.toContain('notebooks-get')
+    it('lists workflow disable without a rollout flag', () => {
+        expect(getToolsForFeatures({ features: ['workflows'] })).toContain('workflows-disable')
+    })
 
-        const on = getToolsForFeatures({ featureFlags: { 'revamped-py-notebooks': true } })
-        expect(on).toContain('notebooks-create-markdown')
-        expect(on).toContain('notebooks-add-cell')
-        expect(on).toContain('notebooks-update-cell')
-        expect(on).toContain('notebooks-delete-cell')
-        expect(on).toContain('notebooks-set-variables')
-        expect(on).toContain('notebooks-run')
-        expect(on).toContain('notebooks-run-status')
-        expect(on).toContain('notebooks-run-cell')
-        expect(on).toContain('notebooks-run-cell-result')
-        expect(on).toContain('notebooks-get')
-        expect(on).toContain('notebooks-list-frames')
-        expect(on).toContain('notebooks-configure-compute')
-        expect(on).not.toContain('notebooks-create')
-        expect(on).not.toContain('notebooks-retrieve')
+    it('exposes only the current notebook tools without rollout flags', () => {
+        const tools = getToolsForFeatures({ featureFlags: {} })
+        expect(tools).toContain('notebooks-create-markdown')
+        expect(tools).toContain('notebooks-add-cell')
+        expect(tools).toContain('notebooks-update-cell')
+        expect(tools).toContain('notebooks-delete-cell')
+        expect(tools).toContain('notebooks-set-variables')
+        expect(tools).toContain('notebooks-run')
+        expect(tools).toContain('notebooks-run-status')
+        expect(tools).toContain('notebooks-run-cell')
+        expect(tools).toContain('notebooks-run-cell-result')
+        expect(tools).toContain('notebooks-get')
+        expect(tools).toContain('notebooks-list-frames')
+        expect(tools).toContain('notebooks-configure-compute')
+        expect(tools).not.toContain('notebooks-create')
+        expect(tools).not.toContain('notebooks-retrieve')
 
-        // notebook-edit keeps its collaboration gate but retires under the cell tools.
-        const collabOnly = getToolsForFeatures({
-            featureFlags: { 'notebooks-collaboration': true, 'revamped-py-notebooks': false },
-        })
-        expect(collabOnly).toContain('notebook-edit')
-        const both = getToolsForFeatures({
-            featureFlags: { 'notebooks-collaboration': true, 'revamped-py-notebooks': true },
-        })
-        expect(both).not.toContain('notebook-edit')
+        expect(tools).not.toContain('notebook-edit')
     })
 
     it('getRequiredFeatureFlags should return flags used by current definitions', () => {
         const allFlags = getRequiredFeatureFlags()
         const branchFlags = [
-            'workflows-supabase-auth-emails',
+            'notebook-app-builder',
+            'workflows-email-activity',
             'scout-trials',
-            'signals-report-checks-replace',
+            'scout-scratchpad-discard-mcp',
+            'scout-config-retrieve-mcp',
+            'signals-report-monitoring',
             'inbox-report-actions-mcp',
             'signals-reviewer-exclusions-mcp',
             'cross-project-dashboards',
             'warehouse-suggestions',
             'scouts-tool-access',
-            'workflows-sending-tier-requests',
             'replay-vision-scanner-dashboard',
             'metrics-dashboard-import',
             'managed-warehouse-trino-query',
-            'llm-analytics-tags',
             'workflows-destination-suggestion',
             'marketing-analytics-conversion-setup-ai',
             'insight-data-checks',
-            'logs-agent-tools',
-            'workflows-transactional-email-api',
             'activity-summary',
+            'personal-inbox-ranking',
+            'inbox-reports-search',
             'anomalies-search',
-            'workflows-email-domain-agent-setup',
             'feature-flag-rules-v2-mcp',
             'investigate-insight',
-            'workflows-customerio-import',
             'mcp-session-recording-console-logs',
+            'discussions-slack-sync',
+            'ui-customization',
+            'warehouse-migration-import',
+            'mcp-feature-flag-restore-version',
+            'platform-alerts-source-warehouse',
+            'platform-alerts-source-error-tracking',
+            'dwh-custom-source-ai-builder',
+            'data-warehouse-rename-saved-view',
+            'signals-source-filters',
+            'error-tracking-issue-tags',
+            'inbox-plan-edits-mcp',
+            'scout-send-message',
+            'inbox-slack-channel-scouts',
+            'feature-flag-delete-in-projects',
         ]
         expect(allFlags).toEqual(expect.arrayContaining(branchFlags))
         // The flags branches add are asserted on the line above and held out of the list and
@@ -1147,14 +1225,11 @@ describe('Tool Filtering - Feature Flags', () => {
                 'customer-analytics-feature-requests',
                 'customer-analytics-customer-tasks',
                 'notebooks-collaboration',
-                'revamped-py-notebooks',
                 'tasks',
                 'tasks-mcp-agent-run-start',
                 'marketing-analytics-mcp',
-                'product-business-knowledge',
                 'field-notes',
                 'mcp-analytics-intent-routing',
-                'metrics',
                 'engineering-analytics',
                 'web-analytics-path-cleaning-suggestions',
                 'stamphog',
@@ -1169,15 +1244,19 @@ describe('Tool Filtering - Feature Flags', () => {
                 'context-layer',
                 'warehouse-multi-destination',
                 'autoresearch',
-                'marketing-analytics-setup-plan-mcp',
                 'subscription-source-summaries',
-                'workflows-mcp-onboarding',
-                'aeo-citation-tracking',
+                'web-analytics-content-autopilot',
+                'self-driving-usage-display',
+                'logs-agent-tools',
+                'release-objects',
+                'signals-monitor-pr',
+                'today-custom-places',
             ])
         )
-        expect(flags).toContain('ai-observability-offline-evaluations')
+        expect(flags).toContain('ai-observability-composite-validation')
         expect(allFlags).not.toContain('dashboard-widgets')
-        expect(flags).toHaveLength(35)
+        expect(allFlags).not.toContain('self-driving-usage-mcp')
+        expect(flags).toHaveLength(37)
     })
 
     it('keeps human and task context wiki tools on separate scopes', () => {
@@ -1306,23 +1385,24 @@ describe('Tool Filtering - Feature Flags', () => {
 
 describe('getFlagGatedTools', () => {
     it('reports a retired tool with the successor its definition declares', () => {
-        const gated = getFlagGatedTools({ featureFlags: { 'revamped-py-notebooks': true } })
+        const gated = getFlagGatedTools({ featureFlags: { 'notebooks-collaboration': true } })
 
-        expect(gated.find((tool) => tool.name === 'notebooks-create')?.supersededBy).toEqual([
-            'notebooks-create-markdown',
+        expect(gated.find((tool) => tool.name === 'notebooks-partial-update')?.supersededBy).toEqual([
+            'notebooks-update-cell',
+            'notebooks-add-cell',
         ])
     })
 
     it('leaves out a tool the flags keep in the catalog', () => {
-        const gated = getFlagGatedTools({ featureFlags: { 'revamped-py-notebooks': false } })
+        const gated = getFlagGatedTools({ featureFlags: { 'notebooks-collaboration': false } })
 
-        expect(gated.map((tool) => tool.name)).not.toContain('notebooks-create')
+        expect(gated.map((tool) => tool.name)).not.toContain('notebooks-partial-update')
     })
 
     it('reports a tool an unset flag never enabled, so a caller learns it exists', () => {
         const gated = getFlagGatedTools({ featureFlags: {} })
 
-        const entry = gated.find((tool) => tool.name === 'notebooks-add-cell')
+        const entry = gated.find((tool) => tool.name === 'accounts-meetings-list')
         expect(entry).not.toBeUndefined()
         expect(entry?.supersededBy).toEqual([])
     })

@@ -15,11 +15,12 @@ from posthog.constants import AvailableFeature
 from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.models import OrganizationMembership, Team, User
 from posthog.models.team.team import DEPRECATED_ATTRS
+from posthog.paging import PageRequest
 from posthog.test.authentication_checks import covers_authentication
 from posthog.test.db_context_capturing import capture_db_queries
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
+from products.authorization.backend.facade.contracts import Subject
 from products.customer_analytics.backend.facade import api, contracts
 from products.customer_analytics.backend.facade.workflow_customer_tasks import get_workflow_customer_task_id
 from products.customer_analytics.backend.presentation.views.workflow_customer_tasks import (
@@ -50,29 +51,23 @@ class TestWorkflowCustomerTasks(APIBaseTest):
         self.flag_mock = self.flag.start()
         self.addCleanup(self.flag.stop)
 
-    def _get_user_access_control(self, team: Team | None = None) -> UserAccessControl:
-        return UserAccessControl(user=self.user, team=team or self.team)
-
     def _get_task_count(self) -> int:
-        _, total = api.list_customer_tasks(
+        return api.list_customer_tasks(
             team_id=self.team.id,
-            user_access_control=self._get_user_access_control(),
+            subject=Subject(user_id=self.user.pk),
             filters=contracts.CustomerTaskListFilters(archive_state="all"),
-            offset=0,
-            limit=1,
-        )
-        return total
+            page=PageRequest(limit=1),
+        ).count
 
     def _get_task_activity_count(self, task_id: UUID | str) -> int:
         result = api.list_customer_task_activities(
             team_id=self.team.id,
             task_id=task_id,
-            user_access_control=self._get_user_access_control(),
-            offset=0,
-            limit=1,
+            subject=Subject(user_id=self.user.pk),
+            page=PageRequest(limit=1),
         )
         assert result is not None
-        return result[1]
+        return result.count
 
     def _token(self, **claims: Any) -> str:
         return encode_jwt(
@@ -111,7 +106,7 @@ class TestWorkflowCustomerTasks(APIBaseTest):
         task = api.get_customer_task(
             team_id=self.team.id,
             task_id=response.data["id"],
-            user_access_control=self._get_user_access_control(),
+            subject=Subject(user_id=self.user.pk),
         )
         assert task is not None
         assert task.account is not None and task.account.id == account.id
@@ -124,7 +119,7 @@ class TestWorkflowCustomerTasks(APIBaseTest):
         task = api.get_customer_task(
             team_id=self.team.id,
             task_id=response.data["id"],
-            user_access_control=self._get_user_access_control(),
+            subject=Subject(user_id=self.user.pk),
         )
         assert task is not None and task.name == "Follow up"
         assert self._get_task_activity_count(task.id) == 1
@@ -228,7 +223,7 @@ class TestWorkflowCustomerTasks(APIBaseTest):
         task = api.get_customer_task(
             team_id=self.team.id,
             task_id=response.data["id"],
-            user_access_control=self._get_user_access_control(),
+            subject=Subject(user_id=self.user.pk),
         )
         assert task is not None and task.name == "Follow up"
         assert self._get_task_activity_count(task.id) == 1
@@ -267,7 +262,7 @@ class TestWorkflowCustomerTasks(APIBaseTest):
             api.get_customer_task(
                 team_id=self.team.id,
                 task_id=response.data["id"],
-                user_access_control=self._get_user_access_control(),
+                subject=Subject(user_id=self.user.pk),
             )
             is not None
         )
@@ -301,11 +296,11 @@ class TestWorkflowCustomerTasks(APIBaseTest):
 
         # T2 is the joined parent row. Requiring a non-deprecated column off it keeps the check below
         # from passing vacuously if the join ever stops hydrating the parent.
-        parent_hydrating = [q["sql"] for q in context.captured_queries if 'T2."test_account_filters"' in q["sql"]]
+        parent_hydrating = [q["sql"] for q in context.captured_queries if '"T2"."test_account_filters"' in q["sql"]]
         assert parent_hydrating, "expected the create to hydrate the parent team through a join"
         for sql in parent_hydrating:
             for attr in DEPRECATED_ATTRS:
-                assert f'T2."{attr}"' not in sql, f"parent column {attr} was selected"
+                assert f'"T2"."{attr}"' not in sql, f"parent column {attr} was selected"
 
     def test_foreign_account_and_assignee_are_rejected(self) -> None:
         other_team = Team.objects.create(organization=self.organization, name="Other project")

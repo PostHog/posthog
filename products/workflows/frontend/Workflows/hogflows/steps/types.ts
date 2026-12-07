@@ -1,23 +1,29 @@
-import { Handle, NodeProps } from '@xyflow/react'
 import { z } from 'zod'
 
-import { Optional } from 'lib/utils/types'
 import { LogEntry } from 'scenes/hog-functions/logs/logsViewerLogic'
 
 import { HogFlowAction } from '../types'
 import { isDuration, isSignedDuration } from './durations'
 
-export type HogFlowStepNodeProps = NodeProps & {
-    data: HogFlowAction
-    type: HogFlowAction['type']
-}
-
-export type StepViewNodeHandle = Omit<Optional<Handle, 'width' | 'height'>, 'nodeId'> & { label?: string }
-
 const ActionFiltersSchema = z.object({
     events: z.array(z.any()).optional(),
     properties: z.array(z.any()).optional(),
     actions: z.array(z.any()).optional(),
+})
+
+const PropertyGroupTypeSchema = z.enum(['AND', 'OR'])
+
+// Keep in sync with PropertyFiltersOrGroupField in products/cdp/backend/validation.py.
+const ConditionFiltersSchema = ActionFiltersSchema.extend({
+    properties: z
+        .union([
+            z.array(z.any()),
+            z.object({
+                type: PropertyGroupTypeSchema,
+                values: z.array(z.object({ type: PropertyGroupTypeSchema, values: z.array(z.any()) })),
+            }),
+        ])
+        .optional(),
 })
 
 const DURATION_STRING = z.string().superRefine((v, ctx) => {
@@ -40,6 +46,40 @@ const OFFSET_DURATION_STRING = z.string().superRefine((v, ctx) => {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Offset must be a number followed by s, m, h, or d' })
     }
 })
+
+const AB_TEST_ARM_WEIGHT = z.number().int().min(1, 'Each arm needs at least 1%').max(99, 'Each arm needs at least 1%')
+
+const AB_TEST_DRAFT_CONFIG = z
+    .object({
+        arms: z
+            .tuple([
+                z.object({ key: z.literal('control'), weight: AB_TEST_ARM_WEIGHT }),
+                z.object({
+                    key: z.string().regex(/^[a-z0-9_-]{1,64}$/),
+                    weight: AB_TEST_ARM_WEIGHT,
+                    holdout: z.boolean().optional(),
+                }),
+            ])
+            .refine(([control, challenger]) => control.weight + challenger.weight === 100, {
+                message: 'Arm weights must add up to 100',
+            }),
+        metric: z.enum(['conversion', 'clicks']),
+        goal: z.any().optional().nullable(),
+    })
+    .refine(({ metric, goal }) => metric !== 'conversion' || goal?.events?.length || goal?.filters?.length, {
+        message: 'Add an event or a property to the goal',
+        path: ['goal'],
+    })
+
+// Publishing moves the split, metric and goal into an experiment and leaves only its id.
+const AB_TEST_PUBLISHED_CONFIG = z.object({
+    experiment_id: z.number().int().positive(),
+    holdout: z.boolean().optional(),
+    // The split as published, kept as a record: a ship changes the experiment's flag, not this.
+    arms: z.array(z.object({ weight: z.number(), holdout: z.boolean().optional() })).optional(),
+})
+
+export type ABTestDraftConfig = z.infer<typeof AB_TEST_DRAFT_CONFIG>
 
 const _commonActionFields = {
     id: z.string(),
@@ -104,7 +144,9 @@ export const CyclotronJobInputSchemaTypeSchema = z.object({
         'task_model',
         'task_repository',
         'task_mcp_installations',
+        'task_sandbox_environment',
         'signals_scout',
+        'posthog_survey',
         'replay_vision_scan',
         'task_skills',
     ]),
@@ -240,11 +282,17 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
         config: z.object({
             conditions: z.array(
                 z.object({
-                    filters: ActionFiltersSchema,
+                    filters: ConditionFiltersSchema,
                     name: z.string().optional(), // Custom name for the condition
                 })
             ),
         }),
+    }),
+    z.object({
+        ..._commonActionFields,
+        type: z.literal('ab_test'),
+        // Keep in sync with validate_ab_test_step in products/workflows/backend/services/ab_tests.py.
+        config: z.union([AB_TEST_PUBLISHED_CONFIG, AB_TEST_DRAFT_CONFIG]),
     }),
     z.object({
         ..._commonActionFields,
@@ -348,7 +396,9 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
                 z.literal('any'),
                 z.literal('weekday'),
                 z.literal('weekend'),
-                z.array(z.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'])),
+                z
+                    .array(z.enum(['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']))
+                    .min(1, 'Choose at least one day'),
             ]),
             // time can be "any", or a time range [start, end]
             time: z.union([
@@ -373,7 +423,7 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
         ..._commonActionFields,
         type: z.literal('function_email'),
         config: z.object({
-            message_category_id: z.string().optional(),
+            message_category_id: z.string().nullish(),
             message_category_type: z.enum(['marketing', 'transactional']).optional(),
             // When false, no open pixel is injected, links are not rewritten, and the send uses the
             // untracked SES configuration set. Absent/true means tracked. Keep in sync with
@@ -381,6 +431,14 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
             tracking_enabled: z.boolean().optional(),
             // When true, links get the UTM tags they don't already carry. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
             utm_tags_enabled: z.boolean().optional(),
+            // When false, this email's clicks aren't connected to sessions. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
+            run_link_tag_enabled: z.boolean().optional(),
+            // When true, PostHog stores a placeholder for the body and keeps no subject or variables. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
+            sensitive: z.boolean().optional(),
+            // Overrides click tracking without turning off opens. Absent defaults to !sensitive. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
+            click_tracking_enabled: z.boolean().optional(),
+            // When true, a marketing send ignores the team's frequency cap. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
+            skip_frequency_cap: z.boolean().optional(),
             // Templates that replace the default tag values. An empty value keeps the default.
             utm_params: z
                 .object({
@@ -414,11 +472,35 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
         ..._commonActionFields,
         type: z.literal('function_push'),
         config: z.object({
-            message_category_id: z.string().uuid().optional(),
+            message_category_id: z.string().optional(),
             message_category_type: z.enum(['marketing', 'transactional']).optional(),
-            template_uuid: z.string().uuid().optional(),
+            template_uuid: z.string().optional(),
             template_id: z.literal('template-native-push'),
+            // When true, PostHog keeps no copy of the notification's content. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
+            sensitive: z.boolean().optional(),
             inputs: z.record(z.string(), CyclotronInputSchema),
+        }),
+    }),
+
+    z.object({
+        ..._commonActionFields,
+        type: z.literal('email_sandbox'),
+        config: z.object({
+            message_category_id: z.string().nullish(),
+            message_category_type: z.enum(['marketing', 'transactional']).nullish(),
+            inputs: z.object({
+                email: z.object({
+                    templating: z.enum(['hog', 'liquid']).optional(),
+                    value: z.object({
+                        to: z.object({ email: z.string(), name: z.string().optional() }).optional(),
+                        subject: z.string().optional(),
+                        preheader: z.string().optional(),
+                        text: z.string().optional(),
+                        html: z.string().optional(),
+                        design: z.any().optional(),
+                    }),
+                }),
+            }),
         }),
     }),
 
@@ -434,8 +516,11 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
 
 export const isOptOutEligibleAction = (
     action: HogFlowAction
-): action is Extract<HogFlowAction, { type: 'function_email' | 'function_sms' | 'function_push' }> => {
-    return ['function_email', 'function_sms', 'function_push'].includes(action.type)
+): action is Extract<
+    HogFlowAction,
+    { type: 'function_email' | 'function_sms' | 'function_push' | 'email_sandbox' }
+> => {
+    return ['function_email', 'function_sms', 'function_push', 'email_sandbox'].includes(action.type)
 }
 
 export const isEmailAction = (action: HogFlowAction): action is Extract<HogFlowAction, { type: 'function_email' }> => {
@@ -478,4 +563,5 @@ export interface HogflowTestResult {
     errors?: string[]
     variables?: Record<string, any>
     execResult?: unknown
+    mocked?: boolean
 }

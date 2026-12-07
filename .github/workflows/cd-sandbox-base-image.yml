@@ -13,11 +13,14 @@ on:
     pull_request:
         paths:
             - '.github/workflows/cd-sandbox-base-image.yml'
+            - '.dockerignore'
             - '.github/actions/setup-uv/**'
             - '.github/actions/download-context-mill-skills/**'
             - 'products/tasks/backend/sandbox/images/**'
             - 'packages/agent/agent-shadow/**'
             - 'products/posthog_ai/scripts/**'
+            - 'products/signals/scripts/**'
+            - 'packages/owners-yaml/owners_yaml/**'
             # The notebook image bakes this package and stamps its content hash.
             - 'products/notebooks/backend/sandbox/kernel/**'
             - 'products/notebooks/backend/kernel_package.py'
@@ -31,7 +34,7 @@ concurrency:
 
 jobs:
     changes:
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         # A fork PR runs in the base repo, so `repository_owner` does not exclude it,
         # but its read-only GITHUB_TOKEN cannot push to ghcr.io. Skipping here leaves
@@ -56,14 +59,14 @@ jobs:
             inputs_digest: ${{ steps.desired.outputs.inputs_digest }}
             drift_reason: ${{ steps.filter.outputs.sandbox_image != 'true' && steps.drift.outputs.drift_reason || '' }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: |
                       .github/actions/paths-filter
                       products/tasks/backend/sandbox/images/Dockerfile.sandbox-base
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'PostHog/posthog'
               with:
@@ -80,12 +83,15 @@ jobs:
                   filters: |
                       sandbox_image:
                         - '.github/workflows/cd-sandbox-base-image.yml'
+                        - '.dockerignore'
                         - '.github/actions/setup-uv/**'
                         - '.github/actions/download-context-mill-skills/**'
                         - 'products/tasks/backend/sandbox/images/**'
                         - 'packages/agent/agent-shadow/**'
                         - 'products/*/skills/**'
                         - 'products/posthog_ai/scripts/**'
+                        - 'products/signals/scripts/**'
+                        - 'packages/owners-yaml/owners_yaml/**'
                         - 'products/notebooks/backend/sandbox/kernel/**'
                         - 'products/notebooks/backend/kernel_package.py'
                       skills_source:
@@ -130,11 +136,14 @@ jobs:
                   fi
                   inputs=(
                     .github/workflows/cd-sandbox-base-image.yml
+                    .dockerignore
                     .github/actions/setup-uv
                     .github/actions/download-context-mill-skills
                     products/tasks/backend/sandbox/images
                     packages/agent/agent-shadow
                     products/posthog_ai/scripts
+                    products/signals/scripts
+                    packages/owners-yaml/owners_yaml
                     products/notebooks/backend/sandbox/kernel
                     products/notebooks/backend/kernel_package.py
                   )
@@ -160,7 +169,7 @@ jobs:
 
             - name: Login to ghcr.io
               if: github.event_name != 'pull_request' && vars.CD_DEPLOY_ENABLED == 'true'
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -245,7 +254,7 @@ jobs:
         permissions:
             contents: read
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: products/tasks/backend/sandbox/images/Dockerfile.sandbox-base
                   sparse-checkout-cone-mode: false
@@ -286,7 +295,7 @@ jobs:
                 github.event_name == 'workflow_dispatch' ||
                 contains(github.event.pull_request.labels.*.name, 'build-tasks-sandbox-image')
             )
-        runs-on: ubuntu-24.04
+        runs-on: ubuntu-24.04-8core
         # `Run migrations` builds the schema from scratch on ubuntu-24.04 with no schema cache and
         # takes 22-29 minutes, so a 30-minute budget left no headroom and cut the job off mid-migrate
         # on two of three recent runs. `Build skills`, the step this job exists for, takes 10 seconds.
@@ -295,7 +304,7 @@ jobs:
             contents: read
 
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Fetch history without file contents
               if: github.event_name == 'pull_request'
@@ -381,7 +390,7 @@ jobs:
               run: bin/ci-wait-for-docker launch
 
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   python-version-file: 'pyproject.toml'
                   token: ${{ github.token }}
@@ -399,7 +408,7 @@ jobs:
                   components: cargo
 
             - name: Cache Rust dependencies
-              uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+              uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   shared-key: 'v2-rust-skills'
                   workspaces: rust
@@ -415,7 +424,7 @@ jobs:
 
             - name: Restore schema cache from master
               if: steps.schema-key.outputs.migrations_key != '' || steps.schema-key.outputs.key != ''
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   # Prefer the shared content key; fall back to the exact merge-base SHA
@@ -502,7 +511,7 @@ jobs:
         permissions:
             contents: read
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: .github/actions/download-context-mill-skills
                   sparse-checkout-cone-mode: false
@@ -563,9 +572,18 @@ jobs:
 
         steps:
             - name: Check out
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 2
+                  sparse-checkout: |
+                      /.dockerignore
+                      /products/tasks/backend/sandbox/images/
+                      /packages/owners-yaml/owners_yaml/
+                      /packages/agent/agent-shadow/
+                      /products/signals/scripts/score_assignees.py
+                      /products/notebooks/backend/kernel_package.py
+                      /products/notebooks/backend/sandbox/kernel/
+                  sparse-checkout-cone-mode: false
 
             - name: Download built skills
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -574,13 +592,13 @@ jobs:
                   path: products/posthog_ai/dist/skills/
 
             - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+              uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
             - name: Set up Depot CLI
-              uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+              uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
             - name: Login to ghcr.io
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -590,7 +608,7 @@ jobs:
             - parallel:
                   - name: Build and push container image (base)
                     id: build
-                    uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+                    uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
                     with:
                         project: vpl2362h0x # tasks-sandbox-images
                         context: . # use local checkout (includes downloaded artifact)
@@ -611,7 +629,7 @@ jobs:
 
                   - name: Build and push container image (notebook)
                     id: build-notebook
-                    uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+                    uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
                     with:
                         project: vpl2362h0x # tasks-sandbox-images
                         context: . # use local checkout (includes downloaded artifact)
@@ -631,7 +649,7 @@ jobs:
 
                   - name: Build and push container image (streamlit)
                     id: build-streamlit
-                    uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+                    uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
                     with:
                         project: vpl2362h0x # tasks-sandbox-images
                         context: . # use local checkout (includes downloaded artifact)
@@ -719,7 +737,7 @@ jobs:
             packages: write
         steps:
             - name: Check out
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: |
                       .dockerignore
@@ -727,10 +745,10 @@ jobs:
                   sparse-checkout-cone-mode: false
 
             - name: Set up Depot CLI
-              uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+              uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
             - name: Login to ghcr.io
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -740,7 +758,7 @@ jobs:
             - parallel:
                   - name: Build and push container image (pi)
                     id: build-pi
-                    uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+                    uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
                     with:
                         project: vpl2362h0x # tasks-sandbox-images
                         context: . # use local checkout
@@ -759,7 +777,7 @@ jobs:
 
                   - name: Build and push container image (autoresearch)
                     id: build-autoresearch
-                    uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+                    uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
                     with:
                         project: vpl2362h0x # tasks-sandbox-images
                         context: . # use local checkout
@@ -778,7 +796,7 @@ jobs:
 
                   - name: Build and push container image (vm)
                     id: build-vm
-                    uses: depot/build-push-action@5f3b3c2e5a00f0093de47f657aeaefcedff27d18 # v1.17.0
+                    uses: depot/build-push-action@0f27be7c41d76663a98518dfe68f1c46582242c4 # v1.19.0
                     with:
                         project: vpl2362h0x # tasks-sandbox-images
                         context: . # use local checkout
@@ -795,8 +813,6 @@ jobs:
                             com.posthog.sandbox.inputs-digest=${{ needs.changes.outputs.inputs_digest }}
                             com.posthog.sandbox.base-revision=${{ github.sha }}
 
-    # Posts in the release thread that update-sandbox-agent-version.yml cached under the pinned version.
-    # It runs on a GitHub-hosted runner because Depot runners read a separate cache backend.
     # hogli-lint: not-a-required-gate -- reads the build result only to report it in Slack
     notify_agent_bump:
         needs: [changes, wait_for_agent, build_skills, sandbox_base_build, sandbox_derived_build]
@@ -811,11 +827,12 @@ jobs:
         timeout-minutes: 5
         permissions:
             contents: read
+            pull-requests: read
         env:
             DOCKERFILE: products/tasks/backend/sandbox/images/Dockerfile.sandbox-base
             SLACK_CHANNEL: 'C0C3FBES5ST'
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: products/tasks/backend/sandbox/images/Dockerfile.sandbox-base
                   sparse-checkout-cone-mode: false
@@ -862,12 +879,26 @@ jobs:
                     echo "changed=false" >> "$GITHUB_OUTPUT"
                   fi
 
-            - name: Restore the release thread
+            - name: Find the release thread
               if: steps.pin.outputs.changed == 'true'
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-              with:
-                  path: .sandbox-agent-slack-thread
-                  key: sandbox-agent-slack-${{ steps.pin.outputs.version }}
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  VERSION: ${{ steps.pin.outputs.version }}
+              run: |
+                  ts=""
+                  for repo in "$GITHUB_REPOSITORY" PostHog/posthog; do
+                    bodies=$(gh pr list --repo "$repo" --state merged --head "chore/bump-sandbox-agent-version-${VERSION}" \
+                      --json body,isCrossRepository --jq '.[] | select(.isCrossRepository == false) | .body' || true)
+                    ts=$(sed -n 's/.*<!-- sandbox-agent-slack-thread: \([0-9]\{1,\}\.[0-9]\{1,\}\) -->.*/\1/p' <<< "$bodies" | head -n1)
+                    if [ -n "$ts" ]; then
+                      break
+                    fi
+                  done
+                  if [ -n "$ts" ]; then
+                    printf '%s' "$ts" > .sandbox-agent-slack-thread
+                  else
+                    echo "No release thread is recorded on the bump pull request for ${VERSION}"
+                  fi
 
             - name: Describe the merge for Slack
               id: message
@@ -901,7 +932,7 @@ jobs:
             - name: Post the merge in the release thread
               if: steps.message.outputs.text != '' && steps.message.outputs.ts != ''
               continue-on-error: true
-              uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
+              uses: slackapi/slack-github-action@0d95c9a7becc1e6e297d76df9bc735c44f4cbcbc # v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}
@@ -912,11 +943,10 @@ jobs:
                       unfurl_links: false
                       text: "${{ steps.message.outputs.text }}"
 
-            # A hand-edited pin has no cached thread, so the merge post starts one.
             - name: Post the merge as a new thread
               if: steps.message.outputs.text != '' && steps.message.outputs.ts == ''
               continue-on-error: true
-              uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
+              uses: slackapi/slack-github-action@0d95c9a7becc1e6e297d76df9bc735c44f4cbcbc # v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}
@@ -948,7 +978,7 @@ jobs:
             - name: Post the reconcile rebuild
               if: steps.reconcile.outputs.text != ''
               continue-on-error: true
-              uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
+              uses: slackapi/slack-github-action@0d95c9a7becc1e6e297d76df9bc735c44f4cbcbc # v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}
@@ -985,7 +1015,7 @@ jobs:
     sandbox_base_image_check:
         needs: [changes, build_skills, fetch_skills, wait_for_agent, sandbox_base_build, sandbox_derived_build]
         name: Sandbox Base Image Pass
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         permissions: {}

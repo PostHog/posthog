@@ -20,6 +20,7 @@ from posthog.models.team.team import Team
 from posthog.sync import database_sync_to_async
 
 from products.signals.backend.agent_runtime import STEP_SCOUT_SUGGESTIONS, resolve_agent_runtime
+from products.signals.backend.facade.constants import MAX_SCOUT_SUGGESTION_GOAL_CHARS
 from products.signals.backend.scout_harness.config_registry import (
     MAX_RUN_INTERVAL_MINUTES,
     MIN_RUN_INTERVAL_MINUTES,
@@ -40,16 +41,22 @@ from products.signals.backend.scout_harness.suggestions import (
     mark_generation_failed,
     persist_suggestion_batch,
 )
+from products.signals.backend.task_profiles import SCOUT_SUGGESTIONS
 from products.signals.backend.temporal.agentic import (
     SIGNALS_REPORT_RESEARCH_ENV_NAME,
     get_or_create_signals_sandbox_env,
     resolve_acting_user_id_for_team,
 )
 from products.skills.backend.api.skill_serializers import validate_new_skill_name_value
-from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext, MultiTurnSession, turn_failure_error_type
 
 logger = structlog.get_logger(__name__)
+
+SUGGESTIONS_JSON_RETRY_PROMPT = (
+    "Your last reply did not contain the JSON object the task asks for. "
+    "Reply now with only that JSON object, matching the ScoutSuggestionBatch schema in the task. "
+    "Keep the suggestions you already found. Do not add prose or code fences."
+)
 
 
 def _valid_cron(expression: str) -> bool:
@@ -112,10 +119,15 @@ def validate_suggestion_items(
             continue
         if not item.title.strip() or not item.why_here.strip():
             continue
+        goal = item.goal.strip()
         seen.add(name)
         kept.append(
             item.model_copy(
-                update={"skill_name": name, "proposed_config": config.model_copy(update={"run_cron_schedule": cron})}
+                update={
+                    "skill_name": name,
+                    "goal": goal if len(goal) <= MAX_SCOUT_SUGGESTION_GOAL_CHARS else "",
+                    "proposed_config": config.model_copy(update={"run_cron_schedule": cron}),
+                }
             )
         )
         if len(kept) == MAX_SUGGESTIONS_PER_BATCH:
@@ -216,7 +228,7 @@ async def arun_scout_suggestions(
     try:
         fleet = await database_sync_to_async(fleet_context, thread_sensitive=False)(team.id)
         sandbox_env_id = await database_sync_to_async(get_or_create_signals_sandbox_env, thread_sensitive=False)(
-            team.id, SIGNALS_REPORT_RESEARCH_ENV_NAME, tasks_facade.SandboxNetworkAccessLevel.TRUSTED
+            team.id, SIGNALS_REPORT_RESEARCH_ENV_NAME, SCOUT_SUGGESTIONS
         )
         runtime = await database_sync_to_async(resolve_agent_runtime, thread_sensitive=False)(
             team.id, STEP_SCOUT_SUGGESTIONS
@@ -245,17 +257,18 @@ async def arun_scout_suggestions(
             context=context,
             model=ScoutSuggestionBatch,
             step_name="scout_suggestions",
-            origin_product=tasks_facade.TaskOriginProduct.SIGNALS_SCOUT_SUGGESTIONS,
-            # Not a user's task: hidden from the task tracker and never mounts personal MCP grants.
-            internal=True,
+            profile=SCOUT_SUGGESTIONS,
             # Runs as the Scout agent with an empty server allowlist, so nothing from the MCP Store
             # is mounted; the scan needs only the PostHog MCP.
-            mcp_builtin_agent_key="scout",
             mcp_gateway_server_ids=[],
             ai_stage=SUGGESTIONS_AI_STAGE,
             max_poll_seconds=settings.max_runtime_s,
-            # No prose salvage: an unparseable close-out is a failed generation, since no human is
-            # there to repair it and the Create action needs the structured draft.
+            # A prose close-out usually still holds the scan's findings, so one follow-up turn on the
+            # same session asks for them as JSON before the generation fails.
+            json_retry_prompt=SUGGESTIONS_JSON_RETRY_PROMPT,
+            # No prose salvage: a close-out that is still unparseable after the retry is a failed
+            # generation, since no human is there to repair it and the Create action needs the
+            # structured draft.
             fallback_from_text=None,
         )
         task_run_id = str(session.task_run.id)

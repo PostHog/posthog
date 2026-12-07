@@ -20,6 +20,7 @@ type InitResult = {
 type SdkQueryHandle = {
   interrupt: ReturnType<typeof vi.fn>;
   setModel: ReturnType<typeof vi.fn>;
+  applyFlagSettings: ReturnType<typeof vi.fn>;
   setMcpServers: ReturnType<typeof vi.fn>;
   mcpServerStatus: ReturnType<typeof vi.fn>;
   supportedCommands: ReturnType<typeof vi.fn>;
@@ -50,6 +51,7 @@ function makeQueryHandle(): SdkQueryHandle {
   return {
     interrupt: vi.fn().mockResolvedValue(undefined),
     setModel: vi.fn().mockResolvedValue(undefined),
+    applyFlagSettings: vi.fn().mockResolvedValue(undefined),
     setMcpServers: vi.fn().mockResolvedValue(undefined),
     mcpServerStatus: vi.fn().mockResolvedValue([]),
     supportedCommands: vi.fn().mockResolvedValue([]),
@@ -75,12 +77,22 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 
 const fetchMcpToolMetadataMock = vi.fn().mockResolvedValue(undefined);
 const clearMcpToolMetadataCacheMock = vi.fn();
-vi.mock("./mcp/tool-metadata", () => ({
-  fetchMcpToolMetadata: fetchMcpToolMetadataMock,
-  getConnectedMcpServerNames: vi.fn().mockReturnValue([]),
-  getCachedMcpTools: vi.fn().mockReturnValue([]),
-  clearMcpToolMetadataCache: clearMcpToolMetadataCacheMock,
-}));
+vi.mock("./mcp/tool-metadata", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./mcp/tool-metadata")>();
+  clearMcpToolMetadataCacheMock.mockImplementation(
+    actual.clearMcpToolMetadataCache,
+  );
+  return {
+    ...actual,
+    fetchMcpToolMetadata: fetchMcpToolMetadataMock,
+    getConnectedMcpServerNames: vi.fn().mockReturnValue([]),
+    getCachedMcpTools: vi.fn().mockReturnValue([]),
+    clearMcpToolMetadataCache: clearMcpToolMetadataCacheMock,
+  };
+});
+const { getMcpToolApprovalState, setMcpToolApprovalStates } = await import(
+  "./mcp/tool-metadata"
+);
 
 // Import after the mocks so ClaudeAcpAgent resolves the mocked SDK
 const { ClaudeAcpAgent } = await import("./claude-agent");
@@ -537,6 +549,30 @@ describe("ClaudeAcpAgent.extMethod refresh_session", () => {
     ).rejects.toThrow(/session has ended/);
   });
 
+  it("fails the refresh when attribution cannot be disabled on the replacement", async () => {
+    const { agent } = makeAgent();
+    const { session } = installFakeSession(agent, "s-attribution-fails");
+    const init = deferInit();
+
+    const refreshPromise = agent.extMethod(POSTHOG_METHODS.REFRESH_SESSION, {
+      mcpServers: freshMcpServers,
+    });
+    const rejection = expect(refreshPromise).rejects.toThrow(
+      /Session attribution update failed/,
+    );
+    await vi.waitFor(() => expect(createdQueries).toHaveLength(1));
+    createdQueries[0].applyFlagSettings.mockRejectedValue(
+      new Error("setting rejected"),
+    );
+    init.resolve({ result: "success", commands: [], models: [] });
+    await rejection;
+
+    expect((session as unknown as { queryClosed: boolean }).queryClosed).toBe(
+      true,
+    );
+    expect(createdQueries[0].close).toHaveBeenCalled();
+  });
+
   it("swaps query/input/options and preserves session state", async () => {
     const { agent } = makeAgent();
     const { session, oldQuery, endSpy } = installFakeSession(agent, "s-2");
@@ -546,6 +582,9 @@ describe("ClaudeAcpAgent.extMethod refresh_session", () => {
     });
 
     expect(result).toEqual({ refreshed: true });
+    expect(createdQueries[0].applyFlagSettings).toHaveBeenCalledWith({
+      attribution: { commit: "", pr: "" },
+    });
     expect(oldQuery.interrupt).toHaveBeenCalledTimes(1);
     expect(endSpy).toHaveBeenCalledTimes(1);
 
@@ -744,16 +783,36 @@ describe("ClaudeAcpAgent.extMethod refresh_session", () => {
     expect(servers["posthog-code-tools"].instance).toEqual({ fresh: 1 });
   });
 
-  it("clears the MCP tool metadata cache on refresh", async () => {
-    const { agent } = makeAgent();
-    installFakeSession(agent, "s-cache");
+  it.each([
+    {
+      label: "keeps approval states when the refresh carries none",
+      mcpToolApprovals: undefined,
+      expected: { old: "needs_approval", fresh: undefined },
+    },
+    {
+      label: "replaces approval states with the ones the refresh carries",
+      mcpToolApprovals: { mcp__metrics__list_stats: "needs_approval" },
+      expected: { old: undefined, fresh: "needs_approval" },
+    },
+  ])(
+    "clears the MCP tool metadata cache on refresh and $label",
+    async ({ mcpToolApprovals, expected }) => {
+      const { agent } = makeAgent();
+      installFakeSession(agent, "s-cache");
+      setMcpToolApprovalStates({ mcp__metrics__get_stats: "needs_approval" });
 
-    await agent.extMethod(POSTHOG_METHODS.REFRESH_SESSION, {
-      mcpServers: freshMcpServers,
-    });
+      await agent.extMethod(POSTHOG_METHODS.REFRESH_SESSION, {
+        mcpServers: freshMcpServers,
+        ...(mcpToolApprovals && { mcpToolApprovals }),
+      });
 
-    expect(clearMcpToolMetadataCacheMock).toHaveBeenCalledTimes(1);
-  });
+      expect({
+        cleared: clearMcpToolMetadataCacheMock.mock.calls.length,
+        old: getMcpToolApprovalState("mcp__metrics__get_stats"),
+        fresh: getMcpToolApprovalState("mcp__metrics__list_stats"),
+      }).toEqual({ cleared: 1, ...expected });
+    },
+  );
 });
 
 const DISCONNECTED_STATUS = [{ name: "posthog-code-tools", status: "failed" }];

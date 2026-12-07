@@ -81,6 +81,7 @@ const advancedActivityLogsList = (): ToolBase<
             query: {
                 activities: params.activities,
                 clients: params.clients,
+                cursor: params.cursor,
                 detail_filters: params.detail_filters,
                 end_date: params.end_date,
                 follow: params.follow,
@@ -227,6 +228,7 @@ const changeRequestsApprovePrepare = (): ToolBase<
         return await prepareConfirmedAction(context, {
             args: params,
             purpose: 'change-requests-approve',
+            inputSchema: ChangeRequestsApproveSchema(),
             actionLabel: 'approve change request',
             messageTemplate:
                 "About to APPROVE change request {id}. If this reaches the required quorum, the underlying change is applied immediately. Reply 'confirm' to proceed.\n",
@@ -249,8 +251,8 @@ const changeRequestsApproveExecute = (): ToolBase<
         const __guard = await executeConfirmedAction<z.infer<ReturnType<typeof ChangeRequestsApproveSchema>>>(context, {
             incomingArgs: confirmationParams,
             purpose: 'change-requests-approve',
+            inputSchema: ChangeRequestsApproveSchema(),
             codec: __runtime.codec,
-            ledger: __runtime.ledger,
             stash: __runtime.stash,
             expectedScope: { projectId: String(__scopeProjectId) },
         })
@@ -372,6 +374,7 @@ const changeRequestsRejectPrepare = (): ToolBase<
         return await prepareConfirmedAction(context, {
             args: params,
             purpose: 'change-requests-reject',
+            inputSchema: ChangeRequestsRejectSchema(),
             actionLabel: 'reject change request',
             messageTemplate:
                 "About to REJECT change request {id}. This blocks the proposed change and notifies the requester. Reply 'confirm' to proceed.\n",
@@ -394,8 +397,8 @@ const changeRequestsRejectExecute = (): ToolBase<
         const __guard = await executeConfirmedAction<z.infer<ReturnType<typeof ChangeRequestsRejectSchema>>>(context, {
             incomingArgs: confirmationParams,
             purpose: 'change-requests-reject',
+            inputSchema: ChangeRequestsRejectSchema(),
             codec: __runtime.codec,
-            ledger: __runtime.ledger,
             stash: __runtime.stash,
             expectedScope: { projectId: String(__scopeProjectId) },
         })
@@ -529,6 +532,89 @@ const commentsCreate = (): ToolBase<ReturnType<typeof CommentsCreateSchema>, Sch
     },
 })
 
+const CommentsLinkSlackThreadSchema = () => {
+    const CommentsLinkSlackThreadCreateBody = orvalSchemas.CommentsLinkSlackThreadCreateBody()
+    return CommentsLinkSlackThreadCreateBody.extend({
+        url: CommentsLinkSlackThreadCreateBody.shape['url'].describe(
+            'Link to any message in the Slack thread, from Copy link in Slack, e.g. https://acme.slack.com/archives/C0123ABCDEF/p1767225636123456.'
+        ),
+    })
+}
+
+const CommentsLinkSlackThreadSchemaExecute = z.strictObject({
+    confirmation_hash: z
+        .string()
+        .describe('The confirmation_hash returned by the matching -prepare tool. Pass it back verbatim.'),
+    confirmation: z.string().describe('The literal string "confirm", typed by the user in chat. Required to proceed.'),
+})
+
+const commentsLinkSlackThreadPrepare = (): ToolBase<
+    ReturnType<typeof CommentsLinkSlackThreadSchema>,
+    PrepareConfirmedActionResult
+> => ({
+    name: 'comments-link-slack-thread-prepare',
+    schema: CommentsLinkSlackThreadSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof CommentsLinkSlackThreadSchema>>) => {
+        const __runtime = getConfirmedActionRuntime()
+        const __scopeProjectId = await context.stateManager.getProjectId()
+        return await prepareConfirmedAction(context, {
+            args: params,
+            purpose: 'comments-link-slack-thread',
+            inputSchema: CommentsLinkSlackThreadSchema(),
+            actionLabel: 'link Slack thread',
+            messageTemplate:
+                "About to link the Slack thread at {url} to {scope} {item_id} through integration {integration_id}. Its first message opens a discussion there and its earlier replies are copied in. The PostHog bot posts a notice in the thread, and replies then sync both ways. Reply 'confirm' to link.\n",
+            codec: __runtime.codec,
+            stash: __runtime.stash,
+            boundScope: { projectId: String(__scopeProjectId) },
+        })
+    },
+})
+
+const commentsLinkSlackThreadExecute = (): ToolBase<typeof CommentsLinkSlackThreadSchemaExecute, Schemas.Comment> => ({
+    name: 'comments-link-slack-thread-execute',
+    schema: CommentsLinkSlackThreadSchemaExecute,
+    handler: async (context: Context, confirmationParams: z.infer<typeof CommentsLinkSlackThreadSchemaExecute>) => {
+        const __runtime = getConfirmedActionRuntime()
+        const __scopeProjectId = await context.stateManager.getProjectId()
+        const __guard = await executeConfirmedAction<z.infer<ReturnType<typeof CommentsLinkSlackThreadSchema>>>(
+            context,
+            {
+                incomingArgs: confirmationParams,
+                purpose: 'comments-link-slack-thread',
+                inputSchema: CommentsLinkSlackThreadSchema(),
+                codec: __runtime.codec,
+                stash: __runtime.stash,
+                expectedScope: { projectId: String(__scopeProjectId) },
+            }
+        )
+        if (!__guard.ok) {
+            return __guard.result as never
+        }
+        const params = __guard.verifiedArgs
+        const projectId = __scopeProjectId
+        const body: Record<string, unknown> = {}
+        if (params.scope !== undefined) {
+            body['scope'] = params.scope
+        }
+        if (params.item_id !== undefined) {
+            body['item_id'] = params.item_id
+        }
+        if (params.integration_id !== undefined) {
+            body['integration_id'] = params.integration_id
+        }
+        if (params.url !== undefined) {
+            body['url'] = params.url
+        }
+        const result = await context.api.request<Schemas.Comment>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/comments/link_slack_thread/`,
+            body,
+        })
+        return result
+    },
+})
+
 const CommentsListSchema = () => {
     const CommentsListQueryParams = orvalSchemas.CommentsListQueryParams()
     return CommentsListQueryParams
@@ -553,6 +639,155 @@ const commentsList = (): ToolBase<ReturnType<typeof CommentsListSchema>, Schemas
                 source_comment: params.source_comment,
                 task_id: params.task_id,
             },
+        })
+        return result
+    },
+})
+
+const CommentsSendToSlackSchema = () => {
+    const CommentsSendToSlackCreateBody = orvalSchemas.CommentsSendToSlackCreateBody()
+    const CommentsSendToSlackCreateParams = orvalSchemas.CommentsSendToSlackCreateParams()
+    return CommentsSendToSlackCreateParams.omit({ project_id: true })
+        .extend(CommentsSendToSlackCreateBody.shape)
+        .extend({
+            id: CommentsSendToSlackCreateParams.shape['id'].describe(
+                'ID of the top-level comment that starts the discussion.'
+            ),
+        })
+}
+
+const CommentsSendToSlackSchemaExecute = z.strictObject({
+    confirmation_hash: z
+        .string()
+        .describe('The confirmation_hash returned by the matching -prepare tool. Pass it back verbatim.'),
+    confirmation: z.string().describe('The literal string "confirm", typed by the user in chat. Required to proceed.'),
+})
+
+const commentsSendToSlackPrepare = (): ToolBase<
+    ReturnType<typeof CommentsSendToSlackSchema>,
+    PrepareConfirmedActionResult
+> => ({
+    name: 'comments-send-to-slack-prepare',
+    schema: CommentsSendToSlackSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof CommentsSendToSlackSchema>>) => {
+        const __runtime = getConfirmedActionRuntime()
+        const __scopeProjectId = await context.stateManager.getProjectId()
+        return await prepareConfirmedAction(context, {
+            args: params,
+            purpose: 'comments-send-to-slack',
+            inputSchema: CommentsSendToSlackSchema(),
+            actionLabel: 'send discussion to Slack',
+            messageTemplate:
+                "About to send discussion {id} to Slack channel {channel_id} through integration {integration_id}. Its replies post to the same Slack thread, and later replies keep syncing both ways. Anyone who can read the channel can read the discussion. Reply 'confirm' to send.\n",
+            codec: __runtime.codec,
+            stash: __runtime.stash,
+            boundScope: { projectId: String(__scopeProjectId) },
+        })
+    },
+})
+
+const commentsSendToSlackExecute = (): ToolBase<
+    typeof CommentsSendToSlackSchemaExecute,
+    Schemas.CommentSlackThread
+> => ({
+    name: 'comments-send-to-slack-execute',
+    schema: CommentsSendToSlackSchemaExecute,
+    handler: async (context: Context, confirmationParams: z.infer<typeof CommentsSendToSlackSchemaExecute>) => {
+        const __runtime = getConfirmedActionRuntime()
+        const __scopeProjectId = await context.stateManager.getProjectId()
+        const __guard = await executeConfirmedAction<z.infer<ReturnType<typeof CommentsSendToSlackSchema>>>(context, {
+            incomingArgs: confirmationParams,
+            purpose: 'comments-send-to-slack',
+            inputSchema: CommentsSendToSlackSchema(),
+            codec: __runtime.codec,
+            stash: __runtime.stash,
+            expectedScope: { projectId: String(__scopeProjectId) },
+        })
+        if (!__guard.ok) {
+            return __guard.result as never
+        }
+        const params = __guard.verifiedArgs
+        const projectId = __scopeProjectId
+        const body: Record<string, unknown> = {}
+        if (params.integration_id !== undefined) {
+            body['integration_id'] = params.integration_id
+        }
+        if (params.channel_id !== undefined) {
+            body['channel_id'] = params.channel_id
+        }
+        const result = await context.api.request<Schemas.CommentSlackThread>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/comments/${encodeURIComponent(String(params.id))}/send_to_slack/`,
+            body,
+        })
+        return result
+    },
+})
+
+const CommentsUnlinkSlackThreadSchema = () => {
+    const CommentsUnlinkSlackThreadCreateParams = orvalSchemas.CommentsUnlinkSlackThreadCreateParams()
+    return CommentsUnlinkSlackThreadCreateParams.omit({ project_id: true }).extend({
+        id: CommentsUnlinkSlackThreadCreateParams.shape['id'].describe(
+            'ID of the opening comment of a discussion linked from a Slack thread.'
+        ),
+    })
+}
+
+const CommentsUnlinkSlackThreadSchemaExecute = z.strictObject({
+    confirmation_hash: z
+        .string()
+        .describe('The confirmation_hash returned by the matching -prepare tool. Pass it back verbatim.'),
+    confirmation: z.string().describe('The literal string "confirm", typed by the user in chat. Required to proceed.'),
+})
+
+const commentsUnlinkSlackThreadPrepare = (): ToolBase<
+    ReturnType<typeof CommentsUnlinkSlackThreadSchema>,
+    PrepareConfirmedActionResult
+> => ({
+    name: 'comments-unlink-slack-thread-prepare',
+    schema: CommentsUnlinkSlackThreadSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof CommentsUnlinkSlackThreadSchema>>) => {
+        const __runtime = getConfirmedActionRuntime()
+        const __scopeProjectId = await context.stateManager.getProjectId()
+        return await prepareConfirmedAction(context, {
+            args: params,
+            purpose: 'comments-unlink-slack-thread',
+            inputSchema: CommentsUnlinkSlackThreadSchema(),
+            actionLabel: 'unlink Slack thread',
+            messageTemplate:
+                "About to unlink discussion {id} from its Slack thread. The discussion and its replies are deleted in PostHog and stop syncing. The thread stays in Slack. Reply 'confirm' to unlink.\n",
+            codec: __runtime.codec,
+            stash: __runtime.stash,
+            boundScope: { projectId: String(__scopeProjectId) },
+        })
+    },
+})
+
+const commentsUnlinkSlackThreadExecute = (): ToolBase<typeof CommentsUnlinkSlackThreadSchemaExecute, unknown> => ({
+    name: 'comments-unlink-slack-thread-execute',
+    schema: CommentsUnlinkSlackThreadSchemaExecute,
+    handler: async (context: Context, confirmationParams: z.infer<typeof CommentsUnlinkSlackThreadSchemaExecute>) => {
+        const __runtime = getConfirmedActionRuntime()
+        const __scopeProjectId = await context.stateManager.getProjectId()
+        const __guard = await executeConfirmedAction<z.infer<ReturnType<typeof CommentsUnlinkSlackThreadSchema>>>(
+            context,
+            {
+                incomingArgs: confirmationParams,
+                purpose: 'comments-unlink-slack-thread',
+                inputSchema: CommentsUnlinkSlackThreadSchema(),
+                codec: __runtime.codec,
+                stash: __runtime.stash,
+                expectedScope: { projectId: String(__scopeProjectId) },
+            }
+        )
+        if (!__guard.ok) {
+            return __guard.result as never
+        }
+        const params = __guard.verifiedArgs
+        const projectId = __scopeProjectId
+        const result = await context.api.request<unknown>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/comments/${encodeURIComponent(String(params.id))}/unlink_slack_thread/`,
         })
         return result
     },
@@ -613,6 +848,53 @@ const orgMembersList = (): ToolBase<
     },
 })
 
+const OrganizationCreateSchema = () => {
+    const CreateBody = orvalSchemas.CreateBody()
+    return CreateBody.omit({
+        logo_media_id: true,
+        enforce_2fa: true,
+        enforce_verified_domains: true,
+        members_can_invite: true,
+        members_can_create_projects: true,
+        members_can_use_personal_api_keys: true,
+        members_can_see_org_members: true,
+        allow_publicly_shared_resources: true,
+        read_only_mcp_access: true,
+        member_notice: true,
+        is_ai_data_processing_approved: true,
+        is_ai_training_opted_in: true,
+        default_anonymize_ips: true,
+        default_role_id: true,
+        ip_restrictions: true,
+        ip_restrictions_enabled: true,
+    })
+}
+
+const organizationCreate = (): ToolBase<ReturnType<typeof OrganizationCreateSchema>, Schemas.Organization> => ({
+    name: 'organization-create',
+    schema: OrganizationCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof OrganizationCreateSchema>>) => {
+        const body: Record<string, unknown> = {}
+        if (params.name !== undefined) {
+            body['name'] = params.name
+        }
+        const result = await context.api.request<Schemas.Organization>({
+            method: 'POST',
+            path: `/api/organizations/`,
+            body,
+        })
+        const filtered = pickResponseFields(result, [
+            'id',
+            'name',
+            'slug',
+            'teams.*.id',
+            'teams.*.name',
+            'teams.*.project_id',
+        ]) as typeof result
+        return filtered
+    },
+})
+
 const OrganizationEnforce2faSchema = () => {
     const PartialUpdateBody = orvalSchemas.PartialUpdateBody()
     const PartialUpdateParams = orvalSchemas.PartialUpdateParams()
@@ -632,6 +914,8 @@ const OrganizationEnforce2faSchema = () => {
             is_ai_training_opted_in: true,
             default_anonymize_ips: true,
             default_role_id: true,
+            ip_restrictions: true,
+            ip_restrictions_enabled: true,
         }).shape
     ).extend({
         id: PartialUpdateParams.shape['id']
@@ -667,6 +951,7 @@ const organizationEnforce2faPrepare = (): ToolBase<
         return await prepareConfirmedAction(context, {
             args: { ...params, id },
             purpose: 'organization-enforce-2fa',
+            inputSchema: OrganizationEnforce2faSchema(),
             actionLabel: 'change 2FA enforcement',
             messageTemplate:
                 "About to set organization-wide two-factor-authentication enforcement to {enforce_2fa}. This immediately affects every member of the organization — when enabled, all members must set up 2FA before they can continue using PostHog. Reply 'confirm' to proceed.\n",
@@ -689,8 +974,9 @@ const organizationEnforce2faExecute = (): ToolBase<
             {
                 incomingArgs: confirmationParams,
                 purpose: 'organization-enforce-2fa',
+                inputSchema: OrganizationEnforce2faSchema(),
+                resolvedArgs: ['id'],
                 codec: __runtime.codec,
-                ledger: __runtime.ledger,
                 stash: __runtime.stash,
             }
         )
@@ -905,6 +1191,9 @@ const userHomeSettingsUpdate = (): ToolBase<
         if (params.homepage !== undefined) {
             body['homepage'] = params.homepage
         }
+        if (params.primary_dashboard !== undefined) {
+            body['primary_dashboard'] = params.primary_dashboard
+        }
         const result = await context.api.request<Schemas.PinnedSceneTabs>({
             method: 'PATCH',
             path: `/api/user_home_settings/${encodeURIComponent(String(params.uuid))}/`,
@@ -929,9 +1218,16 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'comment-get': commentGet,
     'comment-thread': commentThread,
     'comments-create': commentsCreate,
+    'comments-link-slack-thread-prepare': commentsLinkSlackThreadPrepare,
+    'comments-link-slack-thread-execute': commentsLinkSlackThreadExecute,
     'comments-list': commentsList,
+    'comments-send-to-slack-prepare': commentsSendToSlackPrepare,
+    'comments-send-to-slack-execute': commentsSendToSlackExecute,
+    'comments-unlink-slack-thread-prepare': commentsUnlinkSlackThreadPrepare,
+    'comments-unlink-slack-thread-execute': commentsUnlinkSlackThreadExecute,
     'org-member-get-github-login': orgMemberGetGithubLogin,
     'org-members-list': orgMembersList,
+    'organization-create': organizationCreate,
     'organization-enforce-2fa-prepare': organizationEnforce2faPrepare,
     'organization-enforce-2fa-execute': organizationEnforce2faExecute,
     'organization-get': organizationGet,

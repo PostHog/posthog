@@ -10,7 +10,9 @@ from django.test.utils import CaptureQueriesContext
 from kombu.exceptions import OperationalError
 
 from posthog.models import Team, User
+from posthog.paging import PageRequest
 
+from products.event_definitions.backend.facade.api import get_definition_metadata
 from products.event_definitions.backend.models import EventDefinition
 from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.facade.contracts import UpsertWizardSessionInput, WizardTaskDTO
@@ -18,8 +20,6 @@ from products.wizard.backend.facade.enums import WizardSessionRunPhase, WizardSe
 from products.wizard.backend.facade.errors import WizardSessionOwnershipError
 from products.wizard.backend.metrics import WIZARD_SESSIONS_FINISHED_TOTAL
 from products.wizard.backend.tasks.tasks import sync_wizard_event_definitions
-
-from ee.models.event_definition import EnterpriseEventDefinition
 
 
 def _input(team_id: int, **overrides) -> UpsertWizardSessionInput:
@@ -102,7 +102,7 @@ def test_upsert_with_same_session_id_replaces_state(_mock_sync, team):
     assert sum("FOR UPDATE" in query["sql"] for query in queries.captured_queries) == 1
     assert updated.run_phase == WizardSessionRunPhase.COMPLETED
     assert updated.tasks[0].status == WizardSessionTaskStatus.COMPLETED
-    assert len(wizard_facade.list_for_team(team.id, limit=100)) == 1
+    assert wizard_facade.list_for_team(team.id, page=PageRequest(limit=100)).count == 1
 
 
 @pytest.mark.django_db
@@ -141,10 +141,9 @@ def test_completed_transition_creates_enterprise_description(team, django_captur
             )
         )
 
-    event_definition = EnterpriseEventDefinition.objects.get(
-        team=team, project_id=team.project_id, name="subscription_started"
-    )
-    assert event_definition.description == "A subscription was started"
+    event_definition = EventDefinition.objects.get(team=team, project_id=team.project_id, name="subscription_started")
+    metadata = get_definition_metadata("event", [event_definition.pk])[str(event_definition.pk)]
+    assert metadata.description == "A subscription was started"
 
 
 @pytest.mark.django_db
@@ -277,8 +276,8 @@ def test_event_definition_task_reuses_definition_from_sibling_environment(team, 
     sync_wizard_event_definitions.run(sibling_team.id, session.session_id)
 
     assert EventDefinition.objects.filter(name="checkout_started").count() == 1
-    enterprise_definition = EnterpriseEventDefinition.objects.get(pk=existing_definition.pk)
-    assert enterprise_definition.description == "A checkout was started"
+    metadata = get_definition_metadata("event", [existing_definition.pk])[str(existing_definition.pk)]
+    assert metadata.description == "A checkout was started"
 
 
 @pytest.mark.django_db
@@ -286,7 +285,7 @@ def test_upsert_with_different_session_id_creates_new_row(team):
     wizard_facade.upsert(_input(team.id, session_id="run-1"))
     wizard_facade.upsert(_input(team.id, session_id="run-2"))
 
-    assert len(wizard_facade.list_for_team(team.id, limit=100)) == 2
+    assert wizard_facade.list_for_team(team.id, page=PageRequest(limit=100)).count == 2
 
 
 @pytest.mark.django_db
@@ -401,8 +400,8 @@ def test_list_for_team_returns_sessions_ordered_by_started_at_desc(team):
         )
     )
 
-    sessions = wizard_facade.list_for_team(team.id, limit=100)
-    assert [s.session_id for s in sessions] == ["run-late", "run-early"]
+    sessions = wizard_facade.list_for_team(team.id, page=PageRequest(limit=100))
+    assert [s.session_id for s in sessions.results] == ["run-late", "run-early"]
 
 
 @pytest.mark.django_db

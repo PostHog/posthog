@@ -21,6 +21,7 @@ const YOU: UserBasicApi = {
     id: MOCK_DEFAULT_USER.id,
     uuid: MOCK_DEFAULT_USER.uuid,
     email: MOCK_DEFAULT_USER.email,
+    type: 'human',
     hedgehog_config: null,
 }
 
@@ -28,6 +29,7 @@ const TEAMMATE: UserBasicApi = {
     id: MOCK_DEFAULT_USER.id + 1,
     uuid: 'teammate-uuid',
     email: 'teammate@posthog.com',
+    type: 'human',
     hedgehog_config: null,
 }
 
@@ -82,6 +84,7 @@ function resolvedTool(toolName: string, policyState: MCPToolApprovalStateEnumApi
         description: '',
         input_schema: {},
         is_destructive: false,
+        is_read_only: false,
         policy_state: policyState,
         team_state: null,
         locked: false,

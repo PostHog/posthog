@@ -1,4 +1,5 @@
-import { isDevEnv, isProdEnv, isTestEnv } from '~/common/utils/env-utils'
+import { isDevEnv, isProdEnv, isTestEnv, stringToBoolean } from '~/common/utils/env-utils'
+import { logger } from '~/common/utils/logger'
 
 import type { BaseServerConfig } from '../servers/base-server'
 
@@ -44,11 +45,13 @@ export enum PluginServerMode {
     recordings_blob_ingestion_v2_ml_image_fetch_retry = 'recordings-blob-ingestion-v2-ml-image-fetch-retry',
     ai_research_v4_image_fetch = 'ai-research-v4-image-fetch',
     ai_research_v4_image_fetch_retry = 'ai-research-v4-image-fetch-retry',
-    ai_research_v4_parquet_sink = 'ai-research-v4-parquet-sink',
     cdp_processed_events = 'cdp-processed-events',
     cdp_person_updates = 'cdp-person-updates',
     cdp_data_warehouse_events = 'cdp-data-warehouse-events',
     cdp_internal_events = 'cdp-internal-events',
+    cdp_ses_webhooks = 'cdp-ses-webhooks',
+    cdp_intake_transactional_email = 'cdp-intake-transactional-email',
+    cdp_intake_workflow_webhook = 'cdp-intake-workflow-webhook',
     cdp_cyclotron_worker = 'cdp-cyclotron-worker',
     // TODO: remove once charts stop setting PLUGIN_SERVER_MODE=cdp-precalculated-filters.
     // The consumer is gone; an unknown mode would throw at boot, so keep the member until then.
@@ -58,6 +61,7 @@ export enum PluginServerMode {
     cdp_cohort_membership_triggers = 'cdp-cohort-membership-triggers',
     cdp_cyclotron_worker_hogflow = 'cdp-cyclotron-worker-hogflow',
     cdp_cyclotron_worker_email = 'cdp-cyclotron-worker-email',
+    cdp_cyclotron_worker_email_sandbox = 'cdp-cyclotron-worker-email-sandbox',
     cdp_api = 'cdp-api',
     cdp_legacy_on_event = 'cdp-legacy-on-event',
     evaluation_scheduler = 'evaluation-scheduler',
@@ -69,7 +73,6 @@ export enum PluginServerMode {
     cdp_rerun_worker = 'cdp-rerun-worker',
     cdp_dlq_replay = 'cdp-dlq-replay',
     recording_api = 'recording-api',
-    ingestion_v2_combined = 'ingestion-v2-combined',
     ingestion_traces = 'ingestion-traces',
     cdp_hogflow_scheduler = 'cdp-hogflow-scheduler',
     ingestion_api = 'ingestion-api',
@@ -117,28 +120,30 @@ export type CommonConfig = BaseServerConfig & {
     POSTGRES_BEHAVIORAL_COHORTS_USER: string
     POSTGRES_BEHAVIORAL_COHORTS_PASSWORD: string
 
+    // Schema check hook Job (nodejs/src/schema-check)
+    SCHEMA_CHECK_PUSHGATEWAY_URL: string
+    SCHEMA_CHECK_APP: string
+
     // PersonHog gRPC
     PERSONHOG_ENABLED: boolean
-    /**
-     * Which world the ingestion persons store writes: 'pg' (default),
-     * 'personhog', or 'shadow' (pg authoritative, personhog best-effort).
-     * Until the merge saga lands, merge events fail loudly in personhog
-     * mode, so it is only safe for traffic that produces none.
-     */
-    PERSONS_STORE_MODE: string
     /** Host and port of the personhog identity server. */
     PERSONHOG_IDENTITY_ADDR: string
     PERSONHOG_ADDR: string
+    /** Host and port of a leader-mode router. CDP sends its consistent person reads there when it is set. */
+    PERSONHOG_LEADER_ADDR: string
     PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE: number
     PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS: string
-    PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE: number
-    PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS: string
     PERSONHOG_TLS: boolean
     PERSONHOG_TIMEOUT_MS: number
     /** Per-call deadline on the identity connection; it outlasts identity's own leader attempts. */
     PERSONHOG_IDENTITY_TIMEOUT_MS: number
     /** Deadline for the identity merge saga call; must exceed the engine's lifecycle_execute_timeout_secs. */
     PERSONHOG_MERGE_TIMEOUT_MS: number
+    /** Fold concurrent person creates into one identity batch call. */
+    PERSONHOG_BATCH_CREATE_ENABLED: boolean
+    PERSONHOG_BATCH_CREATE_WINDOW_MS: number
+    PERSONHOG_BATCH_CREATE_MAX_SIZE: number
+    PERSONHOG_BATCH_CREATE_MAX_BYTES: number
     PERSONHOG_READ_MAX_BYTES: number
     PERSONHOG_WRITE_MAX_BYTES: number
     PERSONHOG_PING_INTERVAL_MS: number
@@ -167,9 +172,14 @@ export type CommonConfig = BaseServerConfig & {
     POSTHOG_REDIS_PORT: number
     REDIS_POOL_MIN_SIZE: number
     REDIS_POOL_MAX_SIZE: number
+    QUOTA_LIMITING_REDIS_URL: string
+    /** `disabled`, `shadow` or `live`. Any other value acts as `disabled`. */
+    QUOTA_LIMITING_REDIS_READ_MODE: string
 
     // Kafka consumer base
     CONSUMER_BATCH_SIZE: number
+    /** KiB of message values per batch, 0 for no byte bound. Only KafkaConsumerV2 reads it. */
+    CONSUMER_BATCH_SIZE_KB: number
     CONSUMER_MAX_HEARTBEAT_INTERVAL_MS: number
     CONSUMER_LOOP_STALL_THRESHOLD_MS: number
     CONSUMER_LOG_STATS_LEVEL: LogLevel
@@ -210,7 +220,12 @@ export type CommonConfig = BaseServerConfig & {
     // Shared services
     SITE_URL: string
     ENCRYPTION_SALT_KEYS: string
+    // The credentials service and the path of the mounted Ed25519 private key that signs its integrations tokens.
+    // Both are empty unless the deployment has a key. The integration sources then read Postgres only.
+    CREDENTIALS_SERVICE_URL: string
+    CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH: string
     CAPTURE_INTERNAL_URL: string
+    CAPTURE_AI_INTERNAL_URL: string
     CAPTURE_CONFIG_REDIS_HOST: string | null
     MMDB_FILE_LOCATION: string
     LAZY_LOADER_DEFAULT_BUFFER_MS: number
@@ -219,6 +234,7 @@ export type CommonConfig = BaseServerConfig & {
     HOGFLOW_SCHEDULER_POLL_INTERVAL_MS: number
     HOGFLOW_SCHEDULER_MAX_POLL_INTERVAL_MS: number
     HOGFLOW_SCHEDULER_HEALTH_TIMEOUT_MS: number
+    HOGFLOW_SCHEDULER_REQUEST_TIMEOUT_MS: number
     // Despite the EXTERNAL_REQUEST_ prefix this one only reaches `internalFetch`, so it is the
     // budget for calls to our own services. Third-party hosts use the sibling below.
     EXTERNAL_REQUEST_TIMEOUT_MS: number
@@ -236,17 +252,13 @@ export type CommonConfig = BaseServerConfig & {
     // Takes the buildIntegerMatcherWithPercentage syntax: '2' for team 2 only, '2,*:0.1' for team 2 plus a tenth of
     // everyone else's requests, '*' for all.
     EXTERNAL_REQUEST_PROXY_TEAMS: string
-    // Resolve third-party hostnames as absolute names (with a trailing dot) on the direct route. The resolver then
-    // skips the cluster search domains, so a hostname that does not exist costs one query instead of one per search
-    // domain. A customer-supplied hostname never names a cluster service, so the search domains never help it.
-    EXTERNAL_REQUEST_DNS_ABSOLUTE_LOOKUP: boolean
-    // A process-local cache of hostnames that returned ENOTFOUND on the direct route. 'off' disables it. 'shadow'
-    // still runs every lookup and only counts the lookups the cache would have skipped. 'enforce' fails those lookups
-    // at once with the same ResolutionError. Only ENOTFOUND is cached: a timeout or SERVFAIL can be the resolver's
-    // fault, and caching it would fail healthy destinations while the resolver is under load.
-    EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_MODE: string
-    EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_TTL_MS: number
-    EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_MAX_ENTRIES: number
+    // New third-party connections per second, per team and destination IP, across the fleet. 0 turns the limit off.
+    EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: number
+    EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: number
+    // When false, a connection over the limit opens anyway and only the metric counts it, to size the limit first.
+    EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: boolean
+    // Comma-separated team ids whose connections skip the limit, such as '2'.
+    EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: string
 
     // PostHog analytics
     POSTHOG_API_KEY: string
@@ -287,31 +299,68 @@ export type ExternalRequestConfig = Pick<
     | 'EXTERNAL_REQUEST_CONNECTIONS'
     | 'EXTERNAL_REQUEST_H2_CONNECTIONS'
     | 'EXTERNAL_REQUEST_PROXY_TEAMS'
-    | 'EXTERNAL_REQUEST_DNS_ABSOLUTE_LOOKUP'
-    | 'EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_MODE'
-    | 'EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_TTL_MS'
-    | 'EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_MAX_ENTRIES'
+    | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND'
+    | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST'
+    | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED'
+    | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS'
 >
+
+const EXTERNAL_REQUEST_NUMBER_KEYS = new Set<string>([
+    'EXTERNAL_REQUEST_TIMEOUT_MS',
+    'EXTERNAL_REQUEST_THIRD_PARTY_TIMEOUT_MS',
+    'EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS',
+    'EXTERNAL_REQUEST_KEEP_ALIVE_TIMEOUT_MS',
+    'EXTERNAL_REQUEST_CONNECTIONS',
+    'EXTERNAL_REQUEST_H2_CONNECTIONS',
+    'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND',
+    'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST',
+])
+
+export function parseNumberFromEnv(key: string, raw: string, fallback: number): number {
+    const isExternalRequestKey = EXTERNAL_REQUEST_NUMBER_KEYS.has(key)
+    const toNumber = isExternalRequestKey ? Number : parseFloat
+    const trimmed = raw.trim()
+    const unquoted = trimmed.replace(/^(["'])(.*)\1$/, '$2').trim()
+    const value = unquoted === '' && trimmed !== '' ? NaN : toNumber(unquoted)
+    if (isExternalRequestKey ? Number.isFinite(value) : !Number.isNaN(value)) {
+        return value
+    }
+    logger.error(`Ignoring ${key}: its env value is not a number, keeping the default`, {
+        value: raw,
+        default: fallback,
+    })
+    return fallback
+}
+
+function numberFromEnv(key: keyof ExternalRequestConfig, fallback: number): number {
+    const raw = process.env[key]
+    return raw === undefined ? fallback : parseNumberFromEnv(key, raw, fallback)
+}
 
 export function getExternalRequestConfig(): ExternalRequestConfig {
     return {
-        EXTERNAL_REQUEST_TIMEOUT_MS: Number(process.env.EXTERNAL_REQUEST_TIMEOUT_MS ?? 3000),
-        EXTERNAL_REQUEST_THIRD_PARTY_TIMEOUT_MS: Number(
-            process.env.EXTERNAL_REQUEST_THIRD_PARTY_TIMEOUT_MS ?? DEFAULT_THIRD_PARTY_REQUEST_TIMEOUT_MS
+        EXTERNAL_REQUEST_TIMEOUT_MS: numberFromEnv('EXTERNAL_REQUEST_TIMEOUT_MS', 3000),
+        EXTERNAL_REQUEST_THIRD_PARTY_TIMEOUT_MS: numberFromEnv(
+            'EXTERNAL_REQUEST_THIRD_PARTY_TIMEOUT_MS',
+            DEFAULT_THIRD_PARTY_REQUEST_TIMEOUT_MS
         ),
-        EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS: Number(process.env.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS ?? 3000),
-        EXTERNAL_REQUEST_KEEP_ALIVE_TIMEOUT_MS: Number(process.env.EXTERNAL_REQUEST_KEEP_ALIVE_TIMEOUT_MS ?? 10000),
-        EXTERNAL_REQUEST_CONNECTIONS: Number(process.env.EXTERNAL_REQUEST_CONNECTIONS ?? 500),
-        EXTERNAL_REQUEST_H2_CONNECTIONS: Number(process.env.EXTERNAL_REQUEST_H2_CONNECTIONS ?? 8),
+        EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS: numberFromEnv('EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS', 3000),
+        EXTERNAL_REQUEST_KEEP_ALIVE_TIMEOUT_MS: numberFromEnv('EXTERNAL_REQUEST_KEEP_ALIVE_TIMEOUT_MS', 10000),
+        EXTERNAL_REQUEST_CONNECTIONS: numberFromEnv('EXTERNAL_REQUEST_CONNECTIONS', 500),
+        EXTERNAL_REQUEST_H2_CONNECTIONS: numberFromEnv('EXTERNAL_REQUEST_H2_CONNECTIONS', 8),
         EXTERNAL_REQUEST_PROXY_TEAMS: process.env.EXTERNAL_REQUEST_PROXY_TEAMS ?? '',
-        EXTERNAL_REQUEST_DNS_ABSOLUTE_LOOKUP: process.env.EXTERNAL_REQUEST_DNS_ABSOLUTE_LOOKUP === 'true',
-        EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_MODE: process.env.EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_MODE ?? 'off',
-        EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_TTL_MS: Number(
-            process.env.EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_TTL_MS ?? 10_000
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: numberFromEnv(
+            'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND',
+            0
         ),
-        EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_MAX_ENTRIES: Number(
-            process.env.EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_MAX_ENTRIES ?? 10_000
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: numberFromEnv(
+            'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST',
+            50
         ),
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: stringToBoolean(
+            process.env.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED
+        ),
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: process.env.EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS ?? '',
     }
 }
 
@@ -368,19 +417,25 @@ export function getDefaultCommonConfig(): CommonConfig {
         POSTGRES_BEHAVIORAL_COHORTS_USER: 'postgres',
         POSTGRES_BEHAVIORAL_COHORTS_PASSWORD: '',
 
+        // Schema check hook Job (nodejs/src/schema-check)
+        SCHEMA_CHECK_PUSHGATEWAY_URL: '',
+        SCHEMA_CHECK_APP: '',
+
         // PersonHog gRPC
         PERSONHOG_ENABLED: false,
         PERSONHOG_ADDR: '',
-        PERSONS_STORE_MODE: 'pg',
+        PERSONHOG_LEADER_ADDR: '',
         PERSONHOG_IDENTITY_ADDR: '',
         PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE: 0,
         PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS: '',
-        PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE: 0,
-        PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS: '',
         PERSONHOG_TLS: false,
         PERSONHOG_TIMEOUT_MS: 3000,
         PERSONHOG_IDENTITY_TIMEOUT_MS: 3000,
         PERSONHOG_MERGE_TIMEOUT_MS: 35_000,
+        PERSONHOG_BATCH_CREATE_ENABLED: false,
+        PERSONHOG_BATCH_CREATE_WINDOW_MS: 5,
+        PERSONHOG_BATCH_CREATE_MAX_SIZE: 50,
+        PERSONHOG_BATCH_CREATE_MAX_BYTES: 2 * 1024 * 1024,
         PERSONHOG_READ_MAX_BYTES: 128 * 1024 * 1024,
         PERSONHOG_WRITE_MAX_BYTES: 4 * 1024 * 1024,
         PERSONHOG_PING_INTERVAL_MS: 30_000,
@@ -409,9 +464,12 @@ export function getDefaultCommonConfig(): CommonConfig {
         POSTHOG_REDIS_PORT: 6379,
         REDIS_POOL_MIN_SIZE: 1,
         REDIS_POOL_MAX_SIZE: 3,
+        QUOTA_LIMITING_REDIS_URL: '',
+        QUOTA_LIMITING_REDIS_READ_MODE: 'disabled',
 
         // Kafka consumer base
         CONSUMER_BATCH_SIZE: 500,
+        CONSUMER_BATCH_SIZE_KB: 0,
         CONSUMER_MAX_HEARTBEAT_INTERVAL_MS: 30_000,
         CONSUMER_LOOP_STALL_THRESHOLD_MS: 60_000,
         CONSUMER_LOG_STATS_LEVEL: 'debug',
@@ -448,9 +506,14 @@ export function getDefaultCommonConfig(): CommonConfig {
         // Shared services
         SITE_URL: isDevEnv() ? 'http://localhost:8000' : '',
         ENCRYPTION_SALT_KEYS: isDevEnv() || isTestEnv() ? '00beef0000beef0000beef0000beef00' : '',
+        CREDENTIALS_SERVICE_URL: '',
+        CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH: '',
         CAPTURE_INTERNAL_URL: isProdEnv()
             ? 'http://capture.posthog.svc.cluster.local:3000/capture'
             : 'http://localhost:8010/capture',
+        CAPTURE_AI_INTERNAL_URL: isProdEnv()
+            ? 'http://capture-ai.capture-ai.svc.cluster.local:3000'
+            : 'http://localhost:8010',
         CAPTURE_CONFIG_REDIS_HOST: null,
         MMDB_FILE_LOCATION: '../share/GeoLite2-City.mmdb',
         LAZY_LOADER_DEFAULT_BUFFER_MS: 10,
@@ -463,6 +526,7 @@ export function getDefaultCommonConfig(): CommonConfig {
         HOGFLOW_SCHEDULER_POLL_INTERVAL_MS: 60_000,
         HOGFLOW_SCHEDULER_MAX_POLL_INTERVAL_MS: 5 * 60_000,
         HOGFLOW_SCHEDULER_HEALTH_TIMEOUT_MS: 10 * 60_000,
+        HOGFLOW_SCHEDULER_REQUEST_TIMEOUT_MS: 30_000,
         EXTERNAL_REQUEST_TIMEOUT_MS: 3000,
         EXTERNAL_REQUEST_THIRD_PARTY_TIMEOUT_MS: DEFAULT_THIRD_PARTY_REQUEST_TIMEOUT_MS,
         EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS: 3000,
@@ -470,10 +534,10 @@ export function getDefaultCommonConfig(): CommonConfig {
         EXTERNAL_REQUEST_CONNECTIONS: 500,
         EXTERNAL_REQUEST_H2_CONNECTIONS: 8,
         EXTERNAL_REQUEST_PROXY_TEAMS: '',
-        EXTERNAL_REQUEST_DNS_ABSOLUTE_LOOKUP: false,
-        EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_MODE: 'off',
-        EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_TTL_MS: 10_000,
-        EXTERNAL_REQUEST_DNS_NEGATIVE_CACHE_MAX_ENTRIES: 10_000,
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: 0,
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: 50,
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: false,
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: '',
 
         // PostHog analytics
         POSTHOG_API_KEY: '',
@@ -484,7 +548,7 @@ export function getDefaultCommonConfig(): CommonConfig {
         // Shared between ingestion and CDP
         CDP_HOG_RUST_VM_EXECUTION_ENABLED: false,
         CDP_HOG_RUST_VM_BATCH_EXECUTION_ENABLED: false,
-        CDP_HOG_FLOW_BATCH_AUDIENCE_FETCH_TIMEOUT_MS: 30_000,
+        CDP_HOG_FLOW_BATCH_AUDIENCE_FETCH_TIMEOUT_MS: 185_000,
         TRANSFORMATIONS_HOG_TIMEOUT_MS: 300,
 
         // Event loop yield helper

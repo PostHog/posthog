@@ -7,7 +7,6 @@ from typing import Any, Literal
 from django.conf import settings
 from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404
-from django.urls import reverse
 from django.utils.timezone import now
 
 import structlog
@@ -18,9 +17,10 @@ from rest_framework import mixins, serializers, viewsets
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.throttling import BaseThrottle
-from temporalio.common import RetryPolicy, SearchAttributePair, TypedSearchAttributes, WorkflowIDReusePolicy
+from temporalio.common import WorkflowIDReusePolicy
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.shared import ImageSizeSerializer
 from posthog.api.utils import action
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded, ConcurrencySlot, RateLimit
 from posthog.event_usage import EventSource, get_event_source, groups
@@ -28,21 +28,24 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.organization import Organization
+from posthog.permissions import APIScopePermission
 from posthog.rate_limit import ExportCreateBurstRateThrottle, ExportCreateSustainedRateThrottle
-from posthog.settings.temporal import TEMPORAL_WORKFLOW_MAX_ATTEMPTS
 from posthog.slo.types import SloArea, SloConfig, SloOperation
 from posthog.temporal.common.client import async_connect
-from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
 from posthog.temporal.exports.workflows import ExportAssetWorkflow, ExportAssetWorkflowInputs
-from posthog.temporal.session_replay.rasterize_recording.types import (
-    RASTERIZE_WORKFLOW_TIMEOUT,
-    RasterizeRecordingInputs,
-)
 
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.exports.backend.asset_access import (
+    can_user_view_exported_asset,
+    can_view_logs,
+    denied_source,
+    is_logs_query,
+)
+from products.exports.backend.facade.contracts import AssetRenderRequest
+from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
     ExportedAsset,
     get_content_response,
@@ -184,7 +187,8 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise ValidationError({"insight": ["This insight does not belong to your team."]})
 
         export_context = data.get("export_context") or {}
-        for internal_key in ("limit_context", "execution_mode"):
+        self._validate_image_size(export_context, data["export_format"])
+        for internal_key in ("limit_context", "execution_mode", "kind"):
             if internal_key in export_context:
                 raise ValidationError({"export_context": [f"{internal_key} is not supported for exports."]})
         if export_context.get("path") and (
@@ -205,6 +209,15 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
         is_full_video_export = export_format in ExportedAsset.RASTERIZED_FORMATS and export_context.get(
             "session_recording_id"
         )
+
+        if export_format in ExportedAsset.RASTERIZED_FORMATS and get_asset_renderer(export_format) is None:
+            raise ValidationError(
+                {
+                    "export_format": [
+                        "Video export isn't available right now. Try again later, and contact support if it keeps happening."
+                    ]
+                }
+            )
 
         if is_full_video_export:
             # Calculate the start of the current month
@@ -257,15 +270,27 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                 )
 
         if export_context and export_context.get("heatmap_url"):
-            ok, err = is_heatmap_url_allowed(
-                export_context["heatmap_url"],
-                export_context.get("heatmap_type"),
-            )
-            if not ok:
-                raise ValidationError({"export_context": [f"heatmap_url not allowed: {err}"]})
+            self._validate_heatmap_url(export_context)
 
         data["team_id"] = self.context["team_id"]
         return data
+
+    def _validate_image_size(self, export_context: dict, export_format: str) -> None:
+        if "image_size" not in export_context:
+            return
+        if export_format != ExportedAsset.ExportFormat.PNG:
+            raise ValidationError({"export_context": ["Image size is only supported for PNG exports."]})
+        size = ImageSizeSerializer(data=export_context["image_size"])
+        if not size.is_valid():
+            raise ValidationError({"export_context": {"image_size": size.errors}})
+        export_context["image_size"] = size.validated_data
+
+    def _validate_heatmap_url(self, export_context: dict) -> None:
+        get_team = self.context.get("get_team")
+        team = get_team() if get_team is not None else Team.objects.get(pk=self.context["team_id"])
+        ok, err = is_heatmap_url_allowed(export_context["heatmap_url"], export_context.get("heatmap_type"), team)
+        if not ok:
+            raise ValidationError({"export_context": [f"heatmap_url not allowed: {err}"]})
 
     def synthetic_create(self, reason: str, *args: Any, **kwargs: Any) -> ExportedAsset:
         # force_async here to avoid blocking patches to the /sharing endpoint
@@ -280,28 +305,31 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise ValidationError(
                 {"export_context": ["Exports from API endpoints do not support this authentication method."]}
             )
-        self._assert_may_export_session_recording(validated_data)
+        self._assert_may_export_sources(validated_data)
+        self._assert_may_export_logs(validated_data)
         return self._create_asset(validated_data, user=request.user, reason=None)
 
-    def _assert_may_export_session_recording(self, validated_data: dict) -> None:
-        """Rendering a recording export must need the access that viewing the recording needs."""
-        session_recording_id = (validated_data.get("export_context") or {}).get("session_recording_id")
+    def _assert_may_export_logs(self, validated_data: dict) -> None:
+        """Exporting a logs query must need the access that viewing logs needs."""
         user_access_control = self.user_access_control
-        if not session_recording_id or user_access_control is None:
+        if user_access_control is None or not is_logs_query((validated_data.get("export_context") or {}).get("source")):
             return
+        if not can_view_logs(user_access_control):
+            raise PermissionDenied("You do not have access to logs.")
 
-        from posthog.session_recordings.models.session_recording import SessionRecording
-
-        recording = SessionRecording.objects.filter(
-            team_id=validated_data["team_id"], session_id=session_recording_id
-        ).first()
-        if recording is not None:
-            allowed = user_access_control.check_access_level_for_object(recording, required_level="viewer")
-        else:
-            allowed = user_access_control.check_access_level_for_resource("session_recording", required_level="viewer")
-
-        if not allowed:
-            raise PermissionDenied("You do not have access to this session recording.")
+    def _assert_may_export_sources(self, validated_data: dict) -> None:
+        """Rendering a source must need the access that viewing it needs, as the source's product decides."""
+        user_access_control = self.user_access_control
+        if user_access_control is None:
+            return
+        denied = denied_source(
+            validated_data.get("export_context") or {},
+            team_id=validated_data["team_id"],
+            user_access_control=user_access_control,
+            allow_unknown=False,
+        )
+        if denied is not None:
+            raise PermissionDenied(denied.denied_message)
 
     def _create_asset(
         self,
@@ -341,31 +369,21 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                         {"export_format": ["Video export supports session recordings only."]}
                     )
 
+                renderer = get_asset_renderer(instance.export_format)
+                # validate() rejects a rendered format with no renderer before the asset exists.
+                assert renderer is not None
+
                 logger.info("starting_rasterize_recording_workflow", asset_id=instance.id)
 
-                session_recording_id = instance.export_context.get("session_recording_id")
-
-                async def _start():
-                    client = await async_connect()
-                    # Fire-and-forget: the render can take minutes, so don't block the request on it; the frontend polls.
-                    await client.start_workflow(
-                        "rasterize-recording",
-                        RasterizeRecordingInputs(exported_asset_id=instance.id),
-                        id=f"export-video-{instance.id}",
-                        task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-                        retry_policy=RetryPolicy(maximum_attempts=int(TEMPORAL_WORKFLOW_MAX_ATTEMPTS)),
-                        id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
-                        execution_timeout=RASTERIZE_WORKFLOW_TIMEOUT,
-                        search_attributes=TypedSearchAttributes(
-                            search_attributes=[
-                                SearchAttributePair(key=POSTHOG_TEAM_ID_KEY, value=team.id),
-                                SearchAttributePair(key=POSTHOG_SESSION_RECORDING_ID_KEY, value=session_recording_id),
-                            ]
-                        ),
-                    )
-
                 try:
-                    async_to_sync(_start)()
+                    async_to_sync(renderer.start)(
+                        AssetRenderRequest(
+                            asset_id=instance.id,
+                            team_id=team.id,
+                            export_context=instance.export_context,
+                            workflow_id=f"export-video-{instance.id}",
+                        )
+                    )
                     logger.info("rasterize_recording_workflow_dispatched", asset_id=instance.id)
                 except Exception as e:
                     logger.exception("rasterize_recording_workflow_dispatch_failed", asset_id=instance.id, error=str(e))
@@ -567,6 +585,20 @@ class ExportedAssetCreateSerializer(ExportedAssetSerializer):
     )
 
 
+class ExportSourceScopePermission(APIScopePermission):
+    # The source is known at object authorization; the standard request scope check still runs.
+    def has_permission(self, request: Request, view: object) -> bool:
+        return True
+
+    def _get_required_scopes(self, request: Request, view: object) -> list[str]:
+        return ["export:read", "logs:read"]
+
+    def has_object_permission(self, request: Request, view: object, obj: object) -> bool:
+        if not isinstance(obj, ExportedAsset) or not is_logs_query((obj.export_context or {}).get("source")):
+            return True
+        return super().has_permission(request, view)
+
+
 @extend_schema(extensions={"x-product": "core"})
 class ExportedAssetViewSet(
     TeamAndOrgViewSetMixin,
@@ -580,11 +612,15 @@ class ExportedAssetViewSet(
     # Both FKs are read on every retrieve to authorize the asset, so fetch them with it.
     queryset = ExportedAsset.objects.select_related("dashboard", "insight").order_by("-created_at")
     serializer_class = ExportedAssetSerializer
+    permission_classes = [ExportSourceScopePermission]
 
     def dangerously_get_required_scopes(self, request: Request, view) -> list[str] | None:
         if self.action != "create":
             return None
-        export_context = request.data.get("export_context") if isinstance(request.data, dict) else None
+        context_field = ExportedAssetCreateSerializer(context=self.get_serializer_context()).fields["export_context"]
+        export_context = context_field.get_value(request.data) if isinstance(request.data, dict) else serializers.empty
+        if export_context is not serializers.empty:
+            export_context = context_field.run_validation(export_context)
         return required_scopes_for_export_target(
             insight_id=request.data.get("insight") if isinstance(request.data, dict) else None,
             dashboard_id=request.data.get("dashboard") if isinstance(request.data, dict) else None,
@@ -623,53 +659,19 @@ class ExportedAssetViewSet(
 
     def safely_get_object(self, queryset):
         instance = get_object_or_404(queryset, pk=self.kwargs["pk"])
-        export_context = instance.export_context or {}
 
-        if instance.is_dataset_export and self.action != "content":
+        # The owning product authorizes these on its own endpoints, so this API only lists them and
+        # redirects their content.
+        if (
+            is_product_export(export_format=instance.export_format, kind=instance.export_kind)
+            and self.action != "content"
+        ):
             raise NotFound()
 
-        if not instance.is_session_recording_export and instance.created_by_id != self.request.user.id:
+        if not can_user_view_exported_asset(
+            instance, user_id=self.request.user.id, user_access_control=self.user_access_control
+        ):
             raise NotFound()
-
-        if export_context.get("observation_id"):
-            # Media a product owns and authorizes on its own endpoint. This endpoint checks the recording,
-            # which is a weaker gate than the one the owner applies, and asset ids are guessable integers.
-            raise NotFound()
-
-        session_recording_id = export_context.get("session_recording_id")
-
-        # Both can be set on one asset, and the renderer prefers the insight, so checking only the
-        # first non-null one would let an accessible dashboard authorize an inaccessible insight.
-        for related in (instance.dashboard, instance.insight):
-            if related is not None and not self.user_access_control.check_access_level_for_object(
-                related, required_level="viewer"
-            ):
-                raise NotFound()
-
-        if not session_recording_id:
-            return instance
-
-        # Reached even when a dashboard or insight authorized above: an asset carrying both renders
-        # the recording too, so a viewable dashboard must not stand in for access to it.
-        from posthog.session_recordings.models.session_recording import SessionRecording
-
-        recording = SessionRecording.objects.filter(team_id=instance.team_id, session_id=session_recording_id).first()
-        if recording is not None:
-            if not self.user_access_control.check_access_level_for_object(recording, required_level="viewer"):
-                raise NotFound()
-        elif instance.created_by_id != self.request.user.id:
-            # No SessionRecording row — cannot run object-level RBAC; still enforce the team's
-            # session_recording resource default for other users so detail/content are not fail-open.
-            # The creator is exempt from this fallback only, because _assert_may_export_session_recording
-            # ran the same check when they created the export, so retrieval must not be stricter than
-            # creation — otherwise a session_recording default below viewer 404s the very user who just
-            # took the screenshot, surfacing as an "Export complete!" toast followed by a blank error
-            # page. Explicit object-level denies (the branch above) still apply to the creator once a
-            # SessionRecording row exists.
-            if not self.user_access_control.check_access_level_for_resource(
-                "session_recording", required_level="viewer"
-            ):
-                raise NotFound()
 
         return instance
 
@@ -677,20 +679,18 @@ class ExportedAssetViewSet(
     @action(methods=["GET"], detail=True, required_scopes=["export:read"])
     def content(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponse:
         instance = self.get_object()
-        if instance.is_dataset_export:
-            dataset_id = (instance.export_context or {}).get("dataset_id")
-            if not isinstance(dataset_id, str):
-                raise NotFound()
-            return HttpResponseRedirect(
-                reverse(
-                    "project_datasets-export-content",
-                    kwargs={
-                        "parent_lookup_team_id": instance.team_id,
-                        "pk": dataset_id,
-                        "export_id": instance.id,
-                    },
-                )
+        if is_product_export(export_format=instance.export_format, kind=instance.export_kind):
+            owner_path = get_export_content_path(
+                export_format=instance.export_format,
+                kind=instance.export_kind,
+                team_id=instance.team_id,
+                asset_id=instance.id,
+                export_context=instance.export_context or {},
             )
+            if owner_path is None:
+                raise NotFound()
+            query = request.META.get("QUERY_STRING")
+            return HttpResponseRedirect(f"{owner_path}?{query}" if query else owner_path)
         return get_content_response(
             instance,
             download=request.query_params.get("download") == "true",

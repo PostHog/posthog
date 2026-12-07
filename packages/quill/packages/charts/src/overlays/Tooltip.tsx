@@ -4,10 +4,11 @@ import React, { createContext, useContext, useLayoutEffect, useMemo } from 'reac
 import { useChartLayout } from '../core/chart-context'
 import type { TooltipContext } from '../core/types'
 
-interface TooltipProps<Meta> {
-    context: TooltipContext<Meta>
-    renderTooltip: (ctx: TooltipContext<Meta>) => React.ReactNode
+interface TooltipProps<Ctx> {
+    context: Ctx
+    renderTooltip: (ctx: Ctx) => React.ReactNode
     placement?: 'follow-data' | 'top' | 'cursor'
+    behind?: boolean
 }
 
 const TooltipCaptureContext = createContext<((ctx: TooltipContext) => void) | null>(null)
@@ -22,14 +23,17 @@ export function useTooltipCapture<Meta>(): (ctx: TooltipContext<Meta>) => void {
 const TOOLTIP_MIDDLEWARE = [offset(12), flip(), shift({ padding: 8 })]
 const DEFAULT_TOOLTIP_Z_INDEX = 9999
 
-export function Tooltip<Meta = unknown>({
+export function Tooltip<Meta = unknown, Ctx extends TooltipContext<Meta> = TooltipContext<Meta>>({
     context,
     renderTooltip,
     placement = 'follow-data',
-}: TooltipProps<Meta>): React.ReactElement {
+    behind = false,
+}: TooltipProps<Ctx>): React.ReactElement {
     const { theme } = useChartLayout()
     useTooltipCapture<Meta>()(context)
-    const zIndex = theme.tooltipZIndex ?? DEFAULT_TOOLTIP_Z_INDEX
+    const themeZIndex = theme.tooltipZIndex ?? DEFAULT_TOOLTIP_Z_INDEX
+    // calc() because a theme can give the z-index as a CSS variable.
+    const zIndex = behind ? `calc(${themeZIndex} - 1)` : themeZIndex
     const { left: canvasLeft, top: canvasTop } = context.canvasBounds
     // `cursor` follows the mouse (falling back to the data anchor on non-mousemove rebuilds);
     // `top` pins y to the canvas top; `follow-data` anchors at the hovered data point.
@@ -96,7 +100,7 @@ export function Tooltip<Meta = unknown>({
                 // tooltip — it lives outside the chart wrapper via FloatingPortal, so DOM
                 // ancestry can't be used to detect it.
                 data-hog-charts-tooltip=""
-                className={context.isPinned ? 'hog-charts-tooltip--pinned' : undefined}
+                className={context.isPinned ? 'ph-no-capture hog-charts-tooltip--pinned' : 'ph-no-capture'}
                 style={{
                     ...floatingStyles,
                     pointerEvents: context.isPinned ? 'auto' : 'none',

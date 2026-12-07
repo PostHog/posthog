@@ -5,13 +5,13 @@ import { Link } from '@posthog/lemon-ui'
 
 import { upgradeModalLogic } from 'lib/components/UpgradeModal/upgradeModalLogic'
 import { IconBlank } from 'lib/lemon-ui/icons'
-import { preflightLogic } from 'lib/logic/preflightLogic'
 import { ButtonGroupPrimitive, ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
 import { Combobox } from 'lib/ui/Combobox/Combobox'
 import { Label } from 'lib/ui/Label/Label'
 import { MenuSeparator } from 'lib/ui/Menus/Menus'
 import { getProjectSwitchTargetUrl } from 'lib/utils/kea-router'
 import { organizationLogic } from 'scenes/organizationLogic'
+import { sectionTabPaths } from 'scenes/scenes'
 import { isAuthenticatedTeam, teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -22,7 +22,6 @@ import { pendingInvitesLogic } from './pendingInvitesLogic'
 import { ProjectName } from './ProjectMenu'
 
 export function ProjectCombobox(): JSX.Element | null {
-    const { preflight } = useValues(preflightLogic)
     const { guardAvailableFeature } = useValues(upgradeModalLogic)
     const { showCreateProjectModal } = useActions(globalModalsLogic)
     const { currentTeam } = useValues(teamLogic)
@@ -97,7 +96,8 @@ export function ProjectCombobox(): JSX.Element | null {
                             location.pathname,
                             team.id,
                             currentTeam?.project_id,
-                            team.project_id
+                            team.project_id,
+                            sectionTabPaths
                         )
 
                         return (
@@ -172,35 +172,33 @@ export function ProjectCombobox(): JSX.Element | null {
                 )}
 
                 <MenuSeparator />
-                {preflight?.can_create_org && (
-                    <Combobox.Item
-                        asChild
-                        onClick={() => {
-                            // The button below is rendered disabled when creation is forbidden, but the
-                            // Combobox still fires onClick/Enter — enforce the disabled state here too.
-                            if (projectCreationForbiddenReason) {
-                                return
-                            }
-                            guardAvailableFeature(AvailableFeature.ORGANIZATIONS_PROJECTS, showCreateProjectModal, {
-                                currentUsage: currentOrganizationProjectCount,
-                            })
-                        }}
+                <Combobox.Item
+                    asChild
+                    onClick={() => {
+                        // The button below is rendered disabled when creation is forbidden, but the
+                        // Combobox still fires onClick/Enter — enforce the disabled state here too.
+                        if (projectCreationForbiddenReason) {
+                            return
+                        }
+                        guardAvailableFeature(AvailableFeature.ORGANIZATIONS_PROJECTS, showCreateProjectModal, {
+                            currentUsage: currentOrganizationProjectCount,
+                        })
+                    }}
+                >
+                    <ButtonPrimitive
+                        menuItem
+                        data-attr="new-project-button"
+                        tooltip="Create a new project"
+                        tooltipPlacement="right"
+                        className="shrink-0"
+                        disabledReasons={
+                            projectCreationForbiddenReason ? { [projectCreationForbiddenReason]: true } : undefined
+                        }
                     >
-                        <ButtonPrimitive
-                            menuItem
-                            data-attr="new-project-button"
-                            tooltip="Create a new project"
-                            tooltipPlacement="right"
-                            className="shrink-0"
-                            disabledReasons={
-                                projectCreationForbiddenReason ? { [projectCreationForbiddenReason]: true } : undefined
-                            }
-                        >
-                            <IconPlusSmall className="text-tertiary" />
-                            New project
-                        </ButtonPrimitive>
-                    </Combobox.Item>
-                )}
+                        <IconPlusSmall className="text-tertiary" />
+                        New project
+                    </ButtonPrimitive>
+                </Combobox.Item>
             </Combobox.Content>
         </Combobox>
     )

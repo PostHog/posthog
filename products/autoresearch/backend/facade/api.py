@@ -28,9 +28,12 @@ import structlog
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.paging import Page, PageRequest
+from posthog.queryset_paging import select_page
 from posthog.storage.object_storage import ObjectStorageError
 
-from products.actions.backend.models.action import Action
+from products.actions.backend.facade.api import get_action, get_actions
+from products.actions.backend.facade.contracts import ActionNotFound
 from products.tasks.backend.facade.model_catalogue import REASONING_EFFORT_DISPLAY_NAMES, display_name_for_model
 
 from ..dataset import templates as templates_module
@@ -40,6 +43,7 @@ from ..dataset.labeling import (
 )
 from ..dataset.templates import TemplateKey as _TemplateKey
 from ..dataset.validation import (
+    AutoresearchValidationErrorCode as _AutoresearchValidationErrorCode,
     ValidationWarningCode as _ValidationWarningCode,
     validate_pipeline_definition as _validate_pipeline_definition,
 )
@@ -55,6 +59,19 @@ from ..evaluation.segment_thresholds import (
     training_base_rate,
 )
 from ..inference.failures import INFERENCE_WORKFLOW_TIMEOUT
+from ..limits import (
+    LIVE_PIPELINE_STATUSES,
+    LimitSource,
+    TeamLimits,
+    check_live_pipeline_cap,
+    check_training_budget,
+    check_training_run_cap,
+    limits_for_team,
+    live_pipeline_count,
+    set_training_spend_cap,
+    training_run_usage,
+    training_spend,
+)
 from ..models import (
     RESEARCH_INTERVAL_DAYS_CHOICES as _RESEARCH_INTERVAL_DAYS_CHOICES,
     AutoresearchIteration,
@@ -73,15 +90,18 @@ from ..training.agent_model import (
     resolve_agent_run_config,
     validate_agent_settings,
 )
+from ..training.evidence import SUMMARY_KEY as RESEARCH_EVIDENCE_SUMMARY_KEY
 from ..training.explanation import (
     MAX_TOP_FEATURES as _MAX_TOP_FEATURES,
     FeatureDirection as _FeatureDirection,
     normalize_model_explanation,
 )
 from ..training.recipe_validation import RecipeValidationError, feature_sql_hints, validate_feature_sql, validate_recipe
-from ..training.schedule import ScheduleRun, research_schedule, schedule_runs_for
+from ..training.research_mode import set_mode_by_person
+from ..training.schedule import VERDICT_APPLIED_SUMMARY_KEY, ScheduleRun, research_schedule, schedule_runs_for
 from ..training.shadow_set import shadow_set_ids
 from .contracts import (
+    ActionTarget,
     AgentModelOption,
     AgentModelOptions,
     AgentReasoningEffortOption,
@@ -98,6 +118,7 @@ from .contracts import (
     InvalidTarget,
     Iteration,
     IterationTrailEntry,
+    LivePipelineCapReached,
     LiveTrainingRun,
     MaterializedFeatures,
     Model,
@@ -109,17 +130,22 @@ from .contracts import (
     PipelineWrite,
     PredictionCoverage,
     PredictionSegmentThresholds,
+    ProjectLimits,
     RealizedAucPoint,
+    ResearchEvidence,
     ResolvedTemplate,
     Run,
     StoredArtifact,
     Suggestion,
     SuggestionNotFound as SuggestionNotFound,
     TemplateInfo,
+    TrainingBudgetReached,
     TrainingRun,
+    TrainingRunCapReached,
     TrainingRunHistory,
     TrainingRunHistoryEntry,
     TrainingRunNotFound,
+    TrainingSpendCapAboveCeiling,
     TrainingTrendPoint,
     ValidationWarning,
 )
@@ -199,6 +225,7 @@ class _PipelineActivity:
     experiment_count: int
     live_training_run: LiveTrainingRun | None
     schedule_runs: list[ScheduleRun]
+    not_promoted_reason: str | None
 
 
 def _best_so_far_trend(scores: Iterable[tuple[int, float | None]]) -> list[TrainingTrendPoint]:
@@ -213,11 +240,18 @@ def _best_so_far_trend(scores: Iterable[tuple[int, float | None]]) -> list[Train
     return trend
 
 
+def _task_url(task_id: UUID | None) -> str | None:
+    return f"/tasks/{task_id}" if task_id else None
+
+
 def _live_training_run(run: AutoresearchTrainingRun, iterations: list[AutoresearchIteration]) -> LiveTrainingRun:
     # The run's own counters land only at completion, so progress comes from the live iteration rows.
     trend = _best_so_far_trend((i.iteration_number, i.holdout_score) for i in iterations)
     return LiveTrainingRun(
         id=run.id,
+        task_id=run.task_id,
+        task_run_id=run.task_run_id,
+        task_url=_task_url(run.task_id),
         iteration_budget=run.iteration_budget,
         experiment_count=len(iterations),
         best_holdout_score=trend[-1].best_holdout_score if trend else None,
@@ -306,6 +340,29 @@ def _first_checks_expected(team_id: int, champions: dict[UUID, AutoresearchModel
     return first_checks
 
 
+def _not_promoted_reasons(team_id: int, pipeline_ids: list[UUID]) -> dict[UUID, str]:
+    """Why the best model of each pipeline's newest completed training run did not go live, when it did not."""
+    if not pipeline_ids:
+        return {}
+    newest_completed_runs = (
+        AutoresearchTrainingRun.objects.for_team(team_id)
+        .filter(pipeline_id__in=pipeline_ids, status=AutoresearchTrainingRun.Status.COMPLETED)
+        .order_by("pipeline_id", "-created_at")
+        .distinct("pipeline_id")
+        .values_list("id", flat=True)
+    )
+    reasons: dict[UUID, str] = {}
+    for pipeline_id, reason in (
+        AutoresearchModel.objects.for_team(team_id)
+        .filter(source_training_run_id__in=list(newest_completed_runs), metrics__has_key="not_promoted_reason")
+        .order_by("created_at")
+        .values_list("pipeline_id", "metrics__not_promoted_reason")
+    ):
+        if isinstance(reason, str) and reason:
+            reasons[pipeline_id] = reason
+    return reasons
+
+
 def _pipeline_activity(
     team_id: int, pipeline_ids: list[UUID], champions: dict[UUID, AutoresearchModel]
 ) -> dict[UUID, _PipelineActivity]:
@@ -355,6 +412,7 @@ def _pipeline_activity(
     likely_counts = _champion_likely_counts(team_id, champions)
     first_checks = _first_checks_expected(team_id, champions)
     schedule_runs = schedule_runs_for(pipeline_ids, team_id)
+    not_promoted_reasons = _not_promoted_reasons(team_id, [pid for pid in pipeline_ids if pid not in champions])
     return {
         pipeline_id: _PipelineActivity(
             champion_realized_auc_trend=[
@@ -374,6 +432,7 @@ def _pipeline_activity(
                 else None
             ),
             schedule_runs=schedule_runs.get(pipeline_id, []),
+            not_promoted_reason=not_promoted_reasons.get(pipeline_id),
         )
         for pipeline_id in pipeline_ids
     }
@@ -389,6 +448,7 @@ def _pipeline_to_contract(
         research_interval_days=row.research_interval_days,
         pipeline_created_at=row.created_at,
         runs=activity.schedule_runs,
+        research_mode=row.research_mode,
     )
     agent_config = resolve_agent_run_config(row.agent_model, row.agent_reasoning_effort)
     return Pipeline(
@@ -416,6 +476,16 @@ def _pipeline_to_contract(
         effective_agent_reasoning_effort=agent_config.reasoning_effort,
         training_phase=schedule.phase,
         next_research_at=schedule.next_research_at,
+        research_backoff_failed_runs=schedule.backoff_failed_runs,
+        research_mode=row.research_mode,
+        research_mode_source=row.research_mode_source,
+        research_mode_reason=row.research_mode_reason,
+        research_mode_changed_at=row.research_mode_changed_at,
+        not_promoted_reason=(
+            activity.not_promoted_reason
+            if row.status == AutoresearchPipeline.Status.BOOTSTRAPPING and champion is None
+            else None
+        ),
         success_auc=row.success_auc,
         plateau_iterations=row.plateau_iterations,
         output_person_property=row.output_person_property,
@@ -487,13 +557,39 @@ def _iteration_trail_entry(row: AutoresearchIteration) -> IterationTrailEntry:
     )
 
 
+def _research_evidence(summary: dict[str, Any] | None) -> ResearchEvidence | None:
+    """The evidence completion stored in the run summary. None for an open run, a run completed
+    before the evidence existed, and a run whose evidence could not be computed."""
+    stored = (summary or {}).get(RESEARCH_EVIDENCE_SUMMARY_KEY)
+    if not isinstance(stored, dict):
+        return None
+    try:
+        first_outcome_due = stored.get("first_outcome_due")
+        return ResearchEvidence(
+            research_runs_since_gain=stored["research_runs_since_gain"],
+            champion_validated_dates=stored["champion_validated_dates"],
+            first_outcome_due=date.fromisoformat(first_outcome_due) if first_outcome_due else None,
+            consecutive_failed_runs=stored["consecutive_failed_runs"],
+        )
+    except (KeyError, TypeError, ValueError):
+        logger.warning("autoresearch_research_evidence_unreadable")
+        return None
+
+
+def _verdict_applied(row: AutoresearchTrainingRun) -> bool | None:
+    """Whether completion applied the run's verdict to the pipeline's research mode. None when the run
+    has no verdict, or completed before verdicts were applied."""
+    applied = (row.summary or {}).get(VERDICT_APPLIED_SUMMARY_KEY)
+    return applied if row.verdict is not None and isinstance(applied, bool) else None
+
+
 def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
     return TrainingRun(
         id=row.id,
         pipeline=row.pipeline_id,
         task_id=row.task_id,
         task_run_id=row.task_run_id,
-        task_url=f"/tasks/{row.task_id}" if row.task_id else None,
+        task_url=_task_url(row.task_id),
         status=row.status,
         kickoff_reason=row.kickoff_reason,
         agent_runtime_adapter=row.agent_runtime_adapter,
@@ -507,6 +603,11 @@ def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
         reader_summary=row.reader_summary,
         headline=row.headline,
         next_steps=row.next_steps,
+        verdict=row.verdict,
+        verdict_reason=row.verdict_reason,
+        verdict_next_run_in_days=row.verdict_next_run_in_days,
+        verdict_applied=_verdict_applied(row),
+        research_evidence=_research_evidence(row.summary),
         iterations=[_iteration_trail_entry(i) for i in row.iterations.all()],
         error=row.error,
         started_at=row.started_at,
@@ -532,6 +633,7 @@ def _iteration_to_contract(row: AutoresearchIteration) -> Iteration:
         headline=row.headline,
         agent_confidence=row.agent_confidence,
         parent_suggestion=row.parent_suggestion_id,
+        baseline_of_model=row.baseline_of_model_id,
         created_at=row.created_at,
     )
 
@@ -623,7 +725,7 @@ def _training_run_row(
 # ── Pipelines ──────────────────────────────────────────────────────────────
 
 
-def list_pipelines(team_id: int, *, offset: int, limit: int) -> tuple[list[Pipeline], int]:
+def list_pipelines(team_id: int, page: PageRequest) -> Page[Pipeline]:
     """One page of the team's non-archived pipelines, newest first, plus the total count."""
     qs = (
         AutoresearchPipeline.objects.for_team(team_id)
@@ -631,24 +733,16 @@ def list_pipelines(team_id: int, *, offset: int, limit: int) -> tuple[list[Pipel
         .select_related("created_by")
         .order_by("-created_at")
     )
-    count = qs.count()
-    rows = list(
-        qs[offset : offset + limit].prefetch_related(
-            Prefetch(
-                "models",
-                queryset=AutoresearchModel.objects.for_team(team_id)
-                .filter(role=AutoresearchModel.Role.CHAMPION)
-                .order_by("-created_at"),
-                to_attr="prefetched_champions",
-            )
-        )
-    )
-    champions: dict[UUID, AutoresearchModel] = {
-        row.id: row.prefetched_champions[0] for row in rows if row.prefetched_champions
-    }
-    activity = _pipeline_activity(team_id, [row.id for row in rows], champions)
-    pipelines = [_pipeline_to_contract(row, champion=champions.get(row.id), activity=activity[row.id]) for row in rows]
-    return pipelines, count
+    rows = select_page(qs, page)
+    champions: dict[UUID, AutoresearchModel] = {}
+    for model in (
+        AutoresearchModel.objects.for_team(team_id)
+        .filter(pipeline_id__in=[row.id for row in rows.results], role=AutoresearchModel.Role.CHAMPION)
+        .order_by("-created_at")
+    ):
+        champions.setdefault(model.pipeline_id, model)
+    activity = _pipeline_activity(team_id, [row.id for row in rows.results], champions)
+    return rows.map(lambda row: _pipeline_to_contract(row, champion=champions.get(row.id), activity=activity[row.id]))
 
 
 def get_pipeline(team_id: int, pipeline_id: str | UUID) -> Pipeline:
@@ -712,6 +806,9 @@ def update_pipeline(
     live-run check and the write, and a concurrent delete waits instead of racing the save.
 
     Turning ``write_person_property`` off starts a cleanup that removes the output property from persons.
+
+    A ``research_mode`` in ``fields`` is a person's choice: it records the person as its source, so no
+    verdict changes it. ``search`` hands the mode back to verdicts from the next run.
     """
     pipeline_uuid = _as_uuid(pipeline_id)
     if pipeline_uuid is None:
@@ -748,10 +845,14 @@ def update_pipeline(
             )
         stops_writing = row.write_person_property and fields.get("write_person_property") is False
         cleanup_property = row.output_person_property
+        update_fields = [*fields]
+        if "research_mode" in fields:
+            set_mode_by_person(row, mode=fields["research_mode"], now=django_timezone.now())
+            update_fields += ["research_mode_source", "research_mode_reason", "research_mode_changed_at"]
         for key, value in fields.items():
             setattr(row, key, value)
         # Only the request's fields, so the write never touches a column the request did not set.
-        row.save(update_fields=[*fields, "updated_at"])
+        row.save(update_fields=[*update_fields, "updated_at"])
         if stops_writing:
             _queue_property_cleanup(row, output_property=cleanup_property, user_id=user_id)
     return _pipeline_with_champion(row)
@@ -798,10 +899,14 @@ def set_pipeline_status(team_id: int, pipeline_id: str | UUID, *, status: str, u
     The row lock serializes this with a concurrent lifecycle change and with ``start_training``,
     so a stale read cannot revive an archived pipeline, and archival cannot race a new run.
     Archiving a pipeline that writes its output property starts a cleanup.
+
+    Raises ``LivePipelineCapReached`` when resuming would take the project over its live pipeline limit.
     """
     pipeline_uuid = _as_uuid(pipeline_id)
     if pipeline_uuid is None:
         raise PipelineNotFound("Pipeline not found.")
+    # The flag read can call out, so it runs before the row lock is taken.
+    limits = limits_for_team(team_id) if status in LIVE_PIPELINE_STATUSES else None
     with transaction.atomic():
         try:
             row = (
@@ -818,11 +923,54 @@ def set_pipeline_status(team_id: int, pipeline_id: str | UUID, *, status: str, u
         if status == AutoresearchPipeline.Status.ARCHIVED and _has_live_training_run(team_id, row):
             # Archival would leave the sandbox writing to, and promoting on, a pipeline nobody sees.
             raise AutoresearchConflict("A training run is in progress. Wait for it to finish before archiving.")
+        if limits is not None and row.status not in LIVE_PIPELINE_STATUSES:
+            _require_live_pipeline_slot(team_id, limits)
         row.status = status
         row.save(update_fields=["status", "updated_at"])
         if status == AutoresearchPipeline.Status.ARCHIVED and row.write_person_property:
             _queue_property_cleanup(row, output_property=row.output_person_property, user_id=user_id)
     return _pipeline_with_champion(row)
+
+
+def _require_live_pipeline_slot(team_id: int, limits: TeamLimits) -> None:
+    """Refuse a pipeline going live when the project is at its limit. Call inside ``transaction.atomic()``."""
+    if cap := check_live_pipeline_cap(team_id, limits):
+        raise LivePipelineCapReached(used=cap.used, limit=cap.limit)
+
+
+def get_project_limits(team_id: int) -> ProjectLimits:
+    """The project's limits and current usage, for display. Takes no lock, so it can be stale by one run."""
+    limits = limits_for_team(team_id)
+    training = training_run_usage(team_id, limits)
+    spend = training_spend(team_id, limits)
+    return ProjectLimits(
+        max_training_runs_per_day=limits.max_training_runs_per_day,
+        training_runs_used=training.used,
+        next_slot_at=training.next_slot_at,
+        max_iterations_per_run=limits.max_iterations_per_run,
+        max_live_pipelines=limits.max_live_pipelines,
+        live_pipelines=live_pipeline_count(team_id),
+        max_training_spend_usd_per_month=limits.max_training_spend_usd_per_month,
+        training_spend_ceiling_usd_per_month=limits.training_spend_ceiling_usd_per_month,
+        training_spend_usd=spend.spent_usd,
+        training_spend_resets_at=spend.resets_at,
+        max_training_runs_per_day_source=limits.sources.max_training_runs_per_day,
+        max_iterations_per_run_source=limits.sources.max_iterations_per_run,
+        max_live_pipelines_source=limits.sources.max_live_pipelines,
+        max_training_spend_usd_per_month_source=limits.sources.max_training_spend_usd_per_month,
+    )
+
+
+def set_project_training_spend_cap(team_id: int, cap_usd: int | None) -> ProjectLimits:
+    """Store the project's own monthly training spend cap, and return the limits it now has.
+
+    ``None`` clears the cap, so the staff ceiling applies. A cap above the ceiling raises
+    ``TrainingSpendCapAboveCeiling``, so a project cannot store a cap that would never apply.
+    """
+    refused = set_training_spend_cap(team_id, cap_usd)
+    if refused is not None:
+        raise TrainingSpendCapAboveCeiling(ceiling_usd=refused.ceiling_usd)
+    return get_project_limits(team_id)
 
 
 def _queue_property_cleanup(
@@ -960,8 +1108,8 @@ def output_person_property_taken(team_id: int, value: str, *, exclude_pipeline_i
     return qs.exists()
 
 
-def resolve_action_target(project_id: int, action_id: Any) -> tuple[str, int]:
-    """Resolve an action target to ``(action_name, action_id)``, scoped to the project.
+def resolve_action_target(project_id: int, action_id: Any) -> ActionTarget:
+    """Resolve an action target, scoped to the project.
 
     Actions live on the project's root team, so the lookup matches the labeler's
     (``team__project_id``) rather than the pipeline's own team, which would miss them from
@@ -974,8 +1122,8 @@ def resolve_action_target(project_id: int, action_id: Any) -> tuple[str, int]:
     observed as an outcome.
     """
     try:
-        action = Action.objects.get(id=action_id, team__project_id=project_id, deleted=False)
-    except (Action.DoesNotExist, ValueError, TypeError, OverflowError):
+        action = get_action(action_id=action_id, project_id=project_id, include_deleted=False)
+    except (ActionNotFound, ValueError, TypeError, OverflowError):
         raise PipelineNotFound(f"Action {action_id} was not found in this project.")
     step_events = action.get_step_events()
     if any(event is None or event == PREDICTION_EVENT_NAME for event in step_events):
@@ -983,7 +1131,9 @@ def resolve_action_target(project_id: int, action_id: Any) -> tuple[str, int]:
             f"Action {action_id} has a step that can match '{PREDICTION_EVENT_NAME}'. "
             "Every step of a target action must name an event other than the prediction event."
         )
-    return action.name or "", int(action_id)
+    return ActionTarget(
+        id=action.id, name=action.name or "", team_id=action.team_id, created_by_id=action.created_by_id
+    )
 
 
 # ── Training agent model ───────────────────────────────────────────────────
@@ -1107,6 +1257,7 @@ def validate_definition(
         inference_population_size=result.inference_population_size,
         warnings=[ValidationWarning(code=w.code, message=w.message, severity=w.severity) for w in result.warnings],
         error=result.error,
+        error_code=result.error_code.value if result.error_code else None,
     )
 
 
@@ -1121,14 +1272,13 @@ def validate_features_sql(features_sql: str) -> None:
 # ── Models ─────────────────────────────────────────────────────────────────
 
 
-def list_models(team_id: int, *, pipeline_id: str | UUID | None, offset: int, limit: int) -> tuple[list[Model], int]:
+def list_models(team_id: int, *, pipeline_id: str | UUID | None, page: PageRequest) -> Page[Model]:
     qs = AutoresearchModel.objects.for_team(team_id).order_by("-created_at")
     if pipeline_id:
         qs = qs.filter(pipeline_id=_as_uuid(pipeline_id))
-    count = qs.count()
-    rows = list(qs[offset : offset + limit])
-    in_shadow = shadow_set_ids(team_id, {row.pipeline_id for row in rows})
-    return [_model_to_contract(row, in_shadow_set=row.pk in in_shadow) for row in rows], count
+    rows = select_page(qs, page)
+    in_shadow = shadow_set_ids(team_id, {row.pipeline_id for row in rows.results})
+    return rows.map(lambda row: _model_to_contract(row, in_shadow_set=row.pk in in_shadow))
 
 
 def get_model(team_id: int, model_id: str | UUID, *, pipeline_id: str | UUID | None = None) -> Model | None:
@@ -1147,12 +1297,11 @@ def get_model(team_id: int, model_id: str | UUID, *, pipeline_id: str | UUID | N
 # ── Operational runs ───────────────────────────────────────────────────────
 
 
-def list_runs(team_id: int, *, pipeline_id: str | UUID | None, offset: int, limit: int) -> tuple[list[Run], int]:
+def list_runs(team_id: int, *, pipeline_id: str | UUID | None, page: PageRequest) -> Page[Run]:
     qs = AutoresearchRun.objects.for_team(team_id).order_by("-created_at")
     if pipeline_id:
         qs = qs.filter(pipeline_id=_as_uuid(pipeline_id))
-    count = qs.count()
-    return [_run_to_contract(row) for row in qs[offset : offset + limit]], count
+    return select_page(qs, page).map(_run_to_contract)
 
 
 def get_run(team_id: int, run_id: str | UUID, *, pipeline_id: str | UUID | None = None) -> Run | None:
@@ -1177,7 +1326,10 @@ def _require_resolvable_target(pipeline: AutoresearchPipeline) -> None:
         return
     action_id = definition.get("action_id")
     action = (
-        Action.objects.filter(id=action_id, team__project_id=pipeline.team.project_id, deleted=False).first()
+        next(
+            iter(get_actions(action_ids=[action_id], project_id=pipeline.team.project_id, include_deleted=False)),
+            None,
+        )
         if isinstance(action_id, int)
         else None
     )
@@ -1323,7 +1475,7 @@ def validate_pipeline_online(
     _require_resolvable_target(pipeline)
     try:
         runs = run_online_validation_for_pipeline(pipeline=pipeline, user=user)
-    except Action.DoesNotExist:
+    except ActionNotFound:
         raise AutoresearchConflict("The pipeline's target action no longer exists.")
     return [_run_to_contract(run) for run in runs]
 
@@ -1419,14 +1571,11 @@ def _segment_thresholds(team_id: int, pipeline: AutoresearchPipeline) -> Predict
 # ── Training runs ──────────────────────────────────────────────────────────
 
 
-def list_training_runs(
-    team_id: int, *, pipeline_id: str | UUID | None, offset: int, limit: int
-) -> tuple[list[TrainingRun], int]:
+def list_training_runs(team_id: int, *, pipeline_id: str | UUID | None, page: PageRequest) -> Page[TrainingRun]:
     qs = AutoresearchTrainingRun.objects.for_team(team_id).prefetch_related("iterations").order_by("-created_at")
     if pipeline_id:
         qs = qs.filter(pipeline_id=_as_uuid(pipeline_id))
-    count = qs.count()
-    return [_training_run_to_contract(row) for row in qs[offset : offset + limit]], count
+    return select_page(qs, page).map(_training_run_to_contract)
 
 
 def get_training_run(
@@ -1482,15 +1631,33 @@ def start_training(
 
     ``allow_action_target=False`` refuses an action target with ``InvalidTarget``. The check
     reads the locked row, so a concurrent edit of the target cannot slip past it.
+
+    Raises ``TrainingRunCapReached`` when the project has used its daily limit of sandbox training
+    runs, across all its pipelines, ``TrainingBudgetReached`` when it has used its monthly training
+    budget, and ``LivePipelineCapReached`` when a draft's first run would take the project over its
+    live pipeline limit.
     """
     # The runner and the sandbox import pandas and pyarrow, so the router path loads them only here.
     from ..inference.sandbox import SandboxInferenceError  # noqa: PLC0415
     from ..training.runner import run_training  # noqa: PLC0415
+    from ..training.stale import fail_stale_training_runs  # noqa: PLC0415
 
+    # A run whose sandbox died would otherwise refuse this start for good.
+    if (pipeline_uuid := _as_uuid(pipeline_id)) is not None:
+        fail_stale_training_runs(team_id=team_id, pipeline_id=pipeline_uuid)
+    # The flag read can call out, so it runs before the row lock is taken.
+    limits = limits_for_team(team_id)
     with transaction.atomic():
         pipeline = _claim_pipeline_for_training(team_id, pipeline_id)
         if not allow_action_target and pipeline.target_definition.get("type") == "action":
             raise InvalidTarget("An action target needs the action:read scope.")
+        # The run moves a draft to bootstrapping, which is live.
+        if pipeline.status == AutoresearchPipeline.Status.DRAFT:
+            _require_live_pipeline_slot(team_id, limits)
+        if cap := check_training_run_cap(team_id, limits):
+            raise TrainingRunCapReached(used=cap.used, limit=cap.limit, next_slot_at=cap.next_slot_at)
+        if spent := check_training_budget(team_id, limits):
+            raise TrainingBudgetReached(spent_usd=spent.spent_usd, limit_usd=spent.limit_usd, resets_at=spent.resets_at)
         budget = iteration_budget or pipeline.iterations_per_run
         try:
             training_run = run_training(
@@ -1498,8 +1665,9 @@ def start_training(
                 iteration_budget=budget,
                 user_id=user_id,
                 kickoff_reason=AutoresearchTrainingRun.KickoffReason.MANUAL,
+                limits=limits,
             )
-        except Action.DoesNotExist:
+        except ActionNotFound:
             raise AutoresearchConflict("The pipeline's target action no longer exists.")
         except (ValueError, SandboxInferenceError) as exc:
             # run_training refuses an unresolvable target or a departed creator before any write.
@@ -1514,14 +1682,21 @@ def open_training_run(
 
     ``allow_action_target`` works as in ``start_training``: materializing features on the run
     labels on the action's steps, so the scope check reads the locked row.
+
+    A draft goes live when this run promotes its first champion, so opening one on a draft checks
+    the project's live pipeline limit, and ``LivePipelineCapReached`` refuses it at the limit.
     """
     pipeline = _pipeline_row(team_id, pipeline_id)
     if pipeline.status == AutoresearchPipeline.Status.ARCHIVED:
         raise AutoresearchConflict("Cannot open a training run on an archived pipeline.")
+    # The flag read can call out, so it runs before the row lock is taken.
+    limits = limits_for_team(team_id) if pipeline.status == AutoresearchPipeline.Status.DRAFT else None
     with transaction.atomic():
         pipeline = _claim_pipeline_for_training(team_id, pipeline.pk)
         if not allow_action_target and pipeline.target_definition.get("type") == "action":
             raise InvalidTarget("An action target needs the action:read scope.")
+        if limits is not None and pipeline.status == AutoresearchPipeline.Status.DRAFT:
+            _require_live_pipeline_slot(team_id, limits)
         row = AutoresearchTrainingRun.objects.create(
             pipeline=pipeline,
             status=AutoresearchTrainingRun.Status.RUNNING,
@@ -1580,6 +1755,10 @@ def record_iteration(
         if "parent_suggestion" in fields:
             parent_suggestion = _parent_suggestion_row(team_id, training_run, fields["parent_suggestion"])
             defaults["parent_suggestion"] = parent_suggestion
+        if "baseline_of_model" in fields:
+            defaults["baseline_of_model"] = _baseline_champion_row(
+                team_id, training_run, fields["baseline_of_model"], iteration_number=iteration_number
+            )
 
         iteration, _ = AutoresearchIteration.objects.update_or_create(
             team_id=team_id,
@@ -1621,6 +1800,35 @@ def _parent_suggestion_row(
     return suggestion
 
 
+def _baseline_champion_row(
+    team_id: int, training_run: AutoresearchTrainingRun, model_id: Any, *, iteration_number: int
+) -> AutoresearchModel | None:
+    """The champion an iteration refits as the run's baseline. Promotion compares candidates with
+    the baseline's score, so only the current champion qualifies, and only once per run."""
+    if not model_id:
+        return None
+    model_uuid = _as_uuid(model_id)
+    champion = None
+    if model_uuid is not None:
+        champion = (
+            AutoresearchModel.objects.for_team(team_id)
+            .filter(id=model_uuid, pipeline=training_run.pipeline, role=AutoresearchModel.Role.CHAMPION)
+            .first()
+        )
+    if champion is None:
+        raise AutoresearchConflict("baseline_of_model must be the current champion of this pipeline.")
+    other_baseline = (
+        AutoresearchIteration.objects.filter(training_run=training_run, baseline_of_model__isnull=False)
+        .exclude(iteration_number=iteration_number)
+        .first()
+    )
+    if other_baseline is not None:
+        raise AutoresearchConflict(
+            f"Iteration {other_baseline.iteration_number} is already this run's baseline. A run has one baseline."
+        )
+    return champion
+
+
 def complete_run(
     team_id: int,
     training_run_id: str | UUID,
@@ -1634,6 +1842,9 @@ def complete_run(
     reader_summary: str | None = None,
     headline: str | None = None,
     next_steps: list[str] | None = None,
+    verdict: str | None = None,
+    verdict_reason: str | None = None,
+    verdict_next_run_in_days: int | None = None,
 ) -> TrainingRun:
     """Finalize a run. Promotion is server-side, so an agent cannot set the champion."""
     # Promotion imports the inference sandbox, and with it pandas and pyarrow; the router imports
@@ -1657,6 +1868,9 @@ def complete_run(
             reader_summary=reader_summary or None,
             headline=headline or None,
             next_steps=next_steps or None,
+            verdict=verdict or None,
+            verdict_reason=verdict_reason or None,
+            verdict_next_run_in_days=verdict_next_run_in_days,
         )
     except PromotionError as exc:
         raise AutoresearchConflict(str(exc)) from exc
@@ -1666,6 +1880,23 @@ def complete_run(
         # its no-op and the run is failed, not completed.
         raise AutoresearchConflict("Training run failed before it could be completed.")
     return _training_run_to_contract(training_run)
+
+
+def stop_training_run(
+    team_id: int, training_run_id: str | UUID, *, pipeline_id: str | UUID | None = None, user_id: int | None = None
+) -> TrainingRun:
+    """Stop an open run: fail it so nothing is promoted, then cancel its sandbox.
+
+    A pipeline whose first run this was goes back to draft, so its definition can change again.
+    Raises ``AutoresearchConflict`` when the run already finished.
+    """
+    # The stop path imports the ingestion safety net, and with it pandas and pyarrow.
+    from ..training.stop import stop_training_run as stop_run  # noqa: PLC0415
+
+    training_run = _training_run_row(team_id, training_run_id, pipeline_id=pipeline_id, with_iterations=False)
+    if not stop_run(training_run, user_id=user_id):
+        raise AutoresearchConflict("The training run already finished.")
+    return _training_run_to_contract(_training_run_row(team_id, training_run.pk))
 
 
 def training_run_history(team_id: int, pipeline_id: str | UUID, *, limit: int = 5) -> TrainingRunHistory:
@@ -1705,6 +1936,9 @@ def training_run_history(team_id: int, pipeline_id: str | UUID, *, limit: int = 
                 iteration_count=run.iteration_count,
                 completed_at=run.completed_at,
                 summary=run.summary or None,
+                verdict=run.verdict,
+                verdict_reason=run.verdict_reason,
+                verdict_next_run_in_days=run.verdict_next_run_in_days,
                 iterations=[_iteration_trail_entry(i) for i in run.iterations.all()],
             )
             for run in runs
@@ -1993,12 +2227,9 @@ def delete_artifact(
 # ── Suggestions ────────────────────────────────────────────────────────────
 
 
-def list_suggestions(
-    team_id: int, *, pipeline_id: str | UUID | None, offset: int, limit: int
-) -> tuple[list[Suggestion], int]:
+def list_suggestions(team_id: int, *, pipeline_id: str | UUID | None, page: PageRequest) -> Page[Suggestion]:
     qs = _suggestion_rows(team_id, pipeline_id=pipeline_id).order_by("-created_at")
-    count = qs.count()
-    return [_suggestion_to_contract(row) for row in qs[offset : offset + limit]], count
+    return select_page(qs, page).map(_suggestion_to_contract)
 
 
 def _suggestion_rows(team_id: int, *, pipeline_id: str | UUID | None) -> Any:
@@ -2033,8 +2264,16 @@ def get_suggestion(
 
 
 def create_suggestion(
-    team_id: int, pipeline_id: str | UUID, *, prompt: str, priority: str, created_by: Any
+    team_id: int,
+    pipeline_id: str | UUID,
+    *,
+    prompt: str,
+    priority: str,
+    created_by: Any,
+    from_training_agent: bool = False,
 ) -> Suggestion:
+    """Queue a suggestion for the next run. One the training agent writes is an agent suggestion, so
+    it never counts as a person's request, which ends a pipeline's refresh mode."""
     pipeline = _pipeline_row(team_id, pipeline_id)
     if pipeline.status == AutoresearchPipeline.Status.ARCHIVED:
         raise AutoresearchConflict("Cannot submit suggestions to an archived pipeline.")
@@ -2043,7 +2282,7 @@ def create_suggestion(
         created_by=created_by,
         prompt=prompt,
         priority=priority,
-        source=AutoresearchSuggestion.Source.USER,
+        source=AutoresearchSuggestion.Source.AGENT if from_training_agent else AutoresearchSuggestion.Source.USER,
     )
     return _suggestion_to_contract(row)
 
@@ -2129,17 +2368,24 @@ PIPELINE_STATUS_CHOICES = AutoresearchPipeline.Status.choices
 TEMPLATE_KEY_CHOICES = _TemplateKey.choices
 # A plain list, not choices: the serializer explains why `code` is not an enum.
 VALIDATION_WARNING_CODES = [code.value for code in _ValidationWarningCode]
+VALIDATION_ERROR_CODE_CHOICES = _AutoresearchValidationErrorCode.choices
 MODEL_ROLE_CHOICES = AutoresearchModel.Role.choices
 TRAINING_RUN_STATUS_CHOICES = AutoresearchTrainingRun.Status.choices
 KICKOFF_REASON_CHOICES = AutoresearchTrainingRun.KickoffReason.choices
+TRAINING_RUN_VERDICT_CHOICES = AutoresearchTrainingRun.Verdict.choices
 RESEARCH_INTERVAL_DAYS_CHOICES = list(_RESEARCH_INTERVAL_DAYS_CHOICES)
 TRAINING_PHASE_CHOICES = [("explore", "Explore"), ("maintain", "Maintain")]
+RESEARCH_MODE_CHOICES = AutoresearchPipeline.ResearchMode.choices
+RESEARCH_MODE_SOURCE_CHOICES = AutoresearchPipeline.ResearchModeSource.choices
+# Only a verdict backed by the backend's evidence sets this mode, so a person cannot.
+RESEARCH_MODE_NOT_SETTABLE_BY_PERSON = AutoresearchPipeline.ResearchMode.WAITING_FOR_OUTCOMES
 ITERATION_STATUS_CHOICES = AutoresearchIteration.Status.choices
 SUGGESTION_PRIORITY_CHOICES = AutoresearchSuggestion.Priority.choices
 SUGGESTION_STATUS_CHOICES = AutoresearchSuggestion.Status.choices
 SUGGESTION_SOURCE_CHOICES = AutoresearchSuggestion.Source.choices
 RUN_TYPE_CHOICES = AutoresearchRun.RunType.choices
 BASE_RATE_SOURCE_CHOICES = BaseRateSource.choices
+LIMIT_SOURCE_CHOICES = LimitSource.choices
 RUN_STATUS_CHOICES = AutoresearchRun.Status.choices
 FEATURE_DIRECTION_CHOICES = _FeatureDirection.choices
 MAX_TOP_FEATURES = _MAX_TOP_FEATURES

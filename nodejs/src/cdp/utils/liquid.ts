@@ -1,7 +1,20 @@
-import { Context, Emitter, Liquid, Tag, TagToken, Template, TopLevelToken } from 'liquidjs'
+import {
+    Context,
+    Emitter,
+    Liquid,
+    QuotedToken,
+    Tag,
+    TagToken,
+    Template,
+    TokenKind,
+    Tokenizer,
+    TopLevelToken,
+    evalQuotedToken,
+} from 'liquidjs'
 
 import { rowScopedTriggerTypeForEvent } from '../schema/hogflow'
 import { HogFunctionInvocationGlobalsWithInputs } from '../types'
+import { deadlineRemainingMs, throwIfDeadlinePassed } from './deadline'
 
 // Rendering is synchronous on shared multi-tenant workers, so an unbounded template would
 // stall or OOM the whole process. These budgets make an over-budget template fail only its own invocation.
@@ -14,7 +27,7 @@ const LIQUID_PARSE_LIMIT_CHARS = 5_000_000
 const LIQUID_MEMORY_LIMIT_UNITS = 1_000_000
 // Time and output are budgeted per invocation, not per template, because one invocation renders
 // every string leaf of every liquid input and those leaves would otherwise each get a full budget.
-const LIQUID_RENDER_LIMIT_MS = 500
+export const LIQUID_RENDER_LIMIT_MS = 500
 const LIQUID_OUTPUT_LIMIT_CHARS = 10_000_000
 
 const LIQUID_TAG_CLOSERS: Record<string, string> = { '{': '}}', '%': '%}' }
@@ -24,12 +37,56 @@ const LIQUID_TAG_CLOSERS: Record<string, string> = { '{': '}}', '%': '%}' }
 // with a throwing filter rather than unregistered, because an unknown filter silently acts as identity.
 const LIQUID_UNBOUNDED_FILTERS = ['where_exp', 'find_exp', 'find_index_exp', 'reject_exp', 'group_by_exp']
 
+export const EMAIL_BODY_TAG_LIMIT = 10_000
+const LIQUID_TAG_CONTENT_LIMIT_CHARS = 200_000
+
+const LIQUID_BLOCK_OPENER = /-?[\s\u180E]*liquid/y
+
+const countStatementLines = (body: string): number => {
+    let count = 0
+    for (const line of body.split('\n')) {
+        if (line.trim() !== '') {
+            count++
+        }
+    }
+    return count
+}
+
+export const countLiquidTags = (template: string): number => {
+    const parsed = decodeLiquidTags(template)
+    let count = 0
+    let statementsCountedUntil = 0
+    for (let at = parsed.indexOf('{'); at !== -1; at = parsed.indexOf('{', at + 1)) {
+        const next = parsed[at + 1]
+        if (next !== '{' && next !== '%') {
+            continue
+        }
+        count++
+        at++
+        LIQUID_BLOCK_OPENER.lastIndex = at + 1
+        if (next === '%' && at >= statementsCountedUntil && LIQUID_BLOCK_OPENER.test(parsed)) {
+            const end = parsed.indexOf('%}', LIQUID_BLOCK_OPENER.lastIndex)
+            statementsCountedUntil = end === -1 ? parsed.length : end
+            count += countStatementLines(parsed.slice(LIQUID_BLOCK_OPENER.lastIndex, statementsCountedUntil))
+        }
+    }
+    return count
+}
+
 export class LiquidRenderBudget {
     private usedMs = 0
     private outputChars = 0
 
+    constructor(private readonly deadline?: AbortSignal) {}
+
     remainingMs(): number {
-        return Math.max(0, LIQUID_RENDER_LIMIT_MS - this.usedMs)
+        const ownMs = Math.max(0, LIQUID_RENDER_LIMIT_MS - this.usedMs)
+        const deadlineMs = deadlineRemainingMs(this.deadline)
+        return deadlineMs === undefined ? ownMs : Math.min(ownMs, Math.ceil(deadlineMs) + 1)
+    }
+
+    throwIfDeadlinePassed(): void {
+        throwIfDeadlinePassed(this.deadline)
     }
 
     useTime(ms: number): void {
@@ -53,11 +110,46 @@ const decodeEntities = (tag: string): string => {
         .replace(/&amp;/g, '&') // NOTE: This should always be last
 }
 
+// The email editor saves every space in a link URL as %20, including the spaces inside a tag, so
+// `{{ name | url_encode }}` arrives as `{{%20name%20|%20url_encode%20}}`. A quoted string keeps its %20,
+// because there it is part of the value and a link needs it encoded.
+const decodeEncodedSpaces = (tag: string): string => {
+    if (!tag.includes('%20')) {
+        return tag
+    }
+    let out = ''
+    let quote = ''
+    let escaped = false
+    for (let i = 0; i < tag.length; i++) {
+        const char = tag[i]
+        if (quote) {
+            if (escaped) {
+                escaped = false
+            } else if (char === '\\') {
+                escaped = true
+            } else if (char === quote) {
+                quote = ''
+            }
+        } else if (char === '"' || char === "'") {
+            quote = char
+        } else if (tag.startsWith('%20', i)) {
+            out += ' '
+            i += 2
+            continue
+        }
+        out += char
+    }
+    return out
+}
+
 // TRICKY: Unlayer replaces all liquid's elements like > for example with &gt;
 // We need to decode these but _only_ for the liquid elements i.e. content within {{ }} or {% %}
 // This is a single forward pass: a regex with a lazy `.*?` rescans to the end of the line for every
 // unmatched opener, which is quadratic on tenant-controlled input.
 const decodeLiquidTags = (template: string): string => {
+    if (!template.includes('&') && !template.includes('%20')) {
+        return template
+    }
     let out = ''
     let cursor = 0
     const exhausted = new Set<string>()
@@ -77,7 +169,7 @@ const decodeLiquidTags = (template: string): string => {
             cursor = open + 1
             continue
         }
-        out += template.slice(cursor, open) + decodeEntities(template.slice(open, close + 2))
+        out += template.slice(cursor, open) + decodeEncodedSpaces(decodeEntities(template.slice(open, close + 2)))
         cursor = close + 2
     }
 
@@ -239,6 +331,21 @@ export class LiquidRenderer {
         return (this._plainTextLiquid ??= createLiquid(undefined))
     }
 
+    static parseOptions(): Liquid['options'] {
+        return this.liquid.options
+    }
+
+    static parseDecoded(decoded: string): void {
+        this.liquid.parse(decoded)
+    }
+
+    static parse(template: string): void {
+        if (template.length > LIQUID_PARSE_LIMIT_CHARS) {
+            throw new Error(`liquid parse length limit exceeded (${LIQUID_PARSE_LIMIT_CHARS} characters)`)
+        }
+        this.parseDecoded(decodeLiquidTags(template))
+    }
+
     static renderWithHogFunctionGlobals(
         template: string,
         globals: HogFunctionInvocationGlobalsWithInputs,
@@ -274,4 +381,276 @@ export class LiquidRenderer {
             budget.useTime(performance.now() - start)
         }
     }
+}
+
+type LeafPath = { parent: LeafPath | null; key: string | number }
+
+const PLAIN_KEY = /^[A-Za-z_$][\w$]*$/
+
+const formatLeafPath = (node: LeafPath | null): string => {
+    const segments: string[] = []
+    for (let current = node; current; current = current.parent) {
+        const { parent, key } = current
+        if (typeof key === 'number') {
+            segments.push(`[${key}]`)
+        } else if (!PLAIN_KEY.test(key)) {
+            segments.push(`['${key.replace(/['\\]/g, '\\$&')}']`)
+        } else {
+            segments.push(parent ? `.${key}` : key)
+        }
+    }
+    return segments.reverse().join('')
+}
+
+const PARTIAL_FILE_TAGS = new Set(['include', 'render', 'layout'])
+
+const findOutputTagEnd = (decoded: string, start: number, openLength: number): number => {
+    let p = start + openLength
+    const n = decoded.length
+    while (p < n) {
+        const ch = decoded[p]
+        if (ch === '"' || ch === "'") {
+            const quote = ch
+            p++
+            let escaped = false
+            while (p < n) {
+                const c = decoded[p++]
+                if (c === quote && !escaped) {
+                    break
+                }
+                if (escaped) {
+                    escaped = false
+                } else if (c === '\\') {
+                    escaped = true
+                }
+            }
+            continue
+        }
+        p++
+        if (decoded[p - 2] === '}' && decoded[p - 1] === '}') {
+            return p
+        }
+    }
+    return -1
+}
+
+export class LiquidCheckBudgetExceeded extends Error {}
+
+export class LiquidCheckBudget {
+    private chars = LIQUID_PARSE_LIMIT_CHARS
+    private nodes = 100_000
+    private tags = EMAIL_BODY_TAG_LIMIT
+    private tagChars = LIQUID_TAG_CONTENT_LIMIT_CHARS
+
+    charge(value: unknown): void {
+        this.nodes -= 1
+        if (typeof value === 'string' && value.length <= LIQUID_PARSE_LIMIT_CHARS) {
+            this.chars -= value.length
+        }
+        if (this.nodes < 0 || this.chars < 0) {
+            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+        }
+    }
+
+    private chargeFailedTag(): void {
+        this.tags -= 1
+        if (this.tags < 0) {
+            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+        }
+    }
+
+    private enqueuePartialFile(tagToken: TagToken, pendingTemplates: string[]): void {
+        const file = tagToken.tokenizer.readValue()
+        if (!file || file.kind !== TokenKind.Quoted) {
+            return
+        }
+        const partialTemplate = evalQuotedToken(file as QuotedToken)
+        this.tagChars -= partialTemplate.length
+        if (this.tagChars < 0) {
+            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+        }
+        pendingTemplates.push(partialTemplate)
+    }
+
+    private chargeLiquidBlock(initialToken: TagToken, options: Liquid['options'], pendingTemplates: string[]): void {
+        const pending: TagToken[] = [initialToken]
+        while (pending.length > 0) {
+            const tokenizer = pending.pop()!.tokenizer
+            let skippedBlock: 'comment' | 'raw' | null = null
+            while (!tokenizer.end()) {
+                let statement
+                try {
+                    statement = tokenizer.readLiquidTagToken(options)
+                } catch (error) {
+                    this.chargeFailedTag()
+                    throw error
+                }
+                if (!statement) {
+                    break
+                }
+                this.tags -= 1
+                if (this.tags < 0) {
+                    throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+                }
+                if (skippedBlock !== null) {
+                    if (statement.name === `end${skippedBlock}`) {
+                        skippedBlock = null
+                    }
+                    continue
+                }
+                if (statement.name === 'comment' || statement.name === 'raw') {
+                    skippedBlock = statement.name
+                } else if (statement.name === 'liquid') {
+                    this.tagChars -= statement.args.length
+                    if (this.tagChars < 0) {
+                        throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+                    }
+                    pending.push(statement)
+                } else if (PARTIAL_FILE_TAGS.has(statement.name)) {
+                    this.enqueuePartialFile(statement, pendingTemplates)
+                }
+            }
+        }
+    }
+
+    chargeTags(initialDecoded: string): void {
+        const options = LiquidRenderer.parseOptions()
+        const pendingTemplates: string[] = [initialDecoded]
+        while (pendingTemplates.length > 0) {
+            const decoded = pendingTemplates.pop()!
+            const tokenizer = new Tokenizer(decoded, options.operators)
+            let inComment = false
+            let inRaw = false
+            while (!tokenizer.end()) {
+                if (!inRaw) {
+                    if (decoded.startsWith(options.outputDelimiterLeft, tokenizer.p)) {
+                        const outputEnd = findOutputTagEnd(decoded, tokenizer.p, options.outputDelimiterLeft.length)
+                        if (outputEnd === -1) {
+                            this.chargeFailedTag()
+                            throw tokenizer.error(`output ${tokenizer.snapshot(tokenizer.p)} not closed`, tokenizer.p)
+                        }
+                        if (outputEnd - tokenizer.p > this.tagChars) {
+                            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+                        }
+                    } else if (decoded.startsWith(options.tagDelimiterLeft, tokenizer.p)) {
+                        const tagClose = decoded.indexOf(options.tagDelimiterRight, tokenizer.p + 1)
+                        if (
+                            tagClose !== -1 &&
+                            tagClose + options.tagDelimiterRight.length - tokenizer.p > this.tagChars
+                        ) {
+                            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+                        }
+                    }
+                }
+                let token
+                try {
+                    token = tokenizer.readTopLevelToken(options)
+                } catch (error) {
+                    this.chargeFailedTag()
+                    throw error
+                }
+                if (token.kind === TokenKind.HTML) {
+                    continue
+                }
+                this.tags -= 1
+                this.tagChars -= token.end - token.begin
+                if (this.tags < 0 || this.tagChars < 0) {
+                    throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+                }
+                if (token.kind === TokenKind.Tag) {
+                    const tagToken = token as TagToken
+                    if (tagToken.name === 'raw') {
+                        inRaw = true
+                    } else if (tagToken.name === 'endraw') {
+                        inRaw = false
+                    } else if (tagToken.name === 'comment') {
+                        inComment = true
+                    } else if (tagToken.name === 'endcomment') {
+                        inComment = false
+                    } else if (!inComment) {
+                        if (tagToken.name === 'liquid') {
+                            this.chargeLiquidBlock(tagToken, options, pendingTemplates)
+                        } else if (PARTIAL_FILE_TAGS.has(tagToken.name)) {
+                            this.enqueuePartialFile(tagToken, pendingTemplates)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+type WalkFrame =
+    | { kind: 'array'; value: readonly unknown[]; index: number; path: LeafPath | null }
+    | { kind: 'object'; value: Record<string, unknown>; keys: Generator<string>; path: LeafPath | null }
+
+function* ownKeys(record: Record<string, unknown>): Generator<string> {
+    for (const key in record) {
+        if (Object.hasOwn(record, key)) {
+            yield key
+        }
+    }
+}
+
+const formatTemplateError = (path: LeafPath | null, message: string): string =>
+    path ? `Liquid template error at "${formatLeafPath(path)}": ${message}` : `Liquid template error: ${message}`
+
+export const findLiquidTemplateError = (
+    root: unknown,
+    budget: LiquidCheckBudget = new LiquidCheckBudget()
+): string | undefined => {
+    const frames: WalkFrame[] = []
+
+    const visit = (value: unknown, path: LeafPath | null): string | undefined => {
+        budget.charge(value)
+        if (typeof value === 'string') {
+            if (value.length > LIQUID_PARSE_LIMIT_CHARS) {
+                return formatTemplateError(
+                    path,
+                    `liquid parse length limit exceeded (${LIQUID_PARSE_LIMIT_CHARS} characters)`
+                )
+            }
+            const decoded = decodeLiquidTags(value)
+            try {
+                budget.chargeTags(decoded)
+                LiquidRenderer.parseDecoded(decoded)
+            } catch (error) {
+                if (error instanceof LiquidCheckBudgetExceeded) {
+                    throw error
+                }
+                const message = error instanceof Error ? error.message : String(error)
+                return formatTemplateError(path, message)
+            }
+            return undefined
+        }
+        if (Array.isArray(value)) {
+            frames.push({ kind: 'array', value, index: 0, path })
+        } else if (value !== null && typeof value === 'object') {
+            const record = value as Record<string, unknown>
+            frames.push({ kind: 'object', value: record, keys: ownKeys(record), path })
+        }
+        return undefined
+    }
+
+    let error = visit(root, null)
+    while (!error && frames.length > 0) {
+        const frame = frames[frames.length - 1]
+        if (frame.kind === 'array') {
+            if (frame.index >= frame.value.length) {
+                frames.pop()
+                continue
+            }
+            const index = frame.index++
+            error = visit(frame.value[index], { parent: frame.path, key: index })
+        } else {
+            const next = frame.keys.next()
+            if (next.done) {
+                frames.pop()
+                continue
+            }
+            const key = next.value
+            error = visit(frame.value[key], { parent: frame.path, key })
+        }
+    }
+    return error
 }

@@ -13,6 +13,7 @@
 /// The rate limiter is designed to match the behavior of Python's DecideRateThrottle class,
 /// which uses the token-bucket library for the /decide endpoint.
 use crate::api::rate_parser::parse_rate_string;
+use crate::utils::token_log::redact_token;
 use governor::{
     clock, middleware::NoOpMiddleware, state::keyed::DefaultKeyedStateStore, Quota, RateLimiter,
 };
@@ -266,14 +267,6 @@ where
 /// Reuses the config-level constant to keep both checks in sync.
 const MAX_CUSTOM_RATE_OVERRIDES: usize = crate::config::MAX_FLAGS_RATE_LIMIT_OVERRIDES;
 
-/// Redacts a token for safe logging, showing only a prefix and suffix.
-fn redact_token(token: &str) -> String {
-    match (token.get(..4), token.get(token.len().saturating_sub(4)..)) {
-        (Some(prefix), Some(suffix)) if token.len() > 8 => format!("{prefix}…{suffix}"),
-        _ => "***".to_string(),
-    }
-}
-
 /// Token bucket rate limiter for feature flag requests.
 ///
 /// Uses the governor crate to implement a per-key (token) rate limiter.
@@ -379,14 +372,14 @@ where
                     let limiter = Arc::new(RateLimiter::dashmap_with_clock(quota, &clock));
                     custom_map.insert(token.clone(), limiter);
                     tracing::info!(
-                        token = %redact_token(token),
+                        token_hint = %redact_token(token),
                         rate = %rate_string,
                         "Configured custom flags rate limit for token"
                     );
                 }
                 Err(e) => {
                     tracing::warn!(
-                        token = %redact_token(token),
+                        token_hint = %redact_token(token),
                         rate = %rate_string,
                         error = %e,
                         "Invalid rate string for token, ignoring custom rate"
@@ -724,14 +717,6 @@ mod tests {
         let result = FlagsRateLimiter::new(true, 10.0, None, 500, false, custom_rates);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("Too many"));
-    }
-
-    #[test]
-    fn test_redact_token() {
-        assert_eq!(redact_token("short"), "***");
-        assert_eq!(redact_token("phc_abcdefghijklmnop"), "phc_…mnop");
-        assert_eq!(redact_token("12345678"), "***");
-        assert_eq!(redact_token("123456789"), "1234…6789");
     }
 }
 

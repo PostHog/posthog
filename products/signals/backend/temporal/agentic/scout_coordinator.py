@@ -4,6 +4,7 @@ import json
 import asyncio
 import hashlib
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
@@ -11,7 +12,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Case, Count, DateTimeField, Max, PositiveSmallIntegerField, Q, Value, When
+from django.db.models import Case, Count, DateTimeField, Max, PositiveSmallIntegerField, Q, QuerySet, Value, When
 from django.utils import timezone
 
 import structlog
@@ -19,7 +20,7 @@ import posthoganalytics
 from croniter import CroniterError, croniter
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
-from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.exceptions import ActivityError, WorkflowAlreadyStartedError
 
 from posthog.dataclasses import frozen
 from posthog.models import Team
@@ -50,6 +51,7 @@ from products.signals.backend.scout_harness.config_registry import (
 from products.signals.backend.scout_harness.lazy_seed import (
     canonical_config_tags_for,
     canonical_display_name_for,
+    canonical_precheck_query_for,
     canonical_skill_names,
     discover_canonical_skills,
     sync_canonical_skills,
@@ -65,6 +67,8 @@ from products.signals.backend.scout_harness.limits import (
     DUE_GRACE_SECONDS,
     dispatch_ticks_per_interval,
 )
+from products.signals.backend.scout_harness.run_gates import organization_can_run_tasks
+from products.signals.backend.scout_harness.spend_limits import has_spend_limit, over_spend_limit_config_ids
 
 # Per-team cap resolution + the flag-payload read live in the temporalio-free `team_limits` module
 # so the HTTP metadata surface can share them. Imported by name so the planning code below calls
@@ -77,7 +81,6 @@ from products.signals.backend.scout_harness.team_limits import (
     Enrollment,
     _canonicalize_team_config_keys,
     _default_team_config,
-    _parse_background,
     _parse_enrollment,
     _read_flag_payload,
     _resolve_child_start_delay,
@@ -90,8 +93,19 @@ from products.signals.backend.scout_harness.team_limits import (
     _runs_today_by_team,
     _team_configs,
     background_sample_bucket,
+    parse_background_lanes,
     resolve_max_enabled_scouts,
+    withheld_release_arms,
 )
+from products.signals.backend.scout_harness.withheld_release_exposure import (
+    WithheldReleaseExposure,
+    capture_withheld_release_exposures,
+)
+from products.signals.backend.scout_harness.workflow_runs import (
+    drain_pending_workflow_triggers,
+    pending_trigger_lanes_for_scheduled_runs,
+)
+from products.signals.backend.scout_harness.workflow_trigger_queue import PendingTriggerLane
 from products.signals.backend.temporal.agentic.scout_scheduler import RunSignalsScoutInput, RunSignalsScoutWorkflow
 from products.signals.backend.temporal.metrics import (
     COORDINATOR_DISPATCH_DEDUPED,
@@ -114,7 +128,7 @@ MAX_RUNS_PER_TICK = 1000
 # size lanes off the cadence dispatch actually produces; it is imported above.
 TICK_SECONDS = COORDINATOR_INTERVAL_MINUTES * 60
 
-# One event per region per tick that runs the background lane, to chart its backlog and time to first run.
+# One event per region per tick and lane, to chart each lane's backlog and time to first run.
 BACKGROUND_TICK_EVENT = "signals_scout_background_tick"
 # One event per region per tick, and one per project with due runs that tick. Each carries the limits
 # the flag payload resolved next to the usage, so a chart never needs its own copy of the limits.
@@ -136,6 +150,9 @@ class PlannedRun:
     skill_name: str
     # How long the child sleeps before it starts work. See `_start_delay_seconds`.
     start_delay_seconds: int = 0
+    # Queued workflow fires this scheduled run takes when it starts. Only ids, so the tick's payload
+    # stays small however many lanes have fires waiting.
+    pending_trigger_ids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -177,6 +194,21 @@ class CoordinatorWorkflowOutput:
     planned_count: int
     started_count: int
     skipped_count: int
+
+
+@frozen
+class DrainPendingTriggersInput:
+    """The lanes this tick dispatches on schedule. Their queued fires ride on that run instead."""
+
+    scheduled_runs: list[PlannedRun]
+
+
+@frozen
+class DrainPendingTriggersOutput:
+    lanes: int = 0
+    dispatched: int = 0
+    deferred: int = 0
+    dropped: int = 0
 
 
 @frozen
@@ -235,7 +267,7 @@ async def fetch_enabled_signals_scout_runs_activity(
         # configs are derived from the same snapshot so they can't disagree across two reads.
         payload = await asyncio.to_thread(_read_flag_payload)
         enrollment = _parse_enrollment(payload)
-        background = _parse_background(payload)
+        background_lanes = parse_background_lanes(payload)
         team_configs = _team_configs(payload)
         default_team_config = _default_team_config(payload)
         # The global per-tick ceiling is flag-tunable (no deploy): resolve it here off the same
@@ -253,13 +285,40 @@ async def fetch_enabled_signals_scout_runs_activity(
             team_configs,
             default_team_config,
             global_max_runs_per_tick,
-            background,
+            background_lanes,
             start_delay_spread_seconds=smear_seconds if child_start_delay else 0,
         )
     logger.info("signals_scout coordinator: planned runs", count=len(planned))
     increment_coordinator_tick(len(planned))
     return FetchEnabledRunsOutput(
         planned_runs=planned, dispatch_smear_seconds=smear_seconds, child_start_delay=child_start_delay
+    )
+
+
+@activity.defn
+async def drain_pending_workflow_triggers_activity(input: DrainPendingTriggersInput) -> DrainPendingTriggersOutput:
+    """Start one workflow-triggered run for each lane whose queued fires can run now.
+
+    Never raises: a failed drain leaves every fire queued for the next tick, and must not fail the
+    tick's scheduled dispatch.
+    """
+    excluded = {(run.team_id, run.skill_name) for run in input.scheduled_runs}
+    try:
+        async with Heartbeater():
+            summary = await database_sync_to_async(drain_pending_workflow_triggers, thread_sensitive=False)(excluded)
+    except Exception:
+        logger.exception("signals_scout coordinator: draining pending workflow triggers failed")
+        return DrainPendingTriggersOutput()
+    if summary.lanes:
+        logger.info(
+            "signals_scout coordinator: drained pending workflow triggers",
+            lanes=summary.lanes,
+            dispatched=summary.dispatched,
+            deferred=summary.deferred,
+            dropped=summary.dropped,
+        )
+    return DrainPendingTriggersOutput(
+        lanes=summary.lanes, dispatched=summary.dispatched, deferred=summary.deferred, dropped=summary.dropped
     )
 
 
@@ -282,12 +341,12 @@ async def stamp_dispatched_signals_scout_runs_activity(
         # `database_sync_to_async`'s pool is sized for DB-bound work.
         payload = await asyncio.to_thread(_read_flag_payload)
         slot_aligned = _resolve_slot_aligned_dispatch(payload)
-        background = _parse_background(payload)
+        backoffs = {lane.skill_name: lane.backoff for lane in parse_background_lanes(payload) or () if lane.backoff}
         await database_sync_to_async(_stamp_dispatched_runs, thread_sensitive=False)(
             stamp_input.dispatched_runs,
             slot_aligned=slot_aligned,
             dispatched_at=stamp_input.dispatched_at,
-            backoff=background.backoff if background is not None else None,
+            backoffs=backoffs,
         )
     # Counted here rather than in the workflow so a replay cannot double-count it, and after the
     # stamp so a retried attempt counts the batch once.
@@ -370,7 +429,7 @@ def _stamp_dispatched_runs(
     *,
     slot_aligned: bool = True,
     dispatched_at: datetime | None = None,
-    backoff: BackgroundBackoff | None = None,
+    backoffs: Mapping[str, BackgroundBackoff] | None = None,
 ) -> None:
     """Sync bulk stamp. `.update()` bypasses save(), so this per-tick write never hits the
     activity log.
@@ -396,8 +455,8 @@ def _stamp_dispatched_runs(
       slot on a new period can sit up to that whole period back, which would dispatch it early and
       undo the backoff. The tick start is already on the grid, so nothing drifts.
 
-    With `backoff` set, this also moves the backoff level of each dispatched background config (see
-    `_next_backoff_levels`).
+    `backoffs` maps a lane skill to its backoff. This also moves the backoff level of each dispatched
+    background config whose lane has one (see `_next_backoff_levels`).
     """
     if not dispatched_runs:
         return
@@ -416,9 +475,10 @@ def _stamp_dispatched_runs(
             "managed_by",
             "background_backoff_level",
             "last_run_at",
+            "skill_name",
         )
     )
-    levels = _next_backoff_levels(rows, backoff, now) if backoff is not None else {}
+    levels = _next_backoff_levels(rows, backoffs, now) if backoffs else {}
     # The level and `last_run_at` commit together. After a partial write, the retried stamp would
     # read the old `last_run_at` and raise the level a second time.
     with transaction.atomic():
@@ -452,26 +512,29 @@ def _stamp_dispatched_runs(
         )
 
 
-def _next_backoff_levels(rows: list[tuple], backoff: BackgroundBackoff, now: datetime) -> dict[UUID, int]:
-    """The backoff level to store for each enabled rolling-interval background config in `rows`.
+def _next_backoff_levels(
+    rows: list[tuple], backoffs: Mapping[str, BackgroundBackoff], now: datetime
+) -> dict[UUID, int]:
+    """The backoff level to store for each enabled rolling-interval background config in `rows` whose lane backs off.
 
     A config that a member engaged with since its previous run goes back to level 0. A config with a
     previous run and no engagement goes up one level. The first run of a config keeps level 0,
     because no earlier run exists for anyone to ignore. A previous dispatch that the child skipped
     (quota, daily report limit, an active run) left no output to ignore, so it keeps the level.
     """
-    previous_runs: dict[UUID, tuple[int, int, int | None, datetime]] = {
-        pk: (team_id, interval_minutes, level, last_run_at)
-        for pk, team_id, enabled, cron_schedule, interval_minutes, managed_by, level, last_run_at in rows
+    previous_runs: dict[UUID, tuple[int, int, int | None, datetime, BackgroundBackoff]] = {
+        pk: (team_id, interval_minutes, level, last_run_at, backoffs[skill_name])
+        for pk, team_id, enabled, cron_schedule, interval_minutes, managed_by, level, last_run_at, skill_name in rows
         if enabled
         and not cron_schedule
         and managed_by == SignalScoutConfig.ManagedBy.BACKGROUND
         and last_run_at is not None
+        and skill_name in backoffs
     }
-    engaged = _engaged_team_ids({team_id: since for team_id, _, _, since in previous_runs.values()})
-    ran = _configs_with_run_between({pk: since for pk, (_, _, _, since) in previous_runs.items()}, now)
+    engaged = _engaged_team_ids({team_id: since for team_id, _, _, since, _ in previous_runs.values()})
+    ran = _configs_with_run_between({pk: since for pk, (_, _, _, since, _) in previous_runs.items()}, now)
     levels: dict[UUID, int] = {}
-    for pk, (team_id, interval_minutes, level, _) in previous_runs.items():
+    for pk, (team_id, interval_minutes, level, _, backoff) in previous_runs.items():
         if team_id in engaged:
             levels[pk] = 0
         elif pk in ran:
@@ -558,22 +621,31 @@ class _BackgroundDueRun:
     due_age_s: float
 
 
+@dataclass(frozen=True)
+class _BackgroundLaneTick:
+    lane: BackgroundEnrollment
+    due: list[_BackgroundDueRun]
+    runs_last_24h: int | None
+
+
 def _collect_planned_runs(
     enrollment: Enrollment,
     team_configs: dict[int, dict] | None = None,
     default_team_config: dict | None = None,
     max_runs_per_tick: int | None = None,
-    background: BackgroundEnrollment | None = None,
+    background_lanes: Sequence[BackgroundEnrollment] | None = None,
     start_delay_spread_seconds: int = 0,
 ) -> list[PlannedRun]:
     """Sync DB scan. Runs in a worker thread via Django's per-thread connection mgmt.
 
     Takes the parsed enrollment (explicit allowlist + the `"*"` wildcard), the optional per-team
     config overrides, the fleet-wide default config, the resolved global per-tick ceiling, and the
-    parsed `background` block — so the flag reads all stay off this DB pool.
+    parsed background lanes — so the flag reads all stay off this DB pool. `None` lanes (no lane
+    key, or a malformed list) leave every background config as it is.
 
     Background configs are dispatched only through `_collect_background_runs`, never through the
-    participating-team loop, so the consent check and the background kill switch gate every one.
+    participating-team loop, so the consent and organization checks and each lane's kill switch
+    gate every one.
 
     `start_delay_spread_seconds` is the window the start delays of the planned runs spread across.
     0 gives every run no delay.
@@ -582,27 +654,41 @@ def _collect_planned_runs(
     team_configs = _canonicalize_team_config_keys(team_configs or {})
     default_team_config = default_team_config or {}
     due: list[_DueRun] = []
-    background_team_ids: set[int] = set()
-    if background is not None:
-        skipped_team_ids = _canonicalize_team_ids(enrollment.skip)
-        background_team_ids = _canonicalize_team_ids(set(background.team_ids)) - skipped_team_ids
+    lane_team_ids: dict[str, set[int]] = {}
+    if background_lanes is not None:
         try:
-            # A hand-picked team keeps no band, so `team_ids` stays an override that bands never change.
-            band_by_team = {
-                team_id: band
-                for team_id, band in _sampled_band_teams(background).items()
-                if team_id not in background_team_ids and team_id not in skipped_team_ids
-            }
-            background_team_ids |= band_by_team.keys()
-            _reconcile_background_configs(
-                background, background_team_ids, band_by_team, team_configs, default_team_config
-            )
+            _pause_removed_lane_configs({lane.skill_name for lane in background_lanes})
         except Exception:
-            logger.exception("signals_scout coordinator: background reconcile failed; continuing")
+            logger.exception("signals_scout coordinator: removed background lane pause failed; continuing")
+        skipped_team_ids = _canonicalize_team_ids(enrollment.skip)
+        for lane in background_lanes:
+            listed_team_ids = _canonicalize_team_ids(set(lane.team_ids)) - skipped_team_ids
+            try:
+                # A hand-picked team keeps no band, so `team_ids` stays an override that bands never change.
+                band_by_team = {
+                    team_id: band
+                    for team_id, band in _sampled_band_teams(lane).items()
+                    if team_id not in listed_team_ids and team_id not in skipped_team_ids
+                }
+                listed_team_ids |= band_by_team.keys()
+                _reconcile_background_configs(lane, listed_team_ids, band_by_team, team_configs, default_team_config)
+            except Exception:
+                logger.exception(
+                    "signals_scout coordinator: background reconcile failed; continuing", skill_name=lane.skill_name
+                )
+            lane_team_ids[lane.skill_name] = listed_team_ids
     paused_by_team = _breaker_paused_configs_by_team()
     skipped_without_consent = 0
+    skipped_in_unrunnable_organization = 0
+    # Due configs that carry a spend limit. Read together after the loop, so a tick with no limits
+    # anywhere runs no spend query.
+    spend_limit_candidates: list[SignalScoutConfig] = []
     reconcile_by_team = operational_configs_needing_reconcile() if enrollment.wildcard else {}
+    release_exposures: list[WithheldReleaseExposure] = []
     for team, needs_seed in _participating_teams(enrollment, reconcile_team_ids=set(reconcile_by_team)):
+        if not organization_can_run_tasks(team.organization):
+            skipped_in_unrunnable_organization += 1
+            continue
         # Scouts held back from this team via the `withheld_skills` denylist (resolved most-
         # specific-first from this team's `team_configs` entry, then the fleet `default_team_config`):
         # skip seeding the skill, skip seeding/enabling a config, and skip dispatch.
@@ -642,8 +728,8 @@ def _collect_planned_runs(
                 # on the scout's NEXT RUN for any harness-seeded row the team hasn't forked. What the
                 # per-tick skip drops is only the eager refresh on ticks where nothing dispatches, plus
                 # the `prune=True` tombstoning of disk-deleted canonicals and first-appearance of
-                # brand-new canonical scouts as rows — both rare, and both catch up on the team's next
-                # `sync` (follow-up if needed: a slow fleet-wide prune/seed sweep off the dispatch path).
+                # brand-new canonical scouts as rows. Both catch up on the team's next `sync`, or from
+                # the fleet sweep off the dispatch path (`scout_harness/fleet_sweep.py`).
                 live_skills = live_scout_skill_names(team.id, withheld_skill_names=withheld_for_team)
                 # The one part of the reconcile the wildcard path still runs: an operational scout
                 # that stays off stops the checks and validation that run on it. Only teams with a
@@ -667,12 +753,16 @@ def _collect_planned_runs(
         # Skip enabled configs whose skill was deleted or is no longer the
         # latest version: dispatching them would spawn a child workflow that fails fast in
         # load_skill_for_run on every tick.
+        enabled_skills: set[str] = set()
         for config in SignalScoutConfig.all_teams.filter(
             team_id=team.id, enabled=True, skill_name__in=live_skills
         ).exclude(managed_by=SignalScoutConfig.ManagedBy.BACKGROUND):
+            enabled_skills.add(config.skill_name)
             overdue_s = _overdue_seconds(config, now, team.timezone_info)
             if overdue_s is None:
                 continue
+            if has_spend_limit(config):
+                spend_limit_candidates.append(config)
             due.append(
                 _DueRun(
                     overdue_s,
@@ -682,30 +772,63 @@ def _collect_planned_runs(
                     _config_start_delay_seconds(config, start_delay_spread_seconds),
                 )
             )
-        due.extend(_collect_probe_runs(paused_by_team.get(team.id, []), live_skills, now))
+        paused_configs = paused_by_team.get(team.id, [])
+        spend_limit_candidates.extend(config for config in paused_configs if has_spend_limit(config))
+        due.extend(_collect_probe_runs(paused_configs, live_skills, now))
+        # A project counts in a release experiment only when it runs another scout, so the rule is
+        # the same in both arms: the released scout's own config exists only in the test arm.
+        release_exposures.extend(
+            WithheldReleaseExposure(team=team, arm=arm)
+            for arm in withheld_release_arms(team.id, team_configs, default_team_config)
+            if enabled_skills - {arm.skill_name}
+        )
 
     if skipped_without_consent:
         logger.info(
             "signals_scout coordinator: skipped teams without AI data processing consent",
             team_count=skipped_without_consent,
         )
+    if skipped_in_unrunnable_organization:
+        logger.info(
+            "signals_scout coordinator: skipped teams whose organization is deactivated or pending deletion",
+            team_count=skipped_in_unrunnable_organization,
+        )
+    try:
+        capture_withheld_release_exposures(release_exposures)
+    except Exception:
+        logger.exception("signals_scout coordinator: withheld release exposure capture failed; continuing")
 
-    background_due: list[_BackgroundDueRun] = []
-    runs_last_24h: int | None = None
-    if background is not None and background.enabled:
-        background_due = _collect_background_runs(
-            background,
-            background_team_ids,
+    lane_dues: list[tuple[BackgroundEnrollment, list[_BackgroundDueRun]]] = []
+    for lane in background_lanes or ():
+        if not lane.enabled:
+            continue
+        lane_due, lane_spend_limited = _collect_background_runs(
+            lane,
+            lane_team_ids.get(lane.skill_name, set()),
             team_configs,
             default_team_config,
             now,
             start_delay_spread_seconds=start_delay_spread_seconds,
         )
-        admitted = [d.run for d in background_due]
-        if background.budget is not None and background_due:
-            runs_last_24h = _background_runs_since(background, background_team_ids, now - DAILY_BUDGET_WINDOW)
-            admitted = _apply_background_budget(background_due, background.budget, runs_last_24h)
+        spend_limit_candidates.extend(lane_spend_limited)
+        lane_dues.append((lane, lane_due))
+
+    over_limit, spend_limited = _over_spend_limit(
+        [*due, *(d.run for _, lane_due in lane_dues for d in lane_due)], spend_limit_candidates, now
+    )
+    due = [d for d in due if d.config_pk not in over_limit]
+
+    lane_ticks: list[_BackgroundLaneTick] = []
+    for lane, lane_due in lane_dues:
+        listed_team_ids = lane_team_ids.get(lane.skill_name, set())
+        lane_due = [d for d in lane_due if d.run.config_pk not in over_limit]
+        admitted = [d.run for d in lane_due]
+        runs_last_24h: int | None = None
+        if lane.budget is not None and lane_due:
+            runs_last_24h = _background_runs_since(lane, listed_team_ids, now - DAILY_BUDGET_WINDOW)
+            admitted = _apply_background_budget(lane_due, lane.budget, runs_last_24h)
         due.extend(admitted)
+        lane_ticks.append(_BackgroundLaneTick(lane=lane, due=lane_due, runs_last_24h=runs_last_24h))
 
     selected: list[_DueRun] = []
     runs_today: dict[int, int] = {}
@@ -719,19 +842,66 @@ def _collect_planned_runs(
         }
         runs_today = _runs_today_by_team(capped_team_ids, now - DAILY_BUDGET_WINDOW)
         selected = _allocate_tick_budget(due, team_configs, default_team_config, runs_today, max_runs_per_tick)
-    _capture_capacity_tick(due, selected, team_configs, default_team_config, runs_today, max_runs_per_tick)
-    if background is not None and background.enabled:
-        _capture_background_tick(background_due, selected, background.budget, runs_last_24h)
+    _capture_capacity_tick(
+        due, selected, team_configs, default_team_config, runs_today, max_runs_per_tick, spend_limited
+    )
+    for lane_tick in lane_ticks:
+        _capture_background_tick(lane_tick, selected)
+    pending_lanes = _pending_trigger_lanes_for(selected)
     planned = [
-        PlannedRun(team_id=d.team_id, skill_name=d.skill_name, start_delay_seconds=d.start_delay_s) for d in selected
+        PlannedRun(
+            team_id=d.team_id,
+            skill_name=d.skill_name,
+            start_delay_seconds=d.start_delay_s,
+            pending_trigger_ids=pending_lanes[(d.team_id, d.skill_name)].trigger_ids
+            if (d.team_id, d.skill_name) in pending_lanes
+            else (),
+        )
+        for d in selected
     ]
     # Stable order for predictable child-workflow ids within the tick.
     planned.sort(key=lambda p: (p.team_id, p.skill_name))
     return planned
 
 
+def _over_spend_limit(
+    due: list[_DueRun], candidates: list[SignalScoutConfig], now: datetime
+) -> tuple[set[str], Counter[int]]:
+    """The config pks of the scouts at or over their spend limit, and the due runs they leave out per project.
+
+    The caller drops these runs before any cap counts them, so an over-limit scout does not take a
+    slot from the project's tick or daily budget, or from a background lane's budget.
+    """
+    if not candidates:
+        return set(), Counter()
+    over_limit = {str(pk) for pk in over_spend_limit_config_ids(candidates, now=now)}
+    if not over_limit:
+        return set(), Counter()
+    dropped = Counter(d.team_id for d in due if d.config_pk in over_limit)
+    logger.info(
+        "signals_scout coordinator: skipped scouts at their spend limit",
+        skipped=sum(dropped.values()),
+        project_count=len(dropped),
+    )
+    return over_limit, dropped
+
+
+def _pending_trigger_lanes_for(selected: list[_DueRun]) -> dict[tuple[int, str], PendingTriggerLane]:
+    """The queued workflow fires the scheduled runs this tick may take, so no extra run is spent on them.
+
+    A failure here costs only the attachment: the fires stay queued and drain separately.
+    """
+    if not selected:
+        return {}
+    try:
+        return pending_trigger_lanes_for_scheduled_runs({(d.team_id, d.skill_name) for d in selected})
+    except Exception:
+        logger.exception("signals_scout coordinator: reading pending workflow triggers failed; continuing")
+        return {}
+
+
 def _background_runs_since(background: BackgroundEnrollment, listed_team_ids: set[int], since: datetime) -> int:
-    """Background runs that started since `since` in this region, in one aggregate query.
+    """Background runs of one lane that started since `since` in this region, in one aggregate query.
 
     Counts the bridge rows stamped with the background origin, so a run still counts after a person
     takes its config over. The team and skill filters keep the read on the per-scout run index. A
@@ -766,6 +936,7 @@ def _apply_background_budget(
     if len(ordered) > allowance:
         logger.info(
             "signals_scout coordinator: background budget defers due runs",
+            skill_name=ordered[0].run.skill_name,
             due=len(ordered),
             allowance=allowance,
             runs_last_24h=runs_last_24h,
@@ -774,25 +945,23 @@ def _apply_background_budget(
     return [d.run for d in ordered[:allowance]]
 
 
-def _capture_background_tick(
-    background_due: list[_BackgroundDueRun],
-    selected: list[_DueRun],
-    budget: BackgroundBudget | None,
-    runs_last_24h: int | None,
-) -> None:
-    """Log and capture the backlog of the background lane for this tick.
+def _capture_background_tick(lane_tick: _BackgroundLaneTick, selected: list[_DueRun]) -> None:
+    """Log and capture the backlog of one background lane for this tick.
 
     `dispatched` counts the background runs that also pass the shared tick caps, so `due`,
     `dispatched`, and `deferred` always add up.
     """
     selected_pks = {d.config_pk for d in selected}
+    background_due = lane_tick.due
+    budget = lane_tick.lane.budget
     dispatched = sum(1 for d in background_due if d.run.config_pk in selected_pks)
     properties = {
         "region": settings.CLOUD_DEPLOYMENT,
+        "skill_name": lane_tick.lane.skill_name,
         "due": len(background_due),
         "dispatched": dispatched,
         "deferred": len(background_due) - dispatched,
-        "runs_last_24h": runs_last_24h,
+        "runs_last_24h": lane_tick.runs_last_24h,
         "max_runs_per_day": budget.max_runs_per_day if budget is not None else None,
         "never_run_due": sum(1 for d in background_due if d.never_run),
         "oldest_due_age_s": max((d.due_age_s for d in background_due), default=0.0),
@@ -813,15 +982,24 @@ def _capture_capacity_tick(
     default_team_config: dict,
     runs_today: dict[int, int],
     max_runs_per_tick: int | None,
+    spend_limited: Counter[int] | None = None,
 ) -> None:
-    """Capture the coordinator tick event and one capacity event per project with due runs.
+    """Capture the coordinator tick event and one capacity event per project with due runs, or with
+    runs skipped at a scout spend limit.
 
     Telemetry only: a failure here logs and never fails the tick.
     """
     try:
-        enabled_scouts = _enabled_scouts_by_team({d.team_id for d in due})
+        enabled_scouts = _enabled_scouts_by_team({d.team_id for d in due} | set(spend_limited or ()))
         fleet, projects = _tick_capacity_properties(
-            due, selected, team_configs, default_team_config, runs_today, max_runs_per_tick, enabled_scouts
+            due,
+            selected,
+            team_configs,
+            default_team_config,
+            runs_today,
+            max_runs_per_tick,
+            enabled_scouts,
+            spend_limited,
         )
         for properties in projects:
             posthoganalytics.capture(
@@ -850,20 +1028,25 @@ def _tick_capacity_properties(
     runs_today: dict[int, int],
     max_runs_per_tick: int | None,
     enabled_scouts: dict[int, int],
+    spend_limited: Counter[int] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The coordinator tick properties and the capacity properties of each project with due runs.
 
     `deferred_reason` names the cap that held back a project's due runs. The per-team caps apply
     before the global cap in `_allocate_tick_budget`, so a project trimmed by its own cap reports
     that cap, and a project that lost runs only to the global cap reports `global`.
+
+    `skipped_spend_limit` counts the scouts left off the due list because they reached their spend
+    limit. They are not in `due`, so a project whose every due scout is over its limit still reports.
     """
     global_cap = max_runs_per_tick if max_runs_per_tick is not None else MAX_RUNS_PER_TICK
+    spend_limited = spend_limited or Counter()
     due_by_team = Counter(d.team_id for d in due)
     dispatched_by_team = Counter(d.team_id for d in selected)
     projects: list[dict[str, Any]] = []
     due_after_team_caps = 0
     projects_at_daily_budget = 0
-    for team_id in sorted(due_by_team):
+    for team_id in sorted(due_by_team.keys() | spend_limited.keys()):
         cap = _resolve_team_tick_cap(team_id, team_configs, default_team_config, runs_today)
         team_due = due_by_team[team_id]
         dispatched = dispatched_by_team[team_id]
@@ -883,6 +1066,7 @@ def _tick_capacity_properties(
                 "dispatched": dispatched,
                 "deferred": team_due - dispatched,
                 "deferred_reason": deferred_reason,
+                "skipped_spend_limit": spend_limited[team_id],
                 "max_runs_per_tick": cap.max_runs_per_tick,
                 "max_runs_per_day": cap.max_runs_per_day,
                 "runs_last_24h": cap.runs_last_24h,
@@ -904,6 +1088,7 @@ def _tick_capacity_properties(
         "dispatched": len(selected),
         "deferred_global": due_after_team_caps - len(selected),
         "projects_with_due_runs": len(due_by_team),
+        "skipped_spend_limit": sum(spend_limited.values()),
         "projects_at_daily_budget": projects_at_daily_budget,
     }
     return fleet, projects
@@ -1198,7 +1383,7 @@ def _ai_data_processing_approved(team: Team) -> bool:
 
 
 def _sampled_band_teams(background: BackgroundEnrollment) -> dict[int, int]:
-    """`team_id -> band` for each project that its band percent samples into the background lane.
+    """`team_id -> band` for each project of the lane's audience that its band percent samples into the lane.
 
     Reads nothing when every band is at 0 percent, which is the rollout default.
     """
@@ -1207,10 +1392,10 @@ def _sampled_band_teams(background: BackgroundEnrollment) -> dict[int, int]:
         return {}
     return {
         team_id: band
-        for team_id, band in SignalScoutBackgroundBand.all_teams.filter(band__in=percents).values_list(
-            "team_id", "band"
-        )
-        if background_sample_bucket(team_id) < percents[band]
+        for team_id, band in SignalScoutBackgroundBand.all_teams.filter(
+            band__in=percents, audience=background.audience
+        ).values_list("team_id", "band")
+        if background_sample_bucket(team_id, background.skill_name) < percents[band]
     }
 
 
@@ -1221,7 +1406,7 @@ def _reconcile_background_configs(
     team_configs: dict[int, dict],
     default_team_config: dict,
 ) -> None:
-    """Move background configs toward the `background` block of the flag payload.
+    """Move the background configs of one lane toward that lane in the flag payload.
 
     `listed_team_ids` holds the hand-picked `team_ids` and the band-sampled teams in `band_by_team`.
     Runs on a valid block only, because an unreadable block must never read as an empty list. The
@@ -1229,7 +1414,7 @@ def _reconcile_background_configs(
     stopping the pilot. A lower band percent pauses through the same path, because the team leaves
     the listed set. Creation, resume, and band updates run only with `enabled` on.
     """
-    _pause_departed_background_configs(listed_team_ids)
+    _pause_departed_background_configs(background.skill_name, listed_team_ids)
     if not background.enabled:
         return
     if background.skill_name not in canonical_skill_names():
@@ -1242,6 +1427,7 @@ def _reconcile_background_configs(
         team
         for team in Team.objects.filter(id__in=listed_team_ids).select_related("organization").order_by("id")
         if _ai_data_processing_approved(team)
+        and organization_can_run_tasks(team.organization)
         and background.skill_name not in _resolve_withheld_skills(team.id, team_configs, default_team_config)
     ]
     _resume_background_configs(background, eligible, team_configs, default_team_config)
@@ -1249,23 +1435,40 @@ def _reconcile_background_configs(
     _create_background_configs(background, eligible, band_by_team, team_configs, default_team_config)
 
 
-def _pause_departed_background_configs(listed_team_ids: set[int]) -> None:
-    """Pause every runnable background config whose team is no longer listed.
+def _pause_removed_lane_configs(lane_skill_names: set[str]) -> None:
+    """Pause every runnable background config whose skill has no lane any more."""
+    _pause_background_configs(
+        SignalScoutConfig.all_teams.filter(
+            managed_by=SignalScoutConfig.ManagedBy.BACKGROUND,
+            status__in=SignalScoutConfig.RUNNABLE_STATUSES,
+        ).exclude(skill_name__in=lane_skill_names)
+    )
+
+
+def _pause_departed_background_configs(skill_name: str, listed_team_ids: set[int]) -> None:
+    """Pause every runnable background config of one lane whose team is no longer listed."""
+    _pause_background_configs(
+        SignalScoutConfig.all_teams.filter(
+            skill_name=skill_name,
+            managed_by=SignalScoutConfig.ManagedBy.BACKGROUND,
+            status__in=SignalScoutConfig.RUNNABLE_STATUSES,
+        ).exclude(team_id__in=listed_team_ids)
+    )
+
+
+def _pause_background_configs(configs: QuerySet[SignalScoutConfig]) -> None:
+    """Pause `configs` with `background_removed`.
 
     `transition_status_by_system` refuses a row a person paused or another writer owns, so this
     only ever pauses what the background coordinator may still change.
     """
-    departed = SignalScoutConfig.all_teams.filter(
-        managed_by=SignalScoutConfig.ManagedBy.BACKGROUND,
-        status__in=SignalScoutConfig.RUNNABLE_STATUSES,
-    ).exclude(team_id__in=listed_team_ids)
-    for config in departed:
+    for config in configs:
         if config.transition_status_by_system(
             SignalScoutConfig.Status.PAUSED_BY_SYSTEM,
             pause_reason=SignalScoutConfig.PauseReason.BACKGROUND_REMOVED,
         ):
             logger.info(
-                "signals_scout coordinator: paused background scout for a team that left the list",
+                "signals_scout coordinator: paused background scout that left its lane",
                 team_id=config.team_id,
                 skill_name=config.skill_name,
             )
@@ -1407,18 +1610,26 @@ def _collect_background_runs(
     now: datetime,
     *,
     start_delay_spread_seconds: int = 0,
-) -> list[_BackgroundDueRun]:
-    """Due runs for background configs on listed teams whose organization approved AI data processing.
+) -> tuple[list[_BackgroundDueRun], list[SignalScoutConfig]]:
+    """Due runs for background configs on listed teams whose organization approved AI data processing
+    and can run tasks, and the due configs that carry a spend limit, so the caller reads their spend
+    with the rest.
 
-    Checks consent again at dispatch, because an organization can withdraw it after its config was
-    created. Breaker-paused background configs get their probes here too, so no background run
-    skips the consent check.
+    Checks consent and organization state again at dispatch, because an organization can withdraw
+    consent or be deactivated after its config was created. Breaker-paused background configs get
+    their probes here too, so no background run skips either check.
 
     With `background.backoff` set, a config is due at its backed-off interval. Engagement since its
     previous run makes it due at the band interval again, before the stamp stores level 0.
     """
     if not listed_team_ids:
-        return []
+        return [], []
+    if background.require_precheck and not canonical_precheck_query_for(background.skill_name):
+        logger.warning(
+            "signals_scout coordinator: background lane requires a pre-check its skill does not ship; skipping it",
+            skill_name=background.skill_name,
+        )
+        return [], []
     configs = list(
         SignalScoutConfig.all_teams.filter(
             Q(enabled=True)
@@ -1437,6 +1648,7 @@ def _collect_background_runs(
         ).values_list("team_id", flat=True)
     )
     due: list[_BackgroundDueRun] = []
+    spend_limited: list[SignalScoutConfig] = []
     live_skills = {background.skill_name}
     engaged = (
         _engaged_team_ids(
@@ -1450,7 +1662,11 @@ def _collect_background_runs(
         else set()
     )
     for config in configs:
-        if config.team_id not in live_team_ids or not _ai_data_processing_approved(config.team):
+        if (
+            config.team_id not in live_team_ids
+            or not _ai_data_processing_approved(config.team)
+            or not organization_can_run_tasks(config.team.organization)
+        ):
             continue
         if background.skill_name in _resolve_withheld_skills(config.team_id, team_configs, default_team_config):
             continue
@@ -1478,6 +1694,8 @@ def _collect_background_runs(
                     )
                 ]
             )
+        if runs and has_spend_limit(config):
+            spend_limited.append(config)
         for run in runs:
             due.append(
                 _BackgroundDueRun(
@@ -1488,7 +1706,7 @@ def _collect_background_runs(
                     due_age_s=(now - config.created_at).total_seconds() if never_run else max(0.0, run.overdue_s),
                 )
             )
-    return due
+    return due, spend_limited
 
 
 def _overdue_seconds(
@@ -1596,6 +1814,19 @@ class SignalsScoutCoordinatorWorkflow:
             retry_policy=RetryPolicy(maximum_attempts=3),
         )
         planned_runs = fetch_result.planned_runs
+        if workflow.patched("scout-drain-workflow-triggers-2026-10"):
+            # A drain that times out or loses its worker raises here, outside the activity's own
+            # handler. The fires stay queued for the next tick, so it must not stop this tick's
+            # scheduled dispatch.
+            try:
+                await workflow.execute_activity(
+                    drain_pending_workflow_triggers_activity,
+                    DrainPendingTriggersInput(scheduled_runs=planned_runs),
+                    start_to_close_timeout=timedelta(minutes=2),
+                    retry_policy=RetryPolicy(maximum_attempts=2),
+                )
+            except ActivityError:
+                workflow.logger.warning("signals_scout coordinator: draining pending workflow triggers failed")
         if not planned_runs:
             return CoordinatorWorkflowOutput(0, 0, 0)
 
@@ -1741,6 +1972,7 @@ async def _start_child(*, planned: PlannedRun, tick_id: str, idx: int) -> bool:
                 team_id=planned.team_id,
                 skill_name=planned.skill_name,
                 start_delay_seconds=planned.start_delay_seconds,
+                pending_trigger_ids=planned.pending_trigger_ids,
             ),
             id=child_id,
             id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,

@@ -34,11 +34,16 @@ if (not empty(inputs.model) and not empty(inputs.model.model)) {
 }
 
 if (not empty(inputs.repository)) {
-  payload.repository := inputs.repository
+  // Steps saved before the picker allowed several repositories hold one owner/repo string.
+  payload.repositories := typeof(inputs.repository) == 'array' ? inputs.repository : [inputs.repository]
 }
 
 if (not empty(inputs.connectors)) {
   payload.connectors := inputs.connectors
+}
+
+if (not empty(inputs.sandbox_environment)) {
+  payload.sandbox_environment := inputs.sandbox_environment
 }
 
 if (not empty(inputs.channel)) {
@@ -89,7 +94,8 @@ return task
             label: 'Instructions',
             secret: false,
             required: true,
-            description: 'What the agent should do. Supports variable templating.',
+            description:
+                'What the agent should do. Insert a value with braces, like `{person.properties.email}`. To use a literal brace, type `\\{`.',
         },
         {
             key: 'title',
@@ -110,11 +116,11 @@ return task
         {
             key: 'repository',
             type: 'task_repository',
-            label: 'Repository',
+            label: 'Repositories',
             secret: false,
             required: false,
             description:
-                'GitHub repository the agent works in, e.g. your-org/your-repo. Leave empty for no repository.',
+                'GitHub repositories the agent can work in, e.g. your-org/your-repo. Leave empty to give the agent no repository access.',
         },
         {
             key: 'connectors',
@@ -124,6 +130,16 @@ return task
             required: false,
             description:
                 'MCP servers the agent can use. Only servers shared with everyone in this project can be selected.',
+        },
+        {
+            key: 'sandbox_environment',
+            type: 'task_sandbox_environment',
+            label: 'Network access',
+            secret: false,
+            required: false,
+            templating: false,
+            description:
+                'Websites the agent can reach. By default it reaches only PostHog and trusted sources such as GitHub, npm and PyPI. Pick a cloud environment shared with the project, with no environment variables, to allow more.',
         },
         {
             key: 'skills',

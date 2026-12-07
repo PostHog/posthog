@@ -5,20 +5,22 @@ import { forwardRef, useEffect, useRef, useState } from 'react'
 
 import { IconCalendar, IconInfo } from '@posthog/icons'
 import { LemonButton, LemonButtonProps, LemonDivider, LemonSwitch, Popover } from '@posthog/lemon-ui'
+import { Button, SelectTriggerIcon } from '@posthog/quill'
 
 import {
     CUSTOM_OPTION_DESCRIPTION,
-    CUSTOM_OPTION_KEY,
     DateFilterLogicProps,
     DateFilterView,
     NO_OVERRIDE_RANGE_PLACEHOLDER,
 } from 'lib/components/DateFilter/types'
-import { ScrollableShadows } from 'lib/components/ScrollableShadows/ScrollableShadows'
 import { dayjs } from 'lib/dayjs'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { quillButtonVariant } from 'lib/lemon-ui/LemonButton/quillButtonVariant'
 import { LemonCalendarSelect, LemonCalendarSelectProps } from 'lib/lemon-ui/LemonCalendar/LemonCalendarSelect'
 import { LemonCalendarRange } from 'lib/lemon-ui/LemonCalendarRange/LemonCalendarRange'
+import { ScrollableShadows } from 'lib/lemon-ui/ScrollableShadows/ScrollableShadows'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
-import { dateFilterToText, dateMapping } from 'lib/utils/dateFilters'
+import { CUSTOM_OPTION_KEY, dateFilterToText, dateMapping } from 'lib/utils/dateFilters'
 import { formatResolvedDateRange } from 'lib/utils/datetime'
 import { uuid } from 'lib/utils/dom'
 import { teamLogic } from 'scenes/teamLogic'
@@ -56,6 +58,8 @@ export interface DateFilterProps {
     fullWidth?: boolean
     resolvedDateRange?: ResolvedDateRangeResponse
     showJumpToTimestamp?: boolean
+    /** Timezone the jump to timestamp picker reads and shows times in. Defaults to UTC. */
+    jumpToTimestampTimezone?: string
     showCustomRelativeRange?: boolean
     allowFutureRelativeDateOptions?: boolean
     footerComponent?: (onClose: () => void) => React.ReactNode
@@ -68,6 +72,8 @@ export interface DateFilterProps {
     allowSingleAndRange?: boolean
     /** Called when the dropdown opens (true) or closes (false). Used for interaction analytics. */
     onOpenChange?: (open: boolean) => void
+    /** Pass false on a screen that stays on LemonUI under today-rail-nav, so the button matches the Lemon controls beside it. */
+    quill?: boolean
 }
 
 interface RawDateFilterProps extends DateFilterProps {
@@ -128,16 +134,20 @@ export const DateFilter = forwardRef<HTMLButtonElement, RawDateFilterProps>(func
         optionsSize,
         resolvedDateRange,
         showJumpToTimestamp = false,
+        jumpToTimestampTimezone,
         showCustomRelativeRange = false,
         allowFutureRelativeDateOptions = false,
         allowSingleAndRange = false,
         onOpenChange,
         footerComponent,
+        quill = true,
     },
     ref
 ) {
     const effectiveShowCustomRelativeRange = allowSingleAndRange ? true : showCustomRelativeRange
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const key = useRef(uuid()).current
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV') && quill
     const logicProps: DateFilterLogicProps = {
         key,
         dateFrom,
@@ -280,7 +290,11 @@ export const DateFilter = forwardRef<HTMLButtonElement, RawDateFilterProps>(func
                 }}
             />
         ) : view === DateFilterView.JumpToTimestamp ? (
-            <JumpToTimestampPicker onApply={(dateFrom, dateTo) => setDate(dateFrom, dateTo)} onClose={open} />
+            <JumpToTimestampPicker
+                onApply={(dateFrom, dateTo) => setDate(dateFrom, dateTo)}
+                onClose={open}
+                timezone={jumpToTimestampTimezone}
+            />
         ) : view === DateFilterView.CustomRelativeRange ? (
             <RelativeDateRangeSelector
                 onApply={(from, to) => setDate(from, to)}
@@ -514,20 +528,37 @@ export const DateFilter = forwardRef<HTMLButtonElement, RawDateFilterProps>(func
             closeParentPopoverOnClickInside={false}
             overflowHidden={view === DateFilterView.QuickList}
         >
-            <LemonButton
-                ref={ref}
-                id="daterange_selector"
-                size={size ?? 'small'}
-                type={type ?? 'secondary'}
-                disabledReason={disabledReason}
-                data-attr="date-filter"
-                icon={<IconCalendar />}
-                onClick={isVisible ? close : open}
-                fullWidth={fullWidth}
-                tooltip={formatResolvedDateRange(resolvedDateRange)}
-            >
-                <span className={clsx('text-nowrap', className)}>{label}</span>
-            </LemonButton>
+            {todayRailNav ? (
+                <Button
+                    ref={ref}
+                    id="daterange_selector"
+                    variant={quillButtonVariant(type ?? 'secondary')}
+                    disabledReason={disabledReason}
+                    data-attr="date-filter"
+                    onClick={isVisible ? close : open}
+                    className={fullWidth ? 'w-full' : undefined}
+                    tooltip={formatResolvedDateRange(resolvedDateRange)}
+                >
+                    <IconCalendar />
+                    <span className={clsx('text-nowrap', className)}>{label}</span>
+                    <SelectTriggerIcon />
+                </Button>
+            ) : (
+                <LemonButton
+                    ref={ref}
+                    id="daterange_selector"
+                    size={size ?? 'small'}
+                    type={type ?? 'secondary'}
+                    disabledReason={disabledReason}
+                    data-attr="date-filter"
+                    icon={<IconCalendar />}
+                    onClick={isVisible ? close : open}
+                    fullWidth={fullWidth}
+                    tooltip={formatResolvedDateRange(resolvedDateRange)}
+                >
+                    <span className={clsx('text-nowrap', className)}>{label}</span>
+                </LemonButton>
+            )}
         </Popover>
     )
 })
