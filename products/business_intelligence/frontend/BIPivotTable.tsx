@@ -10,14 +10,7 @@ import { ChartSettings } from '~/queries/schema/schema-general'
 
 import { captureBIWorksheetAction } from './biEditorAnalytics'
 import { getBIFieldPillLabel } from './biEditorTypes'
-import {
-    biPivotCellKey,
-    biPivotKey,
-    BIPivotMember,
-    buildBIPivotModel,
-    getBIPivotCollapsedKeys,
-    visibleBIPivotMembers,
-} from './biPivot'
+import { biPivotKey, BIPivotMember, buildBIPivotModel, getBIPivotCollapsedKeys, visibleBIPivotMembers } from './biPivot'
 import { formatBIMeasure, getBIResultMeasures } from './biResultPresentation'
 
 // Virtualization still needs a full-size scroll area, which browsers cap even with only a few cells mounted.
@@ -28,6 +21,7 @@ const MAX_WIDTH_ESTIMATE_TITLE_LENGTH = 1024
 interface BIPivotTableRow {
     key: string
     member: BIPivotMember
+    showValues: boolean
     measure?: ReturnType<typeof getBIResultMeasures>[number]
 }
 
@@ -93,12 +87,17 @@ export function BIPivotTable({
         () =>
             exceedsRowLimit || exceedsColumnLimit
                 ? []
-                : rows.flatMap((member) =>
-                      measuresOnRows
-                          ? measures.map((measure) => ({ key: `${member.key}:${measure.column}`, member, measure }))
-                          : [{ key: member.key, member }]
-                  ),
-        [rows, measures, measuresOnRows, exceedsRowLimit, exceedsColumnLimit]
+                : rows.flatMap((member) => {
+                      const row = {
+                          member,
+                          showValues:
+                              !member.children.length || collapsedRows.has(member.key) || !!config.totals?.subtotals,
+                      }
+                      return measuresOnRows
+                          ? measures.map((measure) => ({ ...row, key: `${member.key}:${measure.column}`, measure }))
+                          : [{ ...row, key: member.key }]
+                  }),
+        [rows, measures, measuresOnRows, exceedsRowLimit, exceedsColumnLimit, collapsedRows, config.totals?.subtotals]
     )
     const rowTitle = [...config.rows.map(getBIFieldPillLabel), ...(measuresOnRows ? ['Measure'] : [])].join(' / ')
     const virtualizeColumns = visibleColumns.length * measuresPerColumn > 50
@@ -126,8 +125,8 @@ export function BIPivotTable({
             } else {
                 const column = visibleColumns[Math.floor((columnIndex - 1) / measuresPerColumn)]
                 const measure = row.measure ?? measures[(columnIndex - 1) % measuresPerColumn]
-                const record = model.cells.get(biPivotCellKey(row.member.path, column.path))
-                label = formatBIMeasure(record?.[measure.column], measure.settings)
+                const record = model.cells.get(row.member.key)?.get(column.key)
+                label = formatBIMeasure(row.showValues ? record?.[measure.column] : null, measure.settings)
             }
             return { value: label, formattedValue: label, type: 'STRING' }
         })
@@ -175,8 +174,9 @@ export function BIPivotTable({
             <LemonButton
                 size="xsmall"
                 type="tertiary"
-                className="min-w-0"
-                tooltip={member.label}
+                className="max-w-full"
+                truncate
+                tooltip={<span className="ph-replay-block ph-no-capture">{member.label}</span>}
                 icon={collapsed ? <IconChevronRight /> : <IconChevronDown />}
                 aria-expanded={!collapsed}
                 aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${member.label}`}
@@ -186,8 +186,8 @@ export function BIPivotTable({
                 {member.label}
             </LemonButton>
         ) : (
-            <Tooltip title={member.label}>
-                <span className="truncate">{member.label}</span>
+            <Tooltip title={<span className="ph-replay-block ph-no-capture">{member.label}</span>}>
+                <span className="block truncate">{member.label}</span>
             </Tooltip>
         )
     }
@@ -247,7 +247,6 @@ export function BIPivotTable({
                         ? undefined
                         : { minWidth: columnWidths.reduce((total, width) => total + width, 0) }
                 }
-                stickyHeader
                 rowKey="key"
                 dataSource={tableRows}
                 useURLForSorting={false}
@@ -267,8 +266,10 @@ export function BIPivotTable({
                                 ))}
                                 {header(member, 'rows')}
                                 {measure && (
-                                    <Tooltip title={measure.label}>
-                                        <span className="truncate">{measure.label}</span>
+                                    <Tooltip
+                                        title={<span className="ph-replay-block ph-no-capture">{measure.label}</span>}
+                                    >
+                                        <span className="block truncate">{measure.label}</span>
                                     </Tooltip>
                                 )}
                             </div>
@@ -281,13 +282,9 @@ export function BIPivotTable({
                             const getBackground = (row: BIPivotTableRow): string | undefined => {
                                 if (cachedRow !== row) {
                                     const measure = row.measure ?? columnMeasure!
-                                    const record = model.cells.get(biPivotCellKey(row.member.path, column.path))
-                                    const showValue =
-                                        !row.member.children.length ||
-                                        collapsedRows.has(row.member.key) ||
-                                        config.totals?.subtotals
+                                    const record = model.cells.get(row.member.key)?.get(column.key)
                                     background =
-                                        record && showValue ? cellBackground?.(record, measure.column) : undefined
+                                        record && row.showValues ? cellBackground?.(record, measure.column) : undefined
                                     cachedRow = row
                                 }
                                 return background
@@ -306,16 +303,12 @@ export function BIPivotTable({
                                 },
                                 render: (_: unknown, row: BIPivotTableRow) => {
                                     const measure = row.measure ?? columnMeasure!
-                                    const record = model.cells.get(biPivotCellKey(row.member.path, column.path))
-                                    const showValue =
-                                        !row.member.children.length ||
-                                        collapsedRows.has(row.member.key) ||
-                                        config.totals?.subtotals
+                                    const record = model.cells.get(row.member.key)?.get(column.key)
                                     const label = formatBIMeasure(
-                                        showValue ? record?.[measure.column] : null,
+                                        row.showValues ? record?.[measure.column] : null,
                                         measure.settings
                                     )
-                                    return record && showValue && onInspect ? (
+                                    return record && row.showValues && onInspect ? (
                                         <LemonButton
                                             size="xsmall"
                                             type="tertiary"

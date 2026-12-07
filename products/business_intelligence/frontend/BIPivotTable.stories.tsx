@@ -135,11 +135,9 @@ export const Scrolling: StoryObj<typeof BIPivotTable> = {
             Array.from(table.querySelectorAll('col')).map((col) => col.getBoundingClientRect().width)
         await waitFor(() => expect(table.textContent).toContain('A longer detail label 0'))
         const initialWidths = widths()
-        const headerTop = table.querySelector('thead')!.getBoundingClientRect().top
         scroll.scrollTop = scroll.scrollHeight
         await waitFor(() => expect(table.textContent).toContain('B119'))
         expect(widths()).toEqual(initialWidths)
-        expect(table.querySelector('thead')!.getBoundingClientRect().top).toBe(headerTop)
         scroll.scrollTop = 0
         await waitFor(() => expect(table.textContent).toContain('A longer detail label 0'))
     },

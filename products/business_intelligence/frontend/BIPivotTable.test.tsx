@@ -29,6 +29,32 @@ describe('BIPivotTable', () => {
         jest.restoreAllMocks()
     })
 
+    it('does not format hidden parent subtotals while measuring column widths', () => {
+        jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
+        jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800)
+        render(
+            <BIPivotTable
+                config={{
+                    ...DEFAULT_BI_CONFIG,
+                    chartType: ChartDisplayType.TwoDimensionalHeatmap,
+                    rows: [field('region'), field('city')],
+                    values: [{ field: field('amount'), aggregation: 'sum', shelf: 'columns' }],
+                    totals: { subtotals: false },
+                }}
+                columns={['bi_rows', 'sum_amount']}
+                results={[
+                    [JSON.stringify(['East', 'City']), null],
+                    [JSON.stringify(['East', 'Total']), 12],
+                ]}
+                chartSettings={{
+                    yAxis: [{ column: 'sum_amount', settings: { formatting: { decimalPlaces: 101 } } }],
+                }}
+            />
+        )
+        expect(screen.getByText('City')).toBeVisible()
+        expect(screen.getAllByText('—')).toHaveLength(2)
+    })
+
     it.each(['rows', 'columns'] as const)('applies saved collapsed groups with measures on %s', (shelf) => {
         jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400)
         jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800)

@@ -569,7 +569,7 @@ not include their field types or nested link definitions, so these connections d
 
 BI pivot tables use the same saved conditional formatting rules as ordinary tables. Open **Conditional formatting** to select a measure and a rule. The rule applies to that measure across column groups, including displayed subtotals, grand totals, and collapsed groups. Rules evaluate raw aggregate values before display formatting. Empty intersections and hidden parent values remain uncolored.
 
-Pivot tables keep column widths fixed while scrolling and pin their headers inside the table.
+Pivot tables keep column widths fixed while scrolling.
 In **Analysis**, choose **Initial group state → Collapsed** to start with row and column groups closed.
 Save the worksheet to apply this setting on future visits and dashboard tiles.
 Existing worksheets start expanded. Individual group toggles last for the current view; reopening the worksheet applies its saved initial state.
