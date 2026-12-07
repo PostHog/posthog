@@ -19,6 +19,7 @@ import {
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
+import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { urls } from 'scenes/urls'
 
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
@@ -36,9 +37,12 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                 accessorKey: 'name',
                 header: 'Name',
                 cell: ({ row }) => (
-                    <Link to={urls.serviceAccount(row.original.id)} data-attr="service-account-open">
-                        <span className="block truncate max-w-60 font-semibold">{row.original.name}</span>
-                    </Link>
+                    <div className="flex items-center gap-2">
+                        <ProfilePicture user={row.original.user} size="md" />
+                        <Link to={urls.serviceAccount(row.original.id)} data-attr="service-account-open">
+                            <span className="block truncate max-w-60 font-semibold">{row.original.name}</span>
+                        </Link>
+                    </div>
                 ),
             },
             {

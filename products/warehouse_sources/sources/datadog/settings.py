@@ -2,6 +2,7 @@ from collections.abc import Callable
 from dataclasses import field
 from typing import Any, Literal, Optional
 
+from products.warehouse_sources.sources.datadog.ci_events import with_ci_event_timestamp
 from products.warehouse_sources.sources.datadog.error_spans import with_span_error_type
 from products.warehouse_sources.sources.datadog.error_tracking import DatadogIssueSearchConfig
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, frozen
@@ -44,7 +45,9 @@ class DatadogEndpointConfig:
     page_size: int = 100
     # Pagination param names (only the ones relevant to ``pagination`` are set per endpoint).
     page_size_param: Optional[str] = None
-    page_index_param: Optional[str] = None  # zero-indexed page number
+    page_index_param: Optional[str] = None  # page number, starting at ``page_start``
+    # Most Datadog page-number lists start at 0, but Case Management starts at 1.
+    page_start: int = 0
     offset_param: Optional[str] = None  # row offset
     record_id_param: Optional[str] = None  # opaque next-record cursor echoed back as a param
     # Where the next-record cursor sits in the response body.
@@ -209,6 +212,95 @@ DATADOG_ENDPOINTS: dict[str, DatadogEndpointConfig] = {
         timestamp_filter_format="month",
         default_lookback_days=400,
     ),
+    # --- Opt-in event searches: each needs a scope or a product that many accounts do not have ---
+    "security_signals": DatadogEndpointConfig(
+        name="security_signals",
+        path="/api/v2/security_monitoring/signals",
+        data_path="data",
+        pagination="cursor",
+        page_size=1000,
+        page_size_param="page[limit]",
+        flatten_attributes=True,
+        partition_key="timestamp",
+        incremental_fields=_timestamp_incremental_fields("timestamp"),
+        default_incremental_field="timestamp",
+        timestamp_filter_param="filter[from]",
+        sort_param="timestamp",
+        default_lookback_days=30,
+        should_sync_default=False,
+    ),
+    "ci_pipeline_events": DatadogEndpointConfig(
+        name="ci_pipeline_events",
+        path="/api/v2/ci/pipelines/events",
+        data_path="data",
+        pagination="cursor",
+        page_size=1000,
+        page_size_param="page[limit]",
+        flatten_attributes=True,
+        row_transform=with_ci_event_timestamp,
+        partition_key="timestamp",
+        incremental_fields=_timestamp_incremental_fields("timestamp"),
+        default_incremental_field="timestamp",
+        timestamp_filter_param="filter[from]",
+        sort_param="timestamp",
+        default_lookback_days=30,
+        should_sync_default=False,
+    ),
+    "ci_test_events": DatadogEndpointConfig(
+        name="ci_test_events",
+        path="/api/v2/ci/tests/events",
+        data_path="data",
+        pagination="cursor",
+        page_size=1000,
+        page_size_param="page[limit]",
+        flatten_attributes=True,
+        row_transform=with_ci_event_timestamp,
+        partition_key="timestamp",
+        incremental_fields=_timestamp_incremental_fields("timestamp"),
+        default_incremental_field="timestamp",
+        timestamp_filter_param="filter[from]",
+        sort_param="timestamp",
+        default_lookback_days=30,
+        should_sync_default=False,
+    ),
+    # Every indexed span, with the same page cap and first-sync lookback as ``error_spans``, because
+    # both tables share the spans API rate limit.
+    "spans": DatadogEndpointConfig(
+        name="spans",
+        path="/api/v2/spans/events",
+        data_path="data",
+        pagination="cursor",
+        page_size=1000,
+        page_size_param="page[limit]",
+        flatten_attributes=True,
+        partition_key="start_timestamp",
+        incremental_fields=_timestamp_incremental_fields("start_timestamp"),
+        default_incremental_field="start_timestamp",
+        timestamp_filter_param="filter[from]",
+        sort_param="timestamp",
+        default_lookback_days=1,
+        max_pages_per_sync=100,
+        should_sync_default=False,
+    ),
+    # Every RUM event (sessions, views, actions, resources, errors). RUM volume is high and shares a
+    # low search rate limit, so it gets the same page cap and first-sync lookback as ``spans``.
+    "rum_events": DatadogEndpointConfig(
+        name="rum_events",
+        path="/api/v2/rum/events",
+        data_path="data",
+        pagination="cursor",
+        page_size=1000,
+        page_size_param="page[limit]",
+        flatten_attributes=True,
+        partition_key="timestamp",
+        incremental_fields=_timestamp_incremental_fields("timestamp"),
+        default_incremental_field="timestamp",
+        timestamp_filter_param="filter[from]",
+        sort_param="timestamp",
+        default_lookback_days=1,
+        max_pages_per_sync=100,
+        should_sync_default=False,
+    ),
     # --- Error tracking (opt-in; these feed the Self-driving inbox) ---
     # Grouped errors across APM traces, logs and RUM, one row per issue. The search has no time
     # filter we could checkpoint (``last_seen`` moves for old issues), so this table is a full
@@ -370,6 +462,29 @@ DATADOG_ENDPOINTS: dict[str, DatadogEndpointConfig] = {
         timestamp_filter_format="epoch_seconds",
         default_lookback_days=30,
     ),
+    "hosts": DatadogEndpointConfig(
+        name="hosts",
+        path="/api/v1/hosts",
+        data_path="host_list",
+        # EC2 hosts can come back with ``aws_id`` in place of ``id``, but every host has a name.
+        primary_keys=["name"],
+        pagination="offset",
+        page_size=1000,
+        page_size_param="count",
+        offset_param="start",
+        # Sort on a stable field so offset pages do not shift while the walk runs.
+        static_params={
+            "sort_field": "name",
+            "sort_dir": "asc",
+            "include_muted_hosts_data": "true",
+            "include_hosts_metadata": "true",
+        },
+        # Without ``from`` the list holds only hosts seen in the last 3 hours. Datadog keeps hosts
+        # for 7 days, so this reads every host it still knows.
+        timestamp_filter_param="from",
+        timestamp_filter_format="epoch_seconds",
+        default_lookback_days=7,
+    ),
     "usage_billable_summary": DatadogEndpointConfig(
         name="usage_billable_summary",
         path="/api/v1/usage/billable-summary",
@@ -445,6 +560,80 @@ DATADOG_ENDPOINTS: dict[str, DatadogEndpointConfig] = {
         parent=DatadogFanOutConfig(parent_endpoint="teams", parent_id_field="id", child_id_field="team_id"),
         flatten_attributes=True,
     ),
+    "roles": DatadogEndpointConfig(
+        name="roles",
+        path="/api/v2/roles",
+        data_path="data",
+        pagination="page",
+        page_size=100,
+        page_size_param="page[size]",
+        page_index_param="page[number]",
+        sort_param="name",
+        flatten_attributes=True,
+        partition_key="created_at",
+    ),
+    "role_users": DatadogEndpointConfig(
+        name="role_users",
+        path="/api/v2/roles/{parent_id}/users",
+        data_path="data",
+        # A user can hold several roles, so the user id alone repeats across the table.
+        primary_keys=["role_id", "id"],
+        pagination="page",
+        page_size=100,
+        page_size_param="page[size]",
+        page_index_param="page[number]",
+        sort_param="email",
+        parent=DatadogFanOutConfig(parent_endpoint="roles", parent_id_field="id", child_id_field="role_id"),
+        flatten_attributes=True,
+    ),
+    # --- Opt-in lookups: each needs a scope or a product that many accounts do not have ---
+    "cases": DatadogEndpointConfig(
+        name="cases",
+        path="/api/v2/cases",
+        data_path="data",
+        pagination="page",
+        page_size=100,
+        page_size_param="page[size]",
+        page_index_param="page[number]",
+        page_start=1,
+        # ``filter`` is a free-text search, not a time filter, so cases are a full refresh. An
+        # ascending sort on ``created_at`` keeps the page walk stable while new cases arrive.
+        sort_param="created_at",
+        static_params={"sort[asc]": "true"},
+        flatten_attributes=True,
+        partition_key="created_at",
+        should_sync_default=False,
+    ),
+    "case_projects": DatadogEndpointConfig(
+        name="case_projects",
+        path="/api/v2/cases/projects",
+        data_path="data",
+        pagination="none",
+        flatten_attributes=True,
+        should_sync_default=False,
+    ),
+    "service_definitions": DatadogEndpointConfig(
+        name="service_definitions",
+        path="/api/v2/services/definitions",
+        data_path="data",
+        pagination="page",
+        page_size=100,
+        page_size_param="page[size]",
+        page_index_param="page[number]",
+        flatten_attributes=True,
+        should_sync_default=False,
+    ),
+    "catalog_entities": DatadogEndpointConfig(
+        name="catalog_entities",
+        path="/api/v2/catalog/entity",
+        data_path="data",
+        pagination="offset",
+        page_size=100,
+        page_size_param="page[limit]",
+        offset_param="page[offset]",
+        flatten_attributes=True,
+        should_sync_default=False,
+    ),
 }
 
 # Vendor API versions. Datadog serves each resource under a fixed API version, so this source
@@ -465,4 +654,16 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
 
 # Datadog retains logs / audit logs / events for a limited window, so the first sync can only
 # reach back as far as the account's retention allows.
-LIMITED_RETENTION_ENDPOINTS = {"logs", "audit_logs", "events", "error_spans", "error_logs", "monitor_alerts"}
+LIMITED_RETENTION_ENDPOINTS = {
+    "logs",
+    "audit_logs",
+    "events",
+    "error_spans",
+    "error_logs",
+    "monitor_alerts",
+    "security_signals",
+    "ci_pipeline_events",
+    "ci_test_events",
+    "spans",
+    "rum_events",
+}

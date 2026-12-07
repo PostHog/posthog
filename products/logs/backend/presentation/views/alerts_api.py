@@ -15,6 +15,7 @@ from pydantic import ValidationError as PydanticValidationError
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, ValidationError
+from rest_framework.fields import empty
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -42,6 +43,7 @@ from posthog.queryset_paging import stable_queryset_ordering
 from posthog.utils import relative_date_parse
 
 from products.alerts.backend.facade.destinations import (
+    choose_delivery_path,
     configured_destination_template_ids,
     create_alert_destination_hog_functions,
     customize_source_destination,
@@ -65,6 +67,7 @@ from products.alerts_platform.backend.facade.api import (
     redact_destination_data as redact_platform_destination_data,
     reset_broken,
     runtime_by_public_id,
+    standalone_destination_types,
 )
 from products.alerts_platform.backend.facade.contracts import (
     MANAGED_READ_HEADER,
@@ -81,6 +84,8 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertCreateRefused,
     PlatformAlertHistory,
     PlatformAlertRuntime,
+    SourceKind,
+    StoredAlertDestination,
 )
 from products.alerts_platform.backend.facade.enums import DeliveryPath, ManagedClient, PlatformAlertState
 from products.alerts_platform.backend.facade.scheduling import validate_and_normalize_schedule_restriction
@@ -156,6 +161,7 @@ from products.logs.backend.facade.platform_ownership import (
 )
 from products.logs.backend.facade.queries import validate_nested_filter_groups
 from products.logs.backend.models import MAX_EVALUATION_PERIODS, LogsAlertConfiguration, LogsAlertEvent
+from products.logs.backend.presentation.views.terraform_provider_gate import refuse_untrackable_terraform_create
 
 MAX_SIMULATE_LOOKBACK_DAYS = 30
 MAX_SIMULATE_BUCKETS = 15_000
@@ -317,6 +323,7 @@ class LogsAlertDestinationConfigSerializer(LogsAlertDestinationResponseSerialize
 
 
 _PLATFORM_RUNTIME_CONTEXT_KEY: Final = "platform_runtime"
+_ROW_DESTINATION_TYPES_CONTEXT_KEY: Final = "row_destination_types"
 _PLATFORM_HISTORY_CONTEXT_KEY: Final = "platform_history"
 _PLATFORM_CONTROL_CONTEXT_KEY: Final = "platform_control"
 
@@ -326,6 +333,14 @@ def _platform_runtime_of(alerts: list[LogsAlertConfiguration]) -> dict[UUID, Pla
     if not owned:
         return {}
     return runtime_by_public_id(team_id=owned[0].team_id, public_ids=[alert.id for alert in owned])
+
+
+def _row_destination_types_of(alerts: list[LogsAlertConfiguration]) -> dict[UUID, frozenset[str]]:
+    # Only the platform sends a destination row, so an alert the logs stack evaluates has none to show.
+    owned = [alert for alert in alerts if alert.platform_owned]
+    if not owned:
+        return {}
+    return standalone_destination_types(team_id=owned[0].team_id, public_ids=[alert.id for alert in owned])
 
 
 class PlatformHistoryUnavailable(APIException):
@@ -441,6 +456,7 @@ class LogsAlertConfigurationListSerializer(serializers.ListSerializer):
         # One platform read of each kind for the page, which the child serializer finds in the
         # shared context.
         self.context[_PLATFORM_RUNTIME_CONTEXT_KEY] = _platform_runtime_of(alerts)
+        self.context[_ROW_DESTINATION_TYPES_CONTEXT_KEY] = _row_destination_types_of(alerts)
         window = self.context.get("state_timeline_window") or _state_timeline_window_bounds()
         self.context[_PLATFORM_HISTORY_CONTEXT_KEY] = _platform_history_of(alerts, window)
         self.context[_PLATFORM_CONTROL_CONTEXT_KEY] = _platform_control_of(alerts, window)
@@ -487,6 +503,17 @@ class PlatformCopyDictField(serializers.DictField):
     # the empty value with the platform copy's value for an alert the platform owns.
     def get_attribute(self, instance: LogsAlertConfiguration) -> dict[str, str]:
         return {}
+
+
+class PlatformCopyBooleanField(serializers.BooleanField):
+    # The logs row has no column for this field, and the logs stack always sends a resolve.
+    # `to_representation` of the alert serializer replaces it with the platform copy's value for an
+    # alert the platform owns.
+    # A form body that leaves the field out keeps the stored value. DRF would otherwise read it as false.
+    default_empty_html = empty
+
+    def get_attribute(self, instance: LogsAlertConfiguration) -> bool:
+        return True
 
 
 class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
@@ -650,6 +677,15 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             f"{RULE_ANNOTATIONS_HELP} Notifications show annotations. Only an alert the alerts platform "
             "evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on "
             "update to keep the current annotations. A value replaces all of them."
+        ),
+    )
+    send_resolved = PlatformCopyBooleanField(
+        required=False,
+        help_text=(
+            "Whether the alert's destinations get a message when the alert resolves. Incident destinations "
+            "such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts "
+            "platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on "
+            "update to keep the current value."
         ),
     )
     managed_via = serializers.SerializerMethodField(help_text=MANAGED_VIA_HELP)
@@ -852,10 +888,14 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             alert_id=str(obj.id),
             allowed_event_ids=LOGS_ALERT_EVENT_IDS,
         )
+        row_types_by_alert = self.context.get(_ROW_DESTINATION_TYPES_CONTEXT_KEY)
+        if row_types_by_alert is None:
+            row_types_by_alert = _row_destination_types_of([obj])
+        row_types = row_types_by_alert.get(obj.id, frozenset())
         return sorted(
             destination_type.value
             for destination_type in LOGS_DESTINATION_TYPES
-            if destination_template_id(destination_type) in configured_template_ids
+            if destination_template_id(destination_type) in configured_template_ids or destination_type in row_types
         )
 
     @extend_schema_field(serializers.CharField(allow_null=True))
@@ -898,6 +938,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         data["grouping"] = self.fields["grouping"].to_representation(runtime.grouping)
         data["labels"] = self.fields["labels"].to_representation(runtime.labels)
         data["annotations"] = self.fields["annotations"].to_representation(runtime.annotations)
+        data["send_resolved"] = runtime.send_resolved
         data["managed_via"] = {
             client: self.fields["created_at"].to_representation(at) for client, at in runtime.managed_via.items()
         }
@@ -955,6 +996,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             "grouping",
             "labels",
             "annotations",
+            "send_resolved",
             "managed_via",
             "platform_owned",
             "first_enabled_at",
@@ -1050,6 +1092,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         grouping: Grouping | None = validated_data.pop("grouping", None)
         labels: dict[str, str] | None = validated_data.pop("labels", None)
         annotations: dict[str, str] | None = validated_data.pop("annotations", None)
+        send_resolved: bool | None = validated_data.pop("send_resolved", None)
         if instance.platform_owned:
             return self._update_native(
                 instance,
@@ -1057,10 +1100,13 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 grouping=grouping,
                 labels=labels,
                 annotations=annotations,
+                send_resolved=send_resolved,
                 snooze_data=snooze_data,
             )
         _write_platform_edit(
-            lambda: refuse_platform_only_settings(grouping=grouping, labels=labels, annotations=annotations)
+            lambda: refuse_platform_only_settings(
+                grouping=grouping, labels=labels, annotations=annotations, send_resolved=send_resolved
+            )
         )
 
         threshold_or_filter_fields = {
@@ -1149,6 +1195,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         grouping: Grouping | None,
         labels: dict[str, str] | None,
         annotations: dict[str, str] | None,
+        send_resolved: bool | None,
         snooze_data: object,
     ) -> LogsAlertConfiguration:
         snooze_changed = snooze_data is not _SENTINEL
@@ -1160,6 +1207,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 grouping=grouping,
                 labels=labels,
                 annotations=annotations,
+                send_resolved=send_resolved,
                 snooze_until=cast(datetime | None, snooze_data) if snooze_changed else None,
                 snooze_changed=snooze_changed,
             )
@@ -1180,8 +1228,11 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         grouping: Grouping | None = validated_data.pop("grouping", None)
         labels: dict[str, str] | None = validated_data.pop("labels", None)
         annotations: dict[str, str] | None = validated_data.pop("annotations", None)
+        send_resolved: bool | None = validated_data.pop("send_resolved", None)
         if creates_native_alert(validated_data["team_id"]):
-            return _write_platform_edit(lambda: _create_native_alert(validated_data, grouping, labels, annotations))
+            return _write_platform_edit(
+                lambda: _create_native_alert(validated_data, grouping, labels, annotations, send_resolved)
+            )
 
         with transaction.atomic():
             try:
@@ -1201,6 +1252,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                     grouping=grouping,
                     labels=labels,
                     annotations=annotations,
+                    send_resolved=send_resolved,
                 )
             ):
                 created.refresh_from_db(fields=["owner", "owner_changed_at"])
@@ -1212,6 +1264,7 @@ def _create_native_alert(
     grouping: Grouping | None,
     labels: dict[str, str] | None,
     annotations: dict[str, str] | None,
+    send_resolved: bool | None,
 ) -> LogsAlertConfiguration:
     team_id = validated_data["team_id"]
     snooze_until = validated_data.get("snooze_until")
@@ -1226,6 +1279,7 @@ def _create_native_alert(
                 grouping=grouping,
                 labels=labels,
                 annotations=annotations,
+                send_resolved=send_resolved,
                 created_by_id=validated_data["created_by"].id,
             )
         except PlatformAlertCreateRefused as error:
@@ -1239,6 +1293,7 @@ def _create_native_alert(
                     grouping=None,
                     labels=None,
                     annotations=None,
+                    send_resolved=None,
                     snooze_until=snooze_until,
                     snooze_changed=True,
                 )
@@ -1989,10 +2044,12 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         request=LogsAlertCreateDestinationSerializer,
         responses={201: LogsAlertCreatedDestinationResponseSerializer},
         description=(
-            "Create a notification destination for this alert. One HogFunction is created per alert event kind "
-            "(firing, resolved, ...) atomically. A PagerDuty destination gets the incident opened and incident closed "
-            "kinds instead. They follow every start and end of a firing, cooldown included, so each incident it "
-            "opens is resolved."
+            "Create a notification destination for this alert. The returned `id` identifies the destination; "
+            "delete it by passing that `id` in `destination_ids`. The alerts platform sends the destination's "
+            "message itself, so `hog_function_ids` is empty until someone customizes the message. A PagerDuty "
+            "destination opens an incident when the alert starts firing and resolves it when the firing ends, "
+            "cooldown included. Terraform providers older than 1.0.32 get a 400 with code "
+            "`terraform_provider_upgrade_required` and nothing is created."
         ),
     )
     @action(detail=True, methods=["POST"], url_path="destinations", required_scopes=["logs:write"])
@@ -2004,17 +2061,12 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         with transaction.atomic():
             alert = self._get_locked_alert()
-            configs = build_logs_destination_configs(alert_id=str(alert.id), alert_name=alert.name, data=data)
-            try:
-                hog_function_ids = create_alert_destination_hog_functions(
-                    configs,
-                    team_id=alert.team_id,
-                    created_by_id=cast(User, request.user).id,
-                    alert_id=str(alert.id),
-                    allowed_event_ids=LOGS_ALERT_EVENT_IDS,
-                )
-                # The HogFunctions send while they exist. Rollback to the logs stack reads only them.
-                stored = record_source_destination(
+            refuse_untrackable_terraform_create(request.headers.get("user-agent") or "")
+
+            def record(
+                hog_function_ids: tuple[UUID, ...], *, keeps_legacy_webhook_body: bool = False
+            ) -> StoredAlertDestination | None:
+                return record_source_destination(
                     team_id=alert.team_id,
                     public_id=alert.id,
                     data=data,
@@ -2023,7 +2075,28 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                     hog_function_groups=list_alert_destination_groups(
                         team_id=alert.team_id, alert_id=str(alert.id), allowed_event_ids=LOGS_ALERT_EVENT_IDS
                     ),
+                    keeps_legacy_webhook_body=keeps_legacy_webhook_body,
+                    # A handback to the logs stack after `alert` was read would leave a row nothing sends.
+                    only_while_platform_owned=not hog_function_ids,
                 )
+
+            hog_function_ids: tuple[UUID, ...] = ()
+            try:
+                stored = (
+                    record((), keeps_legacy_webhook_body=self._stock_webhook_sends_legacy_body(alert, data))
+                    if alert.platform_owned
+                    else None
+                )
+                # Only the platform sends a row, so an alert the logs stack evaluates sends through HogFunctions.
+                if stored is None:
+                    hog_function_ids = create_alert_destination_hog_functions(
+                        build_logs_destination_configs(alert_id=str(alert.id), alert_name=alert.name, data=data),
+                        team_id=alert.team_id,
+                        created_by_id=cast(User, request.user).id,
+                        alert_id=str(alert.id),
+                        allowed_event_ids=LOGS_ALERT_EVENT_IDS,
+                    )
+                    stored = record(hog_function_ids)
             except AlertDestinationValidationError as error:
                 raise as_drf_validation_error(error)
 
@@ -2037,6 +2110,23 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             {"id": stored.id if stored else None, "hog_function_ids": list(hog_function_ids)}
         )
         return Response(response.data, status=201)
+
+    @staticmethod
+    def _stock_webhook_sends_legacy_body(alert: LogsAlertConfiguration, data: AlertDestinationData) -> bool:
+        """Whether a stock webhook HogFunction on this alert would send the legacy body. It does while a
+        customized destination keeps the alert on the HogFunction path, and a row on a team the webhook
+        body flags moved off the legacy body would not, so the row keeps it as the conversion does."""
+        if data["type"] != DestinationType.WEBHOOK:
+            return False
+        return (
+            choose_delivery_path(
+                source=SourceKind.LOGS,
+                team_id=alert.team_id,
+                alert_id=str(alert.id),
+                allowed_event_ids=LOGS_ALERT_EVENT_IDS,
+            )
+            == DeliveryPath.HOG_FUNCTION
+        )
 
     @extend_schema(
         request=LogsAlertDeleteDestinationSerializer,

@@ -185,6 +185,7 @@ export function ProjectDragAndDropProvider({ children }: { children: React.React
     }
 
     return (
+        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
         <ProjectDragContext.Provider value={{ activeItem }}>
             <DndContext sensors={sensors}>
                 <ProjectDragMonitor

@@ -258,9 +258,9 @@ export interface ClusterRunSummaryApi {
 }
 
 export interface LatestClusterRunApi {
-    /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+    /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project has no enabled traces job. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
     status: LatestClusterRunStatusApi
-    /** The newest scheduled run of the project's default traces job. Null unless the status is `ok`. */
+    /** The newest scheduled run of one enabled traces job: the default traces job when it has a run, else the oldest enabled traces job that has one. Null unless the status is `ok`. */
     run: ClusterRunSummaryApi | null
 }
 
@@ -339,6 +339,8 @@ export interface ErrorListApi {
     counts: ErrorListCountsApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** Whether the project captured no error from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
     nothingCaptured: boolean
     /** The order the errors are sorted by: the one the request asked for, or occurrences when it asked for none. */
@@ -357,6 +359,8 @@ export interface ErrorGroupDetailApi {
     item: ErrorListItemApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** The occurrences in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
     previousSeries: number[]
 }
@@ -2176,8 +2180,6 @@ export interface SessionTurnApi {
     toolsCalled: string[]
     /** Whether a support agent ran the trace while impersonating the user. */
     isSupportTrace: boolean
-    /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
-    isSlow: boolean
     /** The trace's review and review queue, or null when it has neither that the user may see. */
     review: TraceReviewStatusApi | null
     /** Whether the user waited 10 seconds or more for the turn's answer. */
@@ -2307,6 +2309,8 @@ export interface ToolListApi {
     counts: ToolListCountsApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** Whether no generation called a tool from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
     nothingCaptured: boolean
     /** The order the tools are sorted by: the one the request asked for, or calls when it asked for none. */
@@ -2318,6 +2322,8 @@ export interface ToolGroupDetailApi {
     item: ToolListItemApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** The calls in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
     previousSeries: number[]
 }
@@ -2397,8 +2403,6 @@ export interface TraceListItemApi {
     toolsCalled: string[]
     /** Whether a support agent ran the trace while impersonating the user. */
     isSupportTrace: boolean
-    /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
-    isSlow: boolean
     /** The trace's review and review queue, or null when it has neither that the user may see. */
     review: TraceReviewStatusApi | null
 }
@@ -2410,9 +2414,7 @@ export interface TraceListCountsApi {
     errors: number
     /** How many of them have user feedback. */
     feedback: number
-    /** How many of them took at least 10 seconds. */
-    slow: number
-    /** How many of them have an error or took at least 10 seconds, and have no saved human review. */
+    /** How many of them have an error and have no saved human review. */
     needsReview: number
 }
 
@@ -2423,8 +2425,6 @@ export interface TraceListApi {
     counts: TraceListCountsApi | null
     /** The cursor of the next page, or null on the last one. */
     nextCursor: string | null
-    /** How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the `slow` view and its count. */
-    slowAfterMs: number
 }
 
 export interface TraceClusterApi {
@@ -3168,6 +3168,8 @@ export interface TraceMetricsApi {
     bucketSize: TraceMetricBucketSizeApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first, with no gaps. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** One tile for each metric. */
     tiles: TraceMetricTileApi[]
 }
@@ -4789,24 +4791,31 @@ export interface PatchedEvaluationApi {
 }
 
 /**
- * Null when the evaluation has no passing rule, or the run was not graded by it.
+ * not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it.
  */
 export type EvaluationRunApiOutcome = (typeof EvaluationRunApiOutcome)[keyof typeof EvaluationRunApiOutcome] | null
 
 export const EvaluationRunApiOutcome = {
     Passed: 'passed',
     Failed: 'failed',
+    NotApplicable: 'not_applicable',
 } as const
 
 export interface EvaluationRunApi {
     timestamp: string
-    /** Null when the evaluation has no passing rule, or the run was not graded by it. */
+    /** not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it. */
     outcome: EvaluationRunApiOutcome
     /** The evaluator's reasoning, cut to about 1,000 characters. */
     reasoning: string | null
     /** The generation the run graded. Null for trace and session runs. */
     targetEventId: string | null
     traceId: string | null
+    /** The score a numeric run gave. Null for other runs. */
+    score: number | null
+    /** The category keys a categorical run chose. Empty for other runs. */
+    categories: string[]
+    /** The label a sentiment run gave. Null for other runs. */
+    sentiment: string | null
 }
 
 export interface EvaluationRunsApi {
@@ -4998,6 +5007,17 @@ export interface PassRateOverviewApi {
     medianComparison: PeriodComparisonApi | null
 }
 
+/**
+ * How many evaluations in the scope need attention, before the attention filter applies.
+ */
+export interface AttentionCountsApi {
+    /** Evaluations with at least one attention reason. */
+    needsAttention: number
+    errored: number
+    silent: number
+    worse: number
+}
+
 export interface EvaluationsOverviewApi {
     /** Start of the period, in the project's timezone. */
     start: string
@@ -5010,10 +5030,12 @@ export interface EvaluationsOverviewApi {
     interval: EvaluationsOverviewIntervalEnumApi
     /** Start of each bucket, in the project's timezone. Every series is aligned with it. The first bucket can start before `start`. */
     buckets: string[]
+    /** The evaluations in the scope, only those that match the attention filter when one is set. */
     evaluations: EvaluationResultApi[]
-    /** Totals over every evaluation's results in the period, paused ones included. */
+    /** Totals over the listed evaluations' results in the period, paused ones included. */
     totals: OverviewTotalsApi
     passRateOverview: PassRateOverviewApi
+    attentionCounts: AttentionCountsApi
 }
 
 export type PreviewConditionApiPropertiesItem = { [key: string]: unknown }
@@ -5539,7 +5561,6 @@ export interface ClusteringConfigSetEventFiltersApi {
 /**
  * * `trace` - trace
  * * `generation` - generation
- * * `evaluation` - evaluation
  */
 export type ClusteringAnalysisLevelEnumApi =
     (typeof ClusteringAnalysisLevelEnumApi)[keyof typeof ClusteringAnalysisLevelEnumApi]
@@ -5547,7 +5568,6 @@ export type ClusteringAnalysisLevelEnumApi =
 export const ClusteringAnalysisLevelEnumApi = {
     Trace: 'trace',
     Generation: 'generation',
-    Evaluation: 'evaluation',
 } as const
 
 export type ClusteringJobApiEventFiltersItem = { [key: string]: unknown }
@@ -8568,11 +8588,10 @@ export type AiObservabilityTracesListParams = {
      */
     tool?: string
     /**
-     * `errors` lists only traces with an error, `feedback` only traces with user feedback, `slow` only traces that took at least 10 seconds, and `needs_review` only traces that errored or took at least 10 seconds and have no saved human review. The counts ignore it.
+     * `errors` lists only traces with an error, `feedback` only traces with user feedback, and `needs_review` only traces that errored and have no saved human review. The counts ignore it.
      *
      * * `errors` - errors
      * * `feedback` - feedback
-     * * `slow` - slow
      * * `needs_review` - needs_review
      * @minLength 1
      */
@@ -8585,7 +8604,6 @@ export type AiObservabilityTracesListView =
 export const AiObservabilityTracesListView = {
     Errors: 'errors',
     Feedback: 'feedback',
-    Slow: 'slow',
     NeedsReview: 'needs_review',
 } as const
 
@@ -8975,10 +8993,11 @@ export type EvaluationsRunsRetrieveParams = {
      */
     limit?: number
     /**
-     * Only runs with this outcome under the evaluation's passing rule. Without it, every graded run, including scored, categorized and sentiment runs. An evaluation without a passing rule rejects this filter with a 400.
+     * Only runs with this outcome. passed and failed follow the evaluation's passing rule, and an evaluation without one rejects them with a 400. not_applicable is the runs the evaluator found do not apply, for any evaluation. Without it, every graded run, including scored, categorized and sentiment runs, and no not applicable runs.
      *
      * * `passed` - Passed
      * * `failed` - Failed
+     * * `not_applicable` - Not applicable
      * @minLength 1
      */
     outcome?: EvaluationsRunsRetrieveOutcome
@@ -8994,6 +9013,7 @@ export type EvaluationsRunsRetrieveOutcome =
 export const EvaluationsRunsRetrieveOutcome = {
     Passed: 'passed',
     Failed: 'failed',
+    NotApplicable: 'not_applicable',
 } as const
 
 export type EvaluationsScoreDistributionRetrieveParams = {
@@ -9015,6 +9035,16 @@ export type EvaluationsScoreDistributionRetrieveParams = {
 
 export type EvaluationsOverviewRetrieveParams = {
     /**
+     * Only the evaluations that need attention: any for at least one reason, or errored, silent (no results in the period) or worse (results got worse than the previous period). The totals cover only those evaluations, and the attention counts still cover the whole scope.
+     *
+     * * `any` - Any
+     * * `errored` - Errored
+     * * `silent` - Silent
+     * * `worse` - Worse
+     * @minLength 1
+     */
+    attention?: EvaluationsOverviewRetrieveAttention
+    /**
      * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
      * @minLength 1
      */
@@ -9033,6 +9063,16 @@ export type EvaluationsOverviewRetrieveParams = {
      */
     refresh?: boolean
 }
+
+export type EvaluationsOverviewRetrieveAttention =
+    (typeof EvaluationsOverviewRetrieveAttention)[keyof typeof EvaluationsOverviewRetrieveAttention]
+
+export const EvaluationsOverviewRetrieveAttention = {
+    Any: 'any',
+    Errored: 'errored',
+    Silent: 'silent',
+    Worse: 'worse',
+} as const
 
 export type LlmAnalyticsClusteringJobsListParams = {
     /**

@@ -9,3 +9,7 @@ rules:
       owners: team-feature-flags
     - match: '/sessions*.py'
       owners: team-analytics-platform
+    - match: '/definition_usage.py'
+      owners: team-analytics
+    - match: '/test/test_definition_usage.py'
+      owners: team-analytics

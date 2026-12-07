@@ -2,6 +2,7 @@ import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useState } from 'react'
+// oxlint-disable-next-line react-doctor/no-flush-sync
 import { flushSync } from 'react-dom'
 
 import { IconChevronDown, IconSidebarClose, IconSidebarOpen } from '@posthog/icons'
@@ -59,6 +60,8 @@ export function CategoryDropdown({
             active: groupType === openTab,
             'data-attr': `taxonomic-category-dropdown-item-${groupType}`,
             onClick: () => {
+                // The menu's click-outside-block class stops LemonDropdown from closing it on item click
+                setMenuVisible(false)
                 setActiveTab(groupType)
                 reportTaxonomicFilterCategorySelected(groupType, eventName)
                 onAfterChange?.()

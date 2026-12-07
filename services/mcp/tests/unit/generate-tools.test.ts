@@ -4,15 +4,22 @@ import {
     buildResponseFilter,
     composeToolSchema,
     extractPathParams,
+    generateBarrelCode,
     generateCategoryFile,
     generateDefinitionsJson,
     generateQueryWrapperDefinitionsJson,
     generateQueryWrapperFile,
     generateToolCode,
+    resolveCombinedWrapper,
 } from '../../scripts/generate-tools'
 import type { OpenApiSpec, ResolvedOperation } from '../../scripts/generate-tools'
 import { QueryWrapperToolConfigSchema, ToolConfigSchema } from '../../scripts/yaml-config-schema'
-import type { EnabledQueryWrapperToolConfig, EnabledToolConfig, ToolConfig } from '../../scripts/yaml-config-schema'
+import type {
+    EnabledCombinedQueryWrapperConfig,
+    EnabledQueryWrapperToolConfig,
+    EnabledToolConfig,
+    ToolConfig,
+} from '../../scripts/yaml-config-schema'
 
 function makeSpec(overrides: Partial<OpenApiSpec> = {}): OpenApiSpec {
     return {
@@ -2228,19 +2235,39 @@ describe('generateToolCode with confirmed_action', () => {
         expect(result.code).toContain("method: 'PATCH'")
     })
 
-    it('uses only verifiedArgs as the downstream action params', () => {
-        const result = generateToolCode(
-            'organization-enforce-2fa-update',
-            makeConfirmedConfig(),
-            makePatchResolved(),
-            defaultCategory,
-            makeSpec(),
-            new Set<string>(),
-            stubGetQuerySchema
-        )
-        expect(result.code).toContain('const params = __guard.verifiedArgs')
-        expect(result.code).toContain('incomingArgs: confirmationParams')
-    })
+    it.each<[string, string, NonNullable<ResolvedOperation['operation']['parameters']>, boolean]>([
+        [
+            'reads a path parameter',
+            '/api/organizations/{id}/',
+            [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+            true,
+        ],
+        [
+            'takes only the auto-resolved project_id',
+            '/api/projects/{project_id}/realtime_cohorts/join/',
+            [{ name: 'project_id', in: 'path', required: true, schema: { type: 'string' } }],
+            false,
+        ],
+    ])(
+        'uses only verifiedArgs as the downstream action params, for a tool that %s',
+        (_case, path, parameters, readsParams) => {
+            const result = generateToolCode(
+                'organization-enforce-2fa-update',
+                makeConfirmedConfig(),
+                {
+                    ...makePatchResolved(),
+                    path,
+                    operation: { operationId: 'organizations_partial_update', parameters },
+                },
+                defaultCategory,
+                makeSpec(),
+                new Set<string>(),
+                stubGetQuerySchema
+            )
+            expect(result.code.includes('const params = __guard.verifiedArgs')).toBe(readsParams)
+            expect(result.code).toContain('incomingArgs: confirmationParams')
+        }
+    )
 
     it('uses the tool title as the fallback action_label when none is set', () => {
         const config: ToolConfig = {
@@ -2903,5 +2930,110 @@ describe('hooks', () => {
         })
 
         expect(result.success).toBe(false)
+    })
+})
+
+describe('combined query wrappers', () => {
+    const annotations = { readOnly: true, destructive: false, idempotent: true }
+    const combined = (
+        combines: string[],
+        overrides: Partial<EnabledCombinedQueryWrapperConfig> = {}
+    ): EnabledCombinedQueryWrapperConfig => ({
+        combines,
+        enabled: true,
+        scopes: ['query:read'],
+        annotations,
+        description: 'Run a trends, recordings or web overview query.',
+        ...overrides,
+    })
+    const wrapper = (
+        schema_ref: string,
+        kind: string,
+        gates: Partial<EnabledQueryWrapperToolConfig> = {}
+    ): { config: EnabledQueryWrapperToolConfig; kind: string } => ({
+        config: { schema_ref, enabled: true, scopes: ['query:read'], annotations, ...gates },
+        kind,
+    })
+    const wrappers = new Map([
+        ['query-trends', wrapper('AssistantTrendsQuery', 'TrendsQuery')],
+        ['query-trends-actors', wrapper('InsightActorsQuery', 'InsightActorsQuery')],
+        ['query-lifecycle-actors', wrapper('InsightActorsQuery', 'InsightActorsQuery')],
+        [
+            'query-session-recordings-list',
+            wrapper('RecordingsQuery', 'RecordingsQuery', { scopes: ['query:read', 'session_recording:read'] }),
+        ],
+        [
+            'query-marketing-recommendations',
+            wrapper('MarketingQuery', 'MarketingQuery', { feature_flag: 'marketing-recommendations' }),
+        ],
+        ['query-paid', wrapper('PaidQuery', 'PaidQuery', { feature_entitlement: 'paid_analytics' })],
+        ['query-web-overview', wrapper('WebOverviewQuery', 'WebOverviewQuery', { hidden_when_flag_on: 'one-tool' })],
+    ])
+
+    it('builds a combined wrapper in the barrel from wrappers in other modules', () => {
+        const code = generateBarrelCode(
+            ['query-wrappers', 'web_analytics'],
+            [['query-analytics', combined(['query-trends', 'query-web-overview'])]]
+        )
+
+        expect(code).toContain(
+            "'query-analytics': createCombinedQueryWrapper({ name: 'query-analytics', combines: [TOOLS['query-trends']!, TOOLS['query-web-overview']!] }),"
+        )
+    })
+
+    it('requires every scope of the wrappers it combines', () => {
+        const resolved = resolveCombinedWrapper(
+            'query-analytics',
+            combined(['query-trends', 'query-session-recordings-list']),
+            wrappers
+        )
+
+        expect(resolved.scopes).toEqual(['query:read', 'session_recording:read'])
+    })
+
+    it.each([
+        [
+            'a tool without a description',
+            combined(['query-trends', 'query-web-overview'], { description: undefined }),
+            'set `description` or `description_file`',
+        ],
+        ['a missing wrapper', combined(['query-trends', 'query-gone']), '"query-gone" is not an enabled query wrapper'],
+        [
+            'two wrappers of one kind',
+            combined(['query-trends-actors', 'query-lifecycle-actors']),
+            'both run InsightActorsQuery',
+        ],
+        [
+            'a flag-gated wrapper without its flag',
+            combined(['query-trends', 'query-marketing-recommendations']),
+            'needs the same feature_flag',
+        ],
+        [
+            'a flag-gated wrapper with another flag variant',
+            combined(['query-trends', 'query-marketing-recommendations'], {
+                feature_flag: 'marketing-recommendations',
+                feature_flag_variant: 'test',
+            }),
+            'needs the same feature_flag',
+        ],
+        [
+            'an entitled wrapper without its entitlement',
+            combined(['query-trends', 'query-paid']),
+            'needs the same feature_entitlement',
+        ],
+    ])('rejects %s', (_description, config, message) => {
+        expect(() => resolveCombinedWrapper('query-analytics', config, wrappers)).toThrow(message)
+    })
+
+    it.each([
+        [
+            'the same flag gate',
+            combined(['query-trends', 'query-marketing-recommendations'], {
+                feature_flag: 'marketing-recommendations',
+            }),
+        ],
+        ['a wrapper hidden when the comparison flag is on', combined(['query-trends', 'query-web-overview'])],
+    ])('accepts %s', (_description, config) => {
+        expect(() => resolveCombinedWrapper('query-analytics', config, wrappers)).not.toThrow()
     })
 })

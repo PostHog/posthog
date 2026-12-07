@@ -178,6 +178,8 @@ class ReviewTrigger(LabeledStrEnum):
     MANUAL = "manual", "Manual"
     # A clean PostHog Review run started this review. It is silent: only an approval reaches the PR.
     REVIEWHOG_CLEAN = "reviewhog_clean", "Clean PostHog Review"
+    # A push to a PR whose earlier review someone asked for. The request lasts across pushes, see logic/follow_up.py.
+    FOLLOW_UP = "follow_up", "Follow-up"
     # The repo is in LABEL mode, so the trigger label opted this PR in.
     LABEL = "label", "Label"
     # The repo reviews every relevant PR event.

@@ -20,6 +20,7 @@ import type {
 } from 'products/integrations/frontend/generated/api.schemas'
 
 import { integrationsLogic, reconnectReturnUrl } from './integrationsLogic'
+import { WAREHOUSE_SOURCE_DISCONNECT_REASON } from './utils'
 
 const githubIntegration = (overrides: Partial<IntegrationType> = {}): IntegrationType =>
     ({
@@ -284,6 +285,23 @@ describe('integrationsLogic', () => {
 
             expect(dialogProps.title).toBe('Disconnect GitHub?')
             expect(dialogProps.description).toBe(description)
+        })
+
+        it('refuses a warehouse source credentials row without asking for a confirmation', async () => {
+            integrationsPayload = [
+                githubIntegration({ id: 43, kind: 'postgresql', config: { warehouse_source_type: 'Postgres' } }),
+            ]
+            await expectLogic(logic, () => logic.actions.loadIntegrations()).toDispatchActions([
+                'loadIntegrationsSuccess',
+            ])
+            const deleteSpy = jest.spyOn(apiReal.integrations, 'delete')
+            const infoSpy = jest.spyOn(lemonToast, 'info').mockImplementation(() => 'toast')
+
+            logic.actions.deleteIntegration(43)
+
+            expect(dialogProps).toBeNull()
+            expect(deleteSpy).not.toHaveBeenCalled()
+            expect(infoSpy).toHaveBeenCalledWith(WAREHOUSE_SOURCE_DISCONNECT_REASON)
         })
 
         it.each([false, true])('refreshes suggestions after disconnect with failure=%s', async (fails) => {

@@ -20,6 +20,7 @@ Raise the settings if that outgrows the defaults.
 
 The default reserve ladder applies.
 The CDP icon picker and MCP store icons (`products/cdp/backend/services/icons.py`, source `cdp_icons`) call on the `NORMAL` lane.
+`logodev_request` also defaults to `NORMAL`, so a caller that passes no lane can be shed.
 Nothing in this domain runs `CRITICAL`, because the icon id is user-controlled and a never-shed lane would make the budget advisory.
 A denied call raises `LogoDevEgressBudgetExhausted`, and the caller degrades to no icon.
 

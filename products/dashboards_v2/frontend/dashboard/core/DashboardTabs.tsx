@@ -167,7 +167,7 @@ export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Ele
                         dataAttr: `dashboard-v2-tab-color-${color}`,
                         disabledReason: null,
                         checked: tab.color === color,
-                        swatch: ACCENT_COLORS[color].css,
+                        swatch: colorCss(color),
                         keepOpen: true,
                         onSelect: setColor(color),
                     })),

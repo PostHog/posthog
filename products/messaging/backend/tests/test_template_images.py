@@ -16,12 +16,11 @@ from posthog.models.uploaded_media import UploadedMedia
 from posthog.models.utils import generate_random_token_personal
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.messaging.backend.facade.provider_imports import TEMPLATE_IMAGES_FLAG, list_import_providers
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
 from products.messaging.backend.provider_imports import runs
 from products.messaging.backend.provider_imports.images import TemplateImages
-from products.messaging.backend.provider_imports.mailchimp import HOSTED_IMAGES_NEXT_STEP, MailchimpImportProvider
+from products.messaging.backend.provider_imports.mailchimp import MailchimpImportProvider
 from products.messaging.backend.provider_imports.resend import ResendImportProvider
 from products.messaging.backend.provider_imports.sendgrid import SendGridImportProvider
 from products.messaging.backend.services.message_templates import update_template
@@ -155,19 +154,6 @@ class TestTemplateImages(SimpleTestCase):
 
         assert requested == [[HERO]]
 
-    @parameterized.expand([("copying_on", True, False), ("copying_off", False, True)])
-    def test_asks_for_manual_image_uploads_only_while_nothing_is_copied(
-        self, _name: str, flag: bool, asked: bool
-    ) -> None:
-        with patch(
-            "products.messaging.backend.facade.provider_imports.feature_enabled_or_false",
-            side_effect=lambda name, *_args, **_kwargs: flag or name != TEMPLATE_IMAGES_FLAG,
-        ):
-            providers = list_import_providers("team-uuid", "organization-id")
-
-        mailchimp = next(provider for provider in providers if provider.key == "mailchimp")
-        assert (HOSTED_IMAGES_NEXT_STEP in mailchimp.next_steps) is asked
-
 
 class TestTemplateImageImport(APIBaseTest):
     def setUp(self) -> None:
@@ -257,7 +243,7 @@ class TestTemplateImageImport(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("flag_off", None, True, ""),
+            ("started_before_image_access", None, True, ""),
             ("no_access_at_start", runs.NO_IMAGE_ACCESS, True, "uploaded_media:write"),
             ("access_lost_since", runs.COPY_IMAGES, False, "uploaded_media:write"),
         ]
@@ -292,13 +278,12 @@ class TestTemplateImageImport(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("with_media_scope", True, ["uploaded_media:write"], True),
-            ("without_media_scope", True, [], False),
-            ("flag_off", False, ["uploaded_media:write"], False),
+            ("with_media_scope", ["uploaded_media:write"], True),
+            ("without_media_scope", [], False),
         ]
     )
     def test_a_key_copies_images_only_with_the_media_scope(
-        self, _name: str, flag: bool, extra_scopes: list[str], copied: bool
+        self, _name: str, extra_scopes: list[str], copied: bool
     ) -> None:
         self.campaign["content"]["html"] = f'<img src="{HERO}">'
         key = generate_random_token_personal()
@@ -309,15 +294,11 @@ class TestTemplateImageImport(APIBaseTest):
             scopes=["hog_flow:write", "person:read", *extra_scopes],
         )
         self.client.logout()
-        with patch(
-            "products.messaging.backend.facade.provider_imports.feature_enabled_or_false",
-            side_effect=lambda name, *_args, **_kwargs: flag or name != "workflows-import-template-images",
-        ):
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/messaging_provider_imports/",
-                {"provider": "mailchimp", "steps": ["campaigns"], "api_key": FULL_KEY},
-                headers={"authorization": f"Bearer {key}"},
-            )
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_provider_imports/",
+            {"provider": "mailchimp", "steps": ["campaigns"], "api_key": FULL_KEY},
+            headers={"authorization": f"Bearer {key}"},
+        )
         assert response.status_code == 201, response.json()
         runs.run_step(self.team.id, response.json()["id"], "campaigns", attempt=1)
 

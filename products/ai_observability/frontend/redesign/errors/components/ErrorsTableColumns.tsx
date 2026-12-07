@@ -22,6 +22,8 @@ export interface ErrorsTableColumnsOptions {
     order: AiObservabilityErrorsListOrder | null
     onOrder: (order: AiObservabilityErrorsListOrder) => void
     onOpen: (item: ErrorListItemApi) => void
+    /** Whether the last bucket of every trend is still filling. */
+    lastBucketPartial: boolean
     firstSeen: CellLoads<FirstSeen>
     /** The project's timezone, which first seen dates are shown in. */
     timezone: string
@@ -33,6 +35,7 @@ export function errorsTableColumns({
     order,
     onOrder,
     onOpen,
+    lastBucketPartial,
     firstSeen,
     timezone,
     'data-attr': dataAttr,
@@ -72,7 +75,7 @@ export function errorsTableColumns({
         {
             title: 'Trend',
             key: 'trend',
-            render: (_, { series }) => <TrendSparkline series={series} />,
+            render: (_, { series }) => <TrendSparkline series={series} lastBucketPartial={lastBucketPartial} />,
         },
         {
             ...sortable('Traces', AiObservabilityErrorsListOrder.Traces),

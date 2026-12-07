@@ -1,5 +1,6 @@
 import csv
 import json
+import contextlib
 from typing import Any
 
 from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_person, flush_persons_and_events
@@ -7,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from django.utils import timezone
 
+import requests
 from parameterized import parameterized
 
 from posthog.models.integration import Integration
@@ -25,7 +27,6 @@ from products.messaging.backend.provider_imports import runs
 from products.messaging.backend.provider_imports.base import (
     ImportCredentialsInvalid,
     ImportProviderUnavailable,
-    ImportStepBlocked,
     ImportStepError,
     ImportTooLarge,
 )
@@ -490,7 +491,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
         assert not Cohort.objects.filter(team=self.team).exists()
 
 
-PROVIDER_FLAGS_PATH = "products.messaging.backend.facade.provider_imports.feature_enabled_or_false"
 TRANSACTIONAL_MESSAGES = [
     {"id": 1, "name": "All uncategorized email messages", "send_to_unsubscribed": True},
     {"id": 7, "name": "Password reset", "send_to_unsubscribed": True, "link_tracking": False},
@@ -551,10 +551,7 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
 
     def _import(self, api_key: str | None = "app-key") -> dict[str, Any]:
         run = runs.start_run(self.team.id, "customerio", ["transactional"], api_key, self.user.id)
-        try:
-            runs.run_step(self.team.id, run.id, "transactional", attempt=1)
-        except ImportStepBlocked:
-            pass
+        runs.run_step(self.team.id, run.id, "transactional", attempt=1)
         runs.finish_run(self.team.id, run.id)
         run.refresh_from_db()
         return run.progress["transactional"]
@@ -598,14 +595,47 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
         assert MessageTemplate.objects.get(id=reset.id).name == "Edited by the team"
         assert progress["counts"] == {"already_present": 2, "empty": 1, "failed": 1}
 
-    def test_no_verified_sender_fails_the_step_and_creates_nothing(self) -> None:
-        progress = self._import()
+    @parameterized.expand(
+        [
+            ("messages_skip_the_step", 200, TRANSACTIONAL_MESSAGES, "completed", True, None),
+            ("no_messages_complete_the_step", 200, [], "completed", False, None),
+            ("an_api_error_fails_the_step", 500, [], "failed", False, "Customer.io returned HTTP 500."),
+        ]
+    )
+    def test_without_a_verified_sender(
+        self,
+        _name: str,
+        status: int,
+        messages: list[dict[str, Any]],
+        outcome: str,
+        skipped: bool,
+        error: str | None,
+    ) -> None:
+        def answer(method: str, url: str, **kwargs: Any) -> MagicMock:
+            if not url.endswith("/v1/transactional"):
+                return _customerio_answer(method, url, **kwargs)
+            response = MagicMock(status_code=status)
+            response.json.return_value = {"messages": messages}
+            if status >= 400:
+                response.raise_for_status.side_effect = requests.HTTPError(response=response)
+            return response
 
-        assert progress["status"] == "failed"
+        with patch(
+            "products.messaging.backend.services.customerio_client.requests.Session.request", side_effect=answer
+        ):
+            run = runs.start_run(self.team.id, "customerio", ["transactional"], "app-key", self.user.id)
+            with contextlib.suppress(ImportStepError):
+                runs.run_step(self.team.id, run.id, "transactional", attempt=1)
+            runs.finish_run(self.team.id, run.id)
+
+        run.refresh_from_db()
+        progress = run.progress["transactional"]
+        assert (run.status, progress["status"], progress.get("skipped", False)) == (outcome, outcome, skipped)
+        assert progress["last_error"] == error
+        assert ("Add and verify a sending domain" in " ".join(progress["warnings"])) == skipped
         assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
 
-    @patch(PROVIDER_FLAGS_PATH, return_value=True)
-    def test_restricted_property_access_refuses_the_step(self, _flags: MagicMock) -> None:
+    def test_restricted_property_access_refuses_the_step(self) -> None:
         self._verified_sender()
         set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
 

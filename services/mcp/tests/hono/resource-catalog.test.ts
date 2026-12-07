@@ -225,6 +225,26 @@ describe('ResourceCatalog', () => {
             )
         })
 
+        it('asks the host for clipboard access for the get-started card only', async () => {
+            vi.mocked(fetchAndExtractEntries).mockResolvedValue({ entries: [], omnibusSkillsArchive: null })
+            vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+
+            const catalog = new ResourceCatalog(mockEnv, redis)
+            await catalog.warmup()
+
+            const permissions = (uri: string): unknown =>
+                (
+                    catalog.getResourcesList().resources.find((r) => r.uri === uri)?._meta?.ui as {
+                        permissions?: unknown
+                    }
+                )?.permissions
+
+            expect([permissions('ui://posthog/get-started.html'), permissions('ui://posthog/debug.html')]).toEqual([
+                { clipboardWrite: {} },
+                undefined,
+            ])
+        })
+
         it('revalidates context-mill resources on demand', async () => {
             vi.mocked(fetchAndExtractEntries).mockResolvedValueOnce({
                 entries: [makeEntry('old')],
@@ -447,6 +467,26 @@ describe('ResourceCatalog', () => {
             const content = result.contents[0]! as { uri: string; text: string; mimeType: string }
             expect(content.text).toBe('content of doc')
             expect(content.uri).toBe('posthog://doc')
+        })
+
+        it("reads a skill's former URI, and lists only the skill's own", async () => {
+            vi.mocked(fetchAndExtractEntries).mockResolvedValue({
+                entries: [
+                    makeEntry('skills/new/all'),
+                    { ...makeEntry('skills/old/all'), aliasOf: 'id-skills/new/all' },
+                ],
+                omnibusSkillsArchive: null,
+            })
+            vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+            const catalog = new ResourceCatalog(mockEnv, redis)
+            await catalog.warmup()
+
+            const listed = catalog.getResourcesList().resources.map((resource) => resource.uri)
+            const read = await catalog.readResource({ uri: 'posthog://skills/old/all' })
+
+            expect(listed).toContain('posthog://skills/new/all')
+            expect(listed).not.toContain('posthog://skills/old/all')
+            expect(read.contents).toEqual([expect.objectContaining({ text: 'content of skills/old/all' })])
         })
 
         it('returns empty contents for unknown URI', async () => {

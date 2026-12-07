@@ -401,14 +401,14 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
                                     Backfill {shortBackfillId(filters.backfillId)}
                                 </LemonButton>
                             )}
-                            {filters.watchGroup && (
+                            {filters.highlightGroup && (
                                 <LemonButton
                                     type="secondary"
                                     size="small"
                                     tooltip="Sessions the Highlights feed groups as near duplicates"
                                     sideAction={{
                                         icon: <IconX />,
-                                        onClick: () => setObservationFilters({ watchGroup: null }),
+                                        onClick: () => setObservationFilters({ highlightGroup: null }),
                                         tooltip: 'Clear similar sessions filter',
                                     }}
                                     data-attr="vision-observations-watch-group-chip"

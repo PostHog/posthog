@@ -10,6 +10,7 @@ interface EntityDetailSeries {
     item: { series: number[] }
     previousSeries: number[]
     bucketStarts: string[]
+    lastBucketPartial: boolean
 }
 
 export interface EntityDetailChartProps {
@@ -38,6 +39,7 @@ export function EntityDetailChart({
                         series={detail.value.item.series}
                         previousSeries={detail.value.previousSeries}
                         bucketStarts={detail.value.bucketStarts}
+                        lastBucketPartial={detail.value.lastBucketPartial}
                         timezone={timezone}
                     />
                 </div>

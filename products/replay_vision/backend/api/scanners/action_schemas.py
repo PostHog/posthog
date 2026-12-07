@@ -498,6 +498,14 @@ class DraftScannerResponseSerializer(serializers.Serializer):
     free_only = serializers.BooleanField(
         help_text="Whether the draft runs only on the organization's free monthly credits. Pass it on to create."
     )
+    scope = scanner_fields.ScannerScopeField(
+        allow_null=True,
+        help_text=(
+            "The experiment the draft watches, to pass on to create. Null when the draft watches "
+            "every session the filters match, and on a project without `vision-scanner-scope`, "
+            "where a drafted experiment stays in the experiment type's `scanner_config` instead."
+        ),
+    )
     estimated_monthly_observations = serializers.IntegerField(
         allow_null=True,
         help_text=(

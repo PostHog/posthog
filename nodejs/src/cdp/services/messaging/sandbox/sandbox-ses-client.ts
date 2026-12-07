@@ -1,8 +1,7 @@
 import { logger } from '~/common/utils/logger'
 
-import { settleBeforeAbortEvenWhileCredentialsStall } from '../attachment-store'
 import { formatMailbox } from '../email.service'
-import { SandboxSesSender, SesEmail, isSesThrottle } from '../ses-transport'
+import { SesEmail, SesSendOutcome, SesTransport } from '../ses-transport'
 import { SES_SEND_TIMEOUT_MS } from './sandbox-deadlines'
 import { SandboxMessage } from './sandbox-message'
 
@@ -31,7 +30,7 @@ export type SandboxSendTags = {
 export type SandboxSesResult =
     | { status: 'accepted'; messageId: string }
     | { status: 'retry'; reason: 'ses_throttled' | 'ses_transient' }
-    | { status: 'failed'; reason: 'ses_rejected' }
+    | { status: 'failed'; reason: 'ses_rejected' | 'ses_outcome_unknown' }
 
 export type SandboxSesSettings = { configurationSet: string; tenantName: string; sendTimeoutMs?: number }
 
@@ -39,7 +38,7 @@ const EMAIL_ADDRESS = /\S*@\S+/g
 
 export class SandboxSesClient {
     constructor(
-        private readonly client: SandboxSesSender,
+        private readonly transport: SesTransport,
         private readonly settings: SandboxSesSettings
     ) {}
 
@@ -47,23 +46,15 @@ export class SandboxSesClient {
         const deadline = new AbortController()
         const timer = setTimeout(() => deadline.abort(), this.settings.sendTimeoutMs ?? SES_SEND_TIMEOUT_MS)
         try {
-            const response = await settleBeforeAbortEvenWhileCredentialsStall(
-                deadline.signal,
-                this.client.send(this.buildEmail(message, tags), deadline.signal)
-            )
-            return response.MessageId
-                ? { status: 'accepted', messageId: response.MessageId }
-                : { status: 'retry', reason: 'ses_transient' }
-        } catch (error) {
-            const metadata = (error as { $metadata?: { httpStatusCode?: number; requestId?: string } })?.$metadata
-            logger.warn('Sandbox SES send failed', {
-                error: error instanceof Error ? error.name : String(error),
-                message: error instanceof Error ? withoutEmailAddresses(error.message) : undefined,
-                httpStatusCode: metadata?.httpStatusCode,
-                requestId: metadata?.requestId,
-                teamId: tags.teamId,
+            const outcome = await this.transport.send({
+                email: this.buildEmail(message, tags),
+                mode: 'one_attempt',
+                deadline: deadline.signal,
             })
-            return classifySesError(error)
+            if (outcome.kind !== 'accepted') {
+                logger.warn('Sandbox SES send failed', { ...failureDetails(outcome), teamId: tags.teamId })
+            }
+            return sandboxResultOf(outcome)
         } finally {
             clearTimeout(timer)
         }
@@ -102,13 +93,24 @@ function withoutEmailAddresses(text: string): string {
     return text.replace(EMAIL_ADDRESS, '<email>')
 }
 
-function classifySesError(error: unknown): SandboxSesResult {
-    if (isSesThrottle(error)) {
-        return { status: 'retry', reason: 'ses_throttled' }
+function failureDetails(outcome: Exclude<SesSendOutcome, { kind: 'accepted' }>): Record<string, string | undefined> {
+    return {
+        outcome: outcome.kind === 'not_sent' ? outcome.reason : outcome.kind,
+        error: 'errorName' in outcome ? outcome.errorName : undefined,
+        requestId: 'requestId' in outcome ? outcome.requestId : undefined,
+        message: withoutEmailAddresses('message' in outcome ? outcome.message : String(outcome.cause)),
     }
-    const statusCode = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
-    if (statusCode !== undefined && statusCode >= 400 && statusCode < 500) {
-        return { status: 'failed', reason: 'ses_rejected' }
+}
+
+function sandboxResultOf(outcome: SesSendOutcome): SandboxSesResult {
+    switch (outcome.kind) {
+        case 'accepted':
+            return { status: 'accepted', messageId: outcome.messageId }
+        case 'not_sent':
+            return { status: 'retry', reason: outcome.reason === 'throttled' ? 'ses_throttled' : 'ses_transient' }
+        case 'refused':
+            return { status: 'failed', reason: 'ses_rejected' }
+        case 'unknown':
+            return { status: 'failed', reason: 'ses_outcome_unknown' }
     }
-    return { status: 'retry', reason: 'ses_transient' }
 }

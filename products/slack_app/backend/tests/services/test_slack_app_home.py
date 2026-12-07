@@ -30,6 +30,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.user_integration import UserIntegration
 
+from products.slack_app.backend.feature_flags import SLACK_APP_DAILY_FOCUS_DEBUG_RERUN_FLAG
 from products.slack_app.backend.logic.feature_tips.state import get_state, set_tips_enabled
 from products.slack_app.backend.logic.interview_recruitment import (
     INTERVIEW_BOOK_ACTION_ID,
@@ -49,6 +50,7 @@ from products.slack_app.backend.models import (
 from products.slack_app.backend.services import slack_app_home
 from products.slack_app.backend.services.slack_app_home import (
     ACTION_EDIT_PERSONAL,
+    ACTION_RERUN_DAILY_FOCUS,
     ACTION_RESET_PERSONAL,
     ACTION_RESET_PROJECT_PERSONAL,
     ACTION_SET_AUTO_MODEL_CHOICE,
@@ -490,7 +492,9 @@ class TestRenderHomeView:
             own_plan=OwnPlanState(connected=True, settings_url="https://app.example.com/settings"),
             thread_join_mode=ThreadJoinMode.ASK_PER_THREAD,
             feature_tips_enabled=auto_model_choice,
-            daily_focus=DailyFocusHomeState(enabled=auto_model_choice, at=time(9, 0), zone="Europe/Prague"),
+            daily_focus=DailyFocusHomeState(
+                enabled=auto_model_choice, at=time(9, 0), zone="Europe/Prague", can_rerun=True
+            ),
             interview_invite=invite_section(INVITE_MESSAGE, book_button(1, "home")),
         )
 
@@ -881,6 +885,60 @@ class TestDailyFocusControls:
             "home_default" if expected_next_run else None
         )
         assert bool(state and state.enabled) is bool(expected_next_run)
+
+    @pytest.mark.parametrize(
+        "rerun_flag, scheduled, expected_next_run",
+        [
+            (True, datetime(2026, 11, 10, 8, 0, tzinfo=UTC), datetime(2026, 11, 10, 8, 0, tzinfo=UTC)),
+            # Today's 09:00 run is due but not swept yet. It would claim the row back and drop this run's DM.
+            (True, datetime(2026, 11, 9, 8, 0, tzinfo=UTC), datetime(2026, 11, 10, 8, 0, tzinfo=UTC)),
+            (False, datetime(2026, 11, 9, 8, 0, tzinfo=UTC), datetime(2026, 11, 9, 8, 0, tzinfo=UTC)),
+        ],
+        ids=["future run", "due run", "flag off"],
+    )
+    def test_run_now_claims_a_run_that_the_agent_can_send(
+        self, slack_integration, mock_slack_client, link_user, rerun_flag, scheduled, expected_next_run
+    ):
+        self._link(slack_integration, link_user)
+        slack_integration.config = {"scope": "users:read,users:read.email,im:history"}
+        slack_integration.save()
+        earlier_run = datetime(2026, 11, 6, 8, 0, tzinfo=UTC)
+        SlackDailyFocus.objects.for_team(slack_integration.team_id).create(
+            team_id=slack_integration.team_id,
+            slack_workspace_id=SLACK_WORKSPACE_ID,
+            slack_user_id="U001",
+            integration_id=slack_integration.id,
+            next_run_at=scheduled,
+            last_run_at=earlier_run,
+        )
+        agent = "products.slack_app.backend.logic.onboarding.daily_focus_agent"
+
+        with (
+            _slack_mcp(True),
+            patch(
+                "products.slack_app.backend.feature_flags.posthoganalytics.feature_enabled",
+                side_effect=lambda flag, *args, **kwargs: rerun_flag or flag != SLACK_APP_DAILY_FOCUS_DEBUG_RERUN_FLAG,
+            ),
+            patch("products.slack_app.backend.logic.onboarding.work_focus.blocked_reason", return_value=None),
+            patch("posthog.temporal.common.client.sync_connect") as sync_connect,
+            patch(f"{agent}.asyncio"),
+            # Microseconds on the clock, because the run carries run_at as whole seconds.
+            time_machine.travel(datetime(2026, 11, 9, 12, 0, 0, 500000, tzinfo=UTC), tick=False),
+        ):
+            self._click({"action_id": ACTION_RERUN_DAILY_FOCUS})
+
+        row = SlackDailyFocus.objects.unscoped().get(slack_workspace_id=SLACK_WORKSPACE_ID, slack_user_id="U001")
+        assert row.next_run_at == expected_next_run
+        if not rerun_flag:
+            assert row.last_run_at == earlier_run
+            assert not sync_connect.return_value.start_workflow.called
+            return
+        inputs = sync_connect.return_value.start_workflow.call_args.args[1]
+        # The agent sends only when last_run_at is the run_at it carries.
+        assert row.last_run_at == datetime.fromtimestamp(inputs.run_at, tz=UTC)
+        assert row.last_run_at == datetime(2026, 11, 9, 12, 0, tzinfo=UTC)
+        # The same window as Monday's scheduled run, back to Friday's 09:00 in Prague.
+        assert inputs.since == int(datetime(2026, 11, 6, 8, 0, tzinfo=UTC).timestamp())
 
     def _link(self, slack_integration, link_user) -> None:
         user = User.objects.create_and_join(slack_integration.team.organization, "daily@example.com", None)
