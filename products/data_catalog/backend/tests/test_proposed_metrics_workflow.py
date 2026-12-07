@@ -40,6 +40,7 @@ from products.data_catalog.backend.temporal.proposed_metrics.workflows import (
     _TEAM_CONCURRENCY,
     DataCatalogProposedMetricsExpiryWorkflow,
     DataCatalogProposedMetricsWorkflow,
+    error_label,
 )
 from products.data_catalog.backend.temporal.schedule import (
     PROPOSED_METRICS_SCHEDULE_ID,
@@ -195,6 +196,19 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     assert capture.reported() == [
         {"event": RUN_FINISHED_EVENT, "region": "EU", "$process_person_profile": False, **reported}
     ]
+
+
+@pytest.mark.parametrize(
+    "error_type,label",
+    [
+        ("DraftsUnavailable", "DraftsUnavailable"),
+        ("CHQueryErrorTimeoutExceeded", "CHQueryErrorTimeoutExceeded"),
+        ("select email from persons", "other"),
+        ("CHQueryError select email", "other"),
+    ],
+)
+def test_the_run_event_takes_only_known_error_labels(error_type: str, label: str) -> None:
+    assert error_label(error_type) == label
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+import re
 import asyncio
 from collections import Counter
 from datetime import timedelta
@@ -8,8 +9,10 @@ from temporalio.exceptions import ActivityError, ApplicationError
 from posthog.temporal.common.base import PostHogWorkflow
 
 with workflow.unsafe.imports_passed_through():
-    from ...logic.metric_suggestions import SUGGESTION_LIFETIME, TEAM_RUN_TIMEOUT, SuggestionRun
+    from ...logic.metric_suggestions import SUGGESTION_LIFETIME, TEAM_RUN_TIMEOUT, DraftsUnavailable, SuggestionRun
     from ...logic.proposed_metrics_capture import ProposedMetricsRunTotals, RunStart
+    from ...logic.proposed_metrics_gate import ComputeListUnavailable
+    from ...logic.usage_uncovered import HumanShapesTruncated
     from .activities import (
         delete_expired_proposed_metrics,
         list_proposed_metrics_teams,
@@ -48,12 +51,31 @@ def _started_by() -> RunStart:
     return "schedule" if scheduled else "manual"
 
 
+# ApplicationError.type is free-form text, so the event takes only the types that a team run is known to raise, and
+# counts any other type as "other". The warning log of the failure keeps the detail.
+_ERROR_LABELS = frozenset(
+    {
+        DraftsUnavailable.__name__,
+        HumanShapesTruncated.__name__,
+        ComputeListUnavailable.__name__,
+        "ServerException",
+        "TimeoutError",
+        "CancelledError",
+    }
+)
+_CLICKHOUSE_ERROR = re.compile(r"CHQueryError[A-Za-z]{1,64}")
+
+
+def error_label(error_type: str) -> str:
+    return error_type if error_type in _ERROR_LABELS or _CLICKHOUSE_ERROR.fullmatch(error_type) else "other"
+
+
 def _error_type(error: ActivityError) -> str:
-    """The exception class only. The message can hold the team's SQL, so it stays out of the event."""
+    """A fixed label for the error. The message can hold the team's SQL, so it stays out of the event."""
     cause = error.cause
     if isinstance(cause, ApplicationError) and cause.type:
-        return cause.type
-    return type(cause or error).__name__
+        return error_label(cause.type)
+    return error_label(type(cause or error).__name__)
 
 
 @workflow.defn(name=PROPOSED_METRICS_WORKFLOW_NAME)
