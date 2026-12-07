@@ -1,4 +1,6 @@
+import time
 import datetime as dt
+import threading
 from types import SimpleNamespace
 from typing import Any
 
@@ -143,20 +145,92 @@ class TestSourceCall(SimpleTestCase):
         assert message in raised.exception.message
         assert raised.exception.exception_type is not None
 
-    @parameterized.expand([(name,) for name in ("auth_oauth2_integration_id", "auth_oauth2_client_secret")])
-    def test_a_custom_source_with_oauth2_credentials_is_refused_before_it_reads_the_database(self, name: str) -> None:
+    @parameterized.expand(
+        [
+            ("integration_id_guarded", "auth_oauth2_integration_id", True, True),
+            ("client_secret_guarded", "auth_oauth2_client_secret", True, True),
+            ("refresh_token_guarded", "auth_oauth2_refresh_token", True, True),
+            ("integration_id_without_the_guard", "auth_oauth2_integration_id", False, False),
+        ]
+    )
+    def test_a_custom_source_with_oauth2_credentials_is_refused_only_for_a_call_that_needs_the_database(
+        self, _name: str, field: str, guard: bool, refused: bool
+    ) -> None:
         custom = FakeSource()
-        custom.source_type = ExternalDataSourceType.CUSTOM  # type: ignore[assignment]
+        custom.source_type = ExternalDataSourceType.CUSTOM
         self.enterContext(patch.dict(SourceRegistry._sources, {FAKE_SOURCE_TYPE: custom}))
+        request = _request(config={"job_inputs": {"host": "x", field: "a-value"}})
+
+        if refused:
+            with self.assertRaises(SourceCallFailed) as raised, source_call(request, guard_custom_oauth2=guard):
+                pass
+            assert raised.exception.kind == GatewayErrorKind.BAD_REQUEST
+            assert raised.exception.message == CUSTOM_OAUTH2_UNSUPPORTED_MESSAGE
+        else:
+            with source_call(request, guard_custom_oauth2=guard) as call:
+                assert call.config.host == "x"
+
+    def test_a_call_that_takes_no_config_does_not_parse_one(self) -> None:
+        # The account picker runs before the config holds the account id that some sources require.
+        request = _request(config={"job_inputs": 5})
+
+        with source_call(request, parse_config=False) as call:
+            assert call.config is None
+
+    def test_a_second_call_waits_for_the_first_to_leave_the_block(self) -> None:
+        first_inside, release_first, second_inside = threading.Event(), threading.Event(), threading.Event()
+
+        def first() -> None:
+            with source_call(_request()):
+                first_inside.set()
+                release_first.wait(timeout=10)
+
+        def second() -> None:
+            first_inside.wait(timeout=10)
+            with source_call(_request()):
+                second_inside.set()
+
+        threads = [threading.Thread(target=first), threading.Thread(target=second)]
+        for thread in threads:
+            thread.start()
+        first_inside.wait(timeout=10)
+
+        assert not second_inside.wait(timeout=0.3)
+        release_first.set()
+        for thread in threads:
+            thread.join(timeout=10)
+        assert second_inside.is_set()
+
+    @parameterized.expand(
+        [
+            ("source_returns_normally", False),
+            ("source_raises_another_error_after_catching_it", True),
+        ]
+    )
+    def test_a_refresh_that_the_source_caught_is_still_a_refresh_request(self, _name: str, raises: bool) -> None:
+        expired = IntegrationSnapshot(
+            id=11,
+            reference="integration:11",
+            kind="resend",
+            integration_id="acct-1",
+            auth_type="oauth",
+            config={"expires_in": 3600, "refreshed_at": int(time.time()) - 7200},
+            sensitive_config={"access_token": "old", "refresh_token": "refresh"},
+            errors="",
+        )
 
         with (
             self.assertRaises(SourceCallFailed) as raised,
-            source_call(_request(config={"job_inputs": {"host": "x", name: "a-value"}})),
+            source_call(_request(config={"integrations": [expired]})),
         ):
-            pass
+            try:
+                IntegrationManager.resend.oauth.refresh_access_token(TEAM_ID, 11, stale_access_token=None)
+            except TokenRefreshRequired:
+                pass
+            if raises:
+                raise ValueError("could not validate the credentials")
 
-        assert raised.exception.kind == GatewayErrorKind.BAD_REQUEST
-        assert raised.exception.message == CUSTOM_OAUTH2_UNSUPPORTED_MESSAGE
+        assert raised.exception.kind == GatewayErrorKind.TOKEN_REFRESH_REQUIRED
 
     def test_an_exception_of_the_source_leaves_the_block_as_a_classified_failure(self) -> None:
         with self.assertRaises(SourceCallFailed) as raised, source_call(_request()):

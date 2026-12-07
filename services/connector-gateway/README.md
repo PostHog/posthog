@@ -90,22 +90,28 @@ The Flight process stays light: it does not set up Django or import sources.
 It calls `run_source_action` in `products/warehouse_sources/backend/connector_gateway/source_actions.py`, which rebuilds the source from the request, runs one method of it and encodes the result.
 Each action reads these `args` (`connector_gateway/source_args.py`), which are the keyword arguments of the source method:
 
-| Action                           | Args                                                                                               | Result                                  |
-| -------------------------------- | -------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `source.validate_credentials`    | `schema_name`, `api_version`, `source_id`, `owner_user_id`, `access_method`, `require_ssl`         | `{valid, message}`                      |
-| `source.get_schemas`             | `names`, `force_refresh`, `api_version`                                                            | list of schemas                         |
-| `source.describe_pinned_schema`  | `name`, `schema_metadata`                                                                          | a schema, or `null`                     |
-| `source.get_endpoint_permissions`| `endpoints`, `api_version`                                                                         | `{endpoint: reason or null}`            |
-| `source.get_connection_metadata` | `require_ssl`                                                                                      | an object, or `null`                    |
-| `source.host_checks`             | `host`, `using_ssh_tunnel`, `port`, `source_type`, `check_ssh_tunnel`                              | `{ssh_tunnel, host}`, each `{valid, message}` or `null` |
-| `source.list_oauth_accounts`     | `integration_id`, `search`                                                                         | list of accounts                        |
-| `source.list_credential_accounts`| `api_version`                                                                                      | list of accounts                        |
-| `source.preview_resource`        | `resource_name`, `max_rows`, `owner_user_id`                                                       | `{rows, row_count, columns, error}`     |
+| Action                            | Args                                                                                       | Result                                                  |
+| --------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `source.validate_credentials`     | `schema_name`, `api_version`, `source_id`, `owner_user_id`, `access_method`, `require_ssl` | `{valid, message}`                                      |
+| `source.get_schemas`              | `names`, `force_refresh`, `api_version`                                                    | list of schemas                                         |
+| `source.describe_pinned_schema`   | `name`, `schema_metadata`                                                                  | a schema, or `null`                                     |
+| `source.get_endpoint_permissions` | `endpoints`, `api_version`                                                                 | `{endpoint: reason or null}`                            |
+| `source.get_connection_metadata`  | `require_ssl`                                                                              | an object, or `null`                                    |
+| `source.host_checks`              | `host`, `using_ssh_tunnel`, `port`, `source_type`, `check_ssh_tunnel`                      | `{ssh_tunnel, host}`, each `{valid, message}` or `null` |
+| `source.list_oauth_accounts`      | `integration_id`, `search`                                                                 | list of accounts                                        |
+| `source.list_credential_accounts` | `api_version`                                                                              | list of accounts                                        |
+| `source.preview_resource`         | `resource_name`, `max_rows`, `owner_user_id`                                               | `{rows, row_count, columns, error}`                     |
 
 The config is `request.config.job_inputs`, parsed with `source.parse_config`, so the web process sends `source.serialize_config(config)`.
 An absent `api_version` arg means the pin in `request.config.api_version`.
 `access_method` runs `validate_credentials_for_access_method`, which only Postgres and MySQL have.
 The decoders in `connector_gateway/codecs.py` turn each result back into the type that the source method returns.
+
+A call runs one source method at a time in each process, because the integration rows and the team facts are process globals.
+`source.list_oauth_accounts` parses no config, and `args.integration_id` must be one of `request.config.integrations`.
+A Custom source with OAuth2 secrets or an integration id is refused for `source.validate_credentials` and `source.preview_resource`, which need its database row.
+A result that does not fit in a response is reduced: a Custom preview that is too large comes back with an `error` text.
+GitHub account listing reads the repository cache in the database, so it stays in the web process.
 
 A failure keeps the class path of the exception in `exception_type` and its text in `message`.
 `TokenRefreshRequired` (also when it wraps another exception) is `token_refresh_required`, a host guard rejection is `host_not_allowed`, and a call that reads the database is `internal`.

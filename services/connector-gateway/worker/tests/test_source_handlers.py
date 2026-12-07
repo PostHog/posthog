@@ -144,3 +144,25 @@ def test_a_failure_of_the_product_becomes_the_error_of_the_response(
         failure.enum_code,
     )
     assert error.retry_safe is retry_safe
+
+
+@pytest.mark.parametrize(
+    ("deadline", "runs"),
+    [
+        pytest.param(Deadline(expires_at=0.0, is_cancelled=lambda: False), False, id="expired"),
+        pytest.param(Deadline(expires_at=float("inf"), is_cancelled=lambda: True), False, id="cancelled"),
+        pytest.param(DEADLINE, True, id="open"),
+    ],
+)
+def test_a_call_whose_deadline_has_passed_does_not_start_the_source(
+    product_outcome: Callable[[SourceActionResult], None], deadline: Deadline, runs: bool
+) -> None:
+    product_outcome(SourceActionResult(result={"ran": True}, failure=None))
+
+    response = InlineDispatcher(REGISTRY).dispatch(
+        build_request(action=ConnectorAction.SOURCE_GET_SCHEMAS, deadline_seconds=5), deadline
+    )
+
+    assert response.ok is runs
+    if not runs:
+        assert response.error is not None and response.error.kind == GatewayErrorKind.TIMEOUT

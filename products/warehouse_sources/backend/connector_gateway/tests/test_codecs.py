@@ -8,6 +8,11 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 
 from products.warehouse_sources.backend.connector_gateway.codecs import (
+    _SCHEMA_BOOL_FIELDS,
+    _SCHEMA_OPTIONAL_INT_FIELDS,
+    _SCHEMA_OPTIONAL_STR_FIELDS,
+    _SCHEMA_STR_FIELDS,
+    SCHEMA_CHECKED_BY_HAND,
     HostChecks,
     decode_accounts,
     decode_connection_metadata,
@@ -81,6 +86,21 @@ _FULL_SCHEMA_VALUES: dict[str, Any] = {
 }
 
 
+_MALFORMED_RESULTS: list[tuple[str, Callable[[Any], Any], Any]] = [
+    ("credential_check_not_object", decode_credential_check, [True, None]),
+    ("credential_check_valid_not_bool", decode_credential_check, {"valid": "yes", "message": None}),
+    ("credential_check_message_not_text", decode_credential_check, {"valid": True, "message": 5}),
+    ("permissions_reason_not_text", decode_endpoint_permissions, {"orders": 3}),
+    ("metadata_not_object", decode_connection_metadata, ["a"]),
+    ("accounts_not_list", decode_accounts, {"value": "1"}),
+    ("account_without_name", decode_accounts, [{"value": "1"}]),
+    ("account_badges_not_text", decode_accounts, [{"value": "1", "display_name": "A", "badges": [1]}]),
+    ("preview_row_not_object", decode_preview_result, {"rows": [1], "row_count": 1, "columns": []}),
+    ("preview_count_is_bool", decode_preview_result, {"rows": [], "row_count": True, "columns": []}),
+    ("host_checks_not_object", decode_host_checks, None),
+]
+
+
 def _through_the_wire(result: Any) -> Any:
     """The result as the web process receives it: encoded into a response and decoded again."""
     response = ActionResponse(ok=True, result=result, error=None, duration_ms=1)
@@ -90,6 +110,17 @@ def _through_the_wire(result: Any) -> Any:
 class TestSchemaCodec(SimpleTestCase):
     def test_the_values_cover_every_field_of_the_schema(self) -> None:
         assert {field.name for field in dataclasses.fields(SourceSchema)} == set(_FULL_SCHEMA_VALUES)
+
+    def test_the_decoder_checks_every_field_of_the_schema(self) -> None:
+        checked = (
+            _SCHEMA_STR_FIELDS
+            | _SCHEMA_BOOL_FIELDS
+            | _SCHEMA_OPTIONAL_STR_FIELDS
+            | _SCHEMA_OPTIONAL_INT_FIELDS
+            | SCHEMA_CHECKED_BY_HAND
+        )
+
+        assert {field.name for field in dataclasses.fields(SourceSchema)} == checked
 
     def test_a_schema_with_every_field_set_survives_the_wire(self) -> None:
         schema = SourceSchema(**_FULL_SCHEMA_VALUES)
@@ -130,6 +161,14 @@ class TestSchemaCodec(SimpleTestCase):
             ("missing_name", {"supports_incremental": False, "supports_append": False}),
             ("unknown_incremental_type", {**_FULL_SCHEMA_VALUES, "incremental_fields": [{"type": "money"}]}),
             ("columns_not_lists", {**_FULL_SCHEMA_VALUES, "columns": ["id"]}),
+            ("empty_column", {**_FULL_SCHEMA_VALUES, "columns": [[]]}),
+            ("column_nullable_not_bool", {**_FULL_SCHEMA_VALUES, "columns": [["id", "integer", "false"]]}),
+            ("foreign_key_too_short", {**_FULL_SCHEMA_VALUES, "foreign_keys": [["a", "b"]]}),
+            ("flag_as_text", {**_FULL_SCHEMA_VALUES, "supports_incremental": "false"}),
+            ("row_count_as_bool", {**_FULL_SCHEMA_VALUES, "row_count": True}),
+            ("primary_keys_not_text", {**_FULL_SCHEMA_VALUES, "detected_primary_keys": [1]}),
+            ("metadata_as_list", {**_FULL_SCHEMA_VALUES, "schema_metadata": []}),
+            ("name_as_number", {**_FULL_SCHEMA_VALUES, "name": 3}),
         ]
     )
     def test_a_malformed_schema_is_refused(self, _name: str, payload: Any) -> None:
@@ -205,21 +244,7 @@ class TestResultCodecs(SimpleTestCase):
 
         assert decode_preview_result(_through_the_wire(encode_preview_result(result))).rows == [{"day": "2024-01-02"}]
 
-    @parameterized.expand(
-        [
-            ("credential_check_not_object", decode_credential_check, [True, None]),
-            ("credential_check_valid_not_bool", decode_credential_check, {"valid": "yes", "message": None}),
-            ("credential_check_message_not_text", decode_credential_check, {"valid": True, "message": 5}),
-            ("permissions_reason_not_text", decode_endpoint_permissions, {"orders": 3}),
-            ("metadata_not_object", decode_connection_metadata, ["a"]),
-            ("accounts_not_list", decode_accounts, {"value": "1"}),
-            ("account_without_name", decode_accounts, [{"value": "1"}]),
-            ("account_badges_not_text", decode_accounts, [{"value": "1", "display_name": "A", "badges": [1]}]),
-            ("preview_row_not_object", decode_preview_result, {"rows": [1], "row_count": 1, "columns": []}),
-            ("preview_count_is_bool", decode_preview_result, {"rows": [], "row_count": True, "columns": []}),
-            ("host_checks_not_object", decode_host_checks, None),
-        ]
-    )
+    @parameterized.expand(_MALFORMED_RESULTS)
     def test_a_malformed_result_is_refused(self, _name: str, decode: Callable[[Any], Any], payload: Any) -> None:
         with self.assertRaises(MalformedPayload):
             decode(payload)

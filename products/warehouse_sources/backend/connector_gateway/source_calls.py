@@ -8,6 +8,7 @@ loudly instead of returning a stale or empty answer.
 A handler never logs the request, the config or the result, because they hold credentials and customer data.
 """
 
+import threading
 import contextlib
 from collections.abc import Iterator
 from typing import Any
@@ -16,6 +17,7 @@ from django.core.exceptions import ImproperlyConfigured
 
 from posthog.dataclasses import frozen
 from posthog.integrations.backend import use_backend
+from posthog.integrations.backend.protocol import RowScope, TokenRefresh
 from posthog.temporal.common.errors import NonReportableError
 
 from products.managed_warehouse.backend.facade.contracts import ManagedWarehouseTarget
@@ -71,6 +73,29 @@ class SourceCallFailed(Exception):
         self.enum_code = enum_code
 
 
+# `use_backend` and the gateway context are process globals, so two calls in one process would overwrite each
+# other's rows and team facts. The worker runs each call in its own process, which makes this lock free there. The
+# inline dispatcher runs several calls in one process, and the lock serializes them.
+_CALL_LOCK = threading.Lock()
+
+
+class _RecordingBackend(SnapshotBackend):
+    """Remembers each refresh that the source asked for, because a source can catch the exception and go on."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.refresh_requests: list[TokenRefreshRequired] = []
+
+    def refresh_access_token(
+        self, scope: RowScope, *, team_id: int, id: int, stale_access_token: str | None
+    ) -> TokenRefresh:
+        try:
+            return super().refresh_access_token(scope, team_id=team_id, id=id, stale_access_token=stale_access_token)
+        except TokenRefreshRequired as refresh:
+            self.refresh_requests.append(refresh)
+            raise
+
+
 @frozen
 class SourceCall:
     source: AnySource
@@ -80,6 +105,11 @@ class SourceCall:
     api_version: str | None
 
 
+def _job_inputs(request: ActionRequest) -> dict[str, Any]:
+    # nosemgrep: warehouse-source-inputs-go-through-store -- the request carries the inputs, there is no `ExternalDataSource` row
+    return request.config.job_inputs
+
+
 def exception_type_of(error: BaseException) -> str:
     """The import path of the exception class, so that the web process can tell a `ValueError` from a driver error."""
     error_class = type(error)
@@ -87,10 +117,17 @@ def exception_type_of(error: BaseException) -> str:
 
 
 @contextlib.contextmanager
-def source_call(request: ActionRequest) -> Iterator[SourceCall]:
+def source_call(
+    request: ActionRequest, *, parse_config: bool = True, guard_custom_oauth2: bool = False
+) -> Iterator[SourceCall]:
+    """Run one source call. `parse_config=False` is for a call that takes no config, such as the OAuth account list.
+
+    `guard_custom_oauth2` refuses a Custom source that holds OAuth2 secrets or an integration id, for a call that
+    adopts or rotates them in a database row.
+    """
     try:
         source = SourceRegistry.get_source(known_source_key(request.config.source_type))
-        config = source.parse_config(request.config.job_inputs)
+        config = source.parse_config(_job_inputs(request)) if parse_config else None
     except Exception as error:
         raise SourceCallFailed(
             str(error) or type(error).__name__,
@@ -99,8 +136,10 @@ def source_call(request: ActionRequest) -> Iterator[SourceCall]:
             exception_type=exception_type_of(error),
         ) from error
 
-    if source.source_type == ExternalDataSourceType.CUSTOM and any(
-        request.config.job_inputs.get(name) for name in _CUSTOM_OAUTH2_FIELDS
+    if (
+        guard_custom_oauth2
+        and source.source_type == ExternalDataSourceType.CUSTOM
+        and any(_job_inputs(request).get(name) for name in _CUSTOM_OAUTH2_FIELDS)
     ):
         raise SourceCallFailed(
             CUSTOM_OAUTH2_UNSUPPORTED_MESSAGE,
@@ -119,14 +158,29 @@ def source_call(request: ActionRequest) -> Iterator[SourceCall]:
         ),
         managed_warehouse_ingress_ips=() if endpoint is None else tuple(endpoint.ingress_ips),
     )
-    backend = SnapshotBackend(team_id=team_id, snapshots=request.config.integrations)
-    with use_backend(backend), gateway_request_context(context):
+    backend = _RecordingBackend(team_id=team_id, snapshots=request.config.integrations)
+    with _CALL_LOCK, use_backend(backend), gateway_request_context(context):
         try:
             yield SourceCall(source=source, config=config, team_id=team_id, api_version=request.config.api_version)
         except SourceCallFailed:
             raise
         except Exception as error:
+            # A refresh that the source asked for wins over the exception that it raised after catching the first.
+            if backend.refresh_requests:
+                raise _refresh_failure(backend.refresh_requests[0]) from error
             raise classify_error(error, source) from error
+        # A source can swallow the refresh request and return a result built without the fresh token.
+        if backend.refresh_requests:
+            raise _refresh_failure(backend.refresh_requests[0])
+
+
+def _refresh_failure(refresh: TokenRefreshRequired) -> SourceCallFailed:
+    return SourceCallFailed(
+        str(refresh),
+        kind=GatewayErrorKind.TOKEN_REFRESH_REQUIRED,
+        expected=True,
+        exception_type=exception_type_of(refresh),
+    )
 
 
 def classify_error(error: Exception, source: AnySource) -> SourceCallFailed:
@@ -134,12 +188,7 @@ def classify_error(error: Exception, source: AnySource) -> SourceCallFailed:
 
     refresh = next((item for item in chain if isinstance(item, TokenRefreshRequired)), None)
     if refresh is not None:
-        return SourceCallFailed(
-            str(refresh),
-            kind=GatewayErrorKind.TOKEN_REFRESH_REQUIRED,
-            expected=True,
-            exception_type=exception_type_of(refresh),
-        )
+        return _refresh_failure(refresh)
 
     rejected_host = next((item for item in chain if isinstance(item, HostNotAllowedError)), None)
     if rejected_host is not None:

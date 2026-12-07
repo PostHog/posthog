@@ -21,6 +21,9 @@ import time
 import signal
 import socket
 import traceback
+from typing import Any, cast
+
+from unittest.mock import patch
 
 SOURCE_TIME_LIMIT_SECONDS = 5
 
@@ -59,9 +62,9 @@ def _capped_sleep(seconds):
     _sleep(min(float(seconds), 0.001))
 
 
-time.sleep = _capped_sleep
-socket.socket.connect = _blocked_connect
-socket.getaddrinfo = _blocked_getaddrinfo
+patch.object(time, "sleep", _capped_sleep).start()
+patch.object(socket.socket, "connect", _blocked_connect).start()
+patch.object(socket, "getaddrinfo", _blocked_getaddrinfo).start()
 
 # Patched before `django.setup()` so that the dummy backend's complaints are recorded, even when a source
 # catches the exception that follows.
@@ -121,7 +124,7 @@ def allow(hosts: list[str]) -> None:
     for host in hosts:
         allowed_hosts.add(host)
         for _family, _type, _proto, _name, address in _getaddrinfo(host, None):
-            allowed_hosts.add(address[0])
+            allowed_hosts.add(str(address[0]))
 
 
 def run_orm_probe() -> dict:
@@ -145,7 +148,7 @@ def run_orm_probe() -> dict:
             Team.objects.filter(id=team_id).exists()
             return True, None
 
-    SourceRegistry._sources["GatewayOrmProbe"] = OrmProbe()
+    cast("dict[str, Any]", SourceRegistry._sources)["GatewayOrmProbe"] = OrmProbe()
     request = ActionRequest(
         request_id="probe",
         action=ConnectorAction.SOURCE_VALIDATE_CREDENTIALS,

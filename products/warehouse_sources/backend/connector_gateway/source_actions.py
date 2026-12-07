@@ -4,6 +4,7 @@ The worker's handler calls `run_source_action` and nothing else of the product. 
 `SourceActionFailure` so that the worker turns it into an error response without importing a product exception.
 """
 
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -21,6 +22,7 @@ from products.warehouse_sources.backend.connector_gateway.codecs import (
     encode_schemas,
 )
 from products.warehouse_sources.backend.connector_gateway.contract import (
+    MAX_RESPONSE_BYTES,
     ActionRequest,
     ConnectorAction,
     ContractError,
@@ -39,6 +41,11 @@ from products.warehouse_sources.backend.connector_gateway.source_args import (
     ValidateCredentialsArgs,
 )
 from products.warehouse_sources.backend.connector_gateway.source_calls import SourceCall, SourceCallFailed, source_call
+from products.warehouse_sources.backend.temporal.data_imports.sources.custom.preview_result import PreviewResult
+
+# A custom preview can read up to 20 MiB of upstream bodies, but a response holds 16 MiB at most, headroom included.
+MAX_PREVIEW_BYTES = MAX_RESPONSE_BYTES - 1024 * 1024
+PREVIEW_TOO_LARGE_MESSAGE = "The preview is too large to return. Ask for fewer rows and try again."
 
 
 @frozen
@@ -99,7 +106,7 @@ def _method(prepared: SourceCall, name: str) -> Callable[..., Any]:
 
 def _validate_credentials(request: ActionRequest) -> JsonValue:
     args = _args(request, ValidateCredentialsArgs.from_args)
-    with source_call(request) as prepared:
+    with source_call(request, guard_custom_oauth2=True) as prepared:
         api_version = args.api_version or prepared.api_version
         if args.access_method is not None:
             check = getattr(prepared.source, "validate_credentials_for_access_method", None)
@@ -199,7 +206,8 @@ def _host_checks(request: ActionRequest) -> JsonValue:
 
 def _list_oauth_accounts(request: ActionRequest) -> JsonValue:
     args = _args(request, ListOAuthAccountsArgs.from_args)
-    with source_call(request) as prepared:
+    # The account picker runs before the config is complete, and the view that serves it builds no config.
+    with source_call(request, parse_config=False) as prepared:
         accounts = _method(prepared, "get_oauth_accounts")(args.integration_id, prepared.team_id, search=args.search)
     return encode_accounts(accounts)
 
@@ -215,7 +223,7 @@ def _list_credential_accounts(request: ActionRequest) -> JsonValue:
 
 def _preview_resource(request: ActionRequest) -> JsonValue:
     args = _args(request, PreviewResourceArgs.from_args)
-    with source_call(request) as prepared:
+    with source_call(request, guard_custom_oauth2=True) as prepared:
         result = _method(prepared, "preview_resource")(
             prepared.config,
             prepared.team_id,
@@ -223,7 +231,10 @@ def _preview_resource(request: ActionRequest) -> JsonValue:
             args.max_rows,
             owner_user_id=args.owner_user_id,
         )
-    return encode_preview_result(result)
+    encoded = encode_preview_result(result)
+    if len(json.dumps(encoded, separators=(",", ":"))) > MAX_PREVIEW_BYTES:
+        return encode_preview_result(PreviewResult(rows=[], row_count=0, columns=[], error=PREVIEW_TOO_LARGE_MESSAGE))
+    return encoded
 
 
 _HANDLERS: dict[ConnectorAction, Callable[[ActionRequest], JsonValue]] = {

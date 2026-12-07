@@ -185,7 +185,7 @@ class TestPostgresEndToEnd(SimpleTestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.source = SourceRegistry.get_source(ExternalDataSourceType.POSTGRES)
+        self.source: Any = SourceRegistry.get_source(ExternalDataSourceType.POSTGRES)
         self.database = self.enterContext(_local_postgres_database(password="correct-" + secrets.token_hex(6)))
         self.allow_hosts = [self.database["host"]]
 
