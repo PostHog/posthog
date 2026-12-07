@@ -6577,8 +6577,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/llm-normalizer
       '@posthog/mcp-analytics':
-        specifier: npm:@posthog/mcp@1.12.0
-        version: '@posthog/mcp@1.12.0(@modelcontextprotocol/sdk@1.29.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.3.6))(posthog-node@6.5.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2))'
+        specifier: npm:@posthog/mcp@1.14.1
+        version: '@posthog/mcp@1.14.1(@modelcontextprotocol/sdk@1.29.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.3.6))(posthog-node@6.5.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2))'
       '@posthog/quill':
         specifier: workspace:*
         version: link:../../packages/quill/packages/quill
@@ -11715,9 +11715,6 @@ packages:
   '@posthog/core@1.71.1':
     resolution: {integrity: sha512-hkNuX/9jJXuGVcoYgBh5bCkhShY6UTavxtLmmABxwtNW1wV39JBF3TB0BUkNQdyDh3sg2CbqIW5+2DUPqaulsQ==}
 
-  '@posthog/core@1.71.2':
-    resolution: {integrity: sha512-qZeZj+pPRaYHO658yASl+ZkgrPWEXf7OqbIxY0wA4T1eF9b/dq7Q1+d8+KH9mIlHnnMhWOQ7tlFzch3doscMHQ==}
-
   '@posthog/core@1.71.4':
     resolution: {integrity: sha512-3Ix8zoP8aaK3w/ITAc0M2zZiFNXVtQusHy94BRhM/JPR3odV1UORy011vNNASBjvMiX+HJbI7UGIsm2VFRlFtw==}
 
@@ -11749,8 +11746,8 @@ packages:
       react: 18.3.1
       react-dom: 18.3.1
 
-  '@posthog/mcp@1.12.0':
-    resolution: {integrity: sha512-iTNl3Gz3LLcIqIPHh2DUQBd4xnY0g9tzlm7tPBIUVTWk1Pz+VIA8VT+LdEwZ3oyL4FE3O2i3b5X5E24SrOXEqA==}
+  '@posthog/mcp@1.14.1':
+    resolution: {integrity: sha512-fFipj9kiWKa/Ar/PuQSODmF3kjlur3fYwAE72S6GOa/aV5uEfPuX15Xb80d/VVxCSVYXq+FVR1Qf9Voqv+l1DQ==}
     engines: {node: '>=22.22.0'}
     peerDependencies:
       '@modelcontextprotocol/sdk': ^1.29.0
@@ -31477,10 +31474,6 @@ snapshots:
     dependencies:
       '@posthog/types': 1.428.1
 
-  '@posthog/core@1.71.2':
-    dependencies:
-      '@posthog/types': 1.428.1
-
   '@posthog/core@1.71.4':
     dependencies:
       '@posthog/types': 1.428.1
@@ -31516,9 +31509,9 @@ snapshots:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
 
-  '@posthog/mcp@1.12.0(@modelcontextprotocol/sdk@1.29.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.3.6))(posthog-node@6.5.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2))':
+  '@posthog/mcp@1.14.1(@modelcontextprotocol/sdk@1.29.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.3.6))(posthog-node@6.5.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2))':
     dependencies:
-      '@posthog/core': 1.71.2
+      '@posthog/core': 1.71.5
       posthog-node: 6.5.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
     optionalDependencies:
       '@modelcontextprotocol/sdk': 1.29.0(@cfworker/json-schema@4.1.1)(supports-color@10.2.2)(zod@4.3.6)
