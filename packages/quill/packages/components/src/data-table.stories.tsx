@@ -108,6 +108,19 @@ export const StickyHeader: Story = {
     ),
 }
 
+export const StickyHeaderResizable: Story = {
+    render: () => (
+        <DataTable
+            columns={columns}
+            data={manyPeople}
+            stickyHeader
+            resizableColumns
+            selectable
+            className="h-72 max-w-2xl rounded-md border border-[var(--border)]"
+        />
+    ),
+}
+
 // Full-width table: `fullWidth` stretches it to the container and the Name
 // column (marked `meta: { expand: true }`) absorbs the slack while the rest stay
 // content-sized.

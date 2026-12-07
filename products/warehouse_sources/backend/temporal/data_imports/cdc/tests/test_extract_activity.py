@@ -1714,6 +1714,19 @@ class TestQuietRunSlotAdvance:
 
         assert "cdc_last_run_at" in act.cdc_schemas[0].sync_type_config
 
+    @parameterized.expand([("paused", True), ("not_paused", False)])
+    def test_a_paused_source_type_does_not_connect(self, _name, paused):
+        source = _make_source()
+        schema = _make_schema("users", source=source)
+
+        with (
+            _capture_harness(source, [schema]) as capture,
+            patch("posthoganalytics.feature_enabled", return_value=paused),
+        ):
+            capture.extract()
+
+        assert capture.reader.connect.called is not paused
+
     def test_a_quiet_run_releases_the_wal_up_to_where_its_peek_began(self):
         # WAL committed after the peek began was never examined, so the release must stop at the
         # position taken before the peek.

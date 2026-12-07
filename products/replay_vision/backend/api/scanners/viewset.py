@@ -66,14 +66,14 @@ from products.replay_vision.backend.scanner_access import (
     is_experiment_accessible,
 )
 from products.replay_vision.backend.scanner_dashboard import DashboardNotViewable, create_scanner_dashboard
-from products.replay_vision.backend.scanner_draft import (
+from products.replay_vision.backend.scanner_draft.draft_result import (
     DraftError,
     UnknownExperimentVariantError,
     UnrepresentableChosenScopeError,
     UnwatchableExperimentError,
-    draft_scanner_from_goal,
-    scopes_allow_read,
 )
+from products.replay_vision.backend.scanner_draft.drafting import draft_scanner_from_goal
+from products.replay_vision.backend.scanner_draft.goal_matching import scopes_allow_read
 from products.replay_vision.backend.scanner_lifecycle import (
     SCANNER_DELETED_EVENT,
     delete_scanner,

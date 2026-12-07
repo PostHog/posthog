@@ -155,3 +155,5 @@ products/dashboards/backend/tests/api/test_query_sharing.py
 products/surveys/backend/responses/test_linked.py
 products/web_analytics/backend/test/test_eval_seeders.py
 products/web_analytics/backend/test/test_heatmaps_api.py
+products/web_analytics/backend/test/test_weekly_digest.py
+products/web_analytics/backend/test/test_weekly_digest_activities.py

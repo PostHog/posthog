@@ -98,6 +98,7 @@ export function buildSpanTree(spans: Span[]): SpanNode[] {
             placeholder.children.push(node)
             node.parent = placeholder
             // The placeholder sorts with the other roots by its earliest child.
+            // oxlint-disable-next-line react-doctor/js-cache-property-access
             if (parseTimestampUs(node.span.timestamp) < parseTimestampUs(placeholder.span.timestamp)) {
                 placeholder.span.timestamp = node.span.timestamp
                 placeholder.span.end_time = node.span.timestamp

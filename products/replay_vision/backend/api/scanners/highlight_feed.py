@@ -32,7 +32,8 @@ from products.replay_vision.backend.highlight_feed_page import (
     build_highlight_feed_page,
     resolve_feed_bounds,
 )
-from products.replay_vision.backend.highlight_rank import EMBEDDING_PICK, ISSUE_CATEGORIES
+from products.replay_vision.backend.highlight_rank.feed_selection import EMBEDDING_PICK
+from products.replay_vision.backend.highlight_rank.taxonomy import ISSUE_CATEGORIES
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.scanner_access import accessible_observations, readable_observation_scanner_ids

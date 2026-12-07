@@ -3,6 +3,7 @@ import json
 import time
 import hashlib
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
@@ -59,7 +60,11 @@ def test_http_retry_classification(
 
 @pytest.mark.parametrize(
     "name,path,page_size_param",
-    [("transfer_batches", "/v2/transfer_batches", "limit"), ("refunds", "/v1/refunds", "per_page")],
+    [
+        ("transfer_batches", "/v2/transfer_batches", "limit"),
+        ("refunds", "/v1/refunds", "per_page"),
+        ("payment_links", "/v1/payment_links", "per_page"),
+    ],
 )
 def test_top_level_endpoint_walks_link_pages_to_the_end(
     http_mock: MagicMock,
@@ -85,6 +90,35 @@ def test_top_level_endpoint_walks_link_pages_to_the_end(
     assert rows == [{"id": "first"}, {"id": "last"}]
     assert [call_path for call_path, _ in calls] == [path, path]
     assert calls[0][1][page_size_param] == ["300"]
+
+
+@pytest.mark.parametrize(
+    "use_incremental,last_value,expected_since",
+    [
+        (False, datetime(2026, 1, 15, 14, 30, tzinfo=UTC), None),
+        (True, None, None),
+        (True, datetime(2026, 1, 15, 14, 30, 0, 123456, tzinfo=UTC), "2026-01-15T14:30:00.123Z"),
+        (True, "2026-01-15T14:30:00.123Z", "2026-01-15T14:30:00.123Z"),
+    ],
+)
+def test_events_filter_by_creation_time_only_on_incremental_runs(
+    http_mock: MagicMock,
+    manager: MagicMock,
+    inputs: MagicMock,
+    use_incremental: bool,
+    last_value: Any,
+    expected_since: str | None,
+) -> None:
+    inputs.should_use_incremental_field = use_incremental
+    inputs.db_incremental_field_last_value = last_value
+    http_mock.return_value = (200, [{"id": "evt_example", "created_at": "2026-01-16T00:00:00.000Z"}], {})
+    items = FintocAPI("sk_test_example", "2026-02-01").source("events", [], inputs, manager).items()
+    assert len(list(cast(Iterable[Any], items))) == 1
+    request = http_mock.call_args.args[0]
+    query = parse_qs(urlsplit(request.url).query)
+    assert urlsplit(request.url).path == "/v2/events"
+    assert query.get("since") == ([expected_since] if expected_since else None)
+    assert query["limit"] == ["300"]
 
 
 def test_movements_fanout_keeps_account_keys_and_tokens_private(

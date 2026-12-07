@@ -1612,11 +1612,15 @@ class ModalSandbox(AgentServerLaunchMixin):
             cause=RuntimeError(redacted_error),
         )
 
-    def execute_in_task_filesystem(self, command: str, timeout_seconds: int | None = None) -> ExecutionResult:
+    def execute_in_task_filesystem(
+        self, command: str, timeout_seconds: int | None = None, *, max_output_bytes: int | None = None
+    ) -> ExecutionResult:
         self._write_required_file(
             TASK_FILESYSTEM_SCRIPT, read_task_filesystem_script(), timeout_seconds=timeout_seconds
         )
-        return self.execute(task_filesystem_command(command), timeout_seconds=timeout_seconds)
+        return super().execute_in_task_filesystem(
+            task_filesystem_command(command), timeout_seconds=timeout_seconds, max_output_bytes=max_output_bytes
+        )
 
     def execute(
         self,
