@@ -34,7 +34,7 @@ from products.cdp.backend.internal_events import (
 from products.cdp.backend.workflow_step_resume import RESULT_BYTE_CAP, cap_value, emit_workflow_step_resume
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
-from products.replay_vision.backend.error_kinds import FailureKind, IneligibleSessionKind
+from products.replay_vision.backend.error_kinds import ErrorKind, FailureKind, IneligibleSessionKind, parse_error_reason
 from products.replay_vision.backend.models.replay_observation import TERMINAL_STATUSES, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_request import (
     ObservationRequestSource,
@@ -683,7 +683,7 @@ _SKIPPED_REASONS: dict[ScanOutcome | None, str] = {
 }
 
 # Worded as the scanner UI words them.
-_INELIGIBLE_REASONS: dict[str, str] = {
+_INELIGIBLE_REASONS: dict[ErrorKind, str] = {
     IneligibleSessionKind.NO_RECORDING: "No recording was found for this session.",
     IneligibleSessionKind.NO_SNAPSHOTS: "This recording has no screen data to play back, so there was no video to watch.",
     IneligibleSessionKind.TOO_SHORT: "The session was too short to analyze.",
@@ -698,7 +698,7 @@ _INELIGIBLE_KINDS_WITH_DETAIL = frozenset(
     {IneligibleSessionKind.TOO_SHORT, IneligibleSessionKind.TOO_INACTIVE, IneligibleSessionKind.TOO_LONG}
 )
 
-_FAILURE_REASONS: dict[str, str] = {
+_FAILURE_REASONS: dict[ErrorKind, str] = {
     FailureKind.PROVIDER_TRANSIENT: "The AI provider stayed unreachable across every automatic retry.",
     FailureKind.PROVIDER_REJECTED: "The AI provider wouldn't analyze this recording's video.",
     FailureKind.RASTERIZATION_FAILED: "PostHog could not turn this recording into a video.",
@@ -719,17 +719,17 @@ def _unanswered_reason(session: RequestSession) -> list[str]:
         return [_SKIPPED_REASONS.get(session.scan_outcome, "The session wasn't scanned.")]
     if state == RequestSessionState.LOST:
         return ["The scan ran out of time before it finished."]
-    # `error_reason` is `kind:message`.
-    kind, _, detail = (session.observation.error_reason if session.observation is not None else "").partition(":")
+    error_reason = parse_error_reason(session.observation.error_reason if session.observation is not None else "")
+    kind = error_reason.kind
     if state == RequestSessionState.INELIGIBLE:
-        reason = _INELIGIBLE_REASONS.get(kind, "Replay Vision can't scan this session.")
-        detail = detail.strip()
+        reason = (kind is not None and _INELIGIBLE_REASONS.get(kind)) or "Replay Vision can't scan this session."
+        detail = error_reason.message.strip()
         return [f"{reason} {detail}." if detail and kind in _INELIGIBLE_KINDS_WITH_DETAIL else reason]
     if state == RequestSessionState.FAILED:
         # No observation means the scan never started: it failed to launch, or the process starting it died.
         if session.observation is None:
             return ["The scan failed to start."]
-        return [_FAILURE_REASONS.get(kind, "The scan failed.")]
+        return [(kind is not None and _FAILURE_REASONS.get(kind)) or "The scan failed."]
     return []
 
 

@@ -26,11 +26,18 @@ class TestMarketstackSource:
     def test_get_schemas_lists_v2_only_tables_by_pin(self, _name: str, pin: str | None, expected: bool) -> None:
         names = {s.name for s in MarketstackSource().get_schemas(_make_config(), team_id=1, api_version=pin)}
         assert "eod" in names
-        assert (
-            {"tickerinfo", "companyratings", "submissions"} <= names
-            if expected
-            else not ({"tickerinfo", "companyratings", "submissions"} & names)
-        )
+        v2_only = {
+            "tickerinfo",
+            "companyratings",
+            "submissions",
+            "commodities",
+            "commoditieshistory",
+            "bond",
+            "bondlist",
+            "indexlist",
+            "etflist",
+        }
+        assert v2_only <= names if expected else not (v2_only & names)
 
     @parameterized.expand(
         [

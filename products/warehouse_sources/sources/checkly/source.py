@@ -8,6 +8,7 @@ from products.warehouse_sources.sources.checkly.settings import (
     DEFAULT_API_VERSION,
     ENDPOINTS,
     INCREMENTAL_FIELDS,
+    INCREMENTAL_LOOKBACK_SECONDS,
     SUPPORTED_API_VERSIONS,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -58,7 +59,9 @@ class ChecklySource(ResumableSource[ChecklySourceConfig, ChecklyResumeConfig]):
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(
+            ENDPOINTS, INCREMENTAL_FIELDS, names, default_incremental_lookback_seconds=INCREMENTAL_LOOKBACK_SECONDS
+        )
 
     def validate_credentials(
         self,

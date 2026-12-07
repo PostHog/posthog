@@ -30,6 +30,7 @@ from redis.exceptions import (
 from posthog.models.team.team import Team
 from posthog.storage.gateway_credential_cache import GATEWAY_CREDENTIAL_SECRET_KEY_CACHE_TTL
 
+from products.aeo.backend.facade.contracts import AI_VISIBILITY_ACCESS_FLAG
 from products.posthog_ai.eval_harness.long_lived_subprocess import LongLivedSubprocessManager, SubprocessStartupError
 from products.tasks.backend.facade.agents import (
     ENV_LOCAL_SKILLS_HOST_PATH,
@@ -304,6 +305,27 @@ def provision_ai_gateway_mint_key(team_id: int, *, agent_model: str) -> str:
     return mint_key
 
 
+MCP_FLAG_OVERRIDES_ENV = "EVAL_MCP_FLAG_OVERRIDES"
+
+
+def run_mcp_flag_overrides() -> dict[str, bool | str]:
+    """MCP feature flags this run forces on top of the harness defaults, from ``EVAL_MCP_FLAG_OVERRIDES``.
+
+    A JSON object of flag key to ``true``, ``false`` or a variant key. It lets one suite run with a
+    flagged MCP behavior on and off, without that flag changing the instructions of every other run.
+    """
+    raw = os.environ.get(MCP_FLAG_OVERRIDES_ENV, "").strip()
+    if not raw:
+        return {}
+    try:
+        overrides = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{MCP_FLAG_OVERRIDES_ENV} is not valid JSON: {error}") from error
+    if not isinstance(overrides, dict) or not all(isinstance(value, bool | str) for value in overrides.values()):
+        raise ValueError(f"{MCP_FLAG_OVERRIDES_ENV} must be a JSON object of flag key to a boolean or a variant key")
+    return overrides
+
+
 def start_mcp_server(
     live_server_url: str,
     skill_archive_url: str | None,
@@ -350,11 +372,14 @@ def start_mcp_server(
         # mcp-exec-skills follows the run's skill delivery mode. dashboard-widgets gates
         # the widget batch tools that the dashboard widget evals exercise. The Self-driving
         # activation flag lets the notice reach error tracking results once per conversation,
-        # which the signals activation eval measures.
+        # which the signals activation eval measures. The AI visibility flag gates every `aeo-*`
+        # tool that the AI visibility evals exercise.
         "FEATURE_FLAG_OVERRIDES": json.dumps(
             {
                 "dashboard-widgets": True,
                 "notebook-app-builder": True,
+                AI_VISIBILITY_ACCESS_FLAG: True,
+                **run_mcp_flag_overrides(),
                 MCP_EXEC_SKILLS_FEATURE_FLAG: exec_skills_enabled,
                 MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG: True,
             }
@@ -371,10 +396,11 @@ def start_mcp_server(
         env["POSTHOG_MCP_SKILLS_SHA256"] = skill_archive_sha256
 
     logger.info(
-        "Starting MCP server (Hono runtime) on port %d (API: %s, exec skills: %s)",
+        "Starting MCP server (Hono runtime) on port %d (API: %s, exec skills: %s, flag overrides: %s)",
         MCP_PORT,
         api_url,
         exec_skills_enabled,
+        run_mcp_flag_overrides() or "none",
     )
     _, stop = LONG_LIVED_SUBPROCESSES.start(
         name="MCP server",

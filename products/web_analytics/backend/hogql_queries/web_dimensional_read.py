@@ -193,7 +193,7 @@ def _ready_job_ids_or_reason(
 class DimensionalReadFailure(Enum):
     # Cancelled by the user or the server, or refused for cluster capacity: no other read may run.
     RERAISE = auto()
-    # Too slow or too large: the cheaper lazy and v2 reads may run, but not the live query, which
+    # Too slow or too large: the cheaper lazy reads may run, but not the live query, which
     # reads more data than the dimensional query that failed.
     SKIP_LIVE = auto()
     FALL_BACK = auto()

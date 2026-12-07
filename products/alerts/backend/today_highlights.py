@@ -2,9 +2,9 @@ import re
 
 from products.alerts.backend.facade.api import list_firing_alerts_created_by
 from products.alerts.backend.facade.contracts import FiringAlert
-from products.today.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
-from products.today.backend.facade.enums import HighlightLabel
-from products.today.backend.facade.highlight_helpers import short
+from products.highlights.backend.facade.api import short
+from products.highlights.backend.facade.contracts import HighlightCandidate, HighlightContext, HighlightFindings
+from products.highlights.backend.facade.enums import HighlightLabel
 
 ALERT_FIRING = "Alert ‘{alert}’ is firing"
 UNNAMED_ALERT_FIRING = "An alert is firing"

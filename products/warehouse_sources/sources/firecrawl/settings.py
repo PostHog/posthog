@@ -5,8 +5,9 @@ from products.warehouse_sources.sources.sdk import IncrementalField
 
 FIRECRAWL_BASE_URL = "https://api.firecrawl.dev"
 
-PaginationMode = Literal["cursor", "offset", "none"]
+PaginationMode = Literal["cursor", "offset", "next_url", "none"]
 PartitionFormat = Literal["month", "week", "day", "hour"]
+SortMode = Literal["asc", "desc"]
 
 
 @dataclass(frozen=False)
@@ -21,6 +22,7 @@ class FirecrawlEndpointConfig:
     # so partitions don't rewrite on every sync. None for endpoints without a stable timestamp.
     partition_key: Optional[str] = None
     partition_format: PartitionFormat = "week"
+    sort_mode: Optional[SortMode] = "asc"
     should_sync_default: bool = True
     # monitor_checks fans out one offset-paginated request per monitor listed by /v2/monitor.
     # When True, `path` is a template with a `{monitor_id}` placeholder.
@@ -73,6 +75,18 @@ FIRECRAWL_ENDPOINTS: dict[str, FirecrawlEndpointConfig] = {
         pagination="offset",
         primary_keys=["id"],
         partition_key="createdAt",
+    ),
+    # Newest first, 20 rows per page, and no lower-bound filter, so each sync reads the full history again.
+    # Off by default so that a team opts in to that request cost.
+    "agent_runs": FirecrawlEndpointConfig(
+        name="agent_runs",
+        path="/v2/agent",
+        data_selector="agents",
+        pagination="next_url",
+        primary_keys=["id"],
+        partition_key="createdAt",
+        sort_mode=None,
+        should_sync_default=False,
     ),
     # Per-monitor change-detection runs. Fans out one offset-paginated request per monitor, so it's
     # off by default to avoid the extra API cost on teams that don't need it.

@@ -6,11 +6,10 @@ import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import type { ErrorListItemApi, TraceListItemApi, TracePreviewApi } from '../../../generated/api.schemas'
 import { ChangeTag } from '../../diagnostics/components/ChangeTag'
-import { EntityDetailChart } from '../../diagnostics/components/EntityDetailChart'
+import { EntityDetailChart, EntityDetailChartProps } from '../../diagnostics/components/EntityDetailChart'
 import { RecentTracesList } from '../../diagnostics/components/RecentTracesList'
 import type { CellLoads, TraceCellLoad } from '../../shared/cellLoads'
 import { EntityDrawer, EntityDrawerProps, EntityDrawerTile } from '../../shared/components/EntityDrawer'
-import type { ErrorDetailLoad } from '../errorDrawerLogic'
 
 // pinned: data-attrs feed autocapture; dashboards and tests find the drawer and its controls by this value and its suffixes
 const DATA_ATTR = 'error-drawer'
@@ -26,7 +25,7 @@ export interface ErrorDrawerBodyProps extends Pick<
     item: ErrorListItemApi | null
     /** Whether the error is new to the range, which its first seen read says. False until that read lands. */
     isNew: boolean
-    detail: ErrorDetailLoad
+    detail: EntityDetailChartProps['detail']
     recentTraces: TraceCellLoad<TraceListItemApi[]>
     previews: CellLoads<TracePreviewApi>
     timezone: string
@@ -36,7 +35,7 @@ export interface ErrorDrawerBodyProps extends Pick<
     onOpenTrace: (trace: TraceListItemApi) => void
 }
 
-function tilesOf(item: ErrorListItemApi | null, detail: ErrorDetailLoad): EntityDrawerTile[] {
+function tilesOf(item: ErrorListItemApi | null, detail: EntityDetailChartProps['detail']): EntityDrawerTile[] {
     if (item) {
         return [
             { label: 'Occurrences', value: humanFriendlyNumber(item.occurrences) },
@@ -106,22 +105,28 @@ export function ErrorDrawerBody({
                     data-attr={DATA_ATTR}
                 />
             }
-            sections={[
-                {
-                    title: 'Recent traces',
-                    content: (
-                        <RecentTracesList
-                            traces={recentTraces}
-                            previews={previews}
-                            emptyMessage="No traces with this error match the filters."
-                            inputFailedMessage="Couldn't load the input. Reopen the error to try again."
-                            onRetry={onRetry}
-                            onOpenTrace={onOpenTrace}
-                            data-attr={DATA_ATTR}
-                        />
-                    ),
-                },
-            ]}
+            // The range-too-long message in the chart's place says what to change, and the same range would refuse
+            // the traces too.
+            sections={
+                detail.status === 'range_too_long'
+                    ? []
+                    : [
+                          {
+                              title: 'Recent traces',
+                              content: (
+                                  <RecentTracesList
+                                      traces={recentTraces}
+                                      previews={previews}
+                                      emptyMessage="No traces with this error match the filters."
+                                      inputFailedMessage="Couldn't load the input. Reopen the error to try again."
+                                      onRetry={onRetry}
+                                      onOpenTrace={onOpenTrace}
+                                      data-attr={DATA_ATTR}
+                                  />
+                              ),
+                          },
+                      ]
+            }
             footer={
                 viewAllHref === null ? undefined : (
                     <LemonButton

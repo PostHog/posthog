@@ -4,12 +4,11 @@ import pytest
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 import httpx
 from parameterized import parameterized
 
-from posthog.models.instance_setting import override_instance_config
 from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 
 from products.mcp_store.backend.models import MCPServerInstallation, MCPServerTemplate
@@ -807,8 +806,7 @@ class TestResolveInstallationOauthContext(BaseTest):
         )
 
         with (
-            override_instance_config("SLACK_APP_CLIENT_ID", "slack-client"),
-            override_instance_config("SLACK_APP_CLIENT_SECRET", "slack-secret"),
+            override_settings(SLACK_APP_CLIENT_ID="slack-client", SLACK_APP_CLIENT_SECRET="slack-secret"),
         ):
             ctx = resolve_installation_oauth_context(installation)
 
@@ -921,8 +919,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
         installation = self._installation()
 
         with (
-            override_instance_config("SLACK_APP_CLIENT_ID", "slack-client"),
-            override_instance_config("SLACK_APP_CLIENT_SECRET", "slack-secret"),
+            override_settings(SLACK_APP_CLIENT_ID="slack-client", SLACK_APP_CLIENT_SECRET="slack-secret"),
             self.assertRaises(OAuthTokenExchangeError),
         ):
             exchange_oauth_token(
@@ -931,6 +928,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
                 pkce_verifier="pkce-verifier",
                 redirect_uri="https://app.posthog.com/callback",
                 is_https=lambda url: url.startswith("https://"),
+                expected_token_endpoint="https://slack.com/api/oauth.v2.user.access",
             )
 
         mock_post.assert_not_called()
@@ -952,8 +950,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
         )
 
         with (
-            override_instance_config("SLACK_APP_CLIENT_ID", "slack-client"),
-            override_instance_config("SLACK_APP_CLIENT_SECRET", "slack-secret"),
+            override_settings(SLACK_APP_CLIENT_ID="slack-client", SLACK_APP_CLIENT_SECRET="slack-secret"),
         ):
             if operation == "exchange":
                 exchange_oauth_token(
@@ -962,6 +959,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
                     pkce_verifier="pkce-verifier",
                     redirect_uri="https://app.posthog.com/callback",
                     is_https=lambda url: url.startswith("https://"),
+                    expected_token_endpoint="https://slack.com/api/oauth.v2.user.access",
                 )
             else:
                 refresh_installation_token(installation)
@@ -981,8 +979,7 @@ class TestSourceBackedOauthMetadataBinding(BaseTest):
         installation = self._installation()
 
         with (
-            override_instance_config("SLACK_APP_CLIENT_ID", "slack-client"),
-            override_instance_config("SLACK_APP_CLIENT_SECRET", "slack-secret"),
+            override_settings(SLACK_APP_CLIENT_ID="slack-client", SLACK_APP_CLIENT_SECRET="slack-secret"),
             self.assertRaises(TokenRefreshError),
         ):
             refresh_installation_token(installation)
@@ -1023,6 +1020,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         assert result["access_token"] == "abc"
@@ -1057,6 +1055,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         assert result["access_token"] == "abc"
@@ -1085,6 +1084,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         sent_form = mock_post.call_args[1]["data"]
@@ -1113,6 +1113,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         sent_form = mock_post.call_args.kwargs["data"]
@@ -1144,6 +1145,7 @@ class TestExchangeOauthToken(BaseTest):
             pkce_verifier="pkce-verifier",
             redirect_uri="https://app.posthog.com/callback",
             is_https=lambda url: url.startswith("https://"),
+            expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
         )
 
         assert mock_post.call_args.kwargs["data"]["resource"] == "https://mcp.custom.example.com/"
@@ -1160,6 +1162,7 @@ class TestExchangeOauthToken(BaseTest):
                 pkce_verifier="",
                 redirect_uri="https://app.posthog.com/callback",
                 is_https=lambda url: url.startswith("https://"),
+                expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
             )
 
     @parameterized.expand(
@@ -1196,6 +1199,7 @@ class TestExchangeOauthToken(BaseTest):
                     pkce_verifier="pkce-verifier",
                     redirect_uri="https://app.posthog.com/callback",
                     is_https=lambda url: url.startswith("https://"),
+                    expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
                 )
         else:
             result = exchange_oauth_token(
@@ -1204,6 +1208,7 @@ class TestExchangeOauthToken(BaseTest):
                 pkce_verifier="pkce-verifier",
                 redirect_uri="https://app.posthog.com/callback",
                 is_https=lambda url: url.startswith("https://"),
+                expected_token_endpoint=installation.oauth_metadata["token_endpoint"],
             )
             assert result["access_token"] == "abc"
 

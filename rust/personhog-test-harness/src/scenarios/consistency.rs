@@ -175,6 +175,136 @@ pub async fn run(args: ConsistencyArgs) -> Result<()> {
 /// violations. A failed read is likewise not a recency violation — reads
 /// legitimately fail while a killed owner's partitions are in limbo, and
 /// end-of-run verification owns readability.
+/// A follower may trail the changelog by its staleness threshold, so the acked write is
+/// read back only after `within`. From then on the read must show it, whether a follower
+/// answers or Postgres does for a follower that cannot. A failed read is not a violation,
+/// the same as a failed strong read.
+async fn followed_read_shows(
+    client: HarnessClient,
+    state: PersonState,
+    team_id: i64,
+    person_id: i64,
+    key: String,
+    marker: String,
+    within: Duration,
+) -> Vec<ConsistencyViolation> {
+    tokio::time::sleep(within).await;
+    let reads = [
+        (
+            "get_person",
+            client
+                .get_person(team_id, person_id, ConsistencyLevel::Eventual)
+                .await,
+        ),
+        (
+            "flag_context",
+            client
+                .followed_person_in_flag_context(team_id, person_id)
+                .await,
+        ),
+    ];
+    if state.is_merge_pending_or_merged(person_id).await {
+        return Vec::new();
+    }
+    let expected = serde_json::Value::String(marker);
+    reads
+        .into_iter()
+        .filter_map(|(call, read)| {
+            let person = read.ok()?;
+            let props: serde_json::Value = person
+                .as_ref()
+                .and_then(|person| serde_json::from_slice(&person.properties).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            let actual = props.get(&key);
+            (actual != Some(&expected)).then(|| ConsistencyViolation {
+                person_id,
+                key: format!("__stale_followed_read:{call}:{key}"),
+                expected: expected.clone(),
+                actual: actual.cloned().unwrap_or(serde_json::Value::Null),
+            })
+        })
+        .collect()
+}
+
+/// What reading an acked probe write back through a follower is held to.
+#[derive(Clone)]
+pub enum FollowedReads {
+    /// The read goes through the prober's own router, and from this long after the ack it
+    /// must show the write, whether a follower answers or Postgres does.
+    ShownWithin(Duration),
+    /// The read goes through another router this long after the ack and is counted by who
+    /// answered. Only a follower confirmed current since the ack must show the write, so
+    /// the rule holds while pods are being killed and followers rebuild.
+    Observed {
+        client: HarnessClient,
+        after: Duration,
+    },
+}
+
+/// The age arrives in whole milliseconds, so it may be this much less than the true age.
+const FOLLOWER_AGE_RESOLUTION: Duration = Duration::from_millis(1);
+
+/// Whether a follower's answer must hold a write acked at `acked_at`. The follower was last
+/// confirmed current `follower_age` before it answered a read sent at `asked_at`, so it was
+/// confirmed no earlier than `asked_at - follower_age`. A write is acked after its changelog
+/// transaction commits, so a confirmation later than the ack covers it.
+fn confirmed_since_ack(acked_at: Instant, asked_at: Instant, follower_age: Duration) -> bool {
+    asked_at
+        .checked_sub(follower_age + FOLLOWER_AGE_RESOLUTION)
+        .is_some_and(|confirmed_no_earlier_than| confirmed_no_earlier_than > acked_at)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn follower_shows_what_it_confirmed(
+    client: HarnessClient,
+    state: PersonState,
+    team_id: i64,
+    person_id: i64,
+    key: String,
+    marker: String,
+    acked_at: Instant,
+    after: Duration,
+) -> Vec<ConsistencyViolation> {
+    tokio::time::sleep(after).await;
+    let asked_at = Instant::now();
+    let followed = match client.followed_flag_context(team_id, person_id).await {
+        Ok(followed) => followed,
+        Err(e) => {
+            traffic_metrics::record_followed_read_failed(traffic_metrics::status_reason(&e));
+            return Vec::new();
+        }
+    };
+    let props: serde_json::Value = followed
+        .person
+        .as_ref()
+        .and_then(|person| serde_json::from_slice(&person.properties).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let expected = serde_json::Value::String(marker);
+    let actual = props.get(&key);
+    let shows_write = actual == Some(&expected);
+    let answered_by = match followed.follower_age {
+        Some(age) => {
+            traffic_metrics::record_follower_age(age);
+            traffic_metrics::ANSWERED_BY_FOLLOWER
+        }
+        None => traffic_metrics::ANSWERED_BY_POSTGRES,
+    };
+    traffic_metrics::record_followed_read(answered_by, shows_write, asked_at.elapsed());
+
+    let must_show = followed
+        .follower_age
+        .is_some_and(|age| confirmed_since_ack(acked_at, asked_at, age));
+    if shows_write || !must_show || state.is_merge_pending_or_merged(person_id).await {
+        return Vec::new();
+    }
+    vec![ConsistencyViolation {
+        person_id,
+        key: format!("{}{key}", traffic_metrics::FOLLOWER_MISSED_WRITE),
+        expected,
+        actual: actual.cloned().unwrap_or(serde_json::Value::Null),
+    }]
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_probers(
     client: &HarnessClient,
@@ -185,6 +315,7 @@ pub async fn run_probers(
     collector: &Arc<StatsCollector>,
     state: &PersonState,
     stop: Arc<AtomicBool>,
+    followed: Option<FollowedReads>,
 ) -> Result<Vec<ConsistencyViolation>> {
     let deadline = Instant::now() + duration;
 
@@ -195,9 +326,11 @@ pub async fn run_probers(
         let state = state.clone();
         let person_ids = person_ids.clone();
         let stop = stop.clone();
+        let followed = followed.clone();
 
         handles.push(tokio::spawn(async move {
             let mut violations = Vec::new();
+            let mut followed_checks = Vec::new();
             let mut iteration: usize = 0;
 
             while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
@@ -238,6 +371,7 @@ pub async fn run_probers(
                         continue;
                     }
                 };
+                let acked_at = Instant::now();
                 let mut written = HashMap::new();
                 written.insert(key.clone(), serde_json::Value::String(marker.clone()));
                 match response.person {
@@ -254,6 +388,36 @@ pub async fn run_probers(
                         state.record_ack_anomaly(person_id, written).await;
                         continue;
                     }
+                }
+
+                match &followed {
+                    Some(FollowedReads::ShownWithin(within)) => {
+                        followed_checks.push(tokio::spawn(followed_read_shows(
+                            client.clone(),
+                            state.clone(),
+                            team_id,
+                            person_id,
+                            key.clone(),
+                            marker.clone(),
+                            *within,
+                        )));
+                    }
+                    Some(FollowedReads::Observed {
+                        client: follower_router,
+                        after,
+                    }) => {
+                        followed_checks.push(tokio::spawn(follower_shows_what_it_confirmed(
+                            follower_router.clone(),
+                            state.clone(),
+                            team_id,
+                            person_id,
+                            key.clone(),
+                            marker.clone(),
+                            acked_at,
+                            *after,
+                        )));
+                    }
+                    None => {}
                 }
 
                 let read_start = Instant::now();
@@ -312,6 +476,9 @@ pub async fn run_probers(
                     }
                 }
             }
+            for check in followed_checks {
+                violations.extend(check.await.unwrap_or_default());
+            }
             violations
         }));
     }
@@ -321,4 +488,35 @@ pub async fn run_probers(
         all_violations.extend(handle.await.context("prober task panicked")?);
     }
     Ok(all_violations)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_follower_must_show_a_write_only_when_it_was_confirmed_after_the_ack() {
+        let acked_at = Instant::now();
+        let asked_at = acked_at + Duration::from_secs(2);
+        let ms = Duration::from_millis;
+        let cases = [
+            ("confirmed just before it answered", ms(100), true),
+            ("confirmed after the ack", ms(1_998), true),
+            (
+                "confirmed within the age's resolution of the ack",
+                ms(1_999),
+                false,
+            ),
+            ("confirmed at the ack", ms(2_000), false),
+            ("confirmed before the ack", ms(3_000), false),
+        ];
+
+        for (case, follower_age, must_show) in cases {
+            assert_eq!(
+                confirmed_since_ack(acked_at, asked_at, follower_age),
+                must_show,
+                "{case}"
+            );
+        }
+    }
 }

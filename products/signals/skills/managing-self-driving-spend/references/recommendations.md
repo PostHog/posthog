@@ -42,6 +42,7 @@ A large share already resolved is a reason to leave it alone. A large share dism
 
 Yield only measures a scout whose job is to find problems for people to fix.
 Before you judge a scout, read its description, `output_destinations`, `structured_output_schema`, and `scout_role` from `posthog:scout-config-retrieve`, and read "What a quiet scout does" in queries-yield.md.
+A scout whose `run_billing` is `included` costs the project nothing to run, so pausing it saves nothing. Leave it out of the savings.
 
 | Kind of scout     | How to recognize it                                                                             | How to judge it                                                                                                                                |
 | ----------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -56,7 +57,7 @@ A scout the system already paused, or warned with `ignored`, needs no pause from
 
 ## What to check
 
-- **Spend limit.** Compare the current limit with billed spend from `posthog:billing-limits-get` and with the monthly estimate, keeping recorded usage separate.
+- **Billing limit.** This is the monthly limit on all of Self-driving, not a scout spend limit. Compare the current limit with billed spend from `posthog:billing-limits-get` and with the monthly estimate, keeping recorded usage separate.
   Billing periods need not match UTC months, so read the period from `posthog:billing-usage-summary-get`. It also shows whether PostHog is limiting the product now.
   If the limit is below the estimate, put this first and say on which day of the period the limit would be reached.
   If billed spend is far below recorded usage, for example $0.00, do not call the limit reached. Say the day is hypothetical, say that billed spend and recorded usage disagree, and ask whether the limit is meant to apply.
@@ -65,9 +66,19 @@ A scout the system already paused, or warned with `ignored`, needs no pause from
 - **Parts of a large source.** For each source over 10% of signal spend, run "Breakdown inside a source" in queries-source-parts.md.
   Recommend turning down the specific parts that "Judge yield" supports: a scanner's inbox findings or sampling rate, an error tracking signal type, an evaluation report, an alert's investigation.
   Prefer this to turning off the whole source.
-- **Source steering.** When a kind of record inside a source does poorly, and the source reads `steering` (see controls.md), suggest a rule that names that kind of record.
+- **Source filters.** For each source with large spend, check whether `posthog:inbox-source-filter-catalogs-list` lists it (see "Source filters" in controls.md).
+  Read the source's dismissed and unresolved reports, and look for a field value their records share, such as a label, project, team, author, or state.
+  When the source already has a filter, read it and its `filter_status` first. A `failing` filter is a problem to fix, not a saving.
+  When a field value exists, write a filter that excludes it and run the preview. Give the excluded count and name a few excluded records.
+  With no saved filter, estimate the saving as the excluded share times the source's monthly spend.
+  The preview ignores a saved filter, and the source's spend already reflects it. So with a saved filter, preview the saved expression and the proposed one, which keeps the saved conditions.
+  Estimate the saving as `(proposed excluded - saved excluded) / saved passing` times the source's monthly spend.
+  Call either estimate rough: research spend follows reports, not records.
+  When the source has no preview, give no dollar figure and check the source's spend again after two weeks.
+  If the preview excludes records that look like real issues, narrow the expression or suggest steering instead.
+- **Source steering.** When a kind of record inside a source does poorly, no filter field selects it, and the source reads `steering` (see controls.md), suggest a rule that names that kind of record.
   This drops records before they become signals, so it can reduce processing and research. You cannot estimate the saving in advance, so give no dollar figure and check it again after two weeks.
-- **Whole sources.** Recommend turning off a source only when "Judge yield" supports it and neither a narrowing setting nor source steering applies.
+- **Whole sources.** Recommend turning off a source only when "Judge yield" supports it and no narrowing setting, source filter, or source steering applies.
   When its yield is too new to judge, use other evidence such as how many of its reports anyone opened, and say that resolution is not known yet.
 - **Scouts with no output.** Finder scouts with at least 20 runs in the period that created and edited no reports. Fewer runs prove little.
   Group them into one recommendation with their total spend, name the largest ones, and recommend a pre-check, a slower schedule, or a workflow trigger before a pause.
@@ -98,6 +109,13 @@ A scout the system already paused, or warned with `ignored`, needs no pause from
   When most of them go to one reviewer, that person can raise only their own threshold with `posthog:inbox-my-settings-update`. Offer it only to that person.
   Use implementation receipts for the affected reports to estimate savings; do not assume all implementation spend would disappear.
   A person who then starts one of those fixes by hand moves its cost to PostHog AI usage, so say that the saving can be partly offset.
+- **Scout spend limits.** When the user asks to cap one scout, recommend its scout spend limit, never the billing limit (see "Scout spend limits" in controls.md).
+  Also suggest one for a billed scout whose spend per day swings widely, for example from workflow or manual runs, when the user wants a ceiling on it.
+  Read `spend_limit_usd`, `spend_in_window_usd`, and `spend_limit_reached` with `posthog:scout-config-retrieve`, and suggest a value from the scout's spend in recent windows.
+  Say that the scout can go over the limit by the cost of one run, and that at the limit its useful runs stop too.
+  A limit saves only what the scout would have spent past it, so give the saving as the spend above the limit in recent windows. When no recent window went over, give no dollar figure, because the limit would not have stopped any run.
+  When a pre-check or a slower schedule would remove the same runs, recommend that first.
+  When `spend_limit_reached` is true, say that the scout is at its limit and when it resumes, and do not count its stopped runs as a problem.
 - **Daily report limit.** Run "Reports shown per day" in queries-controls.md. Recommend a limit only when a few days hold much more than the rest, near the 75th percentile of daily reports.
   Say that signals past the limit are dropped, so a real incident on a spike day can be missed.
 

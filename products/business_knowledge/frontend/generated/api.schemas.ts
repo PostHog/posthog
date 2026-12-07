@@ -562,7 +562,7 @@ export interface RepositoryCacheStateApi {
 export interface RepositorySearchResponseApi {
     /** Path matches, then README excerpts. */
     results: RepositorySearchHitApi[]
-    /** Cache state for each repository that was searched. */
+    /** Cache state for each repository that was searched. Empty when no repository is selected for business knowledge, so there is nothing to search. */
     repositories: RepositoryCacheStateApi[]
 }
 
@@ -657,6 +657,7 @@ export const EmbeddingStatusEnumApi = {
  * * `sitemap` - Sitemap
  * * `same_origin` - Same origin crawl
  * * `github_repo` - GitHub repository
+ * * `notion` - Notion workspace
  */
 export type CrawlModeEnumApi = (typeof CrawlModeEnumApi)[keyof typeof CrawlModeEnumApi]
 
@@ -665,6 +666,7 @@ export const CrawlModeEnumApi = {
     Sitemap: 'sitemap',
     SameOrigin: 'same_origin',
     GithubRepo: 'github_repo',
+    Notion: 'notion',
 } as const
 
 export interface KnowledgeSourceApi {

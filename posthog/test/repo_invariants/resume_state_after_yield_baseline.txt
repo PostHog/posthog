@@ -112,7 +112,6 @@ customerly/customerly.py::_get_article_rows
 dagster_cloud/dagster_cloud.py::_iter_fanout_rows
 dagster_cloud/dagster_cloud.py::_iter_insights_rows
 dagster_cloud/dagster_cloud.py::_make_paginated_request
-dataforseo/dataforseo.py::get_rows
 datahub/datahub.py::get_rows
 dbt/dbt.py::_iter_discovery_rows
 dbt/dbt.py::_iter_run_fanout_rows
@@ -123,7 +122,6 @@ deepsource/deepsource.py::_per_repository_object_rows
 deepsource/deepsource.py::_root_connection_rows
 descope/descope.py::_user_history_rows
 dixa/dixa.py::_fan_out_rows
-dixa/dixa.py::get_rows
 docusign/docusign.py::get_rows
 doppler/doppler.py::_get_fan_out_rows
 doppler/doppler.py::get_rows
