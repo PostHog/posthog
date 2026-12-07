@@ -147,11 +147,27 @@ export function scannerExperimentScope(
  *
  * The API redacts `scope` to null for a reader denied the targeted experiment and sends
  * `scope_summary` in its place, so the scope alone answers no for a scanner that does watch one.
- * `saved` carries that summary, and it is the saved scanner rather than the form because nothing
- * recomputes the summary as the form changes.
+ * `saved` carries that summary. `redactedScopeSummary` is what tells redaction apart from an edit
+ * that cleared the targeting, whose saved row still reads.
  */
 export function watchesAnExperiment(scanner: ReplayScanner | null | undefined, saved?: ReplayScanner | null): boolean {
-    return scannerExperimentScope(scanner) !== null || !!saved?.scope_summary
+    return scannerExperimentScope(scanner) !== null || redactedScopeSummary(saved) !== null
+}
+
+/**
+ * The summary of a scope this reader may not open, or null when none is withheld.
+ *
+ * Only a saved row the API redacted qualifies: it carries a summary and no targeting this reader
+ * can read. An editor who clears the targeting leaves the saved summary behind until the next
+ * save, and treating that as redaction would claim an experiment still narrows a scanner that no
+ * longer watches one, and would hide the warning that it now scans everything.
+ */
+export function redactedScopeSummary(saved: ReplayScanner | null | undefined): string | null {
+    if (!saved?.scope_summary) {
+        return null
+    }
+    const readable = saved.scope ?? saved.experiment_targeting ?? null
+    return readable ? null : saved.scope_summary
 }
 
 /** The variants a scope watches, as a short phrase: "test variant", "a, b variants", or the fallback. */

@@ -6,7 +6,12 @@ import { LemonTag } from '@posthog/lemon-ui'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
-import { scannerExperimentScope, scannerScopeEnabled, scopeVariantsLabel } from '../experimentTargeting'
+import {
+    redactedScopeSummary,
+    scannerExperimentScope,
+    scannerScopeEnabled,
+    scopeVariantsLabel,
+} from '../experimentTargeting'
 import { replayScannerLogic } from '../replayScannerLogic'
 
 export interface ExperimentScopeFilterProps {
@@ -28,10 +33,10 @@ export function ExperimentScopeFilter({ scannerId }: ExperimentScopeFilterProps)
     // `scope_summary` in its place. Returning null on a missing scope would hide the banner from
     // exactly that reader, leaving the narrowed counts below with nothing to explain them.
     if (!scope) {
-        // Read the summary off the saved scanner, not the form. The API computes it for the stored
-        // scope, and nothing recomputes it as the form changes, so an editor who clears the scope
-        // still carries the old summary on the form value until the next save.
-        return originalScanner?.scope_summary ? <RedactedScope /> : null
+        // The saved row, not the form: the API computes the summary for the stored scope and
+        // nothing recomputes it as the form changes. `redactedScopeSummary` keeps that to a scope
+        // this reader may not open, so clearing the targeting does not keep claiming an experiment.
+        return redactedScopeSummary(originalScanner) ? <RedactedScope /> : null
     }
     const experiment = experimentContext?.experiment.id === scope.experimentId ? experimentContext.experiment : null
 
