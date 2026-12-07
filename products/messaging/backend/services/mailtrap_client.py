@@ -54,6 +54,19 @@ class MailtrapRateLimited(MailtrapAPIError):
     """Mailtrap, or PostHog's budget for the account, kept asking the client to wait."""
 
 
+class _SlowDown(Exception):
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+class _Unreachable(Exception):
+    def __init__(self, error_type: str):
+        super().__init__(error_type)
+        self.error_type = error_type
+
+
 @frozen
 class MailtrapPage:
     data: list[dict[str, Any]]
@@ -142,56 +155,52 @@ class MailtrapClient:
 
     def _get(self, path: str, params: Mapping[str, str | int] | None, scope: str | None) -> Any:
         waits = 0
-        retries_left = self._max_transient_retries
+        retries = 0
         while True:
-            if scope:
-                self._pace(scope, path)
             try:
-                response = mailtrap_request(
-                    "GET",
-                    path,
-                    api_token=self._api_token,
-                    source=EGRESS_SOURCE,
-                    scope=scope,
-                    priority=Priority.NORMAL if self._token_check else Priority.BATCH,
-                    headers={"Accept": "application/json", "User-Agent": USER_AGENT},
-                    params=params,
-                    timeout=self._timeout,
-                    stream=True,
-                )
-            except MailtrapEgressBudgetExhausted:
+                return self._attempt(path, params, scope, may_retry=retries < self._max_transient_retries)
+            except _SlowDown as e:
                 if waits >= self._max_rate_limit_waits:
-                    raise MailtrapRateLimited("PostHog's budget for this Mailtrap account stayed spent.") from None
+                    raise MailtrapRateLimited(e.message, status_code=e.status_code) from None
                 waits += 1
                 time.sleep(min(max(self._wait_seconds(scope, path), 2**waits), MAX_WAIT_SECONDS))
-                continue
-            except requests.RequestException as e:
-                if retries_left:
-                    retries_left -= 1
-                    time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (self._max_transient_retries - retries_left))
-                    continue
-                # The exception text can hold the request's details, so only its type leaves this function.
-                raise MailtrapAPIError(f"Couldn't reach Mailtrap ({type(e).__name__}).") from None
-            if response.status_code == 429 or (response.status_code >= 500 and retries_left):
-                response.close()
-            if response.status_code == 429:
-                if waits >= self._max_rate_limit_waits:
-                    raise MailtrapRateLimited("Mailtrap asked PostHog to slow down.", status_code=429)
-                waits += 1
-                time.sleep(min(max(self._wait_seconds(scope, path), 2**waits), MAX_WAIT_SECONDS))
-                continue
-            if response.status_code >= 500 and retries_left:
-                retries_left -= 1
-                time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (self._max_transient_retries - retries_left))
-                continue
-            try:
-                return _parse(response, path)
-            except requests.RequestException as e:
-                if retries_left:
-                    retries_left -= 1
-                    time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (self._max_transient_retries - retries_left))
-                    continue
-                raise MailtrapAPIError(f"Couldn't reach Mailtrap ({type(e).__name__}).") from None
+            except _Unreachable as e:
+                if retries >= self._max_transient_retries:
+                    raise MailtrapAPIError(f"Couldn't reach Mailtrap ({e.error_type}).") from None
+                retries += 1
+                time.sleep(TRANSIENT_RETRY_BASE_SECONDS**retries)
+
+    def _attempt(self, path: str, params: Mapping[str, str | int] | None, scope: str | None, may_retry: bool) -> Any:
+        if scope:
+            self._pace(scope, path)
+        try:
+            response = mailtrap_request(
+                "GET",
+                path,
+                api_token=self._api_token,
+                source=EGRESS_SOURCE,
+                scope=scope,
+                priority=Priority.NORMAL if self._token_check else Priority.BATCH,
+                headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+                params=params,
+                timeout=self._timeout,
+                stream=True,
+            )
+        except MailtrapEgressBudgetExhausted:
+            raise _SlowDown("PostHog's budget for this Mailtrap account stayed spent.") from None
+        except requests.RequestException as e:
+            # The exception text can hold the request's details, so only its type leaves this client.
+            raise _Unreachable(type(e).__name__) from None
+        if response.status_code == 429:
+            response.close()
+            raise _SlowDown("Mailtrap asked PostHog to slow down.", status_code=429)
+        if response.status_code >= 500 and may_retry:
+            response.close()
+            raise _Unreachable(f"HTTP {response.status_code}")
+        try:
+            return _parse(response, path)
+        except requests.RequestException as e:
+            raise _Unreachable(type(e).__name__) from None
 
     def _wait_seconds(self, scope: str | None, path: str) -> float:
         if not scope:
