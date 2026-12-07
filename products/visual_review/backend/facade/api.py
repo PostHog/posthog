@@ -839,7 +839,7 @@ def get_run(run_id: UUID, team_id: int | None = None) -> contracts.Run:
     user_basic_infos = _fetch_user_basic_infos(user_ids)
     review = review_decisions.review_run(run)
     head = review_decisions.head_run(run)
-    stale = commit_status.stale_approval_identifiers(run)
+    stale = commit_status.stale_approvals(run)
     return _to_run(
         run,
         user_basic_infos,
@@ -848,7 +848,7 @@ def get_run(run_id: UUID, team_id: int | None = None) -> contracts.Run:
             if review_decisions.decides_by_pull_request(run)
             else gating.count_unresolved(run)
         ),
-        stale_approval_identifiers=stale,
+        stale_approval_identifiers=sorted(approval.identifier for approval in stale),
         stale_approvals_block_finalize=bool(stale) and not baseline_approvals.finalize_replaces(run, stale),
         progress=review.progress(),
         head=head,
