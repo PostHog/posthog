@@ -555,6 +555,7 @@ export function BatchExportConfigurationTests({
         )
     }
 
+    // oxlint-disable-next-line react-doctor/rendering-hoist-jsx
     const header = (
         <div className="space-y-2">
             <h2 className="flex gap-2 items-center m-0 text-lg font-semibold">Test configuration</h2>

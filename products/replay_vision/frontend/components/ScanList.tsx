@@ -103,6 +103,7 @@ function FocusPane({
     const reasoning = observation.status === 'succeeded' && !isSummary ? readReasoning(observation) : null
     const hasText = observation.status === 'succeeded' && (isSummary || reasoning !== null)
     return (
+        // oxlint-disable-next-line react-doctor/no-tailwind-layout-transition
         <div
             className="overflow-hidden transition-[height] duration-200 ease-in-out border-t bg-surface-primary"
             // eslint-disable-next-line react/forbid-dom-props
