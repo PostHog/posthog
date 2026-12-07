@@ -558,13 +558,11 @@ class SharingConfigurationViewSet(
         # Publishing is the access decision for shared links (queries on the public page execute
         # without warehouse access control), so gate the enable transition: the publisher must have
         # access to everything the artifact queries, or sharing becomes an escalation channel.
-        denied_resources: list[str] = []
-        if (
-            request.data.get("enabled")
+        gate_enable = (
+            bool(request.data.get("enabled"))
             and self.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
             and not self.user_access_control.is_organization_admin
-        ):
-            denied_resources = denied_resources_in_share(cast(User, request.user), self.team, instance)
+        )
         serializer = self.get_serializer(instance, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
 
@@ -574,7 +572,13 @@ class SharingConfigurationViewSet(
 
             instance.lock_resource()
             instance = self._get_sharing_configuration(context, dedupe=True)
-            if denied_resources and not instance.enabled:
+            # Checked under the resource lock: a tile transfer holds the same lock while it checks the share state.
+            denied_resources = (
+                denied_resources_in_share(cast(User, request.user), self.team, instance)
+                if gate_enable and not instance.enabled
+                else []
+            )
+            if denied_resources:
                 denied_names = ", ".join(f"`{name}`" for name in denied_resources)
                 raise ValidationError(
                     f"Can't enable sharing: you don't have access to {denied_names}, "
