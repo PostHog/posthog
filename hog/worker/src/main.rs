@@ -4,8 +4,7 @@
 // each request in order with {"ok":true,"result":R} or {"ok":false,"error":{"code","message"}},
 // and keeps running after a failure. R for each `op`:
 //   detect             {"sourcemap":[index],"missingSourcemap":[],"composed":[],"mapOnly":[],
-//                      "mapping":[],"elf":[],"macho":[]}, mapOnly for a `.map` next to a compiled
-//                      executable
+//                      "mapping":[],"elf":[],"macho":[]}, mapOnly for a map beside an executable
 //   read_pairs         {"pairs":[{"id":0,"sourcePath":"...","bunPragma":false,...}
 //                      | {"skipped":"reason"} | {"outside":"map path"} | null]}, bunPragma for a
 //                      bundle whose first line is Bun's `// @bun`, outside for a map that resolves

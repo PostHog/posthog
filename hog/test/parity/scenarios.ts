@@ -191,9 +191,8 @@ SCENARIOS.push(
         args: [...jsRelease, ...symbolSet, '--skip-on-conflict'],
         server: 'hash-mismatch',
     }),
-    // posthog-cli's inject puts its snippet above `// @bun @bun-cjs`, and the bundle then never
-    // runs, so hog's process leaves such a bundle as it is and uploads what posthog-cli's upload
-    // sends for it.
+    // posthog-cli's inject breaks a Bun CommonJS bundle, so hog's process leaves it as it is and
+    // sends what posthog-cli's upload sends.
     {
         name: 'js-process-bun-cjs',
         server: 'fresh',

@@ -473,8 +473,7 @@ describe('hog error-tracking upload', () => {
         }
     })
 
-    // `bun build --compile --minify --sourcemap=external --outfile app` output from Bun 1.4.2. A Mach-O or
-    // Windows header stands in for the executable, which is about 60 MB.
+    // Bun 1.4.2 `--compile --minify --sourcemap=external` output. A header stands in for the 60 MB executable.
     const BUN_COMPILED_MAP =
         '{\n  "version": 3,\n  "sources": ["src/lib/helper.ts", "src/index.ts"],\n  "sourcesContent": [\n    "export function checkout(cart: string[]): number {\\n    if (cart.length === 0) {\\n        throw new Error(\'The cart is empty\')\\n    }\\n    return cart.length\\n}\\n",\n    "import { checkout } from \'./lib/helper\'\\n\\ntry {\\n    checkout([])\\n} catch (error) {\\n    console.log((error as Error).stack)\\n}\\n"\n  ],\n  "mappings": ";AAAO,SAAS,CAAQ,CAAC,EAAwB,CAC7C,GAAI,EAAK,SAAW,EAChB,MAAU,MAAM,mBAAmB,EAEvC,OAAO,EAAK,OCFhB,GAAI,CACA,EAAS,CAAC,CAAC,EACb,MAAO,EAAO,CACZ,QAAQ,IAAK,EAAgB,KAAK",\n  "debugId": "0DEC47A8FA89B47E64756E2164756E21",\n  "names": []\n}'
     const BUN_COMPILED_DEBUG_ID = '0DEC47A8FA89B47E64756E2164756E21'
@@ -530,8 +529,7 @@ describe('hog error-tracking upload', () => {
         }
     )
 
-    // The smallest 64-bit ELF executable that hog-worker reads as a program `bun build --compile` wrote:
-    // a null section, a `.bun` section that ends with Bun's marker, and the section names.
+    // The smallest 64-bit ELF executable that hog-worker reads as a program `bun build --compile` wrote.
     function compiledBunProgram(): Buffer {
         const HEADER_SIZE = 64
         const SHT_PROGBITS = 1

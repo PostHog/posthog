@@ -30,8 +30,7 @@ pub const SOURCEMAP_REFERENCE_PREFIXES: [&str; 2] =
     ["//# sourceMappingURL=", "//@ sourceMappingURL="];
 pub const CHUNK_ID_COMMENT: &str = "//# chunkId=";
 pub const DEBUG_ID_COMMENT: &str = "//# debugId=";
-// The first line of every bundle Bun's bundler writes for its own runtime, followed by flags such as
-// `@bun-cjs` for a CommonJS bundle and `@bytecode` for one with compiled bytecode beside it.
+// Bun's bundler starts a bundle for its own runtime with this line, plus flags like `@bun-cjs`.
 const BUN_PRAGMA: &str = "// @bun";
 const MAP_EXTENSION: &str = "map";
 
@@ -251,9 +250,8 @@ pub fn read_pair(
     })
 }
 
-// Only hog: the map `bun build --compile` writes beside an executable has no bundle, so its source
-// is a stub that names the debug id. Bun maps the executable's frames to the original files when
-// it runs, so PostHog only reads the map's `sources` and `sourcesContent`.
+// Only hog: a map `bun build --compile` wrote has no bundle, so its source is a stub that names
+// the debug id. Bun maps the frames itself, so PostHog reads only the map's sources.
 pub fn read_map_only(path: &Path) -> Result<SourcePair, Unreadable> {
     let map_path = dunce::canonicalize(path).map_err(|error| {
         Unreadable::Skipped(format!(
@@ -281,8 +279,7 @@ pub fn read_map_only(path: &Path) -> Result<SourcePair, Unreadable> {
     })
 }
 
-// Only hog: a map left behind by an old bundle stays skipped, as in posthog-cli, so only a map next
-// to a compiled executable uploads on its own.
+// Only hog: only a map beside an executable uploads alone. A leftover map stays skipped.
 fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
     path.extension()
         .is_some_and(|extension| extension == MAP_EXTENSION)
@@ -291,15 +288,13 @@ fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
         && beside_executable(path)
 }
 
-// Bun names the map after `--outfile`, so `app.map` sits beside `app`, or beside `app.exe` when it
-// built for Windows from `--outfile app`.
+// Bun names the map after `--outfile`: `app.map` beside `app`, or beside `app.exe` on Windows.
 fn beside_executable(map: &Path) -> bool {
     let executable = map.with_extension("");
     is_executable(&executable) || is_executable(&executable.with_extension("exe"))
 }
 
-// A Windows executable starts with `MZ`. `native` does not detect one, because hog uploads no debug
-// info from it.
+// Windows executables start with `MZ`, which `native` ignores: hog uploads no debug info from them.
 const PE_MAGIC: &[u8; 2] = b"MZ";
 
 fn is_executable(path: &Path) -> bool {
@@ -375,9 +370,8 @@ pub fn probe_map(path: &Path) -> MapKind {
     }
 }
 
-// Discovery asks this of every `.map` in a build, so values are skipped, not built, except the
-// debug id. It fails where reading a `SourceMapContent` fails, so it agrees with that on what
-// counts as a map.
+// Discovery asks this of every `.map` in a build, so values other than the debug id are skipped,
+// not built. It fails where reading a `SourceMapContent` fails, so both agree on what is a map.
 struct MapProbe {
     composed: bool,
     debug_id: Option<String>,
@@ -554,10 +548,8 @@ fn js_string(text: &str) -> String {
     serde_json::to_string(text).expect("a string serializes")
 }
 
-// Only hog: posthog-cli puts its snippet above the first line, and Bun stops running a bundle that
-// line marks as CommonJS or bytecode. Bun writes a debug id into every bundle it gives a map, and
-// posthog-node reads it from the file, so such a bundle keeps its bytes and uploads under that id,
-// as `posthog-cli sourcemap upload` sends it.
+// Only hog: Bun stops running a CommonJS or bytecode bundle with code above its first line. Such a
+// bundle keeps its bytes and uploads under Bun's debug id, which posthog-node reads from the file.
 fn kept_bun_bundle(pair: &SourcePair, warnings: &mut Vec<String>) -> Option<String> {
     let pragma = pair.bun_pragma()?;
     if pair.chunk_id().is_some() || !(pragma.contains(" @bun-cjs") || pragma.contains(" @bytecode"))

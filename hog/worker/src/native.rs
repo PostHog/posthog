@@ -167,9 +167,8 @@ pub fn candidates(path: &Path) -> Result<Vec<Candidate>, String> {
     Ok(candidates)
 }
 
-// Only hog: `bun build --compile` stores the app in a `.bun` section (`__BUN,__bun` on macOS) that
-// ends with Bun's marker, while the Bun runtime ships that section empty. Bun maps the frames of
-// such a program itself, so PostHog needs the map Bun writes beside it, not the program.
+// Only hog: `bun build --compile` stores the app in a `.bun` section (`__BUN,__bun` on macOS)
+// that ends with this marker. The plain Bun runtime ships the section empty.
 const BUN_MARKER: &[u8] = b"\n---- Bun! ----\n";
 
 fn is_compiled_bun_app(object: &Object<'_>) -> bool {
@@ -262,7 +261,6 @@ mod tests {
         header
     }
 
-    // The smallest 64-bit ELF executable symbolic reads: a null section, `.bun` and the names.
     fn elf_with_bun_section(bun: &[u8]) -> Vec<u8> {
         let names = b"\0.bun\0.shstrtab\0";
         let names_offset = ELF_HEADER_SIZE + bun.len() as u64;
