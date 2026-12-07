@@ -213,10 +213,14 @@ export interface materializationJobsLogicActions {
         errorObject?: any
     }
     loadIncrementalCheckSuccess: (
-        incrementalCheck: DataWarehouseSavedQueryIncrementalCheck | null,
+        incrementalCheck:
+            | null
+            | import('products/data_warehouse/frontend/generated/api.schemas').IncrementalEligibilityApi,
         payload?: any
     ) => {
-        incrementalCheck: DataWarehouseSavedQueryIncrementalCheck | null
+        incrementalCheck:
+            | null
+            | import('products/data_warehouse/frontend/generated/api.schemas').IncrementalEligibilityApi
         payload?: any
     }
     loadLatestCompletedJob: (_: void) => void

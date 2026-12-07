@@ -1107,7 +1107,7 @@ class DataWarehouseSavedQuerySerializer(
                 error.extra = {"blocked_keys": refused_keys}  # type: ignore[attr-defined]
             raise
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         attrs = super().validate(attrs)
 
         # Falls back to the stored config so editing the query of an already-incremental view is

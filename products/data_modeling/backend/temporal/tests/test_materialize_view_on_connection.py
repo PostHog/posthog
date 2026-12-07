@@ -174,10 +174,12 @@ async def test_deleting_the_view_drops_its_built_table_from_the_connection(
     settings_dict = django_connection.settings_dict
     node, _ = await _connection_view(ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"])
     await _materialize(activity_environment, ateam, adag, ajob, node)
+    saved_query_id = node.saved_query_id
+    assert saved_query_id is not None
 
     def delete() -> None:
         with django_capture_on_commit_callbacks(execute=True):
-            delete_saved_query(DataWarehouseSavedQuery.objects.select_related("table").get(pk=node.saved_query_id))
+            delete_saved_query(DataWarehouseSavedQuery.objects.select_related("table").get(pk=saved_query_id))
 
     await database_sync_to_async(delete)()
 
