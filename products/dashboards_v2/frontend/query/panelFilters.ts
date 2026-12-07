@@ -42,6 +42,10 @@ export const panelFiltersConfigShape = {
                         value: z.unknown(),
                     })
                 )
+                // Room for the one time range, so an oversized list is rejected before each entry is checked.
+                .max(MAX_FILTER_OVERRIDES + 1)
+                // Room for the one time range, so an oversized list is rejected before each entry is checked.
+                .max(MAX_FILTER_OVERRIDES + 1)
                 // The range needs no time kind on the host, so it is checked here rather than by `savedOverrideFilters`.
                 .superRefine((values, context) => {
                     const times = values.flatMap((filter, index) => (filter.type === TIME_FILTER_TYPE ? [index] : []))
