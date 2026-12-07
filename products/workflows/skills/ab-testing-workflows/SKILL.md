@@ -19,7 +19,7 @@ This skill covers the parts that are easy to get wrong: when a test is the right
 
 - **The flag.** The step needs the `workflows-ab-tests` feature flag on the project. Without it, saving the step fails with "A/B test steps aren't available for this project." Tell the user it is a preview, and stop there.
 - **The access.** Publishing a test creates an experiment, so the user needs edit access to Experiments, and an API key needs the `experiment:write` scope.
-- **Engagement events.** The test is judged on captured events. Check `capture_workflows_engagement_events` with `workflows-sending-rules-get` and, with the user's go-ahead, turn it on with `workflows-sending-rules-update`.
+- **Engagement events.** The test is judged on captured events. Read `capture_workflows_engagement_events` with `workflows-sending-rules-get`. When it is off, explain that turning it on records email activity for every workflow in the project, not only this test, and ask the user for that separately. Then call `workflows-sending-rules-update` with only that setting and `expected_project_id` set to the `project_id` the read returned.
 
 ## Pick the right step
 
@@ -93,6 +93,7 @@ There is no workflow tool to promote or stop a test. Use the experiment tools, a
 - **Ship a branch now:** `experiment-ship-variant` with `variant_key` `control` or `test`, and `release_to_everyone` true, as the hourly check does. Resume a paused test with `experiment-resume` first. New people all get that branch, and people already in the test finish theirs. Use it when the user wants to pick before the hourly check does, or after an auto-ship was refused.
 - **Stop the test:** ship `control` with `experiment-ship-variant`. That ends the test and keeps the current version for everyone.
 - **Don't stop it with `experiment-end` alone.** It ends the experiment but leaves people split between the branches, and the test never ships.
+- **Check guardrails before a manual ship.** Shipping by hand skips the bounce and complaint check. Compare both branches' rates and tell the user about any rise or missing result before they confirm.
 - **Pause it:** `experiment-pause` sends every new person down control until it resumes, and the hourly check skips it.
 
 After a winner ships, the step keeps routing every new person to the winning branch. Leave the step and both branches in place.
