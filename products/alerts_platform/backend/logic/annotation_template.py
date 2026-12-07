@@ -8,7 +8,7 @@ The subset has `if`, `else if`, `else` and `with`, pipelines, parentheses, and t
 `_FUNCTIONS`. It has no `range`, no variable assignment and no `define` or `template`. So a render
 visits each node of the parse tree at most once, and the tree is no larger than the annotation. Patterns
 run on RE2, so one search is linear in its text, but `reReplaceAll` searches once per match. `_Budget`
-stops a render that writes more than `_MAX_RENDER_CHARS`, scans more than `_MAX_SCAN_CHARS`, or expands
+stops a render that writes more than `_MAX_RENDER_CHARS`, scans more than `_MAX_SCAN_STEPS`, or expands
 more than `_MAX_EXPANSION_PIECES` replacement pieces.
 """
 
@@ -26,7 +26,10 @@ import re2
 from posthog.dataclasses import frozen
 
 _MAX_RENDER_CHARS: Final = 64 * 1024
-_MAX_SCAN_CHARS: Final = 16 * 1024 * 1024
+# A search costs up to a few nanoseconds per character for each instruction in the pattern's program, once
+# RE2 falls back from its DFA, so the limit counts characters times instructions.
+_MAX_SCAN_STEPS: Final = 16 * 1024 * 1024
+_MAX_PATTERN_PROGRAM: Final = 256
 _MAX_EXPANSION_PIECES: Final = 256 * 1024
 # RE2's memory for one pattern, its lazily built DFA included. Past it RE2 falls back to a slower linear matcher.
 _MAX_PATTERN_MEMORY: Final = 256 * 1024
@@ -607,7 +610,7 @@ def _command(operands: list[_Operand], stage: int) -> _Command:
 class _Budget:
     def __init__(self) -> None:
         self.remaining = _MAX_RENDER_CHARS
-        self.scan_remaining = _MAX_SCAN_CHARS
+        self.scan_remaining = _MAX_SCAN_STEPS
         self.expansion_remaining = _MAX_EXPANSION_PIECES
 
     def spend(self, text: str) -> str:
@@ -616,9 +619,9 @@ class _Budget:
             raise TemplateError("A template renders too much text.")
         return text
 
-    def scan(self, length: int) -> None:
+    def scan(self, length: int, regex: re2._Regexp) -> None:
         # A search can read to the end of its text before it settles on a match, so each one is charged that much.
-        self.scan_remaining -= length
+        self.scan_remaining -= length * regex.programsize
         if self.scan_remaining < 0:
             raise TemplateError("A template's patterns search too much text.")
 
@@ -1172,62 +1175,61 @@ _PATTERN_OPTIONS: Final = _pattern_options()
 @functools.lru_cache(maxsize=64)
 def compile_pattern(pattern: str) -> re2._Regexp:
     try:
-        return re2.compile(pattern, _PATTERN_OPTIONS)
+        regex = re2.compile(pattern, _PATTERN_OPTIONS)
     except re2.error:
         raise TemplateError(f"{pattern!r} is not a valid regular expression.") from None
+    if regex.programsize > _MAX_PATTERN_PROGRAM:
+        raise TemplateError(f"{pattern!r} is too complex. Use a shorter regular expression.")
+    return regex
 
 
 _GROUP_REFERENCE: Final = re2.compile(r"\$(?:\{([a-zA-Z0-9_]+)\}|([a-zA-Z0-9_]+)|(\$))")
 
 
-@frozen
-class _GroupReference:
-    group: int | str
+def _replacement_pieces(replacement: str, regex: re2._Regexp) -> tuple[str | int, ...]:
+    """The replacement's literal text and group numbers, read once for every match.
 
-
-def _replacement_pieces(replacement: str) -> tuple[str | _GroupReference, ...]:
-    # Go's Regexp.Expand: $1, ${1}, $name and ${name}, with $$ for a dollar. A reference to no group is empty.
-    pieces: list[str | _GroupReference] = []
+    Go's Regexp.Expand: $1, ${1}, $name and ${name}, with $$ for a dollar. A reference to no group is empty.
+    """
+    # The binding rebuilds its name map on every lookup by name, so names become numbers here.
+    group_numbers = regex.groupindex
+    pieces: list[str | int] = []
     position = 0
     for reference in _GROUP_REFERENCE.finditer(replacement):
         pieces.append(replacement[position : reference.start()])
         name = reference.group(1) or reference.group(2)
         if reference.group(3):
             pieces.append("$")
-        else:
-            assert name is not None
-            pieces.append(_GroupReference(group=int(name) if name.isdigit() else name))
+        elif name is not None and name.isdigit():
+            if int(name) <= regex.groups:
+                pieces.append(int(name))
+        elif name is not None and name in group_numbers:
+            pieces.append(group_numbers[name])
         position = reference.end()
     pieces.append(replacement[position:])
     return tuple(piece for piece in pieces if piece != "")
 
 
-def _expand(pieces: Sequence[str | _GroupReference], match: re2._Match, budget: _Budget, parts: list[str]) -> None:
-    # A reference that prints nothing still costs a step, so a long run of them is bounded too.
+def _expand(pieces: Sequence[str | int], match: re2._Match, budget: _Budget, parts: list[str]) -> None:
+    # A group that matched nothing still costs a step, so a long run of them is bounded too.
     budget.expand(len(pieces))
     for piece in pieces:
-        if isinstance(piece, str):
-            parts.append(budget.spend(piece))
-            continue
-        try:
-            parts.append(budget.spend(match.group(piece.group) or ""))
-        except (IndexError, KeyError):
-            pass
+        parts.append(budget.spend(piece if isinstance(piece, str) else match.group(piece) or ""))
 
 
 def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
     _arity("reReplaceAll", arguments, 3)
     pattern, replacement, text = (_string_argument("reReplaceAll", argument) for argument in arguments)
     regex = compile_pattern(pattern)
-    pieces = _replacement_pieces(replacement)
+    pieces = _replacement_pieces(replacement, regex)
     # finditer finds the matches Go's ReplaceAllString finds. Go does not replace an empty match that
     # starts where the previous match ended, unless it is at the start of the text.
     parts: list[str] = []
     last_match_end = 0
-    budget.scan(len(text))
+    budget.scan(len(text), regex)
     for match in regex.finditer(text):
         start, end = match.span()
-        budget.scan(len(text) - end)
+        budget.scan(len(text) - end, regex)
         parts.append(budget.spend(text[last_match_end:start]))
         if end > last_match_end or start == 0:
             _expand(pieces, match, budget, parts)
@@ -1239,8 +1241,9 @@ def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
 def _match(arguments: list[Value], budget: _Budget) -> Value:
     _arity("match", arguments, 2)
     pattern, text = (_string_argument("match", argument) for argument in arguments)
-    budget.scan(len(text))
-    return compile_pattern(pattern).search(text) is not None
+    regex = compile_pattern(pattern)
+    budget.scan(len(text), regex)
+    return regex.search(text) is not None
 
 
 def _printf(arguments: list[Value], budget: _Budget) -> Value:

@@ -59,6 +59,12 @@ _LABELS = {"service": "checkout", "environment": "staging-prod-eu", "bytes": "57
             0.0,
             "st-prod-eu|b_a",
         ),
+        (
+            "re_replace_all_named_groups",
+            '{{ reReplaceAll "(?P<first>\\\\w+)-(?P<second>\\\\w+)" "${second}_${first}${missing}$9" "a-b c-d" }}',
+            0.0,
+            "b_a d_c",
+        ),
         ("re_replace_all_skips_an_empty_match_after_a_match", '{{ reReplaceAll "x*" "-" "abxd" }}', 0.0, "-a-b-d-"),
         (
             "if_else_if_else",
@@ -156,6 +162,7 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
             "replacement_of_groups_the_pattern_lacks",
             '{{ reReplaceAll "." "' + "$9" * 5000 + '" (printf "%1000s%1000s%1000s%1000s" "" "" "" "") }}',
         ),
+        ("pattern_with_a_large_program", '{{ match "' + "(.*)" * 60 + '" "a" }}'),
         (
             "printf_that_repeats_a_long_argument",
             '{{ printf "' + "%[1]x" * 600 + '" (printf "' + "%1000s" * 60 + '"' + ' ""' * 60 + ") }}",
