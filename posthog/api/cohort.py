@@ -115,7 +115,7 @@ from posthog.storage.team_metadata_cache import load_cached_flag_settings
 from posthog.taxonomy.hidden_events import EVENTS_HIDDEN_IN_QUERY_BUILDERS, HIDDEN_EVENT_REASON
 from posthog.utils import format_query_params_absolute_url, safe_int, str_to_bool
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -152,8 +152,8 @@ from products.cohorts.backend.models.util import (
     cohort_filters_have_values,
     get_all_cohort_dependencies,
     get_friendly_error_message,
+    hidden_reads_in_cohort_query,
     legacy_groups_to_filters,
-    print_cohort_hogql_query,
     validate_actors_query_for_cohort,
 )
 from products.cohorts.backend.models.validation import CohortTypeValidationSerializer
@@ -2199,28 +2199,20 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
 
     def _validate_query_access(self, attrs: dict) -> None:
         """A query fills a static cohort as the cohort's creator. A member who is not the creator may save a query only
-        when they can read everything it reads. Access rules usually drop rows rather than fail, so the check prints
-        the query as that member and refuses when any rule would drop rows."""
+        when they can read everything it reads, so the fill adds nobody that member couldn't find themselves."""
         instance = cast(Optional[Cohort], self.instance)
         query = attrs.get("query")
         user = getattr(self.context.get("request"), "user", None)
         if not query or instance is None or not isinstance(user, User) or instance.created_by_id == user.pk:
             return
-        team = instance.team
-        context = HogQLContext(team_id=team.pk, team=team, user=user)
         try:
-            print_cohort_hogql_query(Cohort(team=team, query=query), context, team=team)
-        except TableAccessDeniedError as e:
-            restricted: set[str] = {e.table_name}
-        except UserAccessControlError as e:
-            restricted = {e.resource}
+            hidden = hidden_reads_in_cohort_query(query, team=instance.team, user=user)
         except Exception:
-            # Only access rules gate saving. The fill reports other problems with the query.
-            return
-        else:
-            restricted = set(context.access_control_restricted_resources)
-        if restricted:
-            names = ", ".join(f"`{name}`" for name in sorted(restricted))
+            raise ValidationError(
+                {"query": "Can't save this query: it couldn't be checked. Only this cohort's creator can save it."}
+            )
+        if hidden:
+            names = ", ".join(f"`{name}`" for name in sorted(hidden))
             raise ValidationError(
                 {
                     "query": f"Can't save this query: some of what it reads from {names} is hidden from you. "

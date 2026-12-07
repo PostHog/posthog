@@ -59,6 +59,7 @@ from posthog.tasks.calculate_cohort import (
 from posthog.test.db_context_capturing import capture_db_queries
 from posthog.test.persons import create_person
 
+from products.access_control.backend.facade.testing import set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.backfill import CohortBackfillKind, CohortBackfillTrigger
@@ -76,7 +77,6 @@ from products.cohorts.backend.models.util import (
     insert_static_cohort,
     list_cohort_member_ids,
 )
-from products.dashboards.backend.facade.testing import create_dashboard
 from products.experiments.backend.facade.testing import create_experiment, create_saved_metric, link_saved_metric
 from products.exports.backend.api.test.test_exports import TestExportMixin
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
@@ -10424,11 +10424,18 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
             ("hidden_cohort_by_editor", "SELECT id FROM persons WHERE id IN COHORT {hidden}", False, 400),
             ("hidden_cohort_by_creator", "SELECT id FROM persons WHERE id IN COHORT {hidden}", True, 200),
             (
-                "hidden_dashboard_by_editor",
+                "system_table_by_editor",
                 "SELECT id FROM persons WHERE toString(id) IN (SELECT name FROM system.dashboards)",
                 False,
                 400,
             ),
+            (
+                "masked_property_by_editor",
+                "SELECT person_id FROM events WHERE properties.private_note = 'x'",
+                False,
+                400,
+            ),
+            ("uncompilable_by_editor", "SELECT id FROM no_such_table", False, 400),
             ("unrestricted_by_editor", "SELECT id FROM persons", False, 200),
         ]
     )
@@ -10436,8 +10443,7 @@ class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
     def test_query_save_needs_access_to_everything_it_reads(
         self, _name: str, sql: str, saver_is_creator: bool, expected_status: int, _mock_delay: MagicMock
     ) -> None:
-        dashboard_id = create_dashboard(team_id=self.team.pk, name="Hidden dashboard", created_by_id=self.owner.pk)
-        self._restrict("dashboard", dashboard_id, "none")
+        set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
         target = Cohort.objects.create(
             team=self.team, name="Target", is_static=True, created_by=self.user if saver_is_creator else self.owner
         )

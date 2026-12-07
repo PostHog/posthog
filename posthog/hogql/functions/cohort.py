@@ -177,6 +177,9 @@ def find_cohort(arg: ast.Constant, context: HogQLContext) -> CohortReference:
             raise QueryError(f"Found multiple cohorts with name '{arg.value}'", node=arg)
         if not refs:
             raise QueryError(f"Could not find a cohort with the name '{arg.value}'", node=arg)
+        if len(readable) < len(refs):
+            # Another user can resolve this name to a different cohort, so the results depend on access rules.
+            context.access_control_restricted_resources.add("cohort")
         if readable:
             context.add_notice(
                 start=arg.start,

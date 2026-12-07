@@ -599,6 +599,7 @@ class TestInCohortAccessControl(BaseTest):
         assert [notice.message for notice in context.notices] == [
             f"Searching for cohort by name. Replace with numeric ID {same_name.pk} to protect against renaming."
         ]
+        assert context.access_control_restricted_resources == {"cohort"}
 
     def test_access_rules_load_once_per_query(self):
         def queries_for(cohorts: list[Cohort]) -> int:

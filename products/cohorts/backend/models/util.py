@@ -28,12 +28,13 @@ from posthog.hogql.constants import (
     get_default_hogql_global_settings,
 )
 from posthog.hogql.database.database import Database
-from posthog.hogql.errors import QueryError
+from posthog.hogql.errors import QueryError, TableAccessDeniedError
 from posthog.hogql.hogql import HogQLContext
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.resolver_utils import extract_select_queries
-from posthog.hogql.visitor import clone_expr
+from posthog.hogql.restricted_properties import restricted_property_keys_for_table_type
+from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
@@ -47,7 +48,7 @@ from posthog.exceptions import (
     ClickHouseQueryTimeOut,
 )
 from posthog.exceptions_capture import capture_exception
-from posthog.models import Team
+from posthog.models import Team, User
 from posthog.models.event.new_events_schema import events_read_settings
 from posthog.models.person.sql import (
     DELETE_PERSON_FROM_STATIC_COHORT,
@@ -1383,6 +1384,54 @@ def cohort_filters_have_values(filters_dict: dict | None) -> bool:
     properties = filters_dict.get("properties") if isinstance(filters_dict, dict) else None
     values = properties.get("values") if isinstance(properties, dict) else None
     return isinstance(values, list) and len(values) > 0
+
+
+class _HiddenTableReads(TraversingVisitor):
+    def __init__(self, context: HogQLContext) -> None:
+        super().__init__()
+        self.context = context
+        self.hidden: set[str] = set()
+
+    def visit_join_expr(self, node: ast.JoinExpr) -> None:
+        from posthog.hogql.database.postgres_table import PostgresTable  # noqa: PLC0415
+
+        table_type = node.type
+        while isinstance(table_type, ast.TableAliasType):
+            table_type = table_type.table_type
+        if isinstance(table_type, ast.TableType | ast.LazyTableType):
+            if isinstance(table_type.table, PostgresTable):
+                self.hidden.add(f"system.{table_type.table.name}")
+            if restricted_property_keys_for_table_type(table_type, self.context):
+                self.hidden.add("property_definition")
+        super().visit_join_expr(node)
+
+
+def hidden_reads_in_cohort_query(query: dict, *, team: Team, user: User) -> set[str]:
+    """What a cohort's source query reads that the user may not see in full. Empty when the user can read everything.
+
+    Access rules usually drop rows or mask values instead of failing, so the query is compiled as the user and
+    checked for each rule that changed it: an access scope whose rows were filtered, a table whose properties are
+    masked, and any system table. A system table can filter rows on rules that record nothing, so every read of one
+    counts. Errors other than an access denial propagate, because a query that can't be compiled can't be checked.
+    """
+    from posthog.hogql_queries.query_runner import get_query_runner  # noqa: PLC0415
+
+    from products.access_control.backend.facade.user_access_control import UserAccessControlError  # noqa: PLC0415
+
+    context = HogQLContext(team_id=team.pk, team=team, user=user, enable_select_queries=True)
+    create_default_modifiers_for_team(team, context.modifiers)
+    query_node = get_query_runner(
+        upgrade(_sanitize_query_for_cohort(query)), team=team, limit_context=LimitContext.COHORT_CALCULATION
+    ).to_query()
+    try:
+        _, prepared = prepare_and_print_ast(query_node, context=context, dialect="clickhouse")
+    except TableAccessDeniedError as e:
+        return {e.table_name}
+    except UserAccessControlError as e:
+        return {e.resource}
+    visitor = _HiddenTableReads(context)
+    visitor.visit(prepared)
+    return set(context.access_control_restricted_resources) | visitor.hidden
 
 
 def insert_actors_into_cohort_by_query(

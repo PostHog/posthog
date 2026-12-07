@@ -106,12 +106,13 @@ The guard does not cover `system.cohorts`, which still returns every cohort's de
 An inlined cohort reads no membership table, so a cohort the user can't read is never inlined and reads its guarded stored rows instead.
 A cohort the user can't read therefore has no members: `IN COHORT` matches nobody, `NOT IN COHORT` excludes nobody, and the response carries the usual warning.
 A name that matches a cohort the user can read resolves to that cohort, and hidden cohorts with the same name don't make it ambiguous.
+The response still carries the warning, because another user can resolve the same name to a different cohort.
 A name that matches only cohorts the user can't read resolves to one of them without an error, so it has no members.
 Notices never name a cohort the user can't read or give its ID.
 The creator of a cohort keeps access to it, and org admins may query every cohort.
 Unlike system tables, cohort membership fails open: a query with no user (cohort calculation, or a caller that forgets to pass the user), a shared link (`SharedLinkUser`), or a project secret API key (`SyntheticUser`) reads every cohort.
 A static cohort filled from a query runs that query as the cohort's creator.
-Another member may save that query only when no access rule drops rows from it for them, so the fill reads nothing that member can't read.
+Another member may save that query only when no access rule changes what it reads for them: no rows are dropped, no properties are masked, and no system table is read.
 
 **Edge case:** object-level access does not override a resource-level deny in HogQL.
 In the app UI you can open a specific dashboard you were granted access to even if the dashboard resource is denied for you; in HogQL the resource-level deny removes `system.dashboards` entirely, so the object grant doesn't help.
