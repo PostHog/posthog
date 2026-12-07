@@ -119,6 +119,13 @@ def _this_attempt(attempt_created_at: dt.datetime | None) -> dict[str, dt.dateti
     return {} if attempt_created_at is None else {"created_at": attempt_created_at}
 
 
+def attempt_is_current(observation_id: UUID, attempt_created_at: dt.datetime | None) -> bool:
+    """False when a retry has retaken the row since this attempt began, so its results belong to no one."""
+    if attempt_created_at is None:
+        return True
+    return ReplayObservation.objects.filter(pk=observation_id, created_at=attempt_created_at).exists()
+
+
 def mark_observation_running(inputs: MarkObservationRunningInputs) -> None:
     """Flip pending → running. Idempotent: an at-least-once retry against the now-RUNNING row is a no-op."""
     ReplayObservation.objects.filter(
@@ -215,8 +222,10 @@ def _fits_group_key(variant: str | None) -> str | None:
     return variant if len(variant) <= GROUP_KEY_MAX_LENGTH else None
 
 
-def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
-    """Flip pending/running → succeeded and persist the scanner result. Idempotent: SUCCEEDED is not in the source filter."""
+def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> bool:
+    """Flip pending/running → succeeded and persist the scanner result. Idempotent: SUCCEEDED is not in the source filter.
+
+    Returns False when a retry superseded this attempt, so the caller must not publish its result."""
     with transaction.atomic():
         updated = ReplayObservation.objects.filter(
             pk=inputs.observation_id,
@@ -231,11 +240,13 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             group_key=_fits_group_key(inputs.scanner_result.experiment_variant),
         )
         if not updated:
+            if not attempt_is_current(inputs.observation_id, inputs.attempt_created_at):
+                return False
             # A retry of a scan that already succeeded resends its usage, because a worker lost after the commit never sent it.
             receipt = ReplayObservationUsage.objects.filter(observation_id=inputs.observation_id).first()
             if receipt is not None:
                 transaction.on_commit(partial(_report_credits, receipt))
-            return
+            return True
         # Write the usage receipt in the same transaction as the transition so a crash can't undercount.
         obs = ReplayObservation.objects.values(
             "team_id",
@@ -312,6 +323,7 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
     )
     # Last, and off the receipt rather than the receipt being new, so everything a scan needs happens before it.
     _report_credits(receipt)
+    return True
 
 
 def _report_credits(receipt: ReplayObservationUsage) -> None:
