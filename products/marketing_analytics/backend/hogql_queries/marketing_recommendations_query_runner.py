@@ -1103,7 +1103,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             """
             SELECT DISTINCT toString(recommendation_subscription_type)
             FROM {table}
-            WHERE toString(recommendation_subscription_status) = 'ACTIVE'
+            WHERE toString(recommendation_subscription_status) = 'ENABLED'
             ORDER BY 1
             """,
             table,

@@ -753,7 +753,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             sourceType="GoogleAds", campaignTable=tables["campaign"], campaignStatsTable=tables["campaign_stats"]
         )
 
-    def test_auto_apply_reads_active_recommendation_subscriptions(self) -> None:
+    def test_auto_apply_reads_enabled_recommendation_subscriptions(self) -> None:
         campaigns = self._table(
             "campaign",
             CAMPAIGN_COLUMNS,
@@ -777,8 +777,8 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "recommendation_subscription",
             subscription_columns,
             ",".join(subscription_columns) + "\n"
-            "USE_BROAD_MATCH_KEYWORD,ACTIVE\n"
-            "CAMPAIGN_BUDGET,ACTIVE\n"
+            "USE_BROAD_MATCH_KEYWORD,ENABLED\n"
+            "CAMPAIGN_BUDGET,ENABLED\n"
             # A type the account turned off stays listed as paused.
             "KEYWORD,PAUSED\n",
         )
