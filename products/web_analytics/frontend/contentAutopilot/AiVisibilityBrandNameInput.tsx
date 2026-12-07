@@ -19,9 +19,17 @@ export const AiVisibilityBrandNameInput = ({
     onRename,
 }: AiVisibilityBrandNameInputProps): JSX.Element => {
     const [draft, setDraft] = useState(name)
-    useEffect(() => setDraft(name), [name])
+    // A finished save shows the stored name, including the old one when the API refused the rename.
+    useEffect(() => {
+        if (!disabledReason) {
+            setDraft(name)
+        }
+    }, [name, disabledReason])
 
     const commit = (): void => {
+        if (disabledReason) {
+            return
+        }
         const next = brandNameToSave(name, draft)
         if (next) {
             onRename(next)
