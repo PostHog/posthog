@@ -528,7 +528,7 @@ Copy the shape from `capture-jest-selection` in `ci-frontend.yml`:
 - Give the fallback a **closed category** plus an unbounded **detail**. The category is what you group by; the detail is what tells you which glob to attack.
 - Emit the counts from **every** branch of the selector, including the ones that narrow to nothing.
 - `continue-on-error`, `github.run_attempt == '1'`, and the same-repo `if:` — telemetry never reds CI, never double-counts a re-run, and forks have no secret.
-- Do not duplicate timings. The warehouse table `github_workflow_jobs` already carries each job's duration; join it on `run_id` with `run_attempt = 1`, because selector events come from the first attempt only and the table keeps every attempt.
+- Do not duplicate timings. The `engineering_analytics_ci_jobs` view already carries each job's duration for GitHub Actions and Depot jobs; the `github_workflow_jobs` table has no Depot jobs. Join the view on `run_id` with `run_attempt = 1`, because selector events come from the first attempt only and the view keeps every attempt.
 
 What this still does not answer is whether a narrowed run would have **caught** what broke.
 Only backend scores that, in `tools/test_selection_verdict.py`, which reads the run's JUnit and reports recall.

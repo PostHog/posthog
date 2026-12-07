@@ -1927,16 +1927,14 @@ describe('CI workflow run plans', () => {
             runs: false,
         },
     ])('stale backend coverage cleanup on $name', ({ backend, django, products, gate, runs }) => {
-        const step = workflow(DEPOT_BACKEND).jobs['clear-stale-coverage']!.steps!.find(
-            (step) => step.id === 'coverage-cleanup'
-        )!
+        const job = workflow(DEPOT_BACKEND).jobs['clear-stale-coverage']!
         expect(
             evaluateCondition(
-                step.if,
+                job.if,
                 {
                     github: pullRequest(),
                     needs: {
-                        changes: { outputs: { backend } },
+                        changes: { result: 'success', outputs: { backend } },
                         django: { result: django },
                         'turbo-tests': { result: products },
                         django_tests: { result: gate },
@@ -1968,13 +1966,9 @@ describe('CI workflow run plans', () => {
                 ...allFiltersChanged(workflow(DEPOT_BACKEND)),
                 ...backendSelectors,
                 ...frontendOnlyFilters,
-                'clear-stale-coverage': { 'coverage-cleanup': { outputs: { needed: 'true' } } },
             },
         })
         expect(plan.errors).toEqual([])
-        expect(
-            plan.jobs['clear-stale-coverage']?.steps.find((step) => step.id === 'coverage-cleanup')?.runs ?? false
-        ).toBe(runs)
         const cleanup = plan.jobs['clear-stale-coverage']?.steps.find(
             (step) => step.name === 'Clear stale backend coverage and test time warnings'
         )

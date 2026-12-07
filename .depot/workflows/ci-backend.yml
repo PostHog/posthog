@@ -5892,29 +5892,24 @@ jobs:
         needs: [changes, django, turbo-tests, django_tests]
         runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
-        # Run on pull requests to PostHog/posthog + on PostHog/posthog outside of PRs - but never on forks or Dependabot (no secrets access)
+        # Forks and Dependabot have no secrets access, so they cannot mint the app token.
         if: >-
-            !cancelled() && github.actor != 'dependabot[bot]' && (
-            (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'PostHog/posthog') ||
-            (github.event_name != 'pull_request' && github.repository == 'PostHog/posthog'))
-            && needs.changes.result == 'success'
+            !cancelled() &&
+            github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == 'PostHog/posthog' &&
+            github.actor != 'dependabot[bot]' &&
+            github.event.pull_request.draft == false &&
+            needs.changes.result == 'success' &&
+            needs.changes.outputs.backend == 'false' &&
+            needs.changes.outputs.reused != 'true' &&
+            needs.django.result == 'skipped' &&
+            needs.turbo-tests.result == 'skipped' &&
+            needs.django_tests.result == 'success'
         permissions:
             contents: read
         steps:
-            - name: Check whether stale backend coverage can be cleared
-              id: coverage-cleanup
-              if: >-
-                  github.event_name == 'pull_request' &&
-                  github.event.pull_request.draft == false &&
-                  needs.changes.outputs.backend == 'false' &&
-                  needs.changes.outputs.reused != 'true' &&
-                  needs.django.result == 'skipped' &&
-                  needs.turbo-tests.result == 'skipped' &&
-                  needs.django_tests.result == 'success'
-              run: echo "needed=true" >> "$GITHUB_OUTPUT"
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               id: checkout
-              if: steps.coverage-cleanup.outputs.needed == 'true'
               continue-on-error: true
               with:
                   sparse-checkout: |
@@ -5923,7 +5918,7 @@ jobs:
                   sparse-checkout-cone-mode: false
             - name: Get app token for coverage cleanup
               id: coverage-cleanup-token
-              if: steps.coverage-cleanup.outputs.needed == 'true' && steps.checkout.outcome == 'success' && hashFiles('frontend/bin/ci-report/update-ci-report.mjs') != ''
+              if: steps.checkout.outcome == 'success' && hashFiles('frontend/bin/ci-report/update-ci-report.mjs') != ''
               continue-on-error: true
               uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
