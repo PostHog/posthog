@@ -507,11 +507,9 @@ def _query_search_analytics(
             try:
                 return response.json().get("rows", [])
             except requests.exceptions.ChunkedEncodingError as e:
-                # The body streams via chunked transfer-encoding and can still be cut off
-                # mid-read after a 200 with a good `response` object — a dropped connection
-                # after headers rather than before, so it lands here instead of the
-                # ConnectionError/Timeout handling above. Same transient class; retry inline,
-                # then let Temporal retry the activity once the inline budget is spent.
+                # Normally `post()` has read the body already, so a truncated body raises above.
+                # This covers a lazily read body. Same transient class; retry inline, then let
+                # Temporal retry the activity once the inline budget is spent.
                 if attempt == QUOTA_MAX_RETRIES:
                     raise _network_retries_exhausted(site_url, e) from e
                 wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)

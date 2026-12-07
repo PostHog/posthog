@@ -227,6 +227,7 @@ from products.tasks.backend.models import (
     TaskClient,
     TaskClientProvenance,
     TaskCommentActivity,
+    TaskGitHubApiResumeError,
     TaskOwnershipChangedError,
     TaskPin,
     TaskRun,
@@ -3536,6 +3537,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "sandbox_jwt_kid",
         "agent_egress_probe",
         "agent_egress_git_reads",
+        "github_api_read_access",
         DEV_STACK_PREVIEW_STATE_KEY,
         "sandbox_cpu_cores",
         "sandbox_memory_gb",
@@ -10855,6 +10857,15 @@ def run_task(
             return contracts.TaskRunResult(
                 error=contracts.TaskValidationError(kind="detail", detail="Invalid resume_from_run_id")
             )
+        if not previous_run.supports_github_api_resume():
+            return contracts.TaskRunResult(
+                error=contracts.TaskValidationError(
+                    kind="validation_error",
+                    code="invalid_input",
+                    detail=str(TaskGitHubApiResumeError()),
+                    attr="resume_from_run_id",
+                )
+            )
         previous_is_import_run = "imported_from" in (previous_run.state or {})
         if not previous_run.matches_task_ownership(task):
             return contracts.TaskRunResult(
@@ -11416,6 +11427,12 @@ def run_task(
         return contracts.TaskRunResult(
             error=contracts.TaskValidationError(
                 kind="validation_error", code="run_in_progress", detail=str(error), attr="status"
+            )
+        )
+    except TaskGitHubApiResumeError as error:
+        return contracts.TaskRunResult(
+            error=contracts.TaskValidationError(
+                kind="validation_error", code="invalid_input", detail=str(error), attr="resume_from_run_id"
             )
         )
     except TaskOwnershipChangedError:

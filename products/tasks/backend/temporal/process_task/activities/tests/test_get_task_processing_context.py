@@ -57,7 +57,7 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import AgentInstructionsStore
 from products.tasks.backend.logic.services.agentsh import INFRASTRUCTURE_DOMAINS, RUN_INFRASTRUCTURE_DOMAINS
-from products.tasks.backend.models import SandboxCustomImage, SandboxEnvironment, Task, TaskRun
+from products.tasks.backend.models import SandboxCustomImage, SandboxEnvironment, Task, TaskRun, TaskSession
 from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.temporal.process_task.activities import provision_sandbox
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import (
@@ -806,6 +806,52 @@ def test_dev_stack_preview_needs_the_flag_and_the_right_shape_of_run(flag_value,
 
 class TestGetTaskProcessingContextActivity:
     @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize("prewarmed", [False, True])
+    @pytest.mark.parametrize("rejected_successors", [0, 2])
+    @pytest.mark.parametrize("runtime", [Task.Runtime.ACP, Task.Runtime.PI])
+    def test_scoped_api_predecessor_cannot_resume_with_legacy_credentials(
+        self,
+        activity_environment: ActivityEnvironment,
+        test_task: Task,
+        prewarmed: bool,
+        rejected_successors: int,
+        runtime: Task.Runtime,
+    ) -> None:
+        test_task.runtime = runtime
+        test_task.save(update_fields=["runtime"])
+        session = TaskSession.create_for_task(test_task) if runtime == "pi" else None
+        previous = test_task.create_run()
+        TaskRun.objects.filter(id=previous.id).update(
+            github_api_read_access={"repositories": []},
+            status=TaskRun.Status.COMPLETED,
+            active_task_session=session,
+        )
+        for _ in range(rejected_successors):
+            previous = TaskRun.objects.create(
+                task=test_task,
+                team_id=test_task.team_id,
+                status=TaskRun.Status.FAILED,
+                state={**previous.state, "resume_from_run_id": str(previous.id)} if runtime == "acp" else {},
+                active_task_session=session,
+            )
+        count = test_task.runs.count()
+        state = {"resume_from_run_id": str(previous.id), "prewarmed": prewarmed, "github_read_access": True}
+        with pytest.raises(ValueError, match="cannot be resumed"):
+            test_task.create_run(extra_state=state)
+        assert test_task.runs.count() == count
+        if runtime == "pi":
+            state.pop("resume_from_run_id")
+        successor = TaskRun.objects.create(
+            task=test_task,
+            team_id=test_task.team_id,
+            status=TaskRun.Status.QUEUED,
+            state=state,
+            active_task_session=session,
+        )
+        with pytest.raises(TaskInvalidStateError, match="cannot be resumed"):
+            async_to_sync(_run_context)(activity_environment, GetTaskProcessingContextInput(run_id=str(successor.id)))
+
+    @pytest.mark.django_db(transaction=True)
     def test_internal_research_gets_project_and_role_instructions_at_start(
         self, activity_environment: ActivityEnvironment, test_task: Task
     ) -> None:
@@ -1469,6 +1515,9 @@ class TestGetTaskProcessingContextActivity:
             Path(path).unlink()
         elif configuration == "malformed":
             Path(path).write_text('{"unexpected":"' + marker + '",')
+        TaskRun.objects.filter(id=task_run.id).update(
+            github_api_read_access={"repositories": []} if configuration == "enrollment_git" else None
+        )
         input_data = GetTaskProcessingContextInput(
             run_id=str(task_run.id),
             launches_agent=True,
@@ -1516,6 +1565,7 @@ class TestGetTaskProcessingContextActivity:
         assert result.agent_egress_enrollment_enabled is enrollment
         assert result.agent_egress_maintain_for_run is (enrollment and configuration != "enrollment")
         assert result.agent_egress_git_reads is (configuration == "enrollment_git")
+        assert result.github_api_read_access_requested is (configuration == "enrollment_git")
         if configuration == "enrollment_git":
             task_run.refresh_from_db()
             assert task_run.state["agent_egress_git_reads"] is True

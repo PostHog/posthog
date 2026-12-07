@@ -180,6 +180,7 @@ class TaskProcessingContext:
     agent_egress_enrollment_enabled: bool = False
     agent_egress_maintain_for_run: bool = False
     agent_egress_git_reads: bool = False
+    github_api_read_access_requested: bool = False
     agent_proxy_keep_stream_open: bool = True  # Temporal payload compatibility
     # Set only when the run resolved to the VM runtime — custom images layer on the VM base.
     custom_image_name: str | None = None
@@ -1122,6 +1123,14 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     assert task.created_by is not None
 
     state = task_run.state or {}
+    if (
+        state.get("resume_from_run_id") or (task.runtime == Task.Runtime.PI and task_run.github_api_read_access is None)
+    ) and not task_run.supports_github_api_resume():
+        raise TaskInvalidStateError(
+            "Scoped GitHub API runs cannot be resumed into a successor",
+            {"run_id": run_id},
+            cause=RuntimeError("GitHub API resume is unsupported"),
+        )
     trial_origin = task.is_scout_experiment
     with StepTimer("resolve_actor"):
         actor_user = get_task_run_credential_user(task, state)
@@ -1527,6 +1536,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     context = TaskProcessingContext(
         task_id=str(task.id),
         run_id=run_id,
+        github_api_read_access_requested=task_run.github_api_read_access is not None,
         startup_requested_at=task_run.startup_requested_at,
         team_id=task.team_id,
         team_uuid=str(task.team.uuid),

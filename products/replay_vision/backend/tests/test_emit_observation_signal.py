@@ -185,6 +185,24 @@ class TestEmitObservationSignalActivity:
         ]
         assert [c.kwargs["extra"]["url"] for c in calls] == ["/one", "/two"]
 
+    def test_each_scan_attempt_gets_its_own_idempotency_keys(self) -> None:
+        # An abandoned attempt's findings would otherwise hold the keys and silently drop a retry's.
+        scanner = make_scanner(emits_signals=True)
+        observation = _make_observation(scanner)
+        first, retry = observation.created_at, observation.created_at + dt.timedelta(minutes=1)
+
+        with (
+            patch(_EMIT_SIGNAL_PATCH, new_callable=AsyncMock) as mock_emit,
+            patch(_LOAD_LLM_INPUTS_PATCH, return_value=None),
+        ):
+            _emitted_problem_types(self._inputs(observation, attempt_created_at=first))
+            _emitted_problem_types(self._inputs(observation, attempt_created_at=first))
+            _emitted_problem_types(self._inputs(observation, attempt_created_at=retry))
+
+        keys = [c.kwargs["idempotency_key"] for c in mock_emit.await_args_list]
+        assert keys[0] == keys[1]
+        assert keys[2] != keys[0]
+
     @pytest.mark.parametrize("confidence", [0.0, 0.39])
     def test_skips_findings_below_the_confidence_floor(self, confidence: float) -> None:
         scanner = make_scanner(emits_signals=True)
