@@ -2147,7 +2147,7 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
         joined = [
             (response.clickhouse or "").split("ASOF LEFT JOIN")[-1] for response in (on_events, on_flag_evaluations)
         ]
-        assert all("lessOrEquals(timestamp" in subquery for subquery in joined)
+        assert all(re.search(r"lessOrEquals\((events\.)?timestamp", subquery) for subquery in joined)
         assert "FROM flag_evaluations" in joined[1]
         assert [row for row in on_events.results if row[0]] == [("events-distinct-id", None)]
         assert [row for row in on_flag_evaluations.results if row[0]] == [("probe-distinct-id", "variant-x")]
