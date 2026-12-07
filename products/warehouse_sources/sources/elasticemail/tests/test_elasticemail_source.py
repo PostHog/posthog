@@ -23,6 +23,11 @@ class TestGetSchemas:
             ("list_contacts",),
             ("campaign_statistics",),
             ("verifications",),
+            ("channel_statistics",),
+            ("subaccounts",),
+            ("suppression_bounces",),
+            ("suppression_complaints",),
+            ("suppression_unsubscribes",),
         ]
     )
     def test_non_event_endpoints_are_full_refresh(self, endpoint: str) -> None:

@@ -502,8 +502,7 @@ export class ApiClient {
 
         const result = await this.fetchJson<T>(url, fetchOptions, {
             idempotent: opts.idempotent,
-            timeoutMs: opts.timeoutMs,
-        })
+            timeoutMs: opts.timeoutMs })
 
         if (!result.success) {
             // Re-throw the original error instance so callers can instanceof-check
@@ -960,8 +959,18 @@ export class ApiClient {
 
     projects(): Endpoint {
         return {
-            get: async ({ projectId }: { projectId: string }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
-                return this.fetchJson<Schemas.ProjectBackwardCompat>(`${this.baseUrl}/api/projects/${projectId}/`)
+            get: async ({
+                projectId,
+                timeoutMs,
+            }: {
+                projectId: string
+                timeoutMs?: number
+            }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
+                return this.fetchJson<Schemas.ProjectBackwardCompat>(
+                    `${this.baseUrl}/api/projects/${projectId}/`,
+                    undefined,
+                    { timeoutMs }
+                )
             },
 
             propertyDefinitions: async ({

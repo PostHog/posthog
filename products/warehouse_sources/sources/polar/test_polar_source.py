@@ -47,7 +47,9 @@ class TestGetPolarSession:
         # A no-retry adapter previously made a single dropped connection or 5xx during
         # pagination fail the whole sync activity instead of being absorbed here.
         session = polar_module._get_polar_session()
-        assert session.adapters["https://"].max_retries is DEFAULT_RETRY
+        adapter = session.adapters["https://"]
+        assert isinstance(adapter, requests.adapters.HTTPAdapter)
+        assert adapter.max_retries is DEFAULT_RETRY
 
 
 class TestPolarRetryableErrors:

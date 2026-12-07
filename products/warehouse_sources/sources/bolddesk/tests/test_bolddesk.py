@@ -30,10 +30,6 @@ def _rows(id_field: str, start: int, n: int) -> list[dict[str, Any]]:
     ]
 
 
-def _tickets(start: int, n: int) -> list[dict[str, Any]]:
-    return _rows("ticketId", start, n)
-
-
 class TestPagination:
     @pytest.mark.parametrize(
         ("schema", "key", "id_field", "path", "order_by"),
@@ -41,6 +37,8 @@ class TestPagination:
             ("tickets", "result", "ticketId", "/api/v1/tickets", "ticketId asc"),
             # The chat module returns its rows under `items`, not `result`.
             ("chat_conversations", "items", "conversationId", "/api/v1/chat/conversations", "created"),
+            ("roles", "result", "roleId", "/api/v1/roles", "roleId"),
+            ("canned_responses", "result", "cannedResponseId", "/api/v1/canned_responses", "cannedResponseId"),
         ],
     )
     def test_walks_pages_until_a_short_page_and_saves_the_next_page_before_it(
@@ -154,10 +152,19 @@ class TestIncrementalRequestShaping:
         for name, value in expected.items():
             assert result.params(name) == [value]
 
-    def test_full_refresh_sends_no_watermark(self) -> None:
+    @pytest.mark.parametrize(
+        ("schema", "id_field"),
+        [
+            ("tickets", "ticketId"),
+            # These lists document no time filter, so they never send one.
+            ("roles", "roleId"),
+            ("canned_responses", "cannedResponseId"),
+        ],
+    )
+    def test_full_refresh_sends_no_watermark(self, schema: str, id_field: str) -> None:
         result = _driver().run(
-            "tickets",
-            [_page(_tickets(1, 1))],
+            schema,
+            [_page(_rows(id_field, 1, 1))],
             incremental_field="lastUpdatedOn",
             should_use_incremental_field=False,
             db_incremental_field_last_value=datetime(2026, 1, 2, tzinfo=UTC),
@@ -165,6 +172,7 @@ class TestIncrementalRequestShaping:
 
         assert result.raised is None
         assert result.params("Q") == [None]
+        assert result.params("updatedFromDate") == [None]
 
 
 class TestNormalizeSubdomain:

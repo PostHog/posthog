@@ -34,7 +34,9 @@ from products.managed_warehouse.backend.facade.contracts import (
     ControlPlaneRejectedError,
     ControlPlaneUnavailableError,
     ControlPlaneUpstreamError,
+    InvalidLoginNameError,
     InvalidLoginTeamError,
+    LoginAlreadyExistsError,
     LoginNotFoundError,
     ManagedWarehouseTrinoConnectionUnavailable,
     ProtectedLoginError,
@@ -57,6 +59,9 @@ MAX_ESTIMATE_QUERY_LENGTH = 100_000
 
 # Same shape as hogtower accepts for a login name.
 LOGIN_USERNAME = r"[A-Za-z0-9_][A-Za-z0-9_-]{0,62}"
+MAX_LOGIN_USERNAME_LENGTH = 63
+# The path segment of the route that creates a named login. A login with this name would be unreachable.
+FULL_ACCESS_URL_SEGMENT = "full_access"
 
 
 class UsagePeriod(TextChoices):
@@ -194,6 +199,11 @@ class QueryHistoryQuerySerializer(serializers.Serializer):
     cursor = serializers.CharField(
         required=False, help_text="Cursor for the next page. Use next_cursor of the previous page."
     )
+    include_internal = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Include the queries PostHog runs itself to list the warehouse's tables. They are not billed.",
+    )
 
     def validate(self, attrs: dict) -> dict:
         start, end = attrs.get("from"), attrs.get("to")
@@ -229,6 +239,7 @@ class QueryHistoryRowSerializer(serializers.Serializer):
     )
     cpu_seconds = serializers.FloatField(allow_null=True, help_text="CPU seconds the query used.")
     query = serializers.CharField(help_text="SQL text of the query.")
+    internal = serializers.BooleanField(help_text="True for a query PostHog ran itself to list tables.")
     estimated_cost_usd = serializers.DecimalField(
         max_digits=20,
         decimal_places=6,
@@ -281,7 +292,7 @@ class WarehouseLoginSerializer(serializers.Serializer):
     username = serializers.CharField(help_text="Trino user name of the login.")
     kind = serializers.ChoiceField(
         choices=LoginKind.choices,
-        help_text="Whether this is the root login, a project login, or another login. Only project logins can be changed.",
+        help_text="Whether this is the root login, a project login, or another login. Every login except root can be changed.",
     )
     team_id = serializers.IntegerField(allow_null=True, help_text="Project a project login is limited to.")
     scope_label = serializers.CharField(help_text="What the login can do, for example Read only · Project name.")
@@ -295,6 +306,9 @@ class WarehouseLoginSerializer(serializers.Serializer):
         allow_null=True,
         help_text="Bytes billed to the login in the last 30 days. Null when the activity is unknown.",
     )
+    works_with_trino = serializers.BooleanField(
+        help_text="Whether the login can sign in to the warehouse's Trino endpoint. Project logins cannot yet."
+    )
 
 
 class WarehouseLoginListSerializer(serializers.Serializer):
@@ -307,6 +321,20 @@ class CreateLoginRequestSerializer(serializers.Serializer):
         choices=LoginMode.choices,
         help_text="reader can only read the project's data. user can also write to it.",
     )
+
+
+class CreateFullAccessLoginRequestSerializer(serializers.Serializer):
+    username = serializers.RegexField(
+        rf"^{LOGIN_USERNAME}$",
+        max_length=MAX_LOGIN_USERNAME_LENGTH,
+        help_text="Name of the new login. Letters, numbers, underscores and hyphens, starting with a letter, "
+        "number or underscore, up to 63 characters. root and names starting with posthog_ are reserved.",
+    )
+
+    def validate_username(self, value: str) -> str:
+        if value.lower() == FULL_ACCESS_URL_SEGMENT:
+            raise serializers.ValidationError("This name is reserved. Choose another name.")
+        return value
 
 
 class UpdateLoginRequestSerializer(serializers.Serializer):
@@ -423,6 +451,12 @@ _ERROR_STATUS: tuple[tuple[type[Exception], int, str], ...] = (
     (ControlPlaneRejectedError, status.HTTP_400_BAD_REQUEST, ""),
     (ProtectedLoginError, status.HTTP_400_BAD_REQUEST, ""),
     (InvalidLoginTeamError, status.HTTP_400_BAD_REQUEST, ""),
+    (InvalidLoginNameError, status.HTTP_400_BAD_REQUEST, ""),
+    (
+        LoginAlreadyExistsError,
+        status.HTTP_409_CONFLICT,
+        "The warehouse already has a login with that name. Choose another name.",
+    ),
     (LoginNotFoundError, status.HTTP_404_NOT_FOUND, "The warehouse has no login with that name."),
     (ControlPlaneNotConfiguredError, status.HTTP_501_NOT_IMPLEMENTED, "The managed warehouse is not available here."),
     (WarehouseNotFoundError, status.HTTP_404_NOT_FOUND, "This organization has no managed warehouse yet."),
@@ -504,7 +538,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             return ["warehouse_view:write"]
         if self.action == "logins":
             return ["warehouse_view:read"]
-        if self.action in ("create_login", "update_login", "delete_login"):
+        if self.action in ("create_login", "create_full_access_login", "update_login", "delete_login"):
             return ["warehouse_view:write"]
         return None
 
@@ -626,7 +660,9 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             **_WAREHOUSE_WIDE_ERRORS,
         },
         summary="List managed warehouse query history",
-        description="Finished queries of the organization's warehouse, newest first, each with an estimated cost.",
+        description="Finished queries of the organization's warehouse, newest first, each with an estimated cost. "
+        "Queries PostHog runs itself to list tables are left out unless include_internal is true, so a page can "
+        "hold fewer queries than limit.",
     )
     @action(methods=["GET"], detail=False, required_scopes=["warehouse_view:read"])
     def queries(self, request: Request, **kwargs) -> Response:
@@ -644,6 +680,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 team_id=query.get("team_id"),
                 limit=query.get("limit"),
                 cursor=query.get("cursor"),
+                include_internal=query["include_internal"],
             )
         except Exception as error:
             return _error_response(error, "queries")
@@ -867,12 +904,52 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return _credential_response(credential)
 
     @validated_request(
+        request_serializer=CreateFullAccessLoginRequestSerializer,
+        responses={
+            status.HTTP_200_OK: OpenApiResponse(
+                response=WarehouseLoginCredentialSerializer, description="The login and its password."
+            ),
+            status.HTTP_400_BAD_REQUEST: OpenApiResponse(
+                response=ConsoleErrorSerializer, description="The name is not allowed."
+            ),
+            status.HTTP_403_FORBIDDEN: OpenApiResponse(
+                response=ConsoleErrorSerializer, description="Only organization admins can create logins."
+            ),
+            status.HTTP_409_CONFLICT: OpenApiResponse(
+                response=ConsoleErrorSerializer, description="The warehouse already has a login with that name."
+            ),
+            **_ERRORS,
+        },
+        summary="Create a managed warehouse full-access login",
+        description="Create a named Trino login that can read and write every project in the warehouse. "
+        "The password is in this response only.",
+    )
+    @action(
+        methods=["POST"],
+        detail=False,
+        url_path=f"logins/{FULL_ACCESS_URL_SEGMENT}",
+        required_scopes=["warehouse_view:write"],
+    )
+    def create_full_access_login(self, request: Request, **kwargs) -> Response:
+        if (gate := self._login_admin_gate(request, changes_login=True)) is not None:
+            return gate
+        try:
+            credential = console_facade.create_full_access_login(
+                self._organization_id,
+                username=request.validated_data["username"],
+                acting_user_id=cast(User, request.user).pk,
+            )
+        except Exception as error:
+            return _error_response(error, "create_full_access_login")
+        return _credential_response(credential)
+
+    @validated_request(
         responses={
             status.HTTP_200_OK: OpenApiResponse(
                 response=WarehouseLoginCredentialSerializer, description="The login and its new password."
             ),
             status.HTTP_400_BAD_REQUEST: OpenApiResponse(
-                response=ConsoleErrorSerializer, description="Only project logins can be changed here."
+                response=ConsoleErrorSerializer, description="The root login can't be changed here."
             ),
             status.HTTP_403_FORBIDDEN: OpenApiResponse(
                 response=ConsoleErrorSerializer,
@@ -905,7 +982,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         responses={
             status.HTTP_200_OK: OpenApiResponse(response=WarehouseLoginSerializer, description="The login now."),
             status.HTTP_400_BAD_REQUEST: OpenApiResponse(
-                response=ConsoleErrorSerializer, description="Only project logins can be changed here."
+                response=ConsoleErrorSerializer, description="The root login can't be changed here."
             ),
             status.HTTP_403_FORBIDDEN: OpenApiResponse(
                 response=ConsoleErrorSerializer, description="Only organization admins can change logins."
@@ -935,7 +1012,7 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         responses={
             status.HTTP_204_NO_CONTENT: OpenApiResponse(description="The login was deleted."),
             status.HTTP_400_BAD_REQUEST: OpenApiResponse(
-                response=ConsoleErrorSerializer, description="Only project logins can be changed here."
+                response=ConsoleErrorSerializer, description="The root login can't be changed here."
             ),
             status.HTTP_403_FORBIDDEN: OpenApiResponse(
                 response=ConsoleErrorSerializer, description="Only organization admins can delete logins."

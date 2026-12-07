@@ -2,10 +2,24 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { useActions, useValues } from 'kea'
 import { useMemo } from 'react'
 
-import { IconPlus } from '@posthog/icons'
-import { Badge, Button, DataTable, InputGroup, InputGroupInput, Skeleton, Text } from '@posthog/quill'
+import { IconEllipsis, IconPlus } from '@posthog/icons'
+import {
+    Badge,
+    Button,
+    DataTable,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+    InputGroup,
+    InputGroupInput,
+    Skeleton,
+    Text,
+} from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
 
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 
@@ -21,7 +35,11 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
             {
                 accessorKey: 'name',
                 header: 'Name',
-                cell: ({ row }) => <span className="block truncate max-w-60 font-semibold">{row.original.name}</span>,
+                cell: ({ row }) => (
+                    <Link to={urls.serviceAccount(row.original.id)} data-attr="service-account-open">
+                        <span className="block truncate max-w-60 font-semibold">{row.original.name}</span>
+                    </Link>
+                ),
             },
             {
                 accessorKey: 'is_active',
@@ -36,6 +54,42 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                 accessorKey: 'created_at',
                 header: 'Created',
                 cell: ({ row }) => <TZLabel time={row.original.created_at} />,
+            },
+            {
+                id: 'actions',
+                header: '',
+                enableSorting: false,
+                meta: { align: 'right' },
+                cell: ({ row }) => (
+                    <DropdownMenu>
+                        <DropdownMenuTrigger
+                            render={
+                                <Button
+                                    size="icon"
+                                    aria-label={`Actions for ${row.original.name}`}
+                                    data-attr="service-account-actions"
+                                    className="my-0.5"
+                                />
+                            }
+                        >
+                            <IconEllipsis />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                                render={
+                                    <Button
+                                        size="row"
+                                        left
+                                        render={<LinkPrimitive to={urls.serviceAccount(row.original.id)} />}
+                                    />
+                                }
+                                data-attr="service-account-manage"
+                            >
+                                Manage service account
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                ),
             },
         ],
         []

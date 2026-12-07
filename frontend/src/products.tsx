@@ -144,6 +144,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/event-filtering': ['EventFiltering', 'eventFiltering'],
     '/feature-flags/staff/cohorts': ['CohortsStaffTools', 'cohortsStaffTools'],
     '/support': ['SupportOverview', 'supportOverview'],
+    '/support/handoffs': ['SupportAiHandoffs', 'supportAiHandoffs'],
     '/support/tickets': ['SupportTickets', 'supportTickets'],
     '/support/tickets/:ticketId': ['SupportTicketDetail', 'supportTicketDetail'],
     '/support/settings': ['SupportSettings', 'supportSettings'],
@@ -169,12 +170,12 @@ export const productRoutes: Record<string, [string, string]> = {
     '/customer_analytics/configuration': ['CustomerAnalyticsConfiguration', 'customerAnalyticsConfiguration'],
     '/data-management/warehouse-properties': ['WarehouseProperties', 'warehouseProperties'],
     '/data-management/warehouse-properties/:tab': ['WarehouseProperties', 'warehouseProperties'],
+    '/dashboards-v2': ['DashboardV2List', 'dashboardsV2'],
     '/dashboard-v2': ['DashboardV2', 'dashboardV2'],
     '/dashboard-v2/:uid': ['DashboardV2', 'dashboardV2'],
     '/data-catalog': ['DataCatalog', 'dataCatalog'],
     '/data-catalog/metrics/:name': ['DataCatalogMetric', 'dataCatalogMetric'],
     '/data-catalog/new-metric': ['DataCatalogNewMetric', 'dataCatalogNewMetric'],
-    '/models': ['Models', 'models'],
     '/models/:id': ['NodeDetail', 'nodeDetail'],
     '/models/:id/:tab': ['NodeDetail', 'nodeDetail'],
     '/warehouse': ['Warehouse', 'warehouse'],
@@ -202,6 +203,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/data-management/sources/:id/:tab': ['DataWarehouseSource', 'dataWarehouseSource'],
     '/data-warehouse/new-source': ['DataWarehouseSourceNew', 'dataWarehouseSourceNew'],
     '/data-warehouse/connect': ['DataWarehouseSourceConnect', 'dataWarehouseSourceConnect'],
+    '/data-warehouse/connect/:kind': ['DataWarehouseSourceConnect', 'dataWarehouseSourceConnect'],
     '/data-warehouse/migrate/connect': ['DataWarehouseMigrationConnect', 'dataWarehouseMigrationConnect'],
     '/data-warehouse/connect-destination': ['WarehouseDestinationConnect', 'warehouseDestinationConnect'],
     '/early_access_features': ['EarlyAccessFeatures', 'earlyAccessFeatures'],
@@ -572,6 +574,21 @@ export const productRedirects: Record<
             : '/customer_analytics/dashboard'
         return combineUrl(defaultTab, searchParams, hashParams).url
     },
+    '/models': (_params, searchParams, hashParams): string => {
+        const catalogTabs: Record<string, string> = {
+            models: 'tables',
+            'data-quality': 'data-quality',
+            lineage: 'lineage',
+            usage: 'usage',
+        }
+        const { tab, ...otherParams } = searchParams
+        const catalogTab = Object.hasOwn(catalogTabs, tab) ? catalogTabs[tab] : undefined
+        return combineUrl(
+            urls.dataCatalog(),
+            catalogTab ? { ...otherParams, tab: catalogTab } : otherParams,
+            hashParams
+        ).url
+    },
     '/data-warehouse': () => urls.sources(),
     '/data-warehouse/new': () => urls.dataWarehouseSourceNew(),
     '/data-management/sources/new': () => urls.dataWarehouseSourceNew(),
@@ -911,6 +928,7 @@ export const productConfiguration: Record<string, any> = {
         layout: 'app-container',
         docsHref: 'https://posthog.com/docs/support',
     },
+    SupportAiHandoffs: { name: 'AI handoffs', projectBased: true, layout: 'app-container' },
     SupportTicketDetail: { name: 'Ticket detail', projectBased: true, layout: 'app-container' },
     SupportSettings: { name: 'Support settings', projectBased: true, layout: 'app-container' },
     MyTickets: { name: 'Your tickets', projectBased: true, layout: 'app-container' },
@@ -947,7 +965,8 @@ export const productConfiguration: Record<string, any> = {
         description: 'Add properties to your people and groups from a data warehouse table.',
         iconType: 'data_warehouse',
     },
-    DashboardV2: { name: 'Dashboard v2', projectBased: true },
+    DashboardV2: { name: 'Dashboard v2', projectBased: true, activityScope: ActivityScope.DASHBOARD },
+    DashboardV2List: { name: 'Dashboards v2', projectBased: true },
     DataCatalog: {
         projectBased: true,
         name: 'Data catalog',
@@ -958,12 +977,6 @@ export const productConfiguration: Record<string, any> = {
     },
     DataCatalogMetric: { projectBased: true, name: 'Metric' },
     DataCatalogNewMetric: { projectBased: true, name: 'New metric' },
-    Models: {
-        name: 'Models',
-        projectBased: true,
-        description: 'Create and manage views and materialized views for transforming and organizing your data.',
-        iconType: 'data_modeling',
-    },
     NodeDetail: { name: 'Model detail', projectBased: true },
     DataOps: {
         name: 'Data ops',
@@ -991,7 +1004,7 @@ export const productConfiguration: Record<string, any> = {
     },
     DataWarehouseSource: { projectBased: true, name: 'Data warehouse source' },
     DataWarehouseSourceNew: { projectBased: true, name: 'New data warehouse source' },
-    DataWarehouseSourceConnect: { projectBased: true, name: 'Connect data warehouse source' },
+    DataWarehouseSourceConnect: { projectBased: true, name: 'Connect data warehouse source', layout: 'plain' },
     DataWarehouseMigrationConnect: { projectBased: true, name: 'Import from Fivetran' },
     DataWarehouseSourceSchema: { projectBased: true, name: 'Data warehouse schema' },
     WarehouseDestinations: {
@@ -1046,7 +1059,7 @@ export const productConfiguration: Record<string, any> = {
     WarehouseAccess: {
         name: 'Access',
         projectBased: true,
-        description: 'See the login that connects tools to your warehouse and reset its password.',
+        description: 'See and manage the logins that connect tools to your warehouse.',
         iconType: 'data_warehouse',
     },
     WarehouseConnect: {
@@ -1677,6 +1690,7 @@ export const productUrls = {
     cohortsStaffTools: (cohortId?: number): string =>
         `/feature-flags/staff/cohorts${cohortId ? `?cohort_id=${cohortId}` : ''}`,
     supportDashboard: (): string => '/support',
+    supportAiHandoffs: (): string => '/support/handoffs',
     supportTickets: (): string => '/support/tickets',
     supportTicketDetail: (ticketId: string | number): string => `/support/tickets/${ticketId}`,
     supportSettings: (): string => '/support/settings',
@@ -1717,6 +1731,7 @@ export const productUrls = {
     dashboardSubscription: (id: string | number, subscriptionId: string): string =>
         `/dashboard/${id}/subscriptions/${subscriptionId}`,
     sharedDashboard: (shareToken: string): string => `/shared_dashboard/${shareToken}`,
+    dashboardsV2: (): string => '/dashboards-v2',
     dashboardV2: (uid?: string): string => (uid ? `/dashboard-v2/${encodeURIComponent(uid)}` : '/dashboard-v2'),
     dataCatalog: (tab?: string): string => `/data-catalog${tab ? `?tab=${tab}` : ''}`,
     dataCatalogNewMetric: (): string => '/data-catalog/new-metric',
@@ -1787,7 +1802,7 @@ export const productUrls = {
     warehouseDestination: (id: string): string =>
         `/data-management/warehouse-destinations?destination=${encodeURIComponent(id)}`,
     dataWarehouseSourceConnect: (kind?: string): string =>
-        `/data-warehouse/connect${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
+        `/data-warehouse/connect${kind ? `/${encodeURIComponent(kind)}` : ''}`,
     dataWarehouseMigrationConnect: (): string => '/data-warehouse/migrate/connect',
     warehouseDestinationConnect: (kind?: string): string =>
         `/data-warehouse/connect-destination${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
@@ -2102,6 +2117,18 @@ export const productUrls = {
     releaseCalendar: (): string => '/releases/calendar',
     releaseList: (): string => '/releases/list',
     release: (id: string): string => `/releases/${id}`,
+    replayVision: (id?: string): string => (id ? `/replay-vision/${id}` : '/replay-vision'),
+    replayVisionTab: (tab: 'search' | 'usage'): string => `/replay-vision?tab=${tab}`,
+    replayVisionNewScanner: (): string => '/replay-vision/new/goal',
+    replayVisionScannerGoal: (id: string): string => `/replay-vision/${id}/goal`,
+    replayVisionScannerOverview: (id: string): string => `/replay-vision/${id}/overview`,
+    replayVisionScannerDetails: (id: string): string => `/replay-vision/${id}/details`,
+    replayVisionScannerConfigure: (id: string): string => `/replay-vision/${id}/configure`,
+    replayVisionScannerTriggers: (id: string): string => `/replay-vision/${id}/triggers`,
+    replayVisionScannerBudget: (id: string): string => `/replay-vision/${id}/budget`,
+    replayVisionObservation: (observationId: string): string => `/replay-vision/observations/${observationId}`,
+    codeReview: (tab?: 'approval_history' | 'code_you_own' | 'settings' | 'approval_settings'): string =>
+        tab ? `/code-review?tab=${tab}` : '/code-review',
     replay: (
         tab?: ReplayTabs,
         filters?: Partial<RecordingUniversalFilters>,
@@ -2132,18 +2159,6 @@ export const productUrls = {
     replayFilePlayback: (): string => '/replay/file-playback',
     replayKiosk: (): string => '/replay/kiosk',
     replaySettings: (sectionId?: string): string => `/replay/settings${sectionId ? `?sectionId=${sectionId}` : ''}`,
-    replayVision: (id?: string): string => (id ? `/replay-vision/${id}` : '/replay-vision'),
-    replayVisionTab: (tab: 'search' | 'usage'): string => `/replay-vision?tab=${tab}`,
-    replayVisionNewScanner: (): string => '/replay-vision/new/goal',
-    replayVisionScannerGoal: (id: string): string => `/replay-vision/${id}/goal`,
-    replayVisionScannerOverview: (id: string): string => `/replay-vision/${id}/overview`,
-    replayVisionScannerDetails: (id: string): string => `/replay-vision/${id}/details`,
-    replayVisionScannerConfigure: (id: string): string => `/replay-vision/${id}/configure`,
-    replayVisionScannerTriggers: (id: string): string => `/replay-vision/${id}/triggers`,
-    replayVisionScannerBudget: (id: string): string => `/replay-vision/${id}/budget`,
-    replayVisionObservation: (observationId: string): string => `/replay-vision/observations/${observationId}`,
-    codeReview: (tab?: 'approval_history' | 'code_you_own' | 'settings' | 'approval_settings'): string =>
-        tab ? `/code-review?tab=${tab}` : '/code-review',
     inbox: (tab?: InboxTabKey | ':tab'): string => `/inbox${tab ? `/${tab}` : ''}`,
     inboxActivate: (): string => '/inbox/activate',
     inboxActivateWithoutGithub: (): string => '/inbox/activate/without-github',
@@ -2729,7 +2744,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         tags: ['beta'],
         iconType: 'business_knowledge',
         iconColor: ['var(--color-product-business-knowledge-light)', 'var(--color-product-business-knowledge-dark)'],
-        flag: FEATURE_FLAGS.PRODUCT_BUSINESS_KNOWLEDGE,
         sceneKey: 'BusinessKnowledge',
         sceneKeys: [
             'BusinessKnowledge',
@@ -2864,7 +2878,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             {
                 name: 'Tables & views',
                 href: urls.dataCatalog('tables'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
                 searchKeywords: [
                     'models',
                     'materialized views',
@@ -2874,28 +2887,22 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
                     'saved queries',
                 ],
             },
-            {
-                name: 'Lineage',
-                href: urls.dataCatalog('lineage'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
-                searchKeywords: ['dag', 'dependencies'],
-            },
+            { name: 'Lineage', href: urls.dataCatalog('lineage'), searchKeywords: ['dag', 'dependencies'] },
             {
                 name: 'Data quality',
                 href: urls.dataCatalog('data-quality'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
                 searchKeywords: ['data tests', 'checks', 'freshness'],
             },
             {
                 name: 'Usage',
                 href: urls.dataCatalog('usage'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE, FEATURE_FLAGS.DATA_MODELING_USAGE],
+                requiredFlags: [FEATURE_FLAGS.DATA_MODELING_USAGE],
                 searchKeywords: ['bytes read', 'cpu'],
             },
             {
                 name: 'Governance',
                 href: urls.dataCatalog('governance'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE, FEATURE_FLAGS.DATA_CATALOG_USAGE],
+                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_USAGE],
                 searchKeywords: ['agent topics', 'proposed metrics', 'metric usage'],
             },
             { name: 'Relationships', href: urls.dataCatalog('relationships') },
@@ -2920,7 +2927,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         sceneKey: 'DataOps',
         sceneKeys: [
             'DataOps',
-            'Models',
             'NodeDetail',
             'SQLEditor',
             'Sources',
@@ -3491,7 +3497,14 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconType: 'conversations',
         iconColor: ['var(--color-product-support-light)', 'var(--color-product-support-dark)'] as FileSystemIconColor,
         sceneKey: 'SupportTickets',
-        sceneKeys: ['SupportOverview', 'SupportTickets', 'SupportTicketDetail', 'SupportSettings', 'MyTickets'],
+        sceneKeys: [
+            'SupportOverview',
+            'SupportTickets',
+            'SupportAiHandoffs',
+            'SupportTicketDetail',
+            'SupportSettings',
+            'MyTickets',
+        ],
     },
     {
         path: 'Surveys',
@@ -3554,7 +3567,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         iconType: 'transactional',
         iconColor: ['var(--color-product-workflows-light)', 'var(--color-product-workflows-dark)'],
         sceneKey: 'Transactional',
-        flag: FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API,
         sceneKeys: [
             'Workflows',
             'Workflow',
@@ -3795,7 +3807,6 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
         flag: FEATURE_FLAGS.MANAGED_VIEWSETS,
         sceneKeys: [
             'DataOps',
-            'Models',
             'NodeDetail',
             'SQLEditor',
             'Sources',
@@ -3807,32 +3818,6 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
             'WarehouseDestinations',
             'WarehouseDestinationConnect',
         ],
-    },
-    {
-        path: 'Models',
-        category: 'Data',
-        type: 'sql',
-        iconType: 'data_modeling',
-        iconColor: ['var(--color-product-models-light)', 'var(--color-product-models-dark)'],
-        href: urls.models(),
-        searchKeywords: ['materialized views', 'materialization', 'data modeling', 'sql views', 'saved queries'],
-        searchTabs: [
-            {
-                name: 'Usage',
-                href: urls.models('usage'),
-                flag: FEATURE_FLAGS.DATA_MODELING_USAGE,
-                searchKeywords: ['bytes read', 'cpu'],
-            },
-            { name: 'Lineage', href: urls.models('lineage'), searchKeywords: ['dag', 'dependencies'] },
-            {
-                name: 'Data quality',
-                href: urls.models('data-quality'),
-                searchKeywords: ['data tests', 'checks', 'freshness'],
-            },
-        ],
-        sceneKey: 'Models',
-        sceneKeys: ['Models'],
-        hiddenWhenFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
     },
     {
         path: 'Property definitions',

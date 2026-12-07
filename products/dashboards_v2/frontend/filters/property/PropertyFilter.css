@@ -64,3 +64,9 @@
     justify-content: space-between;
     margin-left: 2.75rem;
 }
+
+.PropertyFilter__actions {
+    display: flex;
+    gap: 0.25rem;
+    align-items: center;
+}

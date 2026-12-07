@@ -661,6 +661,12 @@ WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRETS = get_list(
     )
 )
 
+# Scoped JWT keys for the plugin server's Liquid validation route. Empty outside dev skips the check, and
+# tests leave it empty so a save makes no network call. The dev value must match the plugin server's default.
+CDP_LIQUID_VALIDATE_JWT_SECRETS = get_list(
+    get_from_env("CDP_LIQUID_VALIDATE_JWT_SECRET", "local-dev-cdp-liquid-validate-jwt" if DEBUG and not TEST else "")
+)
+
 # Signs the tokens a workflow's "Create AI task" action calls back with. The dev/test value
 # must match the plugin server's minting default so local workflows work with no setup.
 TASKS_CREATE_JWT_SECRETS = get_list(
@@ -701,6 +707,15 @@ WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRETS = get_list(
     get_from_env(
         "WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET",
         "local-dev-workflow-message-opt-out-jwt" if DEBUG or TEST else "",
+    )
+)
+
+# Signs the tokens a workflow's "Message team member on Slack" step calls back with. The dev/test
+# value must match the plugin server's minting default.
+WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRETS = get_list(
+    get_from_env(
+        "WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET",
+        "local-dev-workflow-slack-dm-team-member-jwt" if DEBUG or TEST else "",
     )
 )
 
@@ -913,6 +928,34 @@ CACHES["aeo_prompt_suggestions"] = {
     "LOCATION": REDIS_URL,
 }
 
+
+# Anonymous requests read the provisioning caches one small key at a time, so a stalled Redis must fail them in
+# about a second instead of holding a worker for the central client's blocking-read deadline.
+PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS = 1.0
+
+
+def provisioning_caches(default: dict[str, Any], primary_location: str) -> dict[str, dict[str, Any]]:
+    # Provisioning reads these caches before authentication, so the serializer refuses classes. Other aliases on
+    # the same URL set other socket deadlines, so the factory keeps these on pools with their own deadlines.
+    options = {
+        **default.get("OPTIONS", {}),
+        "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer",
+        "CONNECTION_FACTORY": "posthog.caching.deadline_keyed_connection_factory.DeadlineKeyedConnectionFactory",
+        "SOCKET_CONNECT_TIMEOUT": PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS,
+        "SOCKET_TIMEOUT": PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS,
+    }
+    return {
+        # A partner redeems an auth code, a consent state or a deep link within seconds of the mint. A lagging
+        # replica reports it as missing, which fails the request or forwards it to the other region, so read from
+        # the writer.
+        "provisioning": {**default, "LOCATION": primary_location, "OPTIONS": options},
+        # A replica miss on the bearer memo only costs a database lookup, so it keeps default's replica reads.
+        "provisioning_memo": {**default, "OPTIONS": options},
+    }
+
+
+CACHES.update(provisioning_caches(CACHES["default"], REDIS_URL))
+
 # Batch reservations and the transactional email throttles read and write throttle history here. A read from
 # a lagging replica would miss the units that an earlier send charged and let a batch past its limit.
 # Keep default's key prefix and primary: other throttles count single requests through default and must see
@@ -926,6 +969,13 @@ CACHES["throttle_history"] = {
 CACHES["current_alias_usage"] = {
     **CACHES["default"],
     "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.1, "SOCKET_TIMEOUT": 0.1},
+}
+
+# A Slack frustration GIF is optional, so a stalled Redis must not hold the thread reply.
+CACHES["slack_app_frustration_gif"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.2, "SOCKET_TIMEOUT": 0.2},
 }
 
 # A pending WorkOS Radar login attempt is read when the session signs in, seconds after the password step wrote it.
@@ -1023,10 +1073,13 @@ if TEST:
     CACHES["aeo_prompt_suggestions"] = CACHES["default"]
     CACHES["signup_throttle"] = CACHES["default"]
     CACHES["throttle_history"] = CACHES["default"]
+    CACHES["provisioning"] = CACHES["default"]
+    CACHES["provisioning_memo"] = CACHES["default"]
     CACHES["admin_console_results"] = CACHES["default"]
     CACHES["distinct_id_usage_report"] = CACHES["default"]
     CACHES["data_deletion_stats"] = CACHES["default"]
     CACHES["current_alias_usage"] = CACHES["default"]
+    CACHES["slack_app_frustration_gif"] = CACHES["default"]
     CACHES["vercel_installation_tokens"] = CACHES["default"]
     CACHES["radar_login_attempt"] = CACHES["default"]
 

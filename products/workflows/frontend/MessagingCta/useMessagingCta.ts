@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useEffect, useMemo, useState } from 'react'
 
-import { FEATURE_FLAGS, FeatureFlagKey } from 'lib/constants'
+import { FeatureFlagKey } from 'lib/constants'
 import {
     featureFlagLogic,
     getFeatureFlagPayload,
@@ -13,7 +13,6 @@ import { uuid } from 'lib/utils/dom'
 
 import {
     MessagingCtaCopy,
-    MessagingCtaDestination,
     MessagingPlacement,
     MessagingPlacementKey,
     areaFlag,
@@ -22,10 +21,6 @@ import {
 } from '../../mcp/messagingPlacements'
 import { captureMessageAudienceClicked, messageAudienceAccessDisabledReason } from '../MessageAudience/messageAudience'
 import { messagingCtaDismissalLogic } from './messagingCtaDismissalLogic'
-
-const DESTINATION_FLAGS: Partial<Record<MessagingCtaDestination, FeatureFlagKey>> = {
-    send_from_code: FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API,
-}
 
 // posthog-js reports the page bootstrap's flags before /flags answers, and the bootstrap can hold an arm
 // the server no longer assigns. A page reports only its first exposure of a flag, so showing that arm
@@ -59,14 +54,7 @@ export function useMessagingCta(key: MessagingPlacementKey, viewerId: string): M
         [flag]
     )
     const flagValue = peekFeatureFlag(featureFlags, flag)
-    const destinationFlag = DESTINATION_FLAGS[placement.destination]
-    const destinationAvailable = !destinationFlag || !!peekFeatureFlag(featureFlags, destinationFlag)
-    const eligible =
-        receivedFeatureFlags &&
-        flagAnswered &&
-        destinationAvailable &&
-        !isDismissed &&
-        !messageAudienceAccessDisabledReason()
+    const eligible = receivedFeatureFlags && flagAnswered && !isDismissed && !messageAudienceAccessDisabledReason()
     const state = placementState(key, { value: () => flagValue, payload: () => getFeatureFlagPayload(flag) })
     const showingTo = eligible && state.active ? viewerId : null
     const attemptId = useMemo(() => (showingTo === null ? undefined : uuid()), [showingTo])

@@ -7,13 +7,13 @@ import { AutoRefreshButton } from './AutoRefreshButton'
 import { DashboardMenu } from './DashboardMenu'
 
 export function DashboardActions(): JSX.Element {
-    const { history, refresh, can, activeTab } = useDashboard()
+    const { isBlank, history, refresh, isAbleTo, activeTab } = useDashboard()
 
     return (
         <div className="DashboardActions flex flex-wrap items-center gap-1">
-            {can('addTile') && <AddTileMenu gridId={activeTab.id} label="Add" />}
-            {refresh && <AutoRefreshButton {...refresh} />}
-            {history && can('undo') && (
+            {isAbleTo('addTile') && <AddTileMenu gridId={activeTab.id} label="Add" />}
+            {!isBlank && refresh && <AutoRefreshButton {...refresh} />}
+            {history && isAbleTo('undo') && (
                 <>
                     <Button
                         size="icon-sm"
@@ -37,7 +37,7 @@ export function DashboardActions(): JSX.Element {
                     </Button>
                 </>
             )}
-            <DashboardMenu />
+            {!isBlank && <DashboardMenu />}
         </div>
     )
 }
