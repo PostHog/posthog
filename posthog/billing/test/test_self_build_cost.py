@@ -72,7 +72,6 @@ def test_tiered_cost_walks_the_schedule() -> None:
     # 1M free, 1M at 0.0001, 1M at 0.00005.
     assert tiered_cost(3_000_000, tiers) == pytest.approx(150.0)
     assert tiered_cost(500_000, tiers) == 0
-    # A tier's flat fee is charged once any unit lands in it.
     flat = [
         PriceTier(unit_amount_usd=Decimal(0), up_to=1_000_000),
         PriceTier(unit_amount_usd=Decimal(0), up_to=None, flat_amount_usd=Decimal(50)),
@@ -306,7 +305,6 @@ def test_replay_and_flags_count_people_only_and_add_up_for_a_build() -> None:
     assert (result.self_build.maintenance_fte, result.self_build.build_engineer_months) == (3.15, 27)
     assert _input(result, "infra_monthly_usd").value == 0
     assert result.posthog_current.monthly_usd == 5_000
-    # Sampling halves recordings and leaves flag requests alone.
     assert result.posthog_after_reductions.lines == {"session_replay": 1_500, "feature_flags": 2_000}
     assert not {PERSON_PROCESSING_OFF_CAVEAT, PERSON_PROCESSING_UNPRICED_CAVEAT} & set(result.caveats)
 
