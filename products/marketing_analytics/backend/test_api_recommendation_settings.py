@@ -41,6 +41,8 @@ class TestTargetCpaValidation(SimpleTestCase):
         [
             ("not_a_customer_id", {"abc": {"value": 50, "currency": "USD", "conversionUnit": "google:primary"}}),
             ("zero_target", {"123": {"value": 0, "currency": "USD", "conversionUnit": "google:primary"}}),
+            ("nan_target", {"123": {"value": "NaN", "currency": "USD", "conversionUnit": "google:primary"}}),
+            ("infinite_target", {"123": {"value": "1e999", "currency": "USD", "conversionUnit": "google:primary"}}),
             ("missing_unit", {"123": {"value": 50, "currency": "USD"}}),
             ("unsorted_actions", {"123": {"value": 50, "currency": "USD", "conversionUnit": "google:actions:b,a"}}),
             ("unknown_unit", {"123": {"value": 50, "currency": "USD", "conversionUnit": "conversions"}}),

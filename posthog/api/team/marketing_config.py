@@ -1,6 +1,7 @@
 """Marketing analytics project settings schemas."""
 
 import re
+import math
 from typing import Literal
 
 from django.db import transaction
@@ -275,8 +276,8 @@ class TeamMarketingAnalyticsConfigSerializer(serializers.ModelSerializer, UserAc
         for customer_id, target in targets.items():
             if not customer_id.isdigit():
                 raise serializers.ValidationError(f"'{customer_id}' is not a Google Ads customer id.")
-            if target.value <= 0:
-                raise serializers.ValidationError(f"The target CPA for {customer_id} must be greater than 0.")
+            if not math.isfinite(target.value) or target.value <= 0:
+                raise serializers.ValidationError(f"The target CPA for {customer_id} must be a number greater than 0.")
             if target.currency and not CURRENCY_CODE.fullmatch(target.currency):
                 raise serializers.ValidationError(f"'{target.currency}' is not a 3-letter uppercase currency code.")
             if not _is_conversion_unit(target.conversionUnit):
