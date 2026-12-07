@@ -157,14 +157,18 @@ async function writeRolloutWithoutReasoning(
     await pipeline(
       createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY }),
       async function* (lines: AsyncIterable<string>) {
+        let owned = false;
         for await (const line of lines) {
-          const kept = rolloutLineWithoutReasoning(
-            line,
-            sourceThreadId,
-            threadId,
-          );
+          if (!owned && line.trim()) {
+            if (!isSessionMetaOf(line, sourceThreadId)) {
+              throw new Error("Rollout does not belong to the thread");
+            }
+            owned = true;
+          }
+          const kept = rolloutLineWithoutReasoning(line, threadId);
           if (kept !== null) yield `${kept}\n`;
         }
+        if (!owned) throw new Error("Rollout does not belong to the thread");
       },
       createWriteStream(target, { mode: 0o600 }),
     );
@@ -173,9 +177,17 @@ async function writeRolloutWithoutReasoning(
   }
 }
 
+function isSessionMetaOf(line: string, threadId: string): boolean {
+  try {
+    const entry = JSON.parse(line);
+    return entry?.type === "session_meta" && entry.payload?.id === threadId;
+  } catch {
+    return false;
+  }
+}
+
 function rolloutLineWithoutReasoning(
   line: string,
-  sourceThreadId: string,
   threadId: string,
 ): string | null {
   if (!line.trim()) return null;
@@ -201,9 +213,6 @@ function rolloutLineWithoutReasoning(
     return JSON.stringify(entry);
   }
   if (entry.type !== "session_meta" || !entry.payload) return line;
-  if (entry.payload.id !== sourceThreadId) {
-    throw new Error("Rollout belongs to another thread");
-  }
   entry.payload.id = threadId;
   entry.payload.session_id = threadId;
   return JSON.stringify(entry);
@@ -2141,7 +2150,11 @@ export class CodexAppServerAgent extends BaseAcpAgent {
           void this.failTurn(RequestError.internalError(undefined, message));
           return;
         }
-        if (this.claimRejectedReasoningTurn(message)) {
+        if (
+          codexErrorInfo !== "cyberPolicy" &&
+          !message.toLowerCase().includes("usage policy") &&
+          this.claimRejectedReasoningTurn(message)
+        ) {
           void this.failTurn(this.classifiedTurnFailure(message).error, false);
           return;
         }
