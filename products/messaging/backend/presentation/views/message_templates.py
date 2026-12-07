@@ -521,11 +521,9 @@ class MessageTemplateSerializer(serializers.Serializer):
         draft_email = (
             (data.get("draft_content") or {}).get("email") if isinstance(data.get("draft_content"), dict) else None
         )
-        draft_doc = (
-            ((draft_email.get("design") or {}).get("emailDocument") or {}).get("doc")
-            if isinstance(draft_email, dict)
-            else None
-        )
+        draft_design = draft_email.get("design") if isinstance(draft_email, dict) else None
+        draft_document = draft_design.get("emailDocument") if isinstance(draft_design, dict) else None
+        draft_doc = draft_document.get("doc") if isinstance(draft_document, dict) else None
         if isinstance(draft_doc, dict) and (problem := email_document_size_problem(draft_doc, check_size=False)):
             raise serializers.ValidationError({"draft_content": {"email": {"design": problem}}})
         email = data.get("content", {}).get("email") if data.get("content") else None
