@@ -12,7 +12,15 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   findCodexRollout,
   hasCodexThreadState,
@@ -254,6 +262,31 @@ describe("resolveCodexSessionThread", () => {
       ).toEqual(["a"]);
     },
   );
+
+  it("skips the index where file owners cannot be checked", async () => {
+    await writeRollout("sessions", "a");
+    await writeRollout("sessions", "b");
+    await recordCodexSessionThread(codexHome, "a", "b");
+    const getuid = process.getuid;
+    Object.defineProperty(process, "getuid", {
+      value: undefined,
+      configurable: true,
+    });
+    onTestFinished(() => {
+      Object.defineProperty(process, "getuid", {
+        value: getuid,
+        configurable: true,
+      });
+    });
+
+    await expect(recordCodexSessionThread(codexHome, "c", "d")).resolves.toBe(
+      true,
+    );
+    await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe("a");
+    await expect(
+      access(join(codexHome, "sessions", "posthog-thread-successors", "c")),
+    ).rejects.toThrow();
+  });
 
   it("stops at a successor entry that is not a regular file", async () => {
     await writeRollout("sessions", "a");

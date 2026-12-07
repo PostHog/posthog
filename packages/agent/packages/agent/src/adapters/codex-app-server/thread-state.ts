@@ -95,6 +95,7 @@ export async function recordCodexSessionThread(
   if (!THREAD_ID_PATTERN.test(sessionId) || !THREAD_ID_PATTERN.test(threadId)) {
     throw new Error("Invalid codex thread id");
   }
+  if (!process.getuid) return owns();
   const dir = sessionThreadDir(home);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   if (!(await isPrivateDirectory(dir))) {
@@ -198,6 +199,5 @@ async function isPrivateDirectory(dir: string): Promise<boolean> {
 }
 
 function isPrivate(stat: Stats): boolean {
-  const uid = process.getuid?.();
-  return uid === undefined || (stat.uid === uid && (stat.mode & 0o022) === 0);
+  return stat.uid === process.getuid?.() && (stat.mode & 0o022) === 0;
 }
