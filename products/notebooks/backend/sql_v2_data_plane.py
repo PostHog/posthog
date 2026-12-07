@@ -57,8 +57,10 @@ from products.notebooks.backend.sql_v2 import (
 )
 from products.notebooks.backend.sql_v2_direct import apply_page_bounds
 from products.notebooks.backend.sql_v2_runs import (
+    kernel_read_scopes,
     record_kernel_read_scopes,
     run_credential_denied_scopes,
+    stored_credential_denied_scopes,
     touch_run_progress,
 )
 from products.notebooks.backend.sql_v2_serializers import NotebookSQLV2DataPlaneRequestSerializer
@@ -112,7 +114,11 @@ def record_sandbox_heartbeat(token: str) -> bool:
     # its only sign of life would be the final callback, and the watchdog would fail it first.
     if claims.run_id:
         try:
-            run_credential_denied_scopes(claims.team_id, claims.run_id)
+            denied = run_credential_denied_scopes(claims.team_id, claims.run_id)
+            # Dispatch kept the kernel clear of what the key was denied then. A scope the key lost since is
+            # still in frames the kernel cached, which it can use without another fetch.
+            if _kernel_holds_newly_denied_data(claims.team_id, claims.run_id, denied):
+                raise PermissionDenied("The credential that started this run can't read data its kernel holds.")
         except PermissionDenied:
             # A refused run is never renewed, so the watchdog fails it and frees its slots even if the cell
             # ignores the interrupt; it can't read data meanwhile.
@@ -120,6 +126,19 @@ def record_sandbox_heartbeat(token: str) -> bool:
             return True
         touch_run_progress(claims.team_id, claims.notebook_short_id, claims.run_id)
     return True
+
+
+def _kernel_holds_newly_denied_data(team_id: int, run_id: str, denied: frozenset[str]) -> bool:
+    row = (
+        NotebookNodeRun.objects.for_team(team_id)
+        .filter(id=run_id)
+        .values_list("credential_denied_scopes", "kernel_runtime_id")
+        .first()
+    )
+    if row is None:
+        return False
+    newly_denied = denied - stored_credential_denied_scopes(row[0])
+    return bool(newly_denied) and not newly_denied.isdisjoint(kernel_read_scopes(team_id, row[1]))
 
 
 _REFUSED_RUN_INTERRUPT_TTL_SECONDS = 60

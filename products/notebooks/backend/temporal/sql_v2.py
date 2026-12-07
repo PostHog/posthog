@@ -82,6 +82,12 @@ def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
         # where the cancellation is recorded, and this is the last point before the code
         # leaves for the kernel, so it is where the two have to meet.
         return
+    try:
+        # Before a kernel is provisioned, so a key revoked while the run was queued starts no compute.
+        run_credential_denied_scopes(input.team_id, str(run.id))
+    except PermissionDenied as err:
+        finish_node_run(run, NotebookNodeRun.Status.FAILED, error=str(err.detail))
+        return
 
     def authorize(runtime: KernelRuntime) -> None:
         # Python and DuckDB code can read every frame the kernel cached and send it elsewhere, so

@@ -909,6 +909,13 @@ class TestSQLV2Run(APIBaseTest):
                 {"tracing"},
                 403,
             ),
+            (
+                "key_narrowed_while_kernel_holds_traces",
+                ["notebook:write", "query:read", "tracing:read"],
+                "narrow_cached",
+                {"tracing"},
+                403,
+            ),
             ("key_deleted_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "delete", None, 403),
             (
                 "owner_deactivated_after_dispatch",
@@ -970,12 +977,12 @@ class TestSQLV2Run(APIBaseTest):
             notebook=self.notebook,
             notebook_short_id=self.notebook.short_id,
             user=self.user,
-            read_scopes=[],
+            read_scopes=["tracing"] if key_change == "narrow_cached" else [],
         )
         NotebookNodeRun.objects.for_team(self.team.id).filter(id=run_id).update(kernel_runtime_id=runtime.id)
         # The sandbox holds only the data-plane token, and a session would let middleware answer for a deactivated org.
         self.client.logout()
-        if key_change == "narrow":
+        if key_change in ("narrow", "narrow_cached"):
             api_key.scopes = ["notebook:write", "query:read"]
             api_key.save(update_fields=["scopes"])
         elif key_change == "delete":
@@ -1038,6 +1045,10 @@ class TestSQLV2Run(APIBaseTest):
         self.assertEqual(denied_at_enqueue, [] if expected_denied is None else [frozenset(expected_denied)])
         status = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
         self.assertEqual(status.status_code, expected_status)
+        if key_change in ("narrow", "narrow_cached"):
+            with patch("products.notebooks.backend.sql_v2_data_plane.interrupt_sql_v2_run") as interrupt:
+                self.client.post("/api/notebooks/sandbox/heartbeat/", HTTP_AUTHORIZATION=f"Bearer {token}")
+            self.assertEqual(interrupt.call_count, 1 if key_change == "narrow_cached" else 0)
 
     @patch("products.notebooks.backend.sql_v2_dispatch.start_sql_v2_run_workflow")
     def test_python_node_referencing_a_never_run_node_is_rejected(self, mock_start):
@@ -2275,17 +2286,43 @@ class TestSQLV2Activities(APIBaseTest):
                 run = NotebookNodeRun.objects.for_team(self.team.id).get(id=queued[0].run_id)
                 assert run.status == NotebookNodeRun.Status.FAILED
 
+    @parameterized.expand(
+        [
+            # A kernel-lane run with no kernel must provision one and dispatch, not dead-end on "start the instance first".
+            ("provisions_and_dispatches", False, 1, 2, NotebookNodeRun.Status.RUNNING),
+            # A key revoked while the run was queued must not start a sandbox for it.
+            ("key_revoked_while_queued", True, 0, 0, NotebookNodeRun.Status.FAILED),
+        ]
+    )
     @patch("products.notebooks.backend.temporal.sql_v2.dispatch_sql_v2_run")
     @patch("products.notebooks.backend.temporal.sql_v2.get_kernel_runtime")
-    def test_dispatch_activity_provisions_kernel_when_missing(self, mock_get_runtime, mock_dispatch):
-        # Scenario B: a kernel-lane run with no kernel must provision one and dispatch,
-        # not dead-end on "start the instance first".
+    def test_dispatch_activity_provisions_kernel_when_missing(
+        self,
+        _name,
+        key_revoked,
+        expected_ensures,
+        expected_dispatches,
+        expected_status,
+        mock_get_runtime,
+        mock_dispatch,
+    ):
         mock_dispatch.side_effect = [SQLV2KernelNotRunning(), None]
         run = self._create_run()
+        if key_revoked:
+            api_key = PersonalAPIKey.objects.create(
+                label="notebook run",
+                user=self.user,
+                secure_value=hash_key_value(generate_random_token_personal()),
+                scopes=["notebook:write", "query:read"],
+            )
+            NotebookNodeRun.objects.for_team(self.team.id).filter(id=run.id).update(
+                user=self.user, credential_personal_api_key_id=api_key.id, credential_denied_scopes=[]
+            )
+            api_key.delete()
         dispatch_sql_v2_run_activity(self._run_input(run))
-        mock_get_runtime.return_value.ensure.assert_called_once()
-        self.assertEqual(mock_dispatch.call_count, 2)
-        self.assertEqual(self._reload(run).status, NotebookNodeRun.Status.RUNNING)
+        self.assertEqual(mock_get_runtime.return_value.ensure.call_count, expected_ensures)
+        self.assertEqual(mock_dispatch.call_count, expected_dispatches)
+        self.assertEqual(self._reload(run).status, expected_status)
 
     @patch("products.notebooks.backend.temporal.sql_v2.dispatch_sql_v2_run", side_effect=SQLV2KernelNotRunning())
     @patch("products.notebooks.backend.temporal.sql_v2.get_kernel_runtime")
