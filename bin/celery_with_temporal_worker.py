@@ -152,8 +152,6 @@ def fork(target: Callable[[], int | None]) -> int:
 
         traceback.print_exc()
     finally:
-        if kafka_helper := sys.modules.get("posthog.kafka_client.helper"):
-            kafka_helper.cleanup_ssl_files()
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(code)
