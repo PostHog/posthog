@@ -853,6 +853,11 @@ mod tests {
             ]),
         )
         .unwrap();
+        fs::write(
+            folder.join("repeating"),
+            bun::test_support::universal_macho_repeating_one_slice(),
+        )
+        .unwrap();
         fs::write(folder.join("mz"), b"MZ, and no PE headers after it").unwrap();
         fs::write(
             folder.join("stalling"),
@@ -886,6 +891,11 @@ mod tests {
             (
                 "a Mach-O file whose load command never advances",
                 Place::Copy("stalling"),
+                false,
+            ),
+            (
+                "a universal file that repeats one slice 200,000 times",
+                Place::Copy("repeating"),
                 false,
             ),
             (

@@ -25,6 +25,9 @@ const SECTION_TAIL_LEN: u64 = 64 * 1024;
 // A Bun program's load commands and section headers take a few KiB, so a header that claims more
 // than this is not read.
 const MAX_HEADERS_LEN: usize = 4 * 1024 * 1024;
+// The most one check reads, across every header and slice, so a file whose headers point at the
+// same bytes again and again costs no more than this.
+const READ_BUDGET: usize = 16 * 1024 * 1024;
 
 const ELF_HEADER_LEN: usize = 64;
 const ELF_SECTION_HEADER_LEN: usize = 64;
@@ -64,6 +67,19 @@ impl ReadAt for &[u8] {
     }
 }
 
+// Charges each read against READ_BUDGET, and fails a read past it.
+struct Budgeted<'a, R> {
+    file: &'a mut R,
+    left: usize,
+}
+
+impl<R: ReadAt> ReadAt for Budgeted<'_, R> {
+    fn read_at(&mut self, offset: u64, len: usize) -> Option<Vec<u8>> {
+        self.left = self.left.checked_sub(len)?;
+        self.file.read_at(offset, len)
+    }
+}
+
 // Whether a file that starts with these bytes can be a compiled Bun program, so that a caller reads
 // more of it only then.
 pub fn has_program_magic(start: &[u8]) -> bool {
@@ -73,6 +89,13 @@ pub fn has_program_magic(start: &[u8]) -> bool {
 }
 
 pub fn is_compiled_bun_program(file: &mut impl ReadAt) -> bool {
+    holds_bun_app(&mut Budgeted {
+        file,
+        left: READ_BUDGET,
+    })
+}
+
+fn holds_bun_app(file: &mut impl ReadAt) -> bool {
     let Some(magic) = file.read_at(0, 4) else {
         return false;
     };
@@ -338,6 +361,28 @@ pub(crate) mod test_support {
         slices
             .iter()
             .for_each(|slice| file.extend_from_slice(slice));
+        file
+    }
+
+    // A universal Mach-O file whose 200,000 architectures all point at one slice, which holds 4 MiB of
+    // load commands and no segment, so each pass over a slice reads and walks all of them.
+    pub(crate) fn universal_macho_repeating_one_slice() -> Vec<u8> {
+        const ARCHS: u32 = 200_000;
+        const LC_UUID: u32 = 0x1b;
+        let commands_len = (super::MAX_HEADERS_LEN - 64) as u32;
+        let slice_at = 8 + super::FAT_ARCH_LEN as u32 * ARCHS;
+        let mut file = super::FAT_MAGIC.to_vec();
+        file.extend_from_slice(&ARCHS.to_be_bytes());
+        for _ in 0..ARCHS {
+            for value in [CPU_TYPE_ARM64, 0, slice_at, 32 + commands_len, 0] {
+                file.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+        file.extend(macho_header(commands_len / 8, commands_len));
+        for _ in 0..commands_len / 8 {
+            file.extend_from_slice(&LC_UUID.to_le_bytes());
+            file.extend_from_slice(&8u32.to_le_bytes());
+        }
         file
     }
 
