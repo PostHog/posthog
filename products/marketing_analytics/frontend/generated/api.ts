@@ -35,6 +35,7 @@ import type {
     RecommendationResolutionRequestApi,
     SetupPlanResponseApi,
     SourceValidationApi,
+    TargetCpaAccountsResponseApi,
     UtmAuditResponseApi,
     UtmMappingSuggestionsResponseApi,
 } from './api.schemas'
@@ -456,6 +457,24 @@ export const marketingAnalyticsSuggestUtmMappingsRetrieve = async (
             method: 'GET',
         }
     )
+}
+
+export const getMarketingAnalyticsTargetCpaAccountsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/marketing_analytics/target_cpa_accounts/`
+}
+
+/**
+ * List the Google Ads accounts a target CPA can be saved for in target_cpa_by_account, each with its currency and the conversionUnit recommendations use for it when no conversion actions are selected. Read-only.
+ * @summary List accounts for target CPAs
+ */
+export const marketingAnalyticsTargetCpaAccountsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<TargetCpaAccountsResponseApi> => {
+    return apiMutator<TargetCpaAccountsResponseApi>(getMarketingAnalyticsTargetCpaAccountsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
 }
 
 export const getMarketingAnalyticsTestMappingCreateUrl = (projectId: string) => {

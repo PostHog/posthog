@@ -17,6 +17,7 @@ import { ConversionGoalsConfiguration } from './ConversionGoalsConfiguration'
 import { ExternalDataSourceConfiguration } from './ExternalDataSourceConfiguration'
 import { MarketingIntegrationAdvancedSettings } from './MarketingIntegrationAdvancedSettings'
 import { QuillMarketingAnalyticsSettings } from './QuillMarketingAnalyticsSettings'
+import { TargetCpaSettings } from './TargetCpaSettings'
 
 export function MarketingAnalyticsSettings({
     hideTitle = false,
@@ -52,6 +53,7 @@ export function MarketingAnalyticsSettings({
                 <>
                     <SceneDivider />
                     <BrandNamesSettings />
+                    <TargetCpaSettings />
                 </>
             </FlaggedFeature>
             <SceneDivider />

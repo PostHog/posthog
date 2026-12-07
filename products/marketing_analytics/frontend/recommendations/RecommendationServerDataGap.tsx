@@ -10,6 +10,7 @@ import { recommendationsLogic } from './recommendationsLogic'
 
 const NAVIGATION_LABELS: Record<DataGapNavigation, string> = {
     edit_conversion_goals: 'Edit conversion goals',
+    edit_target_cpa: 'Edit target CPA',
     open_utm_audit: 'Open UTM audit',
 }
 
@@ -40,8 +41,9 @@ export function useServerDataGapAction(
     }
     const label = NAVIGATION_LABELS[action]
     const dataAttr = `marketing-recommendations-data-gap-${action.replaceAll('_', '-')}`
-    // Without Setup, conversion goals live on the settings page rather than in a tab of this scene.
-    return action === 'edit_conversion_goals' && !setupEnabled
+    // Without Setup, conversion goals live on the settings page rather than in a tab of this scene, and the
+    // target CPA lives there either way.
+    return action === 'edit_target_cpa' || (action === 'edit_conversion_goals' && !setupEnabled)
         ? {
               label,
               dataAttr,

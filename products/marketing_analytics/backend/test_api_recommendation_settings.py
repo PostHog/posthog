@@ -94,3 +94,9 @@ class TestBrandNamesApi(APIBaseTest):
 
         assert response.status_code == 200, response.json()
         assert TeamMarketingAnalyticsConfig.objects.get(team=self.team).target_cpa_by_account == targets
+
+    def test_target_cpa_accounts_without_connected_sources_are_empty(self) -> None:
+        response = self.client.get(f"/api/projects/{self.team.pk}/marketing_analytics/target_cpa_accounts/")
+
+        assert response.status_code == 200, response.json()
+        assert response.json() == {"accounts": []}

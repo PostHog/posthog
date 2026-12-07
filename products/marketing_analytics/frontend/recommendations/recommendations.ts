@@ -508,7 +508,7 @@ export function searchConsoleMissing(sources: ExternalDataSource[], connectedSou
     return hasAdsSource(sources) && !connectedSourceTypes.includes('GoogleSearchConsole')
 }
 
-export type DataGapNavigation = 'edit_conversion_goals' | 'open_utm_audit'
+export type DataGapNavigation = 'edit_conversion_goals' | 'edit_target_cpa' | 'open_utm_audit'
 
 const SERVER_DATA_GAP_ACTIONS: Record<
     MarketingAnalyticsRecommendationsDataGapKind,
@@ -522,7 +522,7 @@ const SERVER_DATA_GAP_ACTIONS: Record<
     // It also covers a truncated result, which no goal edit fixes.
     posthog_conversions_failed: null,
     posthog_campaigns_unmatched: 'open_utm_audit',
-    team_target_cpa_mismatch: null,
+    team_target_cpa_mismatch: 'edit_target_cpa',
 }
 
 export type ServerDataGap = { kind: MarketingAnalyticsRecommendationsDataGapKind; message: string } & (
@@ -544,7 +544,10 @@ export function serverDataGaps(
         if (action === 'manage_source' && source && sourceName) {
             return { kind: gap.kind, message: gap.message, action, sourceId: source.id, sourceName }
         }
-        const reachable = action === 'edit_conversion_goals' || (action === 'open_utm_audit' && utmAuditEnabled)
+        const reachable =
+            action === 'edit_conversion_goals' ||
+            action === 'edit_target_cpa' ||
+            (action === 'open_utm_audit' && utmAuditEnabled)
         return { kind: gap.kind, message: gap.message, action: reachable ? action : null, sourceName }
     })
 }
