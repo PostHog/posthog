@@ -2117,11 +2117,10 @@ class _Recommender:
                     f'It is a variant of the search "{proof.term}", which converts at or below its CPA benchmark.'
                 )
                 ad_group = "an ad group of the campaign"
-            if campaign and any(
-                _negative_blocks(blocking, match_type, _match_words(query.query))
-                for blocking, match_type in campaign_negatives.get(campaign.id, ())
-            ):
-                continue
+            if campaign and (negatives := campaign_negatives.get(campaign.id)):
+                words = _match_words(query.query)
+                if any(_negative_blocks(blocking, match_type, words) for blocking, match_type in negatives):
+                    continue
             if has_search:
                 steps: tuple[Step, ...] = (
                     self._open_campaign(
