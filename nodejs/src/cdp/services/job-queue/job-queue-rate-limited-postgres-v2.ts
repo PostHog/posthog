@@ -84,6 +84,20 @@ export class CyclotronJobQueueRateLimitedPostgresV2 extends CyclotronJobQueuePos
 
 export const SES_GLOBAL_BUCKET_KEY = '@posthog/ses/global'
 
+export type SesBucket = Pick<RateLimitedQueueOptions, 'limiter' | 'key' | 'capacity' | 'refillPerSecond'>
+
+export function sesGlobalBucket(
+    config: Pick<PluginsServerConfig, 'CDP_SES_RATE_LIMIT_CAPACITY' | 'CDP_SES_RATE_LIMIT_REFILL_PER_SECOND'>,
+    limiter: RateLimiterService
+): SesBucket {
+    return {
+        limiter,
+        key: SES_GLOBAL_BUCKET_KEY,
+        capacity: config.CDP_SES_RATE_LIMIT_CAPACITY,
+        refillPerSecond: config.CDP_SES_RATE_LIMIT_REFILL_PER_SECOND,
+    }
+}
+
 export function sesRateLimitedQueueOptions(
     config: Pick<
         PluginsServerConfig,
@@ -94,10 +108,7 @@ export function sesRateLimitedQueueOptions(
     sesValkey: RedisV2
 ): RateLimitedQueueOptions {
     return {
-        limiter: new RateLimiterService(sesValkey, { name: 'ses' }),
-        key: SES_GLOBAL_BUCKET_KEY,
-        capacity: config.CDP_SES_RATE_LIMIT_CAPACITY,
-        refillPerSecond: config.CDP_SES_RATE_LIMIT_REFILL_PER_SECOND,
+        ...sesGlobalBucket(config, new RateLimiterService(sesValkey, { name: 'ses' })),
         throttledPollDelayMs: config.CDP_SES_RATE_LIMIT_THROTTLED_POLL_DELAY_MS,
     }
 }
