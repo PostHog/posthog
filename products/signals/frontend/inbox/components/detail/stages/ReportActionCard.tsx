@@ -19,13 +19,17 @@ import { LinkPrimitive, LinkPrimitiveProps } from 'lib/lemon-ui/Link'
 
 import { captureInboxReportAction } from '../../../inboxAnalytics'
 import { SignalReport, SignalReportArtefact } from '../../../types'
-import { displayConventionalCommitTitle, parsePrUrlParts } from '../../../utils/reportPresentation'
+import { displayConventionalCommitTitle, ParsedPrUrlParts, parsePrUrlParts } from '../../../utils/reportPresentation'
 import { ReportPullRequest, reportPullRequests } from '../../../utils/reportPullRequests'
 import { parseReportSummary } from '../../../utils/reportSummary'
 import { CommitContent } from '../artefactTypes'
 import { ReportStageProse } from './ReportStageProse'
 
 type BadgeVariant = 'default' | 'info' | 'success' | 'completed' | 'destructive'
+
+function parseCardPullRequestUrl(url: string): ParsedPrUrlParts | null {
+    return parsePrUrlParts(url.replace(/^https?:\/\/(?:www\.)?github\.com\//i, 'https://github.com/'))
+}
 
 function workState(
     report: SignalReport,
@@ -68,9 +72,10 @@ function pullRequestCommits(
         return commits
     }
     const taskId = linked.attached_by?.task_id
-    const repository = parsePrUrlParts(pullRequest.url)?.repoSlug.toLowerCase()
+    const repository = parseCardPullRequestUrl(pullRequest.url)?.repoSlug.toLowerCase()
     const sameTaskAndRepository = report.pull_requests?.filter(
-        (pr) => pr.attached_by?.task_id === taskId && parsePrUrlParts(pr.url)?.repoSlug.toLowerCase() === repository
+        (pr) =>
+            pr.attached_by?.task_id === taskId && parseCardPullRequestUrl(pr.url)?.repoSlug.toLowerCase() === repository
     )
     if (taskId == null || !repository || sameTaskAndRepository?.length !== 1) {
         return null
@@ -100,7 +105,7 @@ export function ReportActionCard({
 }): JSX.Element {
     const [detailsOpen, setDetailsOpen] = useState(false)
     const pullRequest = reportPullRequests(report).length > 0 ? selectedPullRequest : null
-    const pullRequestParts = pullRequest ? parsePrUrlParts(pullRequest.url.replace(/^http:\/\//i, 'https://')) : null
+    const pullRequestParts = pullRequest ? parseCardPullRequestUrl(pullRequest.url) : null
     const pullRequestUrl = pullRequestParts
         ? `https://github.com/${pullRequestParts.repoSlug}/pull/${pullRequestParts.number}`
         : null
@@ -194,6 +199,7 @@ export function ReportActionCard({
                             <LinkPrimitive
                                 to={pullRequestUrl}
                                 target="_blank"
+                                className="ph-no-capture"
                                 {...pullRequestClickHandlers('button')}
                             />
                         }
