@@ -53,7 +53,7 @@ def test_pagination(
     assert result.saved_states == ([BuildiumResumeConfig(offset=2)] if len(expected_offsets) > 1 else [])
 
 
-@pytest.mark.parametrize("endpoint", ["leases", "applicants"])
+@pytest.mark.parametrize(("endpoint", "date_only_filter"), [("leases", False), ("applicants", False), ("tasks", True)])
 @pytest.mark.parametrize(
     ("incremental", "watermark", "expected_filter"),
     [
@@ -62,11 +62,19 @@ def test_pagination(
         (True, "2026-01-02T03:04:05.999Z", "2026-01-02T03:04:05Z"),
         (True, datetime(2026, 1, 2, 3, 4, 5), "2026-01-02T03:04:05Z"),
         (True, datetime(2026, 1, 2, 5, 4, 5, tzinfo=timezone(timedelta(hours=2))), "2026-01-02T03:04:05Z"),
+        (True, datetime(2026, 1, 2, 1, 0, 0, tzinfo=timezone(timedelta(hours=2))), "2026-01-01T23:00:00Z"),
     ],
 )
 def test_incremental_filter_and_timestamp(
-    endpoint: str, incremental: bool, watermark: datetime | str | None, expected_filter: str | None
+    endpoint: str,
+    date_only_filter: bool,
+    incremental: bool,
+    watermark: datetime | str | None,
+    expected_filter: str | None,
 ) -> None:
+    if date_only_filter and expected_filter is not None:
+        # The tasks filter takes the UTC date of the watermark.
+        expected_filter = expected_filter[:10]
     data: list[dict[str, Any]] = [
         {"Id": 1, "LastUpdatedDateTime": "2026-01-03T00:00:00Z"},
         {"Id": 2, "LastUpdatedDateTime": None},
@@ -207,25 +215,29 @@ def test_general_ledger_transactions_batches_accounts(
         assert request.param("lastupdatedfrom") == (None if watermark is None else expected_filter)
 
 
-def test_lease_transactions_fan_out_over_leases() -> None:
+@pytest.mark.parametrize(
+    ("endpoint", "parent", "child_suffix", "child_row"),
+    [
+        ("lease_transactions", "leases", "transactions", {"Id": 100, "LeaseId": 7, "TotalAmount": 1250.5}),
+        ("bill_payments", "bills", "payments", {"Id": 200, "EntryDate": "2026-03-01", "PaidBillIds": [7, 9]}),
+        ("task_history", "tasks", "history", {"Id": 300, "TaskStatus": "Completed", "Message": "Closed out"}),
+    ],
+)
+def test_fan_out_over_parents(endpoint: str, parent: str, child_suffix: str, child_row: dict[str, Any]) -> None:
     script = route(
         {
-            "/v1/leases": [ScriptedResponse(json=[{"Id": 7}, {"Id": 8}], headers={"X-Total-Count": "2"})],
-            "/v1/leases/7/transactions": [
-                ScriptedResponse(
-                    json=[{"Id": 100, "LeaseId": 7, "TotalAmount": 1250.5}], headers={"X-Total-Count": "1"}
-                )
-            ],
-            "/v1/leases/8/transactions": [
-                ScriptedResponse(status=404, json={"UserMessage": "The lease could not be found.", "Errors": []})
+            f"/v1/{parent}": [ScriptedResponse(json=[{"Id": 7}, {"Id": 8}], headers={"X-Total-Count": "2"})],
+            f"/v1/{parent}/7/{child_suffix}": [ScriptedResponse(json=[child_row], headers={"X-Total-Count": "1"})],
+            f"/v1/{parent}/8/{child_suffix}": [
+                ScriptedResponse(status=404, json={"UserMessage": "The record could not be found.", "Errors": []})
             ],
         }
     )
-    result = driver().run("lease_transactions", script)
+    result = driver().run(endpoint, script)
 
     assert result.raised is None
-    assert result.rows == [{"Id": 100, "LeaseId": 7, "TotalAmount": 1250.5, "_leases_Id": 7}]
-    assert result.paths == ["/v1/leases", "/v1/leases/7/transactions", "/v1/leases/8/transactions"]
+    assert result.rows == [{**child_row, f"_{parent}_Id": 7}]
+    assert result.paths == [f"/v1/{parent}", f"/v1/{parent}/7/{child_suffix}", f"/v1/{parent}/8/{child_suffix}"]
     assert result.params("orderby") == ["Id asc"] * 3
 
 

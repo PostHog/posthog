@@ -38,8 +38,11 @@ describe('parseDateInTimezone', () => {
         })
     })
 
-    it('returns invalid Dayjs for unparseable input', () => {
-        const result = parseDateInTimezone('not-a-date', 'UTC')
+    it.each([
+        ['unparseable input', 'not-a-date'],
+        ['a string too long to be a date', `2026-03-08${' '.repeat(100)}`],
+    ])('returns invalid Dayjs for %s', (_, dateStr) => {
+        const result = parseDateInTimezone(dateStr, 'UTC')
         expect(result.isValid()).toBe(false)
     })
 
