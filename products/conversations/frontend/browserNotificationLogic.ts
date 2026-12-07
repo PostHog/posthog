@@ -29,8 +29,6 @@ const getTeamId = (): number | string =>
 
 const getStorageKey = (prefix: string): string => `${prefix}-${getTeamId()}`
 
-// Scoped to the account as well as the project, so that the next account in the same browser profile
-// does not inherit the setting or the unread state.
 const getAccountKey = (prefix: string): string => `${prefix}-${getCurrentUserIdOrNone() ?? 'null'}-${getTeamId()}`
 
 const isNotificationSupported = (): boolean => {
@@ -208,7 +206,6 @@ export const browserNotificationLogic = kea<browserNotificationLogicType>([
         },
         // Every open tab polls on its own. The tab that plays the sound tells the other tabs of the same account
         // and project which unread count it played for, so that they stay silent for the same messages.
-        // The marker lives only in memory, so the unread count never reaches persistent storage.
         openSoundChannel: () => {
             cache.playedSound = null
             if (typeof BroadcastChannel === 'undefined') {
