@@ -83,14 +83,14 @@ def _environment_from_api_host(api_host: str) -> str:
 
 
 def _lane_env_segment(lane: str) -> str:
-    """Normalize a lane name into its env var segment (e.g. "turbo" -> "TURBO")."""
+    """Normalize a lane name into its env var segment (e.g. "team2" -> "TEAM2")."""
     return lane.strip().upper().replace("-", "_")
 
 
 def configured_lanes() -> list[str]:
     """Lane names to schedule, parsed from INGESTION_ACCEPTANCE_TEST_LANES.
 
-    The value is a comma-separated list (e.g. "main,turbo") and is set per
+    The value is a comma-separated list (e.g. "main,team2") and is set per
     environment, so each region schedules only the lanes it declares. Returns an
     empty list when unset, in which case callers fall back to the single
     flat-config schedule (the pre-lane behavior).
