@@ -2,6 +2,7 @@ import os
 import json
 import time
 import subprocess
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -262,25 +263,26 @@ def test_health_check_ignores_unconfirmed_startup_failures(change) -> None:
     raise_startup_failure(json.dumps(payload), "example-sandbox")
 
 
+_REQUIRES_ACTION = AgentStartupFailure(
+    provider="claude", phase="sdk_initialization", reason=None, retryability="requires_action"
+)
+
+
 @pytest.mark.parametrize(
-    ("reason", "provider", "claude_own_subscription", "needs_user_action"),
+    ("failure", "claude_own_subscription", "needs_user_action"),
     [
-        ("sandbox_required_unavailable", "claude", False, True),
-        ("managed_settings_invalid", "claude", True, True),
-        ("managed_settings_invalid", "claude", False, False),
-        ("provider_not_allowed", "claude", False, False),
-        ("credential_unavailable", "claude", True, True),
-        ("credential_unavailable", "codex", True, False),
-        ("cli_version_too_old", "claude", True, False),
+        (replace(_REQUIRES_ACTION, reason="sandbox_required_unavailable"), False, True),
+        (replace(_REQUIRES_ACTION, reason="managed_settings_invalid"), True, True),
+        (replace(_REQUIRES_ACTION, reason="managed_settings_invalid"), False, False),
+        (replace(_REQUIRES_ACTION, reason="provider_not_allowed"), False, False),
+        (replace(_REQUIRES_ACTION, reason="credential_unavailable"), True, True),
+        (replace(_REQUIRES_ACTION, provider="codex", reason="credential_unavailable"), True, False),
+        (replace(_REQUIRES_ACTION, reason="cli_version_too_old"), True, False),
     ],
 )
 def test_startup_failure_needs_user_action(
-    reason: str, provider: str, claude_own_subscription: bool, needs_user_action: bool
+    failure: AgentStartupFailure, claude_own_subscription: bool, needs_user_action: bool
 ) -> None:
-    failure = AgentStartupFailure(
-        provider=provider, phase="sdk_initialization", reason=reason, retryability="requires_action"
-    )
-
     assert startup_failure_needs_user_action(failure, claude_own_subscription=claude_own_subscription) is (
         needs_user_action
     )
