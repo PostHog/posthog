@@ -311,6 +311,7 @@ def _query_issue_rows(team: Team, filter_test_accounts: bool = True) -> list:
                 AND timestamp >= toStartOfDay(now()) - INTERVAL 7 DAY
                 AND timestamp < toStartOfDay(now())
                 AND isNotNull(issue_id)
+                AND issue_status = 'active'
                 AND {filters}
                 GROUP BY issue_id, day
             )

@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 from datetime import timedelta
 from uuid import uuid4
 
@@ -240,14 +241,40 @@ class TestWeeklyDigest(ClickhouseTestMixin, APIBaseTest):
         assert nonzero[0][0] < nonzero[1][0] < nonzero[2][0]
         assert nonzero[1][1] == 100  # day -3 is the max
 
-    def test_get_top_issues_limits_to_5(self):
-        for i in range(7):
+    @parameterized.expand(
+        [
+            ("top", get_top_issues_for_team, 7),
+            ("new", get_new_issues_for_team, 7),
+            ("top_empty", get_top_issues_for_team, 0),
+            ("new_empty", get_new_issues_for_team, 0),
+        ]
+    )
+    def test_issue_lists_limit_to_5_active_issues(
+        self, _name: str, get_issues: Callable[[Team], list[dict]], active_count: int
+    ) -> None:
+        active_ids = set()
+        for i in range(active_count):
             issue = self._create_issue(name=f"Error{i}")
+            active_ids.add(str(issue.id))
             self._create_exception_event(issue_id=issue.id)
+        inactive_ids = []
+        inactive_statuses = [
+            status for status in ErrorTrackingIssue.Status if status != ErrorTrackingIssue.Status.ACTIVE
+        ]
+        for i in range(6):
+            issue = self._create_issue(name=f"InactiveError{i}")
+            for _ in range(2):
+                self._create_exception_event(issue_id=issue.id)
+            ErrorTrackingIssue.objects.filter(id=issue.id).update(status=inactive_statuses[i % len(inactive_statuses)])
+            inactive_ids.append(issue.id)
+        with patch("products.error_tracking.backend.models.time") as mock_time:
+            mock_time.time.return_value = time.time() + 10
+            sync_issues_to_clickhouse(issue_ids=inactive_ids, team_id=self.team.pk)
         flush_persons_and_events()
 
-        result = get_top_issues_for_team(self.team)
-        assert len(result) == 5
+        result = get_issues(self.team)
+        assert len(result) == min(5, active_count)
+        assert all(str(issue["id"]) in active_ids for issue in result)
 
     def test_get_new_issues_for_team(self):
         new_issue = self._create_issue(name="NewBug")
