@@ -86,7 +86,6 @@ class Migration(migrations.Migration):
                 ("run_id", models.UUIDField(db_index=True)),
                 ("created_at", models.DateTimeField(auto_now_add=True)),
                 ("finished_at", models.DateTimeField(null=True)),
-                ("reply", models.TextField(blank=True)),
                 ("target_message_id", models.UUIDField(null=True)),
                 (
                     "topic",
@@ -117,6 +116,7 @@ class Migration(migrations.Migration):
                 ("task_id", models.UUIDField()),
                 ("run_id", models.UUIDField(unique=True)),
                 ("finished", models.BooleanField(default=False)),
+                ("cancel_requested_at", models.DateTimeField(null=True)),
                 ("request_id", models.UUIDField(null=True)),
                 ("notified", models.BooleanField(db_default=False, default=False)),
                 (
@@ -192,6 +192,7 @@ class Migration(migrations.Migration):
                 ),
                 ("command_id", models.UUIDField()),
                 ("revision", models.PositiveBigIntegerField()),
+                ("fingerprint", models.CharField(max_length=64, null=True)),
                 (
                     "topic",
                     models.ForeignKey(
