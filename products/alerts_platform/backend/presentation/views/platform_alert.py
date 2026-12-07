@@ -834,7 +834,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
             raise ValidationError({"source_kind": "The source kind of an alert cannot change."})
         # The schedule is written apart from the settings, so it is not part of the edit.
         check_interval_minutes = fields.pop("check_interval_minutes", None)
-        self._check_grouping_flag(fields.get("grouping"), current.grouping)
+        self._check_grouping_flag(SourceKind(current.source_kind), fields.get("grouping"), current.grouping)
 
         try:
             updated = platform_api.update_configuration(
@@ -882,7 +882,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         serializer.is_valid(raise_exception=True)
         fields = dict(serializer.validated_data)
         fields.pop("source_kind")
-        self._check_grouping_flag(fields["grouping"])
+        self._check_grouping_flag(SourceKind(source_kind), fields["grouping"])
         try:
             created = platform_api.create_configuration(
                 team_id=self._canonical_team_id(),
@@ -907,9 +907,15 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         if not self._flag_enabled(spec.rollout_flag):
             raise self._flag_required(source_kind.value)
 
-    def _check_grouping_flag(self, grouping: Grouping | None, stored: Grouping | None = None) -> None:
+    def _check_grouping_flag(
+        self, source_kind: SourceKind, grouping: Grouping | None, stored: Grouping | None = None
+    ) -> None:
         # An alert already in the mode stays editable after the flag turns off for its project.
         if grouping is None or not grouping.carries_all_labels or (stored is not None and stored.carries_all_labels):
+            return
+        # A source that never takes the mode gets the write path's 400, not a wait for a rollout.
+        spec = editable_source_configs().get(source_kind)
+        if spec is None or grouping.mode not in spec.grouping_modes:
             return
         if not platform_flag_enabled(self.request, self.canonical_team, GROUP_BY_ALL_LABELS_FLAG):
             raise PermissionDenied(

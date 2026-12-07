@@ -112,5 +112,5 @@ METRICS_ALERT_CONFIG: Final = SourceConfigSpec(
     # Prometheus fires at the first evaluation a full `for:` after the first breach, so a `for:` of a day
     # at one-minute checks needs a day of checks plus the one that starts it.
     max_evaluation_periods=1441,
-    grouping_modes=frozenset(GroupingMode),
+    grouping_modes=frozenset({GroupingMode.SINGLE, GroupingMode.BY_RESULT_LABELS, GroupingMode.BY_ALL_RESULT_LABELS}),
 )
