@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 from django.core.cache import cache, caches
 from django.core.management import call_command
 from django.db import connection, transaction
+from django.test import SimpleTestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
@@ -39,7 +40,7 @@ from posthog.rate_limit import (
 from products.aeo.backend import brand, catalog, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
-from products.aeo.backend.engines import top_domains
+from products.aeo.backend.engines import DATAFORSEO_NOTICE, top_domains
 from products.aeo.backend.facade import api as facade_api
 from products.aeo.backend.facade.api import (
     RECOMPUTE_DEBOUNCE_SECONDS,
@@ -49,7 +50,7 @@ from products.aeo.backend.facade.api import (
     get_prompt_set_overview,
     refresh_stored_results,
 )
-from products.aeo.backend.facade.contracts import BrandedSegment
+from products.aeo.backend.facade.contracts import BrandedSegment, BrandSentimentExample
 from products.aeo.backend.models import (
     AEOBrand,
     AEOCheckBrand,
@@ -59,6 +60,7 @@ from products.aeo.backend.models import (
     AEOPromptVersion,
     AEORun,
 )
+from products.aeo.backend.presentation.views import AEOBrandSentimentExampleSerializer
 from products.aeo.backend.stored_results import bump_data_version, bump_data_version_on_commit, stored_result
 from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.test.factories import create_citation_check, create_own_brand, store_what_the_runner_stores
@@ -836,6 +838,20 @@ class TestAEOPromptAPI(APIBaseTest):
         assert (one.json()["answer_text"], one.json()["answer_truncated"]) == (long_answer, True)
         assert under_another_prompt.status_code == status.HTTP_404_NOT_FOUND
 
+    def test_a_check_from_a_dataforseo_engine_carries_its_provider_notice(self) -> None:
+        prompt_id = self._import_prompts([{"prompt": "best replay tool?"}])["best replay tool?"]
+        dataforseo_id = self._record_check(prompt_id, "chatgpt-app", minutes_ago=10, answer_text="Example replays.")
+        self._record_check(prompt_id, "claude-web-search", minutes_ago=20, answer_text="Rival replays.")
+
+        listed = self.client.get(f"{self.url}{prompt_id}/checks/").json()["results"]
+        one = self.client.get(f"{self.url}{prompt_id}/checks/{dataforseo_id}/").json()
+
+        assert [(row["engine"], row["notice"]) for row in listed] == [
+            ("chatgpt-app", DATAFORSEO_NOTICE),
+            ("claude-web-search", None),
+        ]
+        assert one["notice"] == DATAFORSEO_NOTICE
+
     @parameterized.expand([("default", "", 20), ("capped", "?limit=1000", 100)])
     def test_checks_page_size_is_bounded(self, _name: str, query: str, expected: int) -> None:
         prompt_id = self._import_one_prompt()
@@ -1060,9 +1076,12 @@ class TestAEOPromptAPI(APIBaseTest):
 
     def test_engine_settings_start_from_defaults_and_drive_the_run_schedule(self) -> None:
         engines_url = f"/api/projects/{self.team.id}/aeo_engines/"
-        with patch(
-            "products.aeo.backend.engines.resolve_ai_gateway_config",
-            return_value=SimpleNamespace(url="https://gw.test/v1", api_key="k"),
+        with (
+            patch(
+                "products.aeo.backend.engines.resolve_ai_gateway_config",
+                return_value=SimpleNamespace(url="https://gw.test/v1", api_key="k"),
+            ),
+            patch("products.aeo.backend.engine_settings.feature_enabled_or_false", return_value=True),
         ):
             listed = self.client.get(engines_url).json()
             updated = self.client.patch(
@@ -1072,6 +1091,9 @@ class TestAEOPromptAPI(APIBaseTest):
             schedule = engine_schedule(self.team.id)
 
         defaults = {row["engine"]: (row["mode"], row["enabled"], row["frequency"]) for row in listed}
+        notices = {row["engine"]: row["notice"] for row in listed}
+        assert notices["chatgpt-app"] == notices["perplexity-api"] == DATAFORSEO_NOTICE
+        assert notices["claude-web-search"] is None and notices["gemini-no-search"] is None
         assert defaults["claude-web-search"] == ("web_search", True, "daily")
         assert defaults["openai-no-search"] == ("no_search", False, "daily")
         assert updated.status_code == status.HTTP_200_OK, updated.json()
@@ -3572,3 +3594,13 @@ class TestAEOKeywordAPI(APIBaseTest):
     def test_suggestion_get_returns_404_for_an_unknown_job(self) -> None:
         response = self.client.get(f"{self.url}suggest/{uuid.uuid4()}/")
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+class TestBrandSentimentExampleSerializer(SimpleTestCase):
+    @parameterized.expand([("chatgpt-app", DATAFORSEO_NOTICE), ("claude-web-search", None)])
+    def test_a_brand_sentiment_sentence_carries_its_engines_provider_notice(
+        self, engine: str, notice: str | None
+    ) -> None:
+        example = BrandSentimentExample(sentence="Acme is great.", sentiment="positive", engine=engine, prompt_id="p1")
+
+        assert AEOBrandSentimentExampleSerializer(example).data["notice"] == notice
