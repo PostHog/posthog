@@ -344,7 +344,7 @@ def _with_decision(
         return threshold_decision(settings, request.query, _as_result(request.live_days, values))
 
     try:
-        live = decided(tuple(request.live_values))
+        live = decided(request.live_values)
         if live.compared_dates & _split_without_stored_value(request, precomputed.values, as_served):
             return replace(comparison, live_breached=live.breached, decision_unknown="split_bucket")
         decision_changed = any(
@@ -381,11 +381,7 @@ def _as_served_candidates(
         stored.get(bucket, value) if bucket == as_served.split_bucket else value
         for bucket, value in zip(buckets, split_from_events)
     )
-    return [
-        values
-        for values in dict.fromkeys((split_from_events, split_from_stored))
-        if values != tuple(request.live_values)
-    ]
+    return [values for values in dict.fromkeys((split_from_events, split_from_stored)) if values != request.live_values]
 
 
 def _as_result(days: tuple[str, ...], values: tuple[float, ...]) -> InsightResult:
