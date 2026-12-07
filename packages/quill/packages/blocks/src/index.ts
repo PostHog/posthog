@@ -15,7 +15,6 @@ export {
     PageHeaderTabs,
     PageHeaderTitle,
     PageHeaderTitleRow,
-    PageHeaderValues,
     type PageHeaderActionProps,
     type PageHeaderTabActionsProps,
     type PageHeaderTabsProps,

@@ -6,7 +6,7 @@ A block is an opinionated shape that every product surface shares, such as a pag
 
 ## Exports
 
-- `PageHeader`, `PageHeaderTitleRow`, `PageHeaderTitle`, `PageHeaderMenus`, `PageHeaderActions`, `PageHeaderDescription`, `PageHeaderTabRow`, `PageHeaderTabs`, `PageHeaderValues`, `PageHeaderTabActions`, `PageHeaderAction` — the header at the top of a page
+- `PageHeader`, `PageHeaderTitleRow`, `PageHeaderTitle`, `PageHeaderMenus`, `PageHeaderActions`, `PageHeaderDescription`, `PageHeaderTabRow`, `PageHeaderTabs`, `PageHeaderTabActions`, `PageHeaderAction` — the header at the top of a page
 
 ## PageHeader
 
@@ -58,7 +58,6 @@ A block is an opinionated shape that every product surface shares, such as a pag
       <TabsTrigger value="overview">Overview</TabsTrigger>
       <TabsTrigger value="alerts">Alerts</TabsTrigger>
     </PageHeaderTabs>
-    <PageHeaderValues>{/* a date range, a toggle */}</PageHeaderValues>
     <PageHeaderTabActions>
       <PageHeaderAction label="Refresh" icon={<RefreshCwIcon />} onClick={refresh} />
     </PageHeaderTabActions>
@@ -69,7 +68,7 @@ A block is an opinionated shape that every product surface shares, such as a pag
 Rules:
 
 - Use the parts in this order, and leave out any the page does not need. A page with no tabs has no `PageHeaderTabRow`, and a page with no description has no `PageHeaderDescription`.
-- The title row is 42px, or 68px with a description. The tab row is 38px. The header draws borders between its rows and under itself, and one divider between `PageHeaderValues` and `PageHeaderTabActions`. Add no other borders or separators.
+- The title row is 42px, or 68px with a description. The tab row is 38px. The header draws borders between its rows and under itself. Add no other borders or separators.
 - Controls in a row share one height, whatever size they were given: 28px in the title row and 24px in the tab row. An icon-only button stays square.
 - Put the primary action last in `PageHeaderActions`, and at most one.
 - The header folds by its own width, not the viewport's, so it folds the same way beside a side panel:

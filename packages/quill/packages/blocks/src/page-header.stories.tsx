@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react'
-import { CalendarIcon, ChevronsUpDownIcon, LayoutDashboardIcon, PlusIcon, RefreshCwIcon } from 'lucide-react'
+import { ChevronsUpDownIcon, LayoutDashboardIcon, PlusIcon, RefreshCwIcon } from 'lucide-react'
 import { useState } from 'react'
 
 import {
@@ -34,7 +34,6 @@ import {
     PageHeaderTabs,
     PageHeaderTitle,
     PageHeaderTitleRow,
-    PageHeaderValues,
 } from './page-header'
 
 const meta: Meta<typeof PageHeader> = {
@@ -139,12 +138,6 @@ function DashboardHeader({ className }: { className?: string }): React.ReactElem
                     <TabsTrigger value="subscriptions">Subscriptions</TabsTrigger>
                     <TabsTrigger value="history">History</TabsTrigger>
                 </PageHeaderTabs>
-                <PageHeaderValues>
-                    <Button variant="outline">
-                        <CalendarIcon />
-                        Last 7 days
-                    </Button>
-                </PageHeaderValues>
                 <PageHeaderTabActions>
                     <PageHeaderAction label="Refresh" icon={<RefreshCwIcon />} />
                     <PageHeaderAction label="Add insight" icon={<PlusIcon />} />
@@ -165,7 +158,7 @@ const ANATOMY = [
     "[&_[data-slot=page-header-title-row]]:after:content-['TitleRow'] [&_[data-slot=page-header-title]]:after:content-['Title'] [&_[data-slot=page-header-menus]]:after:content-['Menus'] [&_[data-slot=page-header-actions]]:after:content-['Actions']",
     '[&_[data-slot=page-header-title-row]]:after:start-auto! [&_[data-slot=page-header-title-row]]:after:end-1',
     '[&_:is([data-slot=page-header-description],[data-slot=page-header-tab-row])]:after:start-auto! [&_:is([data-slot=page-header-description],[data-slot=page-header-tab-row])]:after:end-1 [&_:is([data-slot=page-header-description],[data-slot=page-header-tab-row])]:after:top-auto! [&_:is([data-slot=page-header-description],[data-slot=page-header-tab-row])]:after:-bottom-2',
-    "[&_[data-slot=page-header-description]]:after:content-['Description'] [&_[data-slot=page-header-tab-row]]:after:content-['TabRow'] [&_[data-slot=page-header-tabs]]:after:content-['Tabs'] [&_[data-slot=page-header-values]]:after:content-['Values'] [&_[data-slot=page-header-tab-actions]]:after:content-['TabActions']",
+    "[&_[data-slot=page-header-description]]:after:content-['Description'] [&_[data-slot=page-header-tab-row]]:after:content-['TabRow'] [&_[data-slot=page-header-tabs]]:after:content-['Tabs'] [&_[data-slot=page-header-tab-actions]]:after:content-['TabActions']",
 ].join(' ')
 
 /** The parts, each outlined and named. Every part is a `PageHeader` export with that name after the prefix. */
@@ -185,11 +178,12 @@ export const Folds: Story = {
     render: () => (
         <div className="flex flex-col gap-6 p-4">
             {[
-                { width: 720, className: 'w-180' },
-                { width: 480, className: 'w-120' },
-            ].map(({ width, className }) => (
-                <div key={width} className="flex flex-col gap-1">
-                    <span className="text-xs text-muted-foreground">{width}px</span>
+                { label: 'Full width', className: 'w-full' },
+                { label: '720px', className: 'w-180' },
+                { label: '480px', className: 'w-120' },
+            ].map(({ label, className }) => (
+                <div key={label} className="flex flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">{label}</span>
                     <div className={`rounded-md border ${className}`}>
                         <DashboardHeader className="border-b-0" />
                     </div>

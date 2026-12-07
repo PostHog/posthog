@@ -147,20 +147,6 @@ export const PageHeaderTabs = React.forwardRef<HTMLDivElement, PageHeaderTabsPro
     )
 })
 
-export const PageHeaderValues = React.forwardRef<HTMLDivElement, React.ComponentProps<'div'>>(function PageHeaderValues(
-    { className, ...props },
-    ref
-) {
-    return (
-        <div
-            ref={ref}
-            data-slot="page-header-values"
-            className={cn('flex shrink-0 items-center gap-1', TAB_ROW_CONTROLS, className)}
-            {...props}
-        />
-    )
-})
-
 const TabActionsMenuContext = React.createContext(false)
 
 export interface PageHeaderTabActionsProps extends React.ComponentProps<'div'> {
@@ -176,12 +162,7 @@ export const PageHeaderTabActions = React.forwardRef<HTMLDivElement, PageHeaderT
             <div
                 ref={ref}
                 data-slot="page-header-tab-actions"
-                className={cn(
-                    'flex shrink-0 items-center gap-1',
-                    TAB_ROW_CONTROLS,
-                    "[[data-slot=page-header-values]~&]:before:me-1 [[data-slot=page-header-values]~&]:before:h-4 [[data-slot=page-header-values]~&]:before:w-px [[data-slot=page-header-values]~&]:before:bg-border [[data-slot=page-header-values]~&]:before:content-['']",
-                    className
-                )}
+                className={cn('flex shrink-0 items-center gap-1', TAB_ROW_CONTROLS, className)}
                 {...props}
             >
                 <div className="flex items-center gap-1 @max-[36rem]/page-header:hidden">{children}</div>
