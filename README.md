@@ -183,3 +183,7 @@ You might also make a great addition to our team. We're growing fast [and would 
 ---
 
 If you're looking for easter eggs or abandoned ideas, please check the [trash](https://posthog.com/trash).
+
+## Related MCP server
+
+- [US Treasury Fiscal Data MCP](https://mcpstamp.com/free-servers/us-treasury-fiscal-data-mcp/) lets AI agents fetch federal debt, interest rates, and Treasury exchange rates with zero API keys.
