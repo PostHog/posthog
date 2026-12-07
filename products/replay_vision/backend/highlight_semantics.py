@@ -3,8 +3,8 @@
 Every ranked row gets a group, not only issues, so a viewer who counts different anchors as issues finds those rows
 already grouped.
 
-The embedding consumer assigns one observation per message, and the semantics backfill assigns a scanner's rows in
-chunks, both through `assign_semantics_batch`. It locks the scanner's semantic centre for the whole chunk, so two
+The embedding consumer assigns each polled batch's observations scanner by scanner, and the semantics backfill assigns a
+scanner's rows in chunks, both through `assign_semantics_batch`. It locks the scanner's semantic centre for the whole chunk, so two
 writers never race on its clusters, and writes both ids to each observation's rank row in the same transaction, so a
 redelivered message finds them already there.
 """
@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.db import transaction
+from django.db.models import F
 
 import numpy as np
 
@@ -24,7 +25,6 @@ from products.replay_vision.backend.core.scanners.stored_config import parse_sca
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
 from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
 from products.replay_vision.backend.highlight_themes import ThemeAssignment, ThemeBatch, belongs_in_theme
-from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import PromptValence, ScannerType
 from products.replay_vision.backend.models.replay_scanner_semantics import (
     ReplayScannerFeedGroup,
@@ -96,7 +96,8 @@ def assign_semantics_batch(
         return {}
     assigned: dict[str, SemanticAssignment] = {}
     try:
-        with transaction.atomic():
+        # A caller's transaction already rolls back as a whole, so a savepoint here would only add round trips.
+        with transaction.atomic(savepoint=False):
             center, _ = (
                 ReplayScannerSemanticCenter.objects.for_team(team_id)
                 .select_for_update()
@@ -106,20 +107,22 @@ def assign_semantics_batch(
                 )
             )
             rows = {
-                row["id"]: row
-                for row in ReplayObservation.objects.filter(team_id=team_id, id__in=ids).values(
-                    "id", "scanner_result", "scanner_snapshot"
+                row["observation_id"]: row
+                for row in ungrouped.filter(observation__team_id=team_id).values(
+                    "observation_id",
+                    "category",
+                    scanner_result=F("observation__scanner_result"),
+                    scanner_snapshot=F("observation__scanner_snapshot"),
                 )
             }
-            ranks = dict(ungrouped.values_list("observation_id", "category"))
             center_sum = unpack(center.vector_sum).copy()
             member_count = center.member_count
             group_writes = ClusterWrites(ReplayScannerFeedGroup, team_id, scanner_id)
             themes: ThemeBatch | None = None
             for item, key in zip(items, keys):
-                row = rows.get(key) if key else None
                 # Only a ranked row without a group yet takes one, so a redelivered message changes nothing.
-                category = CATEGORY_NAMES.get(ranks.get(key, 0)) if key else None
+                row = rows.get(key) if key else None
+                category = CATEGORY_NAMES.get(row["category"]) if row else None
                 if row is None or category is None:
                     continue
                 v = semantic_vector(item.vector)

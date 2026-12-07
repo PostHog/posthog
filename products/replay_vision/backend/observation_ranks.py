@@ -5,7 +5,9 @@ them the same way.
 """
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from itertools import batched
 from typing import Any
 
@@ -22,6 +24,8 @@ _WRITE_CHUNK = 500
 CATEGORY_CODES: dict[str, int] = {category.name.lower(): category.value for category in RankCategory}
 CATEGORY_NAMES: dict[int, str] = {code: name for name, code in CATEGORY_CODES.items()}
 
+_coalesced_changes: ContextVar[set[int] | None] = ContextVar("coalesced_feed_changes", default=None)
+
 
 # A snapshot that names an experiment as anything but a plain integer gets -1, which matches no experiment, so the row
 # stays hidden from every viewer rather than readable by all.
@@ -35,7 +39,7 @@ def _experiment_sql() -> str:
     nobody.
 
     `experiment_id` is written once, when the rank row is inserted: `record_ranks` leaves it out of
-    its ON CONFLICT update and `_has_current_rank` skips an observation that already has a row. A
+    its ON CONFLICT update and the rank consumer skips an observation that already has a row. A
     row computed without a store keeps its wrong value, so this has to be right before the first
     observation of a scanner using that store is ranked.
     """
@@ -71,13 +75,13 @@ class NewRank:
     category: str
 
 
-def record_ranks(team_id: int, anchor_version: int, ranks: Mapping[str, NewRank]) -> int:
+def record_ranks(team_id: int, anchor_version: int, ranks: Mapping[str, NewRank]) -> set[uuid.UUID]:
     """Write a rank row for each ranked observation, in the caller's transaction. An observation that already has one
     under `anchor_version` keeps it, so a redelivered message changes nothing, and one ranked under other anchors is
     ranked afresh. Its feed group and search theme stay, because the scanner centre and both clusters already count its
-    vector and nothing takes that contribution back. Returns how many rows it wrote."""
+    vector and nothing takes that contribution back. Returns the observations it wrote a row for."""
     row_team_id = resolve_effective_team_id(team_id)
-    inserted = 0
+    written: set[uuid.UUID] = set()
     for chunk in batched(ranks.items(), _WRITE_CHUNK, strict=False):
         params: list[Any] = []
         for observation_id, rank in chunk:
@@ -98,13 +102,14 @@ def record_ranks(team_id: int, anchor_version: int, ranks: Mapping[str, NewRank]
                     category = EXCLUDED.category,
                     ranked_at = now()
                 WHERE replay_vision_replayobservationrank.anchor_version <> EXCLUDED.anchor_version
+                RETURNING observation_id
                 """,
                 [row_team_id, anchor_version, *params, team_id],
             )
-            inserted += cursor.rowcount
-    if inserted:
+            written.update(row[0] for row in cursor.fetchall())
+    if written:
         mark_changed(team_id)
-    return inserted
+    return written
 
 
 def set_rank_clusters(team_id: int, clusters: Mapping[str, tuple[uuid.UUID, uuid.UUID | None]]) -> None:
@@ -135,6 +140,9 @@ def set_rank_clusters(team_id: int, clusters: Mapping[str, tuple[uuid.UUID, uuid
 def mark_changed(team_id: int) -> None:
     """Ask for a rebuild of the team's highlight feed, in the caller's transaction. Every ask counts, so one that lands
     while a build ranks is still due after it; a build never holds the state row while it ranks."""
+    if (coalesced := _coalesced_changes.get()) is not None:
+        coalesced.add(team_id)
+        return
     with connection.cursor() as cursor:
         cursor.execute(
             """
@@ -144,3 +152,17 @@ def mark_changed(team_id: int) -> None:
             """,
             [resolve_effective_team_id(team_id)],
         )
+
+
+@contextmanager
+def one_feed_change_per_team() -> Iterator[None]:
+    """Send the rebuild asks made inside the block as one per team when it ends, so a transaction that writes many
+    ranks updates each team's state row once, and holds its lock only from then until the commit."""
+    teams: set[int] = set()
+    token = _coalesced_changes.set(teams)
+    try:
+        yield
+    finally:
+        _coalesced_changes.reset(token)
+    for team_id in teams:
+        mark_changed(team_id)
