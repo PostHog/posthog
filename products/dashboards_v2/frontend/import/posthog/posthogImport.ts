@@ -59,10 +59,10 @@ const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
     Metric: { type: 'metric' },
     ActionsTable: { type: 'table' },
     ActionsPie: { type: 'pie' },
-    ActionsDonut: { type: 'pie' },
+    ActionsDonut: { type: 'donut' },
     ActionsProportionBar: { type: 'proportion' },
     TwoDimensionalHeatmap: { type: 'heatmap' },
-    CalendarHeatmap: { type: 'heatmap' },
+    CalendarHeatmap: { type: 'calendar-heatmap' },
     BoxPlot: { type: 'box-plot' },
     SlopeGraph: { type: 'slope' },
     ScatterPlot: { type: 'scatter' },
@@ -71,7 +71,6 @@ const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
 // The query batch endpoint has no frames for a trends query drawn these ways, so the chart could only show an error.
 const UNFRAMED_TRENDS_DISPLAYS: Record<string, string> = {
     TwoDimensionalHeatmap: 'heatmaps of trends',
-    CalendarHeatmap: 'calendar heatmaps',
     BoxPlot: 'box plots of trends',
     SlopeGraph: 'slope graphs of trends',
     ScatterPlot: 'scatter plots of trends',
