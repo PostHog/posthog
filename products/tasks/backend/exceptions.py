@@ -280,7 +280,7 @@ class SandboxCleanupError(ProcessTaskTransientError):
 
 
 class SandboxCreationAttemptTimedOutError(ProcessTaskTransientError, NonReportableError):
-    def __init__(self, context: dict[str, Any]) -> None:
+    def __init__(self, context: dict[str, str]) -> None:
         ProcessTaskError.__init__(
             self, "Sandbox creation finished after its attempt timed out", context, None, capture=False
         )
