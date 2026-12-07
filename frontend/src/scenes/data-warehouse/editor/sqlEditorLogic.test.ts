@@ -581,7 +581,18 @@ describe('sqlEditorLogic', () => {
             }
         )
 
-        it('marks a view reopened with unsaved changes until they are discarded', async () => {
+        it.each([
+            ['discarded', (): void => logic.actions.discardChanges()],
+            [
+                'saved',
+                (): void =>
+                    logic.actions.updateViewSuccess({
+                        id: MOCK_VIEW.id,
+                        query: { kind: NodeKind.HogQLQuery, query: 'SELECT unfinished' },
+                        types: [],
+                    }),
+            ],
+        ])('marks a view reopened with unsaved changes until they are %s', async (_, endChanges) => {
             const openView = async (): Promise<void> => {
                 await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
                     .toDispatchActions(['createTab', 'setQueryInput'])
@@ -598,7 +609,9 @@ describe('sqlEditorLogic', () => {
             await openView()
             expect(logic.values.showsUnsavedViewChangesNotice).toBe(true)
 
-            logic.actions.discardChanges()
+            endChanges()
+            await expectLogic(logic).toFinishAllListeners()
+            logic.actions.setQueryInput('SELECT new_edit')
             expect(logic.values.showsUnsavedViewChangesNotice).toBe(false)
         })
 

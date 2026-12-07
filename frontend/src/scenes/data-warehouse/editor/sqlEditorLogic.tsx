@@ -2042,6 +2042,8 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 setViewOpenedWithChanges: (_, { viewId }) => viewId,
                 dismissUnsavedViewChangesNotice: () => null,
                 reviewEditorChanges: () => null,
+                discardChanges: () => null,
+                updateViewSuccess: (state, { view }) => (state === view.id ? null : state),
             },
         ],
         // if a view edit starts, store the historyId in the state
