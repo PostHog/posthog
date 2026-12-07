@@ -140,10 +140,16 @@ def forecast_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def windows_from(start: date, end: date) -> Iterator[tuple[date, date]]:
+@frozen
+class DateWindow:
+    start: date
+    end: date
+
+
+def windows_from(start: date, end: date) -> Iterator[DateWindow]:
     while start <= end:
         window_end = min(start + timedelta(days=WINDOW_DAYS - 1), end)
-        yield start, window_end
+        yield DateWindow(start=start, end=window_end)
         start = window_end + timedelta(days=1)
 
 
@@ -165,7 +171,8 @@ def _timeseries_items(
         start = date.fromisoformat(resume.window_start)
         cursor = resume.cursor
 
-    for window_start, window_end in windows_from(start, end):
+    for window in windows_from(start, end):
+        window_start, window_end = window.start, window.end
         while True:
             params: dict[str, Any] = {
                 "interval": "day",
