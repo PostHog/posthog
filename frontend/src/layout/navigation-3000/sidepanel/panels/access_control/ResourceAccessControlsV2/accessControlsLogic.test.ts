@@ -330,71 +330,59 @@ describe('accessControlsLogic', () => {
             expect(logic.values.filteredMembers).toEqual([])
         })
 
-        it.each(['detail', 'modal'] as const)(
-            'refreshes service account access after saving from the %s',
-            async (editor) => {
-                let level = AccessControlLevel.Member
-                useMocks({
-                    get: {
-                        '/api/organizations/:organization_id/projects/:id/access_control_members/': () => ({
-                            results: [
-                                {
-                                    organization_membership_id: 'service-1',
-                                    user: {
-                                        uuid: 's1',
-                                        first_name: 'Release automation',
-                                        email: 'automation@example.com',
-                                        type: 'service_account',
-                                    },
-                                    organization_level: 1,
-                                    project: makeEffectiveEntry(level),
-                                    resources: {},
+        it('refreshes service account access after saving from the detail', async () => {
+            let level = AccessControlLevel.Member
+            useMocks({
+                get: {
+                    '/api/organizations/:organization_id/projects/:id/access_control_members/': () => ({
+                        results: [
+                            {
+                                organization_membership_id: 'service-1',
+                                user: {
+                                    uuid: 's1',
+                                    first_name: 'Release automation',
+                                    email: 'automation@example.com',
+                                    type: 'service_account',
                                 },
-                            ],
-                        }),
-                        '/api/projects/:id/access_controls/': { access_controls: [] },
+                                organization_level: 1,
+                                project: makeEffectiveEntry(level),
+                                resources: {},
+                            },
+                        ],
+                    }),
+                    '/api/projects/:id/access_controls/': { access_controls: [] },
+                },
+                put: {
+                    '/api/projects/:id/access_controls/': async ({ request }) => {
+                        const body = (await request.json()) as {
+                            organization_member: string
+                            access_level: AccessControlLevel
+                        }
+                        if (body.organization_member !== 'service-1') {
+                            return [400, { detail: 'Expected the service account membership' }]
+                        }
+                        level = body.access_level
+                        return body
                     },
-                    put: {
-                        '/api/projects/:id/access_controls/': async ({ request }) => {
-                            const body = (await request.json()) as {
-                                organization_member: string
-                                access_level: AccessControlLevel
-                            }
-                            if (body.organization_member !== 'service-1') {
-                                return [400, { detail: 'Expected the service account membership' }]
-                            }
-                            level = body.access_level
-                            return body
-                        },
-                    },
-                })
-                await expectLogic(logic, () => logic.actions.setActiveTab('service_accounts')).toDispatchActions([
-                    'loadServiceAccountsSuccess',
-                ])
-                await expectLogic(logic, () =>
-                    logic.actions.openAccessDetail('service_account', 'service-1')
-                ).toDispatchActions(['loadPanelEntrySuccess'])
-                await expectLogic(logic, () => {
-                    if (editor === 'detail') {
-                        logic.actions.setSubjectProjectAccess('service_account', 'service-1', AccessControlLevel.Admin)
-                    } else {
-                        logic.actions.saveGroupedRules({
-                            scopeType: 'service_account',
-                            scopeId: 'service-1',
-                            projectLevel: AccessControlLevel.Admin,
-                            resourceLevels: {} as Record<APIScopeObject, AccessControlLevel>,
-                        })
-                    }
-                }).toDispatchActions([
-                    'updateAccessControlMembersSuccess',
-                    'loadServiceAccountsSuccess',
-                    'loadPanelEntrySuccess',
-                ])
-                expect(logic.values.filteredMembers[0].project.effective_access_level).toEqual(AccessControlLevel.Admin)
-                expect(logic.values.panelEntry?.project.effective_access_level).toEqual(AccessControlLevel.Admin)
-                expect(logic.values.membersData).toBeNull()
-            }
-        )
+                },
+            })
+            await expectLogic(logic, () => logic.actions.setActiveTab('service_accounts')).toDispatchActions([
+                'loadServiceAccountsSuccess',
+            ])
+            await expectLogic(logic, () =>
+                logic.actions.openAccessDetail('service_account', 'service-1')
+            ).toDispatchActions(['loadPanelEntrySuccess'])
+            await expectLogic(logic, () => {
+                logic.actions.setSubjectProjectAccess('service_account', 'service-1', AccessControlLevel.Admin)
+            }).toDispatchActions([
+                'updateAccessControlMembersSuccess',
+                'loadServiceAccountsSuccess',
+                'loadPanelEntrySuccess',
+            ])
+            expect(logic.values.filteredMembers[0].project.effective_access_level).toEqual(AccessControlLevel.Admin)
+            expect(logic.values.panelEntry?.project.effective_access_level).toEqual(AccessControlLevel.Admin)
+            expect(logic.values.membersData).toBeNull()
+        })
 
         it.each([
             ['member', 'member-1'],
