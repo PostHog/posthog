@@ -60,7 +60,7 @@ facade-leaves-team-scope = "edge.chain startswith '.objects.unscoped()' or edge.
 [fields]
 package   = { type = "id", required_on = ["**"] }
 tier      = { type = "enum", values = ["core", "product", "leaf", "tool"], required_on = ["**"] }
-role      = { type = "enum", values = ["foundation", "feature"], required_on = ["products/*/**"] }
+role      = { type = "enum", values = ["foundation", "feature", "top"], required_on = ["products/*/**"] }
 zone      = { type = "zone" }
 owners    = { type = "set" }
 stage     = { type = "enum", values = ["proto-product"] }
@@ -116,8 +116,14 @@ set   = { package = "{product}", tier = "product", role = "feature" }
 
 # Foundation products others build on. They never depend on feature products.
 [[assign]]
-match    = ["products/access_control/**", "products/notifications/**", "products/event_definitions/**", "products/highlights/**", "products/board_specs/**"]
+match    = ["products/access_control/**", "products/notifications/**", "products/event_definitions/**", "products/highlights/**", "products/board_specs/**", "products/warehouse_destinations/**"]
 set      = { role = "foundation" }
+override = true
+
+# Top products sit above every other package: nothing imports them (top-direction).
+[[assign]]
+match    = ["products/billing_alerts/**", "products/cross_project_dashboards/**"]
+set      = { role = "top" }
 override = true
 
 # Product code that still lives outside products/ keeps its product id.
@@ -1234,6 +1240,30 @@ contexts   = { exclude = ["test", "type_only"] }
 on_unresolved = "incomplete"
 identity   = "package-pair"
 growth_key = ["src.package", "dst.package"]
+
+# A top product is an entry point: core reaches it only through what it declares (routes,
+# registries, Temporal), which core loads by name, so those are no import edges into it. Django
+# settings name its AppConfig as a string for the same reason, so that path is allowed. Every other
+# edge into it blocks, from any package and in any context but migrations: tests and type-only
+# imports included, relations included, and a model it hands to a core registry (`registered`)
+# too. A product gets the role only once no resolved edge reaches in, so the ledger holds no resolved
+# row. It holds the edges Hoglint cannot resolve, which may name a top product: they are debt, and a
+# new one blocks, as facade-bypass and get-model already block it.
+[rules.top-direction]
+primitive     = "edge"
+doc           = "No product or core code imports a top product, tests and type-only imports included. A top product reaches the rest through the declarations core loads (routes, registries, Temporal)."
+why           = "No product or core code imports a top product. Reach it through a declaration (route, registry, Temporal) or HTTP, or move the reusable part below it."
+ways          = [
+  { safety = "care", text = "Reach the top product through a declaration that core loads (a route, a registry or a Temporal declaration) or through HTTP." },
+  { safety = "care", text = "Move the part that other code needs out of the top product, into a product below it." },
+  { safety = "person", text = "If the product should not be top, stop and tell the person. Roles are policy." },
+]
+kinds         = ["import", "reference", "dotted-path", "model-label", "relation"]
+select        = "crosses-package and dst.role == 'top' and not (edge.kind == 'dotted-path' and 'test' in edge.context and edge.role != 'patch-target') and not (src.settings == true and edge.kind == 'dotted-path')"
+contexts      = { exclude = ["migration"] }
+on_unresolved = "finding"
+identity      = ["dst.symbol", "src.module", "edge.kind"]
+growth_key    = ["dst.symbol", "src.module", "edge.kind"]
 
 [rules.infrastructure-direction]
 primitive  = "edge"
