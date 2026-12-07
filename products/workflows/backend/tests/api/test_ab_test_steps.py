@@ -359,6 +359,17 @@ class TestABTestSteps(APIBaseTest):
             }
         ]
         assert [event.get("ab_tests_enabled") for event in properties_of(events, "hog_flow_activated")] == [True]
+        assert all("step_id" not in event for event in properties_of(events, "workflow ab test started"))
+
+    def test_a_failed_started_capture_does_not_fail_the_publish(self):
+        with (
+            patch("products.workflows.backend.services.ab_tests.report_user_or_team_action", side_effect=RuntimeError),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            flow_id, response = self._publish(_graph())
+
+        assert response.status_code == 200, response.json()
+        assert HogFlow.objects.get(id=flow_id).actions[1]["config"]["experiment_id"]
 
     @parameterized.expand(
         [

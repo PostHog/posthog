@@ -220,8 +220,8 @@ def _autoship(
             team=flow.team,
             organization=flow.team.organization,
         )
-    except Exception as error:
-        capture_exception(error)
+    except Exception:
+        logger.exception("workflow_ab_test_shipped_report_failed", team_id=flow.team_id, experiment_id=experiment_id)
     return ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant, holdout=holdout, refused=refused)
 
 
