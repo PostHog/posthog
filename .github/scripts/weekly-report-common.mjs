@@ -118,18 +118,15 @@ export function resolveOwners(items, toRepoPaths = repoPathResolver(), producer 
     const allPaths = [...new Set([...candidates.values()].flat())]
     let resolved = {}
     if (allPaths.length > 0) {
-        try {
-            const producerArgs = producer ? ['--producer', producer] : []
-            const out = execFileSync('python3', ['-m', 'owners_yaml', '--purpose', 'notifications', ...producerArgs], {
-                encoding: 'utf8',
-                input: allPaths.join('\n'),
-                env: { ...process.env, PYTHONPATH: 'packages/owners-yaml' },
-            })
-            resolved = JSON.parse(out)
-        } catch (err) {
-            // Degrade to "unowned" rather than skipping the week's post.
-            console.warn(`owners resolution failed — reporting all tests as unowned: ${err.message}`)
-        }
+        // A resolver failure must stop the report. With an empty result every item reads as
+        // unowned, and a report that posts per team sends no team its rows.
+        const producerArgs = producer ? ['--producer', producer] : []
+        const out = execFileSync('python3', ['-m', 'owners_yaml', '--purpose', 'notifications', ...producerArgs], {
+            encoding: 'utf8',
+            input: allPaths.join('\n'),
+            env: { ...process.env, PYTHONPATH: 'packages/owners-yaml' },
+        })
+        resolved = JSON.parse(out)
     }
     return (item) => {
         const selectorPath = item.selector.split('::')[0]

@@ -108,6 +108,15 @@ describe('weekly MCP tool health report', () => {
         }
     })
 
+    it('throws when the owners resolver fails, so no report posts without owners', () => {
+        const items = [{ selector: HANDWRITTEN_TOOL_PATH }]
+        // The resolver exits with code 2 when it rejects its arguments.
+        assert.throws(
+            () => resolveOwners(items, (path) => [path], 'not_a_declared_producer'),
+            (err) => err.status === 2
+        )
+    })
+
     it('reads current and previous query rows into tool records', async () => {
         const tools = await fetchFailingTools(
             async () => ({ results: [['survey-get', '1', '120', '30', '7', '12', '8', '5', '3', null]] }),
