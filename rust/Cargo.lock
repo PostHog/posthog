@@ -3222,6 +3222,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "common-worker-routing"
+version = "0.1.0"
+dependencies = [
+ "dashmap 6.2.1",
+ "futures",
+ "k8s-awareness",
+ "kube",
+ "metrics",
+ "metrics-util",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "compression-codecs"
 version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3248,6 +3265,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
+]
+
+[[package]]
+name = "connector-gateway-router"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum 0.7.9",
+ "common-alloc",
+ "common-grpc",
+ "common-worker-routing",
+ "dashmap 6.2.1",
+ "envconfig",
+ "futures",
+ "h2 0.4.20",
+ "jsonwebtoken",
+ "kube",
+ "lifecycle",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "metrics-util",
+ "prost 0.13.5",
+ "prost-types 0.13.5",
+ "reqwest 0.12.28",
+ "rustls 0.23.46",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tonic 0.12.3",
+ "tonic-build 0.12.3",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -6557,6 +6608,7 @@ dependencies = [
  "common-continuous-profiling",
  "common-kafka-consumer",
  "common-log-redaction",
+ "common-worker-routing",
  "dashmap 6.2.1",
  "envconfig",
  "futures",

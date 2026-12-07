@@ -1,0 +1,57 @@
+[package]
+name = "connector-gateway-router"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "connector-gateway-router"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+axum = { workspace = true }
+common-alloc = { path = "../common/alloc" }
+common-grpc = { path = "../common/grpc" }
+common-worker-routing = { path = "../common/worker-routing" }
+dashmap = { workspace = true }
+envconfig = { workspace = true }
+futures = { workspace = true }
+# Only to read the reason of an HTTP/2 error under a tonic transport error.
+h2 = "0.4"
+jsonwebtoken = "8.3"
+kube = { version = "0.98", features = ["client", "runtime"] }
+lifecycle = { path = "../common/lifecycle" }
+metrics = { workspace = true }
+metrics-exporter-prometheus = { workspace = true }
+metrics-util = { workspace = true }
+prost = { workspace = true }
+prost-types = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# Direct dependency only to install a process-wide rustls CryptoProvider at
+# startup: kube's HTTPS client uses rustls 0.23, which cannot pick one itself.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tonic = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[build-dependencies]
+tonic-build = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tokio-util = { workspace = true }
+
+# The generated Flight code uses prost-types for `google.protobuf.Timestamp`.
+[package.metadata.cargo-shear]
+ignored = ["prost-types"]
+
+[lints]
+workspace = true

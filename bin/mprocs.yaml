@@ -710,6 +710,24 @@ procs:
             layer: Product services
             tech: Rust
 
+    connector-gateway-worker:
+        sandbox: true
+        shell: 'bin/start-connector-gateway-worker'
+        capability: connector_gateway
+        ready_pattern: 'connector_gateway_started'
+        groups:
+            layer: Product services
+            tech: Python
+
+    connector-gateway-router:
+        shell: |-
+            bin/start-rust-service connector-gateway-router
+        capability: connector_gateway
+        ready_pattern: 'Flight server listening'
+        groups:
+            layer: Product services
+            tech: Rust
+
     agent-proxy:
         shell: 'bin/wait-for-docker --only redis7 && pnpm --filter @posthog/agent-proxy dev'
         capability: agent_proxy

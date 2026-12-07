@@ -946,6 +946,32 @@ class TestMprocsGeneratorRegression:
             assert 'export POSTHOG_DESKTOP_SKILLS="${POSTHOG_DESKTOP_SKILLS:-local}"' in config.procs[name]["shell"]
         assert "POSTHOG_DESKTOP_SKILLS" not in config.procs["backend"]["shell"]
 
+    def test_connector_gateway_is_opt_in(self) -> None:
+        registry = create_mprocs_registry()
+        intent_map = load_intent_map()
+        gateway_procs = set(registry.get_capability_units("connector_gateway"))
+        assert gateway_procs == {"connector-gateway-worker", "connector-gateway-router"}
+
+        for intent_name in intent_map.intents:
+            resolved = IntentResolver(intent_map, registry).resolve([intent_name])
+            config = MprocsGenerator(registry).generate(resolved)
+            if intent_name == "connector_gateway":
+                assert gateway_procs <= set(config.procs)
+                assert "bin/connector-gateway-dev-env" in config.procs["backend"]["shell"]
+            else:
+                assert not gateway_procs & set(config.procs), intent_name
+                assert "connector-gateway" not in config.procs["backend"]["shell"], intent_name
+
+    def test_connector_gateway_backend_env_reaches_the_router(self) -> None:
+        env_file = Path(__file__).resolve().parents[4] / "bin" / "connector-gateway-dev-env"
+        script = f"env -i bash -c '. {env_file} && printenv CONNECTOR_GATEWAY_URL CONNECTOR_GATEWAY_JWT_SECRETS'"
+        url, key = subprocess.run(script, shell=True, capture_output=True, text=True, check=True).stdout.split()
+
+        assert url == "grpc://127.0.0.1:8815"
+        assert key == "local-dev-connector-gateway-jwt-secret"
+        router_case = (env_file.parent / "start-rust-service").read_text().split("connector-gateway-router)")[1]
+        assert "GRPC_ADDRESS=127.0.0.1:8815" in router_case
+
     @parameterized.expand([(name,) for name in load_intent_map().intents])
     def test_nodejs_cdp_brings_cyclotron_migrations(self, intent_name: str) -> None:
         """CDP capability groups run CyclotronV2 workers that need cyclotron_jobs to exist."""

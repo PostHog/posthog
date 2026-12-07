@@ -68,10 +68,51 @@ The Flight process stays light: it does not set up Django or import sources.
 
 ## Run it locally
 
+### With `hogli start`
+
+Turn on the `connector_gateway` intent with `hogli dev:setup`, then run `hogli start`.
+The intent is off by default.
+It starts two processes, `connector-gateway-worker` and `connector-gateway-router`, and gives the `backend` process the router's address.
+The first start builds the router with cargo, so it takes a few minutes.
+The worker needs no database.
+
+| Process                    | Port   | Serves                                                             |
+| -------------------------- | ------ | ------------------------------------------------------------------ |
+| `connector-gateway-router` | `8815` | Flight. This is `CONNECTOR_GATEWAY_URL` (`grpc://127.0.0.1:8815`). |
+| `connector-gateway-router` | `9112` | `/_readiness`, `/_liveness`, `/metrics`                            |
+| `connector-gateway-worker` | `8816` | Flight. Only the router calls it.                                  |
+| `connector-gateway-worker` | `8094` | `/_liveness`, `/_readiness`, `/metrics`                            |
+
+These ports differ from the defaults because `8001` is the port of the Django metrics exporter.
+All the ports are on `127.0.0.1`, and `bin/connector-gateway-dev-env` lists them.
+
+The router, the worker and web must hold the same token key.
+In local development the key is `local-dev-connector-gateway-jwt-secret`.
+Only the dev scripts set it: `bin/connector-gateway-dev-env` holds it, `bin/start-connector-gateway-worker` and `bin/start-rust-service connector-gateway-router` source it, and the `backend` process sources it when the intent is on.
+No Python or Rust code has a default key, so a deployed service refuses to start without `CONNECTOR_GATEWAY_JWT_SECRETS`.
+To use another key, export `CONNECTOR_GATEWAY_JWT_SECRETS` before `hogli start`.
+
+The `backend` process also gets `CONNECTOR_GATEWAY_URL`, so code in web that calls the gateway can find the router.
+Developers who do not turn the intent on get none of this.
+
+### Smoke test
+
+With both processes running, send a `health` action through the router:
+
+```bash
+PYTHONPATH=. python services/connector-gateway/smoke.py
+```
+
+The script reads `CONNECTOR_GATEWAY_URL` and `CONNECTOR_GATEWAY_JWT_SECRETS` (the dev values when they are unset).
+It mints a token for a `health` call, sends it to the router, and prints the worker's answer.
+A token that fails the router's checks gets `UNAUTHENTICATED`, and a router with no worker gets `UNAVAILABLE`.
+
+### The worker alone
+
 From the repo root:
 
 ```bash
-CONNECTOR_GATEWAY_JWT_SECRETS=local-dev-connector-gateway-jwt \
+CONNECTOR_GATEWAY_JWT_SECRETS=local-dev-connector-gateway-jwt-secret \
 PYTHONPATH=.:services/connector-gateway \
 python -m worker.server
 ```

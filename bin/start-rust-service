@@ -440,6 +440,23 @@ case "$RS_SVC" in
     export METRICS_PORT=9111
     ;;
 
+  connector-gateway-router)
+    # Needs no database or Kafka. Talks to the worker that bin/start-connector-gateway-worker starts.
+    # The ports are listed in bin/connector-gateway-dev-env; keep WORKER_URLS and HEALTH_PROBE_PORT in step with it.
+    source ./bin/connector-gateway-dev-env
+    export RUST_LOG=debug
+    export RUST_BACKTRACE=1
+    export GRPC_ADDRESS=127.0.0.1:8815
+    export METRICS_PORT=9112
+    export WORKER_DISCOVERY_MODE=static
+    export WORKER_URLS="http://127.0.0.1:${CONNECTOR_GATEWAY_FLIGHT_PORT}"
+    export HEALTH_PROBE_PORT="${CONNECTOR_GATEWAY_HTTP_PORT}"
+    export HEALTH_PROBE_PATH=/_readiness
+    # One local router, so the whole cap applies to one team.
+    export ROUTER_REPLICAS=1
+    export TEAM_CONCURRENCY_CAP="${TEAM_CONCURRENCY_CAP:-60}"
+    ;;
+
   ingestion-consumer)
     # One process per topic: the caller names the topic, the group, the
     # workers and the port.

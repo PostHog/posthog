@@ -209,6 +209,11 @@ capabilities:
         requires: [core_infra]
         docker_profiles: []
 
+    connector_gateway:
+        description: 'Connector gateway (router + worker) that runs source connection calls outside web'
+        requires: [core_infra]
+        docker_profiles: []
+
     observability:
         description: 'OpenTelemetry tracing with Jaeger'
         requires: [core_infra]
@@ -453,6 +458,10 @@ intents:
     personhog:
         description: 'PersonHog gRPC service for person data access (replaces direct DB queries)'
         capabilities: [personhog]
+
+    connector_gateway:
+        description: 'Connector gateway: run source connection calls through the router and worker (opt-in)'
+        capabilities: [connector_gateway]
 
     endpoints:
         description: 'Endpoints (the product)'

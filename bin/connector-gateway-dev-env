@@ -1,0 +1,22 @@
+# Local development settings for the connector gateway. Source this file; do not run it.
+#
+# The dev start scripts and the `backend` process source it when the `connector_gateway` intent is on.
+# Nothing in the Python or Rust code reads a default from here, so a deployed service has no shared key
+# unless an operator sets one.
+#
+# Ports (all on loopback, none clash with other dev services):
+#   router  Flight   8815   web talks to this port
+#   router  metrics  9112
+#   worker  Flight   8816   the router talks to this port
+#   worker  probes   8094   /_liveness, /_readiness, /metrics (the worker default, 8001, is Django's metrics port)
+
+# The key is public and for local use only. The router, the worker and web must hold the same value.
+export CONNECTOR_GATEWAY_JWT_SECRETS="${CONNECTOR_GATEWAY_JWT_SECRETS:-local-dev-connector-gateway-jwt-secret}"
+export CONNECTOR_GATEWAY_URL="${CONNECTOR_GATEWAY_URL:-grpc://127.0.0.1:8815}"
+
+# Read by services/connector-gateway/worker/settings.py. The router reads WORKER_URLS and HEALTH_PROBE_PORT
+# in bin/start-rust-service, so keep these ports in step with that file.
+export CONNECTOR_GATEWAY_FLIGHT_HOST="${CONNECTOR_GATEWAY_FLIGHT_HOST:-127.0.0.1}"
+export CONNECTOR_GATEWAY_FLIGHT_PORT="${CONNECTOR_GATEWAY_FLIGHT_PORT:-8816}"
+export CONNECTOR_GATEWAY_HTTP_HOST="${CONNECTOR_GATEWAY_HTTP_HOST:-127.0.0.1}"
+export CONNECTOR_GATEWAY_HTTP_PORT="${CONNECTOR_GATEWAY_HTTP_PORT:-8094}"

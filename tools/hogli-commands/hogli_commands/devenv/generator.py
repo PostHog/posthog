@@ -304,6 +304,10 @@ class MprocsGenerator(ConfigGenerator):
             if name == "nodejs":
                 proc_config = self._add_personhog_env(proc_config, resolved)
 
+            # Point web at the local connector gateway when the capability is active
+            if name == "backend":
+                proc_config = self._add_connector_gateway_env(proc_config, resolved)
+
             # Special handling for temporal-worker - install uv groups when capabilities require them
             if name == "temporal-worker":
                 proc_config = self._add_uv_groups(proc_config, resolved)
@@ -481,6 +485,17 @@ printf '  {gray}Run {reset}{blue}hogli dev:setup{reset}{gray} to tailor this to 
         if original_shell:
             env_exports = "export PERSONHOG_ADDR='127.0.0.1:50052'"
             proc_config["shell"] = f"{env_exports} && {original_shell}"
+
+        return proc_config
+
+    def _add_connector_gateway_env(self, proc_config: dict[str, Any], resolved: ResolvedEnvironment) -> dict[str, Any]:
+        """Set CONNECTOR_GATEWAY_URL and the local token key for web when the connector_gateway capability is active."""
+        if "connector_gateway" not in resolved.capabilities:
+            return proc_config
+
+        original_shell = proc_config.get("shell", "")
+        if original_shell:
+            proc_config["shell"] = f". bin/connector-gateway-dev-env && {original_shell}"
 
         return proc_config
 
