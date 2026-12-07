@@ -2804,6 +2804,14 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["refusal"],
     },
     {
+      scenario: "interrupts a continuation cancelled before turn/started",
+      fork: "cancelled after start",
+      continuationRejected: false,
+      outcome: "cancelled",
+      turnStarts: 2,
+      turnCompletes: ["cancelled"],
+    },
+    {
       scenario: "interrupts a continuation cancelled before it started",
       fork: "cancelled at start",
       continuationRejected: false,
@@ -2945,6 +2953,11 @@ describe("CodexAppServerAgent", () => {
         });
       }
       stub.emit("error", rejectedReasoningError);
+      if (fork === "cancelled after start") {
+        await vi.waitFor(() => expect(turns).toBe(2));
+        await new Promise((resolve) => setImmediate(resolve));
+        await agent.cancel({ sessionId: threadId });
+      }
       if (fork === "succeeds") {
         await vi.waitFor(() => expect(turns).toBe(2));
         if (continuationRejected) {
@@ -2963,7 +2976,7 @@ describe("CodexAppServerAgent", () => {
       }
       expect(turns).toBe(turnStarts);
       expect(forkRequests).toBe(fork === "foreign" ? 0 : 1);
-      if (fork === "cancelled at start") {
+      if (fork === "cancelled at start" || fork === "cancelled after start") {
         expect(
           stub.requests.filter((r) => r.method === "turn/interrupt").at(-1)
             ?.params,
