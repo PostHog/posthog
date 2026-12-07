@@ -1,7 +1,6 @@
 import { useValues } from 'kea'
 
 import { AnalyticsMetricCard } from 'lib/components/AnalyticsMetricCard/AnalyticsMetricCard'
-import { percentage } from 'lib/utils/numbers'
 
 import { formatErrorRate, formatLLMLatency } from '../utils'
 import { clustersLogic } from './clustersLogic'
@@ -21,10 +20,13 @@ export function PatternSummaryCards(): JSX.Element | null {
         return null
     }
 
-    const total = currentRun.totalItemsAnalyzed
-    const count = anyFiltersActive ? filteredItemCount : total
+    const count = anyFiltersActive ? filteredItemCount : currentRun.totalItemsAnalyzed
     const filtering = anyFiltersActive && propertyFilteredItemIdsLoading
     const loadingMetrics = filtering || clusterMetricsLoading
+    const latencyDescription =
+        clusteringLevel === 'trace'
+            ? 'of the longest measured AI event in each visible trace.'
+            : 'of measured generation latencies.'
 
     return (
         <section aria-label="Pattern summary" className="grid grid-cols-2 gap-2 @[540px]:grid-cols-4">
@@ -33,14 +35,6 @@ export function PatternSummaryCards(): JSX.Element | null {
                 title={clusteringLevel === 'trace' ? 'Traces' : 'Generations'}
                 value={count}
                 loading={filtering}
-            />
-            <AnalyticsMetricCard
-                compact
-                title="Share of run"
-                value={total ? count / total : undefined}
-                formatValue={percentage}
-                loading={filtering}
-                emptyMessage="—"
             />
             <AnalyticsMetricCard
                 compact
@@ -54,24 +48,20 @@ export function PatternSummaryCards(): JSX.Element | null {
                 loading={loadingMetrics}
                 emptyMessage="—"
             />
-            <AnalyticsMetricCard
-                compact
-                title={
-                    <span
-                        title={
-                            clusteringLevel === 'trace'
-                                ? '95th percentile of the longest measured AI event in each visible trace.'
-                                : '95th percentile of measured generation latency.'
-                        }
-                    >
-                        P95 latency
-                    </span>
-                }
-                value={visibleItemMetrics.p95Latency ?? undefined}
-                formatValue={formatLLMLatency}
-                loading={loadingMetrics}
-                emptyMessage="—"
-            />
+            {[
+                { label: 'P50 latency', statistic: 'Median', value: visibleItemMetrics.p50Latency },
+                { label: 'P95 latency', statistic: '95th percentile', value: visibleItemMetrics.p95Latency },
+            ].map(({ label, statistic, value }) => (
+                <AnalyticsMetricCard
+                    key={label}
+                    compact
+                    title={<span title={`${statistic} ${latencyDescription}`}>{label}</span>}
+                    value={value ?? undefined}
+                    formatValue={formatLLMLatency}
+                    loading={loadingMetrics}
+                    emptyMessage="—"
+                />
+            ))}
         </section>
     )
 }

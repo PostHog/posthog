@@ -320,7 +320,14 @@ describe('cluster setup and jobs', () => {
                   ? [[runId, '2026-01-07', '2026-01-07T12:00:00Z']]
                   : String(sql).includes('SELECT DISTINCT')
                     ? [['trace-0-0'], ['trace-1-0'], ['trace-1-1']]
-                    : [],
+                    : String(sql).includes('as error_count')
+                      ? [
+                            ['trace-0-0', 0, 0.25, 0, 0, 0],
+                            ['trace-0-1', 0, 10, 0, 0, 0],
+                            ['trace-1-0', 0, 2, 0, 0, 0],
+                            ['trace-1-1', 0, 4, 0, 0, 0],
+                        ]
+                      : [],
         }))
         router.actions.push(`/ai-observability/clusters/${runId}`)
         render(<ClustersView />)
@@ -343,8 +350,14 @@ describe('cluster setup and jobs', () => {
             })
         }
         const cards = within(screen.getByRole('region', { name: 'Pattern summary' }))
-        expect(await cards.findByText(filtered ? '75%' : '100%')).toBeVisible()
+        expect(await cards.findByText(filtered ? '2 s' : '3 s')).toBeVisible()
+        expect(cards.getByText(filtered ? '4 s' : '10 s')).toBeVisible()
         expect(cards.getByText(filtered ? '3' : '4')).toBeVisible()
+        const table = within(screen.getByRole('region', { name: 'Patterns table' }))
+        const header = table.getByRole('row', { name: /Avg\. cost/ })
+        const firstPattern = table.getByRole('row', { name: /Cluster 0/ })
+        expect(header.lastElementChild).toHaveTextContent('P95 latency')
+        expect(firstPattern.lastElementChild).toHaveTextContent(filtered ? '0.25 s' : '10 s')
         if (source === 'map') {
             const chart = await findChart({ seriesCount: 2 })
             await waitFor(() => {

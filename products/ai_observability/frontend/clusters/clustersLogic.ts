@@ -50,6 +50,23 @@ import {
     parseClusterMetrics,
 } from './types'
 
+function latencyPercentiles(values: (number | null | undefined)[]): {
+    p50Latency: number | null
+    p95Latency: number | null
+} {
+    const sorted = values
+        .filter((value): value is number => value != null && Number.isFinite(value) && value >= 0)
+        .sort((a, b) => a - b)
+    if (!sorted.length) {
+        return { p50Latency: null, p95Latency: null }
+    }
+    const middle = Math.floor(sorted.length / 2)
+    return {
+        p50Latency: sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2,
+        p95Latency: sorted[Math.ceil(sorted.length * 0.95) - 1],
+    }
+}
+
 /** Map a clustering level to the ClickHouse event name its runs are emitted under. */
 function eventNameForLevel(
     level: ClusteringLevel
@@ -96,7 +113,8 @@ export interface clustersLogicValues {
     evaluationItemAttributes: Record<string, EvaluationItemAttributes>
     expandedClusterIds: Set<number>
     filteredItemCount: number
-    visibleItemMetrics: { errorRate: number | null; p95Latency: number | null }
+    visibleItemMetrics: { errorRate: number | null; p50Latency: number | null; p95Latency: number | null }
+    patternP95Latencies: Record<number, number | null>
     filteredSortedClusters: Cluster[]
     hoveredClusterId: number | null
     isClusterExpanded: (clusterId: number) => boolean
@@ -289,7 +307,11 @@ export interface clustersLogicMeta {
             itemMetrics: Record<string, ItemMetrics>,
             clusterMembershipPredicate: (id: string) => boolean,
             anyFiltersActive: boolean
-        ) => { errorRate: number | null; p95Latency: number | null }
+        ) => { errorRate: number | null; p50Latency: number | null; p95Latency: number | null }
+        patternP95Latencies: (
+            filteredSortedClusters: Cluster[],
+            itemMetrics: Record<string, ItemMetrics>
+        ) => Record<number, number | null>
         totalItemCount: (sortedClusters: Cluster[]) => number
         isClusterExpanded: (expandedClusterIds: Set<number>) => (clusterId: number) => boolean
         scatterPlotSeries: (
@@ -849,20 +871,24 @@ export const clustersLogic = kea<clustersLogicType>([
             (s) => [s.itemMetrics, s.clusterMembershipPredicate, s.anyFiltersActive],
             (itemMetrics: Record<string, ItemMetrics>, matches: (id: string) => boolean, filtering: boolean) => {
                 const measured = Object.values(itemMetrics).filter((item) => !filtering || matches(item.itemId))
-                const latencies = measured
-                    .map((item) => item.latency)
-                    .filter(
-                        (latency): latency is number => latency !== null && Number.isFinite(latency) && latency >= 0
-                    )
-                    .sort((a, b) => a - b)
-
                 return {
                     errorRate: measured.length
                         ? measured.filter((item) => item.errorCount > 0).length / measured.length
                         : null,
-                    p95Latency: latencies[Math.ceil(latencies.length * 0.95) - 1] ?? null,
+                    ...latencyPercentiles(measured.map((item) => item.latency)),
                 }
             },
+        ],
+
+        patternP95Latencies: [
+            (s) => [s.filteredSortedClusters, s.itemMetrics],
+            (clusters: Cluster[], itemMetrics: Record<string, ItemMetrics>): Record<number, number | null> =>
+                Object.fromEntries(
+                    clusters.map((cluster) => {
+                        const latencies = Object.keys(cluster.traces).map((id) => itemMetrics[id]?.latency)
+                        return [cluster.cluster_id, latencyPercentiles(latencies).p95Latency]
+                    })
+                ),
         ],
 
         totalItemCount: [

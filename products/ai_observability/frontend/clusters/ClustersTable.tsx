@@ -15,8 +15,15 @@ import type { Cluster } from './types'
 
 export function ClustersTable(): JSX.Element {
     const quillSurface = useQuillSurface()
-    const { filteredSortedClusters, currentRun, expandedClusterIds, clusterMetrics, clusteringLevel, effectiveRunId } =
-        useValues(clustersLogic)
+    const {
+        filteredSortedClusters,
+        currentRun,
+        expandedClusterIds,
+        clusterMetrics,
+        patternP95Latencies,
+        clusteringLevel,
+        effectiveRunId,
+    } = useValues(clustersLogic)
     const { toggleClusterExpanded, setHoveredClusterId } = useActions(clustersLogic)
     return (
         <div onMouseLeave={() => setHoveredClusterId(null)}>
@@ -94,18 +101,6 @@ export function ClustersTable(): JSX.Element {
                         },
                     },
                     {
-                        title: 'Avg. latency',
-                        key: 'latency',
-                        align: 'right',
-                        sorter: (a, b) =>
-                            (clusterMetrics[a.cluster_id]?.avgLatency ?? -1) -
-                            (clusterMetrics[b.cluster_id]?.avgLatency ?? -1),
-                        render: (_, cluster) => {
-                            const value = clusterMetrics[cluster.cluster_id]?.avgLatency
-                            return value != null ? formatLLMLatency(value) : '—'
-                        },
-                    },
-                    {
                         title: clusteringLevel === 'evaluation' ? 'Pass rate' : 'Errors',
                         key: 'errors',
                         align: 'right',
@@ -125,6 +120,17 @@ export function ClustersTable(): JSX.Element {
                                 )
                             }
                             return <span className="tabular-nums text-muted">{formatErrorRate(value)}</span>
+                        },
+                    },
+                    {
+                        title: 'P95 latency',
+                        key: 'latency',
+                        align: 'right',
+                        sorter: (a, b) =>
+                            (patternP95Latencies[a.cluster_id] ?? -1) - (patternP95Latencies[b.cluster_id] ?? -1),
+                        render: (_, cluster) => {
+                            const value = patternP95Latencies[cluster.cluster_id]
+                            return value != null ? formatLLMLatency(value) : '—'
                         },
                     },
                 ]}

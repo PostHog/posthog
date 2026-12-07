@@ -340,7 +340,7 @@ describe('clustersLogic', () => {
     })
 
     describe('selectors', () => {
-        it('counts affected items once and takes p95 across visible measured latencies', () => {
+        it('counts affected items once and takes p50 and p95 across visible measured latencies', () => {
             const metrics = Array.from({ length: 21 }, (_, i) => ({
                 itemId: String(i),
                 cost: null,
@@ -350,13 +350,13 @@ describe('clustersLogic', () => {
                 errorCount: i === 0 ? 3 : 0,
             }))
             logic.actions.setItemMetrics(Object.fromEntries(metrics.map((m) => [m.itemId, m])))
-            expect(logic.values.visibleItemMetrics).toEqual({ errorRate: 1 / 21, p95Latency: 18 })
+            expect(logic.values.visibleItemMetrics).toEqual({ errorRate: 1 / 21, p50Latency: 9.5, p95Latency: 18 })
 
             logic.actions.setShouldFilterTestAccounts(true)
             logic.actions.loadPropertyFilteredItemIdsSuccess(new Set(['0', '20']))
-            expect(logic.values.visibleItemMetrics).toEqual({ errorRate: 0.5, p95Latency: 0 })
+            expect(logic.values.visibleItemMetrics).toEqual({ errorRate: 0.5, p50Latency: 0, p95Latency: 0 })
             logic.actions.loadPropertyFilteredItemIdsSuccess(new Set(['missing']))
-            expect(logic.values.visibleItemMetrics).toEqual({ errorRate: null, p95Latency: null })
+            expect(logic.values.visibleItemMetrics).toEqual({ errorRate: null, p50Latency: null, p95Latency: null })
         })
 
         describe('breadcrumbs', () => {
