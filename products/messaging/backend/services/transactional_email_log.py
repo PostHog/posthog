@@ -138,6 +138,7 @@ def _message_created_at(team_id: int, message_id: UUID) -> datetime | None:
     return message_created_at(team_id, message_id, Workload.ONLINE, lag_fallback_table=EMAIL_STATUS_EVENTS_TABLE)
 
 
+@events_route_scope(HogQLQueryModifiers(useNewEventsSchema=False))
 def _execute(
     team_id: int, query: str, params: dict[str, Any], settings: dict[str, int] | None = None, *, query_type: str
 ) -> list[tuple]:

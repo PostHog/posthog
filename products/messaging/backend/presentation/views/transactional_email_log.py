@@ -47,6 +47,7 @@ from products.messaging.backend.presentation.views.message_templates import (
     require_email_impact,
     require_email_impact_or_messaging_home,
 )
+from products.messaging.backend.presentation.views.shared import require_email_log_access
 from products.workflows.backend.facade.api import get_workflow_view_access
 from products.workflows.backend.facade.contracts import WorkflowViewAccess
 
@@ -474,12 +475,7 @@ class TransactionalEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return get_workflow_view_access(team_id=self.team_id, subject=Subject(user_id=self.user_access_control.user.pk))
 
     def _require_access(self, *resources: APIScopeObject) -> None:
-        # Session users skip API scopes, and access control checks only the hog_flow scope_object.
-        for resource in resources:
-            if not authorization.check(
-                resource=Resource(type=ResourceType(resource), project_id=self.team_id), action=Action.VIEW
-            ):
-                raise PermissionDenied(f"You need access to {resource} data to see transactional email recipients.")
+        require_email_log_access(self.team_id, resources, label="transactional email recipients")
 
     @validated_request(
         query_serializer=TransactionalEmailLogListQuerySerializer,

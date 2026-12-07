@@ -7,7 +7,7 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 
 from posthog.api.cdp_permissions import CDPLogPropertyAccessPermission
@@ -17,9 +17,7 @@ from posthog.models import User
 from posthog.scopes.catalog import APIScopeObject
 from posthog.utils import flag_identity
 
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.facade.contracts import Subject
 from products.messaging.backend.facade.contracts import EmailDeliveryStatus, WorkflowEmailSend
 from products.messaging.backend.facade.transactional_email_log import ACTIVITY_WINDOW_DAYS
 from products.messaging.backend.facade.workflow_email_log import (
@@ -29,6 +27,7 @@ from products.messaging.backend.facade.workflow_email_log import (
     list_workflow_emails,
 )
 from products.messaging.backend.presentation.query_concurrency import query_concurrency_slots
+from products.messaging.backend.presentation.views.shared import require_email_log_access
 from products.messaging.backend.presentation.views.transactional_email_log import (
     TransactionalEmailActivitySerializer,
     TransactionalEmailLogEventSerializer,
@@ -150,12 +149,7 @@ class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return get_workflow_view_access(team_id=self.team_id, subject=Subject(user_id=self.user_access_control.user.pk))
 
     def _require_access(self, *resources: APIScopeObject) -> None:
-        # Session users skip API scopes, and access control checks only the hog_flow scope_object.
-        for resource in resources:
-            if not authorization.check(
-                resource=Resource(type=ResourceType(resource), project_id=self.team_id), action=Action.VIEW
-            ):
-                raise PermissionDenied(f"You need access to {resource} data to see workflow email recipients.")
+        require_email_log_access(self.team_id, resources, label="workflow email recipients")
 
     def _invocation_id(self, pk: str | None) -> UUID:
         try:

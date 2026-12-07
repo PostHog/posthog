@@ -29,28 +29,18 @@ from products.messaging.backend.facade.suppression import (
     list_active_suppressions,
     remove_suppressions,
 )
+from products.messaging.backend.presentation.views.shared import (
+    MAX_IDENTIFIER_LENGTH,
+    MAX_LOOKUP_IDENTIFIERS,
+    identifiers_query_parameter,
+)
 
 MAX_BULK_SUPPRESSION_ENTRIES = 1000
-MAX_LOOKUP_IDENTIFIERS = 50
-MAX_IDENTIFIER_LENGTH = 512
 IDENTIFIERS_HELP_TEXT = (
     f"Only these email addresses, at most {MAX_LOOKUP_IDENTIFIERS}, repeated once per address, such as "
     "`identifiers=a@example.com&identifiers=b@example.com`. Matched exactly, without regard to case."
 )
-# Generated clients repeat an array's key only when the spec marks it exploded, and the query serializer's own
-# parameter carries no explode, so the view adds this one after it.
-IDENTIFIERS_PARAMETER = OpenApiParameter(
-    name="identifiers",
-    type={
-        "type": "array",
-        "items": {"type": "string", "maxLength": MAX_IDENTIFIER_LENGTH},
-        "maxItems": MAX_LOOKUP_IDENTIFIERS,
-    },
-    location=OpenApiParameter.QUERY,
-    required=False,
-    explode=True,
-    description=IDENTIFIERS_HELP_TEXT,
-)
+IDENTIFIERS_PARAMETER = identifiers_query_parameter(IDENTIFIERS_HELP_TEXT)
 
 
 class SuppressionPagination(BoundedPageNumberPagination):

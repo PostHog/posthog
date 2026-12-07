@@ -1896,6 +1896,31 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
 
         assert response.status_code == expected
 
+    def test_email_status_events_queries_stay_on_legacy_cluster(self, _flag):
+        from unittest.mock import patch
+
+        from posthog.schema import HogQLQueryModifiers
+
+        from posthog.models.event.new_events_schema import events_route_scope, get_events_route, use_new_events_schema
+
+        seen: list[tuple[bool | None, bool]] = []
+
+        def fake_execute(*args, **kwargs):
+            modifiers = get_events_route()
+            seen.append(
+                (modifiers.useNewEventsSchema if modifiers is not None else None, use_new_events_schema(self.team.id))
+            )
+            return []
+
+        with (
+            events_route_scope(HogQLQueryModifiers(useNewEventsSchema=True)),
+            patch("products.messaging.backend.services.transactional_email_log.sync_execute", side_effect=fake_execute),
+        ):
+            response = self.client.get(self._url(""))
+
+        assert response.status_code == status.HTTP_200_OK
+        assert seen and all(pair == (False, False) for pair in seen)
+
     def test_impact_sessions_allows_user_targeted_messaging_home_flag(self, flag):
         flag.side_effect = lambda key, distinct_id, *args, **kwargs: (
             key == "email-messaging-home" and distinct_id == self.user.distinct_id
