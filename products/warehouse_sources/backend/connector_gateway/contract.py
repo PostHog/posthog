@@ -57,6 +57,18 @@ class MalformedPayload(ContractError):
     pass
 
 
+class TokenRefreshRequired(Exception):
+    """A connector asked for a new OAuth access token. The service holds no database, so it cannot refresh one.
+
+    The service answers `GatewayErrorKind.TOKEN_REFRESH_REQUIRED`. Django then refreshes the token under the
+    row lock and sends the call again one time.
+    """
+
+    def __init__(self, integration_id: int) -> None:
+        super().__init__(f"Integration {integration_id} needs an access token refresh")
+        self.integration_id = integration_id
+
+
 class ConnectorAction(StrEnum):
     SOURCE_VALIDATE_CREDENTIALS = "source.validate_credentials"
     SOURCE_GET_SCHEMAS = "source.get_schemas"
@@ -139,11 +151,24 @@ class GatewayErrorKind(StrEnum):
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class ManagedWarehouseEndpoint:
+    """The team's own managed warehouse. The host guard lets a source dial it at a private address.
+
+    The guard allows the dial only when the host is `host`, the port is in `ports`, and every resolved
+    address is in `ingress_ips`. Django reads these values from the control plane before the call.
+    """
+
+    host: str
+    ports: list[int]
+    ingress_ips: list[str]
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class TeamContext:
     team_id: int
     organization_id: str
     region: str
-    managed_warehouse_target: str | None
+    managed_warehouse_target: ManagedWarehouseEndpoint | None
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -157,6 +182,8 @@ class IntegrationSnapshot:
     auth_type: str
     config: dict[str, Any]
     sensitive_config: dict[str, Any] = field(repr=False)
+    # Some connectors read the error of a failed token refresh to tell the user to reconnect.
+    errors: str
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -235,7 +262,7 @@ def decode_request(data: bytes) -> ActionRequest:
             team_id=_int(team, "team_id"),
             organization_id=_value(team, "organization_id", str),
             region=_value(team, "region", str),
-            managed_warehouse_target=_optional(team, "managed_warehouse_target", str),
+            managed_warehouse_target=_managed_warehouse_endpoint(_optional(team, "managed_warehouse_target", dict)),
         ),
         config=ResolvedConfig(
             source_type=_value(config, "source_type", str),
@@ -364,6 +391,18 @@ def _number(payload: Mapping[str, Any], key: str) -> float:
         raise MalformedPayload(f"field {key!r} is out of range") from error
 
 
+def _managed_warehouse_endpoint(payload: Mapping[str, Any] | None) -> ManagedWarehouseEndpoint | None:
+    if payload is None:
+        return None
+    ports = _value(payload, "ports", list)
+    if any(isinstance(port, bool) or not isinstance(port, int) for port in ports):
+        raise MalformedPayload("field 'ports' must hold only int values")
+    ingress_ips = _value(payload, "ingress_ips", list)
+    if not all(isinstance(address, str) for address in ingress_ips):
+        raise MalformedPayload("field 'ingress_ips' must hold only str values")
+    return ManagedWarehouseEndpoint(host=_value(payload, "host", str), ports=ports, ingress_ips=ingress_ips)
+
+
 def _integration(item: Any) -> IntegrationSnapshot:
     if not isinstance(item, dict):
         raise MalformedPayload("each integration must be a JSON object")
@@ -375,6 +414,7 @@ def _integration(item: Any) -> IntegrationSnapshot:
         auth_type=_value(item, "auth_type", str),
         config=_value(item, "config", dict),
         sensitive_config=_value(item, "sensitive_config", dict),
+        errors=_value(item, "errors", str),
     )
 
 
