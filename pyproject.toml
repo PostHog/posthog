@@ -11,7 +11,7 @@ requires-python = "==3.14.10" # Pin full version to control Python upgrades expl
 #
 dependencies = [
     "aioboto3==15.5.0",
-    "aiohttp==3.13.5",
+    "aiohttp==3.14.4",
     "aiokafka~=0.15.0",
     "anthropic==0.80.0",
     "asyncstdlib==3.14.0",

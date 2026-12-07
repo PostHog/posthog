@@ -13,7 +13,7 @@ from redis.asyncio.retry import Retry
 from redis.backoff import ExponentialBackoff
 
 
-_client_map: Dict[str | tuple[str, float, float], Any] = {}
+_client_map: Dict[str | tuple[str, float | None, float | None], Any] = {}
 _test_async_client_map: Dict[str, Any] = {}  # For test mode, where we don't need per-loop isolation
 _test_fake_server_map: Dict[str, Any] = {}  # Shared FakeServer per url so sync + async fake clients see one store
 
@@ -24,6 +24,22 @@ def _get_test_fake_server(redis_url: str):
     if redis_url not in _test_fake_server_map:
         _test_fake_server_map[redis_url] = fakeredis.FakeServer()
     return _test_fake_server_map[redis_url]
+
+
+def _create_sync_client(
+    redis_url: str, socket_timeout: float | None, socket_connect_timeout: float | None
+) -> redis.Redis:
+    client = redis.from_url(
+        redis_url,
+        db=0,
+        socket_timeout=settings.REDIS_SOCKET_TIMEOUT_SECONDS,
+        socket_connect_timeout=settings.REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS,
+    )
+    if socket_timeout is not None:
+        client.connection_pool.connection_kwargs["socket_timeout"] = socket_timeout
+    if socket_connect_timeout is not None:
+        client.connection_pool.connection_kwargs["socket_connect_timeout"] = socket_connect_timeout
+    return client
 
 
 def get_client(
@@ -38,14 +54,10 @@ def get_client(
     if redis_url is None:
         raise ImproperlyConfigured("REDIS_URL is not configured")
 
-    client_socket_timeout = settings.REDIS_SOCKET_TIMEOUT_SECONDS if socket_timeout is None else socket_timeout
-    client_socket_connect_timeout = (
-        settings.REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS if socket_connect_timeout is None else socket_connect_timeout
-    )
-    cache_key: str | tuple[str, float, float] = (
+    cache_key: str | tuple[str, float | None, float | None] = (
         redis_url
         if socket_timeout is None and socket_connect_timeout is None
-        else (redis_url, client_socket_timeout, client_socket_connect_timeout)
+        else (redis_url, socket_timeout, socket_connect_timeout)
     )
 
     if not _client_map.get(cache_key):
@@ -55,12 +67,7 @@ def get_client(
 
             client: Any = fakeredis.FakeRedis(server=_get_test_fake_server(redis_url))
         elif redis_url:
-            client = redis.from_url(
-                redis_url,
-                db=0,
-                socket_timeout=client_socket_timeout,
-                socket_connect_timeout=client_socket_connect_timeout,
-            )
+            client = _create_sync_client(redis_url, socket_timeout, socket_connect_timeout)
         else:
             client = None
 

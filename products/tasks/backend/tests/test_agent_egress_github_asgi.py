@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import asyncio
 import hashlib
@@ -12,10 +13,11 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
-import responses
-from asgiref.sync import async_to_sync
+from aioresponses import CallbackResult, aioresponses
+from asgiref.sync import async_to_sync, sync_to_async
 from asgiref.testing import ApplicationCommunicator
 from parameterized import parameterized
+from yarl import URL
 
 from posthog.integrations import IntegrationManager
 from posthog.models import OrganizationMembership
@@ -42,7 +44,6 @@ class TestGitHubReadASGIAuthority(NonAtomicBaseTest):
     @override_settings(
         AGENT_EGRESS_REGION="test-us", AGENT_EGRESS_GITHUB_JWT_SECRETS=["synthetic-executor-key-0000000000"]
     )
-    @responses.activate
     @patch(
         "products.access_control.backend.facade.user_access_control.UserAccessControl.access_controls_supported", True
     )
@@ -105,12 +106,11 @@ class TestGitHubReadASGIAuthority(NonAtomicBaseTest):
             team=self.team, resource="integration", resource_id=str(integration.id), access_level="viewer"
         )
 
-        def upstream(request):
+        def upstream(_url: URL, **kwargs: object) -> CallbackResult:
             if withdrawn:
                 AccessControl.objects.filter(id=rule.id).update(access_level="none")
-            return 200, {}, "[]"
+            return CallbackResult(status=200, body="[]")
 
-        responses.add_callback(responses.GET, "https://api.github.com/repos/example/repo/pulls", callback=upstream)
         with patch("django.setup"), patch.dict(os.environ):
             module = importlib.import_module("products.tasks.backend.agent_egress_github_asgi")
         app = GitHubReadASGI(module._GitHubHandler())
@@ -158,9 +158,14 @@ class TestGitHubReadASGIAuthority(NonAtomicBaseTest):
             await comm.wait()
             return start["status"], json.loads(response_body)
 
-        response_status, result = async_to_sync(send)()
+        with aioresponses() as upstream_http:
+            upstream_http.get(
+                re.compile(r"https://api\.github\.com/repos/example/repo/pulls(?:\?.*)?$"),
+                callback=sync_to_async(upstream),
+            )
+            response_status, result = async_to_sync(send)()
+            self.assertEqual(sum(len(calls) for calls in upstream_http.requests.values()), 1)
         self.assertEqual(response_status, status, result)
-        self.assertEqual(len(responses.calls), 1)
         if withdrawn:
             self.assertEqual(result["detail"], "github_grant_changed")
             self.assertNotIn("items", result)

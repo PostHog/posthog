@@ -65,6 +65,7 @@ The two search resources keep the flat default ladder, because they are metered 
 
 `X-RateLimit-Remaining`, `X-RateLimit-Limit`, `X-RateLimit-Reset` and `X-RateLimit-Resource` feed the `github_integration_api_rate_limit_{remaining,limit,reset_timestamp_seconds}` gauges, labeled `installation_id, resource`.
 The counter is `github_integration_api_requests_total`, labeled `installation_id, method, endpoint, status_code, source`.
+Async calls canceled after admission and before response headers use `status_code="cancelled"`; cancellation during admission does not count as an HTTP request.
 Endpoint labels template out owner/repo, numeric ids, commit SHAs, and free-form tails (file paths, compare refs), so `/repos/{owner}/{repo}/statuses/{sha}` stays one series.
 
 ## Auth
@@ -96,6 +97,19 @@ The shared `vendor-api-hosts-go-through-egress` semgrep rule fails any string ou
 It does not cover `raw.githubusercontent.com`, which the Content Security Policy and public asset links name, so review is the only check on raw-host calls.
 A caller that needs a pooled session, such as a threaded fetch, takes it from `github_api_session(pool_size)` or `github_raw_session(pool_size)`.
 Unlike the other domains, GitHub requests follow redirects, because job logs and tarballs redirect to download hosts; `requests` drops `Authorization` on a redirect to another host, and GitHub callers send no other credential header.
+
+`async_github_request` takes an aiohttp session and an API path and uses the same installation budgets, headers and telemetry.
+It runs agent and installation admission in four worker threads and optional quota-cache writes in a separate two-thread pool. A canceled caller releases its request slot, but the callback keeps its pool permit until it finishes. Excess admission calls fail closed without queuing. Quota writes run outside the request deadline, with one active write and one replaceable pending observation per installation, across at most two installations per process. Excess writes are skipped while retaining the local quota observation. A late admission result cannot send an HTTP request. Local admission failures do not count as failed upstream HTTP requests.
+The Tasks executor also permits only one unfinished admission callback per team. Cancellation keeps that permit occupied until the callback finishes, so one team cannot fill the pool by repeatedly disconnecting.
+The Tasks API executor uses one total timeout covering both admission gates, agent retry-delay lookup, connection, header handling and streamed body reads. Installation-budget refusal returns a fixed 60-second retry delay without another cache lookup.
+Its session disables automatic retries and ambient credentials. The shared `EnvironmentProxyRequest` class selects the configured environment proxy for each requested URL, including `NO_PROXY` exclusions, and rejects explicit proxy settings instead of forwarding their credentials to another proxy.
+HTTP connections share pending DNS lookups within each event loop. A dedicated four-worker pool bounds DNS work across all loops in the process. A timed-out caller leaves the lookup counted until it finishes; excess destinations fail closed. Temporary-loop shutdown does not wait for those workers. Sessions, credentials and TLS contexts remain request-local.
+CA bundles retain Requests' precedence: `REQUESTS_CA_BUNDLE`, then `CURL_CA_BUNDLE`, then Requests' packaged CA bundle. The async path requires a PEM file, loaded before entering the event loop. Hashed CA directories are refused because OpenSSL reads them lazily during the handshake. Requests' urllib3 TLS defaults retain certificate and hostname verification without common-name fallback.
+The executor disables decompression on its connector for both proxy CONNECT replies and GitHub responses. The connector uses the pinned aiohttp protocol factory; real-proxy tests cover that private hook. It requests uncompressed responses, rejects unexpected encodings and publishes successful quota-header observations before reading the body. A slow body cannot republish an older tier after a newer response, though the shared cache does not provide global observation ordering. Header-confirmed rate limits retain their retry delay without reading the body. Quota-cache writes are best effort, with 200 ms socket and connection timeouts; a failed write retains the local observation.
+An encoded 403 with only a body-level throttle signal is rejected as an invalid response. Quota-cache socket limits do not bound DNS resolution; a resolver stall retains one of the two write permits after HTTP has stopped, without consuming admission capacity.
+Explicit Redis timeout arguments take precedence over URL options. The quota writer also disables retries; callers without explicit timeouts retain URL-configured behavior.
+
+The test suite supplies a mock upload writer and flow-control protocol only inside aioresponses. Version 0.7.9 does not yet set them up for aiohttp 3.14. Real client responses use the upstream constructor unchanged.
 
 ## Identity-blind callers and the PAT scope decision
 

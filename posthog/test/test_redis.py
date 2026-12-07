@@ -123,15 +123,41 @@ class TestRedis(TestCase):
             )
 
     def test_sync_redis_client_can_use_shorter_socket_timeouts(self):
-        with patch("redis.from_url") as mock_from_url:
-            with self.settings(TEST=False, REDIS_URL="redis://mocked:6379"):
-                get_client(socket_timeout=1.0, socket_connect_timeout=1.0)
-
-            mock_from_url.assert_called_once_with(
-                "redis://mocked:6379",
-                db=0,
-                socket_timeout=1.0,
-                socket_connect_timeout=1.0,
+        with self.settings(
+            TEST=False,
+            REDIS_URL=(
+                "rediss://synthetic-user:synthetic-password@example.com:6380/3"
+                "?socket_timeout=20&socket_connect_timeout=20&decode_responses=1"
+            ),
+        ):
+            clients = (
+                get_client(),
+                get_client(socket_timeout=0.2),
+                get_client(socket_connect_timeout=0.2),
+                get_client(socket_timeout=0.2, socket_connect_timeout=0.2),
+            )
+            for client in clients:
+                self.addCleanup(client.close)
+            connections = [client.connection_pool.make_connection() for client in clients]
+            self.assertEqual(
+                [(conn.socket_timeout, conn.socket_connect_timeout) for conn in connections],
+                [(20, 20), (0.2, 20), (20, 0.2), (0.2, 0.2)],
+            )
+            for connection in connections:
+                self.assertIsInstance(connection, redis.SSLConnection)
+                self.assertEqual(connection.host, "example.com")
+                self.assertEqual(connection.db, 3)
+                self.assertEqual(connection.username, "synthetic-user")
+                self.assertTrue(connection.encoder.decode_responses)
+            self.assertIs(get_client(socket_timeout=0.2), clients[1])
+            explicit_connect = get_client(
+                socket_timeout=0.2, socket_connect_timeout=settings.REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS
+            )
+            self.addCleanup(explicit_connect.close)
+            self.assertIsNot(explicit_connect, clients[1])
+            self.assertEqual(
+                explicit_connect.connection_pool.make_connection().socket_connect_timeout,
+                settings.REDIS_SOCKET_CONNECT_TIMEOUT_SECONDS,
             )
 
     def test_same_loop_returns_cached_client_test_mode(self):

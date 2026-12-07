@@ -7,9 +7,13 @@ import contextlib
 from collections.abc import Generator, Iterable, Iterator
 from functools import update_wrapper
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import time_machine
+
+import aiohttp
+import aioresponses.core
 
 from posthog.test.events_schema_prune import EventsSchemaPruner
 from posthog.test.junit import set_junit_report_location
@@ -356,6 +360,29 @@ def pytest_cmdline_main(config: pytest.Config) -> Generator[None, int | pytest.E
             sys.stderr.flush()
         os._exit(0)
     return exit_code
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _aioresponses_stream_writer():
+    class MockClientResponse(aiohttp.ClientResponse):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault("stream_writer", SimpleNamespace(output_size=0))
+            super().__init__(*args, **kwargs)
+
+    class MockResponseHandler(aiohttp.client_proto.ResponseHandler):
+        def pause_reading(self) -> None:
+            self._reading_paused = True
+
+        def resume_reading(self, resume_parser: bool = True) -> None:
+            self._reading_paused = False
+
+    def stream_reader(loop=None):
+        return aiohttp.StreamReader(MockResponseHandler(loop), limit=2**16, loop=loop)
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(aioresponses.core, "ClientResponse", MockClientResponse)
+        monkeypatch.setattr(aioresponses.core, "stream_reader_factory", stream_reader)
+        yield
 
 
 @pytest.fixture(autouse=True)

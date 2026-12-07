@@ -22,7 +22,11 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from django.conf import settings
-from django.core.cache import cache
+from django.core.cache import cache, caches
+
+from django_redis.cache import RedisCache
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 if TYPE_CHECKING:
     import requests
@@ -36,6 +40,7 @@ from posthog.egress.limiter.policies import (
     register_policy,
     resolve_policy,
 )
+from posthog.redis import get_client
 
 GITHUB_DOMAIN = "github"
 GITHUB_SEARCH_DOMAIN = "github_search"
@@ -186,7 +191,28 @@ def get_observed_core_limit(installation_id: str) -> int | None:
     return observed
 
 
-def remember_observed_core_limit(installation_id: str | None, response: "requests.Response") -> None:
+def _write_observed_core_limit(key: str, limit: int, socket_timeout: float | None) -> None:
+    backend = caches["default"]
+    if socket_timeout is None or not isinstance(backend, RedisCache):
+        cache.set(key, limit, OBSERVED_CORE_LIMIT_TTL_SECONDS)
+        return
+    location = settings.CACHES["default"]["LOCATION"]
+    client = get_client(
+        location[0] if isinstance(location, (list, tuple)) else location,
+        socket_timeout=socket_timeout,
+        socket_connect_timeout=socket_timeout,
+    )
+    client.connection_pool.set_retry(Retry(NoBackoff(), 0))
+    backend.set(key, limit, OBSERVED_CORE_LIMIT_TTL_SECONDS, client=client)
+
+
+def remember_observed_core_limit(
+    installation_id: str | None,
+    response: "requests.Response",
+    *,
+    socket_timeout: float | None = None,
+    persist: bool = True,
+) -> bool:
     """Persist the tier from a *successful installation-token* response's headers.
 
     Called from ``GitHubIntegrationBase.api_request`` — the one place that knows the response was
@@ -196,24 +222,36 @@ def remember_observed_core_limit(installation_id: str | None, response: "request
     only 2xx ``core`` observations above the sanity floor count.
     """
     if not installation_id or not (200 <= response.status_code < 300):
-        return
+        return False
     headers = response.headers
     # Require the explicit header — a response missing it is no proof the limits are core's.
     if headers.get("x-ratelimit-resource") != "core":
-        return
+        return False
     try:
         limit = int(headers.get("x-ratelimit-limit", ""))
     except (TypeError, ValueError):
-        return
+        return False
     if limit < _SANE_MIN_OBSERVED_LIMIT:
-        return
+        return False
     now = time.monotonic()
     _observed_memo[installation_id] = (limit, now)
+    if persist:
+        persist_observed_core_limit(installation_id, socket_timeout=socket_timeout)
+    return True
+
+
+def persist_observed_core_limit(installation_id: str, *, socket_timeout: float | None = None) -> None:
+    memoized = _observed_memo.get(installation_id)
+    if memoized is None:
+        return
+    limit, now = memoized
+    if limit is None:
+        return
     written = _last_written.get(installation_id)
     if written is not None and written[0] == limit and now - written[1] < _REWRITE_INTERVAL_SECONDS:
         return
     try:
-        cache.set(observed_core_limit_cache_key(installation_id), limit, OBSERVED_CORE_LIMIT_TTL_SECONDS)
+        _write_observed_core_limit(observed_core_limit_cache_key(installation_id), limit, socket_timeout)
         _last_written[installation_id] = (limit, now)
     except Exception:
         pass

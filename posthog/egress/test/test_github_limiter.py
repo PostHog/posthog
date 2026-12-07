@@ -1,11 +1,15 @@
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from threading import Event
 
 from unittest.mock import patch
 
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.test import SimpleTestCase
 
 import requests
+from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from requests.structures import CaseInsensitiveDict
 
@@ -27,10 +31,12 @@ from posthog.egress.github.limiter import (
     interactive_demand_cache_key,
     note_interactive_demand,
     observed_core_limit_cache_key,
+    persist_observed_core_limit,
     remember_observed_core_limit,
 )
 from posthog.egress.limiter.outbound import OutboundRateLimiter
 from posthog.egress.limiter.policies import DEFAULT_RESERVE, Priority, resolve_policy
+from posthog.egress.transport.async_client import MAX_PENDING_QUOTA_WRITES, run_sync_egress
 
 
 def _response(*, status: int = 200, headers: dict[str, str] | None = None) -> requests.Response:
@@ -61,6 +67,46 @@ class GitHubLimiterTestCase(SimpleTestCase):
 
 
 class TestGitHubTierBudgets(GitHubLimiterTestCase):
+    def test_slow_quota_write_coalesces_newer_observations(self) -> None:
+        started, release = Event(), Event()
+        writes: list[int] = []
+        backend = caches["default"]
+        original_set = backend.set
+
+        def delayed_set(key: str, value: int, timeout: int) -> None:
+            if value == 15000:
+                started.set()
+                if not release.wait(5):
+                    raise TimeoutError("Quota test was not released")
+            original_set(key, value, timeout)
+            writes.append(value)
+
+        def publish(limit: int) -> bool | None:
+            remember_observed_core_limit(
+                self.installation_id, _response(headers=_core_headers(str(limit))), persist=False
+            )
+            return async_to_sync(run_sync_egress)(
+                partial(persist_observed_core_limit, self.installation_id), write_key=self.installation_id
+            )
+
+        with (
+            ThreadPoolExecutor(max_workers=MAX_PENDING_QUOTA_WRITES) as executor,
+            patch("posthog.egress.transport.async_client._quota_executor", executor),
+            patch("posthog.egress.github.limiter.cache", backend),
+            patch.object(backend, "set", side_effect=delayed_set),
+        ):
+            try:
+                assert publish(15000) is True
+                assert started.wait(1)
+                for limit in (10000, 8000, 6000, 5000):
+                    assert publish(limit) is True
+                assert get_observed_core_limit(self.installation_id) == 5000
+            finally:
+                release.set()
+                executor.shutdown(wait=True)
+        assert writes == [15000, 5000]
+        assert cache.get(observed_core_limit_cache_key(self.installation_id)) == 5000
+
     @parameterized.expand(
         [
             (GitHubRateResource.CORE, ((25, 60.0), (450, 3600.0)), 18),
@@ -155,7 +201,7 @@ class TestObservedCoreLimitStore(GitHubLimiterTestCase):
         ]
     )
     def test_untrusted_observations_are_ignored(self, _name: str, status: int, headers: dict[str, str]) -> None:
-        remember_observed_core_limit(self.installation_id, _response(status=status, headers=headers))
+        assert not remember_observed_core_limit(self.installation_id, _response(status=status, headers=headers))
         assert get_observed_core_limit(self.installation_id) is None
 
     @parameterized.expand(

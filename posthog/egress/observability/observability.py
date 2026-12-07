@@ -13,6 +13,7 @@ stay valid.
 import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urlparse
 
 import requests
@@ -257,6 +258,7 @@ class EgressObservability:
         endpoint: str | None = None,
         url: str | None = None,
         scope: str | None = None,
+        outcome: Literal["exception", "cancelled"] = "exception",
     ) -> None:
         """Record a request that raised before a response (timeout, connection error). Pass a pre-normalised
         ``endpoint`` or a raw ``url`` (normalised here via the domain's normaliser) — mirrors record_response,
@@ -264,7 +266,7 @@ class EgressObservability:
         endpoint_label = endpoint if endpoint is not None else self._normalize_endpoint(url)
         # Uppercase to match record_response, so a method never splits into two series by case.
         self._metrics.request_counter.labels(
-            *self._metrics.leading_labels(), scope or "", method.upper(), endpoint_label, "exception", source
+            *self._metrics.leading_labels(), scope or "", method.upper(), endpoint_label, outcome, source
         ).inc()
 
 

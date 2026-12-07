@@ -2,7 +2,11 @@
 # ruff: noqa: F841, E501 — assignments exist solely to give semgrep something to match
 
 import aiohttp
+import requests
 from aiohttp import ClientSession
+
+from posthog.egress.transport.async_client import EnvironmentProxyRequest
+from posthog.egress.transport.async_client import EnvironmentProxyRequest as ProxyRequest
 
 # ============================================================
 # Should flag: ClientSession without trust_env
@@ -18,7 +22,7 @@ async def test_no_trust_env():
 async def test_no_trust_env_with_other_kwargs():
     timeout = aiohttp.ClientTimeout(total=30)
     # ruleid: aiohttp-missing-trust-env
-    async with aiohttp.ClientSession(timeout=timeout) as session:
+    async with aiohttp.ClientSession(timeout=timeout, proxy="http://proxy.example.com") as session:
         pass
 
 
@@ -33,9 +37,12 @@ async def test_no_trust_env_bare_import():
         pass
 
 
-async def test_no_trust_env_bare_import_with_kwargs():
+async def test_fixed_environment_proxy(url):
     # ruleid: aiohttp-missing-trust-env
-    session = ClientSession(headers={"X-Custom": "value"})
+    session = ClientSession(
+        trust_env=False,
+        proxy=requests.utils.select_proxy(url, requests.utils.get_environ_proxies(url)),
+    )
 
 
 # ============================================================
@@ -44,20 +51,15 @@ async def test_no_trust_env_bare_import_with_kwargs():
 # ============================================================
 
 
-async def test_trust_env_false():
+async def test_arbitrary_request_class():
     # ruleid: aiohttp-missing-trust-env
-    async with aiohttp.ClientSession(trust_env=False) as session:
+    async with aiohttp.ClientSession(trust_env=False, request_class=aiohttp.ClientRequest) as session:
         pass
 
 
 async def test_trust_env_false_bare():
     # ruleid: aiohttp-missing-trust-env
-    session = ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=5))
-
-
-# ============================================================
-# Should NOT flag: trust_env=True
-# ============================================================
+    session = ClientSession(trust_env=False, proxy=None, timeout=aiohttp.ClientTimeout(total=5))
 
 
 async def test_trust_env_true():
@@ -73,9 +75,12 @@ async def test_trust_env_true_with_kwargs():
         pass
 
 
-async def test_trust_env_true_assigned():
+async def test_environment_proxy_request():
     # ok: aiohttp-missing-trust-env
-    session = aiohttp.ClientSession(trust_env=True)
+    session = aiohttp.ClientSession(
+        trust_env=False,
+        request_class=EnvironmentProxyRequest,
+    )
 
 
 async def test_trust_env_true_bare_import():
@@ -84,6 +89,9 @@ async def test_trust_env_true_bare_import():
         pass
 
 
-async def test_trust_env_true_kwarg_order():
+async def test_environment_proxy_request_alias():
     # ok: aiohttp-missing-trust-env
-    session = ClientSession(headers={"X-Custom": "value"}, trust_env=True)
+    session = ClientSession(
+        request_class=ProxyRequest,
+        trust_env=False,
+    )

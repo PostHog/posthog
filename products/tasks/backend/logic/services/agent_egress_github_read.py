@@ -1,6 +1,8 @@
+import ssl
 import math
-import time
+import asyncio
 from datetime import date
+from functools import partial
 from typing import Literal, Self
 from urllib.parse import urlparse
 from uuid import UUID
@@ -9,25 +11,35 @@ from django.db import transaction
 from django.utils import timezone
 
 import orjson
+import aiohttp
 import requests
+from asgiref.sync import async_to_sync
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
-from urllib3.exceptions import HTTPError, ReadTimeoutError
 
 from posthog.egress.github.limiter import (
     classify_github_resource,
     github_agent_read_key,
-    github_installation_pace_seconds,
+    persist_observed_core_limit,
     remember_observed_core_limit,
 )
 from posthog.egress.github.transport import (
     GitHubEgressBudgetExhausted,
     GitHubRateLimitError,
+    async_github_request,
     github_api_path,
-    github_request,
     raise_if_github_rate_limited,
 )
 from posthog.egress.limiter.outbound import get_outbound_rate_limiter
 from posthog.egress.limiter.policies import Priority
+from posthog.egress.transport.async_client import (
+    EnvironmentProxyRequest,
+    NoDecompressionConnector,
+    SharedDNSResolver,
+    environment_ssl_context,
+    run_sync_egress,
+    sync_egress_team,
+)
+from posthog.egress.transport.transport import EgressRedirectRefused
 
 from products.tasks.backend.logic.services.agent_egress import _run_actor_matches
 from products.tasks.backend.logic.services.agent_egress_git import GitReadCredential
@@ -182,30 +194,9 @@ class GitHubReadError(Exception):
         self.retry_after = retry_after
 
 
-class _GrantAuth(requests.auth.AuthBase):
-    def __init__(self, credential: GitHubApiReadCredential) -> None:
-        self.credential = credential
-
-    def __call__(self, request: requests.PreparedRequest) -> requests.PreparedRequest:
-        request.headers["Authorization"] = f"Bearer {self.credential.token.get_secret_value()}"
-        return request
-
-
-def _reject_redirect(response: requests.Response, **kwargs: object) -> requests.Response:
-    if 300 <= response.status_code < 400:
-        response.close()
-        raise GitHubReadError("github_upstream_error", 502)
-    return response
-
-
-def _read_response(response: requests.Response, deadline: float) -> bytes:
+async def _read_response(response: aiohttp.ClientResponse) -> bytes:
     body = bytearray()
-    while True:
-        if time.monotonic() >= deadline:
-            raise GitHubReadError("github_timeout", 504)
-        chunk = response.raw.read1(65536, decode_content=True)
-        if not chunk:
-            break
+    async for chunk in response.content.iter_chunked(65536):
         body.extend(chunk)
         if len(body) > MAX_GITHUB_RESPONSE_BYTES:
             raise GitHubReadError("github_response_too_large", 502)
@@ -224,6 +215,56 @@ def _payload_api_path(value: object) -> str | None:
         return github_api_path(url).lower()
     except ValueError:
         return None
+
+
+async def _request_github(
+    request: GitHubReadRequest,
+    credential: GitHubApiReadCredential,
+    response: requests.Response,
+    ssl_context: ssl.SSLContext | None,
+) -> None:
+    timeout = aiohttp.ClientTimeout(total=None, connect=3, sock_read=3, ceil_threshold=math.inf)
+    async with (
+        asyncio.timeout(GITHUB_READ_DEADLINE_SECONDS),
+        aiohttp.ClientSession(
+            timeout=timeout,
+            trust_env=False,
+            request_class=EnvironmentProxyRequest,
+            auto_decompress=False,
+            connector=NoDecompressionConnector(ssl=ssl_context or True, resolver=SharedDNSResolver()),
+        ) as session,
+    ):
+        session._retry_connection = False
+        await run_sync_egress(partial(_admit_agent_read, request, credential))
+        try:
+            upstream = await async_github_request(
+                session,
+                "GET",
+                request.path(),
+                source="agent_egress_github",
+                priority=Priority.BATCH,
+                installation_id=str(credential.installation_id),
+                headers={
+                    "Authorization": f"Bearer {credential.token.get_secret_value()}",
+                    "Accept-Encoding": "identity",
+                },
+                params=request.params(),
+                allow_redirects=False,
+            )
+        except EgressRedirectRefused:
+            raise GitHubReadError("github_upstream_error", 502) from None
+        async with upstream:
+            response.status_code = upstream.status
+            response.headers.update(upstream.headers)
+            if remember_observed_core_limit(str(credential.installation_id), response, persist=False):
+                await run_sync_egress(
+                    partial(persist_observed_core_limit, str(credential.installation_id), socket_timeout=0.2),
+                    write_key=str(credential.installation_id),
+                )
+            raise_if_github_rate_limited(response)
+            if upstream.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
+                raise GitHubReadError("github_invalid_response", 502)
+            response._content = await _read_response(upstream)
 
 
 def _result_items(body: object, request: GitHubReadRequest, repository_id: int) -> list[dict[str, JsonValue]]:
@@ -251,7 +292,7 @@ def _result_items(body: object, request: GitHubReadRequest, repository_id: int) 
     return [_project_item(item) for item in raw]
 
 
-def _fetch_github(request: GitHubReadRequest, credential: GitHubApiReadCredential) -> object:
+def _admit_agent_read(request: GitHubReadRequest, credential: GitHubApiReadCredential) -> None:
     path = request.path()
     limiter = get_outbound_rate_limiter()
     key = github_agent_read_key(credential.installation_id, resource=classify_github_resource(path))
@@ -261,45 +302,28 @@ def _fetch_github(request: GitHubReadRequest, credential: GitHubApiReadCredentia
             limiter.admission_interval_seconds(key, priority=Priority.BATCH),
         )
         raise GitHubReadError("github_agent_budget_exhausted", 429, max(1, math.ceil(wait)))
-    deadline = time.monotonic() + GITHUB_READ_DEADLINE_SECONDS
+
+
+def _fetch_github(request: GitHubReadRequest, credential: GitHubApiReadCredential) -> object:
+    response = requests.Response()
+    response.status_code = 0
+    response._content = b""
     try:
-        with github_request(
-            "GET",
-            path,
-            source="agent_egress_github",
-            priority=Priority.BATCH,
-            installation_id=str(credential.installation_id),
-            auth=_GrantAuth(credential),
-            hooks={"response": _reject_redirect},
-            params=request.params(),
-            timeout=(3, 3),
-            allow_redirects=False,
-            stream=True,
-        ) as response:
-            remember_observed_core_limit(str(credential.installation_id), response)
-            raw = _read_response(response, deadline)
-            if response.status_code in (403, 429):
-                bounded = requests.Response()
-                bounded.status_code = response.status_code
-                bounded.headers = response.headers
-                bounded._content = raw
-                raise_if_github_rate_limited(bounded)
-            if response.status_code != 200:
-                raise GitHubReadError("github_upstream_error", 502)
-            try:
-                body = orjson.loads(raw)
-            except orjson.JSONDecodeError:
-                raise GitHubReadError("github_invalid_response", 502) from None
+        async_to_sync(_request_github)(request, credential, response, environment_ssl_context())
+        raise_if_github_rate_limited(response)
+        if response.status_code != 200:
+            raise GitHubReadError("github_upstream_error", 502)
+        try:
+            body = orjson.loads(response.content)
+        except orjson.JSONDecodeError:
+            raise GitHubReadError("github_invalid_response", 502) from None
     except GitHubEgressBudgetExhausted:
-        wait = github_installation_pace_seconds(
-            credential.installation_id, priority=Priority.BATCH, resource=classify_github_resource(path)
-        )
-        raise GitHubReadError("github_budget_exhausted", 429, max(1, math.ceil(wait))) from None
+        raise GitHubReadError("github_budget_exhausted", 429, 60) from None
     except GitHubRateLimitError as error:
         raise GitHubReadError("github_rate_limited", 429, max(1, error.retry_after or 60)) from None
-    except (requests.Timeout, ReadTimeoutError):
+    except TimeoutError:
         raise GitHubReadError("github_timeout", 504) from None
-    except (requests.RequestException, HTTPError):
+    except aiohttp.ClientError:
         raise GitHubReadError("github_unavailable", 503) from None
     return body
 
@@ -323,7 +347,8 @@ def execute_github_read(
     version = registration.github_api_read_grant_version
     if version is None:
         raise GitHubReadError("github_grant_unavailable", 503)
-    body = _fetch_github(request, credential)
+    with sync_egress_team(team_id):
+        body = _fetch_github(request, credential)
     items = _result_items(body, request, credential.repository_id)
     limit = request.result_limit()
     full_page = request.operation != GitHubReadOperation.PULL_REQUEST_GET and len(items) == request.per_page

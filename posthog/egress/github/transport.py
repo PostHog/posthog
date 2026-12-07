@@ -12,7 +12,9 @@ is defined here for the same reason: the transport needs it, and it can't reach 
 """
 
 import time
-from typing import Any
+from collections.abc import Mapping
+from functools import partial
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import requests
@@ -21,7 +23,10 @@ from requests.adapters import HTTPAdapter
 from posthog.egress.github.limiter import classify_github_resource, consume_github_installation_sync
 from posthog.egress.github.observability import github_egress
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient, api_url
+from posthog.egress.transport.transport import AsyncEgressClient, EgressBudgetExhausted, EgressClient, api_url
+
+if TYPE_CHECKING:
+    import aiohttp
 
 # The GitHub REST API version we pin every request to. Lives here (not integration.py) so the egress
 # layer stays free of any posthog.models import; integration.py imports it back from here.
@@ -243,4 +248,67 @@ def github_raw_request(
         timeout=timeout,
         session=session,
         stream=stream,
+    )
+
+
+class AsyncGitHubClient(AsyncEgressClient):
+    observability = _github_client.observability
+    egress_domain = "github"
+    span_name = _github_client.span_name
+    unscoped_calls_skip_gate = _github_client.unscoped_calls_skip_gate
+
+    def _span_attributes(
+        self,
+        method: str,
+        url: str,
+        *,
+        source: str,
+        scope: str | None,
+        priority: Priority,
+        endpoint: str | None,
+    ) -> dict[str, str | bool]:
+        return _github_client._span_attributes(
+            method, url, source=source, scope=scope, priority=priority, endpoint=endpoint
+        )
+
+    def _standard_headers(self) -> dict[str, str]:
+        return _github_client._standard_headers()
+
+    async def _consume(self, scope: str, priority: Priority, source: str, url: str) -> bool:
+        from posthog.egress.transport.async_client import run_sync_egress
+
+        return await run_sync_egress(partial(_github_client._consume, scope, priority, source, url)) is True
+
+    def _budget_exhausted_error(self, scope: str) -> GitHubEgressBudgetExhausted:
+        return _github_client._budget_exhausted_error(scope)
+
+
+_async_github_client = AsyncGitHubClient()
+
+
+async def async_github_request(
+    session: "aiohttp.ClientSession",
+    method: str,
+    path: str,
+    *,
+    source: str,
+    headers: dict[str, str] | None = None,
+    installation_id: str | None = None,
+    priority: Priority,
+    endpoint: str | None = None,
+    params: Mapping[str, str | int] | None = None,
+    allow_redirects: bool = False,
+) -> "aiohttp.ClientResponse":
+    url = api_url(_API_URL, path)
+    return await _async_github_client.request(
+        session,
+        method,
+        url,
+        source=source,
+        headers=headers,
+        scope=installation_id,
+        priority=priority,
+        endpoint=endpoint or github_egress.normalize_endpoint(url),
+        params=params,
+        allow_redirects=allow_redirects,
     )
