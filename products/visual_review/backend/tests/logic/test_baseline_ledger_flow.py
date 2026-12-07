@@ -498,7 +498,7 @@ def _rows(repo: Repo, pr_number: int = 1) -> list[tuple[str, str, str]]:
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
 class TestReopen:
     @pytest.mark.parametrize("change_decision", [False, True], ids=["same_decisions", "reject_then_accept_again"])
-    def test_a_reopened_run_keeps_its_approval_until_the_next_finalize_rewrites_it(
+    def test_a_reopened_run_keeps_its_approval_and_the_next_finalize_keeps_an_unchanged_one(
         self, repo, git, flow, finalize, reopen, user, change_decision
     ) -> None:
         git.open_pull_request(1, git.commit("p1a", SEED))
@@ -510,6 +510,7 @@ class TestReopen:
         assert (reopened.approved, reopened.review_decision, reopened.approved_by_id) == (False, "pending", None)
         assert [(entry["by"], entry["via"]) for entry in reopened.metadata["reopened"]] == [(user.id, "web")]
         assert _rows(repo) == [("b1", BaselineApprovalState.OPEN, "")]
+        row_id = BaselineApproval.objects.get(repo=repo).id
         assert _last_status(flow, "p1a") == ("failure", "1 change accepted. Finalize the run to pass")
 
         if change_decision:
@@ -519,9 +520,9 @@ class TestReopen:
             _decide(run, user, DecisionAction.ACCEPT, new_hash="b1")
         finalize(run)
 
-        assert _rows(repo) == [
-            ("b1", BaselineApprovalState.SUPERSEDED, baseline_approvals.DETAIL_SUPERSEDED),
-            ("b1", BaselineApprovalState.OPEN, ""),
+        # The same approval stays the same row, so evidence a merge-queue run recorded on it still counts.
+        assert list(BaselineApproval.objects.filter(repo=repo).values_list("id", "state")) == [
+            (row_id, BaselineApprovalState.OPEN)
         ]
         assert _last_status(flow, "p1a") == ("success", "Visual changes approved")
 
@@ -565,6 +566,25 @@ class TestReopen:
         git.merge(1, "m1")
         ledger_advance.advance(repo)
         assert _ledger(repo)["Button"] == "b0"
+
+    def test_a_change_tolerated_after_a_reopen_stays_stale_when_another_merge_moved_its_base(
+        self, repo, git, flow, finalize, reopen, tolerate
+    ) -> None:
+        git.open_pull_request(1, git.commit("p1a", SEED))
+        git.open_pull_request(2, git.commit("p2a", SEED))
+        run = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
+        finalize(run)
+        finalize(flow.run("p2a", {"Button": "b2", "Card": "c0"}, branch="feat-2", pr_number=2))
+        git.merge(2, "m2")
+        ledger_advance.advance(repo)
+        assert len(baseline_approvals.stale_approvals(Run.objects.get(id=run.id))) == 1
+
+        reopen(run)
+        tolerate(run, "Button")
+        finalize(run)
+
+        assert len(baseline_approvals.stale_approvals(Run.objects.get(id=run.id))) == 1
+        assert _last_status(flow, "p1a")[0] == "failure"
 
     def test_a_stack_child_stays_green_through_a_parent_reopen_until_the_parent_drops_the_approval(
         self, git, flow, finalize, reopen, tolerate
