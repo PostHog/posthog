@@ -3,9 +3,11 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from hogli_commands import main_checkout
 from hogli_commands.main_checkout import Outcome, Process, is_in_use, refresh
 
 
@@ -202,7 +204,6 @@ AGENT = (21, 20, "claude", True)
         ),
         ([SESSION, (22, 20, "granian --interface asgi posthog.asgi:application", True)], True),
         ([SESSION, AGENT, (22, 21, "python manage.py runserver", True)], True),
-        ([(30, 1, "mutagen daemon run", True)], True),
     ],
     ids=[
         "mcp_server_of_an_agent",
@@ -214,7 +215,6 @@ AGENT = (21, 20, "claude", True)
         "dev_stack_worker_of_an_agent",
         "web_server_started_by_hand",
         "runserver_started_by_an_agent",
-        "devbox_sync_daemon",
     ],
 )
 def test_only_the_dev_stack_and_the_devbox_sync_hold_the_checkout(
@@ -228,3 +228,36 @@ def test_only_the_dev_stack_and_the_devbox_sync_hold_the_checkout(
     ]
 
     assert is_in_use(main, processes) is expected
+
+
+@pytest.mark.parametrize(
+    "daemon_running, session, expected",
+    [
+        (True, {"alpha": {"path": "MAIN"}, "paused": False}, True),
+        (True, {"alpha": {"path": "MAIN"}, "paused": True}, False),
+        (True, {"alpha": {"path": "MAIN/.claude/worktrees/agent"}, "paused": False}, False),
+        (False, {"alpha": {"path": "MAIN"}, "paused": False}, False),
+    ],
+    ids=["mirrors_the_main_checkout", "paused_mirror", "mirrors_a_worktree", "no_daemon_running"],
+)
+def test_a_devbox_sync_of_the_main_checkout_holds_it_wherever_its_daemon_runs(
+    checkouts: tuple[Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    daemon_running: bool,
+    session: dict[str, Any],
+    expected: bool,
+) -> None:
+    main, _ = checkouts
+    session["alpha"]["path"] = session["alpha"]["path"].replace("MAIN", str(main))
+    asked: list[bool] = []
+
+    def sync_list() -> list[dict[str, Any]]:
+        asked.append(True)
+        return [session]
+
+    monkeypatch.setattr(main_checkout.mutagen, "sync_list", sync_list)
+    daemon = [Process(pid=30, parent_pid=1, command="mutagen daemon run", cwd=tmp_path)] if daemon_running else []
+
+    assert is_in_use(main, daemon) is expected
+    assert bool(asked) is daemon_running

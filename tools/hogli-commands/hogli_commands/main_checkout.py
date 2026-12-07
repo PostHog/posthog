@@ -23,6 +23,7 @@ from pathlib import Path
 
 from hogli import telemetry
 
+from .devbox import mutagen
 from .telemetry_props import invocation_identity_properties
 
 STAMP_PATH = Path.home() / ".config" / "posthog" / "main-checkout-refresh.stamp"
@@ -39,7 +40,6 @@ TELEMETRY_WAIT_SECONDS = 5.0
 # `phrocs mcp` is the MCP server an agent starts, not the dev stack.
 STACK_RUNNERS = frozenset({"phrocs", "mprocs"})
 STACK_COMMAND_PARTS = ("granian", "run_autoreload_celery", "manage.py runserver")
-# `hogli devbox:sync` can mirror the main checkout to a devbox, where the watcher sees no processes.
 SYNC_DAEMONS = frozenset({"mutagen"})
 
 
@@ -253,19 +253,36 @@ def blocks_refresh(process: Process, by_pid: dict[int, Process]) -> bool:
     """Whether the refresh must wait for this process.
 
     The dev stack reloads on changed code without running new migrations, so it blocks, also a
-    worker it started and a stack an agent started. The devbox sync can carry the change to a
-    running devbox stack, so it blocks too. Any other process, such as an agent session, a shell,
-    an editor or a test run, sees its files change the same way as after a `git pull` there. The
-    refresh never overwrites local changes and stops before a lockfile change, so the worst case
-    is a run that sees files from two commits.
+    worker it started and a stack an agent started. Any other process, such as an agent session,
+    a shell, an editor or a test run, sees its files change the same way as after a `git pull`
+    there. The refresh never overwrites local changes and stops before a lockfile change, so the
+    worst case is a run that sees files from two commits.
     """
-    if _program(process) in SYNC_DAEMONS:
-        return True
     return any(_is_dev_stack(member) for member in _with_ancestors(process, by_pid))
 
 
+def _mirrors_to_a_devbox(root: Path, processes: list[Process]) -> bool:
+    """Whether an active `hogli devbox:sync` session copies the main checkout to a devbox.
+
+    The sync would carry the refresh to the devbox, where the watcher sees no processes and a
+    running stack can reload the code. The daemon's working directory says nothing about which
+    checkout it syncs, so the sessions decide. Only a running daemon is asked, because
+    `mutagen sync list` starts one when none runs.
+    """
+    if not any(_program(process) in SYNC_DAEMONS for process in processes):
+        return False
+    for session in mutagen.sync_list():
+        alpha = session.get("alpha")
+        if session.get("paused") or not isinstance(alpha, dict):
+            continue
+        path = alpha.get("path")
+        if isinstance(path, str) and Path(path) == root:
+            return True
+    return False
+
+
 def is_in_use(root: Path, processes: list[Process] | None) -> bool:
-    """Whether the dev stack or the devbox sync works in the main checkout itself.
+    """Whether the dev stack works in the main checkout itself, or a devbox sync copies it.
 
     A process in a worktree that lives under the main checkout, such as `.claude/worktrees/`, does
     not count. The parents of a process count, also when they work elsewhere, so the process list
@@ -282,7 +299,7 @@ def is_in_use(root: Path, processes: list[Process] | None) -> bool:
             continue
         if blocks_refresh(process, by_pid):
             return True
-    return False
+    return _mirrors_to_a_devbox(root, processes)
 
 
 def _lockfile_safe_target(root: Path, upstream: str) -> str | None:

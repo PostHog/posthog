@@ -431,7 +431,7 @@ The watcher exits when it has nothing left to watch.
 At flox activation and every 20 minutes while it runs, it also keeps the main checkout current, because worktrees reuse its `node_modules` and venv only while their lockfiles match.
 It fetches the default branch and fast-forwards the main checkout when it is on that branch and has no uncommitted or unpushed changes.
 The dev stack (`hogli start`, `phrocs`, `manage.py runserver`, or the web server or Celery run by hand) stops the refresh while it runs from the main checkout, because it reloads changed code without running new migrations.
-The devbox sync (`hogli devbox:sync`) stops it too, because it can carry the change to a running devbox.
+An active devbox sync of the main checkout (`hogli devbox:sync`) stops it too, because it would carry the change to a running devbox.
 Other processes do not, such as agent sessions, shells, editors, or test runs: their files change the same way as after a `git pull`.
 It stops before the first commit that changes `pnpm-lock.yaml` or `uv.lock`, so the code always matches the installed dependencies. To go past that commit, pull and run `flox activate` yourself.
 It runs no git hooks and installs nothing, so nothing from the fetched commits runs without you.
