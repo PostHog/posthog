@@ -59,11 +59,12 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
         return JsonResponse({"error": "Missing authorization bearer token"}, status=401)
 
     try:
-        token_run_id, team_id, token_runtime_id = verify_callback_token(token)
+        claims = verify_callback_token(token)
+        team_id = claims.team_id
     except signing.BadSignature:
         return JsonResponse({"error": "Invalid callback token"}, status=401)
 
-    if token_run_id != run_id:
+    if claims.run_id != run_id:
         return JsonResponse({"error": "Token does not match run"}, status=403)
 
     if len(request.body) > MAX_ENVELOPE_BYTES:
@@ -98,7 +99,7 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
     # Set by the server, never taken from the sandbox: readers of this run are checked against it.
     # A retried dispatch can move the run to another kernel while the first one still reports, so
     # the result is gated on the kernel the token was minted for: the one that produced it.
-    producing_runtime_id = UUID(token_runtime_id) if token_runtime_id else run.kernel_runtime_id
+    producing_runtime_id = UUID(claims.runtime_id) if claims.runtime_id else run.kernel_runtime_id
     envelope["read_scopes"] = kernel_read_scopes(team_id, producing_runtime_id)
 
     status_by_envelope = {
