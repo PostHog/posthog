@@ -88,6 +88,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.conn
     MSSQL_SERVER_UNREACHABLE_ERROR,
     MSSQLRedirectError,
     close_connection,
+    lift_size_limits,
     open_connection,
     restart_deadline,
 )
@@ -295,9 +296,14 @@ _NAMED_INSTANCE_ERROR = "SQL Server named instances are not supported"
 _TABLE_NOT_FOUND_ERROR = "Table not found when reading column metadata"
 
 
-def _is_response_too_large_error(error: BaseException) -> bool:
-    """True when the server sent more than the size limits of the connection allow."""
-    return isinstance(error, pytds.OperationalError) and MSSQL_RESPONSE_TOO_LARGE_ERROR in str(error)
+def _is_connection_failure(error: BaseException) -> bool:
+    """True when the connection dropped, timed out, or went over its size limits.
+
+    A catalog read that may fall back to a guess must not do so on one of these, because the catalog
+    did not answer. The guess would be saved as if it were the answer.
+    """
+    too_large = isinstance(error, pytds.OperationalError) and MSSQL_RESPONSE_TOO_LARGE_ERROR in str(error)
+    return too_large or isinstance(error, TimeoutError) or _is_transient_connection_error(error)
 
 
 def _is_transient_connection_error(error: BaseException) -> bool:
@@ -1125,7 +1131,7 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
         `socket_timeout_seconds`, `MSSQL_METADATA_MAX_BYTES` and `MSSQL_METADATA_MAX_VALUES` limit all the
         work on this connection, see `open_connection`. The defaults suit metadata work. The connection that
         reads the rows passes `MSSQL_ROW_READ_LOCK_TIMEOUT_MS` and `MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS`.
-        It lifts the size limits with `restart_deadline` after its catalog read, and restarts the time
+        It lifts the size limits with `lift_size_limits` after its catalog read, and restarts the time
         limit for each batch.
 
         A direct connection dials only the addresses the host check approved, see `_pinned_addresses`.
@@ -1308,9 +1314,8 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 if display in result:
                     pks[display].append(column_name)
         except Exception as e:
-            # Without a detected key, discovery guesses `id` as the merge key, so a catalog that is cut
-            # short must fail discovery.
-            if _is_response_too_large_error(e):
+            # Without a detected key, discovery guesses `id` as the merge key.
+            if _is_connection_failure(e):
                 raise
             structlog.get_logger().warning("Failed to detect primary keys for MSSQL schemas", exc_info=e)
             return result
@@ -1418,6 +1423,9 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                         if display in result:
                             result[display].add(column_name)
         except Exception as e:
+            # Unknown indexes count as present, which hides the warning for an unindexed incremental field.
+            if _is_connection_failure(e):
+                raise
             structlog.get_logger().warning("Failed to detect leading index columns for MSSQL schemas", exc_info=e)
             return None
 
@@ -1877,12 +1885,12 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 with connection.cursor() as cursor:
                     fresh_table = self.get_table_metadata(cursor, schema, table_name)
             except Exception as e:
-                if _is_transient_connection_error(e) or _is_response_too_large_error(e):
+                if _is_connection_failure(e):
                     raise
                 logger.debug(f"Could not re-read the catalog before streaming: {e}", exc_info=e)
                 fresh_table = None
             # The catalog read runs under the size limits of `connect`, and the rows stream without them.
-            restart_deadline(connection, MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS)
+            lift_size_limits(connection)
             if fresh_table is None:
                 return setup_projection, setup.column_types
             return _resolve_projection(fresh_table, primary_keys), _column_types(fresh_table)

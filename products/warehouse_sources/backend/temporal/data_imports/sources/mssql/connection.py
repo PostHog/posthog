@@ -102,6 +102,10 @@ class _DeadlineSocket:
         if self._max_bytes is not None and self._received > self._max_bytes:
             raise pytds.OperationalError(f"{MSSQL_RESPONSE_TOO_LARGE_ERROR} ({self._max_bytes} bytes)")
 
+    def lift_size_limits(self) -> None:
+        self._max_bytes = None
+        self._max_values = None
+
     def count_values(self, values: int) -> None:
         self._values += values
         if self._max_values is not None and self._values > self._max_values:
@@ -254,8 +258,19 @@ _deadline_sockets: weakref.WeakKeyDictionary[pytds.Connection, _DeadlineSocket] 
 
 
 def restart_deadline(connection: pytds.Connection, timeout_seconds: float) -> None:
-    """Give `connection` `timeout_seconds` and no size limits for its next unit of work, such as one batch of rows."""
+    """Give `connection` `timeout_seconds` for its next unit of work, such as one batch of rows."""
     _deadline_sockets[connection].restart(timeout_seconds)
+
+
+def lift_size_limits(connection: pytds.Connection) -> None:
+    """Remove the size limits of the current unit of work of `connection`, and keep its deadline.
+
+    The rest of a pending reply is read first, under the limits. Otherwise the next statement reads
+    it, when the limits are gone.
+    """
+    with connection.cursor() as cursor:
+        cursor.cancel()
+    _deadline_sockets[connection].lift_size_limits()
 
 
 def close_connection(connection: pytds.Connection) -> None:

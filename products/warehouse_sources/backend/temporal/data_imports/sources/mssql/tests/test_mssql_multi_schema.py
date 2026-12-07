@@ -160,12 +160,6 @@ class TestGetPrimaryKeys:
         result = impl.get_primary_keys(conn, _make_config(schema=schema), tables)
         assert result == dict.fromkeys(tables)
 
-    def test_response_size_limit_fails_discovery(self, impl):
-        conn, cursor = _conn_with_rows([])
-        cursor.execute.side_effect = pytds.OperationalError(f"{MSSQL_RESPONSE_TOO_LARGE_ERROR} (10 values)")
-        with pytest.raises(pytds.OperationalError, match=MSSQL_RESPONSE_TOO_LARGE_ERROR):
-            impl.get_primary_keys(conn, _make_config(schema="dbo"), ["users"])
-
 
 class TestGetLeadingIndexColumns:
     @pytest.mark.parametrize(
@@ -270,3 +264,20 @@ class TestColumnsReadAsStored:
                 _columns_read_as_stored(cursor, "dbo", "users", MagicMock())
         else:
             assert _columns_read_as_stored(cursor, "dbo", "users", MagicMock()) == frozenset()
+
+
+@pytest.mark.parametrize("lookup", ["get_primary_keys", "get_leading_index_columns"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytds.OperationalError(f"{MSSQL_RESPONSE_TOO_LARGE_ERROR} (10 values)"),
+        pytds.ClosedConnectionError(),
+        TimeoutError("timed out"),
+    ],
+    ids=["size_limit", "dropped", "timed_out"],
+)
+def test_catalog_lookup_fails_on_a_connection_failure_instead_of_guessing(impl, lookup, error):
+    conn, cursor = _conn_with_rows([])
+    cursor.execute.side_effect = error
+    with pytest.raises(type(error)):
+        getattr(impl, lookup)(conn, _make_config(schema="dbo"), ["users"])

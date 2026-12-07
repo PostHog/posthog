@@ -13,8 +13,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.conn
     MSSQL_DOMAIN_LOGIN_ERROR,
     MSSQL_UNSUPPORTED_LOGIN_CHARACTER_ERROR,
     _BoundedWriter,
+    lift_size_limits,
     open_connection,
-    restart_deadline,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source import (
     _CONNECTION_DROPPED_ERROR,
@@ -221,10 +221,11 @@ def _varbinary_max_value_cut_short() -> bytes:
     return metadata + b"\xd1" + struct.pack("<QI", 100, 100) + b"x" * 10
 
 
-def _null_rows(rows: int, columns: int) -> bytes:
+def _null_rows(rows: int, columns: int, *, more: bool = False) -> bytes:
     nullable_int = struct.pack("<IHBB", 0, 1, 0x26, 4)
     metadata = b"\x81" + struct.pack("<H", columns) + (nullable_int + _b_varchar("c")) * columns
-    return metadata + (b"\xd2" + b"\xff" * ((columns + 7) // 8)) * rows + _DONE
+    done = b"\xfd" + struct.pack("<HHQ", int(more), 0, 0)
+    return metadata + (b"\xd2" + b"\xff" * ((columns + 7) // 8)) * rows + done
 
 
 class _FakeSqlServer:
@@ -324,23 +325,38 @@ def test_unsupported_query_reply_is_refused(query_reply, expected_error):
         assert error_message_matches(str(error.value), MSSQLSource().get_non_retryable_errors())
 
 
-def test_restart_deadline_lifts_the_size_limits():
+def _connect_with_one_value_allowed(port: int) -> pytds.Connection:
+    return open_connection(
+        "127.0.0.1",
+        port,
+        server_name="db.example.com",
+        database="d",
+        user="u",
+        password="p",
+        login_timeout_seconds=5,
+        work_timeout_seconds=5,
+        work_max_bytes=1024 * 1024,
+        work_max_values=1,
+        require_encryption=False,
+    )
+
+
+def test_lifted_size_limits_let_the_next_reply_through():
     server = _FakeSqlServer(_login_reply(_DONE), query_reply=_null_rows(6, 2))
     with _loopback_peer(server) as port:
-        connection = open_connection(
-            "127.0.0.1",
-            port,
-            server_name="db.example.com",
-            database="d",
-            user="u",
-            password="p",
-            login_timeout_seconds=5,
-            work_timeout_seconds=5,
-            work_max_bytes=1,
-            work_max_values=1,
-            require_encryption=False,
-        )
-        restart_deadline(connection, 5)
+        connection = _connect_with_one_value_allowed(port)
+        lift_size_limits(connection)
         with connection.cursor() as cursor:
             cursor.execute("SELECT 1")
             assert len(cursor.fetchall()) == 6
+
+
+def test_rest_of_a_pending_reply_is_read_under_the_limits():
+    server = _FakeSqlServer(_login_reply(_DONE), query_reply=_null_rows(1, 1, more=True) + _null_rows(20, 1))
+    with _loopback_peer(server) as port:
+        connection = _connect_with_one_value_allowed(port)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            assert len(cursor.fetchall()) == 1
+        with pytest.raises(pytds.OperationalError, match="values"):
+            lift_size_limits(connection)
