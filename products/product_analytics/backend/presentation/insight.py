@@ -128,6 +128,7 @@ from posthog.models.tagged_item import TaggedItem
 from posthog.models.team.team import Team
 from posthog.permissions import (
     TeamMemberStrictManagementPermission,
+    filter_visible_project_objects,
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
 )
@@ -207,7 +208,6 @@ from products.product_analytics.backend.facade.api import (
     lock_insight_for_evaluation,
     map_stale_to_latest,
     recent_viewers_by_insight,
-    recently_viewed_insights,
     record_agent_insight_read,
     record_insight_view,
     record_insight_views,
@@ -225,6 +225,7 @@ from products.product_analytics.backend.facade.enums import (
     InsightDataChecksStatus,
 )
 from products.product_analytics.backend.facade.models import Insight, resolve_insight_by_id_or_short_id
+from products.product_analytics.backend.logic import recently_viewed_insights
 from products.product_analytics.backend.presentation.insight_metadata import (
     InsightMetadataTimeoutError,
     generate_insight_metadata,
@@ -2496,7 +2497,7 @@ class InsightViewSet(
         return queryset.order_by(order)
 
     def _insights_visible_to_user(self, insights: QuerySet[Insight]) -> QuerySet[Insight]:
-        return self.user_access_control.filter_queryset_by_access_level(insights, resource="insight")
+        return filter_visible_project_objects(insights, team_id=self.team.pk, include_all_if_admin=False)
 
     @action(methods=["GET"], detail=False)
     def my_last_viewed(self, request: request.Request, *args, **kwargs) -> Response:
