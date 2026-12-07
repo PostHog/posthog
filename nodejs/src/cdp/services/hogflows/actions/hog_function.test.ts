@@ -35,13 +35,18 @@ import { EmailSuppressionService, emailSuppressionConfigFromEnv } from '../../me
 import { EmailValidationService } from '../../messaging/email-validation.service'
 import { EmailService } from '../../messaging/email.service'
 import { EmailTrackingCodeSigner } from '../../messaging/helpers/tracking-code'
-import { RecipientPreferencesService } from '../../messaging/recipient-preferences.service'
+import { OptOutLookupError, RecipientPreferencesService } from '../../messaging/recipient-preferences.service'
 import { RecipientTokensService } from '../../messaging/recipient-tokens.service'
 import { CdpUsageReporterService } from '../../usage/cdp-usage-reporter.service'
 import { HogFlowFunctionsService } from '../hogflow-functions.service'
 import { TRANSACTIONAL_EMAIL_EVENT } from '../hogflow-sensitivity'
 import { findActionByType } from '../hogflow-utils'
-import { HogFunctionHandler, RENDER_TIMEOUT_RETRY_DELAYS_SECONDS, messageOptOutsAfterStep } from './hog_function'
+import {
+    HogFunctionHandler,
+    OPT_OUT_LOOKUP_RETRY_DELAYS_SECONDS,
+    RENDER_TIMEOUT_RETRY_DELAYS_SECONDS,
+    messageOptOutsAfterStep,
+} from './hog_function'
 
 jest.mock('node:dns/promises', () => ({
     ...jest.requireActual('node:dns/promises'),
@@ -595,6 +600,76 @@ describe('HogFunctionHandler', () => {
             expect.objectContaining({ metric_kind: 'email', metric_name: 'email_opted_out', count: 1 }),
         ])
         expect(mockFetch).not.toHaveBeenCalled()
+    })
+
+    describe('when the opt-out preferences cannot be read', () => {
+        const runStep = async (
+            options?: HogExecutorExecuteAsyncOptions
+        ): Promise<
+            [
+                Awaited<ReturnType<HogFunctionHandler['execute']>> | undefined,
+                unknown,
+                CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
+            ]
+        > => {
+            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+                queue: 'hog',
+                queuePriority: 0,
+            })
+            try {
+                return [
+                    await hogFunctionHandler.execute({
+                        invocation,
+                        action,
+                        result: invocationResult,
+                        hogExecutorOptions: options,
+                    }),
+                    undefined,
+                    invocationResult,
+                ]
+            } catch (error) {
+                return [undefined, error, invocationResult]
+            }
+        }
+
+        it('waits and retries the step, fails it without sending once the retries run out, and starts over after a good read', async () => {
+            ;(mockRecipientPreferencesService.shouldSkipAction as jest.Mock).mockRejectedValue(
+                new OptOutLookupError(new Error('connection terminated'))
+            )
+
+            for (const delaySeconds of OPT_OUT_LOOKUP_RETRY_DELAYS_SECONDS) {
+                const before = DateTime.now()
+                const [handlerResult, error, invocationResult] = await runStep()
+                expect(error).toBeUndefined()
+                const waitedSeconds = handlerResult!.scheduledAt!.diff(before, 'seconds').seconds
+                expect(waitedSeconds).toBeGreaterThanOrEqual(delaySeconds - 1)
+                expect(waitedSeconds).toBeLessThanOrEqual(delaySeconds * 1.25 + 1)
+                expect(invocationResult.logs.at(-1)?.message).toMatch(
+                    /^\[Action:function\] Could not read the recipient opt-out preferences, so the message is waiting\. Retrying in \d+s\.$/
+                )
+            }
+
+            const [, error] = await runStep()
+            expect(error).toBeInstanceOf(OptOutLookupError)
+            expect(mockFetch).not.toHaveBeenCalled()
+            ;(mockRecipientPreferencesService.shouldSkipAction as jest.Mock).mockResolvedValue(null)
+            const [handlerResult] = await runStep()
+            expect(handlerResult?.nextAction?.id).toBe('exit')
+            expect(mockFetch).toHaveBeenCalledTimes(1)
+            expect(invocation.state.currentAction?.optOutLookupAttempts).toBeUndefined()
+        })
+
+        it('fails a test send right away, because it cannot wait for a retry', async () => {
+            ;(mockRecipientPreferencesService.shouldSkipAction as jest.Mock).mockRejectedValue(
+                new OptOutLookupError(new Error('connection terminated'))
+            )
+
+            const [handlerResult, error] = await runStep({ isTest: true })
+
+            expect(handlerResult).toBeUndefined()
+            expect(error).toBeInstanceOf(OptOutLookupError)
+            expect(mockFetch).not.toHaveBeenCalled()
+        })
     })
 
     // Guards the fix that split suppression from opt-out: previously both branches collapsed to a

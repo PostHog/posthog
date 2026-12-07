@@ -28,6 +28,7 @@ import { EmailValidationService } from '../../messaging/email-validation.service
 import {
     FrequencyCapCheck,
     FrequencyCapLine,
+    OptOutLookupError,
     RecipientPreferencesService,
 } from '../../messaging/recipient-preferences.service'
 import { CdpUsageReporterService } from '../../usage/cdp-usage-reporter.service'
@@ -161,6 +162,21 @@ for (const outcome of ['retried', 'failed']) {
     counterHogflowRenderTimeout.inc({ outcome }, 0)
 }
 
+// About 48 minutes in total, so a database failover or restart ends before the send gives up.
+export const OPT_OUT_LOOKUP_RETRY_DELAYS_SECONDS = [10, 30, 120, 300, 900, 1500]
+// Up to a quarter more per delay, so sends that failed together during an outage do not all retry together.
+const OPT_OUT_LOOKUP_RETRY_JITTER = 0.25
+
+// Only 'failed' loses the message.
+const counterHogflowOptOutLookupFailure = new Counter({
+    name: 'cdp_hogflow_opt_out_lookup_failure_total',
+    help: 'Marketing message steps that could not read the recipient opt-out preferences, by outcome.',
+    labelNames: ['outcome'],
+})
+for (const outcome of ['retried', 'failed']) {
+    counterHogflowOptOutLookupFailure.inc({ outcome }, 0)
+}
+
 const counterAwaitedStepResumedWithWarnings = new Counter({
     name: 'cdp_hogflow_awaited_step_resumed_with_warnings',
     help: 'A parked step resumed and continued, but the product that ran the job reported a warning.',
@@ -256,7 +272,8 @@ export class HogFunctionHandler implements ActionHandler {
         if (
             !invocation.state.currentAction?.hogFunctionState &&
             !invocation.state.currentAction?.frequencyCapHoldDeadlineAt &&
-            !invocation.state.currentAction?.renderTimeoutAttempts
+            !invocation.state.currentAction?.renderTimeoutAttempts &&
+            !invocation.state.currentAction?.optOutLookupAttempts
         ) {
             observeMissingVariableReferences(invocation, action, result)
         }
@@ -277,10 +294,15 @@ export class HogFunctionHandler implements ActionHandler {
             if (isLiquidRenderTimeout(error) && !hogExecutorOptions?.isTest) {
                 return retryOrFailRenderTimeout(invocation, action, result, error)
             }
+            // A test send runs in process and cannot wait for a retry, so it fails right away.
+            if (error instanceof OptOutLookupError && !hogExecutorOptions?.isTest) {
+                return retryOrFailOptOutLookup(invocation, action, result, error)
+            }
             throw error
         }
         if (invocation.state.currentAction) {
             delete invocation.state.currentAction.renderTimeoutAttempts
+            delete invocation.state.currentAction.optOutLookupAttempts
         }
 
         if (functionResult.emailSendResult) {
@@ -773,6 +795,33 @@ function retryOrFailRenderTimeout(
     }
 
     counterHogflowRenderTimeout.labels('failed').inc()
+    throw error
+}
+
+// Re-running is safe: the opt-out check runs before the send and before the step takes a frequency cap slot.
+function retryOrFailOptOutLookup(
+    invocation: CyclotronJobInvocationHogFlow,
+    action: Action,
+    result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
+    error: OptOutLookupError
+): ActionHandlerResult {
+    const currentAction = invocation.state.currentAction
+    const failedAttempts = (currentAction?.optOutLookupAttempts ?? 0) + 1
+    const baseDelaySeconds = OPT_OUT_LOOKUP_RETRY_DELAYS_SECONDS[failedAttempts - 1]
+
+    if (currentAction && baseDelaySeconds !== undefined) {
+        currentAction.optOutLookupAttempts = failedAttempts
+        counterHogflowOptOutLookupFailure.labels('retried').inc()
+        const delaySeconds = Math.round(baseDelaySeconds * (1 + Math.random() * OPT_OUT_LOOKUP_RETRY_JITTER))
+        result.logs.push({
+            level: 'warn',
+            timestamp: DateTime.now(),
+            message: `${actionIdForLogging(action)} Could not read the recipient opt-out preferences, so the message is waiting. Retrying in ${delaySeconds}s.`,
+        })
+        return { scheduledAt: DateTime.now().plus({ seconds: delaySeconds }) }
+    }
+
+    counterHogflowOptOutLookupFailure.labels('failed').inc()
     throw error
 }
 
