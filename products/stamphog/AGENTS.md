@@ -203,6 +203,8 @@ The engine reads the stamped login as `admitted_bot`, checks it against `POLICY.
 An attestation pins its publisher through `publisher_files` or through an `issuer` manifest, never both, and one that does neither never counts for a bot, because a job of any PR could post it.
 Neither does a `sibling_files` companion, because the publisher did not name it.
 That proof is the PR's independent assurance (`assurance.every_file_proven`), and the reviewer prompt carries a provenance block for the admitted bot, because its bot-author rule would otherwise refuse the PR.
+With every file proven, that block leaves the content to the proof and asks the reviewer only for what no proof sees, so an attestation named for a bot is the approval decision for the content of its paths.
+A bot's `attestations` limit is either absent, which counts every pinned attestation, or a non-empty list. The engine refuses an empty list at policy load, and the server admits no bot from such an entry.
 A pending pinned attestation that could cover every unproven file turns that gate into a WAIT, and the check-run wake carries the `bot_admission` stamp into the re-run, because the refetched PR fails the bot pre-filter on its own.
 Removing the policy entry is enough to stop reviews.
 The next delivery skips and dismisses the standing approval, and the engine refuses a woken re-run.
@@ -300,6 +302,16 @@ Every other outcome, an error included, lets the same run review the PR the norm
 A stored APPROVE never reaches `post_verdict` from here: a silent approval was posted when it was decided.
 A WAIT is never reused, because a WAIT can end with time alone (a reviewer bot's 👀 ages out) and the fingerprint cannot see that.
 A field added to the engine context belongs in the fingerprint, or a stale verdict gets published over the new input.
+
+## Follow-ups (a request lasts across pushes)
+
+In label mode a push without the trigger label skips the review, unless the PR's latest run answered a request (`logic/follow_up.py`). Then the push runs the main path as a `follow_up` run, which bypasses `review_mode` and nothing else.
+
+- A follow-up skips the skip path's retraction, so every retry on its way calls `_retract_before_follow_up_retry` first. A new retry site in that path needs the same call, or a retry series that runs out leaves the approval standing.
+- `follow_up.silent` makes a run silent through `is_silent_output`. Every SQL filter for unpublished silent runs (`_UNPUBLISHED_SILENT_RUN`) matches that key as well as the `reviewhog_clean` stamp.
+- `follow_up.origin` keeps the trigger that started the chain. A chain that a clean PostHog Review started stops when `review_on_clean_external_review` is off, on a push and on a WAIT wake.
+- A fork head never gets a follow-up, because a person without write access to the base repository can push to a fork.
+- `QUIET_FOLLOW_UPS_PER_PR` bounds the silent follow-ups in a row that ended without an approval, because nobody sees what they cost.
 
 ## External review evidence
 

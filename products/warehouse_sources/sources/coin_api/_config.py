@@ -12,4 +12,6 @@ class CoinApiSourceConfig(config.Config):
     symbol_id: str | None = None
     period_id: str | None = None
     metric_id: str | None = None
+    exchange_id: str | None = None
+    asset_id: str | None = None
     start_date: str | None = None

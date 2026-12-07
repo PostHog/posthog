@@ -108,6 +108,11 @@ describe('metricsUsageTrackingLogic', () => {
             { reduce: 'mean', display_type: 'line' },
         ],
         [
+            'metrics viewer stat good direction changed',
+            () => metricsViewerLogic.actions.setStatGoodDirection('down'),
+            { good_direction: 'down' },
+        ],
+        [
             'metrics viewer date range changed',
             () => metricsViewerLogic.actions.setDateFrom('-24h'),
             { date_from: '-24h' },

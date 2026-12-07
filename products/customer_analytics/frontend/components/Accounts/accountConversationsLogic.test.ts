@@ -69,6 +69,7 @@ describe('accountConversationsLogic', () => {
                     },
                     message_count: 2,
                     participants: [],
+                    senders: [],
                 },
             ],
         })

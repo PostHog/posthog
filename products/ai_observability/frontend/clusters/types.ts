@@ -1,7 +1,11 @@
 import { dayjs } from 'lib/dayjs'
 
-// Whether clustering is at trace level, individual generation level, or evaluation level
-export type ClusteringLevel = 'trace' | 'generation' | 'evaluation'
+import type { ClusteringJobApi } from '../generated/api.schemas'
+
+export type ClusteringTarget = ClusteringJobApi['analysis_level']
+
+// Historical runs can still use the evaluation level.
+export type ClusteringLevel = ClusteringTarget | 'evaluation'
 
 /**
  * Extract day bounds from a clustering run ID for efficient timestamp filtering.
@@ -119,17 +123,6 @@ export interface TraceSummary {
     evaluationVerdict?: 'pass' | 'fail' | 'n/a' | 'unknown'
     evaluationReasoning?: string
     evaluationRuntime?: string
-}
-
-// Clustering job configuration
-export interface ClusteringJob {
-    id: number
-    name: string
-    analysis_level: ClusteringLevel
-    event_filters: Record<string, unknown>[]
-    enabled: boolean
-    created_at: string
-    updated_at: string
 }
 
 /**

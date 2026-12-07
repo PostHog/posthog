@@ -79,6 +79,10 @@ export function filterValidEntries(
             console.warn(`Resource file "${entry.file}" not found in archive, skipping`)
             return false
         }
+        if (entry.aliasOf !== undefined && typeof entry.aliasOf !== 'string') {
+            console.warn(`Resource "${entry.id}" names no skill in aliasOf, skipping`)
+            return false
+        }
         return true
     })
 }

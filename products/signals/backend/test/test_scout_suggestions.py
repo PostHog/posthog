@@ -27,6 +27,7 @@ from posthog.sync import database_sync_to_async
 from posthog.test.cascade_delete import delete_skipping_empty_tables
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.signals.backend.facade.constants import MAX_SCOUT_SUGGESTION_GOAL_CHARS
 from products.signals.backend.models import SignalScoutConfig, SignalScoutSuggestionSet, SignalSourceConfig
 from products.signals.backend.scout_chat import SCOUT_CHAT_TEMPLATES, SCOUT_REFINE_SUGGESTION_PROMPT
 from products.signals.backend.scout_harness.lazy_seed import HARNESS_SEEDED_BY
@@ -190,6 +191,16 @@ class TestValidateSuggestionItems(SimpleTestCase):
             reserved_names={"signals-scout-disabled-custom"},
         )
         self.assertEqual(kept, [])
+
+    @parameterized.expand(
+        [
+            ("trimmed", "  Checks each day whether errors are rising.  ", "Checks each day whether errors are rising."),
+            ("overlong_is_cleared", "x" * (MAX_SCOUT_SUGGESTION_GOAL_CHARS + 1), ""),
+        ]
+    )
+    def test_keeps_the_item_whatever_its_goal(self, _name, goal, expected):
+        kept = validate_suggestion_items([_item(goal=goal)], enabled_skill_names=set(), canonical_names=CANONICAL)
+        self.assertEqual([item.goal for item in kept], [expected])
 
     def test_blank_cron_normalizes_to_none(self):
         kept = validate_suggestion_items(
@@ -942,6 +953,45 @@ async def test_runner_records_a_failure_anywhere_after_the_gates(asuggestion_tea
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
+@pytest.mark.parametrize("retry_returns_json", [True, False], ids=["corrected", "still_prose"])
+async def test_runner_asks_once_for_json_after_a_prose_close_out(asuggestion_team, retry_returns_json):
+    # Only the sandbox turns are stubbed, so the real session parser decides whether the retry recovers.
+    session = _fake_session()
+    retry_reply = (
+        ScoutSuggestionBatch(suggestions=[_custom()]).model_dump_json()
+        if retry_returns_json
+        else "I would suggest a checkout drop scout for this project."
+    )
+    session.send_followup_raw = AsyncMock(return_value=retry_reply)
+    with (
+        patch(
+            f"{_RUNNER}.MultiTurnSession.start_raw",
+            new_callable=AsyncMock,
+            return_value=(session, "The checkout funnel looks like the strongest gap here."),
+        ),
+        patch(f"{_RUNNER}.get_or_create_signals_sandbox_env", return_value="env"),
+        patch(f"{_RUNNER}.resolve_acting_user_id_for_team", return_value=42),
+        patch("products.signals.backend.scout_harness.suggestions.discover_canonical_skills", return_value=()),
+    ):
+        result = await arun_scout_suggestions(asuggestion_team.id)
+
+    session.send_followup_raw.assert_awaited_once()
+    row = await database_sync_to_async(SignalScoutSuggestionSet.all_teams.get)(team=asuggestion_team)
+    if retry_returns_json:
+        assert (result.status, result.suggestion_count) == ("completed", 1)
+        assert [record["skill_name"] for record in visible_items(row)] == ["signals-scout-checkout-drop"]
+        session.end.assert_awaited_once_with()
+    else:
+        # Prose is never stored as a batch: a failed correction is a failed generation.
+        assert result.status == "failed"
+        assert (row.status, row.consecutive_failures) == (SignalScoutSuggestionSet.Status.FAILED, 1)
+        assert visible_items(row) == []
+        session.end.assert_awaited_once()
+        assert session.end.await_args.kwargs["status"] == "failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
 async def test_runner_fails_a_batch_that_validates_down_to_nothing(asuggestion_team):
     # Every suggestion names an unknown canonical scout, so validation drops the lot. Storing that
     # as an empty success would reset the breaker and buy a whole refresh window.
@@ -1061,6 +1111,17 @@ class TestScoutSuggestionsAPI(APIBaseTest):
 
         response = self.client.post(f"/api/projects/{self.team.id}/signals/scout/suggestions/nope/dismiss/")
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_list_reads_a_batch_stored_before_the_goal_field(self):
+        row = persist_suggestion_batch(
+            self.team.id, [_item(goal="Checks errors daily.")], task_run_id=None, model="m", fleet_snapshot=[]
+        )
+        legacy_items = [{key: value for key, value in record.items() if key != "goal"} for record in row.items]
+        SignalScoutSuggestionSet.all_teams.filter(pk=row.pk).update(items=legacy_items)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/signals/scout/suggestions/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json()["items"][0]["goal"], "")
 
     def test_creating_a_scout_from_a_suggestion_stops_it_being_offered(self):
         row = persist_suggestion_batch(

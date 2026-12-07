@@ -56,10 +56,13 @@ class EmailStatusSerializer(serializers.Serializer):
     reason = serializers.CharField(
         allow_null=True,
         help_text="Why a failed email was not sent, or the bounce type of a bounced email. A failed send has "
-        "`provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, "
-        "`missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A run that stopped before "
-        "the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can "
-        "be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.",
+        "`provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A "
+        "skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, "
+        "`sending_paused`, `sending_suspended` or `frequency_capped`. A send the API refused can also have "
+        "`transactional_email_paused`, `sandbox_recipient_not_member` or `sender_not_verified`. A run that stopped "
+        "before the send has "
+        "`canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A "
+        "bounce has `hard`, `soft` or `unknown`. Null otherwise.",
     )
 
 
@@ -181,7 +184,7 @@ class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             "means an earlier send with the same key, not the one whose response was lost. It answers like the read "
             "by `message_id`, for 30 days after the send, and needs the same `transactional_email:read` scope. A 404 "
             "doesn't mean the email wasn't sent: its first status can take a few seconds to arrive. To make sure it "
-            "goes out, send it again with the same key within 24 hours."
+            "goes out, send it again with the same key within 7 days."
         ),
     )
     @action(detail=False, methods=["GET"], url_path="status")

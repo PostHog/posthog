@@ -216,4 +216,51 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "tag": "Tag of the group the entity belongs to.",
         },
     },
+    "packages": {
+        "description": "Packages and versions recorded for each Cortex entity.",
+        "docs_url": "https://docs.cortex.io/api/rest/packages/list-packages",
+        "columns": {
+            "entity_id": "CID of the entity that uses the package.",
+            "entity_tag": "Tag of the entity that uses the package.",
+            "id": "Cortex package ID.",
+            "name": "Name of the package.",
+            "packageType": "Package ecosystem, such as Node or Python.",
+            "version": "Version of the package.",
+            "dateCreated": "Time Cortex recorded the package.",
+        },
+    },
+    "audit_logs": {
+        "description": "Actions that changed objects or settings in the Cortex workspace.",
+        "docs_url": "https://docs.cortex.io/api/rest/audit-logs/retrieve-audit-logs",
+        "columns": {
+            "action": "Action performed on the object.",
+            "actorIdentifier": "Identifier of the user or integration that performed the action.",
+            "ipAddress": "IP address of the actor.",
+            "objectIdentifier": "Identifier of the object that changed.",
+            "objectType": "Type of object that changed.",
+            "timestamp": "Time the action occurred.",
+        },
+    },
+    "custom_data": {
+        "description": "Custom metadata stored as key-value pairs for each Cortex entity.",
+        "docs_url": "https://docs.cortex.io/api/rest/custom-data/list-custom-data-for-entity",
+        "columns": {
+            "entity_id": "CID of the entity that owns the custom data.",
+            "entity_tag": "Tag of the entity that owns the custom data.",
+            "key": "Name of the custom data key.",
+            "value": "Value stored under the key, encoded as JSON text.",
+            "source": "Origin of the value, such as YAML, an API request, or an integration.",
+            "dateUpdated": "Time Cortex last updated the value.",
+        },
+    },
+    "current_on_call": {
+        "description": "Current on-call details for each Cortex entity and its on-call providers.",
+        "docs_url": "https://docs.cortex.io/api/rest/on-call/retrieve-current-on-call-for-entity",
+        "columns": {
+            "entity_id": "CID of the entity with on-call coverage.",
+            "entity_tag": "Tag of the entity with on-call coverage.",
+            "provider": "Integration that supplies the on-call details.",
+            "escalations": "Current escalation details supplied by the integration.",
+        },
+    },
 }

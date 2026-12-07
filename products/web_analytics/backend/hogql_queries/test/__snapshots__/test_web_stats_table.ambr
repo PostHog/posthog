@@ -1037,16 +1037,6 @@
 # ---
 # name: TestWebStatsTableQueryRunner.test_cohort_test_filters
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestWebStatsTableQueryRunner.test_cohort_test_filters.1
-  '''
   SELECT toTimeZone(events.timestamp, 'UTC') AS timestamp
   FROM events
   WHERE and(equals(events.team_id, 99999), greater(events.timestamp, toDateTime64('2015-01-01 00:00:00.000000', 6, 'UTC')))
@@ -1065,7 +1055,7 @@
                    use_hive_partitioning=0
   '''
 # ---
-# name: TestWebStatsTableQueryRunner.test_cohort_test_filters.2
+# name: TestWebStatsTableQueryRunner.test_cohort_test_filters.1
   '''
   SELECT breakdown_value AS `context.columns.breakdown_value`,
          tuple(uniq(filtered_person_id), NULL) AS `context.columns.visitors`,

@@ -178,6 +178,7 @@ class TestZendeskSunshineTransport:
         paginator = SunshineObjectQueryPaginator(BASE_URL, DEFAULT_QUERY_WINDOW_START, max_pages_per_window=5)
         request = self._query_request()
         paginator.init_request(request)
+        assert request.json is not None
         assert request.json["_updated_at"] == {"start": DEFAULT_QUERY_WINDOW_START}
 
         paginator.update_state(
@@ -192,6 +193,7 @@ class TestZendeskSunshineTransport:
         paginator.update_request(request)
 
         assert request.url == "https://nibbles.zendesk.com/api/sunshine/objects/query?per_page=1000&cursor=abc"
+        assert request.json is not None
         assert request.json["_updated_at"] == {"start": DEFAULT_QUERY_WINDOW_START}
 
     def test_query_paginator_rewindows_before_page_cap(self) -> None:
@@ -209,6 +211,7 @@ class TestZendeskSunshineTransport:
 
         # Window re-anchored on the newest updated_at; pagination restarts at the query URL.
         assert request.url == f"{BASE_URL}objects/query?per_page=1000"
+        assert request.json is not None
         assert request.json["_updated_at"] == {"start": "2026-02-03 04:05:06.789"}
         assert paginator.has_next_page is True
 
@@ -249,6 +252,7 @@ class TestZendeskSunshineTransport:
         resumed.init_request(request)
         assert request.url == "https://nibbles.zendesk.com/q?cursor=a"
         # The resumed request keeps the saved window, not the constructor default.
+        assert request.json is not None
         assert request.json["_updated_at"] == {"start": "2026-01-01 00:00:00.000"}
 
     def test_fanout_resources_resolve_parent_key_into_path(self) -> None:

@@ -27,6 +27,7 @@ import type { TabHeaderSlot } from './tabHeaderStore'
 interface NavMenuProps {
     visible: boolean
     projectName: string
+    organizationName: string
     /** The focused tab's Edit pins row, in its own section above Settings. Null leaves the section out. */
     editPins: TabHeaderSlot['editPins']
     /** A list tab's rows, at the top while its tab is focused. Null leaves the section out. */
@@ -79,6 +80,7 @@ function MenuRow({ label, Icon, disabled = false, onPress, testID }: MenuRowProp
 export function NavMenu({
     visible,
     projectName,
+    organizationName,
     editPins,
     navList,
     onClose,
@@ -134,15 +136,25 @@ export function NavMenu({
                     <Pressable44
                         onPress={openPicker}
                         disabled={signOutPending}
-                        accessibilityLabel={projectName}
+                        accessibilityLabel={[projectName || 'Choose a project', organizationName]
+                            .filter(Boolean)
+                            .join(', ')}
                         accessibilityHint="Switch project"
                         pressedBackground={colors.sunken}
                         style={styles.header}
                         testID="nav-project"
                     >
-                        <Text style={styles.project} numberOfLines={1}>
-                            {projectName}
-                        </Text>
+                        <View style={styles.labels}>
+                            <Text style={styles.project} numberOfLines={1}>
+                                {projectName || 'Choose a project'}
+                            </Text>
+                            {organizationName ? (
+                                <Text numberOfLines={1} style={styles.organization}>
+                                    {organizationName}
+                                </Text>
+                            ) : null}
+                        </View>
+
                         <ChevronUpDownIcon size={iconSizes.small} color={colors.tertiary} />
                     </Pressable44>
                     <View style={styles.divider} />
@@ -260,6 +272,8 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: 14,
         borderRadius: radii.menuRow,
     },
+    labels: { flexShrink: 1 },
+    organization: { ...type.meta, color: colors.secondary },
     project: {
         ...type.bodyStrong,
         color: colors.ink,

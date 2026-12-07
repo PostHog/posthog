@@ -7,7 +7,8 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { urls } from 'scenes/urls'
 
 import { mswDecorator } from '~/mocks/browser'
-import { billingJson } from '~/mocks/fixtures/_billing'
+
+import type { ReportPageApi, SignalViewApi } from 'products/today/frontend/generated/api.schemas'
 
 import { expect, userEvent } from 'storybook/test'
 
@@ -255,6 +256,75 @@ export const ReportWithManyEvidenceItems: Story = reportWithEvidenceItems(12)
 export const ReportWithTwoEvidenceItems: Story = reportWithEvidenceItems(2)
 export const ReportWithoutEvidence: Story = reportWithEvidenceItems(0)
 
+// The scene mounts outside the app shell, which declares the container that the Quill list breaks on.
+const mainContentContainer: Decorator = (Story) => (
+    <div className="@container/main-content">
+        <Story />
+    </div>
+)
+
+const quillFlags = {
+    ...meta.parameters?.featureFlags,
+    [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+    [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
+    [FEATURE_FLAGS.INBOX_TIME_WINDOW]: true,
+    [FEATURE_FLAGS.INBOX_SOURCE_FILTER]: true,
+}
+
+export const QuillInbox: Story = {
+    decorators: [mainContentContainer],
+    parameters: {
+        featureFlags: quillFlags,
+        testOptions: { snapshotBrowsers: [], waitForSelector: '[data-attr="inbox-report-row"]' },
+    },
+}
+
+const triageEvidence = (index: number, source: string, headline: string): SignalViewApi => ({
+    signal_id: `triage-evidence-${index}`,
+    source_product: source,
+    source_type: 'issue',
+    source_id: `triage-source-${index}`,
+    content: headline,
+    timestamp: `2026-08-${28 - index}T09:00:00Z`,
+    extra: {},
+    headline,
+    lead: headline,
+    meta: '',
+    cited: null,
+    recording: null,
+    link: null,
+    preview: null,
+})
+
+const triagePage: ReportPageApi = {
+    lead: 'The invite form accepts a recipient row without an email address, so the request fails after submit.',
+    proposal: 'Validate each recipient row before submit, and show the error next to the row that fails.',
+    impact_sentence: '',
+    named_pull_request: null,
+    solution_names_pull_request: false,
+    evidence: [
+        triageEvidence(
+            0,
+            'error_tracking',
+            'The invite request returns 500 for a recipient row without an email address'
+        ),
+        triageEvidence(1, 'session_replay', '4 people sent the invite form 3 times and then left the page'),
+        triageEvidence(2, 'logs', 'The invite handler logged a missing email address for 212 requests'),
+    ],
+    source_count: 9,
+    impact_numbers: [],
+    last_seen: null,
+}
+
+export const QuillTriage: Story = {
+    decorators: [
+        routeTo(urls.inboxTriage()),
+        mswDecorator({ get: { '/api/projects/:id/today/reports/:reportId/page/': () => [200, triagePage] } }),
+        mainContentContainer,
+    ],
+    parameters: { featureFlags: quillFlags, testOptions: { snapshotBrowsers: [] } },
+}
+
 // Triage mode over the Needs-a-decision queue: one report at a time, keyboard-driven.
 export const Triage: Story = {
     decorators: [routeTo(urls.inboxTriage())],
@@ -377,50 +447,6 @@ export const ScoutFindingsLoadFailed: Story = {
     decorators: [routeTo(urls.inboxFindings()), findingsMocks(true)],
     play: async ({ canvas }) => {
         await expect(canvas.findByText(/Couldn't load signals/)).resolves.toBeVisible()
-    },
-}
-
-export const Settings: Story = {
-    decorators: [routeTo(urls.inbox('settings'))],
-}
-
-export const SettingsWithSpendBilling: Story = {
-    parameters: { featureFlags: { [FEATURE_FLAGS.SELF_DRIVING_QUOTA_ENFORCEMENT]: true } },
-    decorators: [
-        routeTo(urls.inbox('settings')),
-        mswDecorator({
-            get: {
-                '/api/projects/:team_id/signals/reports/refund-summary/': {
-                    credited_refund_count: 0,
-                    credited_credits: 0,
-                    period_billable_credits: 0,
-                    quota_limited: true,
-                },
-                '/api/organizations/:organization_id/billing/': () => [
-                    200,
-                    {
-                        ...billingJson,
-                        products: [
-                            {
-                                ...billingJson.products[0],
-                                type: 'inbox_usage',
-                                name: 'Inbox usage',
-                                usage_key: 'signals_spend_credits',
-                                current_amount_usd: '12.34',
-                                current_usage: 1234,
-                            },
-                        ],
-                        usage_summary: { signals_spend_credits: { billing_start_date: '2020-01-01' } },
-                    },
-                ],
-            },
-        }),
-    ],
-    play: async ({ canvasElement }) => {
-        const canvas = within(canvasElement)
-        await expect(await canvas.findByText('1,234 credits')).toBeVisible()
-        await expect(await canvas.findByText('Spending limit reached')).toBeVisible()
-        await expect(canvas.getByText(/Work already underway will finish/)).toBeVisible()
     },
 }
 

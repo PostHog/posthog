@@ -24,7 +24,7 @@ Compare the gaps between consecutive `started_at` timestamps against `run_interv
 Roughly-on-schedule is healthy.
 Persistent large gaps mean the coordinator isn't dispatching it as often as configured.
 
-- **Diagnosis if gaps are large:** check `enabled` (a paused scout never runs), confirm the project is still enrolled in the `signals-scout` feature flag, and remember busy ticks are capped — a team with many overdue scouts may see some run late.
+- **Diagnosis if gaps are large:** check `enabled` (a paused scout never runs), check `spend_limit_reached` on `scout-config-retrieve` (a scout at its spend limit stays enabled but starts no run until earlier spend leaves its rolling window), confirm the project is still enrolled in the `signals-scout` feature flag, and remember busy ticks are capped — a team with many overdue scouts may see some run late.
   See the coordinator notes in [`scout-data-model.md`](scout-data-model.md).
 
 ### 2. Success rate — are runs completing cleanly?

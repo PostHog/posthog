@@ -6,7 +6,8 @@ import { z } from 'zod'
 
 import { hashBytes } from '@/hono/cache/SharedBlobCache'
 import { CONTEXT_MILL_URL, contextMillEntries, omnibusSkillFiles, unzipOmnibusArchives } from '@/resources/internals'
-import { CONTEXT_MILL_AUDIENCES, isHeaderServedToCli, PRODUCT_AUDIENCES } from '@/skills/served-skills'
+import type { ContextMillResource } from '@/resources/manifest-types'
+import { isHeaderServedToCli } from '@/skills/served-skills'
 import {
     type LearnCommands,
     learnCommands,
@@ -14,6 +15,7 @@ import {
     makeSkillFile,
     MAX_SKILL_ARCHIVE_BYTES,
     PRODUCT_SKILL_ARCHIVE_URL,
+    SKILL_NAME,
     SkillCatalog,
     type SkillDefinition,
     unzipUntrusted,
@@ -21,6 +23,7 @@ import {
 
 import type {
     CatalogSkill,
+    FeatureFlagValues,
     FoundSkill,
     SkillAssetName,
     SkillAssetStatus,
@@ -132,11 +135,6 @@ interface ContextMillRelease extends InstallableSkills {
     resourceSkill(id: string): SkillDefinition | undefined
 }
 
-interface LoadedRelease {
-    release: ContextMillRelease
-    assets: SkillAssetStatus[]
-}
-
 // The release counts as valid when its manifest loads. Every other file stays zipped until a call
 // reads it: a skill's zip to install it, or the omnibus skills for `learn`.
 function parseContextMill(bytes: Uint8Array): ContextMillRelease {
@@ -145,7 +143,10 @@ function parseContextMill(bytes: Uint8Array): ContextMillRelease {
     const entries = contextMillEntries(bytes)
     const readFile = (name: string): Uint8Array | undefined =>
         unzipUntrusted(bytes, 'The context-mill release', (file) => file.name === name)[name]
-    const resources = entries.filter((entry) => entry.file && !entry.id.startsWith(OMNIBUS_RESOURCE_PREFIX))
+    const resources = entries.filter(
+        (entry) => entry.file && !entry.id.startsWith(OMNIBUS_RESOURCE_PREFIX) && entry.aliasOf === undefined
+    )
+    const aliases = resourceAliases(entries)
 
     return {
         entries,
@@ -161,6 +162,7 @@ function parseContextMill(bytes: Uint8Array): ContextMillRelease {
                 return {
                     name: entry.id,
                     description,
+                    aliases: aliases.get(entry.id) ?? [],
                     files: [makeSkillFile('SKILL.md', `# ${entry.name}\n\n${description}\n`)],
                 }
             }),
@@ -170,6 +172,18 @@ function parseContextMill(bytes: Uint8Array): ContextMillRelease {
             return zipped ? resourceSkill(id, unzipUntrusted(zipped, `Skill archive "${entry?.file}"`)) : undefined
         },
     }
+}
+
+// Each skill's former ids, from the resources whose `aliasOf` names it. The manifest is downloaded, so an
+// alias that isn't a skill name is left out.
+function resourceAliases(entries: readonly ContextMillResource[]): Map<string, string[]> {
+    const aliases = new Map<string, string[]>()
+    for (const { id, aliasOf } of entries) {
+        if (aliasOf !== undefined && SKILL_NAME.test(id)) {
+            aliases.set(aliasOf, [...(aliases.get(aliasOf) ?? []), id])
+        }
+    }
+    return aliases
 }
 
 // `learn` serves text only, so a binary file in a resource skill is left out of what it reads.
@@ -188,29 +202,44 @@ function resourceSkill(id: string, files: Unzipped): SkillDefinition | undefined
     }
 }
 
-function servedNames(catalog: SkillCatalog, audiences: readonly string[]): Set<string> {
+function servedNames(catalog: SkillCatalog, featureFlags: FeatureFlagValues): Set<string> {
     return new Set(
         catalog
             .listHeaders()
-            .filter((header) => isHeaderServedToCli(header, audiences))
+            .filter((header) => isHeaderServedToCli(header, featureFlags))
             .map(({ name }) => name)
     )
 }
 
-// Only the omnibus skills whose headers say they are for customers, the same rule the MCP server applies.
 function omnibusCatalog(release: Uint8Array): SkillCatalog | undefined {
     try {
         const files = omnibusSkillFiles(unzipOmnibusArchives(release))
-        if (Object.keys(files).length === 0) {
-            return undefined
-        }
-        const catalog = SkillCatalog.fromFiles(files)
-        const served = servedNames(catalog, CONTEXT_MILL_AUDIENCES)
-
-        return catalog.filter((name) => served.has(name))
+        return Object.keys(files).length === 0 ? undefined : SkillCatalog.fromFiles(files)
     } catch {
         return undefined
     }
+}
+
+// Only the omnibus skills whose headers say they are for customers, the same rule the MCP server applies.
+function servedOmnibus(
+    release: ContextMillRelease | undefined,
+    featureFlags: FeatureFlagValues
+): SkillCatalog | undefined {
+    const omnibus = release?.omnibus()
+    if (!omnibus) {
+        return undefined
+    }
+    const served = servedNames(omnibus, featureFlags)
+    return omnibus.filter((name) => served.has(name))
+}
+
+// The flags of the skills the CLI would serve with their flag on, so no other skill's flag is asked for.
+function cliFeatureFlags(catalog: SkillCatalog | undefined): string[] {
+    return (catalog?.listHeaders() ?? []).flatMap(({ featureFlag, ...header }) =>
+        featureFlag && isHeaderServedToCli({ ...header, featureFlag }, { [featureFlag]: true })
+            ? [featureFlag]
+            : []
+    )
 }
 
 // The last good download of one asset: its bytes, and a record that names their hash. Each file is
@@ -467,16 +496,17 @@ interface LoadedCatalog {
 // the product archive can be sha-pinned and context-mill is not.
 function combineSkills(
     product: SkillCatalog | undefined,
-    release: ContextMillRelease | undefined
+    release: ContextMillRelease | undefined,
+    featureFlags: FeatureFlagValues
 ): Catalog | undefined {
     const kinds = new Map<string, SkillKind>()
     const resources = new Set<string>()
     const definitions: SkillDefinition[] = []
     // Each product skill says in its own header who it is for. One the CLI does not serve still keeps its
     // name, as on the server, so a context-mill skill cannot take that name and be served in its place.
-    const served = product ? servedNames(product, PRODUCT_AUDIENCES) : new Set<string>()
+    const served = product ? servedNames(product, featureFlags) : new Set<string>()
     const add = (skill: SkillDefinition | undefined, kind: SkillKind): boolean => {
-        if (!skill || kinds.has(skill.name) || (product?.has(skill.name) && !served.has(skill.name))) {
+        if (!skill || kinds.has(skill.name) || (product?.hasOwnName(skill.name) && !served.has(skill.name))) {
             return false
         }
 
@@ -485,9 +515,9 @@ function combineSkills(
         return true
     }
 
-    const omnibus = release?.omnibus()
+    const omnibus = servedOmnibus(release, featureFlags)
     for (const name of product?.listNames() ?? []) {
-        add(product?.get(name), omnibus?.has(name) ? 'implementation' : 'learning')
+        add(product?.get(name), omnibus?.hasOwnName(name) ? 'implementation' : 'learning')
     }
     for (const name of omnibus?.listNames() ?? []) {
         add(omnibus?.get(name), 'implementation')
@@ -525,6 +555,9 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
         now: options.now ?? Date.now,
     }
     const commands = options.commands ?? LEARN_COMMANDS
+    // Asked only once the skills are downloaded, because their headers name the flags.
+    const flagsFor = async (keys: string[]): Promise<FeatureFlagValues> =>
+        (await options.featureFlags?.([...new Set(keys)])) ?? {}
     const rewrite = (text: string): string => rewriteLearnCommands(text, commands)
     // Hints in served text, such as how to read a file, name the caller's commands. The skill name is bare.
     const catalogCommands: LearnCommands = { read: commands.read, search: commands.search }
@@ -540,20 +573,23 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
     })
 
     // Each asset keeps its own network copy, so an outage of one doesn't download the other again.
-    const loadCatalog = memoizeWhileFresh(async (): Promise<LoadedCatalog> => {
+    const loadNames = memoizeWhileFresh(async (): Promise<LoadedCatalog> => {
         const [product, contextMill] = await Promise.all([loadProductSkills(), loadContextMill()])
-        const combined = combineSkills(product.catalog, contextMill.release)
+        const featureFlags = await flagsFor([
+            ...cliFeatureFlags(product.catalog),
+            ...cliFeatureFlags(contextMill.release?.omnibus()),
+        ])
 
         return {
-            loaded: combined && { ...combined, catalog: combined.catalog.mapText(rewrite) },
+            loaded: combineSkills(product.catalog, contextMill.release, featureFlags),
             assets: [...product.assets, ...contextMill.assets],
         }
     })
 
-    const loadRelease = async (): Promise<SkillsResult<LoadedRelease>> => {
-        const { release, assets } = await loadContextMill()
-        return release ? { ok: true, value: { release, assets } } : { ok: false, error: offline(assets) }
-    }
+    const loadCatalog = memoizeWhileFresh(async (): Promise<LoadedCatalog> => {
+        const { loaded, assets } = await loadNames()
+        return { loaded: loaded && { ...loaded, catalog: loaded.catalog.mapText(rewrite) }, assets }
+    })
 
     // A resource skill is listed by name and description only. A read of one gets a catalog with its files
     // in place of its listing. A skill whose archive can't be read fails the read, because serving its
@@ -574,10 +610,11 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
             }
         }
 
-        const loaded = new SkillCatalog([skill]).mapText(rewrite)
+        // Swap by name only, because the resource's aliases may be other skills' own names.
+        const loaded = new SkillCatalog([skill]).mapText(rewrite).get(id)!
         return {
             ok: true,
-            value: new SkillCatalog(catalog.listNames().map((other) => loaded.get(other) ?? catalog.get(other)!)),
+            value: new SkillCatalog(catalog.listNames().map((other) => (other === id ? loaded : catalog.get(other)!))),
         }
     }
 
@@ -599,8 +636,8 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
                 return { ok: false, error: offline(assets) }
             }
 
-            const id = bareName(skill.trim())
-            if (!loaded.catalog.has(id)) {
+            const id = loaded.catalog.resolve(bareName(skill.trim()))
+            if (id === undefined) {
                 return { ok: false, error: { code: 'unknown_skill', message: `Unknown skill "${skill}".` } }
             }
 
@@ -670,20 +707,20 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
         },
 
         async instrumentSkills(): Promise<SkillsResult<{ skills: string[]; assets: SkillAssetStatus[] }>> {
-            const loaded = await loadRelease()
-            if (!loaded.ok) {
-                return loaded
+            const { loaded, assets } = await loadNames()
+            if (!loaded) {
+                return { ok: false, error: offline(assets) }
             }
-
-            const names = loaded.value.release.omnibus()?.listNames() ?? []
 
             return {
                 ok: true,
                 value: {
-                    skills: names
+                    skills: loaded.catalog
+                        .resolvableNames()
                         .filter((name) => name.startsWith(INSTRUMENT_SKILL_PREFIX))
+                        .sort((left, right) => left.localeCompare(right))
                         .map((name) => `${SKILL_NAMESPACE}${name}`),
-                    assets: loaded.value.assets,
+                    assets,
                 },
             }
         },
@@ -694,14 +731,14 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
                 return { ok: false, error: offline(assets) }
             }
 
-            const id = bareName(name)
+            const skill = loaded.catalog.get(bareName(name))
             const options = { cwd, force, skillsDir }
 
             try {
-                const skill = loaded.catalog.get(id)
                 if (!skill) {
                     return { ok: false, error: { code: 'unknown_skill', message: `Unknown skill "${name}".` } }
                 }
+                const id = skill.name
 
                 // A resource skill is written from its own archive. Every other skill is written from
                 // the files `learn` serves, so the installed copy names commands the way `learn` does.

@@ -3,7 +3,7 @@ import { useActions, useValues } from 'kea'
 import { Button, Card, Text } from '@posthog/quill'
 
 import { todayDesignChangelogLogic } from './todayDesignChangelogLogic'
-import { TODAY_RAIL_WIDTH } from './todayShellSizes'
+import { todayShellLogic } from './todayShellLogic'
 import { centerOf } from './todayTourGeometry'
 import { todayTourLogic } from './todayTourLogic'
 
@@ -12,6 +12,7 @@ export function TodayDesignChangelogCard(): JSX.Element | null {
     const { changelogShown } = useValues(todayDesignChangelogLogic)
     const { dismissChangelog, showMe } = useActions(todayDesignChangelogLogic)
     const { tourActive } = useValues(todayTourLogic)
+    const { railWidth } = useValues(todayShellLogic)
 
     if (!changelogShown || tourActive) {
         return null
@@ -24,7 +25,7 @@ export function TodayDesignChangelogCard(): JSX.Element | null {
             className="fixed bottom-3 z-[var(--z-popover)] w-72 border border-border shadow-lg"
             // Its left edge sits against the rail, so the card reads as part of the navigation it talks about.
             // eslint-disable-next-line react/forbid-dom-props
-            style={{ left: TODAY_RAIL_WIDTH + 8 }}
+            style={{ left: railWidth + 8 }}
             data-attr="today-design-changelog"
         >
             <div className="flex flex-col gap-1 px-3">

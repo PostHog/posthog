@@ -20,10 +20,10 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
-from posthog.models import Team
+from posthog.models import Organization, Team
 
 from products.signals.backend.daily_limit import daily_report_limit_gate
-from products.signals.backend.models import SignalScoutRun
+from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.signals.backend.quota import (
     capture_signal_report_quota_paused,
     self_driving_limit_name,
@@ -35,6 +35,7 @@ from products.signals.backend.scout_harness.limits import (
     TRIGGERED_BY_WORKFLOW,
     WORKFLOW_RUN_COOLDOWN_S,
 )
+from products.signals.backend.scout_harness.spend_limits import spend_limit_states
 from products.signals.backend.scout_harness.team_limits import (
     DAILY_BUDGET_WINDOW,
     _canonicalize_team_config_keys,
@@ -69,6 +70,10 @@ class ScoutRunRejection:
     kind: ScoutRunRejectionKind
     reason: str
     detail: str
+
+
+def organization_can_run_tasks(organization: Organization) -> bool:
+    return organization.is_active is not False and not organization.is_pending_deletion
 
 
 def check_fleet_gates(
@@ -140,6 +145,25 @@ def check_spend_gates(team: Team, *, capture_analytics: bool = True) -> ScoutRun
             detail="This project reached its daily report limit. Try again tomorrow.",
         )
     return None
+
+
+def check_scout_spend_limit(config: SignalScoutConfig) -> ScoutRunRejection | None:
+    """Reject a run of a scout that is at or over its own rolling spend limit.
+
+    The coordinator applies the same read to scheduled runs (`spend_limits.spend_limit_states`), so a
+    trigger cannot start a run the schedule would skip. A config without a limit runs no query.
+    """
+    state = spend_limit_states([config]).get(config.pk)
+    if state is None or not state.reached:
+        return None
+    return ScoutRunRejection(
+        kind=ScoutRunRejectionKind.THROTTLED,
+        reason="scout_spend_limit_reached",
+        detail=(
+            f"This scout reached its spend limit of ${state.limit_usd:.2f} per {state.window}. "
+            "It runs again when earlier spend leaves the window, or when you raise or remove the limit."
+        ),
+    )
 
 
 def live_lane_runs(lane_runs: QuerySet[SignalScoutRun]) -> QuerySet[SignalScoutRun]:

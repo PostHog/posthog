@@ -361,6 +361,12 @@ const SQL_BINDINGS: DisplayOptionBindings<SqlDisplayContext> = {
         onChange: (curve, c) => c.updateChartSettings({ chartStyle: { curve } }),
         dataAttr: 'data-visualization-line-style',
     },
+    lastPointAsIncomplete: {
+        showCondition: (c) => c.isRawSql && c.isLineChart && c.chartKind !== 'bar',
+        value: (c) => c.chartSettings.showLastPointAsIncomplete ?? false,
+        onChange: (showLastPointAsIncomplete, c) => c.updateChartSettings({ showLastPointAsIncomplete }),
+        dataAttr: 'sql-chart-incomplete-last-point',
+    },
     movingAverage: {
         showCondition: supportsMovingAverage,
         value: (c) => c.chartSettings.showMovingAverage ?? false,

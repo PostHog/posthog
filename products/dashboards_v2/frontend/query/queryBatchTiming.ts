@@ -17,16 +17,8 @@ function randomHex(bytes: number): string {
 
 /** A W3C `traceparent` with the sampled flag set. A proxy that keeps it lets the server's spans join this trace. */
 export function newTraceContext(): TraceContext {
-    let traceId = randomHex(16)
-    // An all-zero id is invalid, and the server would then start a trace of its own.
-    while (/^0+$/.test(traceId)) {
-        traceId = randomHex(16)
-    }
-    let spanId = randomHex(8)
-    while (/^0+$/.test(spanId)) {
-        spanId = randomHex(8)
-    }
-    return { traceId, traceparent: `00-${traceId}-${spanId}-01` }
+    const traceId = randomHex(16)
+    return { traceId, traceparent: `00-${traceId}-${randomHex(8)}-01` }
 }
 
 // https://www.w3.org/TR/trace-context-2/#traceresponse-header, in the traceparent format.

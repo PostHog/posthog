@@ -56,6 +56,8 @@ from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTab
 from products.web_analytics.backend.hogql_queries.test.first_pageview_attribution_test_base import (
     FirstPageviewAttributionTestMixin,
 )
+from products.web_analytics.backend.hogql_queries.web_dimensional_precompute import DimensionalJobIds
+from products.web_analytics.backend.hogql_queries.web_dimensional_read import DimensionalWebOverviewQueryBuilder
 from products.web_analytics.backend.hogql_queries.web_overview import WebOverviewQueryRunner
 from products.web_analytics.backend.hogql_queries.web_overview_pre_aggregated import (
     WebOverviewPreAggregatedQueryBuilder,
@@ -872,21 +874,13 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         query = WebOverviewQuery(dateRange=DateRange(date_from="all"), properties=[])
         runner = WebOverviewQueryRunner(team=self.team, query=query)
 
-        builder = WebOverviewPreAggregatedQueryBuilder(runner)
+        builder = DimensionalWebOverviewQueryBuilder(runner, DimensionalJobIds(stats=[uuid7()], bounces=[uuid7()]))
         period_filters = builder.get_date_ranges()
 
         assert isinstance(period_filters.current_period, ast.And)
         lower_bound = period_filters.current_period.exprs[0]
         assert isinstance(lower_bound, ast.CompareOperation)
         assert lower_bound.right == ast.Constant(value=datetime(2023, 11, 1, 12, tzinfo=UTC))
-
-        generated_query = builder.get_query()
-        assert isinstance(generated_query.where, ast.And)
-        lower_bound_filter = generated_query.where.exprs[0]
-        assert isinstance(lower_bound_filter, ast.CompareOperation)
-        assert lower_bound_filter.op == ast.CompareOperationOp.GtEq
-        assert lower_bound_filter.left == ast.Field(chain=[builder.bounces_table, "period_bucket"])
-        assert lower_bound_filter.right == ast.Constant(value=datetime(2023, 11, 1, 12, tzinfo=UTC))
 
     @time_machine.travel("2023-12-15T12:00:00Z", tick=False)
     def test_cannot_use_preaggregated_tables_with_unsupported_properties(self):
@@ -949,7 +943,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         assert runner.preaggregated_query_builder.can_use_preaggregated_tables()
 
     @time_machine.travel("2023-12-15T12:00:00Z", tick=False)
-    def test_preaggregated_queries_use_utc_filtering(self):
+    def test_preaggregated_queries_use_utc_filtering(self) -> None:
         # Set team timezone to something other than UTC
         self.team.timezone = "America/New_York"  # UTC-5 (or UTC-4 during DST)
         self.team.save()
@@ -959,8 +953,8 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
             properties=[],
         )
         runner = WebOverviewQueryRunner(team=self.team, query=query)
-        pre_agg_builder = WebOverviewPreAggregatedQueryBuilder(runner)
-        hogql_query = pre_agg_builder.get_query()
+        job_ids = DimensionalJobIds(stats=[uuid7()], bounces=[uuid7()])
+        hogql_query = DimensionalWebOverviewQueryBuilder(runner, job_ids).get_query()
 
         context_with_tz = HogQLContext(
             team_id=self.team.pk,
@@ -976,36 +970,10 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         )
         sql_utc, _ = prepare_and_print_ast(hogql_query, context=context_utc, dialect="clickhouse")
 
-        assert "web_pre_aggregated_bounces.period_bucket, toDateTime64(" in sql_utc
-        assert "toTimeZone(web_pre_aggregated_bounces.period_bucket," not in sql_utc
+        assert "web_bounces_dimensional_preaggregated.period_bucket, toDateTime64(" in sql_utc
+        assert "toTimeZone(web_bounces_dimensional_preaggregated.period_bucket," not in sql_utc
 
-        assert "toTimeZone(web_pre_aggregated_bounces.period_bucket," in sql_with_tz
-        # Simplified approach - just check timezone conversion exists
-
-    @snapshot_clickhouse_queries
-    def test_preaggregated_query_sql_snapshot_with_timezone(self):
-        self.team.timezone = "America/New_York"
-        self.team.save()
-
-        query = WebOverviewQuery(
-            dateRange=DateRange(date_from="2023-11-01", date_to="2023-11-30"),
-            properties=[],
-        )
-        runner = WebOverviewQueryRunner(team=self.team, query=query)
-        pre_agg_builder = WebOverviewPreAggregatedQueryBuilder(runner)
-
-        hogql_query = pre_agg_builder.get_query()
-
-        context_utc = HogQLContext(
-            team_id=self.team.pk,
-            enable_select_queries=True,
-            modifiers=HogQLQueryModifiers(convertToProjectTimezone=False),
-        )
-
-        sql_utc, _ = prepare_and_print_ast(hogql_query, context=context_utc, dialect="clickhouse")
-
-        assert "web_pre_aggregated_bounces.period_bucket, toDateTime64(" in sql_utc
-        assert "toTimeZone(web_pre_aggregated_bounces.period_bucket, " not in sql_utc
+        assert "toTimeZone(web_bounces_dimensional_preaggregated.period_bucket," in sql_with_tz
 
     def test_convertToProjectTimezone_affects_date_range_calculation(self):
         # Set team to PST timezone
@@ -1168,7 +1136,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         runner = MagicMock()
         runner.query = query
         runner.team = self.team
-        runner.modifiers = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True, convertToProjectTimezone=False)
+        runner.modifiers = HogQLQueryModifiers(convertToProjectTimezone=False)
 
         mock_date_range = MagicMock()
         mock_date_range.date_from.return_value = date_from
@@ -1191,7 +1159,7 @@ class TestWebOverviewQueryRunner(FirstPageviewAttributionTestMixin, ClickhouseTe
         runner = MagicMock()
         runner.query = query
         runner.team = self.team
-        runner.modifiers = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True, convertToProjectTimezone=False)
+        runner.modifiers = HogQLQueryModifiers(convertToProjectTimezone=False)
 
         mock_date_range = MagicMock()
         mock_date_range.date_from.return_value = date_from

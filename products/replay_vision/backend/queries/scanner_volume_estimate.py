@@ -25,7 +25,6 @@ from posthog.exceptions import (
     ClickHouseQueryTimeOut,
 )
 from posthog.models import Team, User
-from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.replay_vision.backend.billing import ESTIMATE_MONTH_DAYS
@@ -36,6 +35,7 @@ from products.replay_vision.backend.models.replay_scanner_sweep_state import (
 )
 from products.replay_vision.backend.queries.scanner_candidate_query import eligibility_predicates
 from products.replay_vision.backend.scope.load import scope_for
+from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
 # The estimate always projects to a calendar month.
 ESTIMATE_WINDOW_DAYS = ESTIMATE_MONTH_DAYS

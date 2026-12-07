@@ -1,3 +1,4 @@
+from dataclasses import field
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
 
@@ -8,12 +9,14 @@ from products.warehouse_sources.sources.easybill.settings import (
     EasybillEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
+    ClientConfig,
     Endpoint,
     EndpointResource,
     PageNumberPaginator,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
+    build_dependent_resource,
     frozen,
     make_tracked_session,
     rest_api_resource,
@@ -23,7 +26,18 @@ from products.warehouse_sources.sources.sdk import (
 
 @frozen
 class EasybillResumeConfig:
-    page: int
+    page: Optional[int] = None
+    # Child tables: the state `build_dependent_resource` checkpoints over the parent listing.
+    fanout_state: Optional[dict[str, Any]] = None
+
+
+@frozen
+class _FanoutEndpoint:
+    name: str
+    path: str
+    page_size: int = PAGE_LIMIT
+    incremental_fields: list[Any] = field(default_factory=list)
+    default_incremental_field: Optional[str] = None
 
 
 def _coerce_date(value: Any) -> Optional[date]:
@@ -49,15 +63,21 @@ def date_range_since(value: Any) -> Optional[str]:
     return f"{(start - timedelta(days=1)).isoformat()},{date.today().isoformat()}"
 
 
-def _build_endpoint_resource(config: EasybillEndpointConfig, should_use_incremental_field: bool) -> EndpointResource:
-    endpoint: Endpoint = {
-        "path": config.path,
+def _list_endpoint_extra() -> Endpoint:
+    return {
         "data_selector": "items",
-        "params": {"limit": PAGE_LIMIT},
         # `pages` in the response envelope is the max page count, so pagination stops exactly at
         # the last page instead of paying one extra empty-page request per sync.
         "paginator": PageNumberPaginator(base_page=1, page_param="page", total_path="pages"),
     }
+
+
+def _client_config(api_key: str) -> ClientConfig:
+    return {"base_url": EASYBILL_BASE_URL, "auth": {"type": "bearer", "token": api_key}}
+
+
+def _build_endpoint_resource(config: EasybillEndpointConfig, should_use_incremental_field: bool) -> EndpointResource:
+    endpoint: Endpoint = {"path": config.path, "params": {"limit": PAGE_LIMIT}, **_list_endpoint_extra()}
     if config.incremental_param and should_use_incremental_field:
         endpoint["incremental"] = {
             "start_param": config.incremental_param,
@@ -77,6 +97,82 @@ def _build_endpoint_resource(config: EasybillEndpointConfig, should_use_incremen
     return resource
 
 
+def _list_resource(
+    api_key: str,
+    config: EasybillEndpointConfig,
+    team_id: int,
+    job_id: str,
+    resume_config: Optional[EasybillResumeConfig],
+    resumable_source_manager: ResumableSourceManager[EasybillResumeConfig],
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Optional[Any],
+) -> Any:
+    rest_config: RESTAPIConfig = {
+        "client": _client_config(api_key),
+        "resource_defaults": {},
+        "resources": [_build_endpoint_resource(config, should_use_incremental_field)],
+    }
+
+    initial_paginator_state: Optional[dict[str, Any]] = None
+    if resume_config is not None and resume_config.page is not None:
+        initial_paginator_state = {"page": resume_config.page}
+
+    def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
+        # Only persist when there's a next page to resume to; the Redis TTL handles cleanup on
+        # completion. Saved AFTER a page is yielded so a crash re-yields the last page (merge
+        # dedupes on primary_keys) rather than skipping it.
+        if state and state.get("page") is not None:
+            resumable_source_manager.save_state(EasybillResumeConfig(page=int(state["page"])))
+
+    last_value = db_incremental_field_last_value if should_use_incremental_field else None
+
+    return rest_api_resource(
+        rest_config,
+        team_id,
+        job_id,
+        last_value,
+        resume_hook=save_checkpoint,
+        initial_paginator_state=initial_paginator_state,
+    )
+
+
+def _fanout_resource(
+    api_key: str,
+    endpoint: str,
+    config: EasybillEndpointConfig,
+    team_id: int,
+    job_id: str,
+    resume_config: Optional[EasybillResumeConfig],
+    resumable_source_manager: ResumableSourceManager[EasybillResumeConfig],
+) -> Any:
+    assert config.fanout is not None
+    parent = EASYBILL_ENDPOINTS[config.fanout.parent_name]
+    endpoint_configs = {
+        parent.name: _FanoutEndpoint(name=parent.name, path=parent.path),
+        endpoint: _FanoutEndpoint(name=endpoint, path=config.path),
+    }
+
+    def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
+        if state:
+            resumable_source_manager.save_state(EasybillResumeConfig(fanout_state=state))
+
+    return build_dependent_resource(
+        endpoint_configs=endpoint_configs,
+        child_endpoint=endpoint,
+        fanout=config.fanout,
+        client_config=_client_config(api_key),
+        path_format_values={},
+        team_id=team_id,
+        job_id=job_id,
+        db_incremental_field_last_value=None,
+        parent_endpoint_extra=_list_endpoint_extra(),
+        child_endpoint_extra=_list_endpoint_extra(),
+        resume_hook=save_checkpoint,
+        initial_paginator_state=resume_config.fanout_state if resume_config is not None else None,
+        resume_parent_pagination=True,
+    )
+
+
 def easybill_source(
     api_key: str,
     endpoint: str,
@@ -88,38 +184,21 @@ def easybill_source(
 ) -> SourceResponse:
     config = EASYBILL_ENDPOINTS[endpoint]
 
-    rest_config: RESTAPIConfig = {
-        "client": {
-            "base_url": EASYBILL_BASE_URL,
-            "auth": {"type": "bearer", "token": api_key},
-        },
-        "resource_defaults": {},
-        "resources": [_build_endpoint_resource(config, should_use_incremental_field)],
-    }
+    resume_config = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
 
-    initial_paginator_state: Optional[dict[str, Any]] = None
-    if resumable_source_manager.can_resume():
-        resume_config = resumable_source_manager.load_state()
-        if resume_config is not None:
-            initial_paginator_state = {"page": resume_config.page}
-
-    def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
-        # Only persist when there's a next page to resume to; the Redis TTL handles cleanup on
-        # completion. Saved AFTER a page is yielded so a crash re-yields the last page (merge
-        # dedupes on primary_keys) rather than skipping it.
-        if state and state.get("page") is not None:
-            resumable_source_manager.save_state(EasybillResumeConfig(page=int(state["page"])))
-
-    last_value = db_incremental_field_last_value if should_use_incremental_field else None
-
-    resource = rest_api_resource(
-        rest_config,
-        team_id,
-        job_id,
-        last_value,
-        resume_hook=save_checkpoint,
-        initial_paginator_state=initial_paginator_state,
-    )
+    if config.fanout is not None:
+        resource = _fanout_resource(api_key, endpoint, config, team_id, job_id, resume_config, resumable_source_manager)
+    else:
+        resource = _list_resource(
+            api_key,
+            config,
+            team_id,
+            job_id,
+            resume_config,
+            resumable_source_manager,
+            should_use_incremental_field,
+            db_incremental_field_last_value,
+        )
 
     return SourceResponse(
         name=resource.name,

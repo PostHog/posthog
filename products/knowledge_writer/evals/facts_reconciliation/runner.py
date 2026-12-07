@@ -128,7 +128,7 @@ def _store_launch_inputs(
     stored: list[TaskRunInputFile] = []
     if ws.scenario.mode == "facts_and_docs":
         routed = launch.routed_page_keys_of(launch_data.routing, "/docs/")
-        script = launch.change_check_script(ws.docs_base_sha, DOCS_ROOTS, "/docs/", routed)
+        script = launch.change_check_script(ws.docs_base_sha, ws.docs_base_sha, DOCS_ROOTS, "/docs/", routed)
         stored.append(launch.stored_run_input(team_id, launch.CHECK_SCRIPT_ATTACHMENT_NAME, script.encode()))
         stored.extend(launch.stored_source_diffs(team_id, ws.grounding_diff_text))
     stored.append(launch.stored_run_input(team_id, launch.FACTS_DIFF_ATTACHMENT_NAME, ws.source_diff_text.encode()))

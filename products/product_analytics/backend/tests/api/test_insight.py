@@ -238,6 +238,7 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             "email": self.user.email,
             "is_email_verified": None,
             "hedgehog_config": None,
+            "type": "human",
             "role_at_organization": None,
         }
         alt_user_basic_serialized = {
@@ -249,6 +250,7 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             "email": alt_user.email,
             "is_email_verified": None,
             "hedgehog_config": None,
+            "type": "human",
             "role_at_organization": None,
         }
 
@@ -867,6 +869,18 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
             f"unsaved-on-unlisted-dashboard ({unsaved_on_unlisted.short_id}) and unsaved-no-dashboard "
             f"({unsaved_no_dashboard.short_id}) must be excluded."
         )
+
+    @parameterized.expand([("mixed_case", '["Finance"]'), ("upper_case_with_whitespace", '[" FINANCE "]')])
+    def test_list_tag_filter_matches_stored_tag_names(self, _name: str, tags: str) -> None:
+        from posthog.models.tag import Tag
+
+        tagged = Insight.objects.create(short_id="tagged", team=self.team, filters={"events": [{"id": "$pageview"}]})
+        Insight.objects.create(short_id="untagged", team=self.team, filters={"events": [{"id": "$pageview"}]})
+        tagged.tagged_items.create(tag=Tag.objects.create(name="finance", team=self.team))
+
+        response = self.client.get(f"/api/projects/{self.team.id}/insights/?tags={tags}")
+        assert response.status_code == status.HTTP_200_OK
+        assert [r["short_id"] for r in response.json()["results"]] == ["tagged"]
 
     @parameterized.expand(
         [

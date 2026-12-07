@@ -25,7 +25,7 @@ class DeploymentFrequencyBucketSerializer(DataclassSerializer):
         dataclass = DeploymentFrequencyBucket
         extra_kwargs = {
             "bucket_start": {
-                "help_text": "Bucket start, aligned to series_granularity (top of hour, midnight, or Monday)."
+                "help_text": "Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday)."
             },
             "deployment_count": {
                 "help_text": "Deployments whose first success status landed in this bucket, within the "
@@ -39,7 +39,7 @@ class LeadTimeBucketSerializer(DataclassSerializer):
         dataclass = LeadTimeBucket
         extra_kwargs = {
             "bucket_start": {
-                "help_text": "Bucket start, aligned to series_granularity (top of hour, midnight, or Monday). "
+                "help_text": "Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). "
                 "Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in."
             },
             "deployed_pr_count": {

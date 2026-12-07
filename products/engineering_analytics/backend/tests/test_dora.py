@@ -254,23 +254,23 @@ class TestDoraQuery(ClickhouseTestMixin, BaseTest):
         assert result.series_granularity == "day"
         frequency = {bucket.bucket_start: bucket.deployment_count for bucket in result.deployment_frequency_series}
         assert len(result.deployment_frequency_series) == 11
-        assert frequency[datetime(2026, 1, 12)] == 1
-        assert frequency[datetime(2026, 1, 13)] == 1
-        assert frequency[datetime(2026, 1, 15)] == 0
+        assert frequency[datetime(2026, 1, 12, tzinfo=UTC)] == 1
+        assert frequency[datetime(2026, 1, 13, tzinfo=UTC)] == 1
+        assert frequency[datetime(2026, 1, 15, tzinfo=UTC)] == 0
 
         lead = {bucket.bucket_start: bucket for bucket in result.merge_to_deploy_series}
         assert len(result.merge_to_deploy_series) == 11
-        jan_12 = lead[datetime(2026, 1, 12)]
+        jan_12 = lead[datetime(2026, 1, 12, tzinfo=UTC)]
         assert jan_12.deployed_pr_count == 1
         assert jan_12.min_seconds == jan_12.max_seconds == jan_12.p50_seconds == jan_12.mean_seconds == 7200.0
-        jan_13 = lead[datetime(2026, 1, 13)]
+        jan_13 = lead[datetime(2026, 1, 13, tzinfo=UTC)]
         assert jan_13.deployed_pr_count == 2
         assert jan_13.min_seconds == 9000.0
         assert jan_13.max_seconds == 97200.0
         # ClickHouse quantile interpolates linearly between the two samples.
         assert jan_13.p05_seconds == 13410.0
         assert jan_13.p95_seconds == 92790.0
-        empty = lead[datetime(2026, 1, 15)]
+        empty = lead[datetime(2026, 1, 15, tzinfo=UTC)]
         assert empty.deployed_pr_count == 0
         assert empty.p50_seconds is None
 
@@ -278,16 +278,16 @@ class TestDoraQuery(ClickhouseTestMixin, BaseTest):
         otd = {bucket.bucket_start: bucket for bucket in result.open_to_deploy_series}
         assert len(result.open_to_merge_series) == len(result.open_to_deploy_series) == 11
         # PR 1: created Jan 11 08:00, merged Jan 12 08:00, deployed Jan 12 10:00.
-        assert otm[datetime(2026, 1, 12)].deployed_pr_count == 1
-        assert otm[datetime(2026, 1, 12)].p50_seconds == 86400.0
-        assert otd[datetime(2026, 1, 12)].p50_seconds == 93600.0
+        assert otm[datetime(2026, 1, 12, tzinfo=UTC)].deployed_pr_count == 1
+        assert otm[datetime(2026, 1, 12, tzinfo=UTC)].p50_seconds == 86400.0
+        assert otd[datetime(2026, 1, 12, tzinfo=UTC)].p50_seconds == 93600.0
         # PR 2: 25.5h open to merge, 28h open to deploy. PR 6: 24h open to merge, 51h open to deploy.
-        assert otm[datetime(2026, 1, 13)].min_seconds == 86400.0
-        assert otm[datetime(2026, 1, 13)].max_seconds == 91800.0
-        assert otd[datetime(2026, 1, 13)].min_seconds == 100800.0
-        assert otd[datetime(2026, 1, 13)].max_seconds == 183600.0
-        assert otm[datetime(2026, 1, 15)].deployed_pr_count == 0
-        assert otd[datetime(2026, 1, 15)].p50_seconds is None
+        assert otm[datetime(2026, 1, 13, tzinfo=UTC)].min_seconds == 86400.0
+        assert otm[datetime(2026, 1, 13, tzinfo=UTC)].max_seconds == 91800.0
+        assert otd[datetime(2026, 1, 13, tzinfo=UTC)].min_seconds == 100800.0
+        assert otd[datetime(2026, 1, 13, tzinfo=UTC)].max_seconds == 183600.0
+        assert otm[datetime(2026, 1, 15, tzinfo=UTC)].deployed_pr_count == 0
+        assert otd[datetime(2026, 1, 15, tzinfo=UTC)].p50_seconds is None
 
     def test_workflow_fallback_rejects_unrelated_or_ambiguous_commit_evidence(self) -> None:
         shas = [

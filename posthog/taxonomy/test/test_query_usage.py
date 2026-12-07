@@ -74,6 +74,9 @@ class TestPlanUsagePage(SimpleTestCase):
             ("least_page_crosses_into_used", QueryUsageOrdering.LEAST_QUERIED, 2, 2, ["c"], 2, 1),
             ("least_last_page_is_all_used", QueryUsageOrdering.LEAST_QUERIED, 4, 2, ["a", "b"], 4, 0),
             ("least_whole_list_in_one_page", QueryUsageOrdering.LEAST_QUERIED, 0, 10, ["c", "a", "b"], 0, 3),
+            ("capped_most_fills_the_page_from_unused", QueryUsageOrdering.MOST_QUERIED, 2, 2, ["c"], 0, 1, None),
+            ("capped_most_page_past_used", QueryUsageOrdering.MOST_QUERIED, 6, 2, [], 3, 2, None),
+            ("capped_least_never_reaches_used", QueryUsageOrdering.LEAST_QUERIED, 4, 2, [], 4, 2, None),
         ]
     )
     def test_splits_the_page_between_used_and_unused(
@@ -85,8 +88,9 @@ class TestPlanUsagePage(SimpleTestCase):
         expected_used: list[str],
         expected_unused_offset: int,
         expected_unused_limit: int,
+        total: int | None = TOTAL,
     ) -> None:
-        plan = plan_usage_page(ordering, USED, TOTAL, offset, limit)
+        plan = plan_usage_page(ordering, USED, total, offset, limit)
 
         assert [row.name for row in plan.used] == expected_used
         assert plan.unused_limit == expected_unused_limit

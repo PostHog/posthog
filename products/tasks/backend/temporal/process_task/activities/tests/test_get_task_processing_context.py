@@ -1,5 +1,6 @@
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -26,11 +27,14 @@ from products.tasks.backend.constants import (
     BAKED_REPO_CLONE_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     CLAUDE_OWN_SUBSCRIPTION_CLOUD_FEATURE_FLAG,
+    DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
+    DEFAULT_TRUSTED_DOMAINS,
     DESKTOP_WORKSPACE_WARM_FEATURE_FLAG,
     DEV_STACK_IMAGE_NAME,
     DEV_STACK_PREVIEW_FEATURE_FLAG,
     HOGLAND_SANDBOX_FEATURE_FLAG,
     MODAL_VM_SANDBOX_FEATURE_FLAG,
+    PR_LOOP_ENABLED_STATE_KEY,
     RTK_DISABLED_FEATURE_FLAG,
     STORE_SKILLS_BRIDGE_STATE_KEY,
     STORE_SKILLS_STATE_KEY,
@@ -53,13 +57,9 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
 )
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import AgentInstructionsStore
-from products.tasks.backend.models import (
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
-    SandboxCustomImage,
-    SandboxEnvironment,
-    Task,
-    TaskRun,
-)
+from products.tasks.backend.logic.services.agentsh import INFRASTRUCTURE_DOMAINS, RUN_INFRASTRUCTURE_DOMAINS
+from products.tasks.backend.models import SandboxCustomImage, SandboxEnvironment, Task, TaskRun, TaskSession
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.temporal.process_task.activities import provision_sandbox
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import (
     CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY,
@@ -807,6 +807,52 @@ def test_dev_stack_preview_needs_the_flag_and_the_right_shape_of_run(flag_value,
 
 class TestGetTaskProcessingContextActivity:
     @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize("prewarmed", [False, True])
+    @pytest.mark.parametrize("rejected_successors", [0, 2])
+    @pytest.mark.parametrize("runtime", [Task.Runtime.ACP, Task.Runtime.PI])
+    def test_scoped_api_predecessor_cannot_resume_with_legacy_credentials(
+        self,
+        activity_environment: ActivityEnvironment,
+        test_task: Task,
+        prewarmed: bool,
+        rejected_successors: int,
+        runtime: Task.Runtime,
+    ) -> None:
+        test_task.runtime = runtime
+        test_task.save(update_fields=["runtime"])
+        session = TaskSession.create_for_task(test_task) if runtime == "pi" else None
+        previous = test_task.create_run()
+        TaskRun.objects.filter(id=previous.id).update(
+            github_api_read_access={"repositories": []},
+            status=TaskRun.Status.COMPLETED,
+            active_task_session=session,
+        )
+        for _ in range(rejected_successors):
+            previous = TaskRun.objects.create(
+                task=test_task,
+                team_id=test_task.team_id,
+                status=TaskRun.Status.FAILED,
+                state={**previous.state, "resume_from_run_id": str(previous.id)} if runtime == "acp" else {},
+                active_task_session=session,
+            )
+        count = test_task.runs.count()
+        state = {"resume_from_run_id": str(previous.id), "prewarmed": prewarmed, "github_read_access": True}
+        with pytest.raises(ValueError, match="cannot be resumed"):
+            test_task.create_run(extra_state=state)
+        assert test_task.runs.count() == count
+        if runtime == "pi":
+            state.pop("resume_from_run_id")
+        successor = TaskRun.objects.create(
+            task=test_task,
+            team_id=test_task.team_id,
+            status=TaskRun.Status.QUEUED,
+            state=state,
+            active_task_session=session,
+        )
+        with pytest.raises(TaskInvalidStateError, match="cannot be resumed"):
+            async_to_sync(_run_context)(activity_environment, GetTaskProcessingContextInput(run_id=str(successor.id)))
+
+    @pytest.mark.django_db(transaction=True)
     def test_internal_research_gets_project_and_role_instructions_at_start(
         self, activity_environment: ActivityEnvironment, test_task: Task
     ) -> None:
@@ -1131,24 +1177,35 @@ class TestGetTaskProcessingContextActivity:
             (None, None),
             ("business_knowledge", "business_knowledge"),
             ("test.unregistered", None),
+            ("test.short_snapshot_ttl", "test.short_snapshot_ttl"),
         ],
     )
     def test_get_task_processing_context_carries_the_stored_profile_timeouts(
         self, activity_environment, test_task, stored_profile, expected_profile
     ):
+        short_ttl_profile = replace(
+            get_task_profile("business_knowledge"), key="test.short_snapshot_ttl", resume_snapshot_ttl_days=7
+        )
         test_task.profile = stored_profile
         test_task.save(update_fields=["profile"])
         task_run = test_task.create_run()
 
-        result = async_to_sync(activity_environment.run)(
-            get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
-        )
+        with patch.dict("products.tasks.backend.facade.profiles._profiles", {short_ttl_profile.key: short_ttl_profile}):
+            result = async_to_sync(activity_environment.run)(
+                get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
+            )
+            profile = get_task_profile(expected_profile) if expected_profile else None
 
-        profile = get_task_profile(expected_profile) if expected_profile else None
-        assert (result.profile_key, result.profile_idle_minutes, result.profile_max_wake_minutes) == (
+        assert (
+            result.profile_key,
+            result.profile_idle_minutes,
+            result.profile_max_wake_minutes,
+            result.resume_snapshot_ttl_days,
+        ) == (
             expected_profile,
             profile.idle_minutes if profile else None,
             profile.max_wake_minutes if profile else None,
+            profile.resume_snapshot_ttl_days if profile else DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
         )
 
     @pytest.mark.django_db(transaction=True)
@@ -1343,6 +1400,46 @@ class TestGetTaskProcessingContextActivity:
         assert result.allowed_domains == []
 
     @pytest.mark.django_db(transaction=True)
+    def test_get_task_processing_context_keeps_the_dream_off_shared_infrastructure(
+        self, activity_environment, test_task
+    ):
+        test_task.profile = "context_layer.dream"
+        test_task.save(update_fields=["profile"])
+        task_run = test_task.create_run()
+
+        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
+        result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+
+        shared_only = set(INFRASTRUCTURE_DOMAINS) - set(RUN_INFRASTRUCTURE_DOMAINS)
+        assert not shared_only & {*result.agentsh_domain_allowlist, *result.modal_domain_allowlist}
+
+    @pytest.mark.django_db(transaction=True)
+    def test_codex_subscription_run_does_not_reopen_chatgpt_for_the_dream(self, activity_environment, test_task):
+        test_task.profile = "context_layer.dream"
+        test_task.save(update_fields=["profile"])
+        owner = User.objects.create_user(
+            email="codex-owner@example.com", password=None, first_name="Owner", distinct_id="codex-owner"
+        )
+        OrganizationMembership.objects.create(organization=test_task.team.organization, user=owner)
+        UserIntegration.objects.create(
+            user=owner, kind="codex", integration_id="acct_1", config={"status": "connected"}
+        )
+        task_run = test_task.create_run(
+            acting_user_id=owner.id,
+            extra_state={"codex_model_access": "own-subscription", "runtime_adapter": "codex"},
+        )
+
+        with patch(
+            "products.tasks.backend.temporal.process_task.activities.get_task_processing_context.posthoganalytics.feature_enabled",
+            return_value=True,
+        ):
+            result = async_to_sync(activity_environment.run)(
+                get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
+            )
+
+        assert "chatgpt.com" not in {*result.agentsh_domain_allowlist, *result.modal_domain_allowlist}
+
+    @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize(
         "configuration",
         [
@@ -1419,6 +1516,9 @@ class TestGetTaskProcessingContextActivity:
             Path(path).unlink()
         elif configuration == "malformed":
             Path(path).write_text('{"unexpected":"' + marker + '",')
+        TaskRun.objects.filter(id=task_run.id).update(
+            github_api_read_access={"repositories": []} if configuration == "enrollment_git" else None
+        )
         input_data = GetTaskProcessingContextInput(
             run_id=str(task_run.id),
             launches_agent=True,
@@ -1466,6 +1566,7 @@ class TestGetTaskProcessingContextActivity:
         assert result.agent_egress_enrollment_enabled is enrollment
         assert result.agent_egress_maintain_for_run is (enrollment and configuration != "enrollment")
         assert result.agent_egress_git_reads is (configuration == "enrollment_git")
+        assert result.github_api_read_access_requested is (configuration == "enrollment_git")
         if configuration == "enrollment_git":
             task_run.refresh_from_db()
             assert task_run.state["agent_egress_git_reads"] is True
@@ -1495,17 +1596,23 @@ class TestGetTaskProcessingContextActivity:
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize(
-        "environment,expected",
+        "profile,environment,expected",
         [
-            ("internal", []),
-            ("picked_by_a_person", None),
-            (None, []),
+            ("business_knowledge", "internal", []),
+            ("business_knowledge", None, []),
+            ("user", "picked_by_a_person", None),
+            ("image_builder", "picked_by_a_person", None),
+            ("business_knowledge", "picked_by_a_person", TaskInvalidStateError),
+            ("mcp_analytics", "picked_by_a_person", TaskInvalidStateError),
+            ("wizard", "picked_by_a_person", TaskInvalidStateError),
+            ("workflow", None, DEFAULT_TRUSTED_DOMAINS),
+            ("workflow", "picked_by_a_person", None),
         ],
     )
-    def test_a_profiled_task_takes_its_network_from_the_profile_unless_a_person_picked_the_environment(
-        self, activity_environment, test_task, environment, expected
+    def test_a_profiled_task_takes_its_network_from_the_profile_and_refuses_a_picked_environment_that_widens_it(
+        self, activity_environment, test_task, profile, environment, expected
     ):
-        test_task.profile = "business_knowledge"
+        test_task.profile = profile
         test_task.save(update_fields=["profile"])
         extra_state = {}
         if environment is not None:
@@ -1515,16 +1622,67 @@ class TestGetTaskProcessingContextActivity:
                 name="Full access env",
                 network_access_level=SandboxEnvironment.NetworkAccessLevel.FULL,
                 allowed_domains=[],
+                private=False,
                 internal=environment == "internal",
             )
             extra_state["sandbox_environment_id"] = str(sandbox_environment.id)
         task_run = test_task.create_run(extra_state=extra_state)
+        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
 
-        result = async_to_sync(activity_environment.run)(
-            get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
+        if expected is TaskInvalidStateError:
+            with pytest.raises(TaskInvalidStateError, match="does not accept sandbox environment"):
+                async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+        else:
+            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+            assert result.allowed_domains == expected
+
+    @pytest.mark.django_db(transaction=True)
+    @pytest.mark.parametrize(
+        "profile,with_image,environment_fields,expected_image",
+        [
+            ("user", True, {}, "custom:latest"),
+            ("workflow", False, {}, None),
+            ("workflow", True, {}, TaskInvalidStateError),
+            ("workflow", False, {"environment_variables": {"API_TOKEN": "secret"}}, TaskInvalidStateError),
+            ("workflow", False, {"private": True}, TaskInvalidStateError),
+        ],
+    )
+    def test_a_workflow_run_takes_only_the_network_access_of_a_shared_environment(
+        self, activity_environment, test_task, profile, with_image, environment_fields, expected_image
+    ):
+        test_task.profile = profile
+        test_task.save(update_fields=["profile"])
+        image = (
+            SandboxCustomImage.objects.for_team(test_task.team_id).create(
+                team=test_task.team,
+                created_by=test_task.created_by,
+                name="custom",
+                status=SandboxCustomImage.Status.READY,
+                modal_image_name="custom:latest",
+            )
+            if with_image
+            else None
         )
+        sandbox_environment = SandboxEnvironment.objects.create(
+            team=test_task.team,
+            created_by=test_task.created_by,
+            name="Full access env",
+            network_access_level=SandboxEnvironment.NetworkAccessLevel.FULL,
+            custom_image=image,
+            **{"private": False, **environment_fields},
+        )
+        task_run = test_task.create_run(extra_state={"sandbox_environment_id": str(sandbox_environment.id)})
+        payloads = {MODAL_VM_SANDBOX_FEATURE_FLAG: '{"origin_products": ["user_created"]}'}
+        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id), launches_agent=True)
 
-        assert result.allowed_domains == expected
+        with patch(ALL_FLAGS_TARGET, return_value=_flags(payloads=payloads)):
+            if expected_image is TaskInvalidStateError:
+                with pytest.raises(TaskInvalidStateError, match="Cloud environment not found"):
+                    async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+                return
+            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+
+        assert (result.allowed_domains, result.custom_image_name) == (None, expected_image)
 
     @pytest.mark.django_db(transaction=True)
     def test_get_task_processing_context_rejects_other_users_private_sandbox_environment(
@@ -1554,22 +1712,13 @@ class TestGetTaskProcessingContextActivity:
             async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
     @pytest.mark.django_db(transaction=True)
-    @pytest.mark.parametrize(
-        "flag_value, expected",
-        [
-            (True, True),
-            (False, False),
-            (None, False),  # the activity coalesces None to False
-        ],
-    )
-    def test_pr_loop_enabled_reflects_feature_flag(self, activity_environment, test_task, flag_value, expected):
+    def test_run_flags_are_evaluated_for_the_task_creator_and_organization(self, activity_environment, test_task):
         task_run = test_task.create_run()
         input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
 
-        with patch(ALL_FLAGS_TARGET, return_value=_flags({"tasks-pr-loop": flag_value})) as all_flags_mock:
-            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+        with patch(ALL_FLAGS_TARGET, return_value=_flags()) as all_flags_mock:
+            async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
-        assert result.pr_loop_enabled is expected
         args, kwargs = all_flags_mock.call_args
         assert args[0] == get_actor_distinct_id(test_task.created_by)
         org_id = str(test_task.team.organization_id)
@@ -1720,30 +1869,28 @@ class TestGetTaskProcessingContextActivity:
             assert stored == expected_state
 
     @pytest.mark.django_db(transaction=True)
-    def test_pr_loop_enabled_for_signal_report_origin_ignores_flag(self, activity_environment, test_task):
-        # Signals implementation PRs are bot-authored and always opt into the PR
-        # follow-up loop ("babysitting"), independent of the org-level `tasks-pr-loop`
-        # rollout that gates other origins.
-        test_task.origin_product = Task.OriginProduct.SIGNAL_REPORT
-        test_task.save(update_fields=["origin_product"])
+    @pytest.mark.parametrize(
+        "origin_product, repository_integration_id, expected",
+        [
+            (Task.OriginProduct.SIGNAL_REPORT, None, True),
+            (Task.OriginProduct.SIGNAL_REPORT, 1, False),
+            (Task.OriginProduct.USER_CREATED, None, False),
+        ],
+    )
+    def test_pr_loop_runs_only_for_github_signal_report_runs(
+        self, activity_environment, test_task, origin_product, repository_integration_id, expected
+    ):
+        test_task.origin_product = origin_product
+        test_task.repository_integration_id = repository_integration_id
+        test_task.save(update_fields=["origin_product", "repository_integration_id"])
         task_run = test_task.create_run()
         input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
 
-        with patch(ALL_FLAGS_TARGET, return_value=_flags({"tasks-pr-loop": False})):
-            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+        result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
 
-        assert result.pr_loop_enabled is True
-
-    @pytest.mark.django_db(transaction=True)
-    @pytest.mark.parametrize("pr_loop_flag", [False, True])
-    def test_pr_babysit_enabled_follows_the_pr_loop(self, activity_environment, test_task, pr_loop_flag):
-        task_run = test_task.create_run()
-        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
-
-        with patch(ALL_FLAGS_TARGET, return_value=_flags({"tasks-pr-loop": pr_loop_flag})):
-            result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
-
-        assert result.pr_babysit_enabled is pr_loop_flag
+        assert result.pr_loop_enabled is expected
+        assert result.pr_babysit_enabled is expected
+        assert TaskRun.objects.get(id=task_run.id).state[PR_LOOP_ENABLED_STATE_KEY] is expected
 
     @pytest.mark.parametrize(
         "state, expected",

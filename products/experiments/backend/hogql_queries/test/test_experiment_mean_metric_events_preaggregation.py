@@ -74,7 +74,8 @@ class TestExperimentMeanMetricEventsPreaggregation(ExperimentQueryRunnerBaseTest
             },
         )
 
-    def test_precomputed_result_tolerates_replayed_build_rows(self):
+    @parameterized.expand([("hash_dedup", False), ("in_order_dedup", True)])
+    def test_precomputed_result_tolerates_replayed_build_rows(self, _name, in_order_dedup):
         feature_flag = self.create_feature_flag(key="mean-metric-events-replay")
         experiment = self.create_experiment(
             feature_flag=feature_flag,
@@ -107,6 +108,12 @@ class TestExperimentMeanMetricEventsPreaggregation(ExperimentQueryRunnerBaseTest
 
         # First precomputed run builds the jobs whose rows the second run will re-read.
         self._enable_precomputation()
+        in_order_flag = patch(
+            "products.experiments.backend.hogql_queries.experiment_query_builder.metric_events_in_order_dedup_enabled",
+            return_value=in_order_dedup,
+        )
+        in_order_flag.start()
+        self.addCleanup(in_order_flag.stop)
         first_runner = self._build_runner(experiment, metric)
         first_runner.calculate()
         assert first_runner._metric_events_precomputed is True
@@ -125,8 +132,14 @@ class TestExperimentMeanMetricEventsPreaggregation(ExperimentQueryRunnerBaseTest
         )
 
         precomputed_runner = self._build_runner(experiment, metric)
-        precomputed_result = cast(ExperimentQueryResponse, precomputed_runner.calculate())
+        with self.capture_select_queries() as reads:
+            precomputed_result = cast(ExperimentQueryResponse, precomputed_runner.calculate())
         assert precomputed_runner._metric_events_precomputed is True
+
+        # Only the plan shows whether the dedup streamed or held every event in a hash table.
+        read_sql = next(q for q in reads if "experiment_metric_events_preaggregated AS t" in q)
+        pipeline = "\n".join(row[0] for row in sync_execute(f"EXPLAIN PIPELINE {read_sql}"))
+        assert ("AggregatingInOrderTransform" in pipeline) == in_order_dedup, f"{read_sql}\n{pipeline}"
 
         assert direct_result.baseline is not None
         assert precomputed_result.baseline is not None

@@ -151,9 +151,7 @@ def build_case_launch(ws: MaterializedCaseWorkspace) -> PreparedCaseLaunch:
         )
     )
     if scenario.mode == "facts_and_docs":
-        description = (
-            f"{launch.build_writer_prompt(request, routing, base_sha=ws.docs_base_sha)}\n\n{derived.prompt_section}"
-        )
+        description = f"{launch.build_writer_prompt((request,), routing)}\n\n{derived.prompt_section}"
         dummy_diff = TaskRunInputFile(
             id="source-diff",
             name=docs_pages.SOURCE_DIFF_ATTACHMENT_NAME,

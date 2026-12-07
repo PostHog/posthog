@@ -17,7 +17,7 @@ jobs:
         name: shellcheck
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   # Only these paths exist on disk, so a new step must list the files it reads.
                   sparse-checkout: |

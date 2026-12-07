@@ -1,9 +1,10 @@
 import { type Tile, isSectionPanel } from '../../dashboard/document/dashboardTypes'
 import type { PresentationEdit } from '../../dashboard/edits/presentationEdits'
 import type { MenuAction } from '../../menu/menuAction'
-import { ACCENT_COLOR_KEYS, ACCENT_COLORS, HEX_COLOR } from '../../panels/core/accentColors'
+import { ACCENT_COLOR_KEYS, ACCENT_COLORS, HEX_COLOR, colorCss } from '../../panels/core/accentColors'
+import type { ColorTheme } from '../../panels/core/appearance'
 import { type PanelType, panelSlots } from '../../panels/core/panelDefinition'
-import { type TileDescriptionMode, shownDescription } from '../../panels/core/panelSchema'
+import { type ColorThemeId, type TileDescriptionMode, shownDescription } from '../../panels/core/panelSchema'
 import { findPanel } from '../../panels/core/panelSpec'
 import { NO_BACKGROUND, showsBorder } from '../core/tileAppearance'
 import { hasPart, showsPart } from '../core/tileParts'
@@ -95,10 +96,17 @@ export function backgroundColorAction(
     }
     const ids = applies.map(({ id }) => id)
     const current = applies.every(({ color }) => color === applies[0].color) ? applies[0].color : undefined
-    const choices: { key: string; label: string; color: string | null }[] = [
-        { key: 'default', label: 'Default', color: null },
-        { key: 'none', label: 'None', color: NO_BACKGROUND },
-        ...ACCENT_COLOR_KEYS.map((key) => ({ key, label: ACCENT_COLORS[key].label, color: ACCENT_COLORS[key].css })),
+    // A named color is saved by name, so it follows the host's accent colors. Boards saved before kept the CSS.
+    const choices: { key: string; label: string; color: string | null; saved: string[]; swatch: string | null }[] = [
+        { key: 'default', label: 'Default', color: null, saved: [], swatch: 'var(--card)' },
+        { key: 'none', label: 'None', color: NO_BACKGROUND, saved: [NO_BACKGROUND], swatch: null },
+        ...ACCENT_COLOR_KEYS.map((key) => ({
+            key,
+            label: ACCENT_COLORS[key].label,
+            color: key,
+            saved: [key, ACCENT_COLORS[key].css],
+            swatch: colorCss(key),
+        })),
     ]
     return {
         ...menu,
@@ -109,16 +117,59 @@ export function backgroundColorAction(
             value: current && HEX_COLOR.test(current) ? current : null,
             onPick: (hex) => onEdit({ edit: 'setTilesAppearance', ids, appearance: { backgroundColor: hex } }),
         },
-        submenu: choices.map(({ key, color, label }) => ({
+        submenu: choices.map(({ key, color, label, saved, swatch }) => ({
             key,
             label,
             dataAttr: `${menu.dataAttr}-item`,
             disabledReason,
-            checked: current === color,
-            swatch: color === NO_BACKGROUND ? null : (color ?? 'var(--card)'),
+            checked:
+                color === null
+                    ? current === null
+                    : current !== undefined && current !== null && saved.includes(current),
+            swatch,
             keepOpen: true,
             onSelect: () => onEdit({ edit: 'setTilesAppearance', ids, appearance: { backgroundColor: color } }),
         })),
+    }
+}
+
+/** A choice of the host's color themes. `defaultLabel` names what charts draw with when nothing is picked. */
+export function colorThemeAction({
+    menu,
+    themes,
+    current,
+    defaultLabel,
+    disabledReason,
+    onPick,
+}: {
+    menu: MenuHead
+    themes: ColorTheme[]
+    current: ColorThemeId | undefined
+    defaultLabel: string
+    disabledReason: string | null
+    onPick: (themeId: ColorThemeId | null) => void
+}): MenuAction | null {
+    if (themes.length === 0) {
+        return null
+    }
+    const choice = (key: string, label: string, themeId: ColorThemeId | null): MenuAction => ({
+        key,
+        label,
+        dataAttr: `${menu.dataAttr}-item`,
+        disabledReason,
+        checked: (themeId ?? undefined) === current,
+        keepOpen: true,
+        onSelect: () => onPick(themeId),
+    })
+    return {
+        ...menu,
+        group: 'display',
+        disabledReason,
+        choice: true,
+        submenu: [
+            choice('default', defaultLabel, null),
+            ...themes.map((theme) => choice(`theme-${theme.id}`, theme.name, theme.id)),
+        ],
     }
 }
 

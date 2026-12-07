@@ -9,6 +9,7 @@ import { userLogic } from 'scenes/userLogic'
 import { initKeaTests } from '~/test/init'
 
 import {
+    dataWarehouseManagedWarehouseTrinoMonitoringRetrieve,
     managedWarehouseConsoleQueriesCancelCreate,
     managedWarehouseConsoleQueriesRetrieve,
 } from 'products/data_warehouse/frontend/generated/api'
@@ -32,6 +33,9 @@ jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
 const mockHistory = managedWarehouseConsoleQueriesRetrieve as jest.MockedFunction<
     typeof managedWarehouseConsoleQueriesRetrieve
 >
+const mockMonitoring = dataWarehouseManagedWarehouseTrinoMonitoringRetrieve as jest.MockedFunction<
+    typeof dataWarehouseManagedWarehouseTrinoMonitoringRetrieve
+>
 const mockCancel = managedWarehouseConsoleQueriesCancelCreate as jest.MockedFunction<
     typeof managedWarehouseConsoleQueriesCancelCreate
 >
@@ -54,6 +58,7 @@ function historyRow(id: number): QueryHistoryRowApi {
         queued_ms: 0,
         logical_bytes_scanned: 0,
         billable: true,
+        internal: false,
         billable_bytes: 0,
         cpu_seconds: null,
         query: 'SELECT ?',
@@ -61,7 +66,10 @@ function historyRow(id: number): QueryHistoryRowApi {
     }
 }
 
-function snapshot(users: string[]): ManagedWarehouseTrinoMonitoringSnapshotResponseApi {
+function snapshot(
+    users: string[],
+    principals: Record<string, string> = {}
+): ManagedWarehouseTrinoMonitoringSnapshotResponseApi {
     return {
         schema_version: 1,
         org_id: 'org',
@@ -81,6 +89,7 @@ function snapshot(users: string[]): ManagedWarehouseTrinoMonitoringSnapshotRespo
             query_id: `run${index}`,
             state: 'running',
             user,
+            ...(principals[user] ? { principal: principals[user] } : {}),
             source: '',
             query: 'SELECT ?',
             created_at: null,
@@ -152,6 +161,20 @@ describe('warehouseQueriesLogic', () => {
         expect(mockCancel).toHaveBeenCalledWith(String(MOCK_DEFAULT_TEAM.id), 'run0', { principal: own })
     })
 
+    it('uses the principal the backend sends for the label, the cancel check and the cancel request', async () => {
+        const logic = mountAs(OrganizationMembershipLevel.Member)
+        const own = `posthog:sql-editor:team:${MOCK_DEFAULT_TEAM.id}:user:${userLogic.values.user?.id}`
+        logic.actions.loadRunningSuccess(snapshot(['trino-user'], { 'trino-user': own }))
+
+        expect(logic.values.runningRows.map((row) => [row.canCancel, row.loginLabel, row.user])).toEqual([
+            [true, 'SQL editor · You', 'trino-user'],
+        ])
+
+        mockCancel.mockResolvedValue({ status: 'cancel_requested' })
+        await expectLogic(logic, () => logic.actions.confirmCancel('run0')).toDispatchActions(['cancelSettled'])
+        expect(mockCancel).toHaveBeenCalledWith(String(MOCK_DEFAULT_TEAM.id), 'run0', { principal: own })
+    })
+
     it('lets an admin cancel any query without sending a principal', async () => {
         const logic = mountAs(OrganizationMembershipLevel.Admin)
         logic.actions.loadRunningSuccess(snapshot(['trino-login']))
@@ -160,6 +183,38 @@ describe('warehouseQueriesLogic', () => {
         mockCancel.mockResolvedValue({ status: 'cancel_requested' })
         await expectLogic(logic, () => logic.actions.confirmCancel('run0')).toDispatchActions(['cancelSettled'])
         expect(mockCancel).toHaveBeenCalledWith(String(MOCK_DEFAULT_TEAM.id), 'run0', undefined)
+    })
+
+    it('submits one cancel and keeps the row canceling until a refresh no longer lists it', async () => {
+        const logic = mountAs(OrganizationMembershipLevel.Admin)
+        logic.actions.loadRunningSuccess(snapshot(['trino-login']))
+        mockCancel.mockResolvedValue({ status: 'cancel_requested' })
+        // The refresh right after the request still lists the query, because it stops shortly after.
+        mockMonitoring.mockResolvedValueOnce(snapshot(['trino-login']))
+
+        logic.actions.confirmCancel('run0')
+        logic.actions.confirmCancel('run0')
+        await expectLogic(logic).toDispatchActions(['cancelSettled', 'loadRunningSuccess'])
+
+        expect(mockCancel).toHaveBeenCalledTimes(1)
+        expect(logic.values.cancelingIds).toEqual([])
+        expect(logic.values.cancelRequestedIds).toEqual(['run0'])
+
+        logic.actions.confirmCancel('run0')
+        expect(mockCancel).toHaveBeenCalledTimes(1)
+
+        logic.actions.loadRunningSuccess(snapshot([]))
+        expect(logic.values.cancelRequestedIds).toEqual([])
+    })
+
+    it('returns the row to cancelable when the cancel request fails', async () => {
+        const logic = mountAs(OrganizationMembershipLevel.Admin)
+        logic.actions.loadRunningSuccess(snapshot(['trino-login']))
+        mockCancel.mockRejectedValue({ status: 500 })
+
+        await expectLogic(logic, () => logic.actions.confirmCancel('run0')).toDispatchActions(['cancelSettled'])
+        expect(logic.values.cancelingIds).toEqual([])
+        expect(logic.values.cancelRequestedIds).toEqual([])
     })
 
     it('treats a 404 on cancel as a finished query', async () => {
@@ -185,6 +240,24 @@ describe('warehouseQueriesLogic', () => {
         expect(logic.values.hasMoreHistory).toBe(false)
         expect(mockHistory.mock.calls[1][1]).toMatchObject({ cursor: 'c2' })
         expect(logic.values.sourceOptions).toEqual([{ value: 's', label: 'Source' }])
+    })
+
+    it('hides internal queries by default and requests them, from the first page, when shown', async () => {
+        const logic = mountAs(OrganizationMembershipLevel.Admin)
+        mockHistory
+            .mockResolvedValueOnce({ queries: [historyRow(2), historyRow(1)], next_cursor: 'c2' })
+            .mockResolvedValueOnce({ queries: [historyRow(3)], next_cursor: null })
+            .mockResolvedValueOnce({ queries: [historyRow(3)], next_cursor: null })
+        await expectLogic(logic, () => logic.actions.loadHistory()).toFinishAllListeners()
+        expect(mockHistory.mock.calls[0][1]).not.toHaveProperty('include_internal')
+
+        await expectLogic(logic, () => logic.actions.loadMoreHistory()).toFinishAllListeners()
+        expect(logic.values.historyRows).toHaveLength(3)
+
+        await expectLogic(logic, () => logic.actions.setShowInternal(true)).toFinishAllListeners()
+        expect(mockHistory.mock.calls[2][1]).toMatchObject({ include_internal: true })
+        expect(mockHistory.mock.calls[2][1]).not.toHaveProperty('cursor')
+        expect(logic.values.historyRows.map((row) => row.id)).toEqual([3])
     })
 
     it('reloads the first history page when a running query finishes', async () => {

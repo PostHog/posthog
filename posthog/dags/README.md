@@ -187,16 +187,6 @@ Tests are implemented using pytest. You can use your usual `pytest` commands
 pytest posthog/dags/ products/**/dags/
 ```
 
-### Web Analytics Pre-Aggregated Tables
-
-**Note:** For materializing web analytics preaggregated tables locally (e.g., during development or testing), you may want to use a higher partition count to process more data in a single run:
-
-```bash
-DAGSTER_WEB_PREAGGREGATED_MAX_PARTITIONS_PER_RUN=3000 DEBUG=1 dagster dev -m posthog.dags.definitions
-```
-
-This will allow backfills to process up to 3000 partitions per run instead of the default, significantly reducing the number of individual runs needed for large historical backfills.
-
 ### Testing Concurrency Limits Locally
 
 To test job concurrency limits (useful for jobs like `web_analytics_daily_job` that use backfill policies), you need to configure a `dagster.yaml` file with concurrency settings. This is especially important for asset backfills which create `__ASSET_JOB` runs that can overwhelm your system if not properly limited.
@@ -234,12 +224,9 @@ concurrency:
 
 3. Run Dagster with the configuration:
 
-````bash
-DAGSTER_WEB_PREAGGREGATED_MAX_PARTITIONS_PER_RUN=1  # Force small partitions per run to create multiple runs
-
 ```bash
-export DAGSTER_HOME=$(pwd)/.dagster_home && DAGSTER_WEB_PREAGGREGATED_MAX_PARTITIONS_PER_RUN=1 DEBUG=1 dagster dev -m posthog.dags.definitions
-````
+export DAGSTER_HOME=$(pwd)/.dagster_home && DEBUG=1 dagster dev -m posthog.dags.definitions
+```
 
 #### Testing
 

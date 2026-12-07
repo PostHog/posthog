@@ -1,5 +1,6 @@
 import math
 from collections import defaultdict
+from contextlib import ExitStack
 from typing import Any, Optional
 
 import unittest
@@ -42,6 +43,7 @@ from posthog.schema import (
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.printer import prepare_and_print_ast
 
+from posthog import redis
 from posthog.clickhouse.query_tagging import get_query_tags, reset_query_tags
 from posthog.models import Element
 from posthog.models.utils import uuid7
@@ -49,6 +51,10 @@ from posthog.models.utils import uuid7
 from products.actions.backend.facade.contracts import Action
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
+from products.web_analytics.backend.hogql_queries.session_restriction_preflight import (
+    cached_sessions_per_day,
+    cached_web_sessions_per_day,
+)
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
 from products.web_analytics.backend.hogql_queries.test.first_pageview_attribution_test_base import (
     FirstPageviewAttributionTestMixin,
@@ -3276,12 +3282,122 @@ class TestWebStatsTableNoJoinFastPath(ClickhouseTestMixin, APIBaseTest):
 
         self._run_restriction_preflight(includeBounceRate=True)
         unfiltered_matching = get_query_tags().web_analytics_session_restriction_matching_sessions
+        # Both reads share a cache key, because the key leaves person filters out. The second read has to count.
+        redis.get_client().flushdb()
         self._run_restriction_preflight(includeBounceRate=True, filterTestAccounts=True)
         filtered_matching = get_query_tags().web_analytics_session_restriction_matching_sessions
 
         # The lazy join's pushdown keeps only events fields, so it ships every session the person filter removes.
         assert unfiltered_matching
         assert filtered_matching == unfiltered_matching
+
+    def test_session_restriction_preflight_is_shared_by_reads_with_the_same_key(self):
+        self._create_channel_sessions()
+        self._create_server_only_sessions(10)
+        host_filter = EventPropertyFilter(key="$host", value="example.com", operator=PropertyOperator.EXACT)
+
+        reads = []
+        for properties in ([], [], [host_filter]):
+            self._run_restriction_preflight(includeBounceRate=False, properties=properties)
+            tags = get_query_tags()
+            reads.append(
+                (
+                    tags.web_analytics_session_restriction_preflight_cached,
+                    tags.web_analytics_session_restriction_sessions_in_range,
+                )
+            )
+
+        first, second, other_filter = reads
+        assert first[1]
+        assert (first[0], second, other_filter[0]) == (False, (True, first[1]), False)
+        # The range ended two weeks before the read, so its count says nothing about the team's current volume.
+        assert cached_sessions_per_day(self.team.pk, "raw_sessions") is None
+        assert cached_sessions_per_day(self.team.pk, "raw_sessions_v3") is None
+
+    def test_session_restriction_holds_cached_counts_to_the_lower_cap(self):
+        self._create_channel_sessions()
+        self._create_server_only_sessions(10)
+
+        reads = []
+        # A share of zero puts every cached count over the lower cap, and leaves the cap of a fresh count alone.
+        with patch(
+            "products.web_analytics.backend.hogql_queries.web_analytics_query_runner.SESSION_RESTRICTION_CACHED_COUNT_CAP_SHARE",
+            0,
+        ):
+            for _ in range(2):
+                runner, _results = self._run_restriction_preflight(includeBounceRate=False)
+                reads.append(
+                    (get_query_tags().web_analytics_session_restriction_preflight_cached, runner.restrict_sessions)
+                )
+
+        assert reads == [(False, True), (True, False)]
+
+    def test_session_restriction_declines_a_range_that_ends_before_it_starts(self):
+        self._create_channel_sessions()
+        query = WebStatsTableQuery(
+            dateRange=DateRange(date_from="2025-01-15", date_to="2025-01-14"),
+            breakdownBy=WebStatsBreakdown.INITIAL_CHANNEL_TYPE,
+            properties=[],
+        )
+
+        reset_query_tags()
+        with (
+            time_machine.travel("2025-01-15", tick=False),
+            patch.object(WebStatsTableQueryRunner, "_session_restriction_flag_enabled", True),
+        ):
+            runner = WebStatsTableQueryRunner(team=self.team, query=query)
+            runner.calculate()
+
+        assert runner.restrict_sessions is False
+        assert get_query_tags().web_analytics_session_restriction_sessions_in_range is None
+        assert cached_web_sessions_per_day(self.team.pk) is None
+
+    @parameterized.expand(
+        [
+            # The estimates come from the first read's count. An event filter can bring a read under the cap, so
+            # a filtered read still counts, and no filter makes a small range large.
+            ("small_range", {}, "small_range", "small_range"),
+            (
+                "matching_over_cap",
+                {"SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE": 0, "SESSION_ID_SET_MAX_MATCHING_SESSIONS": 0},
+                "matching_over_cap",
+                None,
+            ),
+        ]
+    )
+    def test_session_restriction_skips_the_preflight_from_cached_estimates(
+        self, _name: str, thresholds: dict[str, int], unfiltered_skip: Optional[str], filtered_skip: Optional[str]
+    ):
+        self._create_channel_sessions()
+        self._create_server_only_sessions(10)
+        host_filter = EventPropertyFilter(key="$host", value="example.com", operator=PropertyOperator.EXACT)
+        runner_module = "products.web_analytics.backend.hogql_queries.web_analytics_query_runner"
+
+        reads = []
+        for properties in ([], [], [host_filter]):
+            reset_query_tags()
+            with ExitStack() as stack:
+                # The read happens on the last day of the range, because only a current range stores estimates.
+                stack.enter_context(time_machine.travel("2025-01-15", tick=False))
+                stack.enter_context(patch.object(WebStatsTableQueryRunner, "_session_restriction_flag_enabled", True))
+                for name, value in thresholds.items():
+                    stack.enter_context(patch(f"{runner_module}.{name}", value))
+                self._make_runner(
+                    breakdownBy=WebStatsBreakdown.INITIAL_CHANNEL_TYPE, includeBounceRate=False, properties=properties
+                ).calculate()
+            tags = get_query_tags()
+            reads.append(
+                (
+                    tags.web_analytics_session_restriction_preflight_skipped,
+                    tags.web_analytics_session_restriction_sessions_in_range is not None,
+                    tags.web_analytics_sessions_restricted,
+                )
+            )
+
+        counted, skipped, filtered = reads
+        assert counted == (None, True, False)
+        assert skipped == (unfiltered_skip, False, False)
+        assert filtered[:2] == (filtered_skip, filtered_skip is None)
 
     def test_session_restriction_preflight_counts_only_the_compared_periods(self):
         self._create_channel_sessions()

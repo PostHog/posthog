@@ -2,11 +2,8 @@ import type { ReactElement, ReactNode } from 'react'
 import { type LayoutChangeEvent, Text, View } from 'react-native'
 
 import { Eyebrow } from '@/ui/Eyebrow'
-import { RefreshHint } from '@/ui/RefreshHint'
 import { createStyles } from '@/ui/theme'
 import { lineHeight, prettyWrap, type } from '@/ui/tokens'
-
-import type { ViewRefresh } from '../useViewRefresh'
 
 interface ViewTitleProps {
     onTitleLayout?: (event: LayoutChangeEvent) => void
@@ -15,19 +12,19 @@ interface ViewTitleProps {
     title: string
     /** The ⓘ and pin buttons beside the title. */
     accessories?: ReactNode
-    refresh: ViewRefresh
+    statusText: string | null
     /** The range control, or the range slot until it exists. */
     range: ReactNode
     /** The resolved dates under the range, such as "Oct 8 – 14". */
     rangeDetail?: ReactNode
 }
 
-/** The top of a view's content: title with its buttons, the status line, the refresh hint and the range. */
+/** The top of a view's content: title with its buttons, the status line and the range. */
 export function ViewTitle({
     eyebrow,
     title,
     accessories,
-    refresh,
+    statusText,
     range,
     rangeDetail,
     onTitleLayout,
@@ -54,9 +51,8 @@ export function ViewTitle({
                 accessibilityLiveRegion="polite"
                 testID="views-updated"
             >
-                {refresh.status.text ?? ''}
+                {statusText ?? ''}
             </Text>
-            {refresh.hint ? <RefreshHint text={refresh.hint} style={styles.hint} /> : null}
             {range}
             {rangeDetail ? (
                 <View style={styles.rangeDetail}>
@@ -98,9 +94,6 @@ const useStyles = createStyles(({ colors }) => ({
         minHeight: 18,
         color: colors.tertiary,
         fontVariant: ['tabular-nums'],
-    },
-    hint: {
-        marginTop: 2,
     },
     rangeDetail: {
         marginTop: 8,

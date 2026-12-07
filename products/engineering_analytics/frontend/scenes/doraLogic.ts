@@ -3,6 +3,7 @@ import { loaders } from 'kea-loaders'
 
 import { ApiConfig, ApiError } from 'lib/api'
 import { intervals } from 'lib/components/IntervalFilter/intervals'
+import { teamLogic } from 'scenes/teamLogic'
 
 import type { BoxPlotBucket } from '../components/LeadTimeBoxPlot'
 import { engineeringAnalyticsDora } from '../generated/api'
@@ -11,7 +12,7 @@ import { engineeringAnalyticsFiltersLogic } from './engineeringAnalyticsFiltersL
 import {
     awaitsRepoForward,
     engineeringAnalyticsLogic,
-    formatBucket,
+    formatBuckets,
     type WorkflowGranularity,
 } from './engineeringAnalyticsLogic'
 
@@ -34,9 +35,19 @@ function hasSameNormalizedEnvironmentSet(requested: string[], selected: string[]
     return normalizedRequested.size === selected.length && selected.every((name) => normalizedRequested.has(name))
 }
 
-function toBoxPlotBuckets(series: LeadTimeSeriesApi | undefined, granularity: string): BoxPlotBucket[] {
-    return (series ?? []).map((bucket) => ({
-        label: formatBucket(bucket.bucket_start, granularity as WorkflowGranularity),
+function toBoxPlotBuckets(
+    series: LeadTimeSeriesApi | undefined,
+    granularity: string,
+    timezone: string
+): BoxPlotBucket[] {
+    const buckets = series ?? []
+    const labels = formatBuckets(
+        buckets.map((bucket) => bucket.bucket_start),
+        granularity as WorkflowGranularity,
+        timezone
+    )
+    return buckets.map((bucket, index) => ({
+        label: labels[index],
         count: bucket.deployed_pr_count,
         minSeconds: bucket.min_seconds,
         p05Seconds: bucket.p05_seconds,
@@ -63,6 +74,7 @@ export interface doraLogicValues {
     notConnected: boolean // engineeringAnalyticsLogic
     scopeRepo: string | null // engineeringAnalyticsLogic
     sourceId: string | null // engineeringAnalyticsLogic
+    timezone: string // teamLogic
     boxPlotBuckets: BoxPlotBucket[]
     dora: DoraOverviewApi | null
     doraFailed: boolean
@@ -131,9 +143,9 @@ export interface doraLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         showUnattributedWarning: (dora: DoraOverviewApi | null) => boolean
         selectedEnvironments: (dora: DoraOverviewApi | null, doraLoading: boolean, environments: string[]) => string[]
-        boxPlotBuckets: (dora: DoraOverviewApi | null) => BoxPlotBucket[]
-        openToMergeBuckets: (dora: DoraOverviewApi | null) => BoxPlotBucket[]
-        openToDeployBuckets: (dora: DoraOverviewApi | null) => BoxPlotBucket[]
+        boxPlotBuckets: (dora: DoraOverviewApi | null, timezone: string) => BoxPlotBucket[]
+        openToMergeBuckets: (dora: DoraOverviewApi | null, timezone: string) => BoxPlotBucket[]
+        openToDeployBuckets: (dora: DoraOverviewApi | null, timezone: string) => BoxPlotBucket[]
         frequencyCounts: (dora: DoraOverviewApi | null) => number[]
         frequencyIsoLabels: (dora: DoraOverviewApi | null) => string[]
         environmentScopeLabel: (dora: DoraOverviewApi | null, selectedEnvironments: string[]) => string
@@ -156,6 +168,8 @@ export const doraLogic = kea<doraLogicType>([
             ['dateFrom', 'dateTo'],
             engineeringAnalyticsLogic,
             ['sourceId', 'scopeRepo', 'notConnected'],
+            teamLogic,
+            ['timezone'],
         ],
     })),
 
@@ -272,19 +286,19 @@ export const doraLogic = kea<doraLogicType>([
             },
         ],
         boxPlotBuckets: [
-            (s) => [s.dora],
-            (dora: DoraOverviewApi | null): BoxPlotBucket[] =>
-                toBoxPlotBuckets(dora?.merge_to_deploy_series, dora?.series_granularity ?? 'day'),
+            (s) => [s.dora, s.timezone],
+            (dora: DoraOverviewApi | null, timezone: string): BoxPlotBucket[] =>
+                toBoxPlotBuckets(dora?.merge_to_deploy_series, dora?.series_granularity ?? 'day', timezone),
         ],
         openToMergeBuckets: [
-            (s) => [s.dora],
-            (dora: DoraOverviewApi | null): BoxPlotBucket[] =>
-                toBoxPlotBuckets(dora?.open_to_merge_series, dora?.series_granularity ?? 'day'),
+            (s) => [s.dora, s.timezone],
+            (dora: DoraOverviewApi | null, timezone: string): BoxPlotBucket[] =>
+                toBoxPlotBuckets(dora?.open_to_merge_series, dora?.series_granularity ?? 'day', timezone),
         ],
         openToDeployBuckets: [
-            (s) => [s.dora],
-            (dora: DoraOverviewApi | null): BoxPlotBucket[] =>
-                toBoxPlotBuckets(dora?.open_to_deploy_series, dora?.series_granularity ?? 'day'),
+            (s) => [s.dora, s.timezone],
+            (dora: DoraOverviewApi | null, timezone: string): BoxPlotBucket[] =>
+                toBoxPlotBuckets(dora?.open_to_deploy_series, dora?.series_granularity ?? 'day', timezone),
         ],
         frequencyCounts: [
             (s) => [s.dora],

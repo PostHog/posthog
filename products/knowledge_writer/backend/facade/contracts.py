@@ -45,6 +45,7 @@ class DocsRequest:
     facts_branch: str | None = None
     triaged_facts: TriagedFactsState | None = None
     source_paths: tuple[str, ...] = ()
+    source_title: str | None = None
 
 
 @dataclass(frozen=True, config={"extra": "forbid"})
@@ -85,6 +86,7 @@ class AdapterVerdict:
 class Adapter(Protocol):
     source: ClassVar[DocsRequestSource]
     instructions: ClassVar[str]
+    evidence_instructions: ClassVar[str]
 
 
 @dataclass(frozen=True, config={"extra": "forbid"})
@@ -121,6 +123,7 @@ IntakeStatus = Literal[
     "capped",
     "shadow",
     "docs_in_source_repo",
+    "queued",
     "started",
 ]
 

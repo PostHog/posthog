@@ -18,7 +18,7 @@ from urllib.parse import unquote
 from uuid import UUID, uuid4
 
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.conf import settings
 from django.test import override_settings
@@ -78,6 +78,7 @@ from products.knowledge_writer.backend.logic.records import (
     StagedFactsChangePointer,
     WriterPullRequest,
     request_json,
+    source_change_of,
     staged_facts_pointer_json,
 )
 from products.knowledge_writer.backend.logic.routing import PageRouting
@@ -387,9 +388,9 @@ def test_publish_two_repo_change_stores_pointer_only_and_handles_draft_gates() -
         refusal: str | None = None,
         failure: str | None = None,
         pull_request_url: str | None = None,
-        review: AuthorReview | None = None,
+        reviews: Sequence[AuthorReview] = (),
     ) -> None:
-        del draft, refusal, failure, pull_request_url, review
+        del draft, refusal, failure, pull_request_url, reviews
         captured_outcomes.append(outcome)
 
     def fake_update(_tid: UUID, _team: int, key: str, fn: Callable[[object], tuple[object, None]]) -> None:
@@ -691,6 +692,7 @@ def test_derived_merge_precheck_needs_writer_forwards_triaged_facts_to_start_wri
     )
     captured_start_kwargs: dict[str, object] = {}
     captured_requests: list[DocsRequest] = []
+    queued: list[DocsRequest] = []
 
     @contextmanager
     def stub_materialize(
@@ -730,17 +732,26 @@ def test_derived_merge_precheck_needs_writer_forwards_triaged_facts_to_start_wri
             ),
         ),
         patch.object(intake, "docs_base_sha", return_value="d" * 40),
-        patch.object(intake, "open_writer_pull_requests", return_value=[]),
-        patch.object(intake, "docs_rules_texts", return_value={}),
-        patch.object(intake, "source_repository_github", return_value=source_gh),
-        patch.object(intake, "source_github", return_value=source_gh),
-        patch.object(intake, "read_source_diff", return_value=None),
         patch.object(
             intake, "read_facts_source_diff", return_value="diff --git a/src/ingest/limits.rs b/src/ingest/limits.rs\n"
         ),
-        patch.object(tasks_facade, "get_task_by_origin_key", return_value=None),
+        patch.multiple(
+            intake,
+            request_task_ids=MagicMock(return_value=set()),
+            open_docs_pull_requests=MagicMock(return_value=[]),
+            stacked_task_ids_by_pull_request=MagicMock(return_value={}),
+            in_flight_task_ids=MagicMock(return_value=set()),
+            docs_rules_texts=MagicMock(return_value={}),
+            source_repository_github=MagicMock(return_value=source_gh),
+            source_github=MagicMock(return_value=source_gh),
+            read_source_diffs=MagicMock(return_value=None),
+            source_github_by_change=MagicMock(
+                side_effect=lambda _team_id, requests, _repository: {source_change_of(r): None for r in requests}
+            ),
+        ),
         patch.object(intake, "capture_verdict"),
         patch.object(intake, "start_writer", side_effect=fake_start_writer),
+        patch.object(merge_workflow, "enqueue_docs_request", side_effect=lambda request, **_: queued.append(request)),
     ):
         finished = merge_workflow.derived_merge_precheck(
             merge_workflow.MergeCheckInputs(
@@ -758,8 +769,11 @@ def test_derived_merge_precheck_needs_writer_forwards_triaged_facts_to_start_wri
             source_reader_fn=lambda _g, _r, _c, _p: {"src/ingest/limits.rs": doubled_lim},
             claim_evaluator=lambda _cid, _text: (VerdictKind.CONTRADICTED, "Batch limit changed."),
         )
+        assert finished is not None and finished.status == "queued"
+        assert len(queued) == 1
+        launched = intake.launch_request(queued[0], writer_cfg, team_id=2)
 
-    assert finished is not None and finished.status == "started"
+    assert launched.status == "started"
     assert finished.reason == "derived_facts_triage"
     assert len(captured_requests) == 1
     req = captured_requests[0]
@@ -979,6 +993,8 @@ class FakeThreeRepoGitHub:
         **_kwargs: object,
     ) -> dict[str, object]:
         nrepo = self._norm(f"{variables['owner']}/{variables['name']}")
+        if "files" in variables:
+            return {"repository": self._open_pull_requests_listing(nrepo)}
         if "ref" in variables:
             branch = str(variables["ref"]).removeprefix("refs/heads/")
             sha = self.branches.get((nrepo, branch))
@@ -986,6 +1002,29 @@ class FakeThreeRepoGitHub:
         branch = self.default_branch.get(nrepo, "main")
         sha = self.branches.get((nrepo, branch))
         return {"repository": {"defaultBranchRef": {"target": {"oid": sha}}} if sha else None}
+
+    def _open_pull_requests_listing(self, nrepo: str) -> dict[str, Any]:
+        nodes = [
+            {
+                "number": pr["number"],
+                "url": pr["html_url"],
+                "body": pr["body"],
+                "headRefName": pr["head"]["ref"],
+                "headRefOid": self.branches.get((nrepo, pr["head"]["ref"])),
+                "baseRefName": pr["base"]["ref"],
+                "authorAssociation": "NONE",
+                "author": {"__typename": pr["user"]["type"], "login": pr["user"]["login"].removesuffix("[bot]")},
+                "headRepository": {"nameWithOwner": pr["head"]["repo"]["full_name"]},
+                "files": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+                "reviews": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+            }
+            for (repository, _), pr in sorted(self.prs.items())
+            if repository == nrepo and pr["state"] == "open"
+        ]
+        return {
+            "defaultBranchRef": {"name": self.default_branch.get(nrepo, "main")},
+            "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes},
+        }
 
     def _handle_git_data(self, method: str, nrepo: str, sub: str, json_body: dict[str, Any] | None) -> MagicMock | None:
         if method == "GET" and sub.startswith("git/commits/"):
@@ -1052,7 +1091,7 @@ class FakeThreeRepoGitHub:
         if not sub.startswith("pulls/"):
             return None
         tail = sub.removeprefix("pulls/")
-        if tail.endswith("/reviews"):
+        if tail.endswith(("/reviews", "/commits")):
             return _json_resp(200, [])
         pr = self.prs.get((nrepo, int(tail)))
         if pr is None:
@@ -1297,6 +1336,11 @@ async def _e2e_temporal_stack(
         config={"account": {"name": "PostHog"}},
     )
 
+    def launch_without_queue(request: DocsRequest, *, team_id: int) -> None:
+        writer = merge_workflow.writer_settings()
+        assert writer is not None
+        intake.launch_request(request, writer, team_id=team_id)
+
     @contextmanager
     def fake_evaluators(*_args: object, **_kwargs: object) -> Iterator[merge_workflow._DerivedEvaluators]:
         yield merge_workflow._DerivedEvaluators(
@@ -1339,15 +1383,23 @@ async def _e2e_temporal_stack(
             _unbound_gh_method(fake_gh.request_pull_request_reviews),
         ),
         patch.object(GitHubIntegration, "get_pull_request", _unbound_gh_method(fake_gh.get_pull_request)),
-        patch("posthog.storage.object_storage.write", side_effect=fake_s3.write),
-        patch("posthog.storage.object_storage.tag", side_effect=fake_s3.tag),
-        patch("posthog.storage.object_storage.head_object", side_effect=fake_s3.head_object),
-        patch("posthog.storage.object_storage.read_bytes", side_effect=fake_s3.read_bytes),
-        patch("posthog.storage.object_storage.read", side_effect=fake_s3.read),
+        patch.multiple(
+            "posthog.storage.object_storage",
+            write=MagicMock(side_effect=fake_s3.write),
+            tag=MagicMock(side_effect=fake_s3.tag),
+            head_object=MagicMock(side_effect=fake_s3.head_object),
+            read_bytes=MagicMock(side_effect=fake_s3.read_bytes),
+            read=MagicMock(side_effect=fake_s3.read),
+        ),
+        patch("products.knowledge_writer.backend.temporal.publish_workflow.signal_run_ended", new=AsyncMock()),
         patch("products.tasks.backend.logic.services.workflow_dispatch.enqueue_or_start_workflow"),
         patch("products.knowledge_writer.backend.logic.pull_requests.ph_scoped_capture"),
-        patch.object(merge_workflow, "is_within_check_budget", return_value=True),
-        patch.object(merge_workflow, "_derived_evaluators", side_effect=fake_evaluators),
+        patch.multiple(
+            merge_workflow,
+            is_within_check_budget=MagicMock(return_value=True),
+            _derived_evaluators=MagicMock(side_effect=fake_evaluators),
+            enqueue_docs_request=MagicMock(side_effect=launch_without_queue),
+        ),
         patch.object(facts_publish, "ground_draft", return_value=GroundingResult(ran=True, unsupported_lines=())),
     ):
         yield
@@ -1455,7 +1507,7 @@ async def test_e2e_temporal_happy_path_merge_to_verify_to_settle(team: Any, user
                         task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
                         execution_timeout=timedelta(minutes=5),
                     )
-                    assert finished is not None and finished.status == "started"
+                    assert finished is not None and finished.status == "queued"
 
                     bubble_branch = f"knowledge-writer/facts-bubble-sample-product-{sha_merge[:12]}"
                     assert ("acme/register", bubble_branch) in fake_gh.branches
@@ -2398,7 +2450,7 @@ async def test_e2e_temporal_triaged_state_seaweed_spillover_and_judge_cap_overfl
                         task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
                         execution_timeout=timedelta(minutes=5),
                     )
-                    assert finished is not None and finished.status == "started"
+                    assert finished is not None and finished.status == "queued"
 
     assert len(eval_calls) == 20
     task = await asyncio.to_thread(lambda: Task.objects.get(team_id=team.id))

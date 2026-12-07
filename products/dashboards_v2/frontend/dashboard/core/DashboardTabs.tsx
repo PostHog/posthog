@@ -43,8 +43,9 @@ type TabInsert = {
     side: 'before' | 'after'
 }
 
-export function DashboardTabs(): JSX.Element | null {
-    const { dashboard, activeTab, disabledReasonFor, can, onActiveTabChange, onEdit } = useDashboard()
+/** `locked` holds the shown tab while an export steps through the tabs itself. */
+export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Element | null {
+    const { dashboard, activeTab, disabledReasonFor, isAbleTo, onActiveTabChange, onEdit } = useDashboard()
     const { dropTarget } = useGridDrag()
     const [draft, setDraft] = useState<TabDraft | null>(null)
     const [draggedId, setDraggedId] = useState<string | null>(null)
@@ -66,7 +67,7 @@ export function DashboardTabs(): JSX.Element | null {
         scroller.addEventListener('wheel', onWheel, { passive: false })
         return () => scroller.removeEventListener('wheel', onWheel)
     }, [scroller])
-    const canMove = can('moveTab')
+    const canMove = isAbleTo('moveTab')
     const tabIds = dashboard.tabs.map((tab) => tab.id)
 
     const endDrag = (): void => {
@@ -109,7 +110,7 @@ export function DashboardTabs(): JSX.Element | null {
 
     const tabActions = (tab: DashboardTab, position: number): MenuAction[] => {
         const actions: MenuAction[] = []
-        if (can('renameTab')) {
+        if (isAbleTo('renameTab')) {
             actions.push({
                 key: 'rename',
                 label: 'Rename',
@@ -136,7 +137,7 @@ export function DashboardTabs(): JSX.Element | null {
                 }
             )
         }
-        if (can('setTabColor')) {
+        if (isAbleTo('setTabColor')) {
             const setColor = (color: string | null) => (): void => onEdit({ edit: 'setTabColor', id: tab.id, color })
             actions.push({
                 key: 'color',
@@ -166,14 +167,14 @@ export function DashboardTabs(): JSX.Element | null {
                         dataAttr: `dashboard-v2-tab-color-${color}`,
                         disabledReason: null,
                         checked: tab.color === color,
-                        swatch: ACCENT_COLORS[color].css,
+                        swatch: colorCss(color),
                         keepOpen: true,
                         onSelect: setColor(color),
                     })),
                 ],
             })
         }
-        if (can('removeTab')) {
+        if (isAbleTo('removeTab')) {
             actions.push({
                 key: 'remove',
                 label: 'Delete',
@@ -186,21 +187,21 @@ export function DashboardTabs(): JSX.Element | null {
         return actions
     }
 
-    if (dashboard.tabs.length === 1 && !can('addTab')) {
+    if (dashboard.tabs.length === 1 && !isAbleTo('addTab')) {
         return null
     }
     return (
-        <div className="flex items-center gap-2 border-b">
+        <div className="DashboardTabs">
             <Tabs
                 ref={setScroller}
-                className="DashboardTabs__scroller hide-scrollbar min-w-0 overflow-x-auto"
+                className="DashboardTabs__scroller hide-scrollbar"
                 style={
                     activeTab.color
                         ? ({ '--dv2-active-tab-color': colorCss(activeTab.color) } as React.CSSProperties)
                         : undefined
                 }
                 value={activeTab.id}
-                onValueChange={(value) => onActiveTabChange(String(value))}
+                onValueChange={(value) => !locked && onActiveTabChange(String(value))}
             >
                 <TabsList variant="line" data-attr="dashboard-v2-tabs">
                     {dashboard.tabs.map((tab, position) => {
@@ -209,7 +210,7 @@ export function DashboardTabs(): JSX.Element | null {
                                 <Input
                                     key={tab.id}
                                     autoFocus
-                                    className="h-6 text-sm"
+                                    className="DashboardTabs__rename"
                                     style={{ width: `${Math.max(draft.title.length, 4) + 3}ch` }}
                                     aria-label="Tab name"
                                     data-attr="dashboard-v2-tab-name"
@@ -276,15 +277,12 @@ export function DashboardTabs(): JSX.Element | null {
                                 href={hasDangerousScheme(tab.href) ? undefined : tab.href}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className={clsx(
-                                    'quill-tabs__trigger inline-flex items-center gap-1.5 whitespace-nowrap px-2 text-sm',
-                                    insertClass
-                                )}
+                                className={clsx('quill-tabs__trigger DashboardTabs__link', insertClass)}
                                 data-attr="dashboard-v2-link-tab"
                                 {...dragProps}
                             >
                                 {tab.title}
-                                <IconExternal className="size-3 text-secondary" aria-hidden />
+                                <IconExternal className="DashboardTabs__link-icon" aria-hidden />
                             </a>
                         )
                         // A tile dropped on a tab moves to that tab; the drag looks for `data-dv2-tab`.
@@ -311,10 +309,10 @@ export function DashboardTabs(): JSX.Element | null {
                     })}
                 </TabsList>
             </Tabs>
-            {can('addTab') && (
+            {isAbleTo('addTab') && (
                 <Button
                     size="xs"
-                    className="shrink-0"
+                    className="DashboardTabs__add"
                     data-attr="dashboard-v2-add-tab"
                     disabledReason={addDisabledReason ?? undefined}
                     onClick={() => onEdit({ edit: 'addTab', title: 'New tab' })}

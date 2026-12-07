@@ -18,4 +18,6 @@ rules:
           - '/todaySeenLogic.test.ts'
           - '/sidebar/sidebarPinnedPageLogic.test.ts'
           - '/sidebar/sidebarPinsLogic.test.ts'
+          - '/sidebar/fileSystemPinTarget.test.ts'
+          - '/places/todayPlaces.test.ts'
       owners: platform-ux

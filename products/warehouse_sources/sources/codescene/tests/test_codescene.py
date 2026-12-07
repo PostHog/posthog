@@ -118,19 +118,28 @@ class TestCodesceneSourceFlatEndpoint:
         assert result.params("page") == ["4"]
         assert result.rows == [{"id": "project-4"}]
 
-    def test_resume_hook_saves_state_only_when_next_page_present(self) -> None:
+    @parameterized.expand(
+        [
+            ("projects", "Projects", "projects", "/v2/projects"),
+            ("active_authors", "ActiveAuthors", "active_authors", "/v2/active-authors"),
+        ]
+    )
+    def test_resume_hook_saves_state_only_when_next_page_present(
+        self, _name: str, endpoint: str, data_key: str, path: str
+    ) -> None:
         result = _driver().run(
-            "Projects",
+            endpoint,
             [
-                ScriptedResponse(json={"projects": [{"id": "project-1"}], "max_pages": 2}),
-                ScriptedResponse(json={"projects": [{"id": "project-2"}], "max_pages": 2}),
+                ScriptedResponse(json={data_key: [{"id": "row-1"}], "max_pages": 2}),
+                ScriptedResponse(json={data_key: [{"id": "row-2"}], "max_pages": 2}),
             ],
         )
 
         assert result.raised is None
+        assert result.paths == [path, path]
         assert result.params("page") == ["1", "2"]
         assert result.saved_states == [CodesceneResumeConfig(next_page=2)]
-        assert result.rows == [{"id": "project-1"}, {"id": "project-2"}]
+        assert result.rows == [{"id": "row-1"}, {"id": "row-2"}]
 
 
 class TestCodesceneSourceFanout:
@@ -149,6 +158,7 @@ class TestCodesceneSourceFanout:
             # Commit activity is wrapped in an envelope but has no pagination.
             ("commit_activity", "CommitActivity", "commit_activity_trend", None, SinglePagePaginator),
             ("delta_analyses", "DeltaAnalyses", "delta_analyses", None, PageNumberPaginator),
+            ("language_experience", "LanguageExperience", None, None, SinglePagePaginator),
         ]
     )
     def test_fanout_wiring(
@@ -181,6 +191,60 @@ class TestCodesceneSourceFanout:
         assert result.rows == [{**child_row, "project_id": "project-1"}]
         assert result.response is not None
         assert result.response.name == endpoint
+
+    def test_language_experience_404_yields_no_rows(self) -> None:
+        # CodeScene Cloud has no language experience endpoint, so a 404 must not fail the sync.
+        result = _driver().run(
+            "LanguageExperience",
+            [
+                ScriptedResponse(json={"projects": [{"id": "project-1"}], "max_pages": 1}),
+                ScriptedResponse(status=404, json={"error": "not found"}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == []
+
+    @parameterized.expand(
+        [
+            ("coverage_gates", "CoverageGateOutcomes", "/v2/code-coverage/projects/project-1/gate-results/outcomes"),
+            ("pr_safeguards", "PrSafeguardOutcomes", "/v2/code-health/projects/project-1/safeguards/pr/outcomes"),
+        ]
+    )
+    def test_outcomes_walk_full_history_with_content_keys(self, _name: str, endpoint: str, path: str) -> None:
+        first = {"pr_context": True, "created_at": "2026-01-02T10:00:00Z"}
+        second = {"pr_context": False, "created_at": "2026-01-02T10:00:00Z"}
+        result = _driver().run(
+            endpoint,
+            [
+                ScriptedResponse(json={"projects": [{"id": "project-1"}], "max_pages": 1}),
+                ScriptedResponse(json={"page": 1, "max_pages": 2, "outcomes": [first]}),
+                ScriptedResponse(json={"page": 2, "max_pages": 2, "outcomes": [second]}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths[1:] == [path, path]
+        for request in result.requests[1:]:
+            # Without `from` the API returns only the previous month.
+            assert request.param("from") == "2015-01-01"
+            assert request.param("page-size") == "100"
+        assert [request.param("page") for request in result.requests[1:]] == ["1", "2"]
+        assert [{k: v for k, v in row.items() if k != "outcome_key"} for row in result.rows] == [
+            {**first, "project_id": "project-1"},
+            {**second, "project_id": "project-1"},
+        ]
+        keys = [row["outcome_key"] for row in result.rows]
+        assert len(set(keys)) == 2
+
+        rerun = _driver().run(
+            endpoint,
+            [
+                ScriptedResponse(json={"projects": [{"id": "project-1"}], "max_pages": 1}),
+                ScriptedResponse(json={"page": 1, "max_pages": 1, "outcomes": [first]}),
+            ],
+        )
+        assert rerun.rows[0]["outcome_key"] == keys[0]
 
 
 class TestCodesceneEndpointCatalog:

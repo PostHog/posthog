@@ -28,6 +28,7 @@ from products.alerts_platform.backend.facade.enums import (
     PlatformAlertCheckStatus,
     PlatformAlertConfigurationRecurrenceUnit,
     PlatformAlertConfigurationSourceKind,
+    PlatformAlertKind,
     PlatformAlertOwner,
     PlatformAlertState,
 )
@@ -54,6 +55,7 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     # import this module. The attribute stays so `PlatformAlertConfiguration.SourceKind` reads
     # the way every other model in the repo does.
     SourceKind = PlatformAlertConfigurationSourceKind
+    Kind = PlatformAlertKind
     RecurrenceUnit = PlatformAlertConfigurationRecurrenceUnit
     Owner = PlatformAlertOwner
     CheckStatus = PlatformAlertCheckStatus
@@ -85,6 +87,9 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     enabled = models.BooleanField(default=True, db_default=True)
 
     source_kind = models.CharField(max_length=32, choices=source_kind_choices)
+    alert_kind = models.CharField(
+        max_length=16, choices=Kind.choices, default=Kind.THRESHOLD.value, db_default=Kind.THRESHOLD.value
+    )
     source_config = models.JSONField(default=dict)
     # The stored form of the facade's `Grouping`.
     grouping = models.JSONField(default=single_instance_grouping, db_default={"mode": "single", "keys": []})
@@ -104,6 +109,9 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     evaluation_periods = models.PositiveIntegerField(default=1, db_default=1)
     datapoints_to_alarm = models.PositiveIntegerField(default=1, db_default=1)
     cooldown_minutes = models.PositiveIntegerField(default=0, db_default=0)
+    # False sends no message when a firing ends. The state still moves, and an incident destination
+    # still hears the resolve, because an incident it opened would otherwise stay open.
+    send_resolved = models.BooleanField(default=True, db_default=True)
     schedule_restriction = models.JSONField(null=True, blank=True)
 
     next_check_at = models.DateTimeField(null=True, blank=True)
@@ -135,6 +143,13 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     owner_changed_at = models.DateTimeField(null=True, blank=True)
     labels = models.JSONField(default=dict, db_default={})
     annotations = models.JSONField(default=dict, db_default={})
+    # Where a check that reads closed windows starts its next one. Null until its first check, which starts at
+    # `created_at`.
+    evaluated_until = models.DateTimeField(null=True, blank=True)
+    # Keyed by `ManagedClient`, each value an ISO 8601 UTC time. A declarative client re-reads every
+    # resource it manages on each run, so a recent read means it still manages the alert. Nothing
+    # reports when a client stops, so a reader decides how old a time may be.
+    managed_via = models.JSONField(default=dict, db_default={})
 
     activity_logging_on_delete = True
 
