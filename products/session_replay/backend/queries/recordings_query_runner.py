@@ -164,7 +164,8 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
             self.query.date_to = dashboard_filter.date_to
         if dashboard_filter.properties:
             scope = self.query.scope
-            if self.query.operand == FilterLogicalOperator.OR_ and not (scope and scope.saved_filter):
+            # The listing reads an unset operand as match-any.
+            if self.query.operand != FilterLogicalOperator.AND_ and not (scope and scope.saved_filter):
                 # Appended to a match-any list they would widen it instead of narrowing it. On the query, so a
                 # refresh that a worker rebuilds from the serialized query still applies them.
                 self.query.required_properties = (self.query.required_properties or []) + dashboard_filter.properties

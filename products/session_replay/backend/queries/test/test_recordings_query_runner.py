@@ -165,7 +165,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         assert sorted(recording.id for recording in response.results) == expected
 
-    @parameterized.expand([("saved_filter",), ("inline",)])
+    @parameterized.expand([("saved_filter",), ("inline",), ("inline_unset_operand",)])
     def test_dashboard_properties_narrow_a_match_any_filter(self, kind: str):
         self._produce_replay("ada-session", distinct_id="ada")
         self._produce_replay("grace-session", distinct_id="grace")
@@ -199,7 +199,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             RecordingsQuery(scope=RecordingsQueryScope(saved_filter=saved.short_id))
             if kind == "saved_filter"
             else RecordingsQuery(
-                operand=FilterLogicalOperator.OR_,
+                operand=FilterLogicalOperator.OR_ if kind == "inline" else None,
                 properties=[
                     PersonPropertyFilter(key="email", value=[email], operator=PropertyOperator.EXACT)
                     for email in ("ada@example.com", "grace@example.com")
