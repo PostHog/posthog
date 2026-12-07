@@ -180,7 +180,8 @@ class TestPendingReviewAPI(APIBaseTest):
         assert [response.json() for response in responses] == [
             {"metrics": 1, "relationships": 1, "certifications": 1}
         ] * 2
-        denied_table_names.assert_called_once()
+        # The metrics and the relationships each check the tables once. The second call reads both from the cache.
+        assert denied_table_names.call_count == 2
 
     @parameterized.expand(
         [

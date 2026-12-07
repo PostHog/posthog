@@ -14,7 +14,7 @@ from django.db import (
     connection as db_connection,
     transaction,
 )
-from django.db.models import Q, QuerySet
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from rest_framework.exceptions import ValidationError
@@ -340,38 +340,43 @@ def reject_proposal(
 def relationships_visible_to_user(
     team: Team, user: User, user_access_control: UserAccessControl, *, use_cache: bool = True
 ) -> QuerySet[RelationshipProposal]:
-    """The team's proposals, without the ones whose match counts come from a table that the user cannot read.
+    """The team's proposals, without the ones on a table that the user cannot read.
 
-    With ``use_cache``, it can be up to ten minutes behind an access change.
+    A proposal names its tables and keys, and its evidence can hold sampled values, whoever wrote it. With
+    ``use_cache``, the result can be up to ten minutes behind an access change.
     """
-    measured = RelationshipProposal.objects.for_team(team.id).filter(
-        id__in=JoinCandidate.objects.for_team(team.id).values("proposal_id")
-    )
-    # Match counts come from queries, so a person without query access sees no measured proposal.
+    proposals = relationships_for_team(team)
+    # Evidence comes from queries, so a person without query access sees no proposal.
     if not user_access_control.check_access_level_for_resource("query", "viewer"):
-        return relationships_for_team(team).exclude(id__in=measured.values("id"))
+        return proposals.none()
     tables_by_id = {
         str(proposal_id): tables
-        for proposal_id, *tables in measured.values_list("id", "source_table_name", "joining_table_name")
+        for proposal_id, *tables in proposals.values_list("id", "source_table_name", "joining_table_name")
     }
-    denied: set[str] = set()
-    if tables_by_id and use_cache:
+    if not tables_by_id:
+        return proposals.none()
+    if use_cache:
         denied = cached_denied_tables(
             team, user, user_access_control, kind="relationships", referenced_tables_by_id=tables_by_id
         )
-    elif tables_by_id:
+    else:
         denied = denied_tables_for_user(team, user, user_access_control)
+    measured = {
+        str(proposal_id)
+        for proposal_id in JoinCandidate.objects.for_team(team.id)
+        .filter(proposal_id__isnull=False)
+        .values_list("proposal_id", flat=True)
+    }
     # A deleted table leaves the names that the access rules know, so a measured proposal on it stays hidden.
-    known = _known_table_names(team) if tables_by_id else set()
+    known = _known_table_names(team) if measured else set()
     readable = [
         proposal_id
         for proposal_id, (table, target) in tables_by_id.items()
-        if table in known
-        and (target in known or target == PERSONS_TABLE)
-        and not references_denied_table([table, target], denied)
+        if not references_denied_table([table, target], denied)
+        and (proposal_id not in measured or (table in known and (target in known or target == PERSONS_TABLE)))
     ]
-    # The returned query runs later. A proposal that the check stores until then has no access decision, so it stays out.
-    return relationships_for_team(team).filter(~Q(id__in=measured.values("id")) | Q(id__in=readable))
+    # The returned query runs later. A proposal stored until then has no access decision, so it stays out.
+    return proposals.filter(id__in=readable)
 
 
 def _known_table_names(team: Team) -> set[str]:

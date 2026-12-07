@@ -384,6 +384,12 @@ class TestRelationshipAPI(APIBaseTest):
         proposal.refresh_from_db()
         assert proposal.status == RelationshipStatus.PROPOSED
 
+    def test_a_proposal_that_a_person_wrote_is_hidden_from_a_reader_without_table_access(self) -> None:
+        propose_relationship(team=self.team, user=self.user, **_JOIN)
+
+        with patch.object(metrics, "denied_tables_for_user", return_value={"events"}):
+            assert self.client.get(self.url).json()["results"] == []
+
     def test_reject_via_api(self) -> None:
         proposal = propose_relationship(team=self.team, user=self.user, **_JOIN)
         response = self.client.post(f"{self.url}{proposal.id}/reject/", {"rejection_reason": "nope"}, format="json")
