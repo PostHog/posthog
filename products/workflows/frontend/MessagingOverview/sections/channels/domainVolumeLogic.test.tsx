@@ -45,21 +45,25 @@ describe('domainVolumeLogic', () => {
             ?.textContent
     }
 
+    function shownTotal(): string | undefined {
+        return screen.getByText('Transactional volume').nextElementSibling?.textContent ?? undefined
+    }
+
     it.each<[string, [number, unknown], (string | boolean)[]]>([
         [
             'counts sent email of a domain whatever its case, and excludes failed sends',
             [200, { results: [statsRow('Mail.Example.com', 30, 3)] }],
-            ['30Transactional, 30 days', '0Transactional, 30 days', false],
+            ['30Transactional, 30 days', '0Transactional, 30 days', '30', false],
         ],
         [
             'shows no count for a domain missing from a capped list',
             [200, { results: [statsRow('mail.example.com', 30, 3), ...busyDomains(STATS_GROUP_LIMIT - 1)] }],
-            ['30Transactional, 30 days', '-Not among the busiest domains', false],
+            ['30Transactional, 30 days', '-Not among the busiest domains', '-', false],
         ],
         [
             'shows no count when the counts fail to load',
             [500, { detail: 'Server error' }],
-            ['-Transactional, 30 days', '-Transactional, 30 days', true],
+            ['-Transactional, 30 days', '-Transactional, 30 days', '-', true],
         ],
     ])('%s', async (_, statsReply, expected) => {
         useMocks({
@@ -95,7 +99,9 @@ describe('domainVolumeLogic', () => {
         )
 
         await waitFor(() =>
-            expect([...DOMAINS.map(shownSends), screen.queryByText("Couldn't load") !== null]).toEqual(expected)
+            expect([...DOMAINS.map(shownSends), shownTotal(), screen.queryByText("Couldn't load") !== null]).toEqual(
+                expected
+            )
         )
     })
 })

@@ -52,7 +52,7 @@ export function ChannelsSection(): JSX.Element {
     const smsIntegrations = integrations?.filter((integration) => integration.kind === 'twilio') ?? []
     const totalSends =
         volume?.status === 'ready' && !volume.capped
-            ? Object.values(volume.byDomain).reduce((total, row) => total + row.sent + row.failed, 0)
+            ? Object.values(volume.byDomain).reduce((total, row) => total + row.sent, 0)
             : null
 
     if (integrations === null && integrationsLoading) {
