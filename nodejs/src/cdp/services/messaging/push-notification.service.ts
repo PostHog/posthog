@@ -21,6 +21,7 @@ import { createInvocationResult } from '../../utils/invocation-utils'
 import {
     DeviceSubscription,
     NATIVE_PUSH_TEMPLATE_ID,
+    deviceBindingKey,
     getDevicePushSubscriptions,
     pushRecipientOtherThanRunPerson,
     runDistinctIdMatching,
@@ -605,7 +606,7 @@ export class PushNotificationService {
             if (outcome.sent) {
                 delivered++
             } else if (outcome.unregistered) {
-                this.pruneDeviceToken(result, invocation, recipient, subscription.propertyKeys, 'fcm')
+                this.pruneDeviceToken(result, invocation, recipient, subscription, projectId, 'fcm')
                 addLog('warn', `FCM: ${outcome.message}`)
             } else if (outcome.error) {
                 failures.push(outcome.error)
@@ -777,7 +778,7 @@ export class PushNotificationService {
                 delivered++
                 this.rememberApnsKeyAccepted(keyFingerprint)
             } else if (outcome.unregistered) {
-                this.pruneDeviceToken(result, invocation, recipient, subscription.propertyKeys, 'apns')
+                this.pruneDeviceToken(result, invocation, recipient, subscription, bundleId, 'apns')
                 addLog('warn', `APNs: ${outcome.message}`)
             } else if (outcome.error) {
                 // Only a provider-token rejection depends on whether the key works, so skip the shared read otherwise.
@@ -1158,9 +1159,11 @@ export class PushNotificationService {
         result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>,
         invocation: CyclotronJobInvocationHogFunction,
         recipient: PushRecipient,
-        propertyKeys: string[],
+        subscription: DeviceSubscription,
+        appIdentifier: string,
         platform: 'fcm' | 'apns'
     ): void {
+        const propertyKeys = [...subscription.propertyKeys, deviceBindingKey(appIdentifier, subscription.token)]
         // Only the keys holding this device's token. Unsetting the app's whole subscription here would
         // take every other device of the person with it.
         result.capturedPostHogEvents.push({

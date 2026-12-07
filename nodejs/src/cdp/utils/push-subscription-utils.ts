@@ -136,6 +136,13 @@ export function getVerifiedDevicePushSubscriptions(
         if (!value || typeof value !== 'string') {
             continue
         }
+        // Both keys end in the same token digest. Skipping an unbound device before decrypting it keeps a person
+        // with many public registrations cheap to send to.
+        const bindingKey = DEVICE_BINDING_PREFIX + propertyKey.slice(DEVICE_SUBSCRIPTION_PREFIX.length)
+        const binding = personProperties[bindingKey]
+        if (typeof binding !== 'string' || !DEVICE_BINDING_PATTERN.test(binding)) {
+            continue
+        }
         let token: string | undefined
         try {
             token = encryptedFields.decrypt(value)
@@ -145,7 +152,6 @@ export function getVerifiedDevicePushSubscriptions(
         if (!token || seen.has(token) || deviceSubscriptionKey(recipient.appIdentifier, token) !== propertyKey) {
             continue
         }
-        const binding = personProperties[deviceBindingKey(recipient.appIdentifier, token)]
         if (!bindingMatches(binding, { ...recipient, token }, bindingKeys)) {
             continue
         }

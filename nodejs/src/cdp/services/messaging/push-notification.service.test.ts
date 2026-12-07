@@ -6,7 +6,7 @@ import { FakePostHog, startFakePostHog } from '~/cdp/_tests/fake-posthog'
 import { createExampleInvocation, createHogFunction } from '~/cdp/_tests/fixtures'
 import { CyclotronJobInvocationHogFunction } from '~/cdp/types'
 import { EncryptedFields } from '~/cdp/utils/encryption-utils'
-import { deviceSubscriptionKey } from '~/cdp/utils/push-subscription-utils'
+import { deviceBindingKey, deviceSubscriptionKey } from '~/cdp/utils/push-subscription-utils'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { waitForExpect } from '~/tests/helpers/expectations'
@@ -689,7 +689,12 @@ describe('PushNotificationService', () => {
                 expect.objectContaining({
                     event: '$set',
                     distinct_id: 'test-distinct-id',
-                    properties: { $unset: ['$device_push_subscription_test-project'] },
+                    properties: {
+                        $unset: [
+                            '$device_push_subscription_test-project',
+                            deviceBindingKey('test-project', 'fcm-token'),
+                        ],
+                    },
                 })
             )
             expect(result.metrics).toContainEqual(expect.objectContaining({ metric_name: 'push_skipped' }))
@@ -944,7 +949,10 @@ describe('PushNotificationService', () => {
             const result = await service.executeSendPushNotification(invocation)
 
             expect(result.capturedPostHogEvents).toEqual([
-                expect.objectContaining({ distinct_id: 'named-user', properties: { $unset: [namedPersonKey] } }),
+                expect.objectContaining({
+                    distinct_id: 'named-user',
+                    properties: { $unset: [namedPersonKey, deviceBindingKey('test-project', 'named-person-token')] },
+                }),
             ])
             // The snapshot belongs to the run person, whose token is still live.
             expect(result.invocation.state.globals.person?.properties).toHaveProperty(runPersonKey)
@@ -1772,7 +1780,12 @@ describe('PushNotificationService', () => {
             expect(result.capturedPostHogEvents).toContainEqual(
                 expect.objectContaining({
                     event: '$set',
-                    properties: { $unset: ['$device_push_subscription_com.example.app'] },
+                    properties: {
+                        $unset: [
+                            '$device_push_subscription_com.example.app',
+                            deviceBindingKey('com.example.app', 'apns-token'),
+                        ],
+                    },
                 })
             )
         })
@@ -1830,8 +1843,10 @@ describe('PushNotificationService', () => {
 
             expect(result.error).toBeUndefined()
             const unsets = result.capturedPostHogEvents.flatMap((e: any) => e.properties.$unset ?? [])
-            expect(unsets).toHaveLength(1)
-            expect(unsets[0]).toMatch(/^\$device_push_subscription_test-project:/)
+            expect(unsets).toEqual([
+                deviceSubscriptionKey('test-project', 'token-phone'),
+                deviceBindingKey('test-project', 'token-phone'),
+            ])
         })
 
         it('does not contact a pruned device again when the step is retried', async () => {

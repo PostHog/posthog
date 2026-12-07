@@ -189,6 +189,15 @@ describe('getVerifiedDevicePushSubscriptions', () => {
         expect(verifiedTokens({ ...device('good-token'), ...device('bad-token', binding) })).toEqual(['good-token'])
     })
 
+    it('decrypts only the devices that carry a binding', () => {
+        const unbound = Object.assign({}, ...Array.from({ length: 50 }, (_, i) => device(`public-${i}`, null)))
+        const decrypt = jest.spyOn(encryptedFields, 'decrypt')
+
+        expect(verifiedTokens({ ...unbound, ...device('good-token') })).toEqual(['good-token'])
+        expect(decrypt).toHaveBeenCalledTimes(1)
+        decrypt.mockRestore()
+    })
+
     const bindingJson = JSON.stringify({
         v: 1,
         team_id: 7,

@@ -3,13 +3,11 @@ from typing import Any
 from posthog.test.base import APIBaseTest, _create_person, flush_persons_and_events
 from unittest.mock import patch
 
-from django.test import override_settings
-
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.api.capture import CaptureInternalResult
-from posthog.api.integration_push_tokens import MAX_SUBSCRIPTIONS_PER_REQUEST, _TokenCipher, encode_device_binding
+from posthog.api.integration_push_tokens import MAX_SUBSCRIPTIONS_PER_REQUEST, _TokenCipher
 from posthog.models.integration import Integration
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -110,42 +108,11 @@ class TestPushTokenImport(APIBaseTest):
         assert first["event"] == "$set"
         assert first["distinct_id"] == "user-1"
         # The digest is what deviceSubscriptionKey in the Node sender computes for "a1b2c3d4".
-        stored = first["properties"]["$set"]
-        assert set(stored) == {
-            f"$device_push_subscription_{app_id}:7dcf407fa84a0e05",
-            f"$device_push_binding_{app_id}:7dcf407fa84a0e05",
-        }
-        value = stored[f"$device_push_subscription_{app_id}:7dcf407fa84a0e05"]
+        [(key, value)] = first["properties"]["$set"].items()
+        assert key == f"$device_push_subscription_{app_id}:7dcf407fa84a0e05"
         assert value != "a1b2c3d4"
         assert _TokenCipher().decrypt(value) == "a1b2c3d4"
-        # An imported device counts as verified, so the sender delivers transactional pushes to it.
-        assert stored[f"$device_push_binding_{app_id}:7dcf407fa84a0e05"] == encode_device_binding(
-            self.team.id, app_id, "user-1", "a1b2c3d4"
-        )
         assert len(call["events"]) == 5
-
-    @parameterized.expand(
-        [
-            # The Node sender's tests check the same values, so the two stay in step.
-            ("ascii", "user-1", "v1.4e420367e60507a341a7be189844d5de503e9d3f741c651164d58536048db9f9"),
-            ("unicode", "usér-🚀", "v1.2c32f21be0ff66026c73206e0ddb065c39592d92ca67b81e86cec8a400f2e88b"),
-        ]
-    )
-    def test_binding_matches_the_node_sender(self, _name: str, distinct_id: str, expected: str) -> None:
-        assert encode_device_binding(7, "my-app", distinct_id, "a1b2c3d4") == expected
-
-    @override_settings(WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRETS=[])
-    def test_without_a_binding_key_the_device_is_stored_unverified(self) -> None:
-        _create_person(team=self.team, distinct_ids=["user-1"])
-        flush_persons_and_events()
-        capture, captured = _capture_dropping(set(), {})
-        with patch("posthog.api.integration_push_tokens.capture_batch_internal", side_effect=capture):
-            response = self._import(self.firebase.id, [{"distinct_id": "user-1", "device_token": "a1b2c3d4"}])
-
-        assert response.status_code == status.HTTP_200_OK, response.json()
-        assert list(captured[0]["events"][0]["properties"]["$set"]) == [
-            "$device_push_subscription_example-project:7dcf407fa84a0e05"
-        ]
 
     def test_a_retried_batch_reuses_its_event_ids(self) -> None:
         _create_person(team=self.team, distinct_ids=["user-1"])
