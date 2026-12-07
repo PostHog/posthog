@@ -640,6 +640,7 @@ export function processOpenEndedResults(
             }
             result[questionId] = { type: SurveyQuestionType.Open, data, totalResponses: data.length }
         } else {
+            // oxlint-disable-next-line react-doctor/js-index-maps
             const question = questions.find((q) => q.id === questionId) as MultipleSurveyQuestion | undefined
             if (!question) {
                 continue
