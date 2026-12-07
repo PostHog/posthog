@@ -479,8 +479,7 @@ export const clustersLogic = kea<clustersLogicType>([
                                 coalesce(
                                     nullIf(properties.$ai_clustering_job_id, ''),
                                     extract(coalesce(run_id, ''), ${`(?i)${RUN_JOB_ID_PATTERN.source}`})
-                                ) as job_id,
-                                properties.$ai_clustering_job_name as job_name
+                                ) as job_id
                             FROM events
                             WHERE event IN ${eventNames}
                                 AND timestamp >= now() - INTERVAL ${hogql.raw(String(CLUSTERING_RUNS_LOOKBACK_DAYS))} DAY
@@ -502,7 +501,6 @@ export const clustersLogic = kea<clustersLogicType>([
                         windowEnd: row[1] || row[2],
                         label: dayjs(row[2]).format('MMM D, YYYY h:mm A'),
                         jobId: row[3] || getJobIdFromRunId(row[0]),
-                        jobName: row[4] || null,
                     }))
                 },
             },

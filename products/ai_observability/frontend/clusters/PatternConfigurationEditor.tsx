@@ -1,11 +1,13 @@
 import posthog from 'posthog-js'
 import { useState } from 'react'
 
+import { IconChevronRight, IconFlag, IconPlus, IconPuzzle, IconTarget, IconWarning } from '@posthog/icons'
 import { LemonButton, LemonInput, LemonSegmentedButton, LemonSwitch, LemonTextArea } from '@posthog/lemon-ui'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { cn } from 'lib/utils/css-classes'
 
 import { AccessControlLevel, AccessControlResourceType, type AnyPropertyFilter } from '~/types'
 
@@ -16,22 +18,26 @@ import { DeletePatternConfigurationButton } from './DeletePatternConfigurationBu
 const templates = [
     {
         name: 'Intent',
-        description: 'What users want the AI to do',
+        icon: IconTarget,
+        description: 'What are users trying to do?',
         focus: 'Describe the task the user wanted to accomplish. Use similar wording for similar requests, even when users phrase them differently.',
     },
     {
         name: 'Outcome',
-        description: 'Whether users got what they needed',
+        icon: IconFlag,
+        description: 'Did users get what they needed?',
         focus: 'Describe what the user asked for and what they received. If the available evidence leaves the outcome unclear, say so.',
     },
     {
         name: 'Issues',
-        description: 'What went wrong and how it affected the task',
+        icon: IconWarning,
+        description: 'Where did things go wrong?',
         focus: 'Identify the step that went wrong, what happened, and whether the AI recovered. Only name a cause when the evidence supports it.',
     },
     {
         name: 'Capability gaps',
-        description: 'What users ask for that the AI cannot do yet',
+        icon: IconPuzzle,
+        description: 'What couldn’t the AI do for users?',
         focus: 'Identify the capability the user needed and what shows it was unavailable. If the request was fulfilled or the evidence is unclear, say so.',
     },
 ]
@@ -71,36 +77,48 @@ export function PatternConfigurationEditor({
     }
 
     if (choosingTemplate) {
+        const cardClass =
+            'w-full cursor-pointer rounded-lg border text-left transition-colors hover:border-accent hover:bg-surface-secondary focus-visible:outline-2 focus-visible:outline-accent motion-reduce:transition-none'
         return (
             <div className="space-y-4">
-                <h3 className="text-base">Choose a starting point</h3>
-                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-2">
-                    <LemonButton
-                        type="secondary"
-                        fullWidth
-                        active={selectedTemplate === 'scratch'}
-                        onClick={() => chooseTemplate()}
-                    >
-                        <span className="block py-2">
-                            <strong className="block">Start from scratch</strong>
-                            <span className="block font-normal text-secondary">Choose your own focus</span>
-                        </span>
-                    </LemonButton>
-                    {templates.map((template) => (
-                        <LemonButton
-                            key={template.name}
-                            active={selectedTemplate === template.name}
-                            type="secondary"
-                            fullWidth
-                            onClick={() => chooseTemplate(template)}
-                        >
-                            <span className="block py-2">
-                                <strong className="block">{template.name}</strong>
-                                <span className="block font-normal text-secondary">{template.description}</span>
-                            </span>
-                        </LemonButton>
-                    ))}
-                </div>
+                <button
+                    type="button"
+                    className={cn(
+                        cardClass,
+                        'flex items-center gap-2 border-dashed px-3 py-2.5 font-semibold',
+                        selectedTemplate === 'scratch' && 'border-accent'
+                    )}
+                    onClick={() => chooseTemplate()}
+                >
+                    <IconPlus className="size-4 text-secondary" aria-hidden />
+                    Start from scratch
+                    <IconChevronRight className="ml-auto size-4 text-muted" aria-hidden />
+                </button>
+                <section aria-labelledby="pattern-suggested-questions">
+                    <h3 id="pattern-suggested-questions" className="m-0 mb-2 text-sm font-semibold">
+                        Suggested questions
+                    </h3>
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-2">
+                        {templates.map((template) => (
+                            <button
+                                type="button"
+                                key={template.name}
+                                className={cn(
+                                    cardClass,
+                                    'flex items-start gap-2.5 bg-surface-primary p-3',
+                                    selectedTemplate === template.name && 'border-accent'
+                                )}
+                                onClick={() => chooseTemplate(template)}
+                            >
+                                <template.icon className="mt-0.5 size-4 shrink-0 text-secondary" aria-hidden />
+                                <span className="flex min-w-0 flex-col gap-1">
+                                    <strong className="text-sm font-semibold">{template.name}</strong>
+                                    <span className="text-xs text-secondary">{template.description}</span>
+                                </span>
+                            </button>
+                        ))}
+                    </div>
+                </section>
 
                 <LemonButton type="secondary" onClick={onCancel}>
                     Back
@@ -139,17 +157,19 @@ export function PatternConfigurationEditor({
             </div>
             <div>
                 <label htmlFor="pattern-configuration-focus" className="font-semibold text-sm mb-1 block">
-                    What should Patterns look for in each {analysisLevel}?
+                    What should {items} in the same pattern have in common?
                 </label>
                 <LemonTextArea
                     id="pattern-configuration-focus"
+                    aria-describedby="pattern-configuration-focus-hint"
+                    placeholder="For example, group requests by the task the user wanted to complete."
                     value={focus}
                     onChange={setFocus}
                     maxLength={2000}
                     rows={4}
                 />
-                <p className="text-xs text-muted mt-1">
-                    Leave blank to group similar {items} using their standard summaries.
+                <p id="pattern-configuration-focus-hint" className="text-xs text-muted mt-1">
+                    Leave blank to group {items} by overall similarity.
                 </p>
                 {job.id && focus.trim() !== (job.focus ?? '') && (
                     <p className="text-xs text-muted mt-1">
@@ -176,7 +196,7 @@ export function PatternConfigurationEditor({
                     allowRelativeDateOptions={false}
                 />
             </div>
-            <p className="text-sm text-secondary">Patterns runs daily on sampled data.</p>
+            <p className="text-xs text-muted">Runs daily when at least 10 sampled {items} qualify.</p>
             {job.id && <LemonSwitch checked={enabled} onChange={setEnabled} label="Configuration enabled" />}
             <div className="flex justify-end gap-2">
                 {job.id && (

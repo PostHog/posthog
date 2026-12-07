@@ -137,19 +137,15 @@ describe('cluster setup and jobs', () => {
         query.mockRestore()
     })
 
-    it.each([
-        [jobId, 'Original job name', 'All traces'],
-        ['deleted-job', 'Archived traces', 'Archived traces'],
-        [null, null, 'Unassigned run'],
-    ])('identifies the run by its job (%s)', async (jobId, jobName, expectedName) => {
+    it.each([jobId, 'deleted-job', null])('shows just the run timestamp in the menu for job %s', async (jobId) => {
         query.mockImplementation(async (sql) => ({
             results: String(sql).includes('ORDER BY timestamp DESC')
-                ? [['1_trace_20260107_120000', '2026-01-06', '2026-01-07T12:00:00Z', jobId, jobName]]
+                ? [['1_trace_20260107_120000', '2026-01-06', '2026-01-07T12:00:00Z', jobId]]
                 : [],
         }))
         render(<ClustersView />)
         fireEvent.click(await screen.findByRole('button', { name: 'Run date, Jan 6, 2026' }))
-        expect(await screen.findByText(new RegExp(`Jan 7, 2026.*(?:AM|PM) · ${expectedName}`))).toBeVisible()
+        expect(await screen.findByRole('menuitem', { name: /^Jan 7, 2026 \d+:\d{2} [AP]M$/ })).toBeVisible()
     })
 
     it.each([false, true])(
@@ -163,8 +159,8 @@ describe('cluster setup and jobs', () => {
                     ? [
                           [`1_trace_20260107_120000_${jobId}`, stamp, stamp, jobId],
                           [`1_generation_20260107_120000_${generationId}`, stamp, stamp, generationId],
-                          ['1_trace_20260107_110000', stamp, stamp, 'another-job', 'Other traces'],
-                          ['1_generation_20260107_100000', stamp, stamp],
+                          ['1_trace_20260105_110000', '2026-01-05', '2026-01-05T11:00:00Z', 'another-job'],
+                          ['1_generation_20260104_100000', '2026-01-04', '2026-01-04T10:00:00Z'],
                           [`1_generation_20260106_120000_${generationId}`, '2026-01-06', '2026-01-06T12:00:00Z'],
                       ]
                     : [],
@@ -177,16 +173,15 @@ describe('cluster setup and jobs', () => {
             )
             expect(await screen.findByRole('button', { name: 'Edit All traces' })).toBeVisible()
             await userEvent.click(await screen.findByLabelText(/Run date, Jan 7/))
-            expect(screen.queryByText(/ · Issues \(generation\)/)).not.toBeInTheDocument()
-            expect(screen.queryByText(/ · Other traces/)).not.toBeInTheDocument()
-            await userEvent.click(await screen.findByText(/Jan 7.* · All traces \(trace\)/))
+            const optionRole = railEnabled ? 'option' : 'menuitem'
+            expect(await screen.findAllByRole(optionRole)).toHaveLength(1)
+            await userEvent.click(screen.getByRole(optionRole, { name: /^Jan 7, 2026 \d+:\d{2} [AP]M$/ }))
             await userEvent.click(screen.getByRole('button', { name: 'Issues' }))
             expect(await screen.findByRole('button', { name: 'Issues' })).toHaveAttribute('aria-pressed', 'true')
             await userEvent.click(await screen.findByLabelText('Run date, Jan 7, 2026'))
-            expect(await screen.findByText(/Jan 7.* · Issues \(generation\)/)).toBeVisible()
-            expect(screen.queryByText(/ · All traces \(trace\)/)).not.toBeInTheDocument()
-            expect(screen.queryByText(/ · Unassigned run/)).not.toBeInTheDocument()
-            await userEvent.click(await screen.findByText(/Jan 6.* · Issues \(generation\)/))
+            expect(await screen.findAllByRole(optionRole)).toHaveLength(2)
+            expect(screen.getByRole(optionRole, { name: /^Jan 7, 2026 \d+:\d{2} [AP]M$/ })).toBeVisible()
+            await userEvent.click(screen.getByRole(optionRole, { name: /^Jan 6, 2026 \d+:\d{2} [AP]M$/ }))
             expect(await screen.findByLabelText('Run date, Jan 6, 2026')).toBeVisible()
             expect(screen.queryByRole('button', { name: 'Filter generations' })).not.toBeInTheDocument()
             expect(screen.queryByText('Filter out internal and test users')).not.toBeInTheDocument()
@@ -226,14 +221,15 @@ describe('cluster setup and jobs', () => {
             expect(await screen.findByText('Create configuration')).toBeVisible()
             const editor = within(screen.getByRole('dialog'))
             expect(editor.getByText('Traces')).toBeVisible()
-            const focus = editor.getByLabelText('What should Patterns look for in each trace?')
+            const focus = editor.getByLabelText('What should traces in the same pattern have in common?')
+            expect(focus).toHaveAccessibleDescription('Leave blank to group traces by overall similarity.')
             expect(editor.getByLabelText('Name')).toHaveValue(page === 'cluster list' ? 'Intent' : '')
             expect((focus as HTMLTextAreaElement).value).toEqual(
                 page === 'cluster list' ? expect.stringContaining('task the user') : ''
             )
             fireEvent.change(focus, { target: { value: 'Identify timeouts.' } })
             fireEvent.click(editor.getByText('Generations'))
-            expect(editor.getByLabelText('What should Patterns look for in each generation?')).toHaveValue(
+            expect(editor.getByLabelText('What should generations in the same pattern have in common?')).toHaveValue(
                 'Identify timeouts.'
             )
             expect(editor.queryByText('Evaluations')).not.toBeInTheDocument()
@@ -263,7 +259,7 @@ describe('cluster setup and jobs', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Edit Issues' }))
         const editor = within(await screen.findByRole('dialog'))
         expect(editor.getByLabelText('Name')).toHaveValue('Issues')
-        expect(editor.getByLabelText('What should Patterns look for in each generation?')).toBeVisible()
+        expect(editor.getByLabelText('What should generations in the same pattern have in common?')).toBeVisible()
     })
 
     it('shows the project limit and keeps disabled configurations available to edit', async () => {

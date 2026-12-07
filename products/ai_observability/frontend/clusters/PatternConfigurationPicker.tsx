@@ -15,7 +15,7 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 import { clusteringJobsLogic } from './clusteringJobsLogic'
 import { clustersLogic } from './clustersLogic'
 import { NewPatternConfigurationButton } from './NewPatternConfigurationButton'
-import { getJobIdFromRunId, getLevelFromRunId } from './types'
+import { getJobIdFromRunId } from './types'
 
 export function PatternConfigurationPicker(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
@@ -27,15 +27,7 @@ export function PatternConfigurationPicker(): JSX.Element {
     const selectedRun = visibleRuns.find((run) => run.runId === effectiveRunId)
     const activeId = configurationId || selectedRun?.jobId || (effectiveRunId && getJobIdFromRunId(effectiveRunId))
     const selectedJob = jobs.find((job) => job.id === activeId)
-    const options = visibleRuns.map((run) => {
-        const jobId = run.jobId
-        const name =
-            jobs.find((job) => job.id === jobId)?.name ||
-            run.jobName ||
-            (jobId ? `Configuration ${jobId.slice(0, 8)}` : 'Unassigned run')
-        const level = getLevelFromRunId(run.runId)
-        return { value: run.runId, label: `${run.label} · ${name} (${level})` }
-    })
+    const options = visibleRuns.map((run) => ({ value: run.runId, label: run.label }))
     const selectRun = (runId: string | null): void => {
         const run = visibleRuns.find((item) => item.runId === runId)
         if (run) {
