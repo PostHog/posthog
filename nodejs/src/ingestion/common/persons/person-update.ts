@@ -84,13 +84,12 @@ export interface NestingLimitedEvent {
     droppedKeys: string[]
 }
 
-/** A leader refusal discards the person's other queued updates along with the over-nested value. */
 export function dropOverNestedPersonProperties(event: PluginEvent): NestingLimitedEvent {
     const droppedKeys: string[] = []
     let properties = event.properties
     for (const field of ['$set', '$set_once'] as const) {
         const values: unknown = properties?.[field]
-        if (values === null || typeof values !== 'object' || Array.isArray(values)) {
+        if (values === null || typeof values !== 'object') {
             continue
         }
         const overNested = Object.keys(values).filter((key) =>

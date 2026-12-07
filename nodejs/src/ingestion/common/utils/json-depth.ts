@@ -1,4 +1,3 @@
-// Runs per event, so it allocates nothing per container.
 export function nestsDeeperThan(value: unknown, limit: number): boolean {
     if (value === null || typeof value !== 'object') {
         return false

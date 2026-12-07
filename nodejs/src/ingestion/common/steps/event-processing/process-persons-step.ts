@@ -19,6 +19,9 @@ import { Person, Team } from '~/types'
 
 import { EventPipelineRunnerOptions } from './event-pipeline-options'
 
+const MAX_REPORTED_KEYS = 10
+const MAX_REPORTED_KEY_LENGTH = 200
+
 const UNPROCESSABLE_PERSON_MESSAGE =
     "This person's stored properties cannot be read, so events for this person are dropped. " +
     'This usually means the properties are nested more than 128 levels deep, because an object such as ' +
@@ -52,7 +55,6 @@ export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
 
         const shouldUpdateLastSeenAt = team.extra_settings?.person_last_seen_at_enabled === true
 
-        // The trimmed copy feeds person processing only, so the emitted event keeps every property.
         const { event: personEvent, droppedKeys } = dropOverNestedPersonProperties(normalizedEvent)
         const nestingWarnings: PipelineWarning[] =
             droppedKeys.length === 0
@@ -63,8 +65,11 @@ export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
                           details: {
                               distinctId: normalizedEvent.distinct_id,
                               eventUuid: normalizedEvent.uuid,
-                              propertyKeys: droppedKeys,
-                              message: overNestedMessage(droppedKeys),
+                              propertyKeys: droppedKeys
+                                  .slice(0, MAX_REPORTED_KEYS)
+                                  .map((key) => key.slice(0, MAX_REPORTED_KEY_LENGTH)),
+                              droppedKeyCount: droppedKeys.length,
+                              message: overNestedMessage(droppedKeys.length),
                           },
                           pipelineStep: 'person-store',
                           key: String(normalizedEvent.distinct_id),
@@ -134,10 +139,13 @@ export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
     }
 }
 
-function overNestedMessage(keys: string[]): string {
+function overNestedMessage(count: number): string {
+    const subject =
+        count === 1
+            ? '1 person property was not saved because it is'
+            : `${count} person properties were not saved because they are`
     return (
-        `These person properties were not saved because they are nested more than ${PERSON_PROPERTY_MAX_NESTING} ` +
-        `levels deep: ${keys.join(', ')}. The event's other properties were processed. ` +
-        'Pass a plain value where the property is set.'
+        `${subject} nested more than ${PERSON_PROPERTY_MAX_NESTING} levels deep. ` +
+        "The event's other properties were processed. Pass a plain value where the property is set."
     )
 }

@@ -45,6 +45,16 @@ describe('person-update', () => {
             )
             expect(event.properties!.$set.deep).toBeDefined()
         })
+
+        it.each(['$set', '$set_once'])('drops an over-nested value from an array-shaped %s', (field) => {
+            const event = pluginEvent('pageview', { [field]: ['plain', nested(PERSON_PROPERTY_MAX_NESTING + 1)] })
+
+            const result = dropOverNestedPersonProperties(event)
+
+            expect(result.droppedKeys).toEqual(['1'])
+            const ops = extractEventOps(result.event)
+            expect({ ...ops.set, ...ops.setOnce }).toEqual({ '0': 'plain' })
+        })
     })
 
     describe('extractEventOps', () => {

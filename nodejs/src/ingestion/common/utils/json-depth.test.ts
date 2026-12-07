@@ -32,7 +32,7 @@ describe('nestsDeeperThan', () => {
         expect(nestsDeeperThan(value, 3)).toBe(expected)
     })
 
-    it('answers without walking a branch nested deep enough to overflow the stack', () => {
+    it('answers for a value nested a million levels deep', () => {
         expect(nestsDeeperThan(arrays(1_000_000), 512)).toBe(true)
     })
 })

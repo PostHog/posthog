@@ -195,4 +195,22 @@ describe('createProcessPersonsStep with the personhog store', () => {
         const written = repository.updatePersonProperties.mock.calls.map(([update]) => update.setProperties)
         expect(written).toEqual([{ plan: 'pro', seats: 3 }])
     })
+
+    it('caps the dropped keys a depth warning reports', async () => {
+        repository.fetchPersonById.mockResolvedValue(person)
+        repository.updatePersonProperties.mockResolvedValue({ person, updated: true })
+        let deep: unknown = 'leaf'
+        for (let i = 0; i < 127; i++) {
+            deep = [deep]
+        }
+        const $set = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${i}`.padEnd(1000, 'k'), deep]))
+
+        const result = await settle(runStep({ event: '$set', properties: { $set } }, { prefetch: true }))
+
+        expect(result.type).toBe(PipelineResultType.OK)
+        const details = result.warnings[0].details
+        expect(details.droppedKeyCount).toBe(30)
+        expect(details.propertyKeys).toHaveLength(10)
+        expect(Math.max(...details.propertyKeys.map((key: string) => key.length))).toBe(200)
+    })
 })
