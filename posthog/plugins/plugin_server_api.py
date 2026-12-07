@@ -5,6 +5,7 @@ import json
 import uuid
 import socket
 import hashlib
+import threading
 import http.client
 from datetime import timedelta
 from time import monotonic
@@ -561,6 +562,27 @@ def _response_reading_until(deadline: float) -> Any:
     return _ResponseReadingUntilDeadline
 
 
+def _resolve_within(host: str, port: int, deadline: float) -> tuple[Any, ...]:
+    """The address of `host`, or DeadlineExceeded at `deadline`. A DNS lookup ignores socket timeouts, so it runs on a
+    thread of its own that a stalled resolver can keep instead of the request."""
+    found: list[Any] = []
+
+    def resolve() -> None:
+        try:
+            found.append(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0])
+        except OSError as e:
+            found.append(e)
+
+    lookup = threading.Thread(target=resolve, daemon=True)
+    lookup.start()
+    lookup.join(max(deadline - monotonic(), 0))
+    if not found:
+        raise TransactionalPushDeadlineExceeded("The push request ran past its deadline")
+    if isinstance(found[0], OSError):
+        raise requests.ConnectionError(str(found[0])) from found[0]
+    return found[0]
+
+
 def _post_within_deadline(url: str, *, data: bytes, headers: dict[str, str], deadline: float) -> requests.Response:
     """POST on a connection of its own that gives up at `deadline`. Requests only times out a silent socket, so an
     answer whose headers or body trickle in could hold the worker much longer. A redirect is returned unread."""
@@ -573,6 +595,14 @@ def _post_within_deadline(url: str, *, data: bytes, headers: dict[str, str], dea
         parts.hostname or "", parts.port, timeout=min(TRANSACTIONAL_PUSH_CONNECT_TIMEOUT_SECONDS, left)
     )
     connection.response_class = _response_reading_until(deadline)
+    port = parts.port or connection.default_port
+    *_, address = _resolve_within(parts.hostname or "", port, deadline)
+    # Connects to the address already found. TLS still checks the certificate against the host name.
+    connection._create_connection = (
+        lambda _address, timeout, source_address=None: socket.create_connection(  # type: ignore[attr-defined]
+            address[:2], timeout, source_address
+        )
+    )
     try:
         connection.connect()
         if connection.sock is not None:

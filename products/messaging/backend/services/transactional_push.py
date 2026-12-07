@@ -64,7 +64,8 @@ PUSH_REQUESTS_PER_PROCESS = 3
 # A worker that serves one request at a time is held by a push for its whole wait. After this many failed requests in
 # PUSH_PAUSE_SECONDS, every web process refuses pushes at once for the rest of that time, so pushes to a stalled CDP
 # service can't take the workers that email sends need. A batch counts once, and a call cut short by its own batch's
-# time limit doesn't count, so neither one slow batch nor a few refused connections during a CDP deploy pause it.
+# time limit doesn't count, so neither one slow batch nor a few refused connections during a CDP deploy pause it. A call
+# that runs out its own time does count, because that is how a stalled CDP service looks.
 PUSH_FAILURES_BEFORE_PAUSE = 20
 PUSH_PAUSE_SECONDS = 30
 PUSH_FAILURES_KEY = "transactional_push:cdp_failures"
@@ -86,24 +87,33 @@ def _cdp_paused() -> bool:
         return False
 
 
+_COUNT_FAILURE_SCRIPT = """
+local count = redis.call('INCR', KEYS[1])
+if redis.call('TTL', KEYS[1]) < 0 then
+    redis.call('EXPIRE', KEYS[1], ARGV[1])
+end
+return count
+"""
+
+
 def _count_cdp_failure() -> None:
     try:
-        client = get_client()
-        # The expiry is set before the first count, so a failed second call can't leave a counter that never expires.
-        client.set(PUSH_FAILURES_KEY, 0, ex=PUSH_PAUSE_SECONDS, nx=True)
-        client.incr(PUSH_FAILURES_KEY)
+        # One script, so a counter that expires between two calls can't come back without an expiry and pause pushes
+        # for good.
+        get_client().eval(_COUNT_FAILURE_SCRIPT, 1, PUSH_FAILURES_KEY, PUSH_PAUSE_SECONDS)
     except Exception:
         logger.exception("transactional_push_failure_count_failed")
 
 
 @contextmanager
 def _push_request() -> Iterator[None]:
-    if _cdp_paused():
-        raise DeliveryUnavailable()
-    # Refuses instead of waiting, because a waiting request holds its thread too.
+    # Refuses instead of waiting, because a waiting request holds its thread too. Taken before the pause check, so a
+    # slow Redis holds at most this many threads.
     if not _push_requests.acquire(blocking=False):
         raise PushBusy()
     try:
+        if _cdp_paused():
+            raise DeliveryUnavailable()
         yield
     finally:
         _push_requests.release()
@@ -145,7 +155,7 @@ def send_transactional_push(
         raise InvalidIdempotencyKey(
             "The Idempotency-Key header must be 1 to 255 visible ASCII characters, with no spaces."
         )
-    hog_flow_id = _transactional_push_workflow_id(team.id, template)
+    hog_flow_id = _transactional_push_workflow_id(team.id, template, keyed=idempotency_key is not None)
     with _push_request():
         return _queue_push(
             team.id,
@@ -154,6 +164,7 @@ def send_transactional_push(
             message_data=message_data,
             idempotency_key=idempotency_key,
             deadline=time.monotonic() + PUSH_SEND_TIMEOUT_SECONDS,
+            expected_channels=_push_channels(template),
         )
 
 
@@ -192,10 +203,13 @@ def send_transactional_push_batch(
     team: Team,
     template: TransactionalTemplate,
     recipients: Sequence[PushBatchRecipient],
+    *,
+    shared_message_data: dict[str, Any] | None = None,
 ) -> tuple[QueuedEmail | EmailNotQueued, ...]:
     """Queue one push notification per recipient, in the order of `recipients`. A recipient the push pipeline refuses
     fails only its own result, unless every recipient was refused for the same reason that holds for the whole batch."""
-    hog_flow_id = _transactional_push_workflow_id(team.id, template)
+    hog_flow_id = _transactional_push_workflow_id(team.id, template, keyed=True)
+    channels = _push_channels(template)
     deadline = time.monotonic() + PUSH_BATCH_TIMEOUT_SECONDS
     failures: list[Exception] = []
 
@@ -204,14 +218,17 @@ def send_transactional_push_batch(
             now = time.monotonic()
             if now >= deadline:
                 raise DeliveryUnavailable()
+            send_deadline = now + PUSH_SEND_TIMEOUT_SECONDS
             return _queue_push(
                 team.id,
                 hog_flow_id,
                 distinct_id=recipient.distinct_id,
-                message_data=recipient.message_data,
+                message_data={**(shared_message_data or {}), **recipient.message_data},
                 idempotency_key=recipient.idempotency_key,
-                deadline=min(deadline, now + PUSH_SEND_TIMEOUT_SECONDS),
+                deadline=min(deadline, send_deadline),
                 batch_failures=failures,
+                cut_by_batch=deadline < send_deadline,
+                expected_channels=channels,
             )
         except (TransactionalEmailError, DeliveryUnavailable) as e:
             message_id = transactional_push_run_id(team.id, hog_flow_id, recipient.idempotency_key)
@@ -237,6 +254,8 @@ def _queue_push(
     idempotency_key: str | None,
     deadline: float,
     batch_failures: list[Exception] | None = None,
+    cut_by_batch: bool = False,
+    expected_channels: list[Any] | None = None,
 ) -> QueuedEmail:
     if _pipeline_size(message_data) > PUSH_MESSAGE_DATA_MAX_BYTES:
         raise ContentTooLarge(
@@ -247,6 +266,9 @@ def _queue_push(
     if idempotency_key is not None:
         # The CDP service holds the key, because only it knows whether the push was queued.
         payload["idempotency_key"] = idempotency_key
+    if expected_channels is not None:
+        # The channels the sender saw, so the CDP service refuses a workflow that was changed to send elsewhere.
+        payload["expected_channels"] = expected_channels
     try:
         response = run_transactional_push_workflow(team_id, str(hog_flow_id), payload, deadline=deadline)
     except UnicodeEncodeError:
@@ -255,7 +277,7 @@ def _queue_push(
     except Exception as e:
         logger.exception("transactional_push_queue_failed", team_id=team_id, hog_flow_id=str(hog_flow_id))
         if isinstance(e, requests.RequestException) and not (
-            isinstance(e, TransactionalPushDeadlineExceeded) and batch_failures is not None
+            isinstance(e, TransactionalPushDeadlineExceeded) and cut_by_batch
         ):
             if batch_failures is None:
                 _count_cdp_failure()
@@ -283,7 +305,12 @@ def _queue_push(
         raise DeliveryUnavailable() from e
 
 
-def _transactional_push_workflow_id(team_id: int, template: TransactionalTemplate) -> UUID:
+def _push_channels(template: TransactionalTemplate) -> list[Any]:
+    push = (template.content or {}).get("push")
+    return list(push.get("channels") or []) if isinstance(push, dict) else []
+
+
+def _transactional_push_workflow_id(team_id: int, template: TransactionalTemplate, *, keyed: bool) -> UUID:
     if template.type != "push":
         raise TemplateNotSendable("The template isn't a push template. Send it with the email API instead.")
     if not template.transactional_hog_flow_id:
@@ -299,6 +326,8 @@ def _transactional_push_workflow_id(team_id: int, template: TransactionalTemplat
         workflow = get_workflow_summary(team_id=team_id, workflow_id=str(template.transactional_hog_flow_id))
     except WorkflowNotFound as e:
         raise TransactionalPushPaused("This push notification's workflow no longer exists.") from e
-    if workflow.status != "active":
+    # A keyed send may be the retry of one queued before the workflow was turned off. The CDP service answers it with
+    # that first result, and refuses a new send to a workflow that isn't active.
+    if workflow.status != "active" and not keyed:
         raise TransactionalPushPaused("This push notification's workflow isn't active. Turn it back on to send.")
     return template.transactional_hog_flow_id

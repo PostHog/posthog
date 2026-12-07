@@ -1,16 +1,37 @@
 import json
 import hashlib
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Protocol
+from uuid import UUID
 
-from products.messaging.backend.models.message_template import MessageTemplate
+
+class ConfirmedPushTemplate(Protocol):
+    """The template fields a person confirms, from a model or a facade row."""
+
+    @property
+    def id(self) -> UUID: ...
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def type(self) -> str: ...
+
+    @property
+    def sensitive(self) -> bool: ...
+
+    @property
+    def content(self) -> dict[str, Any]: ...
+
+    @property
+    def transactional_hog_flow_id(self) -> UUID | None: ...
 
 
 def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
-def push_digest(template: MessageTemplate) -> str:
+def push_digest(template: ConfirmedPushTemplate) -> str:
     """Hash of everything a person confirms about a push template. The MCP server computes the same one from the
     template it shows, in services/mcp/src/lib/push-digest.ts, so both must change together."""
     push = (template.content or {}).get("push")

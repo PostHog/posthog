@@ -32,9 +32,11 @@ from products.messaging.backend.facade.contracts import (
     SendWarning,
     SendWarningCode,
     SentMessageMatch,
+    TemplateChanged,
     TransactionalEmailError,
     UploadQuotaExceeded,
 )
+from products.messaging.backend.services.push_digest import push_digest
 from products.messaging.backend.services.transactional_email import (
     PIPELINE_ADDRESS_PATTERN,
     SENDER_ADDRESS_MAX_LENGTH,
@@ -70,6 +72,8 @@ from products.messaging.backend.services.transactional_push import (
 )
 
 __all__ = [
+    "TemplateChanged",
+    "push_digest",
     "PIPELINE_ADDRESS_PATTERN",
     "SENDER_ADDRESS_MAX_LENGTH",
     "SENDER_ADDRESS_PATTERN",

@@ -399,6 +399,11 @@ BATCH_TIMEOUT_SECONDS = 30
 TRANSACTIONAL_EMAIL_KEY_LIMIT = 1000
 
 
+# The CDP service delivers through only this many of a push's channels, as MAX_PUSH_CHANNELS in
+# push-notification.service.ts.
+PUSH_MAX_CHANNELS = 10
+
+
 def check_sendable(team_id: int, *, template_type: str, content: dict, message_category_id: UUID | None) -> None:
     """Raise when a template with these fields can't be a transactional email or push notification."""
     if template_type == "push":
@@ -428,6 +433,11 @@ def _check_push_sendable(content: dict) -> None:
         raise TemplateNotSendable("The template has no push body, so it can't be sent.")
     if not push.get("channels"):
         raise TemplateNotSendable("The template has no push channel. Choose a Firebase or APNs app to send through.")
+    if len(set(map(str, push["channels"]))) > PUSH_MAX_CHANNELS:
+        raise TemplateNotSendable(
+            f"A push sent from code can go through at most {PUSH_MAX_CHANNELS} apps. Remove some of the template's "
+            "channels."
+        )
 
 
 # An address longer than this can't be delivered, and the bound keeps the pattern below fast.

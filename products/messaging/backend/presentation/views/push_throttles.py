@@ -18,7 +18,7 @@ TRANSACTIONAL_PUSH_SEND_BUDGET = Budget(burst=600, per_hour=20_000)
 
 
 class TransactionalPushSendThrottle(BaseThrottle):
-    """Spends from the caller's bucket, and for a project key from the project's bucket too. Single and batch sends
+    """Spends from the caller's bucket and from the project's bucket. Single and batch sends
     share them. Email has its own, so neither spends the other's limit. Each charge is atomic, so sends at the same
     time can't both spend the same tokens."""
 
@@ -64,13 +64,13 @@ class TransactionalPushSendThrottle(BaseThrottle):
             return True
 
     def _bucket_keys(self, request: Any) -> list[str]:
+        # The project's bucket caps the sum, however many keys or tokens its members make.
+        return [self._caller_bucket_key(request), f"transactional_push_send:project:{self.team_id}"]
+
+    def _caller_bucket_key(self, request: Any) -> str:
         auth = request.successful_authenticator
         if isinstance(auth, ProjectSecretAPIKeyAuthentication):
-            # The project's bucket caps the sum, however many keys it makes.
-            return [
-                f"transactional_push_send:psak:{auth.project_secret_api_key.id}",
-                f"transactional_push_send:psak-team:{self.team_id}",
-            ]
+            return f"transactional_push_send:psak:{auth.project_secret_api_key.id}"
         # Only the key that authenticated counts. A workload token is also a bearer value, and it can be minted again.
         personal_key = (
             hashed_personal_api_key_for_throttling(request)
@@ -78,11 +78,11 @@ class TransactionalPushSendThrottle(BaseThrottle):
             else None
         )
         if personal_key is not None:
-            return [f"transactional_push_send:key:{personal_key}"]
+            return f"transactional_push_send:key:{personal_key}"
         # A workload token acts as an organization owner, and its sends must not spend that person's limit.
         user_id = None if isinstance(auth, WorkloadAccessTokenAuthentication) else getattr(request.user, "pk", None)
-        return [
+        return (
             f"transactional_push_send:user:{user_id}"
             if user_id is not None
             else f"transactional_push_send:team:{self.team_id}"
-        ]
+        )

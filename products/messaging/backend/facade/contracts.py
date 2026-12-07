@@ -349,6 +349,7 @@ class BatchRecipient:
 class PushBatchRecipient:
     distinct_id: str
     idempotency_key: str
+    # Merged over the batch's shared message data only when this recipient is sent.
     message_data: dict[str, Any] = field(default_factory=dict)
 
 

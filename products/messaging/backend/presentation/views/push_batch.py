@@ -204,7 +204,7 @@ def push_batch_recipients(data: dict[str, Any]) -> list[PushBatchRecipient]:
         PushBatchRecipient(
             distinct_id=recipient["distinct_id"],
             idempotency_key=recipient["idempotency_key"],
-            message_data={**data["message_data"], **recipient["message_data"]},
+            message_data=recipient["message_data"],
         )
         for recipient in data["recipients"]
     ]

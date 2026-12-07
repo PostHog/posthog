@@ -44,7 +44,14 @@ from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.mixins import ResponseDeclaration, ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
-from posthog.auth import ProjectSecretAPIKeyAuthentication, ProjectSecretAPIKeyUser, SessionAuthentication
+from posthog.auth import (
+    OAuthAccessTokenAuthentication,
+    PersonalAPIKeyAuthentication,
+    ProjectSecretAPIKeyAuthentication,
+    ProjectSecretAPIKeyUser,
+    SessionAuthentication,
+    WorkloadAccessTokenAuthentication,
+)
 from posthog.event_usage import get_event_source, get_mcp_properties, groups, report_user_action, sanitize_header_value
 from posthog.exceptions import InsufficientScope
 from posthog.exceptions_capture import capture_exception
@@ -108,6 +115,7 @@ from products.messaging.backend.facade.transactional_email import (
     QueuedEmail,
     QueuedEmailStatus,
     SendWarningCode,
+    TemplateChanged,
     TransactionalEmailError,
     TransactionalEmailStage,
     check_push_batch,
@@ -115,6 +123,7 @@ from products.messaging.backend.facade.transactional_email import (
     lock_transactional_workflow_id,
     make_transactional,
     observe_transactional_email_stage,
+    push_digest,
     report_first_code_send,
     require_code_email_access,
     send_code_email,
@@ -1130,6 +1139,12 @@ class SendPushSerializer(serializers.Serializer):
         default=dict,
         help_text="Values for the template's {{ variables.* }} placeholders, keyed by variable name.",
     )
+    confirmed_digest = serializers.CharField(
+        required=False,
+        max_length=64,
+        help_text="Digest of the push template that a person reviewed before sending. The send is refused with the "
+        "code `template_changed` when the template has changed since, and nothing is sent.",
+    )
 
 
 class SendTransactionalPushResponseSerializer(serializers.Serializer):
@@ -2121,6 +2136,9 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
         data = request.validated_data
         outcome: dict[str, Any] = {"outcome": "error"}
         try:
+            confirmed_digest = data.get("confirmed_digest")
+            if confirmed_digest is not None and confirmed_digest != push_digest(template):
+                raise TemplateChanged("The push changed after it was reviewed, so it wasn't sent. Check it again.")
             queued = send_transactional_push(
                 self.team,
                 template,
@@ -2180,7 +2198,9 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
             self._require_workflow_editor(template.transactional_hog_flow_id)
         batch = {"batch_id": str(uuid4()), "batch_size": len(recipients), "has_idempotency_key": True}
         try:
-            results = send_transactional_push_batch(self.team, template, recipients)
+            results = send_transactional_push_batch(
+                self.team, template, recipients, shared_message_data=request.validated_data["message_data"]
+            )
         except TransactionalEmailError as e:
             self._report_transactional_push_send(
                 request, template.id, {**batch, "outcome": "rejected", "error_code": e.code}
@@ -2207,9 +2227,7 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
                 properties={
                     "team_id": self.team_id,
                     "template_id": str(template_id),
-                    "auth_method": "project_secret_api_key"
-                    if is_authenticated_via_project_secret_api_key(request)
-                    else "user",
+                    "auth_method": _push_auth_method(request),
                     "authorized_by": "messaging",
                     "has_idempotency_key": request.headers.get("Idempotency-Key") is not None,
                     **properties,
@@ -2305,3 +2323,18 @@ def _sending_client(headers: Mapping[str, str]) -> str:
         return marker.group(1)
     product = USER_AGENT_PRODUCT.match(headers.get("User-Agent", ""))
     return product.group(1).lower() if product else "unknown"
+
+
+# Ordered so a subclass, such as a delegated personal key, matches before its base.
+_PUSH_AUTH_METHODS: tuple[tuple[type, str], ...] = (
+    (ProjectSecretAPIKeyAuthentication, "project_secret_api_key"),
+    (PersonalAPIKeyAuthentication, "personal_api_key"),
+    (OAuthAccessTokenAuthentication, "oauth"),
+    (WorkloadAccessTokenAuthentication, "workload_token"),
+    (SessionAuthentication, "session"),
+)
+
+
+def _push_auth_method(request: Any) -> str:
+    authenticator = getattr(request, "successful_authenticator", None)
+    return next((name for kind, name in _PUSH_AUTH_METHODS if isinstance(authenticator, kind)), "other")
