@@ -1,4 +1,4 @@
-from typing import cast
+from typing import Any, cast
 from uuid import uuid4
 
 import pytest
@@ -909,7 +909,7 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
 
         assert not CustomPropertySource.objects.for_team(self.team.id).exists()
 
-    def test_create_account_source_requires_access_to_the_tables_the_view_reads(self):
+    def _view_with_restricted_table(self, sql: str) -> tuple[Any, contracts.CustomPropertyAccess]:
         credential = apps.get_model("warehouse_sources", "DataWarehouseCredential").objects.create(
             access_key="key", access_secret="secret", team=self.team
         )
@@ -924,15 +924,26 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
         view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(
             team=self.team,
             name="view_over_restricted",
-            query={"kind": "HogQLQuery", "query": "select org_id, mrr from restricted_billing"},
+            query={"kind": "HogQLQuery", "query": sql},
             columns=saved_query_columns(["org_id", "mrr"]),
         )
-        access = self._access_without_warehouse_view(resource="warehouse_table", resource_id=str(table.id))
+        return view, self._access_without_warehouse_view(resource="warehouse_table", resource_id=str(table.id))
+
+    def test_create_account_source_requires_access_to_the_tables_the_view_reads(self):
+        view, access = self._view_with_restricted_table("select org_id, mrr from restricted_billing")
 
         with patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True), pytest.raises(facade.ResourceForbiddenError):
             self._create(saved_query_id=view.id, access=access)
 
         assert not CustomPropertySource.objects.for_team(self.team.id).exists()
+
+    def test_create_account_source_refuses_a_view_whose_catalog_rows_differ_for_the_sync(self):
+        view, access = self._view_with_restricted_table(
+            "select table_name as org_id, column_name as mrr from system.information_schema.columns"
+        )
+
+        with patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True), pytest.raises(facade.ResourceForbiddenError):
+            self._create(saved_query_id=view.id, access=access)
 
     def test_create_account_source_refuses_a_view_named_like_a_table_the_caller_cannot_read(self):
         logs_named_view = apps.get_model("data_modeling", "DataWarehouseSavedQuery").objects.create(

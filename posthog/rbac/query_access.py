@@ -49,31 +49,20 @@ def resolve_select_as_user(
     prepare_ast_for_printing(node=node, context=context, dialect="clickhouse")
 
 
-def reads_properties_masked_for_user(
+def reads_differently_without_user(
     node: ast.SelectQuery | ast.SelectSetQuery, team_id: int, user: User, database: Database | None = None
 ) -> bool:
-    """Whether `node` reads a property restricted for `user` but not for the team default."""
-    from products.access_control.backend.facade.api import (  # noqa: PLC0415
-        get_restricted_properties_with_group_type_index_for_team,
+    """Whether `node` reads other data for `user` than for a userless run that skips warehouse access control."""
+    as_user = HogQLContext(team_id=team_id, user=user, enable_select_queries=True, database=database)
+    without_user = HogQLContext(
+        team_id=team_id,
+        enable_select_queries=True,
+        bypass_warehouse_access_control=True,
+        database=Database.create_for(team_id=team_id, bypass_warehouse_access_control=True),
     )
+    return _printed_read(node, as_user) != _printed_read(node, without_user)
 
-    masked_for_user = get_restricted_properties_with_group_type_index_for_team(
-        user=user, team_id=team_id
-    ) - get_restricted_properties_with_group_type_index_for_team(user=None, team_id=team_id)
-    if not masked_for_user:
-        return False
 
-    def print_with(restricted_properties: set) -> str:
-        context = HogQLContext(
-            team_id=team_id,
-            user=user,
-            enable_select_queries=True,
-            database=database,
-            restricted_properties=restricted_properties,
-        )
-        clickhouse_sql, _ = prepare_and_print_ast(
-            clone_expr(node, clear_types=True), context=context, dialect="clickhouse"
-        )
-        return clickhouse_sql
-
-    return print_with(masked_for_user) != print_with(set())
+def _printed_read(node: ast.SelectQuery | ast.SelectSetQuery, context: HogQLContext) -> tuple[str, dict, dict]:
+    clickhouse_sql, _ = prepare_and_print_ast(clone_expr(node, clear_types=True), context=context, dialect="clickhouse")
+    return clickhouse_sql, context.values, context.external_tables

@@ -1963,7 +1963,7 @@ def _assert_user_can_read_view_columns(saved_query: Any, columns: list[str], use
     from posthog.hogql.database.database import Database  # noqa: PLC0415
     from posthog.hogql.errors import ExposedHogQLError, ResolutionError, TableAccessDeniedError  # noqa: PLC0415
 
-    from posthog.rbac.query_access import reads_properties_masked_for_user, resolve_select_as_user  # noqa: PLC0415
+    from posthog.rbac.query_access import reads_differently_without_user, resolve_select_as_user  # noqa: PLC0415
 
     database = Database.create_for(team_id=saved_query.team_id, user=user)
     _assert_name_resolves_to_view(database, saved_query)
@@ -1977,7 +1977,7 @@ def _assert_user_can_read_view_columns(saved_query: Any, columns: list[str], use
         raise ResourceForbiddenError()
     except (ExposedHogQLError, ResolutionError) as err:
         raise CustomPropertySourceValidationError(f"Saved query can't be read: {err}")
-    if reads_properties_masked_for_user(view_read, saved_query.team_id, user, database=database):
+    if reads_differently_without_user(view_read, saved_query.team_id, user, database=database):
         raise ResourceForbiddenError()
 
 
