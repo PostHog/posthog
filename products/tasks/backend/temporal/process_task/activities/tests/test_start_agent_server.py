@@ -660,7 +660,7 @@ async def test_startup_failure_controls_readiness_retries(mocker, task_run_state
         codex_model_access="own-subscription" if retryability == "codex_credential" else "posthog-gateway",
     )
     requires_action = retryability in {"requires_action", "image_requires_action"} or credential
-    reported = retryability in {"image_requires_action", "gateway_credential"}
+    reported = retryability in {"image_requires_action", "gateway_credential", "codex_credential"}
     task_run_state.return_value = {
         "startup_failure": {
             "provider": "claude",
