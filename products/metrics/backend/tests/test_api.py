@@ -719,7 +719,6 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
             ("bad_query", 422, "parse error at char 5", 400, "parse_error", "parse error at char 5"),
             ("clickhouse_deadline", 422, "read: context deadline exceeded", 504, "timeout", "Narrow the date range"),
             ("engine_deadline", 422, "query timed out in expression evaluation", 504, "timeout", "Narrow the date"),
-            ("clickhouse_down", 422, "dial tcp: connection refused", 503, "promql_backend_unavailable", "Try again"),
         ]
     )
     def test_promql_errors_keep_their_retry_class(

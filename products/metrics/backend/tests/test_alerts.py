@@ -650,9 +650,9 @@ class TestMetricsAlertEvaluation(APIBaseTest):
                 1,
             ),
             (
-                "backend_connection_refused_is_transient",
-                _response(422, {"status": "error", "error": "connect: connection refused"}),
-                0,
+                "label_value_in_a_422_counts_toward_broken",
+                _response(422, {"status": "error", "error": 'duplicate series {reason="connection refused"}'}),
+                1,
             ),
             (
                 "too_many_series_counts_toward_broken",

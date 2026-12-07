@@ -73,11 +73,10 @@ _TIMEOUT_MESSAGE = (
 
 
 def _client_error(message: str, status_code: int) -> PromQLQueryError:
-    # Snuffle sends 422 for any failed execution, so the message tells a deadline or an outage from a bad query.
+    # Snuffle sends 422 for any failed execution, so the message tells a deadline from a bad query.
+    # The message can quote metric label values, so no match here may mark a failure transient.
     if status_code == 422 and any(marker in message for marker in _DEADLINE_MARKERS):
         return PromQLQueryTimeoutError(_TIMEOUT_MESSAGE)
-    if status_code == 422 and "connection refused" in message:
-        return PromQLQueryError("The PromQL query backend cannot be reached. Try again later.", transient=True)
     return PromQLQueryError(message)
 
 
