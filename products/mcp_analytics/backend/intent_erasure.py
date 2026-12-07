@@ -199,14 +199,14 @@ def prepare(
         erasure = _handle(operation)
 
     # The freeze is committed before any remote proof or source mutation, including on failure.
-    state = has_state(erasure=erasure, cluster=cluster)
-    if state:
-        _require_source_verification(project, erasure)
     try:
         _assert_writers_drained(erasure=erasure, cluster=cluster)
     except IntentErasurePending:
         _require_source_verification(project, erasure)
         raise
+    # Probe only after the drain, because a writer that was in flight can save a copy until the drain ends.
+    if has_state(erasure=erasure, cluster=cluster):
+        _require_source_verification(project, erasure)
     with _locked_barrier(project) as barrier:
         if barrier.invalidation_id != erasure.invalidation_id:
             raise IntentInvalidationConflict("The erasure no longer owns the project's write barrier")

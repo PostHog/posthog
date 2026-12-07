@@ -203,6 +203,14 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         assert erasure.verify_sources
         assert not erasure.completed
 
+    def test_copy_saved_by_a_writer_finishing_during_drain_requires_source_verification(self) -> None:
+        def drained_after_a_late_write(*, erasure: IntentErasure, cluster: object) -> None:
+            _insert_assignment(self.team.pk, "a" * 64, "topic", intent_text="late copy")
+
+        with patch.dict(intent_erasure._PROVIDERS, {"writers_drained": drained_after_a_late_write}):
+            erasure = self._prepare(uuid4())
+        assert erasure.verify_sources
+
     def test_changed_request_scope_cannot_take_over_a_failed_erasure(self) -> None:
         token = uuid4()
         _insert_assignment(self.team.pk, "a" * 64, "topic")
