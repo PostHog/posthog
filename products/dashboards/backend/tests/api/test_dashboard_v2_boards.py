@@ -280,6 +280,12 @@ class TestDashboardV2Boards(APIBaseTest):
             {"spec": {**board["spec"], "tabs": [{"id": "main", "title": "Main", "tiles": [changed_tile]}]}},
             format="json",
         )
+        copy_tab = {"id": "copy", "title": "Copy", "tiles": [tile]}
+        duplicated = self.client.put(
+            self._url(board["uid"]),
+            {"spec": {**board["spec"], "tabs": [*board["spec"]["tabs"], copy_tab]}},
+            format="json",
+        )
         renamed = self.client.put(
             self._url(board["uid"]), {"spec": {**board["spec"], "title": "Renamed"}}, format="json"
         )
@@ -309,6 +315,7 @@ class TestDashboardV2Boards(APIBaseTest):
 
         assert added.status_code == status.HTTP_403_FORBIDDEN
         assert changed.status_code == status.HTTP_403_FORBIDDEN
+        assert duplicated.status_code == status.HTTP_403_FORBIDDEN
         assert renamed.status_code == status.HTTP_200_OK
         assert shared.status_code == status.HTTP_403_FORBIDDEN
         assert masked_ref.status_code == status.HTTP_403_FORBIDDEN

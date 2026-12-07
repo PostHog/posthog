@@ -5,6 +5,7 @@ refuse a gated panel the user can't view. A panel type or query kind with no rul
 """
 
 import json
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -49,21 +50,22 @@ def resource_for_query_kind(kind: Any) -> APIScopeObject | None:
 @frozen
 class _GatedTile:
     product: str
-    # The tile's id and panel as canonical JSON, so comparing two documents is a set lookup.
+    # The tile's id and panel as canonical JSON, so two documents compare by counting keys.
     key: str
 
 
-def _gated_panels(spec: Any) -> set[_GatedTile]:
+def _gated_panels(spec: Any) -> Counter[_GatedTile]:
     shared = spec.get("panels") if isinstance(spec, dict) else None
     shared = shared if isinstance(shared, dict) else {}
-    found: set[_GatedTile] = set()
+    # Counted, so a second copy of a tile under the same id reads as an added tile.
+    found: Counter[_GatedTile] = Counter()
     # Shared panels are checked on their own too, so a tile can't hide one behind its own `type` or a chain of refs.
     for key, content in shared.items():
         product = _panel_product(content) if isinstance(content, dict) else None
         if product:
-            found.add(
+            found[
                 _GatedTile(product=product, key=json.dumps(["panels", key, content], sort_keys=True, default=str))
-            )
+            ] += 1
     # Tiles nest inside sections, so the whole document is walked.
     stack: list[Any] = [spec]
     while stack:
@@ -83,7 +85,9 @@ def _gated_panels(spec: Any) -> set[_GatedTile]:
             panel = {**shared[ref], **panel}
         product = _panel_product(panel)
         if product:
-            found.add(_GatedTile(product=product, key=json.dumps([node.get("id"), panel], sort_keys=True, default=str)))
+            found[
+                _GatedTile(product=product, key=json.dumps([node.get("id"), panel], sort_keys=True, default=str))
+            ] += 1
     return found
 
 
@@ -108,7 +112,7 @@ def check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> N
     """Refuse a save that adds or changes a gated tile the user can't access. Tiles they leave alone keep saving."""
     # Rows saved before a schema upgrade are compared upgraded, or every untouched gated tile would read as changed.
     try:
-        old = _gated_panels(upgrade(old_spec)) if old_spec is not None else set()
+        old = _gated_panels(upgrade(old_spec)) if old_spec is not None else Counter()
     except BoardSpecInvalid:
         old = _gated_panels(old_spec)
     for product in sorted({tile.product for tile in _gated_panels(new_spec) - old}):
