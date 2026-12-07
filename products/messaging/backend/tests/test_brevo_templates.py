@@ -26,18 +26,9 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
             ("unsubscribe", '<a href="{{ unsubscribe }}">u</a>', '<a href="{{ unsubscribe_url }}">u</a>'),
             (
                 "condition",
-                '{% if contact.PLAN == "Pro" %}A{% elif contact.PLAN %}B{% else %}C{% endif %}',
-                '{% if person.properties.PLAN == "Pro" %}A{% elsif person.properties.PLAN and '
-                'person.properties.PLAN != empty and person.properties.PLAN != 0 and person.properties.PLAN != "false" '
-                'and person.properties.PLAN != "0" %}B{% else %}C{% endif %}',
-            ),
-            # A person property can hold false as text, from the contacts step, or typed, from an SDK.
-            (
-                "boolean_attribute",
-                "{% if not contact.OPT_IN %}no{% endif %}",
-                "{% if person.properties.OPT_IN == nil or person.properties.OPT_IN == false or "
-                "person.properties.OPT_IN == empty or person.properties.OPT_IN == 0 or "
-                'person.properties.OPT_IN == "false" or person.properties.OPT_IN == "0" %}no{% endif %}',
+                '{% if params.PLAN == "Pro" %}A{% elif params.PLAN %}B{% else %}C{% endif %}',
+                '{% if variables.PLAN == "Pro" %}A{% elsif variables.PLAN and variables.PLAN != empty and '
+                "variables.PLAN != 0 %}B{% else %}C{% endif %}",
             ),
             (
                 "negated_condition",
@@ -82,10 +73,11 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         assert converted.text == expected
         assert converted.params == ()
 
-    def test_without_person_data_a_contact_condition_hides_its_section(self) -> None:
-        converted = convert_text("{% if not contact.REVOKED %}link{% endif %}", person_data=False)
+    def test_a_contact_condition_hides_its_section_since_people_set_their_own_properties(self) -> None:
+        converted = convert_email("Subject", "{% if contact.STAFF %}staff link{% endif %}")
 
-        assert converted.text == "{% if false %}link{% endif %}"
+        assert converted.html == "{% if false %}staff link{% endif %}"
+        assert "because anyone can change their own person properties" in " ".join(converted.notes)
 
     def test_text_the_send_puts_into_html_as_it_is_keeps_safe_values_escaped(self) -> None:
         assert convert_text("{{ params.B | safe }}", allows_raw=False).text == "{{ variables.B }}"
@@ -94,8 +86,15 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         with patch.object(brevo_templates, "MAX_TAGS", 3):
             converted = convert_email("Subject", "{{ params.A }} {{ params.B }} {{ params.C }} {{ params.D }}")
 
-        assert converted.html == ""
-        assert converted.notes[0].startswith("This email has more than 3 Brevo tags")
+        assert (converted.html, converted.unconvertible) == ("", True)
+        assert converted.notes[0].startswith("PostHog can't convert this email, because it has more than 3 Brevo tags")
+
+    def test_a_condition_longer_than_a_tag_can_be_converts_nothing(self) -> None:
+        long_condition = " or ".join(f"params.GROUP_{n}" for n in range(60))
+
+        converted = convert_email("Subject", f"{{% if {long_condition} %}}staff link{{% endif %}}")
+
+        assert (converted.html, converted.unconvertible) == ("", True)
 
     @parameterized.expand(
         [
@@ -107,9 +106,9 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
             ),
             (
                 "unconvertible_elif",
-                '{% if contact.PLAN == "Pro" %}A{% elif contact.AGE > 3 %}B{% endif %}',
-                '{% if false %}A{{ "{%" }} elif contact.AGE > 3 %}B{% endif %}',
-                "{% elif contact.AGE > 3 %}",
+                '{% if params.PLAN == "Pro" %}A{% elif params.AGE > 3 %}B{% endif %}',
+                '{% if false %}A{{ "{%" }} elif params.AGE > 3 %}B{% endif %}',
+                "{% elif params.AGE > 3 %}",
             ),
             ("unclosed", "a {% if params.X %}open", "a {% if false %}open{% endif %}", "{% if params.X %}"),
             (
@@ -167,6 +166,12 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 '<p>{{ variables.B | raw }}</p><a title="{{ "{{" }} contact.X }}">a</a>',
             ),
             (
+                "contact_attribute_as_a_ping_or_refresh",
+                '<a ping="{{ contact.U }}">a</a><meta http-equiv="refresh" content="0;url={{ contact.U }}">',
+                '<a ping="{{ "{{" }} contact.U }}">a</a><meta http-equiv="refresh" content="0;url={{ "{{" }} '
+                'contact.U }}">',
+            ),
+            (
                 "contact_attribute_as_a_link",
                 '<a href="{{ contact.URL }}">a</a><a href="{{ params.URL }}">b</a>',
                 '<a href="{{ "{{" }} contact.URL }}">a</a><a href="{{ variables.URL }}">b</a>',
@@ -210,7 +215,7 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
     def test_notes_name_each_tag_left_and_each_value_to_provide(self) -> None:
         converted = convert_email(
             "Hi {{ contact.PRENOM }}",
-            "{{ params.ORDER_ID }} {{ mirror }} {{ update_profile }} {% if contact.X %}x{% endif %}"
+            "{{ params.ORDER_ID }} {{ mirror }} {{ update_profile }} {% if params.F %}x{% endif %}{{ contact.X }}"
             "{% if params.N == 1 %}y{% endif %}",
         )
 
@@ -223,6 +228,6 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         )
         assert converted.send_notes == (
             "Set these person properties on your people or change the template: first_name (PRENOM in Brevo), X.",
-            "Brevo fills ORDER_ID from the params your app sends. Send the same values as variables when you send "
-            "this through PostHog.",
+            "Brevo fills F, ORDER_ID from the params your app sends. Send the same values as variables when you "
+            "send this through PostHog.",
         )

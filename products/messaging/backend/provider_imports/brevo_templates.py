@@ -33,8 +33,31 @@ _HIDDEN_BLOCKS = frozenset({"for", "filter", "with", "autoescape", "spaceless", 
 _BLOCKS = _HIDDEN_BLOCKS | {"comment", "verbatim"}
 # Attributes whose value is a URL. Anyone with the project token can set their own person properties, so one of those
 # never decides where a link in an email goes.
+# `content` is here for a refresh `<meta>`, which can name a URL too.
 _URL_ATTRIBUTES = frozenset(
-    {"href", "src", "action", "formaction", "background", "poster", "cite", "data", "longdesc", "xlink:href", "usemap"}
+    {
+        "href",
+        "src",
+        "action",
+        "formaction",
+        "background",
+        "poster",
+        "cite",
+        "data",
+        "longdesc",
+        "xlink:href",
+        "usemap",
+        "ping",
+        "manifest",
+        "icon",
+        "content",
+        "codebase",
+        "classid",
+        "archive",
+        "profile",
+        "dynsrc",
+        "lowsrc",
+    }
 )
 # Liquid reads `size`, `first` and `last` as properties of any list or object, where Brevo finds nothing.
 _SEGMENT = r"(?!(?:size|first|last)\b)[A-Za-z_][\w-]{0,99}"
@@ -68,8 +91,9 @@ class ConvertedText:
     unsupported: tuple[str, ...] = ()
     has_conditions: bool = False
     hidden_conditions: tuple[str, ...] = ()
+    contact_conditions: bool = False
     preferences_link: bool = False
-    too_many_tags: bool = False
+    unconvertible: bool = False
 
 
 @frozen
@@ -78,8 +102,8 @@ class ConvertedEmail:
     html: str
     notes: tuple[str, ...] = ()
     send_notes: tuple[str, ...] = ()
-    # Too many tags to convert, so the email has no usable content.
-    too_many_tags: bool = False
+    # The email's tags can't be converted safely, so it has no usable content.
+    unconvertible: bool = False
 
 
 @frozen
@@ -129,28 +153,21 @@ class _Value:
     param: str | None = None
 
 
-def convert_text(
-    text: str | None, *, is_html: bool = False, allows_raw: bool = True, person_data: bool = True
-) -> ConvertedText:
-    """`allows_raw` False keeps `safe` values escaped, for text the send puts into HTML as it is, like a preheader.
-    `person_data` False is for an email sent without the recipient's person properties, such as a transactional one."""
+def convert_text(text: str | None, *, is_html: bool = False, allows_raw: bool = True) -> ConvertedText:
+    """`allows_raw` False keeps `safe` values escaped, for text the send puts into HTML as it is, like a preheader."""
     if not text:
         return ConvertedText(text="")
-    converter = _Converter(text.replace("\x00", ""), is_html=is_html, allows_raw=allows_raw, person_data=person_data)
-    return converter.convert()
+    return _Converter(text.replace("\x00", ""), is_html=is_html, allows_raw=allows_raw).convert()
 
 
-def convert_email(subject: str | None, html: str | None, *, person_data: bool = True) -> ConvertedEmail:
-    parts = (
-        convert_text(subject, person_data=person_data),
-        convert_text(html, is_html=True, person_data=person_data),
-    )
+def convert_email(subject: str | None, html: str | None) -> ConvertedEmail:
+    parts = (convert_text(subject), convert_text(html, is_html=True))
     notes: list[str] = []
     send_notes: list[str] = []
-    if any(part.too_many_tags for part in parts):
+    if any(part.unconvertible for part in parts):
         notes.append(
-            f"This email has more than {MAX_TAGS} Brevo tags, so PostHog didn't convert any of them. Replace them with "
-            "Liquid."
+            f"PostHog can't convert this email, because it has more than {MAX_TAGS} Brevo tags or a tag that never "
+            "closes. Rebuild it in PostHog."
         )
     if unsupported := list(dict.fromkeys(tag for part in parts for tag in part.unsupported)):
         notes.append(
@@ -166,6 +183,11 @@ def convert_email(subject: str | None, html: str | None, *, person_data: bool = 
             if len(hidden) == 1
             else f"PostHog can't convert {_shown(hidden)}, so it hid the sections they control. Rewrite them in "
             "Liquid to show those sections again."
+        )
+    if any(part.contact_conditions for part in parts):
+        notes.append(
+            "PostHog hid the sections that depend on a contact attribute, because anyone can change their own person "
+            "properties. Base them on a variable your app sends instead."
         )
     if any(part.has_conditions for part in parts):
         notes.append("PostHog converted the if conditions to Liquid. Send yourself a test to check each one.")
@@ -194,7 +216,7 @@ def convert_email(subject: str | None, html: str | None, *, person_data: bool = 
         html=parts[1].text,
         notes=tuple(notes),
         send_notes=tuple(send_notes),
-        too_many_tags=any(part.too_many_tags for part in parts),
+        unconvertible=any(part.unconvertible for part in parts),
     )
 
 
@@ -204,9 +226,9 @@ def _shown(items: list[str]) -> str:
 
 
 class _Converter:
-    def __init__(self, text: str, *, is_html: bool, allows_raw: bool = True, person_data: bool = True) -> None:
+    def __init__(self, text: str, *, is_html: bool, allows_raw: bool = True) -> None:
         self.allows_raw = allows_raw
-        self.person_data = person_data
+        self.contact_conditions = False
         self.text = text
         self.html = HtmlContext() if is_html else None
         self._fed = 0
@@ -222,7 +244,7 @@ class _Converter:
         if tags is None:
             # Printing the source instead would show what tags hide, such as comments, filter keys and sections only
             # some recipients see.
-            return ConvertedText(text="", too_many_tags=True)
+            return ConvertedText(text="", unconvertible=True)
         conditions, unclosed = self._conditions(tags)
         out: list[str] = []
         cursor = 0
@@ -271,6 +293,7 @@ class _Converter:
             unsupported=tuple(dict.fromkeys(self.unsupported)),
             has_conditions=self.has_conditions,
             hidden_conditions=tuple(dict.fromkeys(self.hidden_conditions)),
+            contact_conditions=self.contact_conditions,
             preferences_link=self.preferences_link,
         )
 
@@ -439,16 +462,16 @@ class _Converter:
         value = self._value(comparison.path)
         if value is None or (comparison.operator and negate):
             return None
-        if value.contact_attribute and not self.person_data:
-            # The send has no person properties, so every contact attribute reads as missing, and a test that passes on
-            # a missing value would show the section to everyone.
+        if value.contact_attribute:
+            # In Brevo only the sender sets a contact's attributes. Anyone with the project token can set their own
+            # person properties, so one of those never decides who sees a section.
+            self.contact_conditions = True
             return None
         recorded.append(value)
         if comparison.operator is None:
             # Brevo treats an empty string or list, false and 0 as false, where Liquid treats all but false as true.
-            # Liquid's `empty` matches an empty string or list. The contacts step stores an attribute as text, so a
-            # person property can also hold "false" or "0" for those.
-            falsy = ("false", "empty", "0", '"false"', '"0"') if value.contact_attribute else ("false", "empty", "0")
+            # Liquid's `empty` matches an empty string or list.
+            falsy = ("false", "empty", "0")
             if negate:
                 return " or ".join([f"{value.liquid} == nil", *(f"{value.liquid} == {x}" for x in falsy)])
             return " and ".join([value.liquid, *(f"{value.liquid} != {x}" for x in falsy if x != "false")])
@@ -524,10 +547,11 @@ def _filters(filters: list[str], *, allows_raw: bool) -> str | None:
 
 
 def _tags(text: str) -> list[_Tag] | None:
-    """Every tag in the text, with each block in `_BLOCKS` as one tag, or None past MAX_TAGS."""
+    """Every tag in the text, with each block in `_BLOCKS` as one tag. None past MAX_TAGS, or when a `{%` never closes
+    within the length cap, since the section it might guard would print for everyone."""
     tags: list[_Tag] = []
     for tag in _scan(text):
-        if len(tags) >= MAX_TAGS:
+        if len(tags) >= MAX_TAGS or tag.source == "{%":
             return None
         tags.append(tag)
     # Pairs each opening with its closing in one pass, so a template full of unclosed openings stays quick.
