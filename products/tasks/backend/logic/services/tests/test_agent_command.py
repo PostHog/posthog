@@ -368,9 +368,11 @@ class TestSendAgentCommand:
         [
             "Internal error: API Error: Content block not found",
             "Internal error: API Error: Content block is not a thinking block",
+            "Cannot refresh session while a prompt turn is in flight",
+            "Cannot refresh session while a query swap (refresh or /clear) is in progress",
         ],
     )
-    def test_content_block_error_is_retryable(self, mock_post, mock_validate, message):
+    def test_transient_rpc_error_is_retryable(self, mock_post, mock_validate, message):
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.json.return_value = {

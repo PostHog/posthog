@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 
+from parameterized import parameterized
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
@@ -11,7 +12,6 @@ from posthog.models.user_integration import ReauthorizationRequired
 from products.tasks.backend.logic.services.agent_command import CommandResult
 from products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox import (
     DENIED_PERMISSION_STOP_MESSAGE,
-    REFRESH_RETRY_DELAY_SECONDS,
     RUN_STOPPING_MESSAGE,
     SANDBOX_STOPPED_MESSAGE,
     SEND_FOLLOWUP_MAX_ATTEMPTS,
@@ -113,6 +113,11 @@ def _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refre
     mock_send_refresh.return_value = CommandResult(success=True, status_code=200)
 
 
+_SANDBOX_UNREACHABLE = CommandResult(
+    success=False, status_code=502, error="Connection to sandbox failed", retryable=True
+)
+
+
 @patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.time.sleep")
 @patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.send_refresh_session")
 @patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.get_user_mcp_server_configs")
@@ -201,33 +206,55 @@ class TestRefreshSandboxMcp:
             "headers": [{"name": "Authorization", "value": "Bearer x"}],
         }
 
-    def test_retries_once_on_first_failure(
+    @parameterized.expand(
+        [
+            ("one_failed_try", [_SANDBOX_UNREACHABLE]),
+            ("outage_spanning_several_tries", [_SANDBOX_UNREACHABLE] * 6),
+        ]
+    )
+    def test_rebinds_once_a_transient_failure_clears(
+        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, _sleep, _name, failures
+    ):
+        _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
+        mock_send_refresh.side_effect = [*failures, CommandResult(success=True, status_code=200)]
+
+        actor = MagicMock(id=42)
+        failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
+
+        assert failure is None
+        assert get_sandbox_mcp_session_user("run-1") == 42
+
+    def test_outage_that_never_clears_fails_closed(
         self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep
     ):
         _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
-        mock_send_refresh.side_effect = [
-            CommandResult(success=False, status_code=502, error="transient", retryable=True),
-            CommandResult(success=True, status_code=200),
-        ]
+        mock_send_refresh.return_value = _SANDBOX_UNREACHABLE
+        clock = [0.0]
+        mock_sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
 
-        _refresh(_make_task_run_mock())
+        actor = MagicMock(id=42)
+        with patch(
+            "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.time.monotonic",
+            side_effect=lambda: clock[0],
+        ):
+            failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
 
-        assert mock_send_refresh.call_count == 2
-        mock_sleep.assert_called_once_with(REFRESH_RETRY_DELAY_SECONDS)
-        # Marked on the successful retry → next same-actor refresh is gated.
-        assert get_sandbox_mcp_session_user("run-1") == 42
+        assert failure == SandboxRebindFailure.REFRESH_SESSION_FAILED
+        assert get_sandbox_mcp_session_user("run-1") is None
 
-    def test_two_failures_are_non_fatal_and_unmarked(
+    def test_confirmed_rejection_fails_closed_without_retrying(
         self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, _sleep
     ):
         _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
-        mock_send_refresh.return_value = CommandResult(success=False, status_code=502, error="down")
+        mock_send_refresh.side_effect = [
+            CommandResult(success=False, status_code=401, error="Sandbox returned 401"),
+            CommandResult(success=True, status_code=200),
+        ]
 
-        # Must not raise.
-        _refresh(_make_task_run_mock())
+        actor = MagicMock(id=42)
+        failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
 
-        assert mock_send_refresh.call_count == 2
-        # Cache stays empty so the next follow-up retries the dispatch.
+        assert failure == SandboxRebindFailure.REFRESH_SESSION_FAILED
         assert get_sandbox_mcp_session_user("run-1") is None
 
     def test_token_mint_failure_is_non_fatal_and_skips_send(
@@ -284,13 +311,13 @@ class TestRefreshSandboxMcp:
     def test_transition_refresh_failure_reports_unsafe(
         self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, _sleep
     ):
-        # A prior actor holds the session and the new actor's refresh fails both
-        # attempts: the rebind never happened, so the gate reports unsafe (the
+        # A prior actor holds the session and the new actor's refresh is rejected:
+        # the rebind never happened, so the gate reports unsafe (the
         # caller fails the follow-up closed) and the previous binding is left as is.
         mock_oauth.return_value = "fresh-token"
         mock_ph_configs.return_value = [_make_mcp_config()]
         mock_user_configs.return_value = UserMcpServerConfigs(configs=[])
-        mock_send_refresh.return_value = CommandResult(success=False, status_code=502, error="down")
+        mock_send_refresh.return_value = CommandResult(success=False, status_code=401, error="Sandbox returned 401")
         mark_sandbox_mcp_session("run-1", 99)
 
         actor = MagicMock(id=42)
@@ -309,7 +336,7 @@ class TestRefreshSandboxMcp:
         mock_oauth.return_value = "fresh-token"
         mock_ph_configs.return_value = [_make_mcp_config()]
         mock_user_configs.return_value = UserMcpServerConfigs(configs=[])
-        mock_send_refresh.return_value = CommandResult(success=False, status_code=502, error="down")
+        mock_send_refresh.return_value = CommandResult(success=False, status_code=401, error="Sandbox returned 401")
 
         actor = MagicMock(id=42)
         failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
