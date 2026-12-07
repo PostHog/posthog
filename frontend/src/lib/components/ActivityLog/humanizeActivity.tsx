@@ -221,11 +221,16 @@ function nameOrEmailForUser(
 // surface that shows the email must use this, or a row can disclose it in one place and hide it
 // in another.
 // Mirrors SERVICE_ACCOUNT_EMAIL_DOMAIN in posthog/service_accounts/emails.py. The older activity endpoints
-// send no user type, and only a service account can hold an address at this domain.
+// send no user type, so an address at this domain is hidden and kept from Gravatar. It does not mark the
+// actor as a service account, because a person on an instance without email verification could set it.
 const SERVICE_ACCOUNT_EMAIL_SUFFIX = '@service.posthog.com'
 
 function isServiceAccountUser(user: ActivityLogItem['user']): boolean {
-    return user?.type === 'service_account' || !!user?.email?.toLowerCase().endsWith(SERVICE_ACCOUNT_EMAIL_SUFFIX)
+    return user?.type === 'service_account'
+}
+
+function hasServiceAccountAddress(user: ActivityLogItem['user']): boolean {
+    return isServiceAccountUser(user) || !!user?.email?.toLowerCase().endsWith(SERVICE_ACCOUNT_EMAIL_SUFFIX)
 }
 
 export function actorEmailForLogItem(logItem: ActivityLogItem): string | null {
@@ -233,7 +238,7 @@ export function actorEmailForLogItem(logItem: ActivityLogItem): string | null {
         return null
     }
     // A service account's address is generated and nothing receives mail there.
-    if (isServiceAccountUser(logItem.user)) {
+    if (hasServiceAccountAddress(logItem.user)) {
         return null
     }
     return logItem.user?.email ?? null

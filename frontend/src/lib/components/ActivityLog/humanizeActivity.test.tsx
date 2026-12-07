@@ -474,18 +474,19 @@ describe('humanizeActivity', () => {
             'Service account uuid-1',
             true,
         ],
-        [
-            'a service account from an older endpoint',
-            { email: 'user-uuid-1@service.posthog.com' },
-            null,
-            'Service account',
-            true,
-        ],
+        ['an untyped service account address', { email: 'user-uuid-1@service.posthog.com' }, null, null, false],
         [
             'a person',
             { type: 'human' as const, email: 'deploy@example.com' },
             'deploy@example.com',
             'deploy@example.com',
+            false,
+        ],
+        [
+            'a person at the service account domain',
+            { type: 'human' as const, email: 'me@service.posthog.com' },
+            null,
+            null,
             false,
         ],
     ])('offers the account type instead of the email for %s', (_case, user, email, actorHint, isServiceAccount) => {
