@@ -1,12 +1,24 @@
+import re
+import json
+import math
+import uuid
+import hashlib
+from collections import Counter
 from collections.abc import Callable
 from typing import Any, Final
+
+from django.utils import timezone
 
 from rest_framework import serializers
 
 from posthog.models.team.team import Team
+from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false
 
+from products.workflows.backend.facade.contracts import WorkflowStale
 from products.workflows.backend.facade.enums import HogFlowABTestMetric
+from products.workflows.backend.services.timing_reschedule import parse_delay_duration_seconds
+from products.workflows.backend.utils.durations import duration_minutes
 
 AB_TEST_ACTION_TYPE: Final = "ab_test"
 AB_TESTS_FLAG: Final = "workflows-ab-tests"
@@ -58,32 +70,336 @@ class ABTestConfigSerializer(serializers.Serializer):
 
 class _PublishedABTestConfigSerializer(serializers.Serializer):
     experiment_id = serializers.IntegerField(min_value=1, help_text="The experiment that holds the published test.")
+    metrics_hash = serializers.CharField(
+        required=False, help_text="Set by publishing: a hash of the metrics the experiment launched with."
+    )
 
 
-def validate_ab_test_step(data: dict[str, Any], *, unchanged: bool, enabled: Callable[[], bool]) -> None:
+def validate_ab_test_step(
+    data: dict[str, Any], *, unchanged: bool, published: bool, enabled: Callable[[], bool]
+) -> None:
     """Check an ab_test step's config and reduce it to the validated fields, in place.
 
     A draft step holds its own split, metric and goal. Publishing moves them to an experiment and leaves its id."""
     if not unchanged and not enabled():
         raise serializers.ValidationError({"type": "A/B test steps aren't available for this project."})
     if isinstance(data.get("config"), dict) and "experiment_id" in data["config"]:
-        published = _PublishedABTestConfigSerializer(data=data["config"])
-        if not published.is_valid():
-            raise serializers.ValidationError({"config": published.errors})
+        published_config = _PublishedABTestConfigSerializer(data=data["config"])
+        if not published_config.is_valid():
+            raise serializers.ValidationError({"config": published_config.errors})
         # Only publishing sets the id, so a client can resend it but never point a step at an experiment.
         if not unchanged:
             raise serializers.ValidationError(
                 {"config": {"experiment_id": "The experiment is set when the workflow is published."}}
             )
-        data["config"] = {"experiment_id": published.validated_data["experiment_id"]}
+        data["config"] = dict(published_config.validated_data)
         return
+    if published:
+        raise serializers.ValidationError(
+            {"config": "This test is running. Change its split, metric and goal in its experiment."}
+        )
     config = ABTestConfigSerializer(data=data.get("config"))
     if not config.is_valid():
         raise serializers.ValidationError({"config": config.errors})
     data["config"] = config.validated_data
 
 
-def refuse_ab_test_go_live(actions: list[dict[str, Any]]) -> None:
-    # Remove once the worker runs ab_test steps: an older worker fails every run that reaches one.
-    if any(action.get("type") == AB_TEST_ACTION_TYPE for action in actions):
-        raise serializers.ValidationError({"actions": "Workflows with an A/B test step can't go live yet."})
+def ab_test_trigger_has_person(trigger: dict[str, Any]) -> bool:
+    """Whether every run of this trigger has a person, which a sticky arm is keyed on."""
+    if trigger.get("type") == "batch":
+        return (trigger.get("filters") or {}).get("audience_type") in (None, "persons")
+    return trigger.get("type") in ("event", "cohort")
+
+
+_MAX_AB_TEST_STEPS: Final = 5
+
+
+def validate_ab_test_flow(
+    actions: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    trigger: dict[str, Any],
+) -> None:
+    """Refuse a workflow whose ab_test steps can't split people: a missing arm edge, or runs with no person."""
+    steps = [action for action in actions if action.get("type") == AB_TEST_ACTION_TYPE]
+    if not steps:
+        return
+    # Each step launches an experiment and a live flag in the publish, so a workflow takes only a few.
+    if len(steps) > _MAX_AB_TEST_STEPS:
+        raise serializers.ValidationError(
+            {"actions": f"A workflow can have at most {_MAX_AB_TEST_STEPS} A/B test steps."}
+        )
+    step_ids = {action.get("id") for action in actions}
+    branches = [edge for edge in edges if edge.get("type") == "branch"]
+    wired = Counter((edge.get("from"), edge.get("index")) for edge in branches)
+    dangling = {(edge.get("from"), edge.get("index")) for edge in branches if edge.get("to") not in step_ids}
+    for step in steps:
+        arms = [(step.get("id"), index) for index in range(AB_TEST_ARM_COUNT)]
+        missing = [str(arm[1]) for arm in arms if wired[arm] != 1 or arm in dangling]
+        # The handler routes only arms 0 and 1, so a third branch edge would never run.
+        missing += [
+            str(index) for step_id, index in wired if step_id == step.get("id") and (step_id, index) not in arms
+        ]
+        if missing:
+            raise serializers.ValidationError(
+                {
+                    "edges": f"A/B test '{step.get('id')}' needs one 'branch' edge per arm, to a step: fix index {', '.join(missing)}."
+                }
+            )
+    if not ab_test_trigger_has_person(trigger):
+        raise serializers.ValidationError(
+            {
+                "actions": "An A/B test step needs a trigger whose runs always have a person: "
+                "an event, a cohort, or a batch of persons."
+            }
+        )
+
+
+AB_TEST_ASSIGNED_EVENT: Final = "$workflows_ab_test_assigned"
+_CLICK_EVENT: Final = "$workflows_email_link_clicked"
+_CLICK_WINDOW_SECONDS: Final = 86400
+# Unsubscribes are no guardrail: no event records them.
+_GUARDRAIL_EVENTS: Final = (
+    ("$workflows_email_bounced", "Bounces"),
+    ("$workflows_email_blocked", "Spam complaints"),
+)
+# A time window waits at most from its close to its next open day, a week at the outside, plus a clock change.
+_TIME_WINDOW_MAX_SECONDS: Final = 7 * 86400 + 3600
+_DATE_WAIT_DEFAULT: Final = "30d"
+
+
+def _step_wait_seconds(action: dict[str, Any]) -> float:
+    config = action.get("config") or {}
+    if action.get("type") == "delay":
+        if config.get("delay_until"):
+            return parse_delay_duration_seconds(config.get("max_delay_duration"), "max_delay_duration") or (
+                parse_delay_duration_seconds(_DATE_WAIT_DEFAULT) or 0
+            )
+        return parse_delay_duration_seconds(config.get("delay_duration")) or 0
+    if action.get("type") == "wait_until_condition":
+        return parse_delay_duration_seconds(config.get("max_wait_duration"), "max_wait_duration") or 0
+    if action.get("type") == "wait_until_time_window":
+        return _TIME_WINDOW_MAX_SECONDS
+    return 0
+
+
+def ab_test_judging_days(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any]) -> int:
+    """Days after entry that each person is judged: the longer arm's waits plus the goal window, as the editor shows."""
+    by_id = {action.get("id"): action for action in actions}
+    next_ids: dict[Any, list] = {}
+    for edge in edges:
+        next_ids.setdefault(edge.get("from"), []).append(edge.get("to"))
+    longest: dict[Any, float] = {}
+
+    on_stack = {step.get("id")}
+
+    def wait_from(start: Any) -> float:
+        # A loop rather than recursion, so an arm of any length can't hit the recursion limit. Each step is
+        # walked once, and a step still on the stack counts as no wait, which breaks a loop.
+        stack = [start]
+        while stack:
+            action_id = stack[-1]
+            if action_id in longest or action_id not in by_id:
+                stack.pop()
+                continue
+            if action_id not in on_stack:
+                on_stack.add(action_id)
+                stack.extend(to for to in next_ids.get(action_id, []) if to not in longest and to not in on_stack)
+                continue
+            stack.pop()
+            on_stack.discard(action_id)
+            waits = [longest.get(to, 0) for to in next_ids.get(action_id, [])]
+            longest[action_id] = _step_wait_seconds(by_id[action_id]) + max(waits, default=0)
+        return longest.get(start, 0)
+
+    arms = [
+        wait_from(edge.get("to"))
+        for edge in edges
+        if edge.get("from") == step.get("id") and edge.get("type") == "branch"
+    ]
+    config = step.get("config") or {}
+    goal_window = (
+        _CLICK_WINDOW_SECONDS
+        if config.get("metric") == "clicks"
+        else (duration_minutes((config.get("goal") or {}).get("window") or AB_TEST_DEFAULT_GOAL_WINDOW) or 0) * 60
+    )
+    return max(1, math.ceil((max(arms, default=0) + goal_window) / 86400))
+
+
+def _workflow_events(event: str, workflow_id: str) -> dict[str, Any]:
+    return {
+        "kind": "EventsNode",
+        "event": event,
+        "properties": [{"key": "$workflow_id", "value": workflow_id, "operator": "exact", "type": "event"}],
+    }
+
+
+def _goal_series(goal: dict[str, Any]) -> dict[str, Any]:
+    targets = [
+        (kind, target, (event_config.get("filters") or {}).get("properties") or [])
+        for event_config in goal.get("events") or []
+        for kind in ("events", "actions")
+        for target in ((event_config.get("filters") or {}).get(kind) or [])
+    ]
+    # A compiled person-updates entry keeps only its properties, which match any event by such a person.
+    targets += [
+        ("events", {"id": None}, filters["properties"])
+        for filters in ((event_config.get("filters") or {}) for event_config in goal.get("events") or [])
+        if filters.get("properties") and not (filters.get("events") or filters.get("actions"))
+    ]
+    if len(targets) > 1:
+        raise serializers.ValidationError(
+            {"actions": "An A/B test goal can have one event or action to go live. Keep one in the test's goal."}
+        )
+    properties = list(goal.get("filters") or [])
+    if not targets:
+        return {"kind": "EventsNode", "event": None, "properties": properties}
+    # A workflow converts on the properties or the event, but an experiment series needs both to match.
+    if properties:
+        raise serializers.ValidationError(
+            {"actions": "An A/B test goal can go live with an event or person properties, not both. Keep one."}
+        )
+    kind, target, entry_properties = targets[0]
+    properties = [*entry_properties, *(target.get("properties") or [])]
+    if kind == "actions":
+        return {"kind": "ActionsNode", "id": target.get("id"), "properties": properties}
+    return {"kind": "EventsNode", "event": target.get("id"), "properties": properties}
+
+
+def _funnel(name: str, series: dict[str, Any], days: int, **extra: Any) -> dict[str, Any]:
+    return {
+        **extra,
+        "kind": "ExperimentMetric",
+        "metric_type": "funnel",
+        "uuid": str(uuid.uuid4()),
+        "name": name,
+        "series": [series],
+        "conversion_window": days,
+        "conversion_window_unit": "day",
+    }
+
+
+def _judged(value: Any) -> Any:
+    # Experiments generates the ids and keys, and refreshes the names each time it reads the metrics.
+    if isinstance(value, dict):
+        return {key: _judged(item) for key, item in value.items() if key not in ("uuid", "fingerprint", "name")}
+    if isinstance(value, list):
+        return [_judged(item) for item in value]
+    return value
+
+
+def ab_test_metrics_hash(metrics: list[dict[str, Any]], metrics_secondary: list[dict[str, Any]]) -> str:
+    """A hash of the metrics an A/B test is judged on, without the ids, keys and names Experiments sets."""
+    return hashlib.sha256(
+        json.dumps(_judged([metrics, metrics_secondary]), sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def published_ab_test_configs(actions: list) -> dict[str, dict]:
+    return {
+        action["id"]: action["config"]
+        for action in actions or []
+        if action.get("type") == AB_TEST_ACTION_TYPE and "experiment_id" in (action.get("config") or {})
+    }
+
+
+def launch_ab_tests(
+    *,
+    team_id: int,
+    user_id: int | None,
+    workflow_id: str,
+    workflow_name: str,
+    actions: list,
+    edges: list,
+    published: dict[str, dict] | None = None,
+) -> list:
+    """Create and launch an experiment for each draft ab_test step, and leave the step only its id.
+
+    Runs inside the publish save, so a failure rolls back both the experiments and the publish.
+    `published` holds the steps the stored workflow already launched. A request that still carries
+    one of them as a draft was validated before that launch, so it is refused rather than launched twice."""
+    for action in actions:
+        if (
+            action.get("type") == AB_TEST_ACTION_TYPE
+            and action.get("id") in (published or {})
+            and "experiment_id" not in (action.get("config") or {})
+        ):
+            raise WorkflowStale()
+    drafts = [
+        action
+        for action in actions
+        if action.get("type") == AB_TEST_ACTION_TYPE and "experiment_id" not in (action.get("config") or {})
+    ]
+    if not drafts:
+        return actions
+    trigger = next(((action.get("config") or {}) for action in actions if action.get("type") == "trigger"), {})
+    validate_ab_test_flow(actions, edges, trigger)
+    if user_id is None:
+        raise serializers.ValidationError({"actions": "Publish this workflow as a user to start its A/B test."})
+    # Imported here because the experiments facade reaches back into workflows while it loads.
+    from products.experiments.backend.facade import api as experiments_api  # noqa: PLC0415
+    from products.experiments.backend.facade.contracts import CreateExperimentInput  # noqa: PLC0415
+    from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
+
+    team = Team.objects.get(id=team_id)
+    # A step saved while the flag was on still launches nothing once it's off.
+    if not ab_tests_enabled(team):
+        raise serializers.ValidationError({"actions": "A/B test steps aren't available for this project."})
+    user = User.objects.get(id=user_id)
+    for step in drafts:
+        config = step["config"]
+        days = ab_test_judging_days(actions, edges, step)
+        primary = (
+            _funnel("Link clicks", _workflow_events(_CLICK_EVENT, workflow_id), days)
+            if config["metric"] == "clicks"
+            else _funnel("Goal", _goal_series(config.get("goal") or {}), days)
+        )
+        control, challenger = config["arms"]
+        experiment = experiments_api.create_experiment(
+            team=team,
+            user=user,
+            input_dto=CreateExperimentInput(
+                name=f"{workflow_name}: {step.get('name') or step['id']}"[:400],
+                # The whole id, since ids made within a minute share their first characters, and a hash of the
+                # step id, since cleaning can turn two step ids into one.
+                feature_flag_key=re.sub(r"[^a-zA-Z0-9_-]", "-", f"workflow-ab-{workflow_id}-{step['id']}")[:390]
+                + f"-{hashlib.sha256(str(step['id']).encode()).hexdigest()[:8]}",
+                feature_flag_config={
+                    "filters": {
+                        "multivariate": {
+                            "variants": [
+                                {"key": "control", "rollout_percentage": control["weight"]},
+                                {"key": "test", "rollout_percentage": challenger["weight"]},
+                            ]
+                        }
+                    },
+                    "ensure_experience_continuity": True,
+                },
+                metrics=[primary],
+                metrics_secondary=[
+                    _funnel(name, _workflow_events(event, workflow_id), days, goal="decrease")
+                    for event, name in _GUARDRAIL_EVENTS
+                ],
+                exposure_criteria={
+                    "exposure_config": {
+                        "kind": "ExperimentEventExposureConfig",
+                        "event": AB_TEST_ASSIGNED_EVENT,
+                        "properties": [
+                            {"key": "$workflow_id", "value": workflow_id, "operator": "exact", "type": "event"},
+                            {"key": "$workflow_action_id", "value": step["id"], "operator": "exact", "type": "event"},
+                        ],
+                    }
+                },
+                only_count_matured_users=True,
+                # The worker captures these events once runs reach the step, so a new project has none yet.
+                allow_unknown_events=True,
+                start_date=timezone.now(),
+            ),
+        )
+        # The auto-ship refuses a test whose metrics someone edited, so it keeps what Experiments stored.
+        stored = get_experiment(team=team, experiment_id=experiment.id)
+        assert stored is not None
+        step["config"] = {
+            "experiment_id": experiment.id,
+            "metrics_hash": ab_test_metrics_hash(stored.metrics or [], stored.metrics_secondary or []),
+        }
+    return actions
