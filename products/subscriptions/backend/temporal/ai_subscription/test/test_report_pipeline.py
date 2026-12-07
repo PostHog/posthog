@@ -1204,6 +1204,12 @@ def _templated_spec() -> EnrichedPromptSpec:
             True,
             id="fixer_renamed_a_slot_column",
         ),
+        pytest.param(
+            {"results": [[1284, 1101], [7, 3]], "columns": ["signups_total", "signups_free"]},
+            f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}",
+            True,
+            id="fixer_made_a_slot_step_return_two_rows",
+        ),
     ],
 )
 @patch(_SLO_CAPTURE)

@@ -743,7 +743,8 @@ def _fill_report_template(template: ReportTemplate, step_values: Sequence[StepVa
 class TemplateBinding:
     template: Optional[ReportTemplate] = None
     retry: bool = False
-    # Only the query fixer changes a frozen step, so a successful step without its slot column was rewritten.
+    # Only the query fixer changes a frozen step, so a successful step that lost its slot column or its
+    # single row was rewritten.
     stale: bool = False
 
 
@@ -754,7 +755,10 @@ def _bound_template(spec: EnrichedPromptSpec, execution: PlanExecution, *, fresh
         # A frozen template stays in use when a query fails, so the layout does not change between deliveries.
         stale = any(
             execution.diagnostics[binding.step_index].ok
-            and binding.column not in execution.step_values[binding.step_index].columns
+            and (
+                binding.column not in execution.step_values[binding.step_index].columns
+                or execution.step_values[binding.step_index].single_row is None
+            )
             for binding in spec.template.bindings.values()
         )
         return TemplateBinding(template=spec.template, stale=stale)

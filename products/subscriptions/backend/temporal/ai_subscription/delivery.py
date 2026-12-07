@@ -2,7 +2,7 @@ import re
 import uuid
 import dataclasses
 from datetime import UTC, datetime, timedelta
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import urlencode
 
 from django.db.models import Q
@@ -420,7 +420,7 @@ def _persist_ai_query_plan(
     subscription_id: int,
     team_id: int,
     prompt: str | None,
-    plan: Optional[dict],
+    plan: dict | None,
     *,
     expected_include_images: bool,
 ) -> bool:
