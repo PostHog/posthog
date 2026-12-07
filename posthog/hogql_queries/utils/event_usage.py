@@ -26,7 +26,7 @@ MAX_PROPERTIES_LOGGED_PER_QUERY = 50
 
 # Queries tagged with these scenes come from an event or property definition page and describe that
 # definition. Logging them would count each page view as usage of the definition the page shows.
-# The values match the frontend `Scene` enum.
+# The values match the frontend `Scene` enum in frontend/src/scenes/sceneTypes.ts, which pins them.
 USAGE_UNTRACKED_SCENES = frozenset({"EventDefinition", "PropertyDefinition"})
 
 
