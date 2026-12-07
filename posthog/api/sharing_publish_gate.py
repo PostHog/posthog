@@ -108,12 +108,15 @@ def check_can_add_insight_to_dashboard(
     dashboard: GatedDashboard,
     query: Any,
     user_access_control: UserAccessControl | None = None,
+    *,
+    tile_overrides: Any = None,
 ) -> None:
     """Raise if binding an insight with this query to the dashboard would expose, through the
     dashboard's public link or a subscription that delivers it in full, a query the editor can't
     run themselves. No-op when the dashboard reaches no such reader, the org lacks the access
-    control entitlement, or the editor is an org admin."""
-    if not isinstance(query, dict):
+    control entitlement, or the editor is an org admin. `tile_overrides` are the overrides a
+    restored tile brings back with it, checked as well."""
+    if not isinstance(query, dict) and not tile_overrides:
         return
     team = _dashboard_team(dashboard)
     if not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
@@ -125,7 +128,9 @@ def check_can_add_insight_to_dashboard(
     exposure = dashboard_shared_or_subscribed(dashboard)
     if exposure is None:
         return
-    denied_resources = denied_query_resources(user, team, [query])
+    denied_resources = denied_query_resources(user, team, [query]) if isinstance(query, dict) else []
+    if table := table_blocking_property_filters(user, team, dashboard_filter_leaves(tile_overrides)):
+        denied_resources = sorted({*denied_resources, table})
     if denied_resources:
         denied_names = ", ".join(f"`{name}`" for name in denied_resources)
         raise serializers.ValidationError(

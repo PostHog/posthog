@@ -36,6 +36,22 @@ def create_insight_tiles(*, insight_id: int, team_id: int, dashboard_ids: Sequen
         tile.save()
 
 
+def lock_dashboard_for_tile_add(*, dashboard: Dashboard, insight_id: int) -> tuple[bool, Any]:
+    """Lock the dashboard row, and return whether it still exists and the overrides of the insight's
+    removed tile on it, which come back with the tile when it is restored.
+
+    Enabling sharing locks this row too, so the share state a caller checks next can't change before commit.
+    """
+    if not Dashboard.objects.select_for_update(no_key=True).filter(pk=dashboard.pk).exists():
+        return False, None
+    hidden_overrides = (
+        DashboardTile.objects_including_soft_deleted.filter(insight_id=insight_id, dashboard=dashboard, deleted=True)
+        .values_list("filters_overrides", flat=True)
+        .first()
+    )
+    return True, hidden_overrides
+
+
 def restore_or_create_insight_tile(*, dashboard: Dashboard, insight_id: int) -> tuple[DashboardTile, bool]:
     """The insight's tile on this dashboard, and whether this call put it there.
 

@@ -2949,6 +2949,23 @@ class TestSaveTimeAccessBlock(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.content
 
+    @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
+    def test_readding_insight_to_shared_dashboard_checks_the_hidden_tile_overrides(self, _flag: Mock) -> None:
+        denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
+        dashboard = Dashboard.objects.create(team=self.team, created_by=self.user)
+        DashboardTile.objects.create(
+            dashboard=dashboard, insight=self.insight, deleted=True, filters_overrides={"properties": [denied_filter]}
+        )
+        SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/insights/{self.insight.id}/", {"dashboards": [dashboard.id]}
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert "denied_warehouse_table" in str(response.json())
+        assert not DashboardTile.objects.filter(dashboard=dashboard, insight=self.insight).exists()
+
     def _shared_notebook(self, content: dict) -> Notebook:
         notebook = Notebook.objects.create(team=self.team, created_by=self.user, content=content, version=1)
         SharingConfiguration.objects.create(team=self.team, notebook=notebook, enabled=True)
