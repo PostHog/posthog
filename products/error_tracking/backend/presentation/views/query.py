@@ -20,6 +20,7 @@ from posthog.schema import (
     EventsQuery,
 )
 
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.errors import ResolutionError
 
 from posthog.api.mixins import ValidatedRequest, validated_request
@@ -207,6 +208,12 @@ class ErrorTrackingQueryViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     )
     @action(methods=["POST"], detail=False, url_path="issue", required_scopes=["error_tracking:read"])
     def issue(self, request: ValidatedRequest, **kwargs: object) -> Response:
+        # The issue, event and breakdown queries each build a HogQL database, which is slow for a team with many
+        # warehouse tables. Inside this scope, queries that run as the same principal share one.
+        with sharing_databases(SharedDatabases()):
+            return self._issue(request)
+
+    def _issue(self, request: ValidatedRequest) -> Response:
         started_at = time.monotonic()
         params = dict(request.validated_data)
         issue_id = str(params["issueId"])
