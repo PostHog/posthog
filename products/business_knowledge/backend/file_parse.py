@@ -179,7 +179,11 @@ def _run_extract(kind: str, label: str, data: bytes, *limits: int) -> file_extra
         logger.warning("file_extract_failed", kind=kind, returncode=process.returncode)
         raise FileTooLargeError(_too_complex_message(label))
 
-    result = cast(file_extract.ExtractResult, json.loads(process.stdout))
+    # The child writes one JSON line, then the extracted text as raw UTF-8. Decoding the text from a view
+    # keeps a second copy of the whole document out of this process.
+    header_end = process.stdout.index(b"\n")
+    result = cast(file_extract.ExtractResult, json.loads(process.stdout[:header_end]))
+    result["content"] = str(memoryview(process.stdout)[header_end + 1 :], "utf-8")
     error = result.get("error")
     if error == file_extract.ERROR_LIMIT_REACHED:
         raise FileTooLargeError(_too_complex_message(label))
@@ -206,13 +210,8 @@ def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
     if result["skipped_pages"]:
         logger.warning("pdf_page_extract_error", pages=result["skipped_pages"])
 
-    pages: list[str] = []
-    for i, text in enumerate(result["pages"]):
-        if text.strip():
-            pages.append(f"[Page {i + 1}]\n{text.strip()}")
-
-    content = "\n\n".join(pages)
-    if not content.strip():
+    content = result["content"]
+    if not content or content.isspace():
         raise FileParseError("PDF contains no extractable text (it may be scanned/image-only).")
 
     return ParsedFile(
@@ -241,7 +240,7 @@ def _parse_docx(data: bytes, filename: str) -> ParsedFile:
         raise FileParseError(DOCX_UNREADABLE_MESSAGE)
 
     content = result["content"]
-    if not content.strip():
+    if not content or content.isspace():
         raise FileParseError("DOCX contains no extractable text.")
 
     return ParsedFile(
@@ -292,7 +291,7 @@ def _parse_csv(data: bytes, filename: str) -> ParsedFile:
         raise FileParseError(CSV_UNPARSEABLE_MESSAGE)
 
     content = result["content"]
-    if not content.strip():
+    if not content or content.isspace():
         raise FileParseError("CSV contains no data rows.")
 
     return ParsedFile(

@@ -352,7 +352,7 @@ class TestParseFileSecurity:
 
     def test_pdf_lone_surrogate_replaced(self) -> None:
         with patch.object(PageObject, "extract_text", return_value="a\ud800b"):
-            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024)["pages"] == ["a?b"]
+            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024)["content"] == "[Page 1]\na?b"
 
     def test_pdf_text_over_cap_rejected(self) -> None:
         with patch.object(file_parse, "MAX_PARSED_FILE_TEXT_BYTES", 5):

@@ -37,7 +37,7 @@ MAX_PDF_PAGES = 2_000
 MAX_CSV_ROWS = 10_000
 CPU_LIMIT_SECONDS = 30
 MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
-MAX_JSON_OVERHEAD = 2
+MAX_DETAIL_CHARS = 500
 
 KIND_PDF = "pdf"
 KIND_DOCX = "docx"
@@ -59,7 +59,6 @@ class ExtractResult(TypedDict, total=False):
     error: str
     detail: str
     page_count: int
-    pages: list[str]
     skipped_pages: list[int]
     content: str
     row_count: int
@@ -96,8 +95,10 @@ def extract_pdf_pages(data: bytes, max_text_bytes: int) -> ExtractResult:
         text_bytes += len(encoded)
         if text_bytes > max_text_bytes:
             return {"error": ERROR_TEXT_TOO_LARGE}
-        pages.append(encoded.decode("utf-8"))
-    return {"page_count": page_count, "pages": pages, "skipped_pages": skipped_pages}
+        stripped = encoded.decode("utf-8").strip()
+        if stripped:
+            pages.append(f"[Page {i + 1}]\n{stripped}")
+    return {"page_count": page_count, "content": "\n\n".join(pages), "skipped_pages": skipped_pages}
 
 
 def _docx_heading_level(style_name: str) -> int:
@@ -226,10 +227,14 @@ def main() -> None:
     extract = _EXTRACTORS[sys.argv[1]]
     max_text_bytes, *other_limits = (int(arg) for arg in sys.argv[2:])
     result = extract(sys.stdin.buffer.read(), max_text_bytes, *other_limits)
-    payload = json.dumps(result, ensure_ascii=False).encode("utf-8", "replace")
-    if len(payload) > max_text_bytes * MAX_JSON_OVERHEAD:
-        payload = json.dumps({"error": ERROR_TEXT_TOO_LARGE}).encode()
-    sys.stdout.buffer.write(payload)
+    # The text goes after the JSON line as raw UTF-8, so that the web process decodes it once
+    # and never holds a JSON-escaped copy of the whole document.
+    content = result.pop("content", "").encode("utf-8", "replace")
+    if len(content) > max_text_bytes:
+        result, content = {"error": ERROR_TEXT_TOO_LARGE}, b""
+    if "detail" in result:
+        result["detail"] = result["detail"][:MAX_DETAIL_CHARS]
+    sys.stdout.buffer.write(json.dumps(result).encode() + b"\n" + content)
 
 
 if __name__ == "__main__":
