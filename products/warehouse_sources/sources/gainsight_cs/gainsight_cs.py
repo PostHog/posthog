@@ -9,14 +9,18 @@ from urllib.parse import urlencode
 import requests
 
 from products.warehouse_sources.sources.gainsight_cs.settings import (
-    COCKPIT_PRIMARY_KEYS,
     CTA_CONFIGURATION,
     CTA_OBJECT_NAME,
     CTA_TASK,
+    CUSTOMER_GOAL,
     DATE_DATA_TYPES,
+    DEDICATED_ROUTE_PRIMARY_KEYS,
     DESCRIBE_PATH,
     ENDPOINTS,
     GAINSIGHT_CS_OBJECTS,
+    GOAL_FETCH_PATH,
+    GOAL_PAGE_SIZE,
+    GOAL_SELECT,
     GSID,
     MAX_PAGE_SIZE,
     OBJECT_NAME_PATTERN,
@@ -282,6 +286,41 @@ def _picklist_rows(body: Any) -> list[dict[str, Any]]:
     return list(rows.values())
 
 
+def _goal_records(body: Any) -> list[Any]:
+    data = _envelope_data(body, CUSTOMER_GOAL)
+
+    records = data.get("recordList") if isinstance(data, dict) else data
+    if records is None:
+        return []
+    if not isinstance(data, dict) or not isinstance(records, list):
+        raise ValueError(f"Gainsight returned an unexpected record shape for '{CUSTOMER_GOAL}'.")
+    return records
+
+
+def _goal_rows(records: list[Any]) -> list[dict[str, Any]]:
+    """Flatten Fetch Goals records, which wrap each goal's fields in a ``dataList`` object.
+
+    The linked CTAs and Success Plans arrive beside ``dataList`` and are kept as JSON columns.
+    """
+    rows = []
+    for record in records:
+        # A record that can't be read fails the page: skipping it would finish the refresh without it.
+        if not isinstance(record, dict) or not isinstance(record.get("dataList"), dict):
+            raise ValueError(f"Gainsight returned an unexpected record shape for '{CUSTOMER_GOAL}'.")
+        rows.append(
+            {
+                **record["dataList"],
+                "associated_ctas": record.get("associatedCTAs"),
+                "associated_success_plans": record.get("associatedSPs"),
+            }
+        )
+    return rows
+
+
+def _goal_fetch_body(page_number: int, page_size: int) -> dict[str, Any]:
+    return {"select": list(GOAL_SELECT), "pageSize": page_size, "pageNumber": page_number}
+
+
 def _get_json(session: requests.Session, url: str, access_key: str, params: Optional[dict[str, Any]] = None) -> Any:
     response = session.get(url, headers=_headers(access_key), params=params, timeout=REQUEST_TIMEOUT, stream=True)
     _raise_for_redirect(response)
@@ -430,7 +469,7 @@ def gainsight_cs_cta_configuration_source(domain: str, access_key: str, team_id:
     return SourceResponse(
         name=CTA_CONFIGURATION,
         items=items,
-        primary_keys=COCKPIT_PRIMARY_KEYS[CTA_CONFIGURATION],
+        primary_keys=DEDICATED_ROUTE_PRIMARY_KEYS[CTA_CONFIGURATION],
     )
 
 
@@ -507,9 +546,57 @@ def gainsight_cs_cta_task_source(
     return SourceResponse(
         name=CTA_TASK,
         items=items,
-        primary_keys=COCKPIT_PRIMARY_KEYS[CTA_TASK],
+        primary_keys=DEDICATED_ROUTE_PRIMARY_KEYS[CTA_TASK],
         # Cleared only once the pipeline has written every batch, so a failed final write resumes
         # near the end of the fan-out instead of starting it again.
+        on_complete=resumable_source_manager.clear_state,
+    )
+
+
+def gainsight_cs_customer_goal_source(
+    domain: str,
+    access_key: str,
+    team_id: int,
+    resumable_source_manager: ResumableSourceManager[GainsightCsResumeConfig],
+) -> SourceResponse:
+    _require_allowed_host(domain, team_id)
+
+    session = make_tracked_session(redact_values=(access_key,), allow_redirects=False)
+    url = f"{_base_url(domain)}{GOAL_FETCH_PATH}"
+
+    def items() -> Iterator[list[dict[str, Any]]]:
+        _require_allowed_host(domain, team_id)
+
+        # The offset counts goals already read; the API pages by number, so it maps onto a page.
+        offset = 0
+        if resumable_source_manager.can_resume():
+            resume = resumable_source_manager.load_state()
+            if resume is not None:
+                offset = max(resume.offset, 0)
+
+        for _ in range(MAX_PAGES_PER_ATTEMPT):
+            page_number = offset // GOAL_PAGE_SIZE + 1
+            body = _goal_fetch_body(page_number, GOAL_PAGE_SIZE)
+            rows = _goal_rows(_goal_records(_post_json(session, url, access_key, body)))
+
+            # The next page is staged before every yield, the short last page too, so a retry after a
+            # failed final write asks for the empty page past the end instead of rereading this one.
+            offset = page_number * GOAL_PAGE_SIZE
+            resumable_source_manager.save_state(GainsightCsResumeConfig(offset=offset))
+            if rows:
+                yield rows
+            if len(rows) < GOAL_PAGE_SIZE:
+                return
+
+        resumable_source_manager.safe_point()
+        raise GainsightCsPageBudgetExhaustedError(
+            f"Stopped after {MAX_PAGES_PER_ATTEMPT} pages of '{CUSTOMER_GOAL}'; the next attempt resumes at goal {offset}."
+        )
+
+    return SourceResponse(
+        name=CUSTOMER_GOAL,
+        items=items,
+        primary_keys=DEDICATED_ROUTE_PRIMARY_KEYS[CUSTOMER_GOAL],
         on_complete=resumable_source_manager.clear_state,
     )
 
@@ -521,16 +608,19 @@ def _probe(
     path: str,
     not_found_error: str,
     parse: Callable[[Any], object],
+    json_body: Optional[dict[str, Any]] = None,
 ) -> tuple[bool, Optional[str]]:
     ok, err = check_domain(domain, team_id)
     if not ok:
         return False, err
 
     url = f"{_base_url(domain)}{path}"
+    session = make_tracked_session(redact_values=(access_key,), allow_redirects=False)
     try:
-        response = make_tracked_session(redact_values=(access_key,), allow_redirects=False).get(
-            url, headers=_headers(access_key), timeout=30, stream=True
-        )
+        if json_body is None:
+            response = session.get(url, headers=_headers(access_key), timeout=30, stream=True)
+        else:
+            response = session.post(url, headers=_headers(access_key), json=json_body, timeout=30, stream=True)
     except requests.exceptions.RequestException as e:
         return False, f"Could not reach Gainsight ({e}). Check the domain and your network."
 
@@ -586,4 +676,16 @@ def validate_cta_configuration_access(
         f"{PICKLIST_PATH}?{query}",
         "Gainsight didn't find the Cockpit configuration API on that domain.",
         _picklist_rows,
+    )
+
+
+def validate_customer_goal_access(domain: str, access_key: str, team_id: Optional[int]) -> tuple[bool, Optional[str]]:
+    return _probe(
+        domain,
+        access_key,
+        team_id,
+        GOAL_FETCH_PATH,
+        "Gainsight didn't find the Customer Goals API on that domain.",
+        _goal_records,
+        json_body=_goal_fetch_body(1, 1),
     )

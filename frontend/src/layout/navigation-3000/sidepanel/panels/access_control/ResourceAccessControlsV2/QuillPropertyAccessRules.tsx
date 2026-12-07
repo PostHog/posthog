@@ -139,6 +139,7 @@ export function QuillPropertyAccessRules({
             {propertiesLoading && properties.length === 0 ? (
                 <Skeleton className="h-24 w-full" />
             ) : (
+                // oxlint-disable-next-line react-doctor/context-provider-value-from-unmemoized-local-literal
                 <PropertyRuleRowEditingContext.Provider value={rowEditing}>
                     <DataTable
                         className="rounded-md border border-border"

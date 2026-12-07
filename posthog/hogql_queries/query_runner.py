@@ -2794,8 +2794,11 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                     product_key = tags.productKey
                     posthoganalytics.tag("product_key", product_key)
                     # Client-supplied: an unknown product must not fail the query.
-                    if is_known_product_tag(product_key):
-                        tag_queries(product=product_key)
+                    current_tags = get_query_tags()
+                    if is_known_product_tag(product_key) and (
+                        current_tags.product is None or current_tags.product_from_client
+                    ):
+                        tag_queries(product=product_key, product_from_client=True)
                 if tags.scene:
                     posthoganalytics.tag("scene", tags.scene)
                     tag_queries(scene=tags.scene)

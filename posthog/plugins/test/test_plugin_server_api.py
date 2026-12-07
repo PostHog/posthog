@@ -1,15 +1,21 @@
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
+import jwt
+import requests
 from parameterized import parameterized
 
+from posthog.models.utils import UUIDT
 from posthog.plugins.plugin_server_api import (
     WORKFLOWS_MANUAL_RUN_JWT_PURPOSE,
     WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE,
     create_hog_flow_manual_invocation,
+    get_hog_function_status,
     prepare_transactional_email_attachment_uploads,
     send_accepted_transactional_email,
     send_transactional_email,
@@ -112,3 +118,145 @@ class TestManualRunToken(SimpleTestCase):
             (claims["team_id"], claims["hog_flow_id"], claims["user_id"]), (7, "flow-1", "user@example.com")
         )
         self.assertEqual(kwargs["json"], {"user_id": "user@example.com", "variables": {"name": "Ada"}})
+
+
+CODE_SEND = {
+    "to": "user@example.com",
+    "distinct_id": "user@example.com",
+    "variables": {},
+    "send": {
+        "content": {"subject": "Your code", "html": "<p>123456</p>"},
+        "tracking": {"captureEngagement": True},
+    },
+}
+
+
+def _is_a_code_send_cdp_api_accepts(path: str, authorization: str, body: bytes) -> bool:
+    scheme, _, token = authorization.partition(" ")
+    if scheme != "Bearer":
+        return False
+    try:
+        claims = WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE.verify(token)
+        sent = json.loads(body)
+    except (jwt.PyJWTError, ValueError):
+        return False
+    return (
+        isinstance(claims["team_id"], int)
+        and path == f"/api/projects/{claims['team_id']}/hog_flows/{claims.get('hog_flow_id')}/transactional_email/send"
+        and claims.get("kind") == "code_send"
+        and sent == CODE_SEND
+    )
+
+
+def _start_cdp_api(
+    received: list[str],
+    connections: list[int],
+    *,
+    closes_a_connection_when_its_next_request_arrives: bool = False,
+    loses_the_answer_to_a_write: bool = False,
+) -> ThreadingHTTPServer:
+    class CdpApi(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def handle(self) -> None:
+            connections.append(self.client_address[1])
+            if not closes_a_connection_when_its_next_request_arrives:
+                return super().handle()
+            self.handle_one_request()
+            self.rfile.readline()
+
+        def do_GET(self) -> None:
+            received.append(f"GET {self.path}")
+            if "/api/messaging/validate_preferences_token/" in self.path:
+                self._answer(400, {"error": "Invalid or expired token"})
+            else:
+                self._answer(200, {})
+
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            media_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            if media_type != "application/json" or not _is_a_code_send_cdp_api_accepts(
+                self.path, self.headers.get("Authorization", ""), body
+            ):
+                self._answer(400, {"error": "Invalid send"})
+                return
+            received.append(f"POST {self.path}")
+            if loses_the_answer_to_a_write:
+                self.close_connection = True
+                return
+            self._answer(202, {})
+
+        def _answer(self, status: int, body: dict) -> None:
+            content = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), CdpApi)
+    server.daemon_threads = True
+    server.block_on_close = False
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@override_settings(WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRETS=["test-transactional-email-key"])
+class TestCdpApiConnections(SimpleTestCase):
+    def _start(self, received: list[str], connections: list[int], **behaviour: bool) -> str:
+        server = _start_cdp_api(received, connections, **behaviour)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}"
+
+    def test_a_send_never_goes_out_on_a_connection_cdp_api_is_closing(self):
+        received: list[str] = []
+        function_id = UUIDT()
+        hog_flow_id = str(UUIDT())
+        url = self._start(received, [], closes_a_connection_when_its_next_request_arrives=True)
+
+        with patch("posthog.plugins.plugin_server_api.CDP_API_URL", url):
+            statuses = [
+                get_hog_function_status(7, function_id).status_code,
+                send_accepted_transactional_email(7, hog_flow_id, CODE_SEND).status_code,
+                send_accepted_transactional_email(7, hog_flow_id, CODE_SEND).status_code,
+            ]
+
+        self.assertEqual(statuses, [200, 202, 202])
+        self.assertEqual(
+            received,
+            [
+                f"GET /api/projects/7/hog_functions/{function_id}/status",
+                f"POST /api/projects/7/hog_flows/{hog_flow_id}/transactional_email/send",
+                f"POST /api/projects/7/hog_flows/{hog_flow_id}/transactional_email/send",
+            ],
+        )
+
+    def test_token_checks_share_one_connection(self):
+        received: list[str] = []
+        connections: list[int] = []
+        url = self._start(received, connections)
+
+        with patch("posthog.plugins.plugin_server_api.CDP_API_URL", url):
+            answers = [validate_messaging_preferences_token(VALID_TOKEN) for _ in range(3)]
+
+        self.assertEqual(
+            [(answer.status_code, answer.json()) for answer in answers],
+            [(400, {"error": "Invalid or expired token"})] * 3,
+        )
+        self.assertEqual(received, [f"GET /api/messaging/validate_preferences_token/{VALID_TOKEN}"] * 3)
+        self.assertEqual(len(connections), 1)
+
+    def test_a_send_whose_answer_is_lost_goes_out_once(self):
+        received: list[str] = []
+        hog_flow_id = str(UUIDT())
+        url = self._start(received, [], loses_the_answer_to_a_write=True)
+
+        with patch("posthog.plugins.plugin_server_api.CDP_API_URL", url):
+            with self.assertRaises(requests.ConnectionError):
+                send_accepted_transactional_email(7, hog_flow_id, CODE_SEND)
+
+        self.assertEqual(received, [f"POST /api/projects/7/hog_flows/{hog_flow_id}/transactional_email/send"])

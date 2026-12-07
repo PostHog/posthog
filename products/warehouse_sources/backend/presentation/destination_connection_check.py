@@ -12,6 +12,7 @@ from psycopg import errors as pg_errors
 from posthog.integrations import IntegrationRecord
 from posthog.models.integration import MotherDuckIntegration, PostgreSQLIntegration
 from posthog.models.integration.postgres import MISSING_CERT_PATH
+from posthog.psycopg_helpers import UserServerCursor
 
 from products.warehouse_sources.backend.facade.destinations import probe_motherduck_destination
 from products.warehouse_sources.backend.facade.source_management import HostNotAllowedError, pinned_host_kwargs
@@ -133,6 +134,7 @@ def check_postgres_destination(integration: IntegrationRecord, config: dict[str,
                 connect_timeout=CONNECT_TIMEOUT_SECONDS,
                 options=f"-c statement_timeout={STATEMENT_TIMEOUT_MILLISECONDS}",
                 autocommit=True,
+                cursor_factory=UserServerCursor,
                 **host_kwargs,
             ) as connection:
                 with _query_deadline(connection, CONNECT_TIMEOUT_SECONDS), connection.cursor() as cursor:

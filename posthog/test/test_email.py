@@ -677,6 +677,24 @@ class TestEmail(BaseTest):
         record = MessagingRecord.objects.get(campaign_key="smtp_routing")
         self.assertEqual(record.sent_at is not None, outcome == "sent")
 
+    @parameterized.expand([("tracked", True, {"opens": True, "clicks": True}), ("default", False, None)])
+    @patch("posthog.email.requests.post")
+    def test_rendered_email_asks_workflows_to_track_clicks_only_when_told(
+        self, _name: str, track_clicks: bool, expected_tracking: dict | None, mock_post: MagicMock
+    ) -> None:
+        mock_post.return_value = MagicMock(status_code=202, json=MagicMock(return_value={"message_id": "m1"}))
+        with self.settings(POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test", POSTHOG_HOST="https://us.posthog.com"):
+            message = EmailMessage(
+                campaign_key="tracked_routing",
+                subject="Subject",
+                template_name="passkey_removed",
+                track_clicks=track_clicks,
+            )
+            message.add_recipient("test@posthog.com")
+            message.send(send_async=False)
+
+        self.assertEqual(mock_post.call_args.kwargs["json"].get("tracking"), expected_tracking)
+
     @patch("posthog.email.requests.post")
     def test_a_workflows_failure_does_not_hold_back_the_rest_of_the_batch(self, mock_post: MagicMock) -> None:
         mock_post.side_effect = [

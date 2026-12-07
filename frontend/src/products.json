@@ -1,6 +1,13 @@
 {
     "products": [
         {
+            "path": "AI visibility",
+            "category": "Analytics",
+            "iconType": "ai_visibility",
+            "type": null,
+            "intents": ["web_analytics"]
+        },
+        {
             "path": "LLM analytics",
             "category": "AI engineering",
             "iconType": null,

@@ -28,6 +28,8 @@ from django.db.models import Exists, OuterRef, Q, QuerySet
 
 from posthoganalytics.client import Client
 
+from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted
+from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 from posthog.ph_client import get_client
 
@@ -93,7 +95,7 @@ class Command(BaseCommand):
             qs = qs.filter(id__gt=after_id)
         records = list(qs[:limit])
 
-        provider = HarmonicEnrichmentProvider()
+        provider = HarmonicEnrichmentProvider(priority=Priority.BATCH)
         # Never constructed in --dry-run: nothing is written, so nothing should touch the network.
         pha_client: Optional[Client] = None if dry_run else get_client()
 
@@ -101,6 +103,7 @@ class Command(BaseCommand):
             "processed": 0,
             "no_domain": 0,
             "fetch_failures": 0,
+            "shed": 0,
             "not_found": 0,
             "found_no_ownership_status": 0,
             "errors": 0,
@@ -143,6 +146,11 @@ class Command(BaseCommand):
 
         try:
             lookup = asyncio.run(provider.enrich_by_domain(domain))
+        except HarmonicEgressBudgetExhausted:
+            # Our own BATCH budget is spent and nothing reached Harmonic, so this is not an error
+            # to report. The org stays unbackfilled and the next run picks it up.
+            counts["shed"] += 1
+            return
         except Exception as e:
             capture_exception(e, {"organization_id": str(record.organization_id), "domain": domain})
             counts["fetch_failures"] += 1
@@ -206,7 +214,7 @@ class Command(BaseCommand):
         with_parent = counts["acquired_or_merged_with_parent"]
         with_parent_pct = (with_parent / acquired * 100) if acquired else 0.0
         return (
-            f"processed {processed}, fetch_failures {counts['fetch_failures']}, "
+            f"processed {processed}, fetch_failures {counts['fetch_failures']}, shed {counts['shed']}, "
             f"not_found {counts['not_found']}, no_domain {counts['no_domain']}, "
             f"found_no_ownership_status {counts['found_no_ownership_status']}, errors {counts['errors']}, "
             f"classified {classified} ({classified_pct:.1f}% of processed), "

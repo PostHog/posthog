@@ -1,3 +1,6 @@
+import { useValues } from 'kea'
+import { useMemo } from 'react'
+
 import { IconPlusSmall, IconTrash } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
@@ -6,8 +9,10 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { AndOrFilterSelect } from '~/queries/nodes/InsightViz/PropertyGroupFilters/AndOrFilterSelect'
 import { AnyPropertyFilter, FilterLogicalOperator } from '~/types'
 
+import { workflowLogic } from '../../workflowLogic'
 import { HogFlowAction } from '../types'
 import {
+    conditionTriggerEventNames,
     ConditionFilterGroup,
     ConditionFilterGroups,
     fromConditionFilterGroups,
@@ -34,6 +39,8 @@ export function HogFlowConditionFilters({
     setFilters,
 }: HogFlowConditionFiltersProps): JSX.Element {
     const filterGroupsEnabled = useFeatureFlag('WORKFLOWS_CONDITION_FILTER_GROUPS')
+    const { triggerAction } = useValues(workflowLogic)
+    const eventNames = useMemo(() => conditionTriggerEventNames(triggerAction?.config), [triggerAction?.config])
     const properties = filters?.properties as AnyPropertyFilter[] | ConditionFilterGroups | undefined
 
     // A condition saved with groups keeps the group editor when the flag is off, because the flat
@@ -43,6 +50,7 @@ export function HogFlowConditionFilters({
             <HogFlowPropertyFilters
                 filtersKey={filtersKey}
                 includeCohorts
+                eventNames={eventNames}
                 filters={filters as HogFlowAction['filters']}
                 setFilters={(next) => setFilters(next ?? {})}
             />
@@ -92,6 +100,7 @@ export function HogFlowConditionFilters({
                         <HogFlowPropertyFilters
                             filtersKey={`${filtersKey}-group-${index}`}
                             includeCohorts
+                            eventNames={eventNames}
                             filters={{ properties: group.values }}
                             setFilters={(groupFilters) =>
                                 setGroup(index, { ...group, values: groupFilters?.properties ?? [] })

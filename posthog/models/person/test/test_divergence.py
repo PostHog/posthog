@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 from django.utils.timezone import now
 
 import grpc
@@ -45,13 +45,10 @@ from posthog.models.person.divergence.repairs import _WritePacer, repair_persons
 from posthog.models.person.divergence.team_check import _team_check_modulus, check_team
 from posthog.models.person.sql import BULK_INSERT_PERSON_DISTINCT_ID2
 from posthog.models.person.test.divergence_fixtures import rpc_error
-from posthog.models.person.util import (
-    create_person as create_person_in_ch,
-    tombstone_persons_in_postgres,
-)
+from posthog.models.person.util import create_person as create_person_in_ch
 from posthog.models.signals import mute_selected_signals
 from posthog.personhog_client.fake_client import get_active_fake
-from posthog.test.persons import add_distinct_id, create_person
+from posthog.test.persons import add_distinct_id, create_person, tombstone_person
 
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.access_control.backend.property_access_control import PropertyAccessLevel
@@ -201,6 +198,13 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
         )
         return person_uuid, int(deleted), int(version)
 
+    def _raised_to(self, person: Person) -> list[int]:
+        return [
+            call.request.min_version
+            for call in get_active_fake().calls
+            if call.method == "raise_person_version" and call.request.person_id == person.pk
+        ]
+
     def _pg_version(self, person: Person) -> int:
         stored = get_active_fake().stored_person(self.team.pk, str(person.uuid))
         assert stored is not None
@@ -266,7 +270,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
         self._ch_person_row(hidden.uuid, 3)
         self._ch_person_row(hidden.uuid, 103, deleted=True)
         tombstoned = self._pg_person(version=3)
-        tombstone_persons_in_postgres(self.team.pk, [tombstoned.uuid])
+        tombstone_person(self.team.pk, tombstoned.uuid)
         self._ch_person_row(tombstoned.uuid, 103, deleted=True)
         self._ch_person_row(uuid4(), 103, deleted=True)
         current_tombstone = self._pg_person(version=3)
@@ -343,7 +347,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
         above = self._pg_person(version=6)
         self._ch_person_row(above.uuid, 5)
         tombstoned = self._pg_person(version=3)
-        tombstone_persons_in_postgres(self.team.pk, [tombstoned.uuid])
+        tombstone_person(self.team.pk, tombstoned.uuid)
         self._ch_person_row(tombstoned.uuid, 3)
         absent = uuid4()
         self._ch_person_row(absent, 3)
@@ -463,7 +467,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
             )
         ]
         assert (summary.persons, summary.undelivered) == (1, 0)
-        assert self._pg_version(person) == target_version
+        assert self._raised_to(person) == ([target_version] if target_version > pg_version else [])
         assert self._ch_person(person.uuid) == (0, target_version, PG_PROPERTIES)
         # Postgres has no last_seen_at for this person, and ingestion publishes that as null.
         assert self._ch_last_seen_at(person.uuid) is None
@@ -493,34 +497,16 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
         ]
         assert summary.applied is apply
         if apply:
-            assert (self._pg_version(person), self._pg_mapping_versions(person)) == (104, {"hidden-did": 101})
+            assert self._pg_mapping_versions(person) == {"hidden-did": 101}
             assert self._ch_person(person.uuid) == (0, 104, PG_PROPERTIES)
             assert self._ch_mapping("hidden-did") == (str(person.uuid), 0, 101)
         else:
-            get_active_fake().assert_not_called("raise_person_version_floors")
+            get_active_fake().assert_not_called("raise_person_version")
             get_active_fake().assert_not_called("write_distinct_ids")
             assert (self._pg_version(person), self._pg_mapping_versions(person)) == (3, {"hidden-did": 0})
             assert self._ch_person(person.uuid) == (1, 103, CH_PROPERTIES)
             assert self._ch_mapping("hidden-did") == (str(person.uuid), 1, 100)
 
-    @override_settings(PERSONHOG_WRITE_PATH="leader")
-    def test_raises_through_the_leader_and_publishes_the_person_it_wrote(self) -> None:
-        person = self._pg_person(version=3, distinct_ids={"hidden-did": 0})
-        self._ch_person_row(person.uuid, 103, deleted=True)
-        self._ch_mapping_row("hidden-did", person.uuid, 100, deleted=True)
-
-        _, actions = self._repair(person.uuid)
-
-        fake = get_active_fake()
-        fake.assert_not_called("raise_person_version_floors")
-        assert [c.request for c in fake.calls if c.method == "raise_person_version"] == [
-            person_pb2.RaisePersonVersionRequest(team_id=self.team.pk, person_id=person.pk, min_version=104)
-        ]
-        assert [a.outcome for a in actions] == ["repaired", "repaired"]
-        assert self._ch_person(person.uuid) == (0, 104, PG_PROPERTIES)
-        assert self._ch_mapping("hidden-did") == (str(person.uuid), 0, 101)
-
-    @override_settings(PERSONHOG_WRITE_PATH="leader")
     def test_skips_a_person_deleted_before_the_leader_raise(self) -> None:
         person = self._pg_person(version=3, distinct_ids={"hidden-did": 0})
         self._ch_person_row(person.uuid, 103, deleted=True)
@@ -531,7 +517,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
         def deleted_then_raise(
             request: person_pb2.RaisePersonVersionRequest, timeout: float | None = None
         ) -> person_pb2.RaisePersonVersionResponse:
-            tombstone_persons_in_postgres(self.team.pk, [person.uuid])
+            tombstone_person(self.team.pk, person.uuid)
             return raise_on_leader(request, timeout)
 
         with patch.object(fake, "raise_person_version", side_effect=deleted_then_raise):
@@ -540,7 +526,6 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
         assert [a.outcome for a in actions] == ["skipped_tombstoned", "skipped_tombstoned"]
         assert self._ch_person(person.uuid) == (1, 103, CH_PROPERTIES)
 
-    @override_settings(PERSONHOG_WRITE_PATH="leader")
     def test_skips_a_person_the_leader_refuses_as_too_large(self) -> None:
         person = self._pg_person(version=3, distinct_ids={"hidden-did": 0})
         self._ch_person_row(person.uuid, 103, deleted=True)
@@ -573,22 +558,22 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
 
         assert [c.args[0] for c in clock.sleep.call_args_list] == sleeps
 
-    def test_publishes_the_properties_postgres_holds_after_the_raise(self) -> None:
+    def test_publishes_the_properties_the_leader_wrote(self) -> None:
         person = self._divergent_person("hidden")
         fake = get_active_fake()
-        raise_floor = fake.raise_person_version_floors
+        raise_on_leader = fake.raise_person_version
         updated = {"email": "updated@example.com"}
 
         def ingestion_update_then_raise(
-            request: person_pb2.RaisePersonVersionFloorsRequest, timeout: float | None = None
-        ) -> person_pb2.RaisePersonVersionFloorsResponse:
+            request: person_pb2.RaisePersonVersionRequest, timeout: float | None = None
+        ) -> person_pb2.RaisePersonVersionResponse:
             stored = fake.stored_person(self.team.pk, str(person.uuid))
             assert stored is not None
             stored.properties = json.dumps(updated).encode()
             stored.version += 1
-            return raise_floor(request, timeout)
+            return raise_on_leader(request, timeout)
 
-        with patch.object(fake, "raise_person_version_floors", side_effect=ingestion_update_then_raise):
+        with patch.object(fake, "raise_person_version", side_effect=ingestion_update_then_raise):
             self._repair(person.uuid)
 
         assert self._ch_person(person.uuid) == (0, 104, updated)
@@ -610,38 +595,26 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
             ("replica_never_catches_up", None, "skipped_reread_lagging", [0.025, 0.05, 0.1, 0.15, 0.175]),
         ]
     )
-    def test_rereads_until_the_replica_shows_the_raise(
+    def test_rereads_until_the_replica_shows_the_version_to_publish(
         self, _name: str, caught_up_on_reread: int | None, outcome: RepairOutcome, sleeps: list[float]
     ) -> None:
-        person = self._divergent_person("hidden")
+        # Postgres is already above ClickHouse, so no raise returns the person and the repair re-reads it.
+        person = self._divergent_person("hidden_after_an_undelivered_publish")
         fake = get_active_fake()
         read = fake.get_persons_by_uuids
-        raised_to: list[int] = []
-        rereads = 0
-
-        def primary_only_raise(
-            request: person_pb2.RaisePersonVersionFloorsRequest, timeout: float | None = None
-        ) -> person_pb2.RaisePersonVersionFloorsResponse:
-            (floor,) = request.floors
-            raised_to.append(floor.min_version)
-            response = person_pb2.RaisePersonVersionFloorsResponse()
-            response.results.add(
-                person_uuid=floor.person_uuid, outcome=person_pb2.RAISE_OUTCOME_RAISED, version=floor.min_version
-            )
-            return response
+        reads = 0
 
         def lagging_replica(request: person_pb2.GetPersonsByUuidsRequest) -> person_pb2.PersonsResponse:
-            nonlocal rereads
-            if raised_to:
-                rereads += 1
-                if rereads == caught_up_on_reread:
-                    stored = fake.stored_person(self.team.pk, str(person.uuid))
-                    assert stored is not None
-                    stored.version = raised_to[0]
-            return read(request)
+            nonlocal reads
+            reads += 1
+            response = person_pb2.PersonsResponse()
+            response.CopyFrom(read(request))
+            rereads = reads - 1
+            if rereads and (caught_up_on_reread is None or rereads < caught_up_on_reread):
+                response.persons[0].version = 3
+            return response
 
         with (
-            patch.object(fake, "raise_person_version_floors", side_effect=primary_only_raise),
             patch.object(fake, "get_persons_by_uuids", side_effect=lagging_replica),
             patch("posthog.models.person.divergence.repairs._sleep") as sleep,
         ):
@@ -690,13 +663,13 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
         fake = get_active_fake()
 
         with (
-            patch.object(fake, "raise_person_version_floors", side_effect=failure) as raise_floor,
+            patch.object(fake, "raise_person_version", side_effect=failure) as raise_on_leader,
             patch("posthog.models.person.divergence.repairs._sleep") as sleep,
         ):
             with self.assertRaises(type(failure)):
                 self._repair(person.uuid)
 
-        assert raise_floor.call_count == attempts
+        assert raise_on_leader.call_count == attempts
         assert [c.args[0] for c in sleep.call_args_list] == sleeps
 
     def _failing_once(self, step: str, failure: Exception) -> Any:
@@ -712,18 +685,18 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
                 return query(*args, **kwargs)
 
             return patch("posthog.models.person.divergence.lookups.sync_execute", side_effect=ch_fails_once)
-        raise_floor = fake.raise_person_version_floors
+        raise_on_leader = fake.raise_person_version
         calls: list[bool] = []
 
         def raise_fails_once(
-            request: person_pb2.RaisePersonVersionFloorsRequest, timeout: float | None = None
-        ) -> person_pb2.RaisePersonVersionFloorsResponse:
+            request: person_pb2.RaisePersonVersionRequest, timeout: float | None = None
+        ) -> person_pb2.RaisePersonVersionResponse:
             if not calls:
                 calls.append(True)
                 raise failure
-            return raise_floor(request, timeout)
+            return raise_on_leader(request, timeout)
 
-        return patch.object(fake, "raise_person_version_floors", side_effect=raise_fails_once)
+        return patch.object(fake, "raise_person_version", side_effect=raise_fails_once)
 
     def _skipped_person(self, case: str) -> UUID:
         if case == "in_sync":
@@ -733,7 +706,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
             return person.uuid
         if case == "tombstoned_in_postgres":
             person = self._pg_person(version=3)
-            tombstone_persons_in_postgres(self.team.pk, [person.uuid])
+            tombstone_person(self.team.pk, person.uuid)
             self._ch_person_row(person.uuid, 103, deleted=True)
             return person.uuid
         if case == "stale_without_include_stale":
@@ -763,7 +736,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
         _, actions = self._repair(person_uuid)
 
         assert [a.outcome for a in actions] == outcomes
-        get_active_fake().assert_not_called("raise_person_version_floors")
+        get_active_fake().assert_not_called("raise_person_version")
         get_active_fake().assert_not_called("write_distinct_ids")
         assert self._ch_person(person_uuid) == before
 
@@ -785,7 +758,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
 
         assert [a.outcome for a in actions] == ["skipped_team_gone"]
         assert summary.person_outcomes == {"skipped_team_gone": 1}
-        get_active_fake().assert_not_called("raise_person_version_floors")
+        get_active_fake().assert_not_called("raise_person_version")
         get_active_fake().assert_not_called("get_persons_by_uuids")
 
     def test_skips_a_person_the_primary_tombstoned_while_the_replica_still_shows_it_live(self) -> None:
@@ -800,7 +773,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
         replica_ids = fake.get_distinct_ids_for_persons(
             person_pb2.GetDistinctIdsForPersonsRequest(team_id=self.team.pk, person_ids=[stored.id])
         )
-        tombstone_persons_in_postgres(self.team.pk, [person.uuid])
+        tombstone_person(self.team.pk, person.uuid)
 
         with (
             patch.object(fake, "get_persons_by_uuids", return_value=person_pb2.PersonsResponse(persons=[replica_view])),
@@ -860,7 +833,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
         ]
         floors = get_active_fake().assert_called("write_distinct_ids", times=1)
         assert [(w.distinct_id, w.min_version) for w in floors[0].request.writes] == [("divergent", target_version)]
-        get_active_fake().assert_not_called("raise_person_version_floors")
+        get_active_fake().assert_not_called("raise_person_version")
         assert self._pg_mapping_versions(person)["divergent"] == target_version
         assert self._ch_mapping("divergent") == (str(person.uuid), 0, target_version)
 
@@ -940,7 +913,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
             "properties": {"$set_once": CH_ONLY_PROPERTIES},
             "process_person_profile": True,
         }
-        get_active_fake().assert_not_called("raise_person_version_floors")
+        get_active_fake().assert_not_called("raise_person_version")
         get_active_fake().assert_not_called("write_distinct_ids")
         assert self._pg_version(person) == 5
         assert self._ch_person(person.uuid) == (0, 10, {**CH_PROPERTIES, **CH_ONLY_PROPERTIES})
@@ -951,7 +924,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
 
         assert (second.person_outcomes, second.mapping_outcomes) == ({"repaired": 1}, {"repaired": 1})
         capture.assert_not_called()
-        assert self._pg_version(person) == 11
+        assert self._raised_to(person) == [11]
         assert self._ch_person(person.uuid) == (0, 11, {**CH_ONLY_PROPERTIES, **PG_PROPERTIES})
         assert self._ch_mapping("target") == (str(person.uuid), 0, 101)
 
@@ -989,7 +962,7 @@ class TestPersonDivergence(ClickhouseTestMixin, BaseTest):
 
         assert (summary.person_outcomes, summary.mapping_outcomes) == ({person_outcome: 1}, {"skipped_stale": 1})
         assert capture.called == capture_called
-        get_active_fake().assert_not_called("raise_person_version_floors")
+        get_active_fake().assert_not_called("raise_person_version")
         get_active_fake().assert_not_called("write_distinct_ids")
         assert self._pg_version(person) == 5
         assert self._ch_person(person.uuid) == (0, 10, {**CH_PROPERTIES, **CH_ONLY_PROPERTIES})

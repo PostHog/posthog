@@ -16,6 +16,8 @@ from products.workflows.backend.tasks.ses_tenant_state import reconcile_ses_tena
 from products.workflows.backend.tasks.workflow_email_health import (
     capture_workflow_first_real_sends,
     notify_unusable_workflow_email_senders,
+    send_messaging_failure_digests,
+    sweep_failing_workflow_runs,
     sweep_workflow_email_deliverability,
 )
 
@@ -24,6 +26,7 @@ __all__ = [
     "check_ses_sender_health",
     "notify_unusable_workflow_email_senders",
     "resume_batch_jobs_waiting_for_realtime_cohort",
+    "send_messaging_failure_digests",
     "poll_ses_account_enforcement",
     "poll_ses_reputation_findings",
     "recheck_pending_email_senders",
@@ -32,6 +35,7 @@ __all__ = [
     "refresh_affected_hog_flows",
     "schedule_batch_run_settle",
     "settle_batch_run_outcome",
+    "sweep_failing_workflow_runs",
     "sweep_workflow_email_deliverability",
     "sync_sandbox_sender_tenant_state",
 ]
