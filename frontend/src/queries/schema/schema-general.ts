@@ -1661,6 +1661,8 @@ export interface ChartSettings {
     colorBarsByCategory?: boolean
     showMovingAverage?: boolean
     movingAverageIntervals?: number
+    /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+    showLastPointAsIncomplete?: boolean
     seriesBreakdownColumn?: string | null
     showXAxisTicks?: boolean
     showXAxisBorder?: boolean
