@@ -248,6 +248,13 @@
         background-color: var(--fill-selected);
     }
 
+    /* The trigger has no border, so the ring color goes on an inset edge, with Button's halo outside it. */
+    .quill-menubar__trigger:focus-visible {
+        box-shadow:
+            inset 0 0 0 1px var(--ring),
+            0 0 0 2px color-mix(in oklab, var(--ring) 30%, transparent);
+    }
+
     @media (prefers-reduced-motion: reduce) {
         .quill-menu__content,
         .quill-menu__content[data-starting-style],

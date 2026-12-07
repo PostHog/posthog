@@ -113,7 +113,8 @@ export function EditableText({
                 data-attr={dataAttr}
                 className={cn(
                     boxClasses,
-                    'cursor-text hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none',
+                    // The wrapper clips anything outside the box, so the focus ring is drawn on the border and inside it.
+                    'cursor-text hover:bg-fill-hover focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset focus-visible:outline-none',
                     disabledReason && 'cursor-not-allowed hover:bg-transparent',
                     !value && 'text-muted-foreground'
                 )}
