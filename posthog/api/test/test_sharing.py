@@ -3266,17 +3266,28 @@ class TestSharedPagesNeedAccessToTheirInsights(APIBaseTest):
         [
             ("dashboard", "restricted", True),
             ("subscribed_dashboard", "restricted", True),
+            # Restoring a dashboard brings back every tile it deleted with it.
+            ("restored_dashboard", "restricted", True),
             # The restricted insight is already live on the share, which keeps the rest of it editable.
             ("dashboard", "open", False),
             ("notebook", "restricted", True),
+            # Restoring a deleted insight puts it back on the link without another check.
+            ("notebook", "deleted_restricted", True),
             ("notebook", "open", False),
         ]
     )
     def test_shared_page_save_cannot_add_an_insight_the_editor_cannot_view(self, kind: str, added: str, blocked: bool):
-        added_insight, other_insight = (
-            (self.restricted, self.open) if added == "restricted" else (self.open, self.restricted)
-        )
-        if kind in ("dashboard", "subscribed_dashboard"):
+        added_insight, other_insight = (self.open, self.restricted) if added == "open" else (self.restricted, self.open)
+        if added == "deleted_restricted":
+            self.restricted.deleted = True
+            self.restricted.save()
+        if kind == "restored_dashboard":
+            dashboard = Dashboard.objects.create(team=self.team, created_by=self.owner, deleted=True)
+            for insight in (other_insight, added_insight):
+                DashboardTile.objects.create(dashboard=dashboard, insight=insight, deleted=True)
+            SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+            response = self.client.patch(f"/api/projects/{self.team.id}/dashboards/{dashboard.id}", {"deleted": False})
+        elif kind in ("dashboard", "subscribed_dashboard"):
             dashboard = Dashboard.objects.create(team=self.team, created_by=self.owner)
             DashboardTile.objects.create(dashboard=dashboard, insight=other_insight)
             tile = DashboardTile.objects.create(dashboard=dashboard, insight=added_insight, deleted=True)

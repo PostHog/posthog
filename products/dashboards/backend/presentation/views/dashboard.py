@@ -73,6 +73,7 @@ from posthog.api.sharing_publish_gate import (
     check_can_add_insight_to_dashboard,
     dashboard_filter_leaves,
     dashboard_shared_or_subscribed,
+    insights_user_cannot_view,
     is_publicly_shared,
 )
 from posthog.api.streaming import sse_streaming_response
@@ -3069,15 +3070,22 @@ class DashboardSerializer(DashboardMetadataSerializer):
         exposure = dashboard_shared_or_subscribed(instance)
         if exposure is None:
             return
-        queries = [
-            query
-            for query in Insight.objects_including_soft_deleted.filter(
+        restored = list(
+            Insight.objects_including_soft_deleted.filter(
                 dashboard_tiles__dashboard_id=instance.id, dashboard_tiles__deleted=True
             )
             .distinct()
-            .values_list("query", flat=True)
-            if isinstance(query, dict)
-        ]
+            .values_list("id", "query")
+        )
+        if hidden_insights := insights_user_cannot_view(
+            user, instance.team, [insight_id for insight_id, _ in restored]
+        ):
+            hidden_names = ", ".join(f"`{short_id}`" for short_id in hidden_insights)
+            raise serializers.ValidationError(
+                f"Can't restore this dashboard: you don't have access to the insights {hidden_names}, "
+                f"and this dashboard is {exposure}."
+            )
+        queries = [query for _, query in restored if isinstance(query, dict)]
         if denied_resources := denied_query_resources(user, instance.team, queries):
             denied_names = ", ".join(f"`{name}`" for name in denied_resources)
             raise serializers.ValidationError(

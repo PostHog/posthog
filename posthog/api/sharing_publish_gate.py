@@ -203,18 +203,18 @@ def insights_hidden_in_share(user: User, team: Team, config: SharingConfiguratio
 
 
 def _insight_ids_shown_by(config: SharingConfiguration) -> list[int]:
-    """The insights the share's link shows. Unlike `get_connected_insight_ids`, this includes the
-    insights of a deleted dashboard or notebook, because restoring it puts them back on the link
-    without another check."""
+    """The insights the share's link shows. Unlike `get_connected_insight_ids`, this includes a
+    deleted dashboard or notebook and deleted insights, because restoring either puts them back on
+    the link without another check."""
     if config.dashboard is not None:
-        tile_insight_ids = config.dashboard.tiles.exclude(insight__deleted=True).values_list("insight_id", flat=True)
+        tile_insight_ids = config.dashboard.tiles.values_list("insight_id", flat=True)
         return [insight_id for insight_id in tile_insight_ids if insight_id is not None]
     if config.notebook is not None:
         short_ids = extract_referenced_insight_short_ids(config.notebook.content)
         if not short_ids:
             return []
         return list(
-            Insight.objects.filter(team_id=config.team_id, short_id__in=short_ids, deleted=False).values_list(
+            Insight.objects_including_soft_deleted.filter(team_id=config.team_id, short_id__in=short_ids).values_list(
                 "id", flat=True
             )
         )
@@ -275,9 +275,9 @@ def _queries_exposed_by(config: SharingConfiguration) -> list[dict[str, Any]]:
         queries.extend(
             q
             # A dashboard tile can show an insight of a sibling environment, and the share runs its query too.
-            for q in Insight.objects.filter(team__project_id=config.team.project_id, id__in=insight_ids).values_list(
-                "query", flat=True
-            )
+            for q in Insight.objects_including_soft_deleted.filter(
+                team__project_id=config.team.project_id, id__in=insight_ids
+            ).values_list("query", flat=True)
             if isinstance(q, dict)
         )
     if config.notebook:
@@ -331,8 +331,9 @@ def denied_resources_in_notebook_edit(user: User, notebook: Any, new_content: di
     )
     added_insight_ids: list[int] = []
     if added_short_ids:
-        for insight_id, q in Insight.objects.filter(
-            team_id=notebook.team_id, short_id__in=added_short_ids, deleted=False
+        # Deleted insights too, because restoring one puts it back on the link without another check.
+        for insight_id, q in Insight.objects_including_soft_deleted.filter(
+            team_id=notebook.team_id, short_id__in=added_short_ids
         ).values_list("id", "query"):
             added_insight_ids.append(insight_id)
             if isinstance(q, dict):
