@@ -164,6 +164,14 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
         ),
         ("pattern_with_a_large_program", '{{ match "' + "(.*)" * 60 + '" "a" }}'),
         (
+            "print_that_repeats_a_long_argument",
+            '{{ with printf "' + "%1000s" * 60 + '"' + ' "€"' * 60 + " }}{{ print" + " ." * 600 + " }}{{ end }}",
+        ),
+        (
+            "printf_with_many_extra_arguments",
+            '{{ with printf "' + "%1000s" * 60 + '"' + ' "€"' * 60 + ' }}{{ printf ""' + " ." * 600 + " }}{{ end }}",
+        ),
+        (
             "printf_that_repeats_a_long_argument",
             '{{ printf "' + "%[1]x" * 600 + '" (printf "' + "%1000s" * 60 + '"' + ' ""' * 60 + ") }}",
         ),

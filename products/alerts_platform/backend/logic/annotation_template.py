@@ -630,6 +630,8 @@ class _Budget:
         return text
 
     def scan(self, length: int, regex: re2._Regexp) -> None:
+        if length < 0:
+            raise TemplateError("A template's pattern matched past the end of its text.")
         # A search can read to the end of its text before it settles on a match, so each one is charged that much.
         self.scan_remaining -= length * regex.programsize
         if self.scan_remaining < 0:
@@ -802,13 +804,13 @@ def _sprint_one(value: Value) -> str:
     return "<nil>"
 
 
-def _sprint(values: Sequence[Value]) -> str:
+def _sprint(values: Sequence[Value], budget: _Budget) -> str:
     # fmt.Sprint puts a space between two operands only when neither is a string.
     parts: list[str] = []
     for index, value in enumerate(values):
         if index > 0 and not isinstance(value, str) and not isinstance(values[index - 1], str):
-            parts.append(" ")
-        parts.append(_sprint_one(value))
+            parts.append(budget.spend(" "))
+        parts.append(budget.spend(_sprint_one(value)))
     return "".join(parts)
 
 
@@ -948,8 +950,10 @@ def sprintf(template: str, arguments: Sequence[Value], budget: _Budget) -> str:
     else:
         parts.append(budget.spend(template[position:]))
     if not reordered and argument_number < len(arguments):
-        extra = ", ".join(f"{_go_type(value)}={_sprint_one(value)}" for value in arguments[argument_number:])
-        parts.append(budget.spend(f"%!(EXTRA {extra})"))
+        parts.append(budget.spend("%!(EXTRA "))
+        for index, value in enumerate(arguments[argument_number:]):
+            parts.append(budget.spend(f"{', ' if index else ''}{_go_type(value)}={_sprint_one(value)}"))
+        parts.append(budget.spend(")"))
     return "".join(parts)
 
 
@@ -1182,12 +1186,19 @@ def _pattern_options() -> re2.Options:
 _PATTERN_OPTIONS: Final = _pattern_options()
 
 
+# A `\C` after an even run of backslashes, so `\\C` (an escaped backslash, then C) is allowed.
+_BYTE_ESCAPE: Final = re2.compile(r"(?:^|[^\\])(?:\\\\)*\\C")
+
+
 @functools.lru_cache(maxsize=64)
 def compile_pattern(pattern: str) -> re2._Regexp:
     try:
         regex = re2.compile(pattern, _PATTERN_OPTIONS)
     except re2.error:
         raise TemplateError(f"{pattern!r} is not a valid regular expression.") from None
+    if _BYTE_ESCAPE.search(pattern):
+        # RE2's `\C` matches one byte of a character, which splits it. Go refuses it too.
+        raise TemplateError(f"{pattern!r} is not a valid regular expression. `\\C` is not supported.")
     if regex.programsize > _MAX_PATTERN_PROGRAM:
         raise TemplateError(f"{pattern!r} is too complex. Use a shorter regular expression.")
     return regex
@@ -1263,7 +1274,7 @@ def _printf(arguments: list[Value], budget: _Budget) -> Value:
 
 
 def _print(arguments: list[Value], budget: _Budget) -> Value:
-    return budget.spend(_sprint(arguments))
+    return _sprint(arguments, budget)
 
 
 def _length(arguments: list[Value], budget: _Budget) -> Value:
