@@ -29,8 +29,3 @@ def clickhouse_slugify_sql(column_expr: str) -> str:
 def slug_list(tags: Iterable[Any]) -> list[str]:
     """`tags` as slugs, order kept and duplicates, blanks and non-strings dropped."""
     return list(dict.fromkeys(slug for tag in tags if isinstance(tag, str) and (slug := slugify_tag(tag))))
-
-
-def postgres_slugify_sql(column_expr: str) -> str:
-    """Postgres expression applying `slugify_tag`'s normalization to a text column, built from the same patterns."""
-    return f"btrim(regexp_replace(lower({column_expr}), '{_SLUG_COLLAPSE_PATTERN}', '_', 'g'), '_')"

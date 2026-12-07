@@ -61,7 +61,7 @@ from products.replay_vision.backend.models.vision_alert import (
     VisionAlertMetric,
 )
 from products.replay_vision.backend.observation_formatting import describe_output, explanation_text, plain_snippet
-from products.replay_vision.backend.observation_selection import apply_observation_predicate
+from products.replay_vision.backend.observation_selection import apply_observation_predicate, fixed_tag_vocabulary
 from products.replay_vision.backend.prompt_questions import scanner_question
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.query_budget import bounded_queries
@@ -232,7 +232,7 @@ def _observation_window_qs(
         completed_at__gte=window_start,
         completed_at__lt=window_end,
     )
-    return apply_observation_predicate(queryset, selection)
+    return apply_observation_predicate(queryset, selection, fixed_tag_vocabulary([alert.scanner]))
 
 
 def _evaluate_single_alert(alert: VisionAlertConfiguration, now: datetime) -> _AlertEvaluation:

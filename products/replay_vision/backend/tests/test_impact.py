@@ -101,6 +101,8 @@ class TestComputeScannerImpact(_ImpactTestCase):
     def test_classifier_tags_compare_by_slug(self) -> None:
         # Fixed tags are stored as the person typed them, so a differently spelled tag names the same category.
         scanner = self._make_scanner(ScannerType.CLASSIFIER)
+        ReplayScanner.objects.filter(pk=scanner.pk).update(scanner_config={"prompt": "p", "tags": ["Checkout Flow"]})
+        scanner.refresh_from_db()
         self._make_observation(
             scanner, session_id="s1", distinct_id="u1", result={"model_output": {"tags": ["Checkout Flow"]}}
         )

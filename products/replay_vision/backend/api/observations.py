@@ -89,7 +89,7 @@ from products.replay_vision.backend.models.replay_scanner import (
 from products.replay_vision.backend.observation_formatting import summarize_observation
 from products.replay_vision.backend.observation_labels import RATED_EVENT, rate_observation
 from products.replay_vision.backend.observation_ranks import CATEGORY_CODES
-from products.replay_vision.backend.observation_selection import carries_any_tag_q
+from products.replay_vision.backend.observation_selection import carries_any_tag_q, fixed_tag_vocabulary
 from products.replay_vision.backend.observation_stats import compute_observation_stats
 from products.replay_vision.backend.prompt_questions import question_for_snapshot, valence_for_snapshot
 from products.replay_vision.backend.scanner_access import (
@@ -929,7 +929,11 @@ class ReplayObservationFilter(django_filters.FilterSet):
         tags = [t for t in (t.strip() for t in value.split(",")) if t]
         if not tags:
             return queryset
-        return queryset.filter(carries_any_tag_q(tags))
+        # The queryset can span scanners, so the vocabulary is every fixed tag those scanners list.
+        scanners = ReplayScanner.all_origins.filter(id__in=queryset.values("scanner_id")).only(
+            "scanner_type", "scanner_config"
+        )
+        return queryset.filter(carries_any_tag_q(tags, fixed_tag_vocabulary(scanners)))
 
     def _filter_theme(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
