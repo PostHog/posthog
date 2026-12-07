@@ -337,7 +337,9 @@ fn is_bun_executable(path: &Path) -> bool {
         return false;
     }
     let mut contents = magic.to_vec();
-    file.read_to_end(&mut contents).is_ok() && native::is_compiled_bun_program(&contents)
+    // symbolic can panic on a malformed binary, so the check runs under the guard native uploads use.
+    file.read_to_end(&mut contents).is_ok()
+        && crate::guard::guarded(|| Ok(native::is_compiled_bun_program(&contents))).unwrap_or(false)
 }
 
 // Discovery never listed this file, so it can be a FIFO or a device, whose open or read blocks, or
@@ -836,10 +838,16 @@ mod tests {
             native::test_support::bun_runtime_elf(),
         )
         .unwrap();
+        fs::write(folder.join("malformed"), malformed_bun_elf()).unwrap();
 
         for (case, place, expected) in [
             ("a compiled Bun program", Place::Copy("compiled"), true),
             ("an ordinary ELF binary", Place::Copy("runtime"), false),
+            (
+                "a binary whose Bun section is past its end",
+                Place::Copy("malformed"),
+                false,
+            ),
             ("a FIFO", Place::Fifo, false),
             ("a symlink to a FIFO", Place::Link("pipe"), false),
             (
@@ -864,6 +872,16 @@ mod tests {
             assert_eq!(probe(&build.join("app.map")), Some(expected), "{case}");
         }
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    // A compiled Bun program whose `.bun` section header points past the end of the file.
+    fn malformed_bun_elf() -> Vec<u8> {
+        let mut file = native::test_support::compiled_bun_elf();
+        let headers = u64::from_le_bytes(file[40..48].try_into().unwrap()) as usize;
+        let bun_offset = headers + 64 + 24;
+        let past_end = (file.len() as u64 + 4096).to_le_bytes();
+        file[bun_offset..bun_offset + 8].copy_from_slice(&past_end);
+        file
     }
 
     enum Place {

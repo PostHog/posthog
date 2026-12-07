@@ -3,6 +3,7 @@ import { relative, resolve } from 'node:path'
 
 import { defineCommand } from '@/core/command'
 import { EXIT_USAGE, HogError } from '@/core/errors'
+import { escapeControls } from '@/core/output'
 import { plural } from '@/core/text'
 import { bundleSources, removeOtherBundles } from '@/error-tracking/jvm'
 import { selectRoots } from '@/error-tracking/run'
@@ -77,7 +78,7 @@ export default defineCommand({
                 ? `Dry run: ${files} would be bundled as ${result.id}. No file was written`
                 : `Bundled ${files} as ${result.id}`,
             effects: [
-                ...(result.path === null ? [] : [`Wrote ${result.path}`]),
+                ...(result.path === null ? [] : [`Wrote ${escapeControls(result.path)}`]),
                 ...result.removed.map((path) => `Removed ${path}`),
             ],
         })

@@ -647,6 +647,26 @@ describe('hog error-tracking upload', () => {
         expect(readFileSync(join(folder, 'dist/index.js'), 'utf8')).toBe(BUN_CJS_BUNDLE)
     })
 
+    test('upload escapes control characters in the paths of the maps it deletes', async () => {
+        const bundle = 'dist/a\u001b[2J.js'
+        const folder = project({ [bundle]: `a();\n//# debugId=${DEBUG_ID}\n`, [`${bundle}.map`]: MAP })
+
+        const result = await runHog(['et', 'upload', 'dist', '--delete-after'], {
+            env: { ...TEST_CREDENTIALS, NO_COLOR: '1' },
+            stdoutIsTTY: true,
+            cwd: folder,
+            useDisk: true,
+            respond: (url) =>
+                url.endsWith('/bulk_check_upload')
+                    ? { status: 200, body: { chunk_ids_to_upload: [] } }
+                    : { status: 404, body: { detail: 'Not found.' } },
+        })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(result.stdout).toContain('Deleted dist/a\\x1b[2J.js.map')
+        expect(result.stdout).not.toContain('\u001b')
+    })
+
     test('warning lines escape the terminal control characters a file name can carry', () => {
         expect(
             warningLines({

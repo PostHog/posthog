@@ -235,8 +235,8 @@ export function renderUpload(out: Output, report: UploadReport, effects: readonl
         effects: [
             ...releaseLines(out, report.release),
             ...effects,
-            ...(report.meta === null ? [] : [`Wrote ${report.meta}`]),
-            ...report.deletedMaps.map((path) => `Deleted ${path}`),
+            ...(report.meta === null ? [] : [`Wrote ${escapeControls(report.meta)}`]),
+            ...report.deletedMaps.map((path) => `Deleted ${escapeControls(path)}`),
         ],
     })
     if (report.symbolSets.length > 0) {
