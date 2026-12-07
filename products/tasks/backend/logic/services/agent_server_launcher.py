@@ -21,12 +21,7 @@ from django.conf import settings
 from posthog.dataclasses import frozen
 
 from products.tasks.backend.constants import POSTHOG_EXEC_PERMISSION_REGEX, SANDBOX_AGENT_LAUNCH_UNSET_ENV_VARS
-from products.tasks.backend.exceptions import (
-    AgentStartupActionRequiredError,
-    ProcessTaskFatalError,
-    SandboxExecutionError,
-    SandboxTimeoutError,
-)
+from products.tasks.backend.exceptions import ProcessTaskFatalError, SandboxExecutionError, SandboxTimeoutError
 from products.tasks.backend.logic.services.agentsh import (
     AGENTSH_DAEMON_PORT,
     BASH_ENV_SCRIPT,
@@ -604,12 +599,11 @@ class AgentServerLaunchMixin(SandboxBase):
                 cause=RuntimeError("agent-server preflight could not make the required files executable"),
             )
         if result.exit_code == AGENT_SERVER_PREFLIGHT_CREDENTIAL_EXIT_CODE:
-            raise self._credential_unavailable_error(
-                result.stdout, context={"sandbox_id": self.id}
-            ) or AgentStartupActionRequiredError(
+            raise ProcessTaskFatalError(
                 CLAUDE_CREDENTIAL_UNAVAILABLE_MESSAGE,
                 {"sandbox_id": self.id},
                 RuntimeError("Claude token unavailable"),
+                capture=False,
             )
         if result.exit_code != 0:
             raise SandboxExecutionError(
@@ -903,10 +897,11 @@ class AgentServerLaunchMixin(SandboxBase):
         """
         marker = _credential_marker(*sources)
         if marker == CLAUDE_CREDENTIAL_UNAVAILABLE_MARKER:
-            return AgentStartupActionRequiredError(
+            return ProcessTaskFatalError(
                 CLAUDE_CREDENTIAL_UNAVAILABLE_MESSAGE,
                 context,
                 RuntimeError("Claude token unavailable"),
+                capture=False,
             )
         if marker == CODEX_CREDENTIAL_UNAVAILABLE_MARKER:
             return ProcessTaskFatalError(

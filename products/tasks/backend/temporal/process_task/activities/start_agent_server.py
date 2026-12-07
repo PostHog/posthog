@@ -37,6 +37,7 @@ from products.tasks.backend.exceptions import (
     SandboxExecutionError,
     SandboxMissingRepositoryError,
 )
+from products.tasks.backend.facade.contracts import AgentStartupFailure
 from products.tasks.backend.logic.services.agentsh import enforced_egress_domains
 from products.tasks.backend.logic.services.connection_token import (
     create_codex_subscription_run_token,
@@ -851,6 +852,13 @@ def _read_agent_boot_metrics(sandbox: SandboxBase, input: StartAgentServerInput)
     return session_init_ms, boot_phases_ms
 
 
+def _startup_failure_needs_user_action(ctx: TaskProcessingContext, failure: AgentStartupFailure) -> bool:
+    if failure.reason != "credential_unavailable":
+        return True
+    model_access = ctx.codex_model_access if failure.provider == "codex" else ctx.claude_model_access
+    return model_access == "own-subscription"
+
+
 def _record_agent_startup_failure(ctx: TaskProcessingContext, sandbox_id: str, error: Exception) -> None:
     if not isinstance(error, AgentServerStartupError) or error.run_id != ctx.run_id:
         return
@@ -863,11 +871,10 @@ def _record_agent_startup_failure(ctx: TaskProcessingContext, sandbox_id: str, e
                 if error.startup_failure.provider == "codex"
                 else CLAUDE_CREDENTIAL_UNAVAILABLE_MESSAGE
             )
-        raise AgentStartupActionRequiredError(
-            message,
-            {"run_id": ctx.run_id, "sandbox_id": sandbox_id},
-            error,
-        ) from error
+        context = {"run_id": ctx.run_id, "sandbox_id": sandbox_id}
+        if _startup_failure_needs_user_action(ctx, error.startup_failure):
+            raise AgentStartupActionRequiredError(message, context, error) from error
+        raise ProcessTaskFatalError(message, context, error, capture=False) from error
 
 
 @activity.defn

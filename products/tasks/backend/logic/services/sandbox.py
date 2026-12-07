@@ -1099,12 +1099,13 @@ def wait_for_health_check(
     if result.exit_code != 0:
         raise_startup_failure(result.stdout, sandbox_id)
     if "claude_credential_unavailable" in result.stdout:
-        from products.tasks.backend.exceptions import AgentStartupActionRequiredError
+        from products.tasks.backend.exceptions import ProcessTaskFatalError
 
-        raise AgentStartupActionRequiredError(
+        raise ProcessTaskFatalError(
             CLAUDE_CREDENTIAL_UNAVAILABLE_MESSAGE,
             {"sandbox_id": sandbox_id},
             RuntimeError("Claude token unavailable"),
+            capture=False,
         )
     if "codex_credential_unavailable" in result.stdout:
         from products.tasks.backend.exceptions import ProcessTaskFatalError
