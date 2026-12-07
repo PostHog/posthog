@@ -8,7 +8,7 @@ from django.utils import timezone
 
 import structlog
 
-from posthog.schema import ExperimentQuery, ExperimentQueryResponse, ProductKey
+from posthog.schema import CachedExperimentQueryResponse, ExperimentQuery, ExperimentQueryResponse, ProductKey
 
 from posthog.clickhouse.query_tagging import Feature, tags_context
 from posthog.dataclasses import frozen
@@ -63,11 +63,11 @@ def read_ab_test(team: Team, experiment_id: int) -> ABTestRead:
     if experiment is None or not experiment.metrics:
         raise ValueError(f"Experiment {experiment_id} has no metrics to judge")
 
-    def run(metric: dict[str, Any]) -> ExperimentQueryResponse:
+    def run(metric: dict[str, Any]) -> ExperimentQueryResponse | CachedExperimentQueryResponse:
         response = ExperimentQueryRunner(
             query=ExperimentQuery(experiment_id=experiment_id, metric=metric), team=team
         ).run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
-        assert isinstance(response, ExperimentQueryResponse)
+        assert isinstance(response, ExperimentQueryResponse | CachedExperimentQueryResponse)
         return response
 
     with tags_context(product=ProductKey.WORKFLOWS, feature=Feature.AB_TEST_AUTOSHIP, team_id=team.id):
