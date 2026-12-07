@@ -42,10 +42,16 @@ export const panelFiltersConfigShape = {
                         value: z.unknown(),
                     })
                 )
-                .max(MAX_FILTER_OVERRIDES)
                 // The range needs no time kind on the host, so it is checked here rather than by `savedOverrideFilters`.
                 .superRefine((values, context) => {
                     const times = values.flatMap((filter, index) => (filter.type === TIME_FILTER_TYPE ? [index] : []))
+                    // The range is not counted, so a board saved with a full list and a legacy range still loads.
+                    if (values.length - times.length > MAX_FILTER_OVERRIDES) {
+                        context.addIssue({
+                            code: 'custom',
+                            message: `A panel takes at most ${MAX_FILTER_OVERRIDES} filters.`,
+                        })
+                    }
                     if (times.length > 1) {
                         context.addIssue({ code: 'custom', message: 'A panel takes one time range.', path: [times[1]] })
                     }

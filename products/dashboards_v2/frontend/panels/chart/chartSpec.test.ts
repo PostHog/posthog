@@ -14,4 +14,15 @@ describe('chartSpec', () => {
             filterOverrides: { values: [{ type: 'time', config: {}, value: range }] },
         })
     })
+
+    it('rejects a legacy range next to malformed overrides instead of throwing', () => {
+        const result = chartSpec([lineSpec]).configSchema.safeParse({
+            query,
+            viz: { type: 'line' },
+            time: range,
+            filterOverrides: { values: {} },
+        })
+
+        expect(result.success).toBe(false)
+    })
 })
