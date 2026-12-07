@@ -544,8 +544,13 @@ class BasePrinter(Visitor[str]):
         if not predicates or node_type is None:
             return []
 
-        # Predicates name the table's own columns, not the names a query gives them.
-        scope = ast.SelectQueryType(tables={"t": table_filter_type(node_type)})
+        # A predicate names the table's own columns. `FROM t AS x(a, b)` lets the query give any column any name,
+        # so a predicate resolved against those names can filter the wrong column and let rows through. Resolve it
+        # against the original columns under the same alias, as the team guard does.
+        if isinstance(node_type, ast.ColumnAliasedTableType):
+            node_type = ast.TableAliasType(alias=node_type.alias, table_type=node_type.table_type)
+
+        scope = ast.SelectQueryType(tables={"t": node_type})
         return [resolve_types(clone_expr(pred), self.context, self.DIALECT_NAME, [scope]) for pred in predicates]
 
     def _ensure_access_control_where_clause(
