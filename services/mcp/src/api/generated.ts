@@ -66253,6 +66253,7 @@ export namespace Schemas {
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
+      SearchSettings: 'search_settings',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -67115,6 +67116,14 @@ export namespace Schemas {
       Connect: 'connect',
     } as const;
 
+    export type MetricsStatGoodDirection = typeof MetricsStatGoodDirection[keyof typeof MetricsStatGoodDirection];
+
+
+    export const MetricsStatGoodDirection = {
+      Up: 'up',
+      Down: 'down',
+    } as const;
+
     export type MetricsStatSummary = typeof MetricsStatSummary[keyof typeof MetricsStatSummary];
 
 
@@ -67171,6 +67180,8 @@ export namespace Schemas {
       nullMode?: MetricsNullMode | null;
       /** How scalar panels and legend calcs collapse a series to one number. */
       reduce?: MetricsReducer | null;
+      /** `stat` display only: which direction of change counts as good, which sets the change pill's color. */
+      statGoodDirection?: MetricsStatGoodDirection | null;
       /** `stat` display only: whether a graph of the series shows under the value. */
       statSparkline?: boolean | null;
       /** `stat` display only: which summary the headline value shows. */
@@ -70481,6 +70492,11 @@ export namespace Schemas {
       title: string;
       /** Project-specific evidence for this suggestion, in prose. */
       why_here: string;
+      /**
+         * One plain sentence saying what the scout would do. Blank on batches stored before the field existed, so a client falls back to `description`, then to the first sentence of `why_here`.
+         * @maxLength 200
+         */
+      goal?: string;
       /** Custom only: the one-line description the scout would be created with. */
       description: string;
       /** Custom only: the complete skill body the scout would be created with. */
@@ -116789,6 +116805,7 @@ export namespace Schemas {
      * * `striking_distance` - Striking Distance
      * * `keyword_tracking` - Keyword Tracking
      * * `conversion_mismatch` - Conversion Mismatch
+     * * `search_settings` - Search Settings
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116806,6 +116823,7 @@ export namespace Schemas {
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
+      SearchSettings: 'search_settings',
     } as const;
 
     /**
@@ -116832,7 +116850,8 @@ export namespace Schemas {
        * * `spend_without_conversions` - Spend Without Conversions
        * * `striking_distance` - Striking Distance
        * * `keyword_tracking` - Keyword Tracking
-       * * `conversion_mismatch` - Conversion Mismatch */
+       * * `conversion_mismatch` - Conversion Mismatch
+       * * `search_settings` - Search Settings */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
