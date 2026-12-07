@@ -112,6 +112,7 @@ export function LemonSegmentedButton<T extends React.Key>({
                         >
                             <LemonButton
                                 type={option.value === value ? 'primary' : 'secondary'}
+                                aria-pressed={option.value === value}
                                 size={size}
                                 fullWidth
                                 disabledReason={optionDisabledReason}

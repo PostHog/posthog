@@ -24,7 +24,15 @@ import { clustersLogic } from './clustersLogic'
 import { ClustersView } from './ClustersView'
 
 describe('ClustersView', () => {
-    it('keeps the switch available to turn clustering off and back on', async () => {
+    const originalPointerEvent = window.PointerEvent
+    beforeAll(() => {
+        window.PointerEvent ??= MouseEvent as typeof PointerEvent
+    })
+    afterAll(() => {
+        window.PointerEvent = originalPointerEvent
+    })
+
+    it.each([false, true])('turns Patterns off and back on (Quill: %s)', async (railEnabled) => {
         const config = { enabled: true, event_filters: [], created_at: '', updated_at: '' }
         useMocks({
             get: {
@@ -50,25 +58,31 @@ describe('ClustersView', () => {
         try {
             await expectLogic(logic).toFinishAllListeners()
             render(<ClustersView />)
+            act(() =>
+                featureFlagLogic.actions.setFeatureFlags(railEnabled ? [FEATURE_FLAGS.TODAY_RAIL_NAV] : [], {
+                    [FEATURE_FLAGS.TODAY_RAIL_NAV]: railEnabled,
+                })
+            )
             expect(screen.getByRole('group', { name: 'Pattern configurations' })).toBeVisible()
             expect(screen.queryByText('Evaluations')).not.toBeInTheDocument()
-            const toggle = await screen.findByLabelText('Patterns enabled')
+            const toggle = await screen.findByRole('switch', { name: 'Patterns enabled' })
             expect(toggle).toBeEnabled()
-            fireEvent.click(toggle)
+            await userEvent.click(toggle)
             await waitFor(() => expect(config.enabled).toBe(false))
             expect(
                 await screen.findByText('Patterns is off. Enable it to include this project in scheduled runs.')
             ).toBeVisible()
-            const disabledToggle = screen.getByLabelText('Patterns disabled')
+            const disabledToggle = screen.getByRole('switch', { name: 'Patterns disabled' })
             expect(disabledToggle).not.toBeChecked()
             expect(
                 screen.getByText('No pattern runs yet. Enable Patterns to start finding patterns in your data.')
             ).toBeVisible()
             expect(screen.queryByText(/after the first automatic run/)).not.toBeInTheDocument()
-            fireEvent.click(disabledToggle)
+            await userEvent.click(disabledToggle)
             await waitFor(() => expect(config.enabled).toBe(true))
-            expect(await screen.findByLabelText('Patterns enabled')).toBeChecked()
+            expect(await screen.findByRole('switch', { name: 'Patterns enabled' })).toBeChecked()
         } finally {
+            act(() => featureFlagLogic.actions.setFeatureFlags([], {}))
             cleanup()
             logic.unmount()
             query.mockRestore()
@@ -311,6 +325,9 @@ describe('cluster setup and jobs', () => {
         router.actions.push(`/ai-observability/clusters/${runId}`)
         render(<ClustersView />)
         await screen.findByText('Cluster 0')
+        expect(
+            within(screen.getByRole('region', { name: 'Patterns table' })).getByLabelText('Run summary')
+        ).toHaveTextContent('4 traces analyzed')
         if (filtered) {
             await act(async () => {
                 await expectLogic(clustersLogic, () =>

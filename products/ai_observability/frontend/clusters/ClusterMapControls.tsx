@@ -1,8 +1,59 @@
-import type { CSSProperties } from 'react'
+import { LemonSegmentedButton } from '@posthog/lemon-ui'
+import { ToggleGroup, ToggleGroupItem } from '@posthog/quill'
 
-import { LemonButton } from '@posthog/lemon-ui'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import type { ClusterMapHighlight, ClusterMapSize } from './clusterMapSeries'
+
+function MapControl<T extends string>({
+    label,
+    value,
+    options,
+    onChange,
+    dataAttr,
+}: {
+    label: string
+    value: T
+    options: { value: T; label: string }[]
+    onChange: (value: T) => void
+    dataAttr: string
+}): JSX.Element {
+    const quillSurface = useQuillSurface()
+    return (
+        <div className="flex items-center gap-1.5">
+            <span className="text-xs text-muted">{label}</span>
+            {quillSurface ? (
+                <ToggleGroup
+                    size="sm"
+                    variant="outline"
+                    aria-label={label}
+                    value={[value]}
+                    onValueChange={(selected) => {
+                        const option = options.find((item) => item.value === selected[0])
+                        if (option) {
+                            onChange(option.value)
+                        }
+                    }}
+                >
+                    {options.map((option) => (
+                        <ToggleGroupItem key={option.value} value={option.value} data-attr={dataAttr}>
+                            {option.label}
+                        </ToggleGroupItem>
+                    ))}
+                </ToggleGroup>
+            ) : (
+                <div role="group" aria-label={label}>
+                    <LemonSegmentedButton
+                        size="xxsmall"
+                        value={value}
+                        onChange={onChange}
+                        options={options.map((option) => ({ ...option, 'data-attr': dataAttr }))}
+                    />
+                </div>
+            )}
+        </div>
+    )
+}
 
 export function ClusterMapControls({
     highlight,
@@ -15,46 +66,29 @@ export function ClusterMapControls({
     onHighlightChange: (value: ClusterMapHighlight) => void
     onSizeChange: (value: ClusterMapSize) => void
 }): JSX.Element {
-    const pillStyle = { '--lemon-button-radius': '9999px' } as CSSProperties
-
     return (
-        <div className="flex items-center justify-between flex-wrap gap-x-4 gap-y-2 mb-3">
-            <div className="flex items-center gap-1" role="group" aria-label="Highlight">
-                <span className="text-xs text-muted mr-1">Highlight</span>
-                {(['cluster', 'errors'] as const).map((value) => (
-                    <LemonButton
-                        key={value}
-                        size="xsmall"
-                        type={highlight === value ? 'primary' : 'secondary'}
-                        active={highlight === value}
-                        className="[--lemon-button-bg-color-active:var(--color-accent-highlight-primary)]"
-                        aria-pressed={highlight === value}
-                        style={pillStyle}
-                        onClick={() => onHighlightChange(value)}
-                        data-attr="clusters-map-highlight"
-                    >
-                        {value === 'cluster' ? 'Pattern' : 'Errors'}
-                    </LemonButton>
-                ))}
-            </div>
-            <div className="flex items-center gap-1" role="group" aria-label="Size by">
-                <span className="text-xs text-muted mr-1">Size by</span>
-                {(['none', 'cost', 'latency'] as const).map((value) => (
-                    <LemonButton
-                        key={value}
-                        size="xsmall"
-                        type={sizeBy === value ? 'primary' : 'secondary'}
-                        active={sizeBy === value}
-                        className="[--lemon-button-bg-color-active:var(--color-accent-highlight-primary)]"
-                        aria-pressed={sizeBy === value}
-                        style={pillStyle}
-                        onClick={() => onSizeChange(value)}
-                        data-attr="clusters-map-size"
-                    >
-                        {value === 'none' ? 'None' : value === 'cost' ? 'Cost' : 'Latency'}
-                    </LemonButton>
-                ))}
-            </div>
+        <div className="flex items-center justify-between flex-wrap gap-x-3 gap-y-2 mb-3">
+            <MapControl
+                label="Highlight"
+                value={highlight}
+                onChange={onHighlightChange}
+                dataAttr="clusters-map-highlight"
+                options={[
+                    { value: 'cluster', label: 'Pattern' },
+                    { value: 'errors', label: 'Errors' },
+                ]}
+            />
+            <MapControl
+                label="Size by"
+                value={sizeBy}
+                onChange={onSizeChange}
+                dataAttr="clusters-map-size"
+                options={[
+                    { value: 'none', label: 'None' },
+                    { value: 'cost', label: 'Cost' },
+                    { value: 'latency', label: 'Latency' },
+                ]}
+            />
         </div>
     )
 }

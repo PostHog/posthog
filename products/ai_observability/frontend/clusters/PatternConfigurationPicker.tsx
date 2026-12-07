@@ -86,7 +86,7 @@ export function PatternConfigurationPicker(): JSX.Element {
                 ) : (
                     <LemonSelect
                         size="xsmall"
-                        type="tertiary"
+                        type="secondary"
                         value={effectiveRunId || undefined}
                         icon={<IconCalendar />}
                         aria-label={`Run date, ${date}`}
@@ -104,7 +104,7 @@ export function PatternConfigurationPicker(): JSX.Element {
                     >
                         {todayRailNav ? (
                             <Button
-                                variant="secondary"
+                                variant="outline"
                                 size="xs"
                                 aria-label={editLabel}
                                 tooltip={editLabel}
@@ -115,7 +115,7 @@ export function PatternConfigurationPicker(): JSX.Element {
                             </Button>
                         ) : (
                             <LemonButton
-                                type="tertiary"
+                                type="secondary"
                                 size="xsmall"
                                 icon={<IconPencil />}
                                 aria-label={editLabel}

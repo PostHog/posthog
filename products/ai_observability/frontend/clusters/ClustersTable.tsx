@@ -1,8 +1,10 @@
 import { useActions, useValues } from 'kea'
 
 import { LemonTable, LemonTag, Link, Tooltip } from '@posthog/lemon-ui'
+import { Badge } from '@posthog/quill'
 
 import { getSeriesColor } from 'lib/colors'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { urls } from 'scenes/urls'
 
 import { formatErrorRate, formatLLMCost, formatLLMLatency } from '../utils'
@@ -12,6 +14,7 @@ import { NOISE_CLUSTER_ID, OUTLIER_COLOR } from './constants'
 import type { Cluster } from './types'
 
 export function ClustersTable(): JSX.Element {
+    const quillSurface = useQuillSurface()
     const { filteredSortedClusters, currentRun, expandedClusterIds, clusterMetrics, clusteringLevel, effectiveRunId } =
         useValues(clustersLogic)
     const { toggleClusterExpanded, setHoveredClusterId } = useActions(clustersLogic)
@@ -19,6 +22,8 @@ export function ClustersTable(): JSX.Element {
         <div onMouseLeave={() => setHoveredClusterId(null)}>
             <LemonTable<Cluster>
                 size="small"
+                embedded
+                uppercaseHeader={false}
                 dataSource={filteredSortedClusters}
                 rowKey="cluster_id"
                 expandable={{
@@ -69,7 +74,7 @@ export function ClustersTable(): JSX.Element {
                         sorter: (a, b) => a.size - b.size,
                         render: (_, cluster) => (
                             <div className="tabular-nums">
-                                <div>{cluster.size.toLocaleString()}</div>
+                                <div className="font-medium">{cluster.size.toLocaleString()}</div>
                                 <div className="text-xs text-muted">
                                     {Math.round((100 * cluster.size) / (currentRun?.totalItemsAnalyzed || 1))}%
                                 </div>
@@ -107,16 +112,19 @@ export function ClustersTable(): JSX.Element {
                         render: (_, cluster) => {
                             const metrics = clusterMetrics[cluster.cluster_id]
                             const value = clusteringLevel === 'evaluation' ? metrics?.passRate : metrics?.errorRate
-                            return value != null ? (
-                                <LemonTag
-                                    type={clusteringLevel !== 'evaluation' && value > 0 ? 'danger' : 'muted'}
-                                    size="small"
-                                >
-                                    {formatErrorRate(value)}
-                                </LemonTag>
-                            ) : (
-                                '—'
-                            )
+                            if (value == null) {
+                                return '—'
+                            }
+                            if (clusteringLevel !== 'evaluation' && value > 0) {
+                                return quillSurface ? (
+                                    <Badge variant="destructive">{formatErrorRate(value)}</Badge>
+                                ) : (
+                                    <LemonTag type="danger" size="small">
+                                        {formatErrorRate(value)}
+                                    </LemonTag>
+                                )
+                            }
+                            return <span className="tabular-nums text-muted">{formatErrorRate(value)}</span>
                         },
                     },
                 ]}
