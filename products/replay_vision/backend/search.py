@@ -44,7 +44,7 @@ from products.replay_vision.backend.models.replay_observation import (
 from products.replay_vision.backend.observation_formatting import explanation_text, read_output
 from products.replay_vision.backend.scanner_access import accessible_observations
 from products.replay_vision.backend.search_rerank import RERANK_CANDIDATES, RerankCandidate, rerank
-from products.replay_vision.backend.tags import clickhouse_slugify_sql, slugify_tag
+from products.replay_vision.backend.tags import clickhouse_slugify_sql, slug_list
 
 logger = structlog.get_logger(__name__)
 
@@ -125,7 +125,7 @@ class ObservationSearchFilters:
         """Normalize caller-supplied values: tags slugified to match the stored side, verdicts lowercased so
         a casing slip doesn't silently match nothing. Both are order-preserving deduped. Date bounds parse
         like the observation list's, in the project's timezone."""
-        normalized_tags = list(dict.fromkeys(s for t in (tags or []) if (s := slugify_tag(t)))) or None
+        normalized_tags = slug_list(tags or []) or None
         normalized_verdict = list(dict.fromkeys(v.strip().lower() for v in (verdict or []) if v.strip())) or None
         return cls(
             verdict=normalized_verdict,
