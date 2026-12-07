@@ -431,6 +431,8 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   /** Pause/clear can race a goal continuation already queued by app-server. */
   private cancelNextGoalTurn = false;
   private goalRevision = 0;
+  private mcpRefreshes = 0;
+  private mcpRefreshing = false;
   /** Native goal ticks start outside prompt(), so TurnController does not own them. */
   private nativeGoalTurnId?: string;
   private steering = false;
@@ -632,6 +634,16 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   }
 
   private async refreshThreadMcpServers(servers: McpServer[]): Promise<void> {
+    this.mcpRefreshes++;
+    this.mcpRefreshing = true;
+    try {
+      await this.rebindThreadMcpServers(servers);
+    } finally {
+      this.mcpRefreshing = false;
+    }
+  }
+
+  private async rebindThreadMcpServers(servers: McpServer[]): Promise<void> {
     const cwd = this.workspaceDirectory;
     let localTools: ReturnType<typeof buildLocalToolsServer> = null;
     try {
@@ -1220,14 +1232,21 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     const parentId = this.threadId;
     const parentPath = this.threadPath;
     const parentFile = parentPath ? basename(parentPath) : "";
-    if (!parentId || !parentPath || !parentFile.includes(parentId)) {
+    if (
+      !parentId ||
+      !parentPath ||
+      !parentFile.includes(parentId) ||
+      this.mcpRefreshing
+    ) {
       return false;
     }
     const sessionId = this.sessionId ?? parentId;
+    const refreshes = this.mcpRefreshes;
     const owns = () =>
       this.reasoningFork === attempt &&
       this.threadId === parentId &&
-      (this.sessionId ?? parentId) === sessionId;
+      (this.sessionId ?? parentId) === sessionId &&
+      this.mcpRefreshes === refreshes;
     const copyId = randomUUID();
     const copyPath = join(
       dirname(parentPath),
