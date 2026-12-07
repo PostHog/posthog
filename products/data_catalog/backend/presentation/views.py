@@ -32,7 +32,7 @@ from posthog.api.utils import action
 from posthog.event_usage import get_request_analytics_properties
 from posthog.helpers.full_text_search import build_search_vector
 from posthog.models import Team, User
-from posthog.permissions import request_subject
+from posthog.permissions import request_subject, scopes_caller_lacks
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
     ClickHouseSustainedRateThrottle,
@@ -99,6 +99,12 @@ def _resolve_bulk_metrics(
         [by_name[name] for name in requested if name in by_name],
         [api.MetricBulkSkip(name=name, reason=api.BULK_SKIP_NOT_FOUND) for name in requested if name not in by_name],
     )
+
+
+def _token_scopes(request: Request) -> api.TokenScopes:
+    # The usage rows name the saved charts and dashboards that ran a query. A token needs their scopes to read them.
+    lacking = scopes_caller_lacks(request, ["insight:read", "dashboard:read"])
+    return api.TokenScopes(insights="insight:read" not in lacking, dashboards="dashboard:read" not in lacking)
 
 
 def _require_usage_enabled(request: Request, team: Team) -> None:
@@ -421,7 +427,7 @@ class MetricViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def usage(self, request: Request, **kwargs) -> Response:
         """How the metric was used in the latest usage scan: direct runs and agent re-derivations."""
         _require_usage_enabled(request, self.team)
-        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control)
+        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control, _token_scopes(request))
         usage = api.metric_usage(self.team_id, self.get_object().id, reader)
         if usage is None:
             raise NotFound(_NO_USAGE_SCAN)
@@ -669,7 +675,7 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     @action(detail=False, methods=["GET"], responses={200: UsageSnapshotSerializer, 404: _USAGE_404})
     def latest(self, request: Request, **kwargs) -> Response:
         """The newest finished usage scan, with its payload."""
-        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control)
+        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control, _token_scopes(request))
         snapshot = api.latest_usage_snapshot(self.team_id, reader)
         if snapshot is None:
             raise NotFound(_NO_USAGE_SCAN)
@@ -688,7 +694,7 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         """One page of the newest finished scan's Suggested list: proposals and measures that no metric covers,
         ranked, without the rows that the reader may not see."""
         query = request.validated_query_data
-        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control)
+        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control, _token_scopes(request))
         page = api.suggested_metrics_page(
             self.team_id, reader, limit=query["limit"], offset=query["offset"], search=query["search"]
         )
@@ -793,7 +799,8 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if not self._may_query(request):
             return Response(MetricSuggestionListSerializer({"enabled": True, "results": []}).data)
         suggestions = api.metric_suggestions_for_reader(
-            self.team_id, lambda: api.project_usage_reader(self.team, user, self.user_access_control)
+            self.team_id,
+            lambda: api.project_usage_reader(self.team, user, self.user_access_control, _token_scopes(request)),
         )
         return Response(MetricSuggestionListSerializer({"enabled": True, "results": suggestions}).data)
 

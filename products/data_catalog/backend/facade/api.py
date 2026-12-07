@@ -88,6 +88,7 @@ from .contracts import (
     MetricRead,
     MetricSummary,
     MetricUsage,
+    TokenScopes,
     UsageSnapshotDetail,
     UsageSnapshotSummary,
 )
@@ -170,6 +171,7 @@ __all__ = [
     "suggested_metrics_page",
     "update_metric",
     "upsert_metric",
+    "TokenScopes",
     "project_usage_reader",
     "usage_reader",
     "usage_snapshot_history",

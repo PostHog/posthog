@@ -25,6 +25,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.temporal.oauth import SIGNALS_APP_CLIENT_ID_DEV
 
 from products.access_control.backend.facade.testing import create_access_control
+from products.dashboards.backend.models.dashboard import Dashboard
 from products.data_catalog.backend.facade.contracts import AgentSource, ChartSource, ProposedMetric
 from products.data_catalog.backend.logic import metric_suggestions, usage_uncovered
 from products.data_catalog.backend.logic.agent_query_log import AgentRun
@@ -658,15 +659,56 @@ class TestMetricSuggestionAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("catalog_scope_only", ["data_catalog:read"], status.HTTP_403_FORBIDDEN),
-            ("catalog_and_query_scopes", ["data_catalog:read", "query:read"], status.HTTP_200_OK),
+            ("catalog_scope_only", [], status.HTTP_403_FORBIDDEN, None),
+            ("catalog_and_query_scopes", ["query:read"], status.HTTP_200_OK, {"paidRevenue": []}),
+            (
+                "an_insight_scope",
+                ["query:read", "insight:read"],
+                status.HTTP_200_OK,
+                {"paidRevenue": [("chart001", None)], "privateRevenue": []},
+            ),
+            (
+                "insight_and_dashboard_scopes",
+                ["query:read", "insight:read", "dashboard:read"],
+                status.HTTP_200_OK,
+                {"paidRevenue": [("chart001", "Board")], "privateRevenue": []},
+            ),
         ]
     )
-    def test_a_token_needs_the_query_scope_to_read_the_list(
-        self, _name: str, scopes: list[str], expected_status: int
+    def test_a_token_reads_the_list_and_its_charts_only_with_their_scopes(
+        self,
+        _name: str,
+        scopes: list[str],
+        expected_status: int,
+        expected: dict[str, list[tuple[str, str | None]]] | None,
     ) -> None:
+        insight = Insight.objects.create(team=self.team, short_id="chart001", name="Revenue chart")
+        dashboard = Dashboard.objects.create(team=self.team, name="Board")
+        chart = ChartSource(
+            insight_short_id="chart001",
+            insight_name="Revenue chart",
+            dashboard_id=dashboard.id,
+            dashboard_name="Board",
+            people=2,
+        )
+        listed = _proposal("paidRevenue", [chart])
+        private = _proposal("privateRevenue")
+        draft = ProposalDraft(name="d", description="d", definition="select count() from events", merge_key="d")
+        store_suggestions(
+            self.team.id,
+            dict.fromkeys(("digest-paidRevenue", "digest-privateRevenue"), draft),
+            [listed, private],
+            {
+                "digest-paidRevenue": StoredSample(sql="select count() from events", insight_ids=None),
+                "digest-privateRevenue": StoredSample(
+                    sql="select count() from events", insight_ids=frozenset({insight.id})
+                ),
+            },
+        )
         raw_key = generate_random_token_personal()
-        PersonalAPIKey.objects.create(label="k", user=self.user, secure_value=hash_key_value(raw_key), scopes=scopes)
+        PersonalAPIKey.objects.create(
+            label="k", user=self.user, secure_value=hash_key_value(raw_key), scopes=["data_catalog:read", *scopes]
+        )
         # Without the session, only the token can give access.
         self.client.logout()
 
@@ -674,6 +716,14 @@ class TestMetricSuggestionAPI(APIBaseTest):
             response = self.client.get(self.url, HTTP_AUTHORIZATION=f"Bearer {raw_key}")
 
         assert response.status_code == expected_status, response.content
+        if expected is not None:
+            assert {
+                item["proposal"]["name"]: [
+                    (listed_chart["insight_short_id"], listed_chart["dashboard_name"])
+                    for listed_chart in item["proposal"]["charts"]
+                ]
+                for item in response.json()["results"]
+            } == expected
 
     @parameterized.expand(
         [

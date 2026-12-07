@@ -346,7 +346,7 @@ def _proposal_readable(
 
 def _viewable_insights(measures: Iterable[MeasureSample], reader: UsageReader) -> frozenset[str]:
     short_ids = {short_id for measure in measures for short_id in measure.sample_insights or ()}
-    if not short_ids or reader.team is None or reader.user is None:
+    if not short_ids or not reader.insights_in_scope or reader.team is None or reader.user is None:
         return frozenset()
     return frozenset(viewable_insight_definitions(team=reader.team, user=reader.user, short_ids=short_ids))
 

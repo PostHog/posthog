@@ -36,6 +36,7 @@ from ..facade.contracts import (
     ProposedMetric,
     SectionFailure,
     TableSource,
+    TokenScopes,
     TopicCluster,
     TopicSessionCounts,
     UncoveredGroup,
@@ -108,9 +109,17 @@ class UsageReader:
     team: Team | None = None
     user: User | None = None
     user_access_control: UserAccessControl | None = None
+    # A token without the insight or the dashboard scope gets no chart, or no dashboard, even when its person may open it.
+    insights_in_scope: bool = True
+    dashboards_in_scope: bool = True
 
 
-def usage_reader(team: Team, user: User, user_access_control: UserAccessControl) -> UsageReader:
+_SESSION_SCOPES = TokenScopes()
+
+
+def usage_reader(
+    team: Team, user: User, user_access_control: UserAccessControl, scopes: TokenScopes = _SESSION_SCOPES
+) -> UsageReader:
     denied_tables = _denied_tables_and_views(team, user, user_access_control)
     return UsageReader(
         visible_metric_ids=frozenset(
@@ -122,15 +131,19 @@ def usage_reader(team: Team, user: User, user_access_control: UserAccessControl)
         team=team,
         user=user,
         user_access_control=user_access_control,
+        insights_in_scope=scopes.insights,
+        dashboards_in_scope=scopes.dashboards,
     )
 
 
-def project_usage_reader(team: Team, user: User, user_access_control: UserAccessControl) -> UsageReader:
+def project_usage_reader(
+    team: Team, user: User, user_access_control: UserAccessControl, scopes: TokenScopes = _SESSION_SCOPES
+) -> UsageReader:
     """A reader of rows that every environment of the project wrote together.
 
     A warehouse table belongs to one environment, so a table is denied when the reader may not read it in any of them.
     """
-    reader = usage_reader(team, user, user_access_control)
+    reader = usage_reader(team, user, user_access_control, scopes)
     denied = set(reader.denied_tables)
     project = Team.objects.get(id=resolve_effective_team_id(team.id))
     environments = list(Team.objects.filter(id__in=environment_team_ids(project)).exclude(id=team.id))
@@ -325,7 +338,7 @@ def shown_charts(rows: list[ShownCharts], reader: UsageReader) -> list[ShownChar
 
     The scan stores more charts than the tab shows, so a chart the reader may not open leaves its place to the next one.
     """
-    chart_lists = [row.charts for row in rows]
+    chart_lists = [row.charts if reader.insights_in_scope else [] for row in rows]
     if (
         reader.user_access_control is not None
         and reader.team is not None
@@ -333,6 +346,11 @@ def shown_charts(rows: list[ShownCharts], reader: UsageReader) -> list[ShownChar
         and any(chart_lists)
     ):
         chart_lists = _charts_the_reader_may_open(chart_lists, reader.team, reader.user, reader.user_access_control)
+    if not reader.dashboards_in_scope:
+        chart_lists = [
+            [dataclasses.replace(chart, dashboard_id=None, dashboard_name=None) for chart in charts]
+            for charts in chart_lists
+        ]
     return [
         ShownCharts(
             charts=charts[:MAX_CHART_SOURCES],

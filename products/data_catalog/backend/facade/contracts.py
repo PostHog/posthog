@@ -144,6 +144,14 @@ class UncoveredGroup:
 
 
 @dataclass(frozen=True)
+class TokenScopes:
+    """Whether the caller's token covers insights and dashboards. A session covers both."""
+
+    insights: bool = True
+    dashboards: bool = True
+
+
+@dataclass(frozen=True)
 class ChartSource:
     """A saved chart that ran a proposed metric's queries. People include anyone who only viewed it."""
 
