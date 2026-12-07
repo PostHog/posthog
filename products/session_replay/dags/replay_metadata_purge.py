@@ -22,7 +22,6 @@ from clickhouse_driver.client import Client
 
 from posthog.clickhouse.client.connection import NodeRole
 from posthog.clickhouse.cluster import ClickhouseCluster, LightweightDeleteMutationRunner, MutationWaiter
-from posthog.clickhouse.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
 from posthog.clickhouse.workload import Workload
 from posthog.cloud_utils import is_cloud
 from posthog.dags.apply_deleted_mask import _apply_deleted_mask_op, _find_deleted_mask_partitions_op
@@ -45,7 +44,8 @@ from posthog.dags.deletes import _mutation_reuse_floor
 from posthog.dataclasses import frozen
 from posthog.models.deletion_targets import DeletionTarget
 
-from products.session_replay.backend.facade.clickhouse import SESSION_REPLAY_EVENTS_DATA_TABLE
+from products.session_replay.backend.sql.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
+from products.session_replay.backend.sql.session_replay_event_sql import SESSION_REPLAY_EVENTS_DATA_TABLE
 
 SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE = "session_replay_events"
 

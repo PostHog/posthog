@@ -1,6 +1,6 @@
 """What other products ask of session replay's recordings and playlists, behind the facade."""
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Literal
 
@@ -11,7 +11,6 @@ from pydantic import JsonValue
 
 from posthog.schema import RecordingsQuery
 
-from posthog.helpers.session_recording_playlist_templates import DEFAULT_PLAYLIST_NAMES
 from posthog.models.team import Team
 from posthog.models.user import User
 
@@ -28,6 +27,7 @@ from products.session_replay.backend.models.session_recording_playlist import (
     SessionRecordingPlaylistViewed,
 )
 from products.session_replay.backend.models.session_recording_playlist_item import SessionRecordingPlaylistItem
+from products.session_replay.backend.playlist_templates import DEFAULT_PLAYLIST_NAMES, DEFAULT_PLAYLISTS
 
 
 def recording_viewer_access(team_id: int, session_ids: Collection[str], subject: Subject | None) -> dict[str, bool]:
@@ -55,8 +55,8 @@ async def list_recording_blocks(team_id: int, session_id: str) -> list[Recording
     return await list_blocks_async(SessionRecording(session_id=session_id, team_id=team_id))
 
 
-def create_default_playlists(team_id: int, playlists: Iterable[Mapping[str, object]]) -> None:
-    for playlist in playlists:
+def create_default_playlists(team_id: int) -> None:
+    for playlist in DEFAULT_PLAYLISTS:
         SessionRecordingPlaylist.objects.create(
             team_id=team_id,
             name=str(playlist["name"]),
@@ -211,3 +211,28 @@ def shared_recording_data(
             return None
         recording = found
     return SessionRecordingSerializer(recording, context=dict(serializer_context)).data
+
+
+def list_recordings_payload(*, team: Team, user: User | None, query: RecordingsQuery) -> dict[str, JsonValue]:
+    from products.session_replay.backend.api.session_recording_api import (  # noqa: PLC0415 -- the API module is heavy to import
+        run_recordings_list_query,
+    )
+
+    return run_recordings_list_query(query=query, user=user, team=team, allow_event_property_expansion=False)
+
+
+def mark_recordings_viewed(team: Team, user: User, session_ids: list[str]) -> int:
+    # ignore_conflicts skips the recordings the user already viewed, through the unique constraint.
+    created = SessionRecordingViewed.objects.bulk_create(
+        [
+            SessionRecordingViewed(team=team, user=user, session_id=session_id, bulk_viewed=True)
+            for session_id in session_ids
+        ],
+        ignore_conflicts=True,
+    )
+    return len(created)
+
+
+def unmark_recordings_viewed(team: Team, user: User, session_ids: list[str]) -> int:
+    deleted_count, _ = SessionRecordingViewed.objects.filter(team=team, user=user, session_id__in=session_ids).delete()
+    return deleted_count
