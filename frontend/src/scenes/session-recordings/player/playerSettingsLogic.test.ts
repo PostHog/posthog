@@ -1,7 +1,6 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
@@ -33,8 +32,8 @@ describe('playerSettingsLogic', () => {
     })
     describe('URL handling', () => {
         const home = urls.replay(ReplayTabs.Home)
-        const watchLayout = (): void =>
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.REPLAY_WATCH_LAYOUT]: 'compact' })
+        const classicLayout = (): void => logic.actions.setPreferClassicReplayLayout(true)
+        const flagsReceived = (): void => featureFlagLogic.actions.setFeatureFlags([], {})
         const openLink = (path: string, searchParams = {}, hashParams = {}): void => {
             logic.unmount()
             router.actions.push(path, searchParams, hashParams)
@@ -49,7 +48,7 @@ describe('playerSettingsLogic', () => {
             ['search', { inspectorSideBar: true }, {}],
             ['hash', {}, { inspectorSideBar: true }],
         ])('an old inspectorSideBar %s link opens Debug once', (_, searchParams, hashParams) => {
-            watchLayout()
+            flagsReceived()
             openLink(home, searchParams, hashParams)
             expect(logic.values.debugMode).toBe(true)
 
@@ -62,40 +61,45 @@ describe('playerSettingsLogic', () => {
         })
 
         it.each([
-            ['Debug under the watch layout', { [FEATURE_FLAGS.REPLAY_WATCH_LAYOUT]: 'compact' }, true, false],
-            ['the sidebar under the classic layout', {}, false, true],
-        ])('an old inspectorSideBar link waits for the flags, then opens %s', (_, flags, debug, sidebar) => {
+            ['Debug under the watch layout', false, true, false],
+            ['the sidebar under the classic layout', true, false, true],
+        ])('an old inspectorSideBar link waits for the flags, then opens %s', (_, classic, debug, sidebar) => {
             openLink(home, { inspectorSideBar: true })
+            if (classic) {
+                classicLayout()
+            }
             expect(logic.values.debugMode).toBe(false)
             expect(logic.values.sidebarOpen).toBe(false)
-            featureFlagLogic.actions.setFeatureFlags([], flags)
+            flagsReceived()
             expect(logic.values.debugMode).toBe(debug)
             expect(logic.values.sidebarOpen).toBe(sidebar)
         })
 
         it('an old inspectorSideBar link under the watch layout leaves the sidebar preference alone', () => {
-            watchLayout()
+            flagsReceived()
             openLink(home, { inspectorSideBar: true })
             expect(logic.values.debugMode).toBe(true)
             expect(logic.values.userPreferenceSidebarOpen).toBe(false)
         })
 
-        it('an old inspectorSideBar link leaves Debug off in the classic layout', () => {
-            featureFlagLogic.actions.setFeatureFlags([], {})
-            openLink(home, { inspectorSideBar: true })
+        it('an inspectorSideBar link leaves Debug off in the classic layout', () => {
+            flagsReceived()
+            openLink(home)
+            classicLayout()
+            router.actions.push(home, { inspectorSideBar: true })
             expect(logic.values.sidebarOpen).toBe(true)
             expect(logic.values.debugMode).toBe(false)
         })
 
         it('an old inspectorSideBar link to another page leaves Debug off', () => {
-            watchLayout()
+            flagsReceived()
             openLink(urls.replaySingle('1'), { inspectorSideBar: true })
             expect(logic.values.sidebarOpen).toBe(true)
             expect(logic.values.debugMode).toBe(false)
         })
 
         it('opening the classic sidebar leaves Debug off', () => {
-            watchLayout()
+            flagsReceived()
             openLink(home)
             logic.actions.setSidebarOpen(true)
             expect(router.values.searchParams.inspectorSideBar).toBe(true)
@@ -103,10 +107,11 @@ describe('playerSettingsLogic', () => {
         })
 
         it('the classic sidebar param carried onto the next recording leaves Debug off', () => {
-            featureFlagLogic.actions.setFeatureFlags([], {})
+            flagsReceived()
             openLink(home)
+            classicLayout()
             logic.actions.setSidebarOpen(true)
-            watchLayout()
+            logic.actions.setPreferClassicReplayLayout(false)
             router.actions.push(home, { ...router.values.searchParams, sessionRecordingId: '2' })
             expect(logic.values.debugMode).toBe(false)
         })
@@ -130,7 +135,6 @@ describe('playerSettingsLogic', () => {
         type Logic = ReturnType<typeof playerSettingsLogic.build>
         beforeEach(() => {
             featureFlagLogic.mount()
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.REPLAY_WATCH_LAYOUT]: 'compact' })
         })
 
         it.each<[string, ((l: Logic) => void)[], boolean]>([
@@ -148,7 +152,7 @@ describe('playerSettingsLogic', () => {
         })
 
         it('stays hidden in the classic layout', () => {
-            featureFlagLogic.actions.setFeatureFlags([], {})
+            logic.actions.setPreferClassicReplayLayout(true)
             logic.actions.dismissDebugHint()
             expect(logic.values.overviewHintShown).toBe(false)
         })

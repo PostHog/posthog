@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -38,10 +39,18 @@ func GetInstallSteps() []InstallStep {
 	// report the commit it started from.
 	var previous Commits
 	var telemetryCfg InstallConfig
+	var telemetryOptedOut bool
 	return []InstallStep{
 		{
 			Name: "Send telemetry",
 			Run: func(cfg InstallConfig) InstallResult {
+				for _, key := range []string{"COMPOSE_PROJECT_NAME", "COMPOSE_FILE"} {
+					_ = os.Unsetenv(key)
+				}
+				telemetryOptedOut = installerTelemetryOptedOut()
+				if telemetryOptedOut {
+					return InstallResult{}
+				}
 				telemetryCfg = telemetryConfig(cfg)
 				if telemetryCfg.IsUpgrade {
 					previous = ReadCommits()
@@ -226,6 +235,9 @@ func GetInstallSteps() []InstallStep {
 		{
 			Name: "Send completion telemetry",
 			Run: func(cfg InstallConfig) InstallResult {
+				if telemetryOptedOut || installerTelemetryOptedOut() {
+					return InstallResult{}
+				}
 				SendCompleteEvent(telemetryCfg, previous, ReadCommits())
 				return InstallResult{Detail: "sent"}
 			},

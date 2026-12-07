@@ -90,7 +90,7 @@ Triage `status` so you don't mistake a non-result for "nothing wrong":
 A scanner that looks like it "found nothing" is often producing mostly `ineligible` observations — check the
 mix before concluding.
 
-A `failed` or `ineligible` observation can be re-run with `vision-observations-retry`, which deletes it and scans the same recording again at the normal credit price.
+A `failed` or `ineligible` observation can be re-run with `vision-observations-retry`, which scans the same recording again at the normal credit price and keeps the observation id.
 Retry transient failures (`provider_transient`, `orphaned`, `internal_error`).
 
 ## Step 3 — Read the findings

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -137,5 +138,113 @@ func TestTelemetryCountsAnUpgradeOnlyWhenAnAppContainerExists(t *testing.T) {
 				t.Errorf("IsUpgrade = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTelemetryUsesTheHobbyComposeProject(t *testing.T) {
+	t.Setenv("COMPOSE_PROJECT_NAME", "other-stack")
+	t.Setenv("COMPOSE_FILE", "other-compose.yml")
+
+	originalClient, originalRunCmd := client, runCmd
+	t.Cleanup(func() {
+		client = originalClient
+		runCmd = originalRunCmd
+	})
+	client = nil
+
+	probed := false
+	runCmd = func(name string, args ...string) (string, error) {
+		if strings.HasSuffix(strings.Join(args, " "), "ps -aq web") {
+			probed = true
+			for _, key := range []string{"COMPOSE_PROJECT_NAME", "COMPOSE_FILE"} {
+				if value, exists := os.LookupEnv(key); exists {
+					t.Errorf("Compose probe inherited %s=%q", key, value)
+				}
+			}
+		}
+		return "", nil
+	}
+
+	for _, step := range GetInstallSteps() {
+		if step.Name == "Send telemetry" {
+			step.Run(InstallConfig{IsUpgrade: true})
+			if !probed {
+				t.Fatal("upgrade telemetry did not probe for a web container")
+			}
+			return
+		}
+	}
+	t.Fatal("no start telemetry step")
+}
+
+type recordingTelemetryClient struct {
+	posthog.Client
+	events []posthog.Capture
+}
+
+func (c *recordingTelemetryClient) Enqueue(message posthog.Message) error {
+	c.events = append(c.events, message.(posthog.Capture))
+	return nil
+}
+
+func TestInstallerTelemetryHonorsCaptureOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		env      string
+		file     string
+		optedOut bool
+	}{
+		{name: "default"},
+		{name: "explicit false", env: "off", file: "OPT_OUT_CAPTURE=0"},
+		{name: "environment wins over a false file", env: "YeS", file: "OPT_OUT_CAPTURE=false", optedOut: true},
+		{name: "file wins over a false environment", env: "false", file: "export OPT_OUT_CAPTURE = 'On' # local preference", optedOut: true},
+		{name: "last file value wins", file: "OPT_OUT_CAPTURE=true\nOPT_OUT_CAPTURE=0"},
+		{name: "file values are data", file: "OPT_OUT_CAPTURE=$(touch unexpected)"},
+	} {
+		for _, isUpgrade := range []bool{false, true} {
+			action := "install"
+			if isUpgrade {
+				action = "upgrade"
+			}
+			t.Run(action+"/"+tc.name, func(t *testing.T) {
+				t.Chdir(t.TempDir())
+				t.Setenv("OPT_OUT_CAPTURE", tc.env)
+				if tc.file != "" {
+					if err := os.WriteFile(".env", []byte(tc.file), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				originalClient := client
+				sender := &recordingTelemetryClient{}
+				client = sender
+				t.Cleanup(func() { client = originalClient })
+
+				m := newMockRunner()
+				defer setupMock(t, m)()
+				compose, args := GetDockerComposeCommand()
+				m.on(":"+compose+" "+strings.Join(append(args, "-f", "docker-compose.yml", "ps", "-aq", "web"), " "), "web-container", nil)
+				m.on(":docker inspect --format {{.Image}} web-container", "sha256:running", nil)
+
+				steps := GetInstallSteps()
+				cfg := InstallConfig{IsUpgrade: isUpgrade, Domain: "hobby.example.com", Version: "latest"}
+				steps[0].Run(cfg)
+				steps[len(steps)-1].Run(cfg)
+
+				if FileExists("unexpected") {
+					t.Fatal(".env executed a command")
+				}
+				if tc.optedOut {
+					if len(sender.events) != 0 || len(m.calls) != 0 {
+						t.Fatalf("opted out but sent %d events and ran %d metadata probes", len(sender.events), len(m.calls))
+					}
+					return
+				}
+				if len(sender.events) != 2 || sender.events[0].Event != "magic_curl_"+action+"_start" ||
+					sender.events[1].Event != "magic_curl_"+action+"_complete" || len(m.calls) == 0 {
+					t.Fatalf("expected start and completion events and metadata probes, got %v and %v", sender.events, m.calls)
+				}
+			})
+		}
 	}
 }

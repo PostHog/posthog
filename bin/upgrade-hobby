@@ -2,6 +2,33 @@
 
 set -e
 
+installer_telemetry_opted_out() {
+    local value="${OPT_OUT_CAPTURE:-}" line
+    case "${value,,}" in y|yes|t|true|on|1) return 0 ;; esac
+
+    [ -f .env ] || return 1
+    local assignment="^[[:space:]]*(export[[:space:]]+)?OPT_OUT_CAPTURE[[:space:]]*=[[:space:]]*(\"[^\"]*\"|'[^']*'|[^[:space:]#]*)([[:space:]]+#.*)?[[:space:]]*$"
+    value=""
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" =~ $assignment ]]; then
+            value=${BASH_REMATCH[2]}
+        fi
+    done < .env
+    value="${value#[\"\']}"
+    value="${value%[\"\']}"
+    case "${value,,}" in y|yes|t|true|on|1) return 0 ;; esac
+    return 1
+}
+
+INSTALLER_TELEMETRY_OPTED_OUT=false
+if installer_telemetry_opted_out; then
+    INSTALLER_TELEMETRY_OPTED_OUT=true
+fi
+
+installer_telemetry_enabled() {
+    [ "$INSTALLER_TELEMETRY_OPTED_OUT" = false ] && ! installer_telemetry_opted_out
+}
+
 # docker-compose reads its settings from .env, but a variable set in the calling shell wins over .env.
 # A shell set up for another compose project, such as the PostHog dev stack, can carry these.
 # COMPOSE_PROJECT_NAME would point this upgrade at that project's containers and volumes.
@@ -357,6 +384,56 @@ fi
 
 export POSTHOG_APP_TAG="${POSTHOG_APP_TAG:-latest}"
 
+send_event() {
+    local sent_at
+    sent_at="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+    curl -o /dev/null --silent --max-time 10 \
+        --header "Content-Type: application/json" \
+        --header "Authorization: Bearer sTMFPsFhdP1Ssg" \
+        --header "PostHog-Sdk-Info: posthog-upgrade-hobby/1.0" \
+        --header "PostHog-Attempt: 1" \
+        --header "PostHog-Request-Id: $(cat /proc/sys/kernel/random/uuid)" \
+        --header "PostHog-Request-Timestamp: ${sent_at}" \
+        -d "{
+    \"created_at\": \"${sent_at}\",
+    \"batch\": [{
+        \"event\": \"$1\",
+        \"uuid\": \"$(cat /proc/sys/kernel/random/uuid)\",
+        \"distinct_id\": \"${DOMAIN}\",
+        \"timestamp\": \"${sent_at}\",
+        \"properties\": {\"domain\": \"${DOMAIN}\", \"installer\": \"upgrade-hobby\", \"version\": \"${POSTHOG_APP_TAG}\"${2:-}}
+    }]
+}" https://us.i.posthog.com/i/v1/analytics/events &> /dev/null || true
+}
+
+# Pass a value on only when it is a full commit hash, so a placeholder such as unknown is left out.
+hex_only() {
+    grep -xE '[0-9a-f]{40}' || true
+}
+
+# The app image records the commit it was built from. A tag such as latest can point at a newer
+# image than the checkout, so the image commit is the code that runs.
+image_commit() {
+    docker run --rm --pull never --entrypoint cat "${1:-$REGISTRY_URL:$POSTHOG_APP_TAG}" /code/commit.txt 2>/dev/null | hex_only
+}
+
+# The web container keeps the image it was created from, so it shows the code that runs even when
+# an earlier pull has already moved the tag.
+running_commit() {
+    local container image
+    container=$(docker-compose ps -aq web 2>/dev/null | head -n 1)
+    image=""
+    if [ -n "$container" ]; then
+        image=$(docker inspect --format '{{.Image}}' "$container" 2>/dev/null) || true
+    fi
+    image_commit "$image"
+}
+
+# The PostgreSQL migration can remove the running web container before pulling the new image.
+if installer_telemetry_enabled; then
+    PREVIOUS_COMMITS=", \"previous_commit\": \"$(running_commit)\", \"previous_repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\""
+fi
+
 # Check if current compose file uses postgres:12-alpine (needs migration before upgrade)
 if grep -qE 'postgres:12-alpine|postgres:12' posthog/docker-compose.hobby.yml 2>/dev/null; then
     echo ""
@@ -448,40 +525,9 @@ if grep -qE 'postgres:12-alpine|postgres:12' posthog/docker-compose.hobby.yml 2>
     fi
 fi
 
-# Install and upgrade events tell us which commit hobby installs run. Keep the event names and
-# properties in step with bin/deploy-hobby and bin/hobby-installer/core/telemetry.go.
-send_event() {
-    curl -o /dev/null -L --max-time 10 --header "Content-Type: application/json" -d "{
-        \"api_key\": \"sTMFPsFhdP1Ssg\",
-        \"distinct_id\": \"${DOMAIN}\",
-        \"properties\": {\"domain\": \"${DOMAIN}\", \"installer\": \"upgrade-hobby\", \"version\": \"${POSTHOG_APP_TAG}\"${2:-}},
-        \"type\": \"capture\",
-        \"event\": \"$1\"
-    }" https://us.i.posthog.com/batch/ &> /dev/null || true
-}
-
-# Pass a value on only when it is a full commit hash, so a placeholder such as unknown is left out.
-hex_only() {
-    grep -xE '[0-9a-f]{40}' || true
-}
-
-# The app image records the commit it was built from. A tag such as latest can point at a newer
-# image than the checkout, so the image commit is the code that runs.
-image_commit() {
-    docker run --rm --pull never --entrypoint cat "$REGISTRY_URL:$POSTHOG_APP_TAG" /code/commit.txt 2>/dev/null | hex_only
-}
-
-# The web container keeps the image it was created from, so it shows the code that runs even when
-# an earlier pull has already moved the tag.
-running_commit() {
-    local image
-    image=$(docker inspect --format '{{.Image}}' "$(docker-compose ps -aq web 2>/dev/null | head -n 1)" 2>/dev/null) || true
-    docker run --rm --pull never --entrypoint cat "${image:-$REGISTRY_URL:$POSTHOG_APP_TAG}" /code/commit.txt 2>/dev/null | hex_only
-}
-
-# Read before git pull and docker-compose pull replace the checkout and the image.
-PREVIOUS_COMMITS=", \"previous_commit\": \"$(running_commit)\", \"previous_repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\""
-send_event magic_curl_upgrade_start "$PREVIOUS_COMMITS"
+if installer_telemetry_enabled; then
+    send_event magic_curl_upgrade_start "$PREVIOUS_COMMITS"
+fi
 
 cd posthog
 git pull --prune
@@ -495,16 +541,50 @@ if docker volume ls -q | grep -q '^redis-data$'; then
     echo ""
 fi
 
-# Download GeoLite2-City.mmdb if it doesn't exist
+# feature-flags exits when it cannot open GeoLite2-City.mmdb. An earlier failed download can
+# leave an empty or cut-off file, so the file counts only when it ends with the MaxMind DB
+# metadata marker, which the format keeps in the last 128 KiB of the file. grep -c reads all
+# of its input, so tail cannot fail on a closed pipe.
+geoip_db_complete() {
+    [ -f "$1" ] && [ "$(tail -c 131072 "$1" | LC_ALL=C grep -ca 'MaxMind\.com')" -gt 0 ]
+}
+
+# NOTE: copied from bin/deploy-hobby, so change both together.
+# The caller runs this in an if condition, which turns off set -e, so each step checks its own
+# status. The download and decompression use a temporary directory, and the file moves into
+# ./share by rename, so ./share never holds a partial file. The retries follow bin/download-mmdb,
+# except --retry-all-errors: it needs curl 7.71, and Ubuntu 20.04 ships curl 7.68.
+download_geoip_db() {
+    local tmp
+    if ! command -v curl > /dev/null || ! command -v brotli > /dev/null; then
+        apt-get update || return 1
+        apt-get install -y --no-install-recommends curl ca-certificates brotli || return 1
+    fi
+    mkdir -p ./share || return 1
+    tmp=$(mktemp -d) || return 1
+    if curl -L 'https://mmdbcdn.posthog.net/' --http1.1 --fail --retry 10 --retry-max-time 300 \
+        --retry-connrefused --connect-timeout 10 --speed-limit 10240 --speed-time 30 \
+        --output "$tmp/GeoLite2-City.mmdb.br" &&
+        brotli --decompress --output="$tmp/GeoLite2-City.mmdb" "$tmp/GeoLite2-City.mmdb.br" &&
+        geoip_db_complete "$tmp/GeoLite2-City.mmdb" &&
+        install -m 644 "$tmp/GeoLite2-City.mmdb" ./share/GeoLite2-City.mmdb.tmp &&
+        mv -f ./share/GeoLite2-City.mmdb.tmp ./share/GeoLite2-City.mmdb; then
+        rm -rf "$tmp"
+    else
+        rm -rf "$tmp"
+        rm -f ./share/GeoLite2-City.mmdb.tmp
+        return 1
+    fi
+    echo '{"date": "'"$(date +%Y-%m-%d)"'"}' > ./share/GeoLite2-City.json &&
+        chmod 644 ./share/GeoLite2-City.json
+}
+
+# A failure only warns, because the Postgres 12 migration can stop the stack before this step and
+# restore the data after it. Exiting here would skip that restore.
 echo "Downloading GeoIP database file"
-apt-get update && 
-apt-get install -y --no-install-recommends curl ca-certificates brotli && 
-mkdir -p ./share && 
-if [ ! -f ./share/GeoLite2-City.mmdb ]; then 
-    curl -L 'https://mmdbcdn.posthog.net/' --http1.1 | brotli --decompress --output=./share/GeoLite2-City.mmdb && 
-    echo '{\"date\": \"'$(date +%Y-%m-%d)'\"}' > ./share/GeoLite2-City.json && 
-    chmod 644 ./share/GeoLite2-City.mmdb &&
-    chmod 644 ./share/GeoLite2-City.json
+if ! geoip_db_complete ./share/GeoLite2-City.mmdb && ! download_geoip_db; then
+    echo "⚠️  Could not download the GeoIP database from https://mmdbcdn.posthog.net/"
+    echo "   PostHog's feature-flags service cannot start without it. Run this script again once this machine can reach that address."
 fi
 
 # Upgrade Docker Compose to version 2.33.1
@@ -521,7 +601,6 @@ bash posthog/bin/helpers/render-hobby-compose.sh < docker-compose.yml.tmpl > doc
 rm docker-compose.yml.tmpl
 
 docker-compose pull
-UPGRADE_COMMITS="$PREVIOUS_COMMITS, \"commit\": \"$(image_commit)\", \"repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\""
 
 echo "Stopping the stack!"
 docker-compose stop
@@ -564,7 +643,9 @@ then
 else
     echo "OK, we are leaving the stack OFFLINE. When you are ready, run ./posthog/bin/merge-objectstorage-hobby"
     echo "to move the old objectstorage data, then 'sudo -E docker-compose up -d --remove-orphans' to start the stack."
-    send_event magic_curl_upgrade_complete "$UPGRADE_COMMITS, \"stack_started\": false"
+    if installer_telemetry_enabled; then
+        send_event magic_curl_upgrade_complete "$PREVIOUS_COMMITS, \"commit\": \"$(image_commit)\", \"repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\", \"stack_started\": false"
+    fi
     exit
 fi
 
@@ -610,5 +691,7 @@ if [ -f ".pg12_migration_pending" ]; then
 fi
 
 echo "Consider running 'docker system prune -a' to clean up old images and free disk space"
-send_event magic_curl_upgrade_complete "$UPGRADE_COMMITS, \"stack_started\": true"
+if installer_telemetry_enabled; then
+    send_event magic_curl_upgrade_complete "$PREVIOUS_COMMITS, \"commit\": \"$(running_commit)\", \"repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\", \"stack_started\": true"
+fi
 echo "PostHog upgraded successfully!"

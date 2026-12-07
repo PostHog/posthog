@@ -1,6 +1,7 @@
 package core
 
 import (
+	"os"
 	"regexp"
 	"strings"
 
@@ -14,6 +15,35 @@ var client posthog.Client
 
 // An image built without COMMIT_HASH holds a placeholder such as unknown instead of a commit.
 var commitHash = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+var optOutCaptureAssignment = regexp.MustCompile(`^[[:space:]]*(export[[:space:]]+)?OPT_OUT_CAPTURE[[:space:]]*=[[:space:]]*("[^"]*"|'[^']*'|[^[:space:]#]*)([[:space:]]+#.*)?[[:space:]]*$`)
+
+func installerTelemetryOptedOut() bool {
+	if captureOptOutValue(os.Getenv("OPT_OUT_CAPTURE")) {
+		return true
+	}
+
+	data, err := os.ReadFile(".env")
+	if err != nil {
+		return false
+	}
+	value := ""
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if assignment := optOutCaptureAssignment.FindStringSubmatch(line); assignment != nil {
+			value = strings.Trim(assignment[2], `"'`)
+		}
+	}
+	return captureOptOutValue(value)
+}
+
+func captureOptOutValue(value string) bool {
+	switch strings.ToLower(value) {
+	case "y", "yes", "t", "true", "on", "1":
+		return true
+	default:
+		return false
+	}
+}
 
 func init() {
 	var err error

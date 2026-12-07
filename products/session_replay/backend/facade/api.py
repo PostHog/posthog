@@ -21,13 +21,15 @@ from products.session_replay.backend.facade.contracts import (
     Playlist,
     PlaylistFileSystemEntry,
     PlaylistListFilters,
-    PlaylistRecordingsPage,
     PlaylistWithCounts,
     PlaylistWrite,
     RateLimitedRequest,
     RateLimitedView,
+    Recording,
     RecordingBlock,
+    RecordingsPage,
     RecordingsSystemStatus,
+    RecordingViewers,
     ReplayBlocksToken,
     SavedFilterViews,
 )
@@ -56,6 +58,7 @@ __all__ = [
     "batch_session_exists",
     "bump_stuck_counter",
     "collection_session_ids",
+    "commented_session_ids",
     "compute_params_fingerprint",
     "console_logs",
     "content_location_from_s3_uri",
@@ -64,9 +67,11 @@ __all__ = [
     "describe_query",
     "ensure_recording",
     "fetch_recording_blocks",
+    "get_recording",
     "latest_session_event_properties",
     "list_recording_blocks",
     "list_recording_blocks_uncached",
+    "list_recordings",
     "list_recordings_payload",
     "listing_rate_limit_error",
     "mark_recordings_viewed",
@@ -82,6 +87,9 @@ __all__ = [
     "recording_exists",
     "recording_status_month_to_date",
     "recording_viewer_access",
+    "recording_detail",
+    "recording_viewers",
+    "recording_with_metadata",
     "recordings_query_from_filters",
     "recordings_query_from_params",
     "recordings_query_has_event_filters",
@@ -340,9 +348,8 @@ def update_playlist(
 
 def playlist_recordings(
     *, team: Team, user: User, playlist: Playlist, params: Mapping[str, str], limit: int, offset: int
-) -> PlaylistRecordingsPage:
-    """The recordings list response for a playlist's recordings; a saved filter view also applies `params`."""
-    # The payload stays untyped until the recordings viewset moves behind the facade and returns contracts.
+) -> RecordingsPage:
+    """One page of a playlist's recordings; a saved filter view also applies the recordings list `params`."""
     return playlists.playlist_recordings(
         team=team, user=user, playlist=playlist, params=params, limit=limit, offset=offset
     )
@@ -375,14 +382,70 @@ def mark_playlist_viewed(
     return playlists.mark_playlist_viewed(team_id=team_id, user_id=user_id, playlist=playlist, viewed_at=viewed_at)
 
 
-def mark_recordings_viewed(*, team: Team, user: User, session_ids: list[str]) -> int:
+def get_recording(*, team: Team, session_id: str) -> Recording:
+    """The recording's row, or a fresh one when it has none yet. Nothing is read from ClickHouse."""
+    return recordings.get_recording(team, session_id)
+
+
+def recording_with_metadata(*, team: Team, recording: Recording) -> Recording | None:
+    """The recording with its ClickHouse metadata, or None when ClickHouse has none."""
+    return recordings.recording_with_metadata(team, recording)
+
+
+def recording_detail(*, team: Team, user: User | None, recording: Recording) -> Recording | None:
+    """The recording with its ClickHouse metadata and person, and with whether `user` and other members viewed it
+    when a user is given. None when ClickHouse has no metadata."""
+    return recordings.recording_detail(team, user, recording)
+
+
+def recording_viewers(*, team: Team, user: User, session_id: str) -> RecordingViewers:
+    return recordings.recording_viewers(team, user, session_id)
+
+
+def mark_recordings_viewed(*, team: Team, user: User, session_ids: list[str], bulk_viewed: bool) -> int:
     """Returns how many of the recordings the user had not viewed before."""
-    return recordings.mark_recordings_viewed(team, user, session_ids)
+    return recordings.mark_recordings_viewed(team, user, session_ids, bulk_viewed=bulk_viewed)
 
 
 def unmark_recordings_viewed(*, team: Team, user: User, session_ids: list[str]) -> int:
     """Returns how many of the recordings the user had viewed."""
     return recordings.unmark_recordings_viewed(team, user, session_ids)
+
+
+def list_recordings(
+    *,
+    team: Team,
+    user: User | None,
+    query: RecordingsQuery,
+    allow_event_property_expansion: bool = False,
+    bypass_date_window_for_session_ids: bool = False,
+    allow_combined_event_filters: bool = False,
+) -> RecordingsPage:
+    """One page of the recordings that match the query, with their viewers and persons."""
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        recording_listing,
+    )
+
+    return recording_listing.list_recordings(
+        query,
+        user,
+        team,
+        allow_event_property_expansion=allow_event_property_expansion,
+        bypass_date_window_for_session_ids=bypass_date_window_for_session_ids,
+        allow_combined_event_filters=allow_combined_event_filters,
+    )
+
+
+def commented_session_ids(*, team: Team, query: RecordingsQuery) -> list[str] | None:
+    """The query's session ids narrowed to sessions with a comment that matches its comment filter.
+
+    None leaves the session ids unrestricted; an empty list matches no session.
+    """
+    from products.session_replay.backend.logic import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        recording_listing,
+    )
+
+    return recording_listing.commented_session_ids(team, query)
 
 
 def parse_recordings_query(params: Mapping[str, JsonValue]) -> RecordingsQuery:
