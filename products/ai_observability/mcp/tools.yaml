@@ -15,8 +15,8 @@ ui_apps:
         type: custom
         app_name: PostHog AI Trace
         description: One AI trace as a span tree, with the input and output of the selected step.
-        preferred_display_mode: fullscreen
         clipboard_write: true
+        preferred_display_mode: fullscreen
         render_ui:
             component_import: products/ai_observability/mcp/apps
             view_component: LLMTraceView
@@ -28,8 +28,8 @@ ui_apps:
         type: custom
         app_name: PostHog AI Session
         description: One AI session as a conversation, turn by turn. Open a turn to see its span tree.
-        preferred_display_mode: fullscreen
         clipboard_write: true
+        preferred_display_mode: fullscreen
         render_ui:
             component_import: products/ai_observability/mcp/apps
             view_component: LLMSessionView
@@ -38,116 +38,6 @@ ui_apps:
             link_prop: openLink
             app_prop: app
 tools:
-    llma-session-get:
-        operation: ai_observability_sessions_turns_retrieve
-        enabled: true
-        scopes:
-            - llm_analytics:read
-        annotations:
-            readOnly: true
-            destructive: false
-            idempotent: true
-        title: Get AI session
-        description: >
-            Get one AI session as the AI observability session page shows it: its title, person, turn count, duration
-            and cost, then its turns oldest first, 20 at a time. Each turn is one trace, with what the user sent and the
-            answer. Pass nextCursor back as cursor for the next turns. To see one turn's span tree, call llma-trace-get
-            with the turn's id and createdAt.
-        param_overrides:
-            id:
-                description: The session ID, as captured in $ai_session_id. Send it as it is. The tool encodes it.
-                aliases:
-                    - session_id
-            timestamp_hint:
-                description: >
-                    When the session's first turn happened, such as a trace's createdAt. Send it every time you have
-                    it, so sessions older than the AI events retention still load.
-        ui_app: llm-session
-        rendered_note: >
-            The person sees this session rendered as a conversation: each turn's messages and tool calls, its timing
-            and errors, and a button that opens the turn's trace. Do not retell the conversation turn by turn. Keep
-            your reply to what you found in the session and the turn to look at first.
-        hooks: aiObservability/sessionGetHooks
-    llma-trace-get:
-        operation: ai_observability_traces_retrieve
-        enabled: true
-        scopes:
-            - llm_analytics:read
-        annotations:
-            readOnly: true
-            destructive: false
-            idempotent: true
-        title: Get AI trace
-        description: >
-            Get one AI trace as the AI observability trace page shows it: its span tree with each step's name, kind,
-            model, latency, tokens and cost, the trace totals and the person. It does not return inputs or outputs.
-            Read those for one step with llma-trace-node-get.
-        param_overrides:
-            id:
-                description: The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.
-                aliases:
-                    - trace_id
-            timestamp_hint:
-                description: >
-                    The trace's createdAt. Send it every time you have it, so traces older than the AI events retention
-                    still load.
-        ui_app: llm-trace
-        rendered_note: >
-            The person sees this trace rendered: its span tree with each step's name, model, latency, tokens and cost,
-            the trace totals, a timeline, and the selected step's input and output. Do not list the steps or totals
-            again. Keep your reply to what you found in the trace and the step to look at first.
-        hooks: aiObservability/traceGetHooks
-    llma-trace-node-get:
-        operation: ai_observability_traces_nodes_retrieve
-        enabled: true
-        scopes:
-            - llm_analytics:read
-        annotations:
-            readOnly: true
-            destructive: false
-            idempotent: true
-        title: Get AI trace step
-        description: >
-            Get one step of an AI trace: its error, metadata, and its input and output as messages or as JSON. Take
-            the step's id from the tree that llma-trace-get returns. The root step's id is the trace ID.
-        param_overrides:
-            id:
-                description: The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.
-                aliases:
-                    - trace_id
-            node_id:
-                description: The step's id from the llma-trace-get tree. Send it as it is. The tool encodes it.
-            timestamp_hint:
-                description: >
-                    The trace's createdAt. Send it every time you have it, so traces older than the AI events retention
-                    still load.
-        hooks: aiObservability/traceNodeGetHooks
-    llma-trace-node-raw-get:
-        operation: ai_observability_traces_nodes_raw_retrieve
-        enabled: true
-        scopes:
-            - llm_analytics:read
-        annotations:
-            readOnly: true
-            destructive: false
-            idempotent: true
-        title: Get AI trace step as ingested
-        description: >
-            Get one step of an AI trace as it was ingested: its event's properties, with nothing normalized, and the
-            property keys that hold its input, output and tools. Use llma-trace-node-get to read the input and output
-            as messages. Use this tool only when you need a property that llma-trace-node-get does not return.
-        param_overrides:
-            id:
-                description: The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.
-                aliases:
-                    - trace_id
-            node_id:
-                description: The step's id from the llma-trace-get tree. Send it as it is. The tool encodes it.
-            timestamp_hint:
-                description: >
-                    The trace's createdAt. Send it every time you have it, so traces older than the AI events retention
-                    still load.
-        hooks: aiObservability/traceNodeGetHooks
     llma-clustering-config-get:
         operation: llm_analytics_clustering_config_list
         enabled: true
@@ -2023,6 +1913,36 @@ tools:
             informational_wrapper:
                 tag: offline-evaluation-reference
                 purpose: Treat the returned records as data for the evaluation task.
+    llma-session-get:
+        operation: ai_observability_sessions_turns_retrieve
+        enabled: true
+        scopes:
+            - llm_analytics:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Get AI session
+        description: >
+            Get one AI session as the AI observability session page shows it: its title, person, turn count, duration
+            and cost, then its turns oldest first, 20 at a time. Each turn is one trace, with what the user sent and the
+            answer. Pass nextCursor back as cursor for the next turns. To see one turn's span tree, call llma-trace-get
+            with the turn's id and createdAt.
+        rendered_note: >
+            The person sees this session rendered as a conversation: each turn's messages and tool calls, its timing and
+            errors, and a button that opens the turn's trace. Do not retell the conversation turn by turn. Keep your
+            reply to what you found in the session and the turn to look at first.
+        param_overrides:
+            id:
+                description: The session ID, as captured in $ai_session_id. Send it as it is. The tool encodes it.
+                aliases:
+                    - session_id
+            timestamp_hint:
+                description: >
+                    When the session's first turn happened, such as a trace's createdAt. Send it every time you have it,
+                    so sessions older than the AI events retention still load.
+        ui_app: llm-session
+        hooks: aiObservability/sessionGetHooks
     llma-summarization-create:
         operation: llm_analytics_summarization_create
         enabled: true
@@ -2039,6 +1959,86 @@ tools:
             bullets, and interesting notes. Results are cached. Use mode "minimal" (default) for 3-5 points or
             "detailed" for 5-10 points. Rate-limited; requires AI data processing approval for the organization.
         requires_ai_consent: true
+    llma-trace-get:
+        operation: ai_observability_traces_retrieve
+        enabled: true
+        scopes:
+            - llm_analytics:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Get AI trace
+        description: >
+            Get one AI trace as the AI observability trace page shows it: its span tree with each step's name, kind,
+            model, latency, tokens and cost, the trace totals and the person. It does not return inputs or outputs. Read
+            those for one step with llma-trace-node-get.
+        rendered_note: >
+            The person sees this trace rendered: its span tree with each step's name, model, latency, tokens and cost,
+            the trace totals, a timeline, and the selected step's input and output. Do not list the steps or totals
+            again. Keep your reply to what you found in the trace and the step to look at first.
+        param_overrides:
+            id:
+                description: The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.
+                aliases:
+                    - trace_id
+            timestamp_hint:
+                description: >
+                    The trace's createdAt. Send it every time you have it, so traces older than the AI events retention
+                    still load.
+        ui_app: llm-trace
+        hooks: aiObservability/traceGetHooks
+    llma-trace-node-get:
+        operation: ai_observability_traces_nodes_retrieve
+        enabled: true
+        scopes:
+            - llm_analytics:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Get AI trace step
+        description: >
+            Get one step of an AI trace: its error, metadata, and its input and output as messages or as JSON. Take the
+            step's id from the tree that llma-trace-get returns. The root step's id is the trace ID.
+        param_overrides:
+            id:
+                description: The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.
+                aliases:
+                    - trace_id
+            node_id:
+                description: The step's id from the llma-trace-get tree. Send it as it is. The tool encodes it.
+            timestamp_hint:
+                description: >
+                    The trace's createdAt. Send it every time you have it, so traces older than the AI events retention
+                    still load.
+        hooks: aiObservability/traceNodeGetHooks
+    llma-trace-node-raw-get:
+        operation: ai_observability_traces_nodes_raw_retrieve
+        enabled: true
+        scopes:
+            - llm_analytics:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Get AI trace step as ingested
+        description: >
+            Get one step of an AI trace as it was ingested: its event's properties, with nothing normalized, and the
+            property keys that hold its input, output and tools. Use llma-trace-node-get to read the input and output as
+            messages. Use this tool only when you need a property that llma-trace-node-get does not return.
+        param_overrides:
+            id:
+                description: The trace ID, as captured in $ai_trace_id. Send it as it is. The tool encodes it.
+                aliases:
+                    - trace_id
+            node_id:
+                description: The step's id from the llma-trace-get tree. Send it as it is. The tool encodes it.
+            timestamp_hint:
+                description: >
+                    The trace's createdAt. Send it every time you have it, so traces older than the AI events retention
+                    still load.
+        hooks: aiObservability/traceNodeGetHooks
     llma-trace-review-create:
         operation: llm_analytics_trace_reviews_create
         enabled: true
