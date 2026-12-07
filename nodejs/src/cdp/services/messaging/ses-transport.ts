@@ -148,6 +148,9 @@ const isOneOf = <T extends string>(names: readonly T[], name: string | undefined
 
 export const isSesThrottle = (error: unknown): boolean => isOneOf(SES_THROTTLE_ERROR_NAMES, errorNameOf(error))
 
+export const refusalLabelOf = (errorName: string): string =>
+    isOneOf(SES_REFUSAL_NAMES, errorName) ? errorName : 'other'
+
 const connectionTriesOf = (error: unknown): unknown[] => {
     const tries = (error as { errors?: unknown } | null | undefined)?.errors
     return Array.isArray(tries) && tries.length > 0 ? tries : [error]
@@ -245,7 +248,7 @@ function resultLabelOf(failure: FailedSend): string {
         case 'not_sent':
             return failure.reason
         case 'refused':
-            return isOneOf(SES_REFUSAL_NAMES, failure.errorName) ? failure.errorName : 'other'
+            return refusalLabelOf(failure.errorName)
         case 'unknown':
             return 'may_have_sent'
     }
