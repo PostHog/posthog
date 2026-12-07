@@ -287,8 +287,7 @@ def _deliver_followup(input: SendFollowupToSandboxInput) -> str | None:
     # Reject the marker written by user-initiated cancel, and the bare CANCELLED status that
     # out-of-band cancellation sets without that marker. Either means the run is winding down,
     # so no follow-up should rebind credentials or reach the sandbox.
-    if (task_run.state or {}).get("cancel_requested_at") or task_run.status == TaskRun.Status.CANCELLED:
-        raise ApplicationError(RUN_STOPPING_MESSAGE, non_retryable=True)
+    _raise_if_run_stopping(task_run.state, task_run.status)
 
     # Resolve credentials against this message's sender, not the run-state
     # actor a concurrent follow-up may have overwritten since queueing. Local
@@ -584,6 +583,11 @@ def _deliver_followup(input: SendFollowupToSandboxInput) -> str | None:
     return None
 
 
+def _raise_if_run_stopping(state: dict[str, Any] | None, status: str | None) -> None:
+    if (state or {}).get("cancel_requested_at") or status == TaskRun.Status.CANCELLED:
+        raise ApplicationError(RUN_STOPPING_MESSAGE, non_retryable=True)
+
+
 def _send_refresh_with_retry(
     task_run: TaskRun, mcp_servers: list[dict[str, Any]], auth_token: str | None
 ) -> tuple[CommandResult, int]:
@@ -605,6 +609,10 @@ def _send_refresh_with_retry(
         )
         time.sleep(delay)
         delay = min(delay * 2, REFRESH_RETRY_MAX_DELAY_SECONDS)
+        current = TaskRun.objects.filter(id=task_run.id).values("state", "status").first()
+        if current is None:
+            raise ApplicationError(RUN_STOPPING_MESSAGE, non_retryable=True)
+        _raise_if_run_stopping(current["state"], current["status"])
 
 
 def _refresh_sandbox_mcp(

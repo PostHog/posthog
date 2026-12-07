@@ -213,47 +213,6 @@ class TestRefreshSandboxMcp:
             "headers": [{"name": "Authorization", "value": "Bearer x"}],
         }
 
-    @parameterized.expand(
-        [("sandbox_unreachable", _SANDBOX_UNREACHABLE), ("dns_temporarily_down", _DNS_TEMPORARILY_DOWN)]
-    )
-    def test_rebinds_once_a_minute_long_outage_clears(
-        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep, _name, outage
-    ):
-        _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
-        clock = [0.0]
-        mock_sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
-        mock_send_refresh.side_effect = lambda *args, **kwargs: (
-            outage if clock[0] < 60 else CommandResult(success=True, status_code=200)
-        )
-
-        actor = MagicMock(id=42)
-        with patch(
-            "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.time.monotonic",
-            side_effect=lambda: clock[0],
-        ):
-            failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
-
-        assert failure is None
-        assert get_sandbox_mcp_session_user("run-1") == 42
-
-    def test_outage_that_never_clears_fails_closed(
-        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep
-    ):
-        _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
-        mock_send_refresh.return_value = _SANDBOX_UNREACHABLE
-        clock = [0.0]
-        mock_sleep.side_effect = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
-
-        actor = MagicMock(id=42)
-        with patch(
-            "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.time.monotonic",
-            side_effect=lambda: clock[0],
-        ):
-            failure = _refresh_sandbox_mcp(_make_task_run_mock(), "read_only", None, actor_user=actor, state=None)
-
-        assert failure == SandboxRebindFailure.REFRESH_SESSION_FAILED
-        assert get_sandbox_mcp_session_user("run-1") is None
-
     def test_confirmed_rejection_fails_closed_without_retrying(
         self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, _sleep
     ):
@@ -363,10 +322,9 @@ class TestRefreshSandboxMcp:
 @patch(
     "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.create_oauth_access_token_for_run"
 )
-class TestRefreshSandboxMcpForAStoppingRun(BaseTest):
-    def test_a_stop_recorded_during_backoff_ends_the_retry(
-        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep
-    ):
+class TestRefreshSandboxMcpRetryWindow(BaseTest):
+    def setUp(self):
+        super().setUp()
         task = Task.objects.create(
             team=self.team,
             title="Test task",
@@ -374,29 +332,66 @@ class TestRefreshSandboxMcpForAStoppingRun(BaseTest):
             origin_product=Task.OriginProduct.USER_CREATED,
             created_by=self.user,
         )
-        task_run = TaskRun.objects.create(task=task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state={})
+        self.task_run = TaskRun.objects.create(task=task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state={})
+        self.clock = [0.0]
+        monotonic = patch(
+            "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.time.monotonic",
+            side_effect=lambda: self.clock[0],
+        )
+        monotonic.start()
+        self.addCleanup(monotonic.stop)
+
+    def _wait(self, seconds: float) -> None:
+        self.clock[0] += seconds
+
+    def _refresh(self):
+        return _refresh_sandbox_mcp(self.task_run, "read_only", None, actor_user=self.user, state=self.task_run.state)
+
+    @parameterized.expand(
+        [("sandbox_unreachable", _SANDBOX_UNREACHABLE), ("dns_temporarily_down", _DNS_TEMPORARILY_DOWN)]
+    )
+    def test_rebinds_once_a_minute_long_outage_clears(
+        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep, _name, outage
+    ):
+        _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
+        mock_sleep.side_effect = self._wait
+        mock_send_refresh.side_effect = lambda *args, **kwargs: (
+            outage if self.clock[0] < 60 else CommandResult(success=True, status_code=200)
+        )
+
+        assert self._refresh() is None
+        assert get_sandbox_mcp_session_user(str(self.task_run.id)) == self.user.id
+
+    def test_outage_that_never_clears_fails_closed(
+        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep
+    ):
         _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
         mock_send_refresh.return_value = _SANDBOX_UNREACHABLE
-        clock = [0.0]
+        mock_sleep.side_effect = self._wait
+
+        assert self._refresh() == SandboxRebindFailure.REFRESH_SESSION_FAILED
+        assert get_sandbox_mcp_session_user(str(self.task_run.id)) is None
+
+    def test_a_stop_recorded_during_backoff_ends_the_retry(
+        self, mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh, mock_sleep
+    ):
+        _arm_success(mock_oauth, mock_ph_configs, mock_user_configs, mock_send_refresh)
+        mock_send_refresh.return_value = _SANDBOX_UNREACHABLE
 
         def stop_the_run_while_waiting(seconds: float) -> None:
-            clock[0] += seconds
-            TaskRun.objects.filter(id=task_run.id).update(state={"cancel_requested_at": "2026-01-01T00:00:00+00:00"})
+            self._wait(seconds)
+            TaskRun.objects.filter(id=self.task_run.id).update(
+                state={"cancel_requested_at": "2026-01-01T00:00:00+00:00"}
+            )
 
         mock_sleep.side_effect = stop_the_run_while_waiting
 
-        with (
-            patch(
-                "products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.time.monotonic",
-                side_effect=lambda: clock[0],
-            ),
-            pytest.raises(ApplicationError) as excinfo,
-        ):
-            _refresh_sandbox_mcp(task_run, "read_only", None, actor_user=self.user, state=task_run.state)
+        with pytest.raises(ApplicationError) as excinfo:
+            self._refresh()
 
         assert str(excinfo.value) == RUN_STOPPING_MESSAGE
         assert mock_send_refresh.call_count == 1
-        assert get_sandbox_mcp_session_user(str(task_run.id)) is None
+        assert get_sandbox_mcp_session_user(str(self.task_run.id)) is None
 
 
 @patch("products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox.send_refresh_session")
