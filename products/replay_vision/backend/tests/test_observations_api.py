@@ -12,7 +12,7 @@ from parameterized import parameterized
 
 from posthog.models import Organization, Team
 
-from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
