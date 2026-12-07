@@ -148,11 +148,20 @@ def test_an_annotation_that_renders_too_long_stays_within_the_stored_size() -> N
     assert "runbook_url" not in rendered
 
 
-def test_annotations_of_one_notification_share_one_work_limit() -> None:
-    reused_format = (
-        '{{ with printf "%%' + "%01000d" * 30 + 'd"' + " 0" * 30 + " }}" + "{{ printf . 1 }}" * 5 + "{{ end }}"
-    )
+_REUSED_FORMAT = '{{ with printf "%%' + "%01000d" * 30 + 'd"' + " 0" * 30 + " }}" + "{{ printf . 1 }}" * 5 + "{{ end }}"
+# Quoting fails on the output limit, but only after it has walked the whole value.
+_QUOTED_LONG_VALUE = '{{ with printf "' + "%1000s" * 60 + '"' + ' "x"' * 60 + ' }}{{ printf "%q" . }}{{ end }}'
 
-    rendered = render_annotations({"first": reused_format, "second": reused_format}, labels={}, value=None)
 
-    assert rendered == {"first": "11111"}
+@parameterized.expand(
+    [
+        ("reused_format", {"first": _REUSED_FORMAT, "second": _REUSED_FORMAT}, {"first": "11111"}),
+        ("quoting", {**{f"quote_{index}": _QUOTED_LONG_VALUE for index in range(5)}, "last": '{{ printf "ok" }}'}, {}),
+    ]
+)
+def test_annotations_of_one_notification_share_one_work_limit(
+    _name: str, annotations: dict[str, str], expected: dict[str, str]
+) -> None:
+    rendered = render_annotations(annotations, labels={}, value=None)
+
+    assert rendered == expected

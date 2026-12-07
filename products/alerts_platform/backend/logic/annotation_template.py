@@ -984,6 +984,9 @@ def sprintf(template: str, arguments: Sequence[Value], budget: _Budget) -> str:
             continue
         argument = arguments[argument_number]
         argument_number += 1
+        if verb == "q" and isinstance(argument, str):
+            # Quoting walks the text a character at a time in Python.
+            budget.step(len(argument))
         parts.append(budget.spend(_format_one(argument, verb, flags, width, precision)))
     else:
         parts.append(budget.spend(template[position:]))
