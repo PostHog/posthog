@@ -320,11 +320,13 @@ def _deliver_followup(input: SendFollowupToSandboxInput) -> str | None:
 
     if input.steer:
         bound_user_id = get_sandbox_mcp_session_user(sandbox_identity_scope(str(task_run.id), task_run.state))
+        stamped_user_id = (task_run.state or {}).get("slack_actor_user_id")
         if (
             input.actor_user_id is None
             or actor_user is None
             or actor_user.id != input.actor_user_id
             or bound_user_id != input.actor_user_id
+            or stamped_user_id not in (None, input.actor_user_id)
         ):
             logger.info(
                 "send_followup_steer_actor_mismatch",
