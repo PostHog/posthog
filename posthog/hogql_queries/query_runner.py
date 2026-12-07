@@ -145,6 +145,7 @@ from posthog.hogql.database.database import (
     SYSTEM_TABLE_READ_PREFIX,
     Database,
     access_controlled_posthog_tables,
+    all_system_table_reads,
     current_credential_denied_scopes,
     denied_read_scopes,
     denied_table_name,
@@ -3866,8 +3867,11 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         it ungated for good. An unparseable query could read anything, so it is held to every gated resource.
         `recorded` holds the product scopes an entry under the old key stored. They cover reads the query
         text can't show, such as a warehouse lazy join to span data, so they stay on the entry.
+        An unanalysable query may also have read any system table. Holding it to all of them only turns a
+        hit into the recompute a fresh run would do, for a principal denied one.
         """
-        return sorted(set(legacy_result_read_scopes(self.query, self.team)) | set(recorded))
+        inferred = legacy_result_read_scopes(self.query, self.team, inconclusive_system_reads=all_system_table_reads)
+        return sorted(set(inferred) | set(recorded))
 
     def _denies_cached_read_scopes(self, read_scopes: Collection[str]) -> bool:
         """True when this run's principal may not read a `posthog.*` table the cached result was computed from."""

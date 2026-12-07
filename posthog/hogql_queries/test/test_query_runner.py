@@ -2336,6 +2336,17 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         assert stored["results"] == ([] if legacy else ["renamed"])
         assert (CACHE_ENTRY_READ_SCOPES_KEY not in stored) == legacy
 
+    def test_unanalysable_entry_under_the_old_key_is_held_to_system_tables(self) -> None:
+        runner = self._runner(self.user, queried_resources=None)
+        before_system_reads = staticmethod(lambda response, _scopes: {**response, "_read_scopes": []})
+        with mock.patch.object(QueryRunner, "_with_read_scopes", before_system_reads):
+            runner.run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+        self._ac(resource="notebook", access_level="none")
+
+        response = runner.run(ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE)
+
+        assert not getattr(response, "is_cached", False)
+
     def test_entry_keeps_product_scopes_under_the_old_key_for_older_workers(self) -> None:
         stored = QueryRunner._with_read_scopes({"results": []}, ["tracing", "system.notebooks"])
         assert stored[CACHE_ENTRY_READ_SCOPES_KEY] == ["system.notebooks", "tracing"]
