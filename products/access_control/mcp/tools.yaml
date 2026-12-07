@@ -253,14 +253,13 @@ tools:
         list: true
         title: Resolve member access in the project
         description: >
-            List members and their project and product permissions, including service accounts. Set user_type to
-            human or service_account to filter by account type. Each entry includes
-            project access and permissions for each product, such as dashboards, insights, and feature flags.
-            access_level is the member's assigned permission, or null if no rule is set. effective_access_level is the
-            permission actually enforced. inherited_access explains where inherited permissions come from, such as a
-            role, the project default, or organization admin access. Pass member_id to return one member, using
-            organization_membership_id from this response or id from org-members-list. See the checking-member-access
-            skill for how to interpret the results.
+            List members and their project and product permissions, including service accounts. Set user_type to human
+            or service_account to filter by account type. Each entry includes project access and permissions for each
+            product, such as dashboards, insights, and feature flags. access_level is the member's assigned permission,
+            or null if no rule is set. effective_access_level is the permission actually enforced. inherited_access
+            explains where inherited permissions come from, such as a role, the project default, or organization admin
+            access. Pass member_id to return one member, using organization_membership_id from this response or id from
+            org-members-list. See the checking-member-access skill for how to interpret the results.
         agent_note: >
             For permissions on individual objects, use access-control-member-objects-list. For person or event
             properties, use access-control-member-properties-list. These tools return the member's own rules; check the
