@@ -951,7 +951,8 @@ class TestABTestExperimentShape(SimpleTestCase):
 
         step = {"id": STEP_ID, "config": {}}
         delays = [{"id": f"wait_{i}", "type": "delay", "config": {}} for i in range(2000)]
-        edges = [CountedEdge({"from": STEP_ID, "to": "wait_0", "type": "branch", "index": 0})] + [
+        edges: list[dict[str, Any]] = [CountedEdge({"from": STEP_ID, "to": "wait_0", "type": "branch", "index": 0})]
+        edges += [
             CountedEdge({"from": f"wait_{i}", "to": f"wait_{i + 1}", "type": "continue"})
             for i in range(len(delays) - 1)
         ]
