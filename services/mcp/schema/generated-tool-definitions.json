@@ -9309,6 +9309,21 @@
             "readOnlyHint": true
         }
     },
+    "file-system-most-viewed-list": {
+        "description": "List the saved items that people in the project open again and again, over the last `days` days (default 30). Use it to find the dashboards, notebooks, canvases or insights that a team relies on. Pass `type` to rank one kind of item. `viewers` is the number of people who opened the item. `repeat_viewers` is the number of people who opened it on 2 or more days. `view_days` adds the days each person opened it. By default, items with more repeat viewers come first, so a one-off report that many people opened once ranks below a dashboard that a few people open every week. Pass `order_by=viewers` to rank by reach instead. Only lists items the caller can open. An insight counts only when someone opened it on its own page, not as a dashboard tile; use insights-trending-retrieve for tile views.",
+        "category": "Core",
+        "feature": "core",
+        "summary": "List the most viewed items",
+        "title": "List the most viewed items",
+        "required_scopes": ["file_system:read"],
+        "api_operations": ["GET /api/projects/{project_id}/file_system/most_viewed/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
     "file-system-move": {
         "description": "Move a project tree entry, such as an insight, dashboard, notebook or folder, to a new path. This is the same move as dragging an item in the folder sidebar. Get the entry `id` from file-system-list. `new_path` is the full new path including the item's own name, such as `Experiments/Q4/Weekly signups`; to keep the name, reuse the last segment of the entry's current `path`. Missing parent folders are created. Moving a folder moves everything inside it.",
         "category": "Core",

@@ -60637,6 +60637,30 @@ export namespace Schemas {
       readonly path: string | null;
     }
 
+    export interface FileSystemMostViewed {
+      /** Project tree entry id. Use it with file-system-move. */
+      readonly id: string;
+      /** Path of the item in the project tree, ending with its name. */
+      readonly path: string;
+      /** Item type, such as `dashboard`, `notebook` or `canvas`. */
+      readonly type: string;
+      /** Id of the item: the dashboard or canvas id, or the notebook or insight short_id. */
+      readonly ref: string;
+      /**
+         * Link to the item in the app.
+         * @nullable
+         */
+      readonly href: string | null;
+      /** Number of people who opened the item in the window. */
+      readonly viewers: number;
+      /** Number of people who opened the item on two or more days in the window. */
+      readonly repeat_viewers: number;
+      /** Sum over those people of the days each one opened the item in the window. */
+      readonly view_days: number;
+      /** When anyone last opened the item. */
+      readonly last_viewed_at: string;
+    }
+
     export interface FileSystemMoveRequest {
       /** Full new path for the entry, including its own name as the last segment, such as 'Experiments/Q4/Weekly signups'. Missing parent folders are created. Escape a '/' inside a name as '\/'. */
       new_path: string;
@@ -155225,6 +155249,47 @@ export namespace Schemas {
      */
     search?: string;
     };
+
+    export type FileSystemMostViewedListParams = {
+    /**
+     * Count the people who opened each item in this many past days, at most 35.
+     * @minimum 1
+     * @maximum 35
+     */
+    days?: number;
+    /**
+     * Maximum number of items to return.
+     * @minimum 1
+     * @maximum 50
+     */
+    limit?: number;
+    /**
+     * `repeat_viewers` (default) ranks first the items that people opened on two or more days, which favors the work a team returns to over a report that many people opened once. `viewers` ranks by the number of people who opened the item.
+     *
+     * * `repeat_viewers` - Repeat viewers
+     * * `viewers` - Viewers
+     * @minLength 1
+     */
+    order_by?: FileSystemMostViewedListOrderBy;
+    /**
+     * A search term.
+     */
+    search?: string;
+    /**
+     * Only rank items of this type, such as `dashboard`, `notebook`, `canvas` or `insight`. Omit it to rank items of every type together.
+     * @minLength 1
+     * @maxLength 150
+     */
+    type?: string;
+    };
+
+    export type FileSystemMostViewedListOrderBy = typeof FileSystemMostViewedListOrderBy[keyof typeof FileSystemMostViewedListOrderBy];
+
+
+    export const FileSystemMostViewedListOrderBy = {
+      RepeatViewers: 'repeat_viewers',
+      Viewers: 'viewers',
+    } as const;
 
     export type FileSystemSearchRetrieveParams = {
     /**

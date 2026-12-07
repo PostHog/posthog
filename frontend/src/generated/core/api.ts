@@ -41,6 +41,8 @@ import type {
     FileSystemFrequentListParams,
     FileSystemHomeFolderApi,
     FileSystemListParams,
+    FileSystemMostViewedApi,
+    FileSystemMostViewedListParams,
     FileSystemMoveRequestApi,
     FileSystemRankedSearchResponseApi,
     FileSystemSearchRetrieveParams,
@@ -2270,6 +2272,37 @@ export const fileSystemLogViewCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(fileSystemApi),
+    })
+}
+
+export const getFileSystemMostViewedListUrl = (projectId: string, params?: FileSystemMostViewedListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/file_system/most_viewed/?${stringifiedParams}`
+        : `/api/projects/${projectId}/file_system/most_viewed/`
+}
+
+/**
+ * Rank the project's saved items, such as dashboards, notebooks and canvases, by the people who opened them in the last `days` days. By default, people who came back on two or more days count first. Lists only the items that the caller can open.
+ * @summary List the items people open most often
+ */
+export const fileSystemMostViewedList = async (
+    projectId: string,
+    params?: FileSystemMostViewedListParams,
+    options?: RequestInit
+): Promise<FileSystemMostViewedApi[]> => {
+    return apiMutator<FileSystemMostViewedApi[]>(getFileSystemMostViewedListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 

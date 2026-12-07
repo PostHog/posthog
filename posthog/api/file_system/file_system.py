@@ -4,12 +4,13 @@ import shlex
 import logging
 import builtins
 from collections.abc import Iterable
+from datetime import timedelta
 from functools import cached_property
 from typing import Any, Optional, cast
 from zoneinfo import ZoneInfo
 
 from django.apps import apps
-from django.db import connection, transaction
+from django.db import connection, models, transaction
 from django.db.models import (
     Case,
     CharField,
@@ -68,8 +69,10 @@ from posthog.models.file_system.file_system_home_folder import FileSystemHomeFol
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
 from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.file_system.file_system_view_log import (
+    VIEW_DAYS_KEPT,
     FileSystemViewLog,
     get_recent_file_system_items,
+    most_viewed_file_system_items,
     recent_view_logs,
 )
 from posthog.models.file_system.unfiled_file_saver import save_unfiled_files
@@ -224,6 +227,69 @@ class FileSystemFrequentQuerySerializer(serializers.Serializer):
     limit = serializers.IntegerField(
         default=8, min_value=1, max_value=20, help_text="Maximum number of frequently viewed items to return."
     )
+
+
+class MostViewedOrder(models.TextChoices):
+    REPEAT_VIEWERS = "repeat_viewers", "Repeat viewers"
+    VIEWERS = "viewers", "Viewers"
+
+
+class FileSystemMostViewedQuerySerializer(serializers.Serializer):
+    type = serializers.CharField(
+        required=False,
+        max_length=150,
+        help_text=(
+            "Only rank items of this type, such as `dashboard`, `notebook`, `canvas` or `insight`. "
+            "Omit it to rank items of every type together."
+        ),
+    )
+    days = serializers.IntegerField(
+        default=30,
+        min_value=1,
+        max_value=VIEW_DAYS_KEPT,
+        help_text=f"Count the people who opened each item in this many past days, at most {VIEW_DAYS_KEPT}.",
+    )
+    limit = serializers.IntegerField(
+        default=20, min_value=1, max_value=50, help_text="Maximum number of items to return."
+    )
+    order_by = serializers.ChoiceField(
+        choices=MostViewedOrder.choices,
+        default=MostViewedOrder.REPEAT_VIEWERS,
+        help_text=(
+            "`repeat_viewers` (default) ranks first the items that people opened on two or more days, which "
+            "favors the work a team returns to over a report that many people opened once. `viewers` ranks by "
+            "the number of people who opened the item."
+        ),
+    )
+
+
+class FileSystemMostViewedSerializer(serializers.Serializer):
+    id = serializers.UUIDField(
+        source="entry.id", read_only=True, help_text="Project tree entry id. Use it with file-system-move."
+    )
+    path = serializers.CharField(
+        source="entry.path", read_only=True, help_text="Path of the item in the project tree, ending with its name."
+    )
+    type = serializers.CharField(
+        source="entry.type", read_only=True, help_text="Item type, such as `dashboard`, `notebook` or `canvas`."
+    )
+    ref = serializers.CharField(
+        source="entry.ref",
+        read_only=True,
+        help_text="Id of the item: the dashboard or canvas id, or the notebook or insight short_id.",
+    )
+    href = serializers.CharField(
+        source="entry.href", read_only=True, allow_null=True, help_text="Link to the item in the app."
+    )
+    viewers = serializers.IntegerField(read_only=True, help_text="Number of people who opened the item in the window.")
+    repeat_viewers = serializers.IntegerField(
+        read_only=True, help_text="Number of people who opened the item on two or more days in the window."
+    )
+    view_days = serializers.IntegerField(
+        read_only=True,
+        help_text="Sum over those people of the days each one opened the item in the window.",
+    )
+    last_viewed_at = serializers.DateTimeField(read_only=True, help_text="When anyone last opened the item.")
 
 
 def _any_surface_q(team_id: int) -> Q:
@@ -497,6 +563,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         "retrieve",
         "search",
         "frequent",
+        "most_viewed",
         "unfiled",
         "count",
         "count_by_path",
@@ -1082,6 +1149,33 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             frequent_on=timezone.now().astimezone(ZoneInfo(self.team.timezone or "UTC")).date(),
         )
         return Response(self.get_serializer(items, many=True).data)
+
+    @validated_request(
+        query_serializer=FileSystemMostViewedQuerySerializer,
+        responses={200: FileSystemMostViewedSerializer(many=True)},
+        summary="List the items people open most often",
+        description=(
+            "Rank the project's saved items, such as dashboards, notebooks and canvases, by the people who "
+            "opened them in the last `days` days. By default, people who came back on two or more days count "
+            "first. Lists only the items that the caller can open."
+        ),
+    )
+    @action(methods=["GET"], detail=False, pagination_class=None, url_path="most_viewed")
+    def most_viewed(self, request: Request, **kwargs: object) -> Response:
+        query = request.validated_query_data
+        queryset = FileSystem.objects.filter(surface_q(self.file_system_surface), team_id=self.team.id)
+        queryset = self._filter_by_access_control(queryset)
+        items = most_viewed_file_system_items(
+            team_id=self.team.id,
+            file_system_queryset=queryset,
+            since=timezone.now() - timedelta(days=query["days"]),
+            surface=self.file_system_surface,
+            type=query.get("type"),
+            exclude_types=[*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES, "folder", "task"],
+            limit=query["limit"],
+            order_by=query["order_by"],
+        )
+        return Response(FileSystemMostViewedSerializer(items, many=True).data)
 
     def _created_by_users(self, results: builtins.list[dict[str, Any]]) -> builtins.list[dict[str, Any]]:
         # Collect user IDs from the "created_by" meta field so the client can render avatars

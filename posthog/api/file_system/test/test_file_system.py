@@ -109,6 +109,46 @@ class TestFileSystemAPI(APIBaseTest):
         self.client.force_login(self._create_user("different@example.com"))
         self.assertEqual(self.client.get(url).json(), [])
 
+    @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
+    def test_most_viewed_ranks_items_by_people_who_opened_them_in_the_window(self) -> None:
+        now = timezone.now()
+        users = [self.user, *(self._create_user(f"viewer{index}@example.com") for index in range(3))]
+        # (ref, type, surface, days ago that each listed person opened it)
+        cases = [
+            ("team-wide", "notebook", "web", [[1], [2], [3]]),
+            ("weekly-pair", "notebook", "web", [[1, 8, 15], [2, 9]]),
+            ("one-off-pair", "dashboard", "web", [[1], [5]]),
+            ("solo", "notebook", "web", [[0]]),
+            ("stale", "notebook", "web", [[40], [41], [42], [43]]),
+            ("desktop", "notebook", "desktop", [[0], [0], [0], [0]]),
+        ]
+        for ref, item_type, surface, viewers in cases:
+            FileSystem.objects.create(team=self.team, path=f"Docs/{ref}", type=item_type, ref=ref, surface=surface)
+            for user, days in zip(users, viewers):
+                FileSystemViewLog.objects.create(
+                    team=self.team,
+                    user=user,
+                    type=item_type,
+                    ref=ref,
+                    surface=surface,
+                    viewed_at=now - timedelta(days=min(days), hours=1),
+                    view_days=[(now - timedelta(days=day)).date() for day in days],
+                )
+        url = f"/api/projects/{self.team.id}/file_system/most_viewed/"
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(
+            [(item["ref"], item["repeat_viewers"], item["viewers"], item["view_days"]) for item in response.json()],
+            [("weekly-pair", 2, 2, 5), ("team-wide", 0, 3, 3), ("one-off-pair", 0, 2, 2), ("solo", 0, 1, 1)],
+        )
+        self.assertEqual(
+            [item["ref"] for item in self.client.get(url, {"order_by": "viewers"}).json()],
+            ["team-wide", "weekly-pair", "one-off-pair", "solo"],
+        )
+        self.assertEqual([item["ref"] for item in self.client.get(url, {"type": "dashboard"}).json()], ["one-off-pair"])
+        self.assertEqual([item["ref"] for item in self.client.get(url, {"days": 1}).json()], ["solo"])
+
     def test_list_files_initially_empty(self):
         """
         When no FileSystem objects exist in the DB for the team, the list should be empty.
@@ -2025,8 +2065,10 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
         )
         return folder, row
 
+    @parameterized.expand([("frequent",), ("most_viewed",)])
     @patch("posthoganalytics.feature_enabled", return_value=True)
-    def test_frequent_files_filter_access_before_selecting_top_items(self, mock_flag: MagicMock) -> None:
+    @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
+    def test_ranked_files_filter_access_before_selecting_top_items(self, action: str, mock_flag: MagicMock) -> None:
         assert self.file_b.ref is not None
         Dashboard.objects.filter(id=self.file_b.ref).update(created_by=self.other_user)
         FileSystem.objects.filter(team=self.team, type="dashboard", ref=self.file_b.ref).update(
@@ -2044,7 +2086,7 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
                 viewed_at=now - timedelta(days=min(days)),
                 view_days=[(now - timedelta(days=day)).date() for day in days],
             )
-        response = self.client.get(f"/api/projects/{self.team.id}/file_system/frequent/", {"limit": 1})
+        response = self.client.get(f"/api/projects/{self.team.id}/file_system/{action}/", {"limit": 1})
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual([item["ref"] for item in response.json()], [self.file_a.ref])
 
@@ -3712,6 +3754,7 @@ TREE_READ_PATHS: list[tuple[str, str, dict[str, str]]] = [
     ("search", "search/", {"search": "welcome"}),
     ("unfiled", "unfiled/", {}),
     ("frequent", "frequent/", {}),
+    ("most_viewed", "most_viewed/", {}),
 ]
 
 

@@ -27582,6 +27582,67 @@
             "validators": []
         }
     },
+    "file-system-most-viewed-list": {
+        "name": "file-system-most-viewed-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/file_system/most_viewed/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "days",
+                    "key": "days",
+                    "csv": false
+                },
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "order_by",
+                    "key": "order_by",
+                    "csv": false
+                },
+                {
+                    "param": "search",
+                    "key": "search",
+                    "csv": false
+                },
+                {
+                    "param": "type",
+                    "key": "type",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": true,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": {
+                "kind": "list",
+                "baseUrl": "/"
+            },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "file-system-move": {
         "name": "file-system-move",
         "kind": "http",
