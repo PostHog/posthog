@@ -40,7 +40,7 @@ A holdout answers a different question from a two-email test. When the user asks
    - Edge `index` 0 goes to control's first step and `index` 1 to the challenger's. Each branch needs its own edge to a step, even an exit.
    - Only the challenger can be a holdout, and a holdout branch sends nothing: no email, SMS, push or webhook. It can wait or exit.
 3. **Check the trigger.** Every run must have a person to keep them on one branch: an event trigger, a cohort, or a batch of persons. Any other trigger, such as a webhook or a batch of groups, can't carry a test.
-4. **Test-run both branches with made-up data.** Give `workflows-test-run` sample `globals` that match the trigger and keep `mock_async_functions` on. Don't copy a past run for this check. A test run always takes control, so walk the challenger by starting at its first step with `current_action_id`.
+4. **Test-run both branches with made-up data.** Give `workflows-test-run` sample `globals` that match the trigger, keep `mock_async_functions` on, and pass `use_draft=true` when a live workflow has a staged draft. Don't copy a past run for this check. A test run always takes control, so walk the challenger by starting at its first step with `current_action_id`.
 5. **Publish.** For a draft workflow, enable it with `workflows-enable`. For a live workflow, `workflows-patch-graph` stages a draft, and `workflows-publish` previews and then confirms it. Both need the user's go-ahead: publishing starts the test for real people. A live workflow's draft can hold other staged changes, and publishing puts all of them live, so show the user every change in the draft first. Before you confirm, check that the preview's `draft_updated_at` matches the draft you showed: if a teammate changed it since, show it again.
 6. **Confirm it started.** Read the workflow again with `workflows-get`. A started step's `config` holds an `experiment_id` in place of its arms and metric.
 
@@ -76,7 +76,7 @@ So a test on a workflow that 50 people a week enter can't finish in a month. Bef
 
 1. Take the `experiment_id` from the step's config in `workflows-get`.
 2. Read the results with `experiment-metrics-recalculation-latest-retrieve`. Read the experiment itself (status, start date, conclusion, split) with `experiment-get`.
-   "No completed recalculation found", or a result whose `query_to` is old, means no fresh results are stored. Run `experiment-metrics-recalculation-create`, wait for it to finish, and read again. For a test that has ended, results up to its `end_date` are final, so don't refresh them. A test with no entries yet has no results: say so.
+   "No completed recalculation found", or a result whose `query_to` is old, means no fresh results are stored. Run `experiment-metrics-recalculation-create`, wait for it to finish, and read again. For a test that has ended, a completed run whose primary metric has a result is final, so don't refresh it. A test with no entries yet has no results: say so.
 3. Report, in this order:
    - Whether it has a winner, or "no winner yet" and which condition above is still missing.
    - People per branch, and the metric per branch as `numerator / denominator` with its unit ("people who upgraded within 10 days / people who entered").
@@ -91,7 +91,7 @@ The experiment's name is the workflow's name and the step's name. Its variants a
 There is no workflow tool to promote or stop a test. Use the experiment tools, and ask the user first: each one changes who gets which branch.
 
 - **Ship a branch now:** `experiment-ship-variant` with `variant_key` `control` or `test`. Ask the user whether the branch goes to everyone who reaches the step (`release_to_everyone` true, as the hourly check does) or only to people the flag already targets. New people get that branch, and people already in the test finish theirs. Use it when the user wants to pick before the hourly check does, or after an auto-ship was refused.
-- **Don't ship a paused test from here.** Shipping ends it with its flag off, so everyone keeps getting control and it can't be resumed. Resuming it first brings the old split back. Tell the user to decide in the app.
+- **Don't ship a paused test from here.** Shipping ends it with its flag off, so everyone keeps getting control and it can't be resumed. Resuming it first brings the old split back. Tell the user to decide in the app, and that ending it there with `test` while paused leaves the flag off too.
 - **Stop the test:** ship `control` with `experiment-ship-variant`. That ends the test and keeps the current version for everyone.
 - **Don't stop it with `experiment-end` alone.** It ends the experiment but leaves people split between the branches, and the test never ships.
 - **Check guardrails before a manual ship.** Shipping by hand skips the bounce and complaint check. Compare both branches' rates and tell the user about any rise or missing result before they confirm.
@@ -99,4 +99,4 @@ There is no workflow tool to promote or stop a test. Use the experiment tools, a
 
 After a winner ships, the step keeps routing every new person to the winning branch. Leave the step and both branches in place.
 
-When the hourly check finds a winner it can't ship, such as when the experiment needs approval or its creator left the project, it notifies the workflow's creator. Ship it by hand with `experiment-ship-variant` once the user agrees. When the ship waits on an approval, it returns a change request: tell the user it hasn't shipped, and once it is approved, ship again and check with `experiment-get` that the experiment ended.
+When the hourly check finds a winner it can't ship, such as when the experiment needs approval or its creator left the project, it notifies the workflow's creator. Before you offer to ship it, check with `experiment-get` that the experiment's primary metric is still the step's goal. When someone changed it, the result is on the edited metric: say so, and ask the user to review the experiment in the app instead. Otherwise ship it with `experiment-ship-variant` once the user agrees. When the ship waits on an approval, it returns a change request: tell the user it hasn't shipped. Once it is approved, check with `experiment-get` that the flag serves the branch, then close the test with `experiment-end` instead of shipping again.
