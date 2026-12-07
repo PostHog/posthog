@@ -235,12 +235,21 @@ def conversion_window_to_seconds(conversion_window: int, conversion_window_unit:
     return conversion_window * multipliers[conversion_window_unit]
 
 
-def winsorization_bound_expr(level: float, value: str, *, ignore_zeros: bool = False) -> ast.Expr:
-    """The outlier bound at the percentile `level` of `value` across the entities. `value` is an internal column name,
-    never user input, because it is interpolated into the expression. `quantile_exact_position` mirrors the value that
-    this function picks, so a change of the aggregate here must change that function too."""
+WINSORIZATION_BOUNDS_WINDOW = "bounds_window"
+
+
+def winsorization_bound_expr(
+    level: float, value: str, *, ignore_zeros: bool = False, window: str | None = None
+) -> ast.Expr:
+    """The outlier bound at the percentile `level` of `value` across the entities. `value` and `window` are internal
+    names, never user input, because they are interpolated into the expression. With `window`, the bound is a window
+    aggregate over that named window, so each row carries the bound of its group. `quantile_exact_position` mirrors
+    the value that this function picks, so a change of the aggregate here must change that function too."""
     over = f"if({value} != 0, {value}, null)" if ignore_zeros else value
-    return parse_expr(f"quantileExact({{level}})({over})", placeholders={"level": ast.Constant(value=level)})
+    window_clause = f" OVER {window}" if window is not None else ""
+    return parse_expr(
+        f"quantileExact({{level}})({over}){window_clause}", placeholders={"level": ast.Constant(value=level)}
+    )
 
 
 def quantile_exact_position(level: float, count: int) -> int:

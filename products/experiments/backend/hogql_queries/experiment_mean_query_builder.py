@@ -6,6 +6,7 @@ from posthog.hogql import ast
 from posthog.hogql.parser import parse_expr, parse_select
 
 from products.experiments.backend.hogql_queries.base_query_utils import (
+    WINSORIZATION_BOUNDS_WINDOW,
     is_session_property_metric,
     validate_session_property,
     winsorization_bound_expr,
@@ -352,22 +353,29 @@ class MeanQueryBuilder:
         """
         Clamps each entity's value to percentile-based bounds to limit the
         effect of outliers.
+
+        The bounds are window aggregates over entity_metrics. ClickHouse inlines
+        a CTE at each reference, so a separate bounds CTE that reads
+        entity_metrics would scan the exposures and the metric events twice.
         """
         assert isinstance(self._b.metric, ExperimentMeanMetric)
 
         if self._b.metric.lower_bound_percentile is not None:
-            lower_bound_expr = winsorization_bound_expr(self._b.metric.lower_bound_percentile, "entity_metrics.value")
+            lower_bound_expr = winsorization_bound_expr(
+                self._b.metric.lower_bound_percentile, "entity_metrics.value", window=WINSORIZATION_BOUNDS_WINDOW
+            )
         else:
-            lower_bound_expr = parse_expr("min(entity_metrics.value)")
+            lower_bound_expr = parse_expr(f"min(entity_metrics.value) OVER {WINSORIZATION_BOUNDS_WINDOW}")
 
         if self._b.metric.upper_bound_percentile is not None:
             upper_bound_expr = winsorization_bound_expr(
                 self._b.metric.upper_bound_percentile,
                 "entity_metrics.value",
                 ignore_zeros=bool(getattr(self._b.metric, "ignore_zeros", False)),
+                window=WINSORIZATION_BOUNDS_WINDOW,
             )
         else:
-            upper_bound_expr = parse_expr("max(entity_metrics.value)")
+            upper_bound_expr = parse_expr(f"max(entity_metrics.value) OVER {WINSORIZATION_BOUNDS_WINDOW}")
 
         common_ctes = self.get_mean_query_common_ctes()
         placeholders = self.get_mean_query_common_placeholders()
@@ -393,24 +401,15 @@ class MeanQueryBuilder:
             f"""
             WITH {common_ctes},
 
-            percentiles AS (
-                SELECT
-                    {{lower_bound}} AS lower_bound,
-                    {{upper_bound}} AS upper_bound
-                    -- breakdown columns added programmatically below
-                FROM entity_metrics
-                -- GROUP BY added programmatically below if breakdowns exist
-            ),
-
             winsorized_entity_metrics AS (
                 SELECT
                     entity_metrics.entity_id AS entity_id,
                     entity_metrics.variant AS variant,
-                    least(greatest(percentiles.lower_bound, entity_metrics.value), percentiles.upper_bound) AS value{winsorized_cuped_select}
+                    least(greatest({{lower_bound}}, entity_metrics.value), {{upper_bound}}) AS value{winsorized_cuped_select}
                     -- breakdown columns added programmatically below
                 FROM entity_metrics
-                CROSS JOIN percentiles
-                -- JOIN conditions added programmatically below if breakdowns exist
+                WINDOW {WINSORIZATION_BOUNDS_WINDOW} AS ()
+                -- PARTITION BY breakdown columns added programmatically below
             )
 
             SELECT

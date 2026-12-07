@@ -1062,16 +1062,11 @@
      LEFT JOIN metric_events ON and(equals(exposures.entity_id, metric_events.entity_id), greaterOrEquals(metric_events.timestamp, exposures.first_exposure_time))
      GROUP BY exposures.entity_id,
               exposures.variant),
-       percentiles AS
-    (SELECT quantileExact(0.05)(entity_metrics.value) AS lower_bound,
-            quantileExact(0.95)(if(notEquals(entity_metrics.value, 0), entity_metrics.value, NULL)) AS upper_bound
-     FROM entity_metrics),
        winsorized_entity_metrics AS
     (SELECT entity_metrics.entity_id AS entity_id,
             entity_metrics.variant AS variant,
-            least(greatest(percentiles.lower_bound, entity_metrics.value), percentiles.upper_bound) AS value
-     FROM entity_metrics
-     CROSS JOIN percentiles)
+            least(greatest(quantileExact(0.05)(entity_metrics.value) OVER bounds_window, entity_metrics.value), quantileExact(0.95)(if(notEquals(entity_metrics.value, 0), entity_metrics.value, NULL)) OVER bounds_window) AS value
+     FROM entity_metrics WINDOW bounds_window AS ())
   SELECT winsorized_entity_metrics.variant AS variant,
          count(winsorized_entity_metrics.entity_id) AS num_users,
          sum(winsorized_entity_metrics.value) AS total_sum,

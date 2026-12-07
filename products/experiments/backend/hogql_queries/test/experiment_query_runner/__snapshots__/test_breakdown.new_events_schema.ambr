@@ -709,19 +709,12 @@
      GROUP BY exposures.entity_id,
               exposures.variant,
               exposures.breakdown_value_1),
-       percentiles AS
-    (SELECT quantileExact(0.05)(entity_metrics.value) AS lower_bound,
-            quantileExact(0.95)(entity_metrics.value) AS upper_bound,
-            entity_metrics.breakdown_value_1 AS breakdown_value_1
-     FROM entity_metrics
-     GROUP BY entity_metrics.breakdown_value_1),
        winsorized_entity_metrics AS
     (SELECT entity_metrics.entity_id AS entity_id,
             entity_metrics.variant AS variant,
-            least(greatest(percentiles.lower_bound, entity_metrics.value), percentiles.upper_bound) AS value,
+            least(greatest(quantileExact(0.25)(entity_metrics.value) OVER bounds_window, entity_metrics.value), quantileExact(0.75)(entity_metrics.value) OVER bounds_window) AS value,
             entity_metrics.breakdown_value_1 AS breakdown_value_1
-     FROM entity_metrics
-     JOIN percentiles ON equals(percentiles.breakdown_value_1, entity_metrics.breakdown_value_1))
+     FROM entity_metrics WINDOW bounds_window AS (PARTITION BY entity_metrics.breakdown_value_1))
   SELECT winsorized_entity_metrics.variant AS variant,
          winsorized_entity_metrics.breakdown_value_1 AS breakdown_value_1,
          count(winsorized_entity_metrics.entity_id) AS num_users,

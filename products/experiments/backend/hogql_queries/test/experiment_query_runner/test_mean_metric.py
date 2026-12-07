@@ -397,13 +397,23 @@ class TestExperimentMeanMetric(ExperimentQueryRunnerBaseTest):
 
     @parameterized.expand(
         [
-            ("direct", False),
-            ("precomputed", True),
+            ("direct", False, 0.1, 0.9, 1056, 1056),
+            ("precomputed", True, 0.1, 0.9, 1056, 1056),
+            ("lower_bound_only", False, 0.1, None, 2056, 1056),
+            ("upper_bound_only", False, None, 0.9, 955, 1055),
         ]
     )
     @time_machine.travel("2024-01-01T12:00:00Z", tick=False)
     @snapshot_clickhouse_queries
-    def test_outlier_handling_for_sum_metric(self, name, use_precomputation):
+    def test_outlier_handling_for_sum_metric(
+        self,
+        name: str,
+        use_precomputation: bool,
+        lower_bound_percentile: float | None,
+        upper_bound_percentile: float | None,
+        expected_control_sum: float,
+        expected_test_sum: float,
+    ) -> None:
         self._setup_precomputation_test(use_precomputation)
 
         feature_flag = self.create_feature_flag()
@@ -468,8 +478,8 @@ class TestExperimentMeanMetric(ExperimentQueryRunnerBaseTest):
                 math=ExperimentMetricMathType.SUM,
                 math_property="amount",
             ),
-            lower_bound_percentile=0.1,
-            upper_bound_percentile=0.9,
+            lower_bound_percentile=lower_bound_percentile,
+            upper_bound_percentile=upper_bound_percentile,
         )
 
         experiment_query = ExperimentQuery(
@@ -491,8 +501,8 @@ class TestExperimentMeanMetric(ExperimentQueryRunnerBaseTest):
         control_variant = result.baseline
         test_variant = result.variant_results[0]
 
-        self.assertEqual(control_variant.sum, 1056)
-        self.assertEqual(test_variant.sum, 1056)
+        self.assertEqual(control_variant.sum, expected_control_sum)
+        self.assertEqual(test_variant.sum, expected_test_sum)
         self.assertEqual(control_variant.number_of_samples, 10)
         self.assertEqual(test_variant.number_of_samples, 10)
 

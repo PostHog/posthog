@@ -18,6 +18,7 @@ from posthog.hogql.parser import parse_expr
 
 from posthog.hogql_queries.utils.breakdowns import BREAKDOWN_NULL_STRING_LABEL
 
+from products.experiments.backend.hogql_queries.base_query_utils import WINSORIZATION_BOUNDS_WINDOW
 from products.product_analytics.backend.facade.queries import get_properties_chain
 
 
@@ -236,20 +237,6 @@ class BreakdownInjector:
                 for alias in aliases:
                     entity_metrics_cte.expr.group_by.append(ast.Field(chain=["exposures", alias]))
 
-        # Group the winsorization percentiles by breakdown, so that each breakdown group gets
-        # its own thresholds.
-        if query.ctes and "percentiles" in query.ctes:
-            percentiles_cte = query.ctes["percentiles"]
-            if isinstance(percentiles_cte, ast.CTE) and isinstance(percentiles_cte.expr, ast.SelectQuery):
-                for alias in aliases:
-                    percentiles_cte.expr.select.append(
-                        ast.Alias(alias=alias, expr=ast.Field(chain=["entity_metrics", alias]))
-                    )
-                if percentiles_cte.expr.group_by is None:
-                    percentiles_cte.expr.group_by = []
-                for alias in aliases:
-                    percentiles_cte.expr.group_by.append(ast.Field(chain=["entity_metrics", alias]))
-
         if query.ctes and final_cte_name == "winsorized_entity_metrics":
             winsorized_cte = query.ctes["winsorized_entity_metrics"]
             if isinstance(winsorized_cte, ast.CTE) and isinstance(winsorized_cte.expr, ast.SelectQuery):
@@ -257,30 +244,12 @@ class BreakdownInjector:
                     winsorized_cte.expr.select.append(
                         ast.Alias(alias=alias, expr=ast.Field(chain=["entity_metrics", alias]))
                     )
-                # Replace the CROSS JOIN to percentiles with a per-breakdown JOIN, so that each
-                # entity is capped at the thresholds of its own breakdown group.
-                if winsorized_cte.expr.select_from:
-                    join_expr = winsorized_cte.expr.select_from.next_join
-                    if join_expr and isinstance(join_expr, ast.JoinExpr):
-                        join_expr.join_type = "JOIN"
-                        join_conditions = []
-                        for alias in aliases:
-                            join_conditions.append(
-                                ast.CompareOperation(
-                                    op=ast.CompareOperationOp.Eq,
-                                    left=ast.Field(chain=["percentiles", alias]),
-                                    right=ast.Field(chain=["entity_metrics", alias]),
-                                )
-                            )
-                        condition_expr: ast.Expr
-                        if len(join_conditions) == 1:
-                            condition_expr = join_conditions[0]
-                        else:
-                            combined: ast.Expr = join_conditions[0]
-                            for condition in join_conditions[1:]:
-                                combined = ast.And(exprs=[combined, condition])
-                            condition_expr = combined
-                        join_expr.constraint = ast.JoinConstraint(expr=condition_expr, constraint_type="ON")
+                # Partition the bounds window by breakdown, so that each entity is capped at the
+                # thresholds of its own breakdown group, pooled across variations.
+                assert winsorized_cte.expr.window_exprs is not None
+                winsorized_cte.expr.window_exprs[WINSORIZATION_BOUNDS_WINDOW].partition_by = [
+                    ast.Field(chain=["entity_metrics", alias]) for alias in aliases
+                ]
 
         for i, alias in enumerate(aliases):
             query.select.insert(
