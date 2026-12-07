@@ -405,6 +405,18 @@ On EU Cloud the prompt also says the account is on the EU cloud, because `hog se
 - GitHub: the step opens the GitHub connection in a new tab, which lands on the account-connected page with `connect_from=oauth_setup_step`. The step refetches the connection when the person comes back to its tab. GitHub and the setup agent use the one project the grant names: the single granted project, or the current project when the grant covers it. Without one, the step hides the GitHub option.
 - Analytics: the frontend captures `oauth_setup_step_*` events, and `oauth_setup_step_redirected` carries the option the person left from as `exit`, or `timeout`. The server-side `oauth_authorization_granted` event carries the organization group, so a guardrail can compare the arms.
 
+### Setup tab after consent
+
+The setup tab offers the setup step's options without holding back the connection.
+Authorize grants access and redirects to the application at once.
+The options open in a new tab, which says the application is connected and that the person can go back to it at any time.
+
+- Who sees it: the `oauth-connect-setup-tab` flag, evaluated for the organization, returns `test`. The authorize view evaluates it only for a person the setup step rule above accepts, on a desktop browser, when `oauth-connect-setup-step` gives the organization no variant.
+- Opening the tab: the consent page opens a blank tab while it handles the Authorize click, because a browser blocks a tab opened after a request returns. The tab loads `/oauth/setup` once the grant succeeds, and closes when the grant fails or the redirect carries an `error`. The page opens no tab on an iPad or a large Android tablet, which ask for desktop sites, or when Authorize needs a fresh sign-in, because a tab in front would hide the sign-in prompt.
+- Options in the consent tab: a browser asks to open an application's own URL scheme only from the tab in front. When the flow can end on such a scheme, the consent tab shows the options instead of opening a new one. That covers the region proxy for an application that registered a custom scheme, and VS Code's `https://vscode.dev/redirect`.
+- The setup page: `/oauth/setup` requires a signed-in person. It names the application only while the person has an unexpired grant or a live refresh token for it, and names the project only when the person can open it. Done closes the tab, or opens PostHog when the browser refuses to close it.
+- Analytics: the frontend captures `oauth_setup_tab_*` events. `oauth_setup_tab_shown` marks an exposure, and `oauth_setup_tab_not_opened` carries `reason`: `reauthentication`, `touch_device`, or `blocked`.
+
 ### Signed-out device logins
 
 The device approval page `/device` follows the same path. A visitor without a session who opens `/device?code=<user code>` is redirected to `/login?next=<the device URL>`, so the code comes back with them after login, signup, and email verification. A visitor who opens `/device` without a code sees the code form first, and submitting it loads `/device?code=<user code>`, which redirects the same way.
