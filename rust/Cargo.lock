@@ -3339,6 +3339,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rustls 0.23.46",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tokio-util",

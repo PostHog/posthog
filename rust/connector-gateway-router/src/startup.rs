@@ -168,14 +168,13 @@ mod tests {
 
     #[test]
     fn test_tls_files_load() {
-        let dir = std::env::temp_dir().join(format!("cg-router-tls-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let key = rcgen::KeyPair::generate().unwrap();
         let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
             .unwrap()
             .self_signed(&key)
             .unwrap();
-        let (cert_path, key_path) = (dir.join("tls.crt"), dir.join("tls.key"));
+        let (cert_path, key_path) = (dir.path().join("tls.crt"), dir.path().join("tls.key"));
         std::fs::write(&cert_path, cert.pem()).unwrap();
         std::fs::write(&key_path, key.serialize_pem()).unwrap();
         let (cert_path, key_path) = (cert_path.to_str().unwrap(), key_path.to_str().unwrap());
@@ -203,7 +202,6 @@ mod tests {
             .err()
             .unwrap()
             .contains("no call gate"));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
