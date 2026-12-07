@@ -13,8 +13,9 @@ top-level functions, methods, class bodies and module bodies.
 - A changed config file, a file that matches one of snob's full-run patterns, a file that does not parse,
   or a file that is not Python and was read during collection requests a full run.
 - A changed file that is not Python and that no test read falls back to snob's selection when one is given.
-  So does a changed class body in a models module, a migration, and a function the map does not know
-  that existed at the base revision but not at the map's commit, or whose map has no commit.
+  So does a changed class body in a models module, a migration, a changed function in an `apps.py` module,
+  and a function the map does not know that existed at the base revision but not at the map's commit,
+  or whose map has no commit.
 - A function the map does not know that existed at the map's commit never ran, so it selects nothing.
 - A change to Python source also runs the tests that spawn interpreters or read source, which the map cannot see.
 
@@ -32,7 +33,7 @@ import sys
 import json
 import argparse
 import subprocess
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
@@ -51,7 +52,7 @@ BACKEND_CONFIG_FILES = frozenset({"pyproject.toml", "uv.lock", "pytest.ini", "ma
 FRONTEND_PATH_PARTS = ("/frontend/", "/mobile/", "/desktop/")
 GIT_TIMEOUT_SECONDS = 600
 ADDED_OR_DELETED = frozenset({"A", "D"})
-SNOB_FALLBACK_REASONS = ("non_python:", "unknown_unit:", "model_change:")
+SNOB_FALLBACK_REASONS = ("non_python:", "unknown_unit:", "model_change:", "app_config:")
 SUBPROCESS_TESTS = (
     "posthog/hogql/test/test_no_django_imports.py",
     "posthog/api/test/test_event_definition_python.py",
@@ -427,6 +428,10 @@ class RuntimeSelector:
                 for container in sorted(change.changed_containers)
                 if container != MODULE_UNIT
             )
+        if PurePosixPath(change.path).name == "apps.py":
+            selection.reasons.extend(
+                f"app_config:{change.path}::{function}" for function in sorted(change.changed_functions)
+            )
         for function in sorted(change.changed_functions):
             unit_id = self.test_map.unit_id(change.path, function)
             if unit_id is None:
@@ -503,6 +508,7 @@ def selection_output(runtime: RuntimeSelection, snob: SnobSelection | None, map_
             "map": str(map_path),
             "tests": sorted(runtime.tests),
             "reasons": runtime.reasons,
+            "reason_counts": dict(Counter(reason.partition(":")[0] for reason in runtime.reasons)),
             "changed_functions": runtime.changed_functions,
             "module_level_changes": runtime.module_level_changes,
             "import_time_functions": runtime.import_time_functions,

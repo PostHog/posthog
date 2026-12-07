@@ -131,10 +131,11 @@ PYTHON_RECORD = {
         "posthog/queries/report.py::<module>",
         "posthog/queries/report.py::Report",
         "posthog/api/views.py::<module>",
+        "posthog/queries/apps.py::build",
     ],
     "global": [2, 3],
     "test_files": {
-        "posthog/test/test_build.py": [0],
+        "posthog/test/test_build.py": [0, 5],
         "posthog/test/test_render.py": [1],
         "posthog/test/test_views.py": [4],
     },
@@ -197,6 +198,14 @@ PYTHON_RECORD = {
             "reach",
             {"posthog/test/test_snob_pick.py"},
             "posthog/models.py",
+        ),
+        (
+            "mapped function in an apps module also falls back to snob",
+            "return 1",
+            "return 10",
+            "reach",
+            {"posthog/test/test_build.py", "posthog/test/test_snob_pick.py"},
+            "posthog/queries/apps.py",
         ),
         (
             "model module constant change stays on the map",
@@ -340,14 +349,19 @@ def test_selection_output_carries_the_map_source(
             set(SUBPROCESS_TESTS),
             [],
             False,
+            {},
         ),
         (
-            "migration with snob uses snob",
-            [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
+            "migrations with snob use snob and count their reasons",
+            [
+                ChangedPath("A", "posthog/migrations/0999_add_field.py"),
+                ChangedPath("A", "posthog/migrations/1000_add_index.py"),
+            ],
             SNOB,
             {"posthog/test/test_snob_pick.py", *SUBPROCESS_TESTS},
             [],
             True,
+            {"model_change": 2},
         ),
         (
             "migration without snob names the migration and the missing snob",
@@ -356,6 +370,7 @@ def test_selection_output_carries_the_map_source(
             set(),
             ["model_change:posthog/migrations/0999_add_field.py", "snob:no_selection"],
             False,
+            {"model_change": 1},
         ),
         (
             "migration with failed snob names the migration and the snob failure",
@@ -364,6 +379,7 @@ def test_selection_output_carries_the_map_source(
             set(),
             ["model_change:posthog/migrations/0999_add_field.py", "snob:snob_error"],
             False,
+            {"model_change": 1},
         ),
     ]
 )
@@ -374,12 +390,14 @@ def test_python_change_output_follows_fallback_reasons(
     tests: set[str],
     full_run_reasons: list[str],
     used_snob: bool,
+    reason_counts: dict[str, int],
 ) -> None:
     runtime = RuntimeSelector(RuntimeTestMap(RECORD), ImportGraph([])).select("base", "head", changes)
     output = selection_output(runtime, snob, Path("map.json.gz"))
     assert output["combined"] == {"tests": sorted(tests), "count": len(tests)}
     assert output["ast"] == {"full_run_reasons": full_run_reasons}
     assert output["runtime"]["used_snob"] is used_snob
+    assert output["runtime"]["reason_counts"] == reason_counts
 
 
 def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[str]) -> Path:
