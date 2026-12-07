@@ -23,6 +23,7 @@ import {
     EmailReplyBlockedReason,
     getEmailReplyBlockedReason,
     getImpersonationTicketContext,
+    shouldPollMessages,
     supportTicketSceneLogic,
 } from './supportTicketSceneLogic'
 
@@ -1015,6 +1016,40 @@ describe('supportTicketSceneLogic send outcome handling', () => {
             }
         }
     )
+
+    it.each<[string, number[], string[]]>([
+        ['applies a slow response while a later request is still running', [1], ['from-request-1']],
+        ['applies both responses in the order the requests started', [1, 2], ['from-request-2']],
+        ['drops the response of an earlier request that settles last', [2, 1], ['from-request-2']],
+    ])('%s', async (_name, settleOrder, expectedIds) => {
+        const settle: Record<number, () => void> = {}
+        for (const request of [1, 2]) {
+            commentsListMock.mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        settle[request] = () =>
+                            resolve({ results: [makeSupportComment({ id: `from-request-${request}` })] })
+                    })
+            )
+        }
+        logic.actions.loadMessages()
+        logic.actions.loadMessages()
+
+        for (const request of settleOrder) {
+            settle[request]()
+            await new Promise((resolve) => setTimeout(resolve, 0))
+        }
+
+        expect(logic.values.messages.map((message) => message.id)).toEqual(expectedIds)
+    })
+
+    it.each<[string, number | null, boolean]>([
+        ['no request is running', null, true],
+        ['a request started a moment ago', 99_000, false],
+        ['a request has been running for too long', 60_000, true],
+    ])('polls on a tick when %s', (_name, loadInFlightSince, expected) => {
+        expect(shouldPollMessages(loadInFlightSince, 100_000)).toBe(expected)
+    })
 
     // 429 and 4xx rejections happen before anything is written, so the operator can just resend.
     // Sending them down the recovery path would tell them to go check a thread that never changed.
