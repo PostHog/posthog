@@ -277,6 +277,9 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
                 if (
                     !('eventsLimit' in query) ||
                     !(error instanceof PostHogValidationError) ||
+                    // A server that knows `eventsLimit` accepts TRACE_EVENTS_LIMIT, so only a server that
+                    // predates the field gets here. That server also predates any machine-readable field a
+                    // newer backend could add for this error, so the text is the only signal it sends.
                     // nosemgrep: mcp-reads-api-error-fields-not-text
                     !error.detail.includes('eventsLimit')
                 ) {
