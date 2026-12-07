@@ -280,9 +280,9 @@ def is_publicly_shared(artifact: GatedDashboard | Notebook | Insight) -> bool:
             for content in team_shares.filter(notebook__isnull=False).values_list("notebook__content", flat=True)
         )
     shared_artifact = {"notebook": artifact} if isinstance(artifact, Notebook) else {"dashboard_id": artifact.id}
-    return SharingConfiguration.objects.filter(
-        SharingConfiguration.tokens_active_q(), team_id=artifact.team_id, **shared_artifact
-    ).exists()
+    # Not scoped by team: a share made from a child environment carries that environment's id,
+    # while the dashboard it exposes sits on the root team.
+    return SharingConfiguration.objects.filter(SharingConfiguration.tokens_active_q(), **shared_artifact).exists()
 
 
 def denied_resources_in_notebook_edit(user: User, notebook: Any, new_content: dict[str, Any] | None) -> list[str]:
