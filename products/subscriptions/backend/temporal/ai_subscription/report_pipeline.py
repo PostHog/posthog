@@ -679,6 +679,16 @@ def _cap_lines(text: str, limit: int) -> str:
     return "\n".join(kept)
 
 
+def _note_key(line: str) -> str:
+    return line.strip().lstrip("-*• ").strip()
+
+
+def _lines_from_memory(notes: str, memory: str) -> str:
+    # The filter may only select saved notes, so a note in memory can't steer it into writing a new claim.
+    saved = {_note_key(line) for line in memory.splitlines()}
+    return "\n".join(line for line in notes.splitlines() if _note_key(line) and _note_key(line) in saved)
+
+
 async def _synthesis_memory_notes(
     memory: str, team: Team, user: User, trace_correlation_id: Optional[Union[int, str]]
 ) -> str:
@@ -720,7 +730,10 @@ async def _synthesis_memory_notes(
                 config=llm_config,
             )
             notes = _cap_lines(
-                sanitize_core_memory_text(_SynthesisMemoryNotes.model_validate(response).notes),
+                _lines_from_memory(
+                    sanitize_core_memory_text(_SynthesisMemoryNotes.model_validate(response).notes),
+                    sanitize_core_memory_text(memory),
+                ),
                 SYNTHESIS_MEMORY_CHAR_LIMIT,
             )
             with contextlib.suppress(Exception):
