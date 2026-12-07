@@ -678,8 +678,7 @@ class _Drain:
                 self.totals.rpc_errors += 1
                 _emit(self.metrics, "person_pg_cleanup_drain_rpc_calls", {"result": "error", "code": _code_name(code)})
                 if code == grpc.StatusCode.UNIMPLEMENTED:
-                    # An older router or replica does not know the RPC. Failing here is the point:
-                    # the legacy DeletePersons would hard-delete revived persons.
+                    # An older router or replica does not know the RPC, and nothing else may hard-delete.
                     raise dagster.Failure(
                         "personhog does not serve DeleteTombstonedPersons yet; deploy personhog-router and "
                         "personhog-replica with it before running the drain",

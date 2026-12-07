@@ -128,7 +128,11 @@ class TestMetricsInterceptorErrorTracking:
 class TestMethodLabel:
     @parameterized.expand(
         [
-            ("facade_keeps_the_bare_name", "/personhog.service.v1.PersonHogService/DeletePersons", "DeletePersons"),
+            (
+                "facade_keeps_the_bare_name",
+                "/personhog.service.v1.PersonHogService/DeleteTombstonedPersons",
+                "DeleteTombstonedPersons",
+            ),
             (
                 "lifecycle_carries_its_service",
                 "/personhog.lifecycle.v1.PersonHogLifecycle/DeletePersons",

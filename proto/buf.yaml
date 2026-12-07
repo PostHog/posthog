@@ -31,6 +31,8 @@ breaking:
             - personhog/service/v1/service.proto
         MESSAGE_NO_DELETE:
             - personhog/types/v1/person.proto
+        ENUM_NO_DELETE:
+            - personhog/types/v1/person.proto
         # Temporary: the WorkerIngest stream has no consumers yet, so its
         # response message can be reshaped in place. Remove once on master.
         FIELD_NO_DELETE:
