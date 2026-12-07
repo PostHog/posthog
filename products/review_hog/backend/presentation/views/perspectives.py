@@ -7,7 +7,6 @@ from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.permissions import PostHogFeatureFlagPermission
 
 from products.review_hog.backend.facade.api import (
@@ -21,7 +20,10 @@ from products.review_hog.backend.facade.contracts import (
     ReviewSkillNotFoundError,
 )
 from products.review_hog.backend.facade.enums import ReviewSkillKind
-from products.review_hog.backend.presentation.views.repositories import EffectiveTeamScopedKeyPermission
+from products.review_hog.backend.presentation.views.repositories import (
+    EffectiveTeamMemberPermission,
+    ReviewHogProjectViewSetMixin,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +49,7 @@ class ReviewPerspectiveConfigUpdateSerializer(serializers.Serializer):
     )
 
 
-class ReviewPerspectiveConfigViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+class ReviewPerspectiveConfigViewSet(ReviewHogProjectViewSetMixin, viewsets.GenericViewSet):
     """Per-user enablement of PostHog Review's review perspectives for a project.
 
     A perspective is any team `review-hog-perspective-*` `LLMSkill` (canonical or custom — handled
@@ -63,7 +65,7 @@ class ReviewPerspectiveConfigViewSet(TeamAndOrgViewSetMixin, viewsets.GenericVie
     # llm_skill, not INTERNAL: responses carry skill body/description, so the llm_skill RBAC
     # gate must apply — INTERNAL short-circuits AccessControlPermission before it checks anything.
     scope_object = "llm_skill"
-    permission_classes = [PostHogFeatureFlagPermission, EffectiveTeamScopedKeyPermission]
+    permission_classes = [PostHogFeatureFlagPermission, EffectiveTeamMemberPermission]
     posthog_feature_flag = "review-hog"
     serializer_class = ReviewPerspectiveConfigSerializer
     lookup_field = "skill_name"

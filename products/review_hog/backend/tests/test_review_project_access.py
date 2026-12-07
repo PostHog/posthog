@@ -75,7 +75,7 @@ class TestReviewProjectAccess(APIBaseTest):
             label="Review access test",
             user=self.user,
             secure_value=hash_key_value(value),
-            scopes=["code_review:read", "code_review:write"],
+            scopes=["code_review:read", "code_review:write", "llm_skill:read"],
             scoped_teams=scoped_teams,
         )
         self.client.logout()
@@ -85,14 +85,24 @@ class TestReviewProjectAccess(APIBaseTest):
         [
             (authentication, path)
             for authentication in ("session", "unrestricted_key", "both_teams_key")
-            for path in ("", "table/", "perspective_stats/", "pr_status/", "{report_id}/")
+            for path in (
+                "reviews/",
+                "reviews/table/",
+                "reviews/perspective_stats/",
+                "reviews/pr_status/",
+                "reviews/{report_id}/",
+                "perspectives/",
+                "validators/",
+                "blind_spots/",
+                "resolution/",
+            )
         ]
     )
     def test_reads_require_parent_membership(self, authentication: str, path: str) -> None:
         self._authenticate(authentication)
 
         response = self.client.get(
-            f"{self.url}{path.format(report_id=self.report.id)}",
+            f"/api/projects/{self.environment.id}/code_review/{path.format(report_id=self.report.id)}",
             {"scope": "everyone", "pr_url": self.report.pr_url},
         )
 
