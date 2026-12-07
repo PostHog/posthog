@@ -522,6 +522,11 @@ describe('HogFlowManager', () => {
             text: 'Hi',
         }
         const design = { body: { rows: [{ cells: [1] }] } }
+        const bytecode = {
+            subject: ['_H', 1, 32, 'Hi'],
+            html: ['_H', 1, 32, '<p>Hi</p>'],
+            text: ['_H', 1, 32, 'Hi'],
+        }
         const customerBody = { design: 'customer value', html: '<b>customer</b>', text: 'customer' }
 
         it.each([
@@ -570,7 +575,14 @@ describe('HogFlowManager', () => {
                                 },
                                 sandbox: {
                                     type: 'email_sandbox',
-                                    config: { inputs: { email: { value: { ...emailValue, design } } } },
+                                    config: { inputs: { email: { value: { ...emailValue, design }, bytecode } } },
+                                },
+                                compiled_as_one: {
+                                    type: 'function_email',
+                                    config: {
+                                        template_id: 'template-email',
+                                        inputs: { email: { value: { ...emailValue }, bytecode: ['_H', 1, 32, 'Hi'] } },
+                                    },
                                 },
                                 exit: { type: 'exit', config: {} },
                             },
@@ -589,12 +601,24 @@ describe('HogFlowManager', () => {
                         },
                     },
                 }
+                const { html: _html, text: _text, ...bytecodeWithoutBodies } = bytecode
                 const expected = [
                     undefined,
                     { body: { value: customerBody } },
                     emailInputs,
                     { email: { value: ['not an object'] } },
-                    emailInputs,
+                    {
+                        email: {
+                            ...emailInputs.email,
+                            bytecode: loadWithoutEmailBodies ? bytecodeWithoutBodies : bytecode,
+                        },
+                    },
+                    {
+                        email: {
+                            value: loadWithoutEmailBodies ? emailWithoutBodies : emailValue,
+                            bytecode: ['_H', 1, 32, 'Hi'],
+                        },
+                    },
                     undefined,
                 ]
 
@@ -623,6 +647,7 @@ describe('HogFlowManager', () => {
         [true, { cdpProcessedEvents: true, cdpCyclotronWorkerHogFlow: true }, true],
         [true, { cdpProcessedEvents: true }, false],
         [true, { cdpHogflowSubscriptionMatcher: true, cdpApi: false }, false],
+        [true, {}, true],
         [false, { cdpApi: true }, false],
     ])('with the switch %s, starting %j refuses: %s', (loadWithoutEmailBodies, capabilities, refuses) => {
         const start = (): void => assertEmailBodiesNotStrippedWhereSent(loadWithoutEmailBodies, capabilities)

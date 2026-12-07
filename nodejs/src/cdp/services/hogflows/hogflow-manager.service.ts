@@ -65,16 +65,24 @@ const ROW_UNCHANGED = `cached.row_version = ${ROW_VERSION}`
 
 // Only email steps' `email` input is touched: other inputs, such as a webhook body, can hold a customer key
 // named `design`, `html` or `text`. Workers never send the design; the editor reads it through Django, not
-// through here. Only the workers that run email steps need the HTML and plain text bodies.
-const actionsWithoutEmailKeys = (keys: string[]): string => `CASE WHEN jsonb_typeof(f.actions) = 'array'
-    AND (${keys.map((key) => `jsonb_path_exists(f.actions, '$[*].config.inputs.email.value.${key}')`).join(' OR ')}) THEN to_jsonb(ARRAY(
+// through here. Only the workers that run email steps need the HTML and plain text bodies. A Hog-templated
+// email also keeps a compiled copy of each field under `bytecode`, which goes too.
+const actionsWithoutEmailKeys = (keys: string[]): string => {
+    const paths = keys.flatMap((key) => [`value.${key}`, `bytecode.${key}`])
+    const removeFrom = (input: 'value' | 'bytecode'): string =>
+        keys.map((key) => `#- '{config,inputs,email,${input},${key}}'`).join(' ')
+    return `CASE WHEN jsonb_typeof(f.actions) = 'array'
+    AND (${paths.map((path) => `jsonb_path_exists(f.actions, '$[*].config.inputs.email.${path}')`).join(' OR ')}) THEN to_jsonb(ARRAY(
     SELECT CASE WHEN (a->'config'->>'template_id' = 'template-email' OR a->>'type' = 'email_sandbox')
                      AND jsonb_typeof(a->'config'->'inputs'->'email'->'value') = 'object'
-                THEN a ${keys.map((key) => `#- '{config,inputs,email,value,${key}}'`).join(' ')}
+                THEN CASE WHEN jsonb_typeof(a->'config'->'inputs'->'email'->'bytecode') = 'object'
+                          THEN a ${removeFrom('value')} ${removeFrom('bytecode')}
+                          ELSE a ${removeFrom('value')} END
                 ELSE a END
     FROM jsonb_array_elements(f.actions) WITH ORDINALITY AS e(a, ord)
     ORDER BY ord
 )) ELSE f.actions END`
+}
 
 // Every consumer builds its own manager, so a process would otherwise log each of these once per consumer.
 let loggedLoadWithoutEmailDesign = false
@@ -113,9 +121,13 @@ export function assertEmailBodiesNotStrippedWhereSent(
                 enabled && !CAPABILITIES_WITHOUT_STEPS.has(capability as keyof PluginServerCapabilities)
         )
         .map(([capability]) => capability)
-    if (loadWithoutEmailBodies && refused.length) {
+    const allowed = Object.entries(capabilities).some(
+        ([capability, enabled]) =>
+            enabled && CAPABILITIES_WITHOUT_STEPS.has(capability as keyof PluginServerCapabilities)
+    )
+    if (loadWithoutEmailBodies && (refused.length || !allowed)) {
         throw new Error(
-            `CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES is only allowed where no workflow step runs (${refused.join(', ')})`
+            `CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_BODIES is only allowed where no workflow step runs (${refused.join(', ') || 'no capability enabled'})`
         )
     }
 }
