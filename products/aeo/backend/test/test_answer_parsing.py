@@ -14,7 +14,6 @@ from django.test import override_settings
 import requests
 import responses
 
-from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL
 from posthog.llm.gateway_client import AIGatewayConfig
 
 from products.aeo.backend.check_brands import BrandMatcher, brand_identity
@@ -26,6 +25,9 @@ from products.aeo.backend.engines import (
     build_check_fields,
 )
 from products.aeo.backend.models import AEOCitationCheck
+
+# The DataForSEO host the transport pins; the tests assert the exact URL that goes out.
+DATAFORSEO_API_URL = "https://api.dataforseo.com"
 
 FIXTURES = sorted((Path(__file__).parent / "answer_fixtures").glob("*.json"))
 GATEWAY = AIGatewayConfig(url="http://fake-gateway.test/v1", api_key="phs_fake")
