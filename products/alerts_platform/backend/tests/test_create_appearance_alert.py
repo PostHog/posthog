@@ -53,23 +53,24 @@ class TestCreateAppearanceAlert(BaseTest):
 
     @parameterized.expand(
         [
-            ("a label the source does not have", "hostname=exact:web-1", ("--webhook",), "https://example.com/hook"),
+            ("a label the source does not have", ("hostname=exact:web-1",), ("--webhook",), "https://example.com/hook"),
             # Refused after the configuration row is written, so only the transaction removes it.
-            ("a plain http webhook", "service_name=exact:api", ("--webhook",), "http://example.com/hook"),
-            ("a webhook with nothing on stdin", "service_name=exact:api", ("--webhook",), ""),
+            ("a plain http webhook", ("service_name=exact:api",), ("--webhook",), "http://example.com/hook"),
+            ("a webhook with nothing on stdin", ("service_name=exact:api",), ("--webhook",), ""),
+            ("no filter without --all-patterns", (), ("--webhook",), "https://example.com/hook"),
             (
                 "a Slack integration of no project",
-                "service_name=exact:api",
+                ("service_name=exact:api",),
                 ("--slack-integration-id", "999999", "--slack-channel-id", "C0123"),
                 "",
             ),
         ]
     )
     def test_a_refused_alert_creates_nothing(
-        self, _name: str, raw_filter: str, destination: tuple[str, ...], stdin: str
+        self, _name: str, filters: tuple[str, ...], destination: tuple[str, ...], stdin: str
     ) -> None:
         with pytest.raises(CommandError):
-            self._create(raw_filter, destination=destination, stdin=stdin)
+            self._create(*filters, destination=destination, stdin=stdin)
 
         assert not PlatformAlertConfiguration.objects.for_team(self.team.id).exists()
 

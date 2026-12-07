@@ -9,7 +9,10 @@ Example, which announces new error patterns in the `api` service to a Slack chan
 For a webhook, pass `--webhook` and the URL on stdin, so a URL that carries a credential stays out of
 the process list and shell history:
 
-    manage.py create_appearance_alert --team-id 2 --source logs --name "New api errors" --webhook < hook-url
+    manage.py create_appearance_alert --team-id 2 --source logs --name "New api errors" \\
+        --filter service_name=exact:api --filter severity_text=exact:error,fatal --webhook < hook-url
+
+An alert with no filter announces every new pattern in the project, so it needs `--all-patterns`.
 """
 
 import sys
@@ -48,6 +51,7 @@ class Command(BaseCommand):
         parser.add_argument("--source", choices=APPEARANCE_SOURCES, required=True)
         parser.add_argument("--name", required=True)
         parser.add_argument("--filter", action="append", default=[], dest="filters")
+        parser.add_argument("--all-patterns", action="store_true", help="Announce every new pattern, with no filter.")
         parser.add_argument("--slack-integration-id", type=int)
         parser.add_argument("--slack-channel-id")
         parser.add_argument("--webhook", action="store_true", help="Read the webhook URL from stdin.")
@@ -57,6 +61,8 @@ class Command(BaseCommand):
         # A child environment's alert would live on its parent and announce the parent's patterns.
         if (parent_id := resolve_effective_team_id(team_id)) != team_id:
             raise CommandError(f"Team {team_id} is an environment of project {parent_id}. Pass --team-id {parent_id}.")
+        if not options["filters"] and not options["all_patterns"]:
+            raise CommandError("Pass at least one --filter, or --all-patterns to announce every new pattern.")
         destination = _destination(options, options.get("stdin") or sys.stdin)
         source = SourceKind(options["source"])
         try:
