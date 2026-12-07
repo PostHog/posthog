@@ -2272,7 +2272,8 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
             with mock.patch.object(QueryRunner, "_with_read_scopes", before_system_reads):
                 warm = get_query_runner(query, self.team, user=self.user)
                 warm.run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
-            runner = get_query_runner(query, self.team, user=ProjectSecretAPIKeyUser(key))
+            principal: Any = ProjectSecretAPIKeyUser(key)
+            runner = get_query_runner(query, self.team, user=principal)
             assert runner.get_cache_key() == warm.get_cache_key()
             response = runner.run(ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE)
 
