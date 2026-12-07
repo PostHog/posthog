@@ -233,13 +233,10 @@ def _metric_destination(destination: str | None) -> dict[str, str]:
 
 
 def _stage_timer(*, stage: str, team_id: int, schema_id: str, destination: str | None = None) -> ExecutionTimeRecorder:
-    attributes = {"stage": stage, "team_id": str(team_id), "schema_id": schema_id}
-    if destination is not None:
-        attributes["destination"] = destination
     return ExecutionTimeRecorder(
         DUCKLAKE_REGISTER_STAGE_DURATION_METRIC,
         "Execution duration of one post-gate DuckLake data import registration stage.",
-        attributes,
+        {"stage": stage, "team_id": str(team_id), "schema_id": schema_id, **_metric_destination(destination)},
         log=True,
         histogram_recorder=record_ducklake_register_data_imports_stage_duration,
     )
