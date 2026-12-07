@@ -9,8 +9,9 @@ from unittest.mock import patch
 from posthog.schema import HogQLQueryModifiers
 
 from posthog import settings
-from posthog.clickhouse.cancel import cancel_query_on_cluster
+from posthog.clickhouse.cancel import _MATCHES_CLIENT_QUERY_ID, _query_id_prefix, cancel_query_on_cluster
 from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.client.execute import validated_client_query_id
 from posthog.clickhouse.query_tagging import tags_context
 from posthog.errors import CHQueryErrorQueryWasCancelled
 from posthog.models.event.new_events_schema import events_route_scope
@@ -88,6 +89,11 @@ def test_cancellation_finds_the_query_regardless_of_the_current_schema(
 CANCEL_TEST_TEAM_ID = 987654
 
 
+def _client_query_id_names() -> dict[str, str | int]:
+    token = uuid.uuid4().hex
+    return {"team": CANCEL_TEST_TEAM_ID, "token": token, "token_start": token[:8], "uuid": str(uuid.uuid4())}
+
+
 def _running_queries(query_id_prefix: str) -> list[tuple[str, int]]:
     return sync_execute(
         "SELECT query_id, is_cancelled FROM system.processes WHERE startsWith(query_id, %(prefix)s)",
@@ -96,7 +102,7 @@ def _running_queries(query_id_prefix: str) -> list[tuple[str, int]]:
 
 
 @pytest.mark.parametrize(
-    "running_client_query_id,cancelled_client_query_id,stops",
+    "running_client_query_id,cancelled_client_query_id,matches",
     [
         ("{token}", "{token}", True),
         ("cache_{team}_{token}", "cache_{team}_{token}", True),
@@ -110,19 +116,44 @@ def _running_queries(query_id_prefix: str) -> list[tuple[str, int]]:
         (None, None, False),
     ],
 )
-def test_cancellation_stops_only_the_query_with_that_client_query_id(
-    monkeypatch: pytest.MonkeyPatch,
+def test_cancellation_matches_only_the_query_id_built_for_that_client_query_id(
     running_client_query_id: str | None,
     cancelled_client_query_id: str | None,
+    matches: bool,
+) -> None:
+    names = _client_query_id_names()
+    running = running_client_query_id.format(**names) if running_client_query_id else None
+    cancelled = cancelled_client_query_id.format(**names) if cancelled_client_query_id else None
+    with tags_context(team_id=CANCEL_TEST_TEAM_ID, client_query_id=running):
+        running_query_id = validated_client_query_id()
+
+    query_id_prefix = _query_id_prefix(CANCEL_TEST_TEAM_ID, cancelled)
+    # nosemgrep: clickhouse-fstring-param-audit - the only interpolation is the predicate constant from cancel.py
+    matched = query_id_prefix is not None and sync_execute(
+        f"SELECT {_MATCHES_CLIENT_QUERY_ID} FROM (SELECT %(query_id)s AS query_id)",
+        {"query_id": running_query_id, "query_id_prefix": query_id_prefix},
+    ) == [(1,)]
+
+    assert matched == matches
+
+
+@pytest.mark.parametrize(
+    "running_client_query_id,stops",
+    [
+        ("{token}", True),
+        ("{token}_{token_start}", False),
+    ],
+)
+def test_cancellation_stops_only_the_query_with_that_client_query_id(
+    monkeypatch: pytest.MonkeyPatch,
+    running_client_query_id: str,
     stops: bool,
 ) -> None:
     monkeypatch.setattr(settings, "CLICKHOUSE_EVENTS_ONLINE_HOST", None)
     monkeypatch.setattr(settings, "CLICKHOUSE_EVENTS_OFFLINE_HOST", None)
     monkeypatch.setattr(settings, "CLICKHOUSE_FALLBACK_CANCEL_QUERY_ON_CLUSTER", True)
-    token = uuid.uuid4().hex
-    names = {"team": CANCEL_TEST_TEAM_ID, "token": token, "token_start": token[:8], "uuid": str(uuid.uuid4())}
-    running = running_client_query_id.format(**names) if running_client_query_id else None
-    cancelled = cancelled_client_query_id.format(**names) if cancelled_client_query_id else None
+    names = _client_query_id_names()
+    running = running_client_query_id.format(**names)
     running_prefix = f"{CANCEL_TEST_TEAM_ID}_{running}_"
     errors: list[Exception] = []
 
@@ -130,7 +161,7 @@ def test_cancellation_stops_only_the_query_with_that_client_query_id(
         try:
             with tags_context(team_id=CANCEL_TEST_TEAM_ID, client_query_id=running):
                 sync_execute(
-                    "SELECT sleepEachRow(1) FROM numbers(60) SETTINGS max_block_size = 1, max_execution_time = 90"
+                    "SELECT sleepEachRow(0.05) FROM numbers(1200) SETTINGS max_block_size = 1, max_execution_time = 90"
                 )
         except Exception as error:
             errors.append(error)
@@ -140,7 +171,7 @@ def test_cancellation_stops_only_the_query_with_that_client_query_id(
     try:
         wait_until(lambda: bool(_running_queries(running_prefix)), timeout=10, message="the slow query never started")
 
-        cancel_query_on_cluster(CANCEL_TEST_TEAM_ID, cancelled)
+        cancel_query_on_cluster(CANCEL_TEST_TEAM_ID, str(names["token"]))
 
         if stops:
             query_thread.join(timeout=10)

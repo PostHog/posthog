@@ -27,10 +27,16 @@ def _clusters_that_may_own_the_query() -> dict[str, str]:
     return clusters
 
 
-def cancel_query_on_cluster(team_id: int, client_query_id: str | None) -> None:
+def _query_id_prefix(team_id: int, client_query_id: str | None) -> str | None:
     if not client_query_id or client_query_id == _UNTAGGED_CLIENT_QUERY_ID:
+        return None
+    return f"{team_id}_{client_query_id}_"
+
+
+def cancel_query_on_cluster(team_id: int, client_query_id: str | None) -> None:
+    query_id_prefix = _query_id_prefix(team_id, client_query_id)
+    if query_id_prefix is None:
         return
-    query_id_prefix = f"{team_id}_{client_query_id}_"
     initiator_host = None
     clusters = _clusters_that_may_own_the_query()
 
