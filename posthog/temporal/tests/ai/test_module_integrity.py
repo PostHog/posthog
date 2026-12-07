@@ -111,6 +111,7 @@ class TestSignalsProductModuleIntegrity:
             "ScoutSuggestionsCoordinatorWorkflow",
             "CustomSignalAgentWorkflow",
             "SignalReportInboxNotificationWorkflow",
+            "MonitorPRWorkflow",
         ]
         actual_workflow_names = [w.__name__ for w in SIGNALS_PRODUCT_WORKFLOWS]
         assert len(actual_workflow_names) == len(expected_workflows), (
@@ -211,6 +212,8 @@ class TestSignalsProductModuleIntegrity:
             "run_scout_suggestions_activity",
             "stamp_requested_scout_suggestions_activity",
             "run_custom_signal_agent_activity",
+            "research_monitored_pr_activity",
+            "fail_monitored_pr_activity",
         ]
         actual_activity_names = [a.__name__ for a in SIGNALS_PRODUCT_ACTIVITIES]
         assert len(actual_activity_names) == len(expected_activities), (
@@ -248,10 +251,6 @@ class TestAIObservabilityModuleIntegrity:
             "CheckCountTriggeredReportsWorkflow",
             "GenerateAndDeliverEvalReportWorkflow",
             "EmitEvalReportSignalWorkflow",
-            "AIObservabilityEvaluationSamplerCoordinatorWorkflow",
-            "AIObservabilityEvaluationSamplerWorkflow",
-            "AIObservabilityEvaluationClusteringCoordinatorWorkflow",
-            "AIObservabilityEvaluationClusteringWorkflow",
             "RunEvaluationWorkflow",
             "EvaluationBackfillWorkflow",
         ]
@@ -287,12 +286,6 @@ class TestAIObservabilityModuleIntegrity:
             "deliver_report_activity",
             "update_next_delivery_date_activity",
             "emit_eval_report_signal_activity",
-            "sample_and_embed_for_job_activity",
-            "perform_evaluation_clustering_compute_activity",
-            "fetch_evaluation_metadata_activity",
-            "generate_evaluation_cluster_labels_activity",
-            "compute_evaluation_cluster_aggregates_activity",
-            "emit_evaluation_cluster_events_activity",
             "fetch_evaluation_activity",
             "run_local_evaluation_activity",
             "disable_evaluation_activity",

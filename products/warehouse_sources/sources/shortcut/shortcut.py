@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional, cast
 
@@ -10,6 +10,7 @@ from products.warehouse_sources.sources.sdk import (
     ClientConfig,
     Endpoint,
     EndpointResource,
+    Resource,
     RESTAPIConfig,
     SinglePagePaginator,
     SortMode,
@@ -304,6 +305,25 @@ def _dedupe_pages_by_id(pages: Iterable[Any], primary_key: str) -> Iterator[list
             yield fresh
 
 
+def _parent_data_map(config: ShortcutEndpointConfig) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
+    assert config.fanout is not None
+    resolve_field = config.fanout.resolve_field
+    seen_parent_ids: set[Any] = set()
+
+    def parent_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+        # Story search windows overlap, so each parent must trigger its child requests only once.
+        if row["id"] in seen_parent_ids:
+            return []
+        seen_parent_ids.add(row["id"])
+        if config.skip_parent_if_empty and row.get(config.skip_parent_if_empty) == []:
+            return []
+        if config.parent_list_field:
+            return [{**row, resolve_field: value} for value in row.get(config.parent_list_field) or []]
+        return [row]
+
+    return parent_rows
+
+
 def _endpoint_config(
     config: ShortcutEndpointConfig,
     should_use_incremental_field: bool = False,
@@ -353,15 +373,6 @@ def shortcut_source(
     }
 
     if config.fanout is not None:
-        seen_parent_ids: set[Any] = set()
-
-        def unique_parent(row: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
-            # Story search windows overlap, so each story must trigger its child request only once.
-            if row["id"] in seen_parent_ids:
-                return []
-            seen_parent_ids.add(row["id"])
-            return row
-
         child = build_dependent_resource(
             endpoint_configs=SHORTCUT_ENDPOINTS,
             child_endpoint=endpoint,
@@ -373,9 +384,11 @@ def shortcut_source(
             db_incremental_field_last_value=None,
             parent_endpoint_extra=_endpoint_config(SHORTCUT_ENDPOINTS[config.fanout.parent_name]),
             child_endpoint_extra=_endpoint_config(config),
-            parent_data_map=unique_parent,
+            parent_data_map=_parent_data_map(config),
             page_size_param=None,
         )
+        if config.require_primary_key:
+            child = cast(Resource, child).add_filter(lambda row: row.get(config.primary_key) is not None)
         return SourceResponse(
             name=endpoint,
             items=lambda: child,

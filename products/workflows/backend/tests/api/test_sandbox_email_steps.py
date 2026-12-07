@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from copy import deepcopy
 from datetime import timedelta
 from typing import Any
+from uuid import UUID
 
 from posthog.test.base import APIBaseTest, NonAtomicAPIBaseTest
 from unittest.mock import patch
@@ -18,11 +19,13 @@ from structlog.testing import capture_logs
 
 from posthog.integrations import IntegrationManager
 from posthog.models.integration import Integration
+from posthog.models.team import Team
 from posthog.utils import absolute_uri
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
-from products.messaging.backend.facade.testing import create_message_template_for_test
+from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, broken_liquid_error, fake_liquid_validate_api
+from products.messaging.backend.facade.testing import create_message_category_for_test, create_message_template_for_test
 from products.workflows.backend.facade.api import set_default_email_sender_if_unset
 from products.workflows.backend.facade.sandbox_email import SANDBOX_SENDER_ADOPTION_FLAG, provision_sandbox_sender
 from products.workflows.backend.facade.writes import update_workflow
@@ -195,6 +198,89 @@ class TestSandboxEmailSteps(APIBaseTest):
             _stored_email(response.json()["id"])["bytecode"], {"person": {"properties": {"email": "ada@example.com"}}}
         )
         assert (rendered["subject"], rendered["text"]) == ("Hello", "Hello from our workflow.")
+
+    def test_a_hog_step_reads_workflow_variables(self) -> None:
+        with _flag(True), _runtime(True):
+            response = self.client.post(
+                self._url(), _flow(_hog_sandbox_step(text="Order {variables.order_id}"), status="active"), format="json"
+            )
+
+        assert response.status_code == 201, response.json()
+
+    def test_liquid_validation_applies_to_active_activation_and_publish_of_sandbox_email_steps(self) -> None:
+        broken_step = _sandbox_step(subject=f"Hi {BROKEN_LIQUID}")
+        valid_with_broken_design = _sandbox_step(subject="Hi {{ person.name }}")
+        valid_with_broken_design["config"]["inputs"]["email"]["value"]["design"] = {"raw": BROKEN_LIQUID}
+
+        with _flag(True), _runtime(True), fake_liquid_validate_api() as api:
+            active_broken = self.client.post(self._url(), _flow(broken_step, status="active"), format="json")
+            assert active_broken.status_code == 400, active_broken.json()
+            assert broken_liquid_error("subject", col=4) in active_broken.json()["detail"]
+
+            active_design_only = self.client.post(
+                self._url(), _flow(valid_with_broken_design, status="active"), format="json"
+            )
+            assert active_design_only.status_code == 201, active_design_only.json()
+            assert "design" not in api.received[-1].values["email"]
+
+            draft_broken = self.client.post(self._url(), _flow(broken_step, status="draft"), format="json")
+            assert draft_broken.status_code == 201, draft_broken.json()
+            calls_before_activate = len(api.received)
+
+            activated = self.client.patch(
+                f"{self._url()}/{draft_broken.json()['id']}", {"status": "active"}, format="json"
+            )
+            assert activated.status_code == 400, activated.json()
+            assert broken_liquid_error("subject", col=4) in activated.json()["detail"]
+            assert len(api.received) == calls_before_activate + 1
+
+            staged = self.client.patch(
+                f"{self._url()}/{active_design_only.json()['id']}",
+                {"actions": [_trigger(), broken_step], "stage_draft": True},
+                format="json",
+            )
+            assert staged.status_code == 200, staged.json()
+            calls_before_publish = len(api.received)
+
+            with patch(
+                "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
+                side_effect=Exception("down"),
+            ):
+                token = self.client.post(
+                    f"{self._url()}/{active_design_only.json()['id']}/publish", {}, format="json"
+                ).json()["confirm_token"]
+            published = self.client.post(
+                f"{self._url()}/{active_design_only.json()['id']}/publish",
+                {"confirm": True, "confirm_token": token},
+                format="json",
+            )
+            assert published.status_code == 400, published.json()
+            assert broken_liquid_error("subject", col=4) in published.json()["detail"]
+            assert len(api.received) == calls_before_publish + 1
+
+    def test_live_edit_renaming_another_step_does_not_reject_unchanged_legacy_sandbox_email(self) -> None:
+        broken_step = _sandbox_step(subject=f"Hi {BROKEN_LIQUID}")
+        legacy_flow = HogFlow.objects.create(
+            team=self.team,
+            name="Legacy active sandbox flow",
+            status=HogFlow.State.ACTIVE,
+            actions=[_trigger(), broken_step],
+            edges=[{"from": "trigger_node", "to": SANDBOX_STEP_ID, "type": "continue"}],
+        )
+        renamed_trigger = _trigger()
+        renamed_trigger["name"] = "Renamed trigger"
+        design_only_edit = deepcopy(broken_step)
+        design_only_edit["config"]["inputs"]["email"]["value"]["design"] = {"updated": True}
+
+        with _flag(True), _runtime(True), fake_liquid_validate_api() as api:
+            response = self.client.patch(
+                f"{self._url()}/{legacy_flow.id}",
+                {"actions": [renamed_trigger, design_only_edit]},
+                format="json",
+            )
+
+        assert response.status_code == 200, response.json()
+        assert api.received == []
 
     def _try_to_run(self, path: str):
         if path == "create_active":
@@ -512,7 +598,21 @@ class TestSandboxEmailStepsOverTheApi(APIBaseTest):
             ("cc_kept", {"cc": "c@example.com"}, {}, {}, "can't keep these settings: cc and bcc"),
             ("bcc_kept", {"bcc": "b@example.com"}, {}, {}, "can't keep these settings: cc and bcc"),
             ("tracking_off_kept", {}, {"tracking_enabled": False}, {}, "can't keep these settings: tracking_enabled"),
+            (
+                "click_tracking_off_kept",
+                {},
+                {"click_tracking_enabled": False},
+                {},
+                "can't keep these settings: click_tracking_enabled",
+            ),
             ("utm_tags_kept", {}, {"utm_tags_enabled": True}, {}, "can't keep these settings: utm_tags_enabled"),
+            (
+                "run_link_tag_off_kept",
+                {},
+                {"run_link_tag_enabled": False},
+                {},
+                "can't keep these settings: run_link_tag_enabled: false",
+            ),
         ]
     )
     def test_the_email_patch_switches_a_step_to_the_sandbox_sender(
@@ -547,14 +647,17 @@ class TestSandboxEmailStepsOverTheApi(APIBaseTest):
             ("flag_off", False, False, OWN_EMAIL_STEP_ID, "PostHog test sender isn't available"),
             ("organization_blocked", True, True, OWN_EMAIL_STEP_ID, "can't use the PostHog test sender"),
             ("step_id_the_provider_cannot_tag", True, False, "welcome:email", "Add a new email step"),
+            ("sensitive_step", True, False, OWN_EMAIL_STEP_ID, "This step is sensitive", True),
         ]
     )
     def test_the_email_patch_refuses_a_switch_the_sandbox_sender_cannot_take(
-        self, _name: str, enabled: bool, blocked: bool, step_id: str, refusal: str
+        self, _name: str, enabled: bool, blocked: bool, step_id: str, refusal: str, sensitive: bool = False
     ) -> None:
         if blocked:
             SandboxSenderOrganizationBlock.objects.create(organization=self.organization, reason="test")
         own_step = _own_email_step(self._verified_sender().id, step_id=step_id)
+        if sensitive:
+            own_step["config"]["sensitive"] = True
         flow = HogFlow.objects.create(team=self.team, name="Flow", status="draft", actions=[_trigger(), own_step])
 
         with _flag(enabled):
@@ -638,6 +741,17 @@ class TestSandboxEmailStepsOverTheApi(APIBaseTest):
                 "email_sandbox",
                 {"integrationId": None, "email": []},
             ),
+            ("mcp_sensitive_step", {"HTTP_X_POSTHOG_CLIENT": "mcp"}, True, False, "function_email", None, True),
+            (
+                "mcp_with_the_run_link_tag_off",
+                {"HTTP_X_POSTHOG_CLIENT": "mcp"},
+                True,
+                False,
+                "function_email",
+                None,
+                False,
+                {"run_link_tag_enabled": False},
+            ),
         ]
     )
     def test_a_new_email_step_from_the_api_starts_on_the_sandbox_sender_without_a_verified_sender(
@@ -648,12 +762,17 @@ class TestSandboxEmailStepsOverTheApi(APIBaseTest):
         verified: bool,
         expected_type: str,
         sender: Any = None,
+        sensitive: bool = False,
+        config: dict | None = None,
     ) -> None:
         if verified:
             self._verified_sender()
         step = _own_email_step(None)
+        if sensitive:
+            step["config"]["sensitive"] = True
         if sender is not None:
             step["config"]["inputs"]["email"]["value"]["from"] = sender
+        step["config"].update(config or {})
 
         with _flag(enabled):
             response = self.client.post(
@@ -661,8 +780,49 @@ class TestSandboxEmailStepsOverTheApi(APIBaseTest):
             )
 
         assert response.status_code == 201, response.json()
-        assert HogFlow.objects.get(id=response.json()["id"]).actions[1]["type"] == expected_type
+        stored = HogFlow.objects.get(id=response.json()["id"]).actions[1]
+        assert stored["type"] == expected_type
+        assert stored["config"].items() >= (config or {}).items()
         assert self._sandbox_sender_is_set_up() == (expected_type == "email_sandbox")
+
+    @parameterized.expand([("a_string", "false"), ("a_number", 0), ("null", None)])
+    def test_a_senderless_api_email_refuses_a_run_link_tag_switch_that_is_not_a_boolean(
+        self, _name: str, sent: Any
+    ) -> None:
+        step = _own_email_step(None)
+        step["config"]["run_link_tag_enabled"] = sent
+
+        with _flag(True):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows", _flow(step), format="json", HTTP_X_POSTHOG_CLIENT="mcp"
+            )
+
+        assert response.status_code == 400, response.json()
+        assert "run_link_tag_enabled" in str(response.json())
+        assert not HogFlow.objects.filter(team=self.team).exists()
+        assert not self._sandbox_sender_is_set_up()
+
+    @parameterized.expand([("no_sender", {}), ("a_sender_that_is_not_an_object", {"from": True})])
+    def test_enabling_refuses_a_senderless_email_that_keeps_the_run_link_tag_off(self, _: str, value: dict) -> None:
+        step = _own_email_step(None, **value)
+        step["config"]["run_link_tag_enabled"] = False
+        with _flag(True):
+            created = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows", _flow(step), format="json", HTTP_X_POSTHOG_CLIENT="mcp"
+            )
+        assert created.status_code == 201, created.json()
+
+        with _flag(True), _runtime(True):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{created.json()['id']}",
+                {"status": "active"},
+                format="json",
+                HTTP_X_POSTHOG_CLIENT="mcp",
+            )
+
+        assert response.status_code == 400, response.json()
+        assert "no sender" in str(response.json())
+        assert HogFlow.objects.get(id=created.json()["id"]).status == "draft"
 
     @parameterized.expand(
         [
@@ -1267,3 +1427,204 @@ class TestSandboxSenderSetupAfterCommit(NonAtomicAPIBaseTest):
         assert Integration.objects.filter(
             team=self.team, kind="email_sandbox", integration_id="posthog-managed-sandbox"
         ).exists()
+
+
+class TestSandboxTestOfASavedTemplate(APIBaseTest):
+    def _sandbox_step_to_me(self) -> dict[str, Any]:
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        step = _sandbox_step()
+        step["config"]["inputs"]["email"]["value"]["to"] = {"email": self.user.email, "name": ""}
+        return step
+
+    def _category(self, category_type: str, deleted: bool = False, key: str | None = None) -> UUID:
+        return create_message_category_for_test(
+            team_id=self.team.id,
+            key=key or category_type,
+            name=category_type,
+            category_type=category_type,
+            deleted=deleted,
+        )
+
+    def _template(self, team_id: int | None = None, content: dict | None = None, **fields: Any) -> str:
+        return str(
+            create_message_template_for_test(
+                team_id=team_id or self.team.id, name="Welcome", content=content or {}, **fields
+            )
+        )
+
+    def _converted_template(self, category_id: UUID | None) -> tuple[str, str]:
+        template_id = self._template(
+            message_category_id=category_id, content={"email": {"subject": "Welcome", "html": "<p>Hi</p>"}}
+        )
+        sender = Integration.objects.create(
+            team=self.team, kind="email", integration_id="hello@example.com", config={"verified": True}
+        )
+        converted = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/{template_id}/make_transactional/",
+            {"from_integration_id": sender.id},
+            format="json",
+        )
+        assert converted.status_code == 200, converted.json()
+        return template_id, converted.json()["transactional_hog_flow_id"]
+
+    def _turn_marketing(self, category_id: UUID | None) -> None:
+        turned_marketing = self.client.patch(
+            f"/api/environments/{self.team.id}/messaging_categories/{category_id}/",
+            {"category_type": "marketing"},
+            format="json",
+        )
+        assert turned_marketing.status_code == 200, turned_marketing.json()
+
+    def _test(
+        self, template_id: str | None, step: dict[str, Any] | None = None, staged_in: HogFlow | None = None
+    ) -> tuple[Any, list[dict]]:
+        step = step or self._sandbox_step_to_me()
+        flow_id = str(staged_in.id) if staged_in else "new"
+        flow = _flow(step)
+        flow["actions"].append({"id": "exit_node", "name": "Exit", "type": "exit", "config": {}})
+        flow["edges"].append({"from": step["id"], "to": "exit_node", "type": "continue"})
+        source = {"use_draft": True} if staged_in else {"configuration": flow}
+        cdp_url = f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations"
+        with _flag(True), _runtime(True), responses.RequestsMock(assert_all_requests_are_fired=False) as executor:
+            executor.post(cdp_url, json={"status": "success"})
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations",
+                {
+                    **source,
+                    "globals": {"event": {"event": "$pageview", "distinct_id": "person-1", "properties": {}}},
+                    "current_action_id": step["id"],
+                    "mock_async_functions": False,
+                    **({"message_template_id": template_id} if template_id else {}),
+                },
+                format="json",
+            )
+            forwarded = [json.loads(call.request.body) for call in executor.calls if call.request.url == cdp_url]
+        return response, forwarded
+
+    def _sent_category(self, forwarded: list[dict]) -> tuple[str | None, str | None]:
+        [body] = forwarded
+        [config] = [action["config"] for action in body["configuration"]["actions"] if action["id"] == SANDBOX_STEP_ID]
+        return config.get("message_category_id"), config.get("message_category_type")
+
+    @parameterized.expand(
+        [
+            ("marketing_category", "marketing", False, False, "marketing"),
+            ("transactional_category", "transactional", False, False, "transactional"),
+            ("deleted_category", "marketing", True, False, "marketing"),
+            ("transactional_template", "transactional", False, True, "transactional"),
+            ("transactional_template_without_category", None, False, True, "transactional"),
+            ("no_category", None, False, False, None),
+            ("template_with_a_blank_type", "marketing", False, False, "marketing", ""),
+            (
+                "transactional_template_whose_workflow_was_deleted",
+                "transactional",
+                False,
+                True,
+                "marketing",
+                "email",
+                True,
+            ),
+        ]
+    )
+    def test_a_saved_template_test_sends_as_the_saved_template(
+        self,
+        _name: str,
+        category_type: str | None,
+        category_deleted: bool,
+        transactional: bool,
+        expected_type: str | None,
+        template_type: str = "email",
+        workflow_deleted: bool = False,
+    ) -> None:
+        category_id = self._category(category_type, deleted=category_deleted) if category_type else None
+        if transactional:
+            template_id, workflow_id = self._converted_template(category_id)
+        else:
+            template_id = self._template(message_category_id=category_id, type=template_type)
+        if workflow_deleted:
+            deleted = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{workflow_id}")
+            assert deleted.status_code == 204
+            self._turn_marketing(category_id)
+        step = self._sandbox_step_to_me()
+        step["config"].update(
+            message_category_id=str(self._category("transactional", key="claimed")),
+            message_category_type="transactional",
+        )
+
+        response, forwarded = self._test(template_id, step)
+
+        assert response.status_code == 200, response.json()
+        assert self._sent_category(forwarded) == (str(category_id) if category_id else None, expected_type)
+
+    def test_a_test_without_a_saved_template_keeps_its_own_category(self) -> None:
+        claimed_category = str(self._category("marketing", key="claimed"))
+        step = self._sandbox_step_to_me()
+        step["config"].update(message_category_id=claimed_category, message_category_type="marketing")
+
+        response, forwarded = self._test(None, step)
+
+        assert response.status_code == 200, response.json()
+        assert self._sent_category(forwarded) == (claimed_category, "marketing")
+
+    def test_a_category_of_another_team_does_not_classify_the_test(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        category_id = create_message_category_for_test(
+            team_id=other_team.id, key="account", name="Account", category_type="transactional"
+        )
+
+        response, forwarded = self._test(self._template(message_category_id=category_id))
+
+        assert response.status_code == 200, response.json()
+        assert self._sent_category(forwarded) == (None, None)
+
+    def _other_team_template(self) -> str:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        return self._template(team_id=other_team.id)
+
+    @parameterized.expand(
+        [
+            ("protected", 400, "can't send sensitive emails"),
+            ("other_team", 404, "This template doesn't exist"),
+            ("deleted", 404, "This template doesn't exist"),
+            ("push_template", 400, "isn't an email template"),
+            ("transactional_in_marketing_category", 400, "in a marketing category"),
+            ("not_a_test_sender_step", 400, "PostHog test sender step"),
+            ("staged_draft", 400, "configuration of the request"),
+        ]
+    )
+    def test_a_saved_template_test_is_refused_before_it_sends(self, case: str, status: int, message: str) -> None:
+        step = None
+        staged_in = None
+        if case == "protected":
+            template_id = self._template(sensitive=True)
+        elif case == "other_team":
+            template_id = self._other_team_template()
+        elif case == "deleted":
+            template_id = self._template(deleted=True)
+        elif case == "push_template":
+            template_id = self._template(type="push")
+        elif case == "transactional_in_marketing_category":
+            category_id = self._category("transactional")
+            template_id, _ = self._converted_template(category_id)
+            self._turn_marketing(category_id)
+        elif case == "not_a_test_sender_step":
+            template_id = self._template()
+            step = {"id": "delay_node", "name": "Delay", "type": "delay", "config": {"delay_duration": "1h"}}
+        else:
+            template_id = self._template()
+            staged = _flow(self._sandbox_step_to_me())
+            staged_in = HogFlow.objects.create(
+                team=self.team,
+                name="Sandbox flow",
+                status="active",
+                actions=[_trigger()],
+                draft={"actions": staged["actions"], "edges": staged["edges"]},
+            )
+
+        response, forwarded = self._test(template_id, step, staged_in)
+
+        assert response.status_code == status, response.json()
+        assert message in response.json()["detail"]
+        assert forwarded == []
+        assert not Integration.objects.filter(team=self.team, kind="email_sandbox").exists()

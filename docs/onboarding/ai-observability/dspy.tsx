@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 
@@ -169,7 +172,7 @@ export const getDSPySteps = (ctx: OnboardingComponentsContext): StepDefinition[]
                             start = time.time()
                             context = retrieve("hedgehog facts")
 
-                            posthog.capture(
+                            posthog.capture_ai(
                                 distinct_id="user_123",
                                 event="$ai_span",
                                 properties={

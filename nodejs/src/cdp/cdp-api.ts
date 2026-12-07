@@ -3,6 +3,7 @@ import express from 'ultimate-express'
 import { z } from 'zod'
 
 import { ModifiedRequest } from '~/common/api/router'
+import { buildIntegerMatcher } from '~/common/config/matchers'
 import type { RedisV2 } from '~/common/redis/redis-v2'
 import { logger } from '~/common/utils/logger'
 import { UUID, UUIDT, delay } from '~/common/utils/utils'
@@ -13,7 +14,9 @@ import {
     executeLogTransformation,
     resolveLogTransformationInputs,
 } from '~/logs/transformations/hog-log-exec'
+import { matchLogTransformationFilter } from '~/logs/transformations/log-transformation-filter'
 import { PluginEvent } from '~/plugin-scaffold'
+import type { ValueMatcher } from '~/types'
 
 import {
     HealthCheckResult,
@@ -32,11 +35,11 @@ import {
     SourceWebhookError,
 } from './consumers/cdp-source-webhooks.consumer'
 import { HogTransformerService, createHogTransformerService } from './hog-transformations/hog-transformer.service'
-import { IntakeProducer, intakeClusterOf, intakeModeOf } from './intake/intake-producer'
+import { IntakeProducer, intakeClusterOf } from './intake/intake-producer'
 import { RunIntake } from './intake/run-intake'
 import { RerunJobManager } from './rerun/rerun-job.manager'
 import { RerunRequest } from './rerun/rerun-job.types'
-import { HogFlow, HogFlowAction } from './schema/hogflow'
+import { HogFlowAction } from './schema/hogflow'
 import { BatchExportHogFunctionService, NotFoundError, ParseError } from './services/batch-export-hog-function.service'
 import type { CyclotronV2JobProducer } from './services/cyclotron-v2'
 import { HogExecutorAsyncService, HogExecutorExecuteAsyncOptions } from './services/hog-executor-async.service'
@@ -48,11 +51,9 @@ import {
     HOGFLOW_BATCH_RESOLVE_QUEUE,
     serializeResolverState,
 } from './services/hogflows/batch-resolver.types'
-import { EmailStep, filesWorkflowShape } from './services/hogflows/files-workflow-shape'
+import { filesWorkflowShape } from './services/hogflows/files-workflow-shape'
 import { HogFlowExecutorService, createHogFlowInvocation } from './services/hogflows/hogflow-executor.service'
-import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
-import { hogFlowPersonLookup, loadHogFlowPerson } from './services/hogflows/hogflow-person'
 import { HOG_FLOW_QUOTA_LIMITED_MESSAGE } from './services/hogflows/hogflow-quota-limiting'
 import { matchesWaitUntilCondition } from './services/hogflows/hogflow-utils'
 import {
@@ -73,36 +74,41 @@ import {
     TransactionalEmailRequestSchema,
     TransactionalEmailStageTimer,
     TransactionalSendRefusal,
-    acceptedSendEmailFields,
     isRecipientFormatIssue,
     transactionalEmailRequestsTotal,
 } from './services/hogflows/transactional-email'
 import {
+    BATCH_PUBLISH_DEADLINE_MS,
+    BatchCapacity,
+    BatchSlotRequestSchema,
+    CODE_SEND_BATCH_TOKEN_CLAIMS,
+    CodeSendBatchRequestSchema,
+    TEMPLATE_BATCH_TOKEN_CLAIMS,
+    TemplateBatchRequestSchema,
+    TransactionalEmailBatchRequest,
+    exceedsCopyLimits,
+    slotRequestOf,
+    transactionalEmailBatchRequestsTotal,
+} from './services/hogflows/transactional-email-batch'
+import { TransactionalEmailBodySizing } from './services/hogflows/transactional-email-body-sizing'
+import {
+    KeyedTransactionalEmailRequest,
     ScheduledTransactionalSends,
     TransactionalSendResult,
     TransactionalSends,
+    transactionalEmailRunId,
 } from './services/hogflows/transactional-sends'
 import { InvocationResultsService } from './services/invocation-results.service'
 import { IdempotentJobQueue, JobQueue } from './services/job-queue/job-queue.interface'
 import { createInvocationSanitizer } from './services/job-queue/shared'
-import { GroupsManagerService, GroupsMap } from './services/managers/groups-manager.service'
+import { GroupsManagerService } from './services/managers/groups-manager.service'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
-import { PersonsManagerService } from './services/managers/persons-manager.service'
 import { TeamWorkflowsConfigService } from './services/managers/team-workflows-config.service'
-import {
-    ATTACHMENT_VERIFICATION_DEADLINE_MS,
-    AttachmentUploads,
-    MessageBodies,
-    MessageBodySizing,
-    SendRefusal,
-} from './services/messaging/attachment-uploads'
+import { ATTACHMENT_VERIFICATION_DEADLINE_MS, AttachmentUploads } from './services/messaging/attachment-uploads'
 import { EmailStatusService } from './services/messaging/email-status.service'
 import { EmailSuppressionService } from './services/messaging/email-suppression.service'
 import { EmailTrackingService } from './services/messaging/email-tracking.service'
 import { EmailValidationService } from './services/messaging/email-validation.service'
-import { utmTagsFor } from './services/messaging/helpers/email-html'
-import { sesHtmlMaxBytes } from './services/messaging/helpers/ses-html-max-bytes'
-import { UTM_VALUE_LIMIT_CHARS, utmValueOverLimit } from './services/messaging/helpers/utm'
 import { RecipientTokensService } from './services/messaging/recipient-tokens.service'
 import {
     SANDBOX_CODE_SEND_REFUSAL_STATUS,
@@ -119,15 +125,9 @@ import {
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
+import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
-import {
-    CyclotronJobInvocationHogFlow,
-    CyclotronJobInvocationHogFunction,
-    CyclotronPerson,
-    HogFunctionInvocationGlobals,
-    HogFunctionType,
-    MinimalLogEntry,
-} from './types'
+import { HogFunctionInvocationGlobals, HogFunctionType, MinimalLogEntry } from './types'
 import {
     convertToHogFunctionInvocationGlobals,
     isConvertibleClickHouseEvent,
@@ -136,16 +136,20 @@ import {
     sanitizeLogMessage,
 } from './utils'
 import { recordRequestOrigins } from './utils/cdp-fetch'
-import { deadlineAfter, throwIfDeadlinePassed } from './utils/deadline'
+import { deadlineAfter } from './utils/deadline'
 import { dualRead, dualWrite } from './utils/dual-store'
 import { EncryptedFields } from './utils/encryption-utils'
-import { isHogLimitError, isHogVMError } from './utils/hog-error-classification'
 import { convertToHogFunctionFilterGlobal } from './utils/hog-function-filtering'
 import { buildHogFunctionInvocations } from './utils/invocation-utils'
 import { PosthogJwtAudience } from './utils/jwt-utils'
-import { EMAIL_BODY_TAG_LIMIT, countLiquidTags } from './utils/liquid'
+import { LiquidCheckBudget, LiquidCheckBudgetExceeded, findLiquidTemplateError } from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
+import { settleAllThenThrowFirst } from './utils/settle-all'
+import { verifyScopedWorkflowJwt } from './utils/verify-scoped-workflow-jwt'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
+
+// Code send fields that each team gets only once its email workers can send them.
+const CALLER_EMAIL_FIELDS = ['headers', 'tags'] as const
 
 // Allowlist of safe content types for webhook responses to prevent XSS
 const SAFE_CONTENT_TYPES = new Set([
@@ -242,60 +246,8 @@ function parseAudienceSnapshot(value: unknown): BatchResolverState['audienceSnap
     return { waitUntil: waitUntil.toISOString() }
 }
 
-const emailRenderLimitExceeded = (emailStep: EmailStep): SendRefusal => ({
-    status: 400,
-    body: {
-        error: 'email_render_limit_exceeded',
-        reason: `Rendering the "${emailStep.name}" email step went over a template limit on time or length, so the size of this email with its files could not be checked.`,
-        fix: 'Simplify the template of this email step, or send this email without files.',
-    },
-})
-
-const utmValueTooLong = (emailStep: EmailStep, key: string): SendRefusal => ({
-    status: 400,
-    body: {
-        error: 'utm_value_too_long',
-        reason: `The ${key} value of the "${emailStep.name}" email step is longer than ${UTM_VALUE_LIMIT_CHARS} characters, so the size of this email with its files could not be checked.`,
-        fix: `Shorten the ${key} value of this email step to ${UTM_VALUE_LIMIT_CHARS} characters or fewer, or send this email without files.`,
-    },
-})
-
-const emailBodyTooManyTags = (emailStep: EmailStep): SendRefusal => ({
-    status: 400,
-    body: {
-        error: 'email_body_too_many_tags',
-        reason: `The "${emailStep.name}" email step has more than ${EMAIL_BODY_TAG_LIMIT} Liquid tags, so the size of this email with its files could not be checked.`,
-        fix: `Use ${EMAIL_BODY_TAG_LIMIT} Liquid tags or fewer in this email step, or send this email without files.`,
-    },
-})
-
-const liquidTagsIn = (value: unknown): number => {
-    if (typeof value === 'string') {
-        return countLiquidTags(value)
-    }
-    if (value && typeof value === 'object') {
-        return Object.values(value).reduce((total: number, item) => total + liquidTagsIn(item), 0)
-    }
-    return 0
-}
-
-const liquidTagsInStep = (emailStep: EmailStep): number =>
-    Object.entries(emailStep.config.inputs).reduce((total: number, [key, input]) => {
-        if (input?.templating !== 'liquid') {
-            return total
-        }
-        const rendered =
-            key === 'email' && input.value && typeof input.value === 'object'
-                ? { ...input.value, design: undefined }
-                : input.value
-        return total + liquidTagsIn(rendered)
-    }, 0)
-
-type WorkerRenderContext = { person: CyclotronPerson | undefined; groups: GroupsMap }
-
 const TRANSACTIONAL_SEND_REFUSAL_STATUS: Record<TransactionalSendRefusal, number> = {
     idempotency_key_reused: 422,
-    idempotency_unavailable: 503,
     intake_unavailable: 503,
     invalid_request: 400,
     not_sendable: 400,
@@ -349,12 +301,9 @@ const invalidSendReplyOf = (error: z.ZodError, context: Record<string, unknown>)
     return { outcome: 'invalid_request', status: 400, body: { error: error.message } }
 }
 
-const sendBodies = (invocation: CyclotronJobInvocationHogFlow): MessageBodies => {
-    const sendFields = acceptedSendEmailFields(invocation.state.send)
-    return {
-        bodyBytes: [sendFields.html ?? '', sendFields.text ?? ''].map((body) => Buffer.byteLength(body)),
-        subject: sendFields.subject ?? '',
-    }
+const invalidSlotReplyOf = (error: z.ZodError, context: Record<string, unknown>): SendReply => {
+    const reply = invalidSendReplyOf(error, context)
+    return reply.outcome === 'invalid_request' ? { ...reply, body: { error: 'invalid_recipient' } } : reply
 }
 
 export class CdpApi {
@@ -368,7 +317,7 @@ export class CdpApi {
     private hogFlowManager: HogFlowManagerService
 
     private hogFlowExecutor: HogFlowExecutorService
-    private hogFlowFunctionsService: HogFlowFunctionsService
+    private cdpUsageReporter: CdpUsageReporterService
     private hogWatcher: HogWatcherService
     private hogWatcherMirror: HogWatcherService
     private hogTransformer: HogTransformerService
@@ -381,10 +330,11 @@ export class CdpApi {
     private emailTrackingService: EmailTrackingService
     private sandboxFeedbackService: SandboxFeedbackService
     private fingerprintSigner: EncryptedFields
+    private sealedFingerprintSigner?: EncryptedFields
     private recipientTokensService: RecipientTokensService
     private batchExportHogFunctionService: BatchExportHogFunctionService
     private groupsManager: GroupsManagerService
-    private personsManager: PersonsManagerService
+    private emailBodySizing: TransactionalEmailBodySizing
     private batchResolverProducer: CyclotronV2JobProducer | null
     // Scoped auth for the reschedule_parked and cancel routes (exempted from the shared
     // internal-secret middleware): Django mints per-call JWTs pinned to a team + workflow,
@@ -397,7 +347,10 @@ export class CdpApi {
     private stepResumeJwt: ScopedServiceJwt
     private transactionalEmailJwt: ScopedServiceJwt
     private manageTransactionalEmailJwt: ScopedServiceJwt
+    private liquidValidateJwt: ScopedServiceJwt
+    private transactionalEmailBatchCapacity: BatchCapacity
     private attachmentUploads: AttachmentUploads
+    private callerEmailFieldsTeams: ValueMatcher<number>
     private emailSuppressionService: EmailSuppressionService
     private emailValidationService: EmailValidationService
     private teamWorkflowsConfigService: TeamWorkflowsConfigService
@@ -421,7 +374,7 @@ export class CdpApi {
         this.hogExecutorAsync = services.hogExecutorAsync
         this.hogInputsService = services.hogInputsService
         this.hogFlowExecutor = services.hogFlowExecutor
-        this.hogFlowFunctionsService = services.hogFlowFunctionsService
+        this.cdpUsageReporter = services.cdpUsageReporter
         this.nativeDestinationExecutorService = services.nativeDestinationExecutorService
         this.segmentDestinationExecutorService = services.segmentDestinationExecutorService
         this.hogWatcher = services.hogWatcher
@@ -430,7 +383,6 @@ export class CdpApi {
         this.workflowsActivationReporter = services.workflowsActivationReporter
         this.emailStatusService = services.emailStatusService
         this.outputs = services.outputs
-        this.personsManager = services.personsManager
 
         // API-only services. The hog-transformer's monitoring service reuses the same
         // resolved outputs registry as the core CDP services — no separate construction.
@@ -446,6 +398,9 @@ export class CdpApi {
         this.fingerprintSigner = new EncryptedFields(
             [config.CDP_SEALED_STATE_KEYS, config.ENCRYPTION_SALT_KEYS].filter(Boolean).join(',')
         )
+        this.sealedFingerprintSigner = config.CDP_SEALED_STATE_KEYS
+            ? new EncryptedFields(config.CDP_SEALED_STATE_KEYS)
+            : undefined
         this.emailTrackingService = services.emailTrackingService
         this.sandboxFeedbackService = new SandboxFeedbackService(
             config,
@@ -454,6 +409,12 @@ export class CdpApi {
             deps.teamManager
         )
         this.groupsManager = new GroupsManagerService(deps.teamManager, deps.groupRepository)
+        this.emailBodySizing = new TransactionalEmailBodySizing(
+            config.SITE_URL,
+            services.hogFlowFunctionsService,
+            this.groupsManager,
+            services.personsManager
+        )
         this.batchExportHogFunctionService = new BatchExportHogFunctionService(
             config.SITE_URL,
             deps.teamManager,
@@ -498,10 +459,16 @@ export class CdpApi {
             PosthogJwtAudience.WORKFLOWS_MANAGE_TRANSACTIONAL_EMAIL,
             config.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET || ''
         )
+        this.liquidValidateJwt = new ScopedServiceJwt(
+            PosthogJwtAudience.CDP_LIQUID_VALIDATE,
+            config.CDP_LIQUID_VALIDATE_JWT_SECRET || ''
+        )
+        this.transactionalEmailBatchCapacity = new BatchCapacity(config.CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS)
         this.attachmentUploads = new AttachmentUploads(services.attachmentStore, deps.emailAttachmentsValkey ?? null, {
             teams: config.CDP_EMAIL_ATTACHMENTS_TEAMS,
             maxBytesPerTeamDay: config.CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY,
         })
+        this.callerEmailFieldsTeams = buildIntegerMatcher(config.CDP_EMAIL_CALLER_FIELDS_TEAMS, true)
         // The same workers that wake parked steps wake parked batch resolvers, so they share the
         // key. The audience keeps a step-resume token from waking a batch, and the reverse.
         this.resumeBatchJwt = new ScopedServiceJwt(
@@ -540,10 +507,11 @@ export class CdpApi {
 
     async stop(): Promise<void> {
         // CdpSourceWebhooksConsumer.stop() calls stopProducer on both queues
-        await Promise.all([
+        await settleAllThenThrowFirst([
             this.cdpSourceWebhooksConsumer.stop(),
             this.batchExportHogFunctionService.stop(),
             this.rerunJobManager?.disconnect() ?? Promise.resolve(),
+            this.cdpUsageReporter.shutdown(),
             this.invocationResultsService.stop(),
         ])
     }
@@ -609,6 +577,14 @@ export class CdpApi {
             asyncHandler(this.postTransactionalEmail(AcceptedSendRequestSchema, CODE_SEND_TOKEN_CLAIMS))
         )
         router.post(
+            '/api/projects/:team_id/hog_flows/:id/transactional_email/batch',
+            asyncHandler(this.postTransactionalEmailBatch(TemplateBatchRequestSchema, TEMPLATE_BATCH_TOKEN_CLAIMS))
+        )
+        router.post(
+            '/api/projects/:team_id/hog_flows/:id/transactional_email/send/batch',
+            asyncHandler(this.postTransactionalEmailBatch(CodeSendBatchRequestSchema, CODE_SEND_BATCH_TOKEN_CLAIMS))
+        )
+        router.post(
             '/api/projects/:team_id/transactional_email/attachments/uploads',
             asyncHandler(this.postAttachmentUploads)
         )
@@ -624,6 +600,7 @@ export class CdpApi {
         router.patch('/api/projects/:team_id/hog_functions/:id/status', asyncHandler(this.patchFunctionStatus()))
         router.get('/api/hog_functions/states', asyncHandler(this.getFunctionStates()))
         router.get('/api/hog_function_templates', this.getHogFunctionTemplates)
+        router.post('/api/projects/:team_id/liquid/validate', this.postLiquidValidate)
         router.post('/api/messaging/generate_preferences_token', asyncHandler(this.generatePreferencesToken()))
         router.get('/api/messaging/validate_preferences_token/:token', asyncHandler(this.validatePreferencesToken()))
         router.post(
@@ -662,6 +639,44 @@ export class CdpApi {
 
     private getHogFunctionTemplates = (req: ModifiedRequest, res: express.Response): void => {
         res.json(HOG_FUNCTION_TEMPLATES)
+    }
+
+    private postLiquidValidate = (req: ModifiedRequest, res: express.Response): void => {
+        if (!this.liquidValidateJwt.enabled) {
+            res.status(503).json({
+                error: 'Liquid validation auth not configured (CDP_LIQUID_VALIDATE_JWT_SECRET unset)',
+            })
+            return
+        }
+        if (!verifyScopedWorkflowJwt(this.liquidValidateJwt, req, res, 'liquid validation')) {
+            return
+        }
+        const values: unknown = req.body?.values
+        if (!values || typeof values !== 'object' || Array.isArray(values)) {
+            res.status(400).json({ error: 'values must be an object' })
+            return
+        }
+        const errors: Record<string, string> = Object.create(null)
+        const budget = new LiquidCheckBudget()
+        try {
+            const entries = values as Record<string, unknown>
+            for (const key in entries) {
+                if (!Object.hasOwn(entries, key)) {
+                    continue
+                }
+                const error = findLiquidTemplateError(entries[key], budget)
+                if (error) {
+                    errors[key] = error
+                }
+            }
+        } catch (error) {
+            if (!(error instanceof LiquidCheckBudgetExceeded)) {
+                throw error
+            }
+            res.status(413).json({ error: error.message })
+            return
+        }
+        res.json({ errors })
     }
 
     private getFunctionStatus =
@@ -983,6 +998,32 @@ export class CdpApi {
                     bytes_uncompressed: null,
                 }
 
+                const filterResult = matchLogTransformationFilter(compoundConfiguration.filters, record)
+                if (filterResult === 'invalid') {
+                    return res.json({
+                        result: null,
+                        status: 'error',
+                        errors: ['The filters could not be evaluated against this record.'],
+                        logs: [],
+                        request_origins: [...requestOrigins].sort(),
+                    })
+                }
+                if (filterResult === 'skip') {
+                    return res.json({
+                        result: buildLogRecordGlobals(record, triggerGlobals.project, {}).record,
+                        status: 'skipped',
+                        errors: [],
+                        logs: [
+                            {
+                                level: 'info',
+                                timestamp: DateTime.now(),
+                                message: 'Record not matching filters was passed through unchanged.',
+                            },
+                        ],
+                        request_origins: [...requestOrigins].sort(),
+                    })
+                }
+
                 const hogGlobals = buildLogRecordGlobals(record, triggerGlobals.project, {})
 
                 try {
@@ -1113,6 +1154,7 @@ export class CdpApi {
             const compoundConfiguration = {
                 ...hogFlow,
                 ...configuration,
+                ...(isNewHogFlow && { id: 'new' }),
                 team_id: team.id,
             }
 
@@ -1322,7 +1364,7 @@ export class CdpApi {
                 error: 'Workflows scoped auth not configured (WORKFLOWS_CANCEL_JWT_SECRET unset)',
             })
         }
-        if (!this.verifyScopedWorkflowJwt(this.manualRunJwt, req, res, 'manual run', { user_id: req.body?.user_id })) {
+        if (!verifyScopedWorkflowJwt(this.manualRunJwt, req, res, 'manual run', { user_id: req.body?.user_id })) {
             return
         }
 
@@ -1474,12 +1516,6 @@ export class CdpApi {
         }
     }
 
-    // Shared gate for the per-call scoped JWTs Django mints (reschedule, cancel): verifies the
-    // token and requires its claims to match the URL's team + workflow, so a leaked token can't
-    // touch another team or flow. Routes scoped tighter than a workflow (batch cancel) pass the
-    // narrower claims via extraClaims and every one must match too; a route without a workflow
-    // in its path (step resume) pins the job through extraClaims instead. Writes the 401 itself
-    // and returns false on any mismatch.
     // Run a transactional email's workflow once. Django checks the template and the workflow, then calls this
     // once per send. The job goes straight onto the email queue's fast lane.
     //
@@ -1503,13 +1539,7 @@ export class CdpApi {
                     })
                 }
                 if (
-                    !this.verifyScopedWorkflowJwt(
-                        this.transactionalEmailJwt,
-                        req,
-                        res,
-                        'transactional email',
-                        tokenClaims
-                    )
+                    !verifyScopedWorkflowJwt(this.transactionalEmailJwt, req, res, 'transactional email', tokenClaims)
                 ) {
                     transactionalEmailRequestsTotal.inc({ outcome: 'unauthorized', route: 'single' })
                     return
@@ -1543,6 +1573,11 @@ export class CdpApi {
                 if (references.length > 0 && !this.attachmentUploads.isAllowed(parseInt(req.params.team_id))) {
                     return reply('field_not_accepted', 400, { error: 'field_not_accepted' })
                 }
+                const callerField = CALLER_EMAIL_FIELDS.find((field) => send?.[field])
+                if (callerField && !this.callerEmailFieldsTeams(parseInt(req.params.team_id))) {
+                    const issue = { code: 'unrecognized_keys', path: ['send'], keys: [callerField] }
+                    return reply('field_not_accepted', 400, { error: JSON.stringify([issue]) })
+                }
 
                 stages.start('load')
                 const teamLookup = this.deps.teamManager.getTeam(parseInt(req.params.team_id)).catch(() => null)
@@ -1572,7 +1607,7 @@ export class CdpApi {
                         {
                             shape: filesShape,
                             sizeMessageBodies: (invocation, emailStep, deadline) =>
-                                this.messageBodyBytes(hogFlow, invocation, emailStep, deadline),
+                                this.emailBodySizing.messageBodyBytes(invocation, emailStep, deadline),
                             deadline: verificationDeadline,
                         },
                         sender
@@ -1588,110 +1623,120 @@ export class CdpApi {
             }
         }
 
-    private async messageBodyBytes(
-        hogFlow: HogFlow,
-        invocation: CyclotronJobInvocationHogFlow,
-        emailStep: EmailStep,
-        deadline: AbortSignal
-    ): Promise<MessageBodySizing> {
-        const longUtmValue = emailStep.config.utm_tags_enabled
-            ? utmValueOverLimit(emailStep.config.utm_params)
-            : undefined
-        if (longUtmValue) {
-            return { refused: utmValueTooLong(emailStep, longUtmValue) }
-        }
-        if (liquidTagsInStep(emailStep) > EMAIL_BODY_TAG_LIMIT) {
-            return { refused: emailBodyTooManyTags(emailStep) }
-        }
-        const renderContext = await this.workerRenderContext(hogFlow, invocation)
-        deadline.throwIfAborted()
-        try {
-            return await this.emailStepBodies(hogFlow, invocation, emailStep, renderContext, deadline)
-        } catch (error) {
-            if (isHogLimitError(error)) {
-                return { refused: emailRenderLimitExceeded(emailStep) }
+    private postTransactionalEmailBatch =
+        (schema: z.ZodType<TransactionalEmailBatchRequest, unknown>, tokenClaims: Record<string, string>) =>
+        async (req: ModifiedRequest, res: express.Response): Promise<any> => {
+            const publishBy = performance.now() + BATCH_PUBLISH_DEADLINE_MS
+            const stages = new TransactionalEmailStageTimer('batch')
+            const refuse = (outcome: string, status: number, body: Record<string, unknown>) => {
+                transactionalEmailBatchRequestsTotal.inc({ outcome })
+                return res.status(status).json(body)
             }
-            if (!isHogVMError(error)) {
-                throw error
+            if (!this.transactionalEmailJwt.enabled) {
+                return refuse('not_configured', 503, {
+                    error: 'Transactional email auth not configured (WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET unset)',
+                })
             }
-            logger.warn('⚠️', 'Could not render the email step of a send with files', {
-                team_id: hogFlow.team_id,
-                hog_flow_id: hogFlow.id,
-                error: error instanceof Error ? error.name : 'UnknownError',
-            })
-            return sendBodies(invocation)
+            stages.start('auth')
+            let release: (() => void) | null = null
+            try {
+                if (
+                    !verifyScopedWorkflowJwt(
+                        this.transactionalEmailJwt,
+                        req,
+                        res,
+                        'transactional email batch',
+                        tokenClaims
+                    )
+                ) {
+                    transactionalEmailBatchRequestsTotal.inc({ outcome: 'unauthorized' })
+                    return
+                }
+                release = this.transactionalEmailBatchCapacity.admit(parseInt(req.params.team_id))
+                if (!release) {
+                    return refuse('over_capacity', 503, { error: 'over_capacity' })
+                }
+                stages.start('validate')
+                const parsed = schema.safeParse(req.body)
+                if (!parsed.success) {
+                    logger.warn('⚠️', 'Transactional email batch failed validation', {
+                        team_id: req.params.team_id,
+                        hog_flow_id: req.params.id,
+                        issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), code: issue.code })),
+                    })
+                    return refuse('invalid_request', 400, { error: 'invalid_request' })
+                }
+                const batch = parsed.data
+                if (exceedsCopyLimits(batch)) {
+                    return refuse('too_large', 413, { error: 'too_large' })
+                }
+                const teamId = parseInt(req.params.team_id)
+
+                stages.start('load')
+                const [team, hogFlow, integration] = await Promise.all([
+                    this.deps.teamManager.getTeam(teamId),
+                    this.hogFlowManager.getHogFlowCheckingPrimaryOnMiss(req.params.id),
+                    batch.send?.from
+                        ? this.deps.integrationManager.getCheckingPrimaryOnMiss(batch.send.from.integrationId)
+                        : Promise.resolve(null),
+                ])
+                if (!team) {
+                    return refuse('not_found', 404, { error: 'Team not found' })
+                }
+                // A single send answers 404 here, which Django retries. A batch refuses for good: the workflow is gone
+                // for every recipient.
+                if (!hogFlow || hogFlow.team_id !== team.id || hogFlow.trigger?.type !== 'api') {
+                    return refuse('not_sendable', 400, { error: 'not_sendable' })
+                }
+
+                stages.start('validate')
+                const keyed: KeyedTransactionalEmailRequest[] = []
+                const slots = batch.recipients.map((recipient): number | SendReply => {
+                    const request = BatchSlotRequestSchema.safeParse(slotRequestOf(batch, recipient))
+                    return request.success
+                        ? keyed.push(request.data) - 1
+                        : invalidSlotReplyOf(request.error, { team_id: teamId, hog_flow_id: hogFlow.id })
+                })
+                const sender = batch.send
+                    ? senderOfCodeSend(team.id, batch.send, integration)
+                    : { kind: 'own' as const }
+                const accepted = await this.transactionalSendsForRequest().acceptBatch(
+                    team,
+                    hogFlow,
+                    keyed,
+                    stages,
+                    sender,
+                    publishBy
+                )
+                if ('refused' in accepted) {
+                    const status =
+                        accepted.refused === 'deadline_exceeded'
+                            ? 503
+                            : TRANSACTIONAL_SEND_REFUSAL_STATUS[accepted.refused]
+                    return refuse(accepted.refused, status, { error: accepted.refused })
+                }
+                const results = batch.recipients.map((recipient, i) => {
+                    const slot = slots[i]
+                    const { outcome, status, body } =
+                        typeof slot === 'number' ? sendReplyOf(accepted.results[slot]) : slot
+                    transactionalEmailRequestsTotal.inc({ outcome, route: 'batch' })
+                    return {
+                        status,
+                        body: { invocation_id: transactionalEmailRunId(team.id, recipient.idempotency_key), ...body },
+                    }
+                })
+                transactionalEmailBatchRequestsTotal.inc({ outcome: 'answered' })
+                return res.status(200).json({ results })
+            } catch (e) {
+                logger.error('Error running a transactional email batch', {
+                    error: e instanceof Error ? e.message : String(e),
+                })
+                return refuse('error', 500, { error: 'internal_error' })
+            } finally {
+                stages.finish()
+                release?.()
+            }
         }
-    }
-
-    private async workerRenderContext(
-        hogFlow: HogFlow,
-        invocation: CyclotronJobInvocationHogFlow
-    ): Promise<WorkerRenderContext> {
-        const [person, groups] = await Promise.all([
-            this.recipientPerson(hogFlow, invocation),
-            this.groupsManager.getGroupsForEvent(
-                hogFlow.team_id,
-                invocation.state.event.properties ?? {},
-                `${this.config.SITE_URL}/project/${hogFlow.team_id}`
-            ),
-        ])
-        return { person, groups }
-    }
-
-    private async recipientPerson(
-        hogFlow: HogFlow,
-        invocation: CyclotronJobInvocationHogFlow
-    ): Promise<CyclotronPerson | undefined> {
-        const lookup = hogFlowPersonLookup(hogFlow, invocation.state)
-        return lookup ? await loadHogFlowPerson(this.personsManager, hogFlow, lookup) : undefined
-    }
-
-    private async emailStepBodies(
-        hogFlow: HogFlow,
-        invocation: CyclotronJobInvocationHogFlow,
-        step: EmailStep,
-        { person, groups }: WorkerRenderContext,
-        deadline: AbortSignal
-    ): Promise<MessageBodies> {
-        const hogFunction = await this.hogFlowFunctionsService.buildHogFunction(hogFlow, step.config, step.name)
-        deadline.throwIfAborted()
-        const atEmailStep = {
-            ...invocation,
-            state: { ...invocation.state, currentAction: { id: step.id, startedAtTimestamp: Date.now() } },
-        }
-        const rendered = await this.hogFlowFunctionsService.buildHogFunctionInvocation(
-            atEmailStep,
-            hogFunction,
-            { event: invocation.state.event, person, groups, variables: invocation.state.variables },
-            deadline
-        )
-        deadline.throwIfAborted()
-        const email = { ...rendered.state.globals.inputs?.email, ...acceptedSendEmailFields(invocation.state.send) }
-        return {
-            bodyBytes: [
-                typeof email.html === 'string' && email.html
-                    ? this.sesHtmlMaxBytes(rendered, email.html, email.preheader, deadline)
-                    : 0,
-                typeof email.text === 'string' ? Buffer.byteLength(email.text) : 0,
-            ],
-            subject: typeof email.subject === 'string' ? email.subject : '',
-        }
-    }
-
-    private sesHtmlMaxBytes(
-        rendered: CyclotronJobInvocationHogFunction,
-        html: string,
-        preheader: unknown,
-        deadline: AbortSignal
-    ): number {
-        const utmTags = utmTagsFor(rendered, () => undefined, deadline)
-        throwIfDeadlinePassed(deadline)
-        return sesHtmlMaxBytes(html, {
-            utmTags,
-            invocation: rendered,
-            preheader: typeof preheader === 'string' ? preheader : undefined,
-        })
-    }
 
     private postAttachmentUploads = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         if (!this.transactionalEmailJwt.enabled) {
@@ -1700,7 +1745,7 @@ export class CdpApi {
             })
         }
         if (
-            !this.verifyScopedWorkflowJwt(
+            !verifyScopedWorkflowJwt(
                 this.transactionalEmailJwt,
                 req,
                 res,
@@ -1714,25 +1759,23 @@ export class CdpApi {
         return res.status(status).json(body)
     }
 
+    private refusalDeadline?: () => Promise<void>
+
     private transactionalSendsForRequest(): TransactionalSends {
         return new TransactionalSends({
+            refusalDeadline: this.refusalDeadline,
             siteUrl: this.config.SITE_URL ?? 'http://localhost:8000',
             encryptedFields: this.fingerprintSigner,
+            sealedFingerprintSigner: this.sealedFingerprintSigner,
             runIntake: new RunIntake({
                 hogflowQueue: this.hogflowQueue,
-                invocationResultsRowsService: this.invocationResultsService.invocationResultsRowsService,
-                intake: {
-                    modeOf: intakeModeOf(this.config),
-                    producer: new IntakeProducer(
-                        this.outputs,
-                        undefined,
-                        createInvocationSanitizer(this.config).seal,
-                        intakeClusterOf(this.config)
-                    ),
-                    sealsSecrets: this.config.CDP_SEAL_TRANSACTIONAL_EMAIL_STATE,
-                },
+                producer: new IntakeProducer(
+                    this.outputs,
+                    undefined,
+                    createInvocationSanitizer(this.config).seal,
+                    intakeClusterOf(this.config)
+                ),
             }),
-            invocationResultsRows: this.invocationResultsService.invocationResultsRowsService,
             emailStatus: this.emailStatusService,
             teamWorkflowsConfig: this.teamWorkflowsConfigService,
             emailSuppression: this.emailSuppressionService,
@@ -1800,13 +1843,10 @@ export class CdpApi {
                 })
             }
             if (
-                !this.verifyScopedWorkflowJwt(
-                    this.manageTransactionalEmailJwt,
-                    req,
-                    res,
-                    `transactional email ${label}`,
-                    { message_id: req.params.message_id, action: label }
-                )
+                !verifyScopedWorkflowJwt(this.manageTransactionalEmailJwt, req, res, `transactional email ${label}`, {
+                    message_id: req.params.message_id,
+                    action: label,
+                })
             ) {
                 return
             }
@@ -1829,32 +1869,6 @@ export class CdpApi {
             })
             return res.status(500).json({ error: e instanceof Error ? e.message : String(e) })
         }
-    }
-
-    private verifyScopedWorkflowJwt(
-        jwt: ScopedServiceJwt,
-        req: ModifiedRequest,
-        res: express.Response,
-        label: string,
-        extraClaims?: Record<string, string | undefined>
-    ): boolean {
-        const { team_id, id } = req.params
-        const authHeader = req.headers['authorization']
-        const token =
-            typeof authHeader === 'string' && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : undefined
-        let claims: Record<string, unknown> | undefined
-        try {
-            claims = token ? (jwt.verify(token) as typeof claims) : undefined
-        } catch {
-            claims = undefined
-        }
-        const extrasMatch = !extraClaims || Object.entries(extraClaims).every(([key, value]) => claims?.[key] === value)
-        const flowMatches = id === undefined || claims?.hog_flow_id === id
-        if (!claims || claims.team_id !== parseInt(team_id) || !flowMatches || !extrasMatch) {
-            res.status(401).json({ error: `Unauthorized: Invalid ${label} token` })
-            return false
-        }
-        return true
     }
 
     // Pull forward the wake times of this workflow's parked jobs after a timing edit. Django
@@ -1880,7 +1894,7 @@ export class CdpApi {
 
             const { team_id, id } = req.params
 
-            if (!this.verifyScopedWorkflowJwt(this.rescheduleJwt, req, res, 'reschedule')) {
+            if (!verifyScopedWorkflowJwt(this.rescheduleJwt, req, res, 'reschedule')) {
                 return
             }
 
@@ -1960,7 +1974,7 @@ export class CdpApi {
             }
             const { team_id, id, batch_job_id } = req.params
             // batch_job_id is pinned in the claims, so a captured token wakes exactly one run.
-            if (!this.verifyScopedWorkflowJwt(this.resumeBatchJwt, req, res, 'resume', { batch_job_id })) {
+            if (!verifyScopedWorkflowJwt(this.resumeBatchJwt, req, res, 'resume', { batch_job_id })) {
                 return
             }
             const team = await this.deps.teamManager.getTeam(parseInt(team_id)).catch(() => null)
@@ -2006,7 +2020,7 @@ export class CdpApi {
             // The token pins the origin key, so read it raw for the claim check; the body is
             // validated only once the caller is allowed to wake this step.
             const originKey = typeof req.body?.origin_key === 'string' ? req.body.origin_key : ''
-            if (!this.verifyScopedWorkflowJwt(this.stepResumeJwt, req, res, 'step resume', { origin_key: originKey })) {
+            if (!verifyScopedWorkflowJwt(this.stepResumeJwt, req, res, 'step resume', { origin_key: originKey })) {
                 return
             }
             const parsed = WorkflowStepResumeSchema.safeParse(req.body)
@@ -2052,7 +2066,7 @@ export class CdpApi {
 
             const { team_id, id } = req.params
 
-            if (!this.verifyScopedWorkflowJwt(this.cancelInvocationsJwt, req, res, 'cancel')) {
+            if (!verifyScopedWorkflowJwt(this.cancelInvocationsJwt, req, res, 'cancel')) {
                 return
             }
 
@@ -2141,7 +2155,7 @@ export class CdpApi {
 
             // batch_job_id is pinned in the claims too: without it, a captured token could stop
             // any sibling batch of the same workflow for the token's lifetime.
-            if (!this.verifyScopedWorkflowJwt(this.cancelBatchJwt, req, res, 'cancel', { batch_job_id })) {
+            if (!verifyScopedWorkflowJwt(this.cancelBatchJwt, req, res, 'cancel', { batch_job_id })) {
                 return
             }
 

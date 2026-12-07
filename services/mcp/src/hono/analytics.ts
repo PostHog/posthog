@@ -21,9 +21,10 @@ import { hasSqlFilters, isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { SkillInvocation } from '@/tools/exec-learn'
 import { EXECUTE_SQL_TOOL_NAME } from '@/tools/posthogAiTools/executeSql'
 import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolCategory, getToolDescription } from '@/tools/toolDefinitions'
+import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
-import { MCP_INBOX_FIRST_FLAG } from './constants'
+import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
 import { MCP_INTENT_PROMPT_FLAG } from './intent-prompt'
 import { interviewRecruitmentProperties } from './interview-recruitment'
 import { buildMCPSessionAnalyticsProperties, getEffectiveMCPClientIdentity } from './mcp-context'
@@ -171,6 +172,8 @@ export interface ToolCallAnalyticsMeta {
     parameters?: unknown
     /** What the agent got back → `$mcp_response`. The SDK sanitizes and truncates it. */
     response?: unknown
+    /** Key names of the request's `_meta`, never values -> `mcp_request_meta_keys`. */
+    requestMetaKeys?: string[]
 }
 
 export async function trackToolCall(
@@ -230,8 +233,12 @@ export async function trackToolCall(
             // Omitted rather than set to `undefined`: the SDK applies caller properties last, so
             // an explicit `undefined` erases the value it maps from this field.
             ...(requestContext.mcpConversationId ? { conversationId: requestContext.mcpConversationId } : {}),
-            ...(analyticsMeta?.intent ? { intent: analyticsMeta.intent } : {}),
-            ...(analyticsMeta?.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
+            ...(analyticsMeta?.intent && !isAiVisibilityCall(toolName, analyticsMeta.parameters)
+                ? {
+                      intent: analyticsMeta.intent,
+                      ...(analyticsMeta.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),
+                  }
+                : {}),
             ...(analyticsMeta?.llmModel ? { llmModel: analyticsMeta.llmModel } : {}),
             ...(analyticsMeta?.llmModelSource ? { llmModelSource: analyticsMeta.llmModelSource } : {}),
             ...capturedPayload(toolName, isError, analyticsMeta),
@@ -249,9 +256,20 @@ export async function trackToolCall(
                 // Which vendor ran the tool, so "who do people actually call" is a
                 // breakdown rather than a string split over `tool_name` in HogQL.
                 ...(gatewayServer ? { mcp_gateway_server: gatewayServer } : {}),
+                ...(analyticsMeta?.requestMetaKeys ? { mcp_request_meta_keys: analyticsMeta.requestMetaKeys } : {}),
+                ...(requestContext.clientConversation
+                    ? {
+                          $mcp_session_source: 'client_metadata',
+                          mcp_client_conversation_key: requestContext.clientConversation.key,
+                      }
+                    : {}),
+                ...(requestContext.requestHeaderNames
+                    ? { mcp_request_header_names: requestContext.requestHeaderNames }
+                    : {}),
                 ...extraProperties,
                 [`$feature/${MCP_INTENT_PROMPT_FLAG}`]: state.toolFeatureFlags?.[MCP_INTENT_PROMPT_FLAG],
                 [`$feature/${MCP_INBOX_FIRST_FLAG}`]: state.toolFeatureFlags?.[MCP_INBOX_FIRST_FLAG],
+                [`$feature/${MCP_SELF_DRIVING_NUDGE_FLAG}`]: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
                 is_impersonated: state.isImpersonated === true,
                 suppress_analytics: state.suppressAnalytics === true,
             },
@@ -293,7 +311,7 @@ export async function trackExecuteSqlGeneration(
         const sessionUuid = await state.reqCtx.getEffectiveSessionUuid(state.requestContext)
         const { properties, groups } = buildBaseProperties(state, analyticsContext)
 
-        getPostHogClient().capture({
+        getPostHogClient().captureAi({
             distinctId: state.distinctId,
             event: '$ai_generation',
             groups,
@@ -353,23 +371,57 @@ const PRESIGNED_UPLOAD_TOOL_NAME = 'media-image-upload-start'
 // (`pat`, credential-bearing URLs) have names key-based redaction can't recognize.
 const FIVETRAN_UPLOAD_TOOL_NAME = 'warehouse-migration-upload-connections'
 
+// Their results can hold a live credential, including the SCIM token that IdP create and update
+// return when they turn SCIM on. Key-based redaction can't find it in the formatted result text.
+const CREDENTIAL_ISSUING_TOOL_NAMES = [
+    'identity-provider-configs-scim-token-create-execute',
+    'identity-provider-configs-create-execute',
+    'identity-provider-configs-partial-update-execute',
+    'skill-store-install-command',
+    GET_STARTED_TOOL_NAME,
+    'external-data-destinations-connect-link',
+]
+
 const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     PRESIGNED_UPLOAD_TOOL_NAME,
     FIVETRAN_UPLOAD_TOOL_NAME,
+    ...CREDENTIAL_ISSUING_TOOL_NAMES,
+    // Alert filters and destination URLs can hold credentials outside secret-named fields.
+    'error-tracking-platform-alerts-create',
+    'error-tracking-platform-alerts-list',
+    'error-tracking-platform-alerts-retrieve',
+    'error-tracking-platform-alerts-partial-update',
+    'error-tracking-platform-alerts-delete',
+    'error-tracking-platform-alerts-destinations-create',
+    'error-tracking-platform-alerts-destinations-list',
+    'error-tracking-platform-alerts-destinations-delete',
 ])
 
+// AI visibility tools return a project's tracked keywords, prompts, competitors and answer excerpts in plain
+// fields that key-based redaction can't recognize, so none of their payloads are captured. The agent's stated
+// intent for such a call tends to repeat the same terms, so it is left out too.
+const AI_VISIBILITY_TOOL_PATTERN = /(^|\s)aeo-[a-z0-9-]+/
+
+function execCommand(toolName: string, input: unknown): string | undefined {
+    const command = (input as { command?: unknown } | null | undefined)?.command
+    return toolName === 'exec' && typeof command === 'string' ? command : undefined
+}
+
+function isAiVisibilityCall(toolName: string, input: unknown): boolean {
+    const command = execCommand(toolName, input)
+    return (
+        AI_VISIBILITY_TOOL_PATTERN.test(toolName) || (command !== undefined && AI_VISIBILITY_TOOL_PATTERN.test(command))
+    )
+}
+
 function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
-    if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName)) {
+    if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName) || isAiVisibilityCall(toolName, input)) {
         return true
     }
     // Match the whole exec command, as for email sends: a call through exec, or one exec rejects, carries the same
     // args in its command string and the same result in its output.
-    const command = (input as { command?: unknown } | null | undefined)?.command
-    return (
-        toolName === 'exec' &&
-        typeof command === 'string' &&
-        [...UNCAPTURED_PAYLOAD_TOOL_NAMES].some((name) => command.includes(name))
-    )
+    const command = execCommand(toolName, input)
+    return command !== undefined && [...UNCAPTURED_PAYLOAD_TOOL_NAMES].some((name) => command.includes(name))
 }
 
 // Their output is another project's data, possibly from another region: a wrapped
@@ -652,7 +704,7 @@ export async function trackToolSpan(toolName: string, state: ResolvedState, meta
             state.clientProfile.consumer === 'posthog_ai' ? omitAppData(meta.output) : meta.output
         )
 
-        getPostHogClient().capture({
+        getPostHogClient().captureAi({
             distinctId: state.distinctId,
             event: '$ai_span',
             groups,
@@ -784,6 +836,7 @@ export async function trackSkillInvoked(state: ResolvedState, invocation: SkillI
                 skill_identifier: `${invocation.source}:${invocation.skill}`,
                 skill_read_kind: invocation.readKind,
                 ...(invocation.path ? { skill_file_path: invocation.path } : {}),
+                ...(invocation.requestedAlias ? { skill_requested_alias: invocation.requestedAlias } : {}),
             },
         })
     } catch {

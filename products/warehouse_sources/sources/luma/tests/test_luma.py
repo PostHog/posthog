@@ -10,6 +10,7 @@ from products.warehouse_sources.sources.luma import luma
 from products.warehouse_sources.sources.luma._config import LumaSourceConfig
 from products.warehouse_sources.sources.luma.luma import (
     LUMA_BASE_URL,
+    UNSUPPORTED_CHARACTER_MESSAGE,
     LumaResumeConfig,
     LumaRetryableError,
     check_access,
@@ -17,10 +18,14 @@ from products.warehouse_sources.sources.luma.luma import (
 )
 from products.warehouse_sources.sources.luma.settings import (
     BLASTS_PATH,
+    CALENDAR_ADMINS_PATH,
+    CALENDAR_COUPONS_PATH,
     ENDPOINTS,
     EVENTS_PATH,
     GUESTS_PATH,
     LUMA_ENDPOINTS,
+    MEMBERSHIP_TIERS_PATH,
+    ORGANIZATION_EVENTS_PATH,
     TICKET_TYPES_PATH,
 )
 from products.warehouse_sources.sources.luma.source import LumaSource
@@ -66,6 +71,44 @@ class TestGetRows:
         assert result.paths == [path]
         assert result.params("pagination_cursor") == ["cur-2"]
         assert result.rows == [{"api_id": "per-2"}]
+
+
+class TestTopLevelEndpoints:
+    @pytest.mark.parametrize(
+        "endpoint,path",
+        [
+            ("calendar_coupons", CALENDAR_COUPONS_PATH),
+            ("membership_tiers", MEMBERSHIP_TIERS_PATH),
+            ("organization_events", ORGANIZATION_EVENTS_PATH),
+        ],
+    )
+    def test_paginated_endpoint_walks_every_page_and_keeps_rows_flat(self, endpoint: str, path: str) -> None:
+        first = {"id": "row-1", "calendar_id": "cal-1", "event": {"id": "nested-not-the-row"}}
+        second = {"id": "row-2", "calendar_id": None}
+        result = _driver().run(endpoint, [_page([first], "cur-2"), _page([second])])
+        assert result.raised is None
+        assert result.paths == [path, path]
+        assert result.params("pagination_cursor") == [None, "cur-2"]
+        assert result.params("pagination_limit") == ["50", "50"]
+        assert result.rows == [first, second]
+        assert result.saved_states == [LumaResumeConfig(pagination_cursor="cur-2")]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"entries": [{"id": "usr-1", "email": "admin@example.com"}], "has_more": False},
+            # The admins endpoint takes no cursor, so a stray `has_more=true` must not loop.
+            {"entries": [{"id": "usr-1", "email": "admin@example.com"}], "has_more": True},
+        ],
+    )
+    def test_calendar_admins_is_one_unpaginated_request(self, body: dict[str, Any]) -> None:
+        result = _driver().run("calendar_admins", [ScriptedResponse(json=body)])
+        assert result.raised is None
+        assert result.paths == [CALENDAR_ADMINS_PATH]
+        assert result.params("pagination_limit") == [None]
+        assert result.params("pagination_cursor") == [None]
+        assert result.rows == [{"id": "usr-1", "email": "admin@example.com"}]
+        assert result.saved_states == []
 
 
 class TestGuestsFanOut:
@@ -266,14 +309,25 @@ class TestCheckAccess:
 
     @parameterized.expand(
         [
-            ("missing_key", 400, False, "Invalid Luma API key"),
+            ("missing_key", "luma-key", 400, False, "Invalid Luma API key", "luma-key"),
+            ("copy_debris_is_stripped", "\ufeffluma\u200b-key\u2028", 200, True, None, "luma-key"),
+            ("truncated_key_ellipsis", "luma-ke\u2026", 200, False, UNSUPPORTED_CHARACTER_MESSAGE, None),
+            ("pasted_multiline_snippet", "luma-key\nother=1", 200, False, UNSUPPORTED_CHARACTER_MESSAGE, None),
         ]
     )
     def test_validate_credentials(
-        self, _name: str, status: int, expected_valid: bool, expected_message: str | None
+        self,
+        _name: str,
+        api_key: str,
+        status: int,
+        expected_valid: bool,
+        expected_message: str | None,
+        expected_sent_key: str | None,
     ) -> None:
-        with scripted_network(always(ScriptedResponse(status=status))):
-            assert validate_credentials("luma-key") == (expected_valid, expected_message)
+        with scripted_network(always(ScriptedResponse(status=status))) as network:
+            assert validate_credentials(api_key) == (expected_valid, expected_message)
+        sent_keys = [request.headers["x-luma-api-key"] for request in network.requests_log]
+        assert sent_keys == ([expected_sent_key] if expected_sent_key else [])
 
 
 class TestLumaSourceResponse:

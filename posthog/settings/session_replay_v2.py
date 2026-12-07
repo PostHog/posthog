@@ -6,10 +6,12 @@ from posthog.settings.base_variables import DEBUG, TEST
 from posthog.settings.utils import str_to_bool
 
 if TEST or DEBUG:
-    SESSION_RECORDING_V2_S3_ENDPOINT = os.getenv("SESSION_RECORDING_V2_S3_ENDPOINT", "http://seaweedfs:8333")
-    SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: Optional[str] = os.getenv("SESSION_RECORDING_V2_S3_ACCESS_KEY_ID", "any")
+    SESSION_RECORDING_V2_S3_ENDPOINT = os.getenv("SESSION_RECORDING_V2_S3_ENDPOINT", "http://objectstorage:19000")
+    SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: Optional[str] = os.getenv(
+        "SESSION_RECORDING_V2_S3_ACCESS_KEY_ID", "object_storage_root_user"
+    )
     SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: Optional[str] = os.getenv(
-        "SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY", "any"
+        "SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY", "object_storage_root_password"
     )
 else:
     SESSION_RECORDING_V2_S3_ENDPOINT = os.getenv("SESSION_RECORDING_V2_S3_ENDPOINT", "")
@@ -31,6 +33,11 @@ if TEST or DEBUG:
 else:
     RECORDING_API_URL = os.getenv("RECORDING_API_URL", "")
 
+# A recording-api pool only recording exports call, so an export never queues behind playback.
+RECORDING_API_EXPORT_URL = os.getenv("RECORDING_API_EXPORT_URL", RECORDING_API_URL if TEST or DEBUG else "")
+# A headless Service over that pool, whose DNS answer lists its ready pods. Without it, a run starts without waiting.
+RECORDING_API_EXPORT_PODS_HOST = os.getenv("RECORDING_API_EXPORT_PODS_HOST", "")
+
 # Dedicated signing secret for the team-scoped JWTs that authorize recording-api calls.
 # Kept off SECRET_KEY/JWT_SIGNING_KEY (which are fleet-wide) so only the designated minters
 # — Django web and the Python Temporal workers — can mint recording-api tokens. Comma-separated
@@ -45,6 +52,11 @@ RECORDING_API_JWT_SECRET = os.getenv(
 # can also sign. The dev/test default matches the recording-api Node default. Comma-separated `new,old` for rotation.
 RECORDING_API_BLOCKS_JWT_SECRET = os.getenv(
     "RECORDING_API_BLOCKS_JWT_SECRET", "dev-recording-api-blocks-jwt-secret" if (TEST or DEBUG) else ""
+)
+
+# Signs the staff read tokens `recording_api_token` mints on toolbox pods, apart from RECORDING_API_JWT_SECRET so the toolbox holds no key that can delete or write.
+RECORDING_API_STAFF_JWT_SECRET = os.getenv(
+    "RECORDING_API_STAFF_JWT_SECRET", "dev-recording-api-staff-jwt-secret" if (TEST or DEBUG) else ""
 )
 
 # Signs the replay player's tokens for replay.ph-proxy.com, which holds the same comma-separated `new,old` keys.

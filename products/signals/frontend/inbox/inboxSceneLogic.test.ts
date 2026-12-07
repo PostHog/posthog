@@ -13,17 +13,21 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 
+import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { OriginProduct, Task, TaskRun, TaskRunStatus } from 'products/posthog_ai/frontend/types/taskTypes'
+import type { SignalScoutConfigApi } from 'products/signals/frontend/generated/api.schemas'
 import { TaskRuntimeEnumApi } from 'products/tasks/frontend/generated/api.schemas'
 
 import { myClaim } from './__mocks__/inboxMocks'
 import { inboxSceneLogic, mergeSignalRuns, REPORT_READ_ACTIVE_MS } from './inboxSceneLogic'
 import { inboxBulkActionsLogic } from './logics/inboxBulkActionsLogic'
 import { reportListLogic, sectionListLogicProps } from './logics/reportListLogic'
+import { scoutFleetLogic } from './logics/scoutFleetLogic'
 import { InboxTabKey, SignalReport, SignalReportStatus, SignalScoutRunSummary } from './types'
+import { scoutDisplayName } from './utils/scoutRunsWindow'
 
 function openedCalls(spy: jest.SpyInstance): any[][] {
     return spy.mock.calls.filter((call) => call[0] === 'Inbox report opened')
@@ -50,8 +54,10 @@ function scoutRun(overrides: Partial<SignalScoutRunSummary> = {}): SignalScoutRu
         completed_at: null,
         task_id: 'task-scout',
         summary: '',
+        summary_lead: '',
         emitted_count: 0,
         emitted_finding_ids: [],
+        sent_message_count: 0,
         emitted_report_ids: [],
         edited_report_ids: [],
         ...overrides,
@@ -171,7 +177,6 @@ describe('inboxSceneLogic routing', () => {
     it.each<[string, string, string]>([
         ['/inbox/pulls', urls.inbox('reports'), 'reports'],
         ['/inbox/archived', urls.inbox('reports'), 'reports'],
-        ['/inbox/config', urls.inbox('settings'), 'settings'],
         ['/inbox/runs', urls.inboxRuns(), 'scouts'],
         ['/inbox/pulls/report-1', urls.inboxReport('reports', 'report-1'), 'reports'],
     ])('old-layout link %s lands on %s', (path, expectedPath, expectedTab) => {
@@ -179,6 +184,16 @@ describe('inboxSceneLogic routing', () => {
         router.actions.push(path)
         expect(router.values.location.pathname.endsWith(expectedPath)).toBe(true)
         expect(logic.values.activeTab).toBe(expectedTab)
+    })
+
+    it.each<[string, Record<string, string>, string]>([
+        ['/inbox/settings', {}, urls.settings('environment-self-driving')],
+        ['/inbox/config', {}, urls.settings('environment-self-driving')],
+        ['/inbox/config', { createScout: 'payload' }, urls.inbox('scouts')],
+    ])('old settings link %s with hash %j lands on %s', (path, hashParams, expectedPath) => {
+        mountLogic()
+        router.actions.push(path, {}, hashParams)
+        expect(router.values.location.pathname.endsWith(expectedPath)).toBe(true)
     })
 
     it.each<[boolean, InboxTabKey]>([
@@ -328,6 +343,96 @@ describe('inboxSceneLogic routing', () => {
             expect(logic.values.scoutDetailTab).toBe(tab)
         })
 
+        it('reports the open scout as a recent once its config loads, so the scout can be pinned', () => {
+            mountLogic()
+            router.actions.push(urls.inboxScout('signals-scout-web-vitals'))
+            expect(logic.values.todayRecent).toBeNull()
+
+            const config = { id: 'config-1', skill_name: 'signals-scout-web-vitals' } as SignalScoutConfigApi
+            scoutFleetLogic.actions.loadScoutConfigsSuccess([config])
+            expect(logic.values.todayRecent).toEqual({
+                type: 'scout',
+                name: scoutDisplayName(config),
+                href: urls.inboxScout('signals-scout-web-vitals'),
+            })
+        })
+
+        it.each([
+            { navigation: 'the Automate pane', railNav: true, dataArea: true, root: 'Scouts', namesScout: true },
+            {
+                navigation: 'the new navigation',
+                railNav: true,
+                dataArea: false,
+                root: 'Self-driving inbox',
+                namesScout: true,
+            },
+            {
+                navigation: 'the old navigation',
+                railNav: false,
+                dataArea: false,
+                root: 'Self-driving inbox',
+                namesScout: false,
+            },
+        ])('names a scout page in breadcrumbs under $navigation', ({ railNav, dataArea, root, namesScout }) => {
+            featureFlagLogic.actions.setFeatureFlags([], {
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: railNav,
+                [FEATURE_FLAGS.DATA_AREA]: dataArea,
+            })
+            mountLogic()
+            router.actions.push(urls.inboxScout('signals-scout-web-vitals'))
+            const config = { id: 'config-1', skill_name: 'signals-scout-web-vitals' } as SignalScoutConfigApi
+            scoutFleetLogic.actions.loadScoutConfigsSuccess([config])
+            expect(logic.values.breadcrumbs.map((crumb) => crumb.name)).toEqual(
+                namesScout ? [root, scoutDisplayName(config)] : [root]
+            )
+        })
+
+        it.each([
+            { opened: 'from the Automate pane', firstPath: urls.workflows(), inAutomate: true },
+            { opened: 'as a tab of the inbox', firstPath: urls.inbox('reports'), inAutomate: false },
+        ])('drops the inbox tabs on Scouts only when opened $opened', ({ firstPath, inAutomate }) => {
+            featureFlagLogic.actions.setFeatureFlags([], {
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.DATA_AREA]: true,
+            })
+            mountLogic()
+            router.actions.push(firstPath)
+            router.actions.push(urls.inbox('scouts'))
+            expect(logic.values.scoutsInAutomate).toBe(inAutomate)
+        })
+
+        it.each([
+            { opened: 'from the Home pane', pane: 'home', homeTabs: false, hidesTabs: true },
+            { opened: 'from the Products pane', pane: 'products', homeTabs: false, hidesTabs: false },
+            { opened: 'from the Home pane with home inbox tabs on', pane: 'home', homeTabs: true, hidesTabs: false },
+        ] as const)('drops the inbox tabs only when opened $opened', ({ pane, homeTabs, hidesTabs }) => {
+            featureFlagLogic.actions.setFeatureFlags([], {
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.TODAY_HOME_PANE]: true,
+                [FEATURE_FLAGS.TODAY_HOME_INBOX_TABS]: homeTabs,
+            })
+            mountLogic()
+            router.actions.push(urls.inbox('reports'))
+            todayShellLogic.actions.pickPane(pane)
+            expect(logic.values.homePaneHidesTabs).toBe(hidesTabs)
+        })
+
+        it.each([
+            { opened: 'from the Automate pane', firstPath: urls.workflows(), tab: 'reports' },
+            { opened: 'as a tab of the inbox', firstPath: urls.inbox('reports'), tab: 'scouts' },
+        ])('opens $tab from the bare inbox URL after Scouts opened $opened', ({ firstPath, tab }) => {
+            featureFlagLogic.actions.setFeatureFlags([], {
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.DATA_AREA]: true,
+            })
+            mountLogic()
+            router.actions.push(firstPath)
+            router.actions.push(urls.inbox('scouts'))
+            router.actions.push(urls.inbox())
+            expect(logic.values.activeTab).toBe(tab)
+            expect(logic.values.scoutsInAutomate).toBe(false)
+        })
+
         it('leaves the tab on its default for a bare scout URL', () => {
             mountLogic()
             router.actions.push(urls.inboxScout('signals-scout-web-vitals'))
@@ -357,6 +462,11 @@ describe('inboxSceneLogic routing', () => {
         it.each<[string, string, Record<string, string> | undefined]>([
             ['a tab deep link', urls.inboxScout('signals-scout-web-vitals'), { tab: 'runs' }],
             ['a trials deep link', urls.inboxScout('signals-scout-web-vitals'), { tab: 'trials' }],
+            [
+                'an instructions file deep link',
+                urls.inboxScout('signals-scout-web-vitals'),
+                { tab: 'instructions', file: 'references/checks.md' },
+            ],
             ['a finding deep link', urls.inboxScout('signals-scout-web-vitals', 'finding-1'), undefined],
             [
                 'a finding link on another pane',
@@ -393,6 +503,19 @@ describe('inboxSceneLogic routing', () => {
             expect(router.values.searchParams.tab).toBe('runs')
             logic.actions.setScoutDetailTab('signals')
             expect(router.values.searchParams.tab).toBeUndefined()
+        })
+
+        it('opens the file an Instructions link names, and drops it when the reader leaves the pane', () => {
+            mountLogic()
+            router.actions.push(urls.inboxScout('signals-scout-web-vitals'), { tab: 'instructions', file: 'a.md' })
+            expect(logic.values.scoutInstructionsFile).toBe('a.md')
+
+            logic.actions.setScoutInstructionsFile('references/checks.md')
+            expect(router.values.searchParams).toMatchObject({ tab: 'instructions', file: 'references/checks.md' })
+
+            logic.actions.setScoutDetailTab('runs')
+            expect(router.values.searchParams.file).toBeUndefined()
+            expect(logic.values.scoutInstructionsFile).toBeNull()
         })
     })
 

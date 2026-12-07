@@ -23,6 +23,7 @@ those may be imported from here.
 
 import datetime as dt
 from collections.abc import Mapping, Sequence
+from time import monotonic
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -128,6 +129,8 @@ FAILED_BACKFILL_STATUSES = frozenset(
 
 # An on-demand export has no name of its own, so a failure list labels it generically.
 ON_DEMAND_EXPORT_NAME = "On-demand batch export"
+
+DEFAULT_CANCELLATION_TIMEOUT_SECONDS = 60
 
 
 class MultipleBatchExportsError(Exception):
@@ -320,6 +323,19 @@ def get_run_failure(run_id: UUID | str, team_id: int) -> contracts.BatchExportRu
 
 def get_teams_with_billable_rows_exported(begin: dt.datetime, end: dt.datetime) -> list[contracts.TeamTotal]:
     """Sum the rows each team exported through billable runs that finished in the period."""
+    return _sum_billable_runs_by_team(begin, end, "records_completed")
+
+
+def get_teams_with_billable_bytes_exported(begin: dt.datetime, end: dt.datetime) -> list[contracts.TeamTotal]:
+    """Sum the bytes each team exported through billable runs that finished in the period.
+
+    `bytes_exported` counts the files as uploaded, after encoding and compression, so this is
+    the egress of the runs.
+    """
+    return _sum_billable_runs_by_team(begin, end, "bytes_exported")
+
+
+def _sum_billable_runs_by_team(begin: dt.datetime, end: dt.datetime, field: str) -> list[contracts.TeamTotal]:
     completed_runs = BatchExportRun.objects.filter(
         finished_at__gte=begin,
         finished_at__lt=end,
@@ -328,9 +344,9 @@ def get_teams_with_billable_rows_exported(begin: dt.datetime, end: dt.datetime) 
     rows = (
         exclude_non_billable_runs(completed_runs)
         .values(team_id=Coalesce(F("batch_export__team_id"), F("batch_export_on_demand__team_id")))
-        # A run that recorded no count leaves records_completed null, so a team whose runs are
-        # all null would sum to null. Coalesce keeps every total an integer.
-        .annotate(total=Coalesce(Sum("records_completed"), 0))
+        # A run that recorded no count leaves the field null, so a team whose runs are all null
+        # would sum to null. Coalesce keeps every total an integer.
+        .annotate(total=Coalesce(Sum(field), 0))
     )
     return [contracts.TeamTotal(team_id=row["team_id"], total=row["total"]) for row in rows]
 
@@ -347,25 +363,58 @@ def get_teams_with_active_batch_exports() -> list[contracts.TeamTotal]:
     return [contracts.TeamTotal(team_id=row["team_id"], total=row["total"]) for row in rows]
 
 
-def delete_batch_exports_for_teams(team_ids: Sequence[int]) -> None:
-    """Delete the batch exports of deleted teams, and the Temporal schedules behind them.
+def delete_batch_exports_for_teams(
+    team_ids: Sequence[int], *, cancellation_timeout_seconds: float = DEFAULT_CANCELLATION_TIMEOUT_SECONDS
+) -> None:
+    """Delete the batch exports of deleted teams.
 
-    A CASCADE delete of the team would leave the schedules running, so each export is
-    deleted with its destination and its schedule together.
+    Deleting a batch export involves: deleting the schedule from Temporal,
+    cancelling any active runs, and removing all database rows that reference
+    the batch export.
+
+    A CASCADE delete in the database would leave the stuff in Temporal alive,
+    so we have to clean that up separately.
+
+    Cancellation of any active runs is a best-effort: We cannot wait forever for
+    cancellation to be delivered.
     """
+    from products.batch_exports.backend.logic.team_deletion import (  # noqa: PLC0415 - keeps Temporal off the startup path
+        cancel_batch_export_workflows,
+    )
+
+    cancellation_deadline = monotonic() + cancellation_timeout_seconds
+    batch_exports = list(BatchExport.objects.filter(team_id__in=team_ids, deleted=False))
+    if not batch_exports:
+        return
+
     service = _service()
     temporal = _get_temporal_client()
 
-    for batch_export in BatchExport.objects.filter(team_id__in=team_ids, deleted=False):
+    for batch_export in batch_exports:
         schedule_id = batch_export.id
-
-        batch_export.delete()
-        batch_export.destination.delete()
 
         try:
             service.batch_export_delete_schedule(temporal, str(schedule_id))
         except service.BatchExportServiceScheduleNotFound as e:
             logger.warning("Schedule not found during team deletion", schedule_id=e.schedule_id)
+
+    try:
+        remaining_seconds = cancellation_deadline - monotonic()
+        if remaining_seconds <= 0:
+            raise TimeoutError
+        cancel_batch_export_workflows(temporal, batch_exports, cancellation_timeout_seconds=remaining_seconds)
+    except TimeoutError:
+        logger.warning(
+            "Batch export workflow cancellation budget expired during team deletion",
+            team_ids=team_ids,
+            cancellation_timeout_seconds=cancellation_timeout_seconds,
+        )
+    except Exception:
+        logger.exception("Failed to cancel batch export workflows during team deletion", team_ids=team_ids)
+
+    for batch_export in batch_exports:
+        batch_export.delete()
+        batch_export.destination.delete()
 
 
 def get_batch_export_by_name(team_id: int, name: str, destination_type: str) -> contracts.BatchExportDetail | None:

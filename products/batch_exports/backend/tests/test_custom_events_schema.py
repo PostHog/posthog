@@ -10,6 +10,9 @@ from parameterized import parameterized
 from posthog.hogql import ast
 from posthog.hogql.property_access_types import RestrictedProperty
 
+from posthog.constants import AvailableFeature
+
+from products.access_control.backend.facade.testing import create_property_access_control
 from products.batch_exports.backend.custom_events_schema import (
     build_events_query_schema,
     parse_events_hogql_query,
@@ -26,7 +29,22 @@ def prepare_query(query: str, team_id: int) -> ast.SelectQuery:
 
 
 class TestSerializeEventsQuerySchema(BaseTest):
-    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False)
+    def _restrict_property(self, name: str, property_type: int, *, group_type_index: int | None = None) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        definition = PropertyDefinition.objects.create(
+            team=self.team, name=name, type=property_type, group_type_index=group_type_index
+        )
+        create_property_access_control(
+            team_id=self.team.pk,
+            property_definition_id=definition.pk,
+            access_level="none",
+            organization_member_id=self.organization_membership.pk,
+        )
+
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=0)
     def test_resaving_legacy_query_preserves_types_and_column_names(self):
         PropertyDefinition.objects.create(
             team=self.team, name="amount", type=PropertyDefinition.Type.EVENT, property_type="Numeric"
@@ -149,7 +167,7 @@ class TestSerializeEventsQuerySchema(BaseTest):
             ),
         ]
     )
-    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=100)
     def test_native_query_keeps_property_type_casts(
         self, _name: str, recompile: bool, expected_expression: str, expected_values: dict[str, str]
     ):
@@ -168,19 +186,27 @@ class TestSerializeEventsQuerySchema(BaseTest):
         assert fields[0]["expression"] == expected_expression
         assert values == expected_values
 
-    @parameterized.expand([("unrestricted", False), ("restricted", True)])
-    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False)
-    def test_saving_a_materialized_property_reads_it_from_properties(self, _name: str, restricted: bool):
-        restrictions = (
-            {RestrictedProperty(name="secret", property_type=PropertyDefinition.Type.EVENT)} if restricted else set()
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=0)
+    def test_native_recompile_keeps_the_stored_alias_of_a_timestamp_in_the_team_timezone(self):
+        self.team.timezone = "Europe/Lisbon"
+        self.team.save()
+        schema = serialize_events_query_schema(
+            self.team.pk, None, prepare_query("SELECT event, timestamp FROM events", self.team.pk)
         )
-        with (
-            patch(
-                "products.access_control.backend.facade.api.get_restricted_properties_with_group_type_index_for_team",
-                return_value=restrictions,
-            ),
-            materialized("events", "$browser"),
-        ):
+
+        fields, values = recompile_stored_schema(self.team.pk, schema, schema["hogql_query"])
+
+        assert [field["alias"] for field in fields] == ["event", "timestamp"]
+        assert fields[1]["expression"].startswith("toTimeZone("), fields
+        assert "events.timestamp" in fields[1]["expression"], fields
+        assert set(values.values()) == {"Europe/Lisbon"}, values
+
+    @parameterized.expand([("unrestricted", False), ("restricted", True)])
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=0)
+    def test_saving_a_materialized_property_reads_it_from_properties(self, _name: str, restricted: bool):
+        if restricted:
+            self._restrict_property("secret", PropertyDefinition.Type.EVENT)
+        with materialized("events", "$browser"):
             schema = build_events_query_schema(
                 self.team.pk, self.user, "SELECT properties.$browser AS browser FROM events"
             )
@@ -213,15 +239,12 @@ class TestSerializeEventsQuerySchema(BaseTest):
             ),
         ]
     )
-    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False)
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=0)
     def test_legacy_fields_drop_restricted_keys_from_a_selected_properties_object(
         self, _name: str, query: str, property_type: int, restricted: str, expected_dropped_keys: list[str]
     ):
-        with patch(
-            "products.access_control.backend.facade.api.get_restricted_properties_with_group_type_index_for_team",
-            return_value={RestrictedProperty(name=restricted, property_type=property_type)},
-        ):
-            schema = serialize_events_query_schema(self.team.pk, self.user, prepare_query(query, self.team.pk))
+        self._restrict_property(restricted, property_type)
+        schema = serialize_events_query_schema(self.team.pk, self.user, prepare_query(query, self.team.pk))
 
         expression = schema["fields"][0]["expression"]
         assert "JSONDropKeysPool(" in expression, expression
@@ -235,22 +258,22 @@ class TestSerializeEventsQuerySchema(BaseTest):
             team=self.team, name="amount", type=PropertyDefinition.Type.EVENT, property_type="Numeric"
         )
         query = "SELECT properties.secret AS secret, properties.amount AS amount FROM events"
-        with (
-            override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=new_schema),
-            patch(
-                "products.access_control.backend.facade.api.get_restricted_properties_with_group_type_index_for_team",
-                return_value={RestrictedProperty(name="secret", property_type=PropertyDefinition.Type.EVENT)},
-            ),
-        ):
-            schema = serialize_events_query_schema(self.team.pk, self.user, prepare_query(query, self.team.pk))
+        self._restrict_property("secret", PropertyDefinition.Type.EVENT)
+        self._restrict_property("tier", PropertyDefinition.Type.GROUP, group_type_index=1)
+        with override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=100 if new_schema else 0):
+            schema = build_events_query_schema(self.team.pk, self.user, query)
 
         fields, _values = recompile_stored_schema(self.team.pk, schema, schema["hogql_query"])
 
+        assert schema["restricted_properties"] == [
+            {"name": "secret", "property_type": PropertyDefinition.Type.EVENT, "group_type_index": None},
+            {"name": "tier", "property_type": PropertyDefinition.Type.GROUP, "group_type_index": 1},
+        ]
         assert schema["fields"][0] == {"expression": "NULL", "alias": "secret"}
         assert fields[0] == {"expression": "NULL", "alias": "secret"}
         assert "accurateCastOrNull(events.properties.amount, 'Float64')" in fields[1]["expression"], fields
 
-    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False)
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=0)
     def test_native_recompile_masks_default_rules_for_a_schema_saved_without_restrictions(self):
         schema = serialize_events_query_schema(
             self.team.pk, self.user, prepare_query("SELECT properties AS props FROM events", self.team.pk)
@@ -272,34 +295,28 @@ class TestSerializeEventsQuerySchema(BaseTest):
         assert "JSONDropKeysPool(" in fields[0]["expression"], fields
         assert any("secret" in value for key, value in values.items() if key.endswith("_sensitive")), values
 
-    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
-    @patch("products.access_control.backend.facade.api.get_restricted_properties_with_group_type_index_for_team")
-    def test_new_schema_rejects_a_restricted_properties_object(self, get_restricted_properties):
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=100)
+    def test_new_schema_rejects_a_restricted_properties_object(self):
         """When saving for the native table, a restricted user cannot save `SELECT properties`, because the native
         table cannot select a restricted properties object. The save fails, so no export stores a query that cannot run.
         """
-        get_restricted_properties.return_value = {
-            RestrictedProperty(name="secret", property_type=PropertyDefinition.Type.EVENT)
-        }
+        self._restrict_property("secret", PropertyDefinition.Type.EVENT)
 
         with self.assertRaises(UnsupportedHogQLQueryError):
             serialize_events_query_schema(
                 self.team.pk, self.user, prepare_query("SELECT properties FROM events", self.team.pk)
             )
 
-    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=False)
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=0)
     def test_native_recompile_rejects_a_restricted_properties_object_saved_for_the_legacy_tables(self):
         """A restricted user can save `SELECT properties` for the legacy tables, which mask the restricted keys, but
         the native table cannot select a restricted properties object. The run must then fail with a non-retryable
         error instead of retrying the recompile.
         """
-        with patch(
-            "products.access_control.backend.facade.api.get_restricted_properties_with_group_type_index_for_team",
-            return_value={RestrictedProperty(name="secret", property_type=PropertyDefinition.Type.EVENT)},
-        ):
-            schema = serialize_events_query_schema(
-                self.team.pk, self.user, prepare_query("SELECT properties AS props FROM events", self.team.pk)
-            )
+        self._restrict_property("secret", PropertyDefinition.Type.EVENT)
+        schema = serialize_events_query_schema(
+            self.team.pk, self.user, prepare_query("SELECT properties AS props FROM events", self.team.pk)
+        )
 
         with self.assertRaises(UnsupportedHogQLQueryError):
             recompile_stored_schema(self.team.pk, schema, schema["hogql_query"])
@@ -310,22 +327,17 @@ class TestSerializeEventsQuerySchema(BaseTest):
             ("visible", "SELECT properties.`$feature/checkout` AS flag FROM events", "JSONExtractRaw("),
         ]
     )
-    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
-    @patch("products.access_control.backend.facade.api.get_restricted_properties_with_group_type_index_for_team")
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=100)
     @patch("posthog.models.event.new_events_schema.use_new_events_schema", return_value=True)
-    def test_native_export_hides_a_restricted_flag(
-        self, _name: str, query: str, expected: str, _use_new_events_schema, get_restricted_properties
-    ):
-        get_restricted_properties.return_value = {
-            RestrictedProperty(name="$feature/secret", property_type=PropertyDefinition.Type.EVENT)
-        }
+    def test_native_export_hides_a_restricted_flag(self, _name: str, query: str, expected: str, _use_new_events_schema):
+        self._restrict_property("$feature/secret", PropertyDefinition.Type.EVENT)
 
         schema = serialize_events_query_schema(self.team.pk, self.user, prepare_query(query, self.team.pk))
 
         expression = schema["fields"][0]["expression"]
         assert expression == expected if expected == "NULL" else expected in expression, expression
 
-    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    @override_settings(BATCH_EXPORTS_NEW_EVENTS_TABLE_ROLLOUT_PERCENTAGE=100)
     @patch("posthog.models.event.new_events_schema.use_new_events_schema", return_value=True)
     def test_native_export_names_a_bare_flag_column(self, _use_new_events_schema):
 

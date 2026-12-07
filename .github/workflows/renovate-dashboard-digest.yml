@@ -36,12 +36,12 @@ jobs:
                 manager: [npm, github-actions, cargo, pep621, gomod, custom.regex, nodenv, nvm]
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
 
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/setup-node@v6.2.0
+            - uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
 
@@ -53,10 +53,10 @@ jobs:
                   RENOVATE_FORCE: '{"enabledManagers": ["${{ matrix.manager }}"]}'
                   LOG_LEVEL: warn
                   npm_config_ignore_scripts: 'true'
-              run: npx --yes renovate@44.219.0 --platform=local --dry-run=lookup
+              run: npx --yes renovate@44.244.0 --platform=local --dry-run=lookup
 
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/upload-artifact@v7.0.1
+            - uses: actions/upload-artifact@v7.0.2
               with:
                   name: renovate-report-${{ matrix.manager }}
                   path: ${{ runner.temp }}/renovate-report.json
@@ -69,7 +69,7 @@ jobs:
         timeout-minutes: 5
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -79,7 +79,7 @@ jobs:
                   sparse-checkout-cone-mode: false
 
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/setup-node@v6.2.0
+            - uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
 

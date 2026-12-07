@@ -9,6 +9,10 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  * OpenAPI spec version: 1.0.0
  */
 import type {
+    AiObservabilityErrorsFirstSeenCreateParams,
+    AiObservabilityErrorsListParams,
+    AiObservabilityErrorsNewCountRetrieveParams,
+    AiObservabilityErrorsRetrieveParams,
     AiObservabilityInstrumentationChecklistRetrieveParams,
     AiObservabilityOfflineExperimentsItemsDestroyParams,
     AiObservabilityOfflineExperimentsItemsListParams,
@@ -20,10 +24,22 @@ import type {
     AiObservabilityOfflineExperimentsResultsPayloadDestroyParams,
     AiObservabilityOfflineExperimentsScorerSummariesListParams,
     AiObservabilityOfflineScorersHistoryListParams,
+    AiObservabilityPeopleListParams,
+    AiObservabilityPeopleNewCountRetrieveParams,
+    AiObservabilityPeopleRetrieveParams,
+    AiObservabilitySessionsListParams,
+    AiObservabilitySessionsRetrieveParams,
+    AiObservabilitySessionsTurnsRetrieveParams,
+    AiObservabilityToolsListParams,
+    AiObservabilityToolsRetrieveParams,
+    AiObservabilityToolsTraceCallsCreateParams,
+    AiObservabilityToolsTraceSharesCreateParams,
     AiObservabilityTracesClustersRetrieveParams,
+    AiObservabilityTracesDistributedTracesRetrieveParams,
     AiObservabilityTracesExportsContentRetrieveParams,
     AiObservabilityTracesFeedbackRetrieveParams,
     AiObservabilityTracesListParams,
+    AiObservabilityTracesMetricsListParams,
     AiObservabilityTracesNodesDatasetItemRetrieveParams,
     AiObservabilityTracesNodesParserTestCreateParams,
     AiObservabilityTracesNodesRawRetrieveParams,
@@ -59,11 +75,17 @@ import type {
     DatasetsListParams,
     DatasetsRetentionRetrieveParams,
     DatasetsRevisionsListParams,
+    ErrorFirstSeenListApi,
+    ErrorFirstSeenRequestApi,
+    ErrorGroupDetailApi,
+    ErrorListApi,
+    ErrorNewCountApi,
     EvalSuggestionAcceptApi,
     EvalSuggestionApi,
     EvalSuggestionDismissApi,
     EvalSuggestionEstimateApi,
     EvalSuggestionListApi,
+    EvalSuggestionSettingsApi,
     EvaluationApi,
     EvaluationBackfillApi,
     EvaluationBackfillEstimateApi,
@@ -87,6 +109,7 @@ import type {
     EvaluationsRunsRetrieveParams,
     EvaluationsScoreDistributionRetrieveParams,
     ExperimentReceiptApi,
+    ExperimentScorePreviewApi,
     ExperimentSubmissionApi,
     InstrumentationCheckActionApi,
     InstrumentationChecklistApi,
@@ -99,6 +122,7 @@ import type {
     LLMPromptSetLabelApi,
     LLMProviderKeyApi,
     LLMProxyModelInfoApi,
+    LatestClusterRunApi,
     LlmAnalyticsClusteringJobsListParams,
     LlmAnalyticsEvaluationReportsListParams,
     LlmAnalyticsEvaluationReportsRunsListParams,
@@ -141,11 +165,11 @@ import type {
     PaginatedReviewQueueItemListApi,
     PaginatedReviewQueueListApi,
     PaginatedScoreDefinitionListApi,
-    PaginatedTaggerListApi,
     PaginatedTraceReviewListApi,
     ParserRecipeApi,
     PatchedClusteringJobApi,
     PatchedDatasetUpdateApi,
+    PatchedEvalSuggestionSettingsApi,
     PatchedEvaluationApi,
     PatchedEvaluationDirectoryApi,
     PatchedEvaluationReportUpdateApi,
@@ -161,6 +185,11 @@ import type {
     PatchedReviewQueueUpdateApi,
     PatchedScoreDefinitionMetadataApi,
     PatchedTraceReviewUpdateApi,
+    PeopleFirstSeenRequestApi,
+    PeopleNewCountApi,
+    PersonFirstSeenListApi,
+    PersonListApi,
+    PersonListItemApi,
     PersonalSpendAnalysisResponseApi,
     ProviderKeyDependentConfigsApi,
     ReviewQueueApi,
@@ -173,24 +202,36 @@ import type {
     ScoreDefinitionVersionApi,
     ScoreDefinitionVersionPageApi,
     ScoreHistogramApi,
+    SessionListApi,
+    SessionListItemApi,
+    SessionPageRequestApi,
+    SessionPeopleListApi,
+    SessionPreviewListApi,
+    SessionTurnPageApi,
     SummarizeRequestApi,
     SummarizeResponseApi,
-    TaggerApi,
-    TaggersListParams,
     TestHogRequestApi,
     TestHogResponseApi,
     TextReprRequestApi,
     TextReprResponseApi,
+    ToolGroupDetailApi,
+    ToolListApi,
+    ToolTraceCallListApi,
+    ToolTraceCallsRequestApi,
+    ToolTraceShareListApi,
+    ToolTraceSharesRequestApi,
     TraceApi,
     TraceAvailabilityApi,
     TraceAvailabilityRequestApi,
     TraceClustersApi,
+    TraceDistributedTracesApi,
     TraceEvaluationResultsApi,
     TraceExportApi,
     TraceExportCreateApi,
     TraceExportFileApi,
     TraceFeedbackApi,
     TraceListApi,
+    TraceMetricsApi,
     TraceNodeDatasetItemApi,
     TraceNodeDetailApi,
     TraceNodeParserTestApi,
@@ -208,6 +249,8 @@ import type {
     TraceSentimentListApi,
     TraceSummaryApi,
     TraceSummaryRequestApi,
+    TraceTurnListApi,
+    TraceTurnsRequestApi,
     TranslateRequestApi,
     UploadReceiptApi,
     UploadSubmissionApi,
@@ -254,6 +297,178 @@ export const llmAnalyticsPersonalSpendList = async (
     options?: RequestInit
 ): Promise<PersonalSpendAnalysisResponseApi[]> => {
     return apiMutator<PersonalSpendAnalysisResponseApi[]>(getLlmAnalyticsPersonalSpendListUrl(params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiBlobV1Sha256RetrieveUrl = (projectId: string, hash: string) => {
+    return `/api/projects/${projectId}/ai_blob/v1/sha256/${hash}/`
+}
+
+/**
+ * Returns the bytes of an AI blob stored for this project. Events reference a blob with a pointer in the form `phaiblob://v1/sha256/<hash>`. Replace the pointer with the path `v1/sha256/<hash>` under this endpoint to fetch it. Any query string on the pointer, such as `?mime=...&size=...`, is ignored. A blob never changes, so clients can cache it by hash. The `Range` header is supported for a single byte range.
+ */
+export const aiBlobV1Sha256Retrieve = async (projectId: string, hash: string, options?: RequestInit): Promise<Blob> => {
+    return apiMutator<Blob>(getAiBlobV1Sha256RetrieveUrl(projectId, hash), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilityClusterRunsLatestRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/ai_observability/cluster_runs/latest/`
+}
+
+/**
+ * The newest scheduled run of the project's preferred enabled traces clustering job, with its largest
+ * clusters, or why there is none.
+ */
+export const aiObservabilityClusterRunsLatestRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<LatestClusterRunApi> => {
+    return apiMutator<LatestClusterRunApi>(getAiObservabilityClusterRunsLatestRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilityErrorsListUrl = (projectId: string, params?: AiObservabilityErrorsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/errors/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/errors/`
+}
+
+/**
+ * The errors of the project's AI events in a date range, grouped by normalized message, a page at a time.
+ * Each error says how it moved from the period of the same length before the range.
+ */
+export const aiObservabilityErrorsList = async (
+    projectId: string,
+    params?: AiObservabilityErrorsListParams,
+    options?: RequestInit
+): Promise<ErrorListApi> => {
+    return apiMutator<ErrorListApi>(getAiObservabilityErrorsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilityErrorsRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: AiObservabilityErrorsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/errors/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/errors/${id}/`
+}
+
+/**
+ * One error over a date range, as the errors list shows it, with its occurrences in the period before the
+ * range. Send the filters of the list it came from, so the two agree.
+ */
+export const aiObservabilityErrorsRetrieve = async (
+    projectId: string,
+    id: string,
+    params?: AiObservabilityErrorsRetrieveParams,
+    options?: RequestInit
+): Promise<ErrorGroupDetailApi> => {
+    return apiMutator<ErrorGroupDetailApi>(getAiObservabilityErrorsRetrieveUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilityErrorsFirstSeenCreateUrl = (
+    projectId: string,
+    params?: AiObservabilityErrorsFirstSeenCreateParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/errors/first_seen/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/errors/first_seen/`
+}
+
+/**
+ * A read that writes nothing: when each error first occurred, checked from 30 days before the date range to
+ * its end. It takes the keys in the body because a page of them does not fit in a query string. Send the date
+ * range and the test account switch of the list the keys came from. The check ignores the list's other
+ * filters.
+ */
+export const aiObservabilityErrorsFirstSeenCreate = async (
+    projectId: string,
+    errorFirstSeenRequestApi: ErrorFirstSeenRequestApi,
+    params?: AiObservabilityErrorsFirstSeenCreateParams,
+    options?: RequestInit
+): Promise<ErrorFirstSeenListApi> => {
+    return apiMutator<ErrorFirstSeenListApi>(getAiObservabilityErrorsFirstSeenCreateUrl(projectId, params), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(errorFirstSeenRequestApi),
+    })
+}
+
+export const getAiObservabilityErrorsNewCountRetrieveUrl = (
+    projectId: string,
+    params?: AiObservabilityErrorsNewCountRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/errors/new_count/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/errors/new_count/`
+}
+
+/**
+ * How many errors of the errors list are new to the date range: they occurred in it and not in the 30 days
+ * before it. Send the filters and search of the list, so the two agree.
+ */
+export const aiObservabilityErrorsNewCountRetrieve = async (
+    projectId: string,
+    params?: AiObservabilityErrorsNewCountRetrieveParams,
+    options?: RequestInit
+): Promise<ErrorNewCountApi> => {
+    return apiMutator<ErrorNewCountApi>(getAiObservabilityErrorsNewCountRetrieveUrl(projectId, params), {
         ...options,
         method: 'GET',
     })
@@ -860,6 +1075,27 @@ export const aiObservabilityOfflineExperimentsResultsPayloadDestroy = async (
     )
 }
 
+export const getAiObservabilityOfflineExperimentsScorePreviewsCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/ai_observability/offline_experiments/${id}/score_previews/`
+}
+
+export const aiObservabilityOfflineExperimentsScorePreviewsCreate = async (
+    projectId: string,
+    id: string,
+    compositeValidationApi: CompositeValidationApi,
+    options?: RequestInit
+): Promise<ExperimentScorePreviewApi> => {
+    return apiMutator<ExperimentScorePreviewApi>(
+        getAiObservabilityOfflineExperimentsScorePreviewsCreateUrl(projectId, id),
+        {
+            ...options,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...options?.headers },
+            body: JSON.stringify(compositeValidationApi),
+        }
+    )
+}
+
 export const getAiObservabilityOfflineExperimentsScorerSummariesListUrl = (
     projectId: string,
     id: string,
@@ -945,6 +1181,417 @@ export const aiObservabilityOfflineScorersHistoryList = async (
     })
 }
 
+export const getAiObservabilityPeopleListUrl = (projectId: string, params?: AiObservabilityPeopleListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/people/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/people/`
+}
+
+/**
+ * The people with AI events in a date range, a page at a time, with how many of them are new and how many
+ * are anonymous. Labels use the project's display name properties.
+ */
+export const aiObservabilityPeopleList = async (
+    projectId: string,
+    params?: AiObservabilityPeopleListParams,
+    options?: RequestInit
+): Promise<PersonListApi> => {
+    return apiMutator<PersonListApi>(getAiObservabilityPeopleListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilityPeopleRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: AiObservabilityPeopleRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/people/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/people/${id}/`
+}
+
+/**
+ * One person's row in a date range, as the people list shows it, whether or not they are anonymous.
+ */
+export const aiObservabilityPeopleRetrieve = async (
+    projectId: string,
+    id: string,
+    params?: AiObservabilityPeopleRetrieveParams,
+    options?: RequestInit
+): Promise<PersonListItemApi> => {
+    return apiMutator<PersonListItemApi>(getAiObservabilityPeopleRetrieveUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilityPeopleFirstSeenCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/ai_observability/people/first_seen/`
+}
+
+/**
+ * When each person on a page was first seen, from the lookback bound to the end of the date range. A read,
+ * sent as a POST because a page of ids may not fit in a query string.
+ */
+export const aiObservabilityPeopleFirstSeenCreate = async (
+    projectId: string,
+    peopleFirstSeenRequestApi: PeopleFirstSeenRequestApi,
+    options?: RequestInit
+): Promise<PersonFirstSeenListApi> => {
+    return apiMutator<PersonFirstSeenListApi>(getAiObservabilityPeopleFirstSeenCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(peopleFirstSeenRequestApi),
+    })
+}
+
+export const getAiObservabilityPeopleNewCountRetrieveUrl = (
+    projectId: string,
+    params?: AiObservabilityPeopleNewCountRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/people/new_count/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/people/new_count/`
+}
+
+/**
+ * How many of the people the list shows for these parameters are new to the project's AI. Read apart from
+ * the list, alongside its page, because it reads the days before the range.
+ */
+export const aiObservabilityPeopleNewCountRetrieve = async (
+    projectId: string,
+    params?: AiObservabilityPeopleNewCountRetrieveParams,
+    options?: RequestInit
+): Promise<PeopleNewCountApi> => {
+    return apiMutator<PeopleNewCountApi>(getAiObservabilityPeopleNewCountRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilitySessionsListUrl = (projectId: string, params?: AiObservabilitySessionsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/sessions/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/sessions/`
+}
+
+/**
+ * The project's sessions that have a trace in a date range, newest activity first, a page at a time. Each
+ * session's facts cover all of it that the AI events retention holds, not only the traces in the range. Titles
+ * and people are the sessions' previews and people.
+ */
+export const aiObservabilitySessionsList = async (
+    projectId: string,
+    params?: AiObservabilitySessionsListParams,
+    options?: RequestInit
+): Promise<SessionListApi> => {
+    return apiMutator<SessionListApi>(getAiObservabilitySessionsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilitySessionsTurnsRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: AiObservabilitySessionsTurnsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/sessions/${id}/turns/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/sessions/${id}/turns/`
+}
+
+/**
+ * The session's traces a page at a time, one per turn, oldest first and in either direction. The session is
+ * read over the AI events retention, or with an older timestamp hint, from just before the hint.
+ */
+export const aiObservabilitySessionsTurnsRetrieve = async (
+    projectId: string,
+    id: string,
+    params?: AiObservabilitySessionsTurnsRetrieveParams,
+    options?: RequestInit
+): Promise<SessionTurnPageApi> => {
+    return apiMutator<SessionTurnPageApi>(getAiObservabilitySessionsTurnsRetrieveUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilitySessionsRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: AiObservabilitySessionsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/sessions/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/sessions/${id}/`
+}
+
+/**
+ * One session with its facts, read over the window its turns are read in, for a direct link with no list row
+ * to read it from.
+ */
+export const aiObservabilitySessionsRetrieve = async (
+    projectId: string,
+    id: string,
+    params?: AiObservabilitySessionsRetrieveParams,
+    options?: RequestInit
+): Promise<SessionListItemApi> => {
+    return apiMutator<SessionListItemApi>(getAiObservabilitySessionsRetrieveUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilitySessionsPeopleCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/ai_observability/sessions/people/`
+}
+
+/**
+ * The person each session on a page ran for, which is its first trace's person, labeled by the project's
+ * display name properties. A read, sent as a POST because a page of session ids may not fit in a query string.
+ */
+export const aiObservabilitySessionsPeopleCreate = async (
+    projectId: string,
+    sessionPageRequestApi: SessionPageRequestApi,
+    options?: RequestInit
+): Promise<SessionPeopleListApi> => {
+    return apiMutator<SessionPeopleListApi>(getAiObservabilitySessionsPeopleCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(sessionPageRequestApi),
+    })
+}
+
+export const getAiObservabilitySessionsPreviewsCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/ai_observability/sessions/previews/`
+}
+
+/**
+ * The titles of a page of sessions: the user's message each session's first trace answered. A read, sent as a
+ * POST because a page of session ids may not fit in a query string.
+ */
+export const aiObservabilitySessionsPreviewsCreate = async (
+    projectId: string,
+    sessionPageRequestApi: SessionPageRequestApi,
+    options?: RequestInit
+): Promise<SessionPreviewListApi> => {
+    return apiMutator<SessionPreviewListApi>(getAiObservabilitySessionsPreviewsCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(sessionPageRequestApi),
+    })
+}
+
+export const getAiObservabilityToolsListUrl = (projectId: string, params?: AiObservabilityToolsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/tools/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/tools/`
+}
+
+/**
+ * The tools that the project's generations call in a date range, a page at a time. Each tool says how its
+ * calls moved from the period of the same length before the range, and how often its captured results
+ * failed.
+ */
+export const aiObservabilityToolsList = async (
+    projectId: string,
+    params?: AiObservabilityToolsListParams,
+    options?: RequestInit
+): Promise<ToolListApi> => {
+    return apiMutator<ToolListApi>(getAiObservabilityToolsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilityToolsRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: AiObservabilityToolsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/tools/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/tools/${id}/`
+}
+
+/**
+ * One tool over a date range, as the tools list shows it, with its calls in the period before the range.
+ * Send the filters of the list it came from, so the two agree.
+ */
+export const aiObservabilityToolsRetrieve = async (
+    projectId: string,
+    id: string,
+    params?: AiObservabilityToolsRetrieveParams,
+    options?: RequestInit
+): Promise<ToolGroupDetailApi> => {
+    return apiMutator<ToolGroupDetailApi>(getAiObservabilityToolsRetrieveUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilityToolsTraceCallsCreateUrl = (
+    projectId: string,
+    params?: AiObservabilityToolsTraceCallsCreateParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/tools/trace_calls/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/tools/trace_calls/`
+}
+
+/**
+ * A read that writes nothing: how many times each trace called the tool in the date range and failed, with
+ * the latest of each. It takes the trace ids in the body because a page of them does not fit in a query string.
+ * Send the filters of the list the tool came from.
+ */
+export const aiObservabilityToolsTraceCallsCreate = async (
+    projectId: string,
+    toolTraceCallsRequestApi: ToolTraceCallsRequestApi,
+    params?: AiObservabilityToolsTraceCallsCreateParams,
+    options?: RequestInit
+): Promise<ToolTraceCallListApi> => {
+    return apiMutator<ToolTraceCallListApi>(getAiObservabilityToolsTraceCallsCreateUrl(projectId, params), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(toolTraceCallsRequestApi),
+    })
+}
+
+export const getAiObservabilityToolsTraceSharesCreateUrl = (
+    projectId: string,
+    params?: AiObservabilityToolsTraceSharesCreateParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/tools/trace_shares/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/tools/trace_shares/`
+}
+
+/**
+ * A read that writes nothing: the share of the date range's traces that called each tool. It takes the keys
+ * in the body because a page of them does not fit in a query string. Send the filters of the list the keys came
+ * from.
+ */
+export const aiObservabilityToolsTraceSharesCreate = async (
+    projectId: string,
+    toolTraceSharesRequestApi: ToolTraceSharesRequestApi,
+    params?: AiObservabilityToolsTraceSharesCreateParams,
+    options?: RequestInit
+): Promise<ToolTraceShareListApi> => {
+    return apiMutator<ToolTraceShareListApi>(getAiObservabilityToolsTraceSharesCreateUrl(projectId, params), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(toolTraceSharesRequestApi),
+    })
+}
+
 export const getAiObservabilityTracesListUrl = (projectId: string, params?: AiObservabilityTracesListParams) => {
     const normalizedParams = new URLSearchParams()
 
@@ -1009,6 +1656,44 @@ export const aiObservabilityTracesClustersRetrieve = async (
         ...options,
         method: 'GET',
     })
+}
+
+export const getAiObservabilityTracesDistributedTracesRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: AiObservabilityTracesDistributedTracesRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/traces/${id}/distributed_traces/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/traces/${id}/distributed_traces/`
+}
+
+/**
+ * The distributed traces in Tracing that the AI trace and its steps link to.
+ */
+export const aiObservabilityTracesDistributedTracesRetrieve = async (
+    projectId: string,
+    id: string,
+    params?: AiObservabilityTracesDistributedTracesRetrieveParams,
+    options?: RequestInit
+): Promise<TraceDistributedTracesApi> => {
+    return apiMutator<TraceDistributedTracesApi>(
+        getAiObservabilityTracesDistributedTracesRetrieveUrl(projectId, id, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getAiObservabilityTracesEvaluationsRetrieveUrl = (projectId: string, id: string) => {
@@ -1501,6 +2186,40 @@ export const aiObservabilityTracesAvailabilityCreate = async (
     })
 }
 
+export const getAiObservabilityTracesMetricsListUrl = (
+    projectId: string,
+    params?: AiObservabilityTracesMetricsListParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/ai_observability/traces/metrics/?${stringifiedParams}`
+        : `/api/projects/${projectId}/ai_observability/traces/metrics/`
+}
+
+/**
+ * Six metrics for the project's traces in a date range, each compared with the period right before it, and
+ * the same metrics for each hour or day of the range.
+ */
+export const aiObservabilityTracesMetricsList = async (
+    projectId: string,
+    params?: AiObservabilityTracesMetricsListParams,
+    options?: RequestInit
+): Promise<TraceMetricsApi> => {
+    return apiMutator<TraceMetricsApi>(getAiObservabilityTracesMetricsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getAiObservabilityTracesPeopleCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/ai_observability/traces/people/`
 }
@@ -1558,6 +2277,26 @@ export const aiObservabilityTracesSentimentCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(tracePageWithBoundsRequestApi),
+    })
+}
+
+export const getAiObservabilityTracesTurnsCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/ai_observability/traces/turns/`
+}
+
+/**
+ * The turns of a page of traces: what each trace added to its conversation, with the answer it gave.
+ */
+export const aiObservabilityTracesTurnsCreate = async (
+    projectId: string,
+    traceTurnsRequestApi: TraceTurnsRequestApi,
+    options?: RequestInit
+): Promise<TraceTurnListApi> => {
+    return apiMutator<TraceTurnListApi>(getAiObservabilityTracesTurnsCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(traceTurnsRequestApi),
     })
 }
 
@@ -1918,7 +2657,7 @@ export const getDatasetsExtendRetentionCreateUrl = (projectId: string, id: strin
 }
 
 /**
- * Refresh retention for a dataset and optionally one revision, with the same access required to read them.
+ * Refresh retention for a dataset and optionally one revision. Project secret API keys require dataset:write. Users need read access to the dataset.
  */
 export const datasetsExtendRetentionCreate = async (
     projectId: string,
@@ -2225,6 +2964,43 @@ export const evaluationSuggestionsDismissCreate = async (
     })
 }
 
+export const getEvaluationSuggestionsSettingsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/evaluation_suggestions/settings/`
+}
+
+/**
+ * Whether the project gets suggestions.
+ */
+export const evaluationSuggestionsSettingsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<EvalSuggestionSettingsApi> => {
+    return apiMutator<EvalSuggestionSettingsApi>(getEvaluationSuggestionsSettingsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getEvaluationSuggestionsSettingsPartialUpdateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/evaluation_suggestions/settings/`
+}
+
+/**
+ * Turn suggestions off or back on for the project. A body without `enabled` changes nothing.
+ */
+export const evaluationSuggestionsSettingsPartialUpdate = async (
+    projectId: string,
+    patchedEvalSuggestionSettingsApi?: PatchedEvalSuggestionSettingsApi,
+    options?: RequestInit
+): Promise<EvalSuggestionSettingsApi> => {
+    return apiMutator<EvalSuggestionSettingsApi>(getEvaluationSuggestionsSettingsPartialUpdateUrl(projectId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedEvalSuggestionSettingsApi),
+    })
+}
+
 export const getEvaluationsListUrl = (projectId: string, params?: EvaluationsListParams) => {
     const normalizedParams = new URLSearchParams()
 
@@ -2476,7 +3252,7 @@ export const getEvaluationsRunsRetrieveUrl = (
 }
 
 /**
- * One evaluation's latest graded runs in a period, newest first, optionally only the passed or failed ones.
+ * One evaluation's latest runs in a period, newest first, optionally only the passed, failed or N/A ones.
  */
 export const evaluationsRunsRetrieve = async (
     projectId: string,
@@ -4170,44 +4946,6 @@ export const llmPromptsResolveNameRetrieve = async (
     options?: RequestInit
 ): Promise<LLMPromptResolveResponseApi> => {
     return apiMutator<LLMPromptResolveResponseApi>(getLlmPromptsResolveNameRetrieveUrl(projectId, promptName, params), {
-        ...options,
-        method: 'GET',
-    })
-}
-
-export const getTaggersListUrl = (projectId: string, params?: TaggersListParams) => {
-    const normalizedParams = new URLSearchParams()
-
-    Object.entries(params || {}).forEach(([key, value]) => {
-        if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : String(value))
-        }
-    })
-
-    const stringifiedParams = normalizedParams.toString()
-
-    return stringifiedParams.length > 0
-        ? `/api/projects/${projectId}/taggers/?${stringifiedParams}`
-        : `/api/projects/${projectId}/taggers/`
-}
-
-export const taggersList = async (
-    projectId: string,
-    params?: TaggersListParams,
-    options?: RequestInit
-): Promise<PaginatedTaggerListApi> => {
-    return apiMutator<PaginatedTaggerListApi>(getTaggersListUrl(projectId, params), {
-        ...options,
-        method: 'GET',
-    })
-}
-
-export const getTaggersRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/taggers/${id}/`
-}
-
-export const taggersRetrieve = async (projectId: string, id: string, options?: RequestInit): Promise<TaggerApi> => {
-    return apiMutator<TaggerApi>(getTaggersRetrieveUrl(projectId, id), {
         ...options,
         method: 'GET',
     })

@@ -44,12 +44,15 @@ import { getHogFlowStep } from './steps/HogFlowSteps'
 import { CyclotronInputType } from './steps/types'
 import type { DropzoneNode, HogFlow, HogFlowAction, HogFlowActionEdge, HogFlowActionNode } from './types'
 import type { HogFlowEdge } from './types'
+import { isBranchingAction } from './workflowBranches'
 
 export function computeInsertEdges(
     edges: HogFlow['edges'],
     newActionId: string,
     branchEdges: number,
-    edgesToReplace: HogFlow['edges']
+    edgesToReplace: HogFlow['edges'],
+    // An A/B test routes every run down an arm, so it has no fall-through edge.
+    withContinueEdge = true
 ): HogFlow['edges'] | null {
     const edgeIdsToReplace = new Set(edgesToReplace.map(getEdgeId))
     const matchingEdges = edges.filter((edge) => edgeIdsToReplace.has(getEdgeId(edge)))
@@ -67,12 +70,9 @@ export function computeInsertEdges(
             type: 'branch' as const,
             from: newActionId,
         })),
-        {
-            ...matchingEdges[0],
-            index: undefined,
-            type: 'continue' as const,
-            from: newActionId,
-        },
+        ...(withContinueEdge
+            ? [{ ...matchingEdges[0], index: undefined, type: 'continue' as const, from: newActionId }]
+            : []),
     ]
 }
 
@@ -147,16 +147,10 @@ export function computeMoveEdges(
     return newEdges
 }
 
-const BRANCHING_STEP_TYPES: HogFlowAction['type'][] = [
-    'conditional_branch',
-    'random_cohort_branch',
-    'wait_until_condition',
-]
-
 /** A step moves on its own when it has one next step and no paths of its own to carry along. */
 export function canMoveStep(workflow: HogFlow, actionId: string): boolean {
     const action = workflow.actions.find((candidate) => candidate.id === actionId)
-    if (!action || action.type === 'trigger' || action.type === 'exit' || BRANCHING_STEP_TYPES.includes(action.type)) {
+    if (!action || action.type === 'trigger' || action.type === 'exit' || isBranchingAction(action)) {
         return false
     }
     return new Set(workflow.edges.filter((edge) => edge.from === actionId).map((edge) => edge.to)).size === 1
@@ -396,6 +390,53 @@ export interface hogFlowEditorLogicActions {
                         }
                       | {
                             config: {
+                                arms: [
+                                    {
+                                        key: 'control'
+                                        weight: number
+                                    },
+                                    {
+                                        holdout?: boolean | undefined
+                                        key: string
+                                        weight: number
+                                    },
+                                ]
+                                goal?: any
+                                metric: 'clicks' | 'conversion'
+                            }
+                            created_at?: number | undefined
+                            description: string
+                            filters?:
+                                | {
+                                      actions?: any[] | undefined
+                                      events?: any[] | undefined
+                                      properties?: any[] | undefined
+                                  }
+                                | null
+                                | undefined
+                            id: string
+                            name: string
+                            on_error?: 'abort' | 'continue' | null | undefined
+                            output_variable?:
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }[]
+                                | null
+                                | undefined
+                            type: 'ab_test'
+                            updated_at?: number | undefined
+                        }
+                      | {
+                            config: {
                                 condition: {
                                     filters?:
                                         | {
@@ -628,6 +669,7 @@ export interface hogFlowEditorLogicActions {
                                                         | 'task_mcp_installations'
                                                         | 'task_model'
                                                         | 'task_repository'
+                                                        | 'task_sandbox_environment'
                                                         | 'task_skills'
                                                 }[]
                                               | undefined
@@ -818,6 +860,7 @@ export interface hogFlowEditorLogicActions {
                         }
                       | {
                             config: {
+                                click_tracking_enabled?: boolean | undefined
                                 inputs: Record<
                                     string,
                                     {
@@ -830,6 +873,8 @@ export interface hogFlowEditorLogicActions {
                                 >
                                 message_category_id?: string | null | undefined
                                 message_category_type?: 'marketing' | 'transactional' | undefined
+                                run_link_tag_enabled?: boolean | undefined
+                                sensitive?: boolean | undefined
                                 skip_frequency_cap?: boolean | undefined
                                 template_id: 'template-email'
                                 template_uuid?: string | undefined
@@ -1210,6 +1255,7 @@ export interface hogFlowEditorLogicActions {
                                 | 'task_mcp_installations'
                                 | 'task_model'
                                 | 'task_repository'
+                                | 'task_sandbox_environment'
                                 | 'task_skills'
                         }[]
                       | null
@@ -1349,6 +1395,53 @@ export interface hogFlowEditorLogicActions {
                         }
                       | {
                             config: {
+                                arms: [
+                                    {
+                                        key: 'control'
+                                        weight: number
+                                    },
+                                    {
+                                        holdout?: boolean | undefined
+                                        key: string
+                                        weight: number
+                                    },
+                                ]
+                                goal?: any
+                                metric: 'clicks' | 'conversion'
+                            }
+                            created_at?: number | undefined
+                            description: string
+                            filters?:
+                                | {
+                                      actions?: any[] | undefined
+                                      events?: any[] | undefined
+                                      properties?: any[] | undefined
+                                  }
+                                | null
+                                | undefined
+                            id: string
+                            name: string
+                            on_error?: 'abort' | 'continue' | null | undefined
+                            output_variable?:
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }[]
+                                | null
+                                | undefined
+                            type: 'ab_test'
+                            updated_at?: number | undefined
+                        }
+                      | {
+                            config: {
                                 condition: {
                                     filters?:
                                         | {
@@ -1581,6 +1674,7 @@ export interface hogFlowEditorLogicActions {
                                                         | 'task_mcp_installations'
                                                         | 'task_model'
                                                         | 'task_repository'
+                                                        | 'task_sandbox_environment'
                                                         | 'task_skills'
                                                 }[]
                                               | undefined
@@ -1771,6 +1865,7 @@ export interface hogFlowEditorLogicActions {
                         }
                       | {
                             config: {
+                                click_tracking_enabled?: boolean | undefined
                                 inputs: Record<
                                     string,
                                     {
@@ -1783,6 +1878,8 @@ export interface hogFlowEditorLogicActions {
                                 >
                                 message_category_id?: string | null | undefined
                                 message_category_type?: 'marketing' | 'transactional' | undefined
+                                run_link_tag_enabled?: boolean | undefined
+                                sensitive?: boolean | undefined
                                 skip_frequency_cap?: boolean | undefined
                                 template_id: 'template-email'
                                 template_uuid?: string | undefined
@@ -2163,6 +2260,7 @@ export interface hogFlowEditorLogicActions {
                                 | 'task_mcp_installations'
                                 | 'task_model'
                                 | 'task_repository'
+                                | 'task_sandbox_environment'
                                 | 'task_skills'
                         }[]
                       | null
@@ -2556,7 +2654,7 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                     return false
                 }
 
-                return !!selectedNode && !BRANCHING_STEP_TYPES.includes(selectedNode.data.type)
+                return !!selectedNode && !isBranchingAction(selectedNode.data)
             },
         ],
     }),
@@ -2778,6 +2876,26 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                     }
 
                     if (!isHogFlowActionNode && 'template_id' in config && config.template_id === 'template-email') {
+                        // The API sets templating from the template only on save, so a new step that moves to the
+                        // test sender first would lose it. A copy keeps its own, as a saved step without one runs as
+                        // Hog. The schema type says boolean, but this template names the engine.
+                        const schemaTemplating: unknown = values.hogFunctionTemplatesById[
+                            config.template_id
+                        ]?.inputs_schema?.find((schema) => schema.key === 'email')?.templating
+                        if (
+                            !values.isCopyingNode &&
+                            config.inputs?.email &&
+                            !config.inputs.email.templating &&
+                            (schemaTemplating === 'liquid' || schemaTemplating === 'hog')
+                        ) {
+                            config = {
+                                ...config,
+                                inputs: {
+                                    ...config.inputs,
+                                    email: { ...config.inputs.email, templating: schemaTemplating },
+                                },
+                            }
+                        }
                         const emailInput = config.inputs?.email
                         const team = values.currentTeam
                         const sender = resolveDefaultEmailSender(
@@ -2852,7 +2970,8 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                         values.workflow.edges,
                         newAction.id,
                         branchEdges,
-                        edgesToBeReplaced
+                        edgesToBeReplaced,
+                        newAction.type !== 'ab_test'
                     )
 
                     if (!newEdges) {

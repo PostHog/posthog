@@ -16,6 +16,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     update_sync_type_config_keys,
 )
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import SourceTypePausedError
 
 pytestmark = [pytest.mark.django_db]
 
@@ -45,6 +46,19 @@ def schema():
         sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
         sync_type_config={},
     )
+
+
+def test_a_paused_source_type_is_refused_before_the_schedule_is_paused(schema):
+    with (
+        patch("posthoganalytics.feature_enabled", return_value=True),
+        patch(f"{MODULE}.pause_external_data_schedule") as mock_pause,
+        patch(f"{MODULE}.start_external_data_workflow") as mock_start,
+        pytest.raises(SourceTypePausedError),
+    ):
+        trigger_ad_hoc_sync(MagicMock(), schema, billable=False, reset_pipeline=False, workflow_id_prefix="test")
+
+    mock_pause.assert_not_called()
+    mock_start.assert_not_called()
 
 
 def test_failed_start_rolls_back_the_pause_it_took(schema):

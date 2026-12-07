@@ -18,7 +18,6 @@ from products.alerts_platform.backend.facade.api import (
     disable_configurations,
     due_checks,
     get_configuration,
-    give_back_ownership,
     record_outcomes,
     reset_broken,
     runtime_by_public_id,
@@ -38,7 +37,6 @@ from products.alerts_platform.backend.facade.contracts import (
     Grouping,
     GroupingMode,
     GroupOutcome,
-    HandbackRefusal,
     InstanceCheckState,
     PlatformAlertCheckInput,
     PlatformAlertOutcome,
@@ -290,71 +288,6 @@ class TestPlatformAlertLifecycle(ClickhouseTestMixin, APIBaseTest):
                 PlatformAlert.objects.filter(configuration=self.configuration).values_list("grouping_key", "state")
             )
         assert instances == [("api", "firing")]
-
-    @parameterized.expand(
-        [
-            ("firing", {}, {"state": "firing"}, HandbackRefusal.FIRING),
-            (
-                "snoozed_inside_a_firing",
-                {},
-                {"state": "snoozed", "firing_started_at": datetime(2026, 9, 16, 9, tzinfo=UTC)},
-                HandbackRefusal.FIRING,
-            ),
-            (
-                "broken_is_never_due",
-                {"next_check_at": datetime(2026, 9, 16, 9, tzinfo=UTC), "check_status": "broken"},
-                {},
-                None,
-            ),
-            (
-                "disabled_while_a_check_runs",
-                {"enabled": False, "next_check_at": datetime(2026, 9, 16, 9, tzinfo=UTC)},
-                {},
-                None,
-            ),
-            ("check_due", {"next_check_at": datetime(2026, 9, 16, 9, tzinfo=UTC)}, {}, HandbackRefusal.CHECK_DUE),
-            (
-                "calendar_schedule",
-                {"recurrence_unit": "daily", "anchor_time": "09:00"},
-                {},
-                HandbackRefusal.NOT_PORTABLE,
-            ),
-            ("grouped", {}, {"grouping_key": "service=api"}, HandbackRefusal.NOT_PORTABLE),
-            (
-                "grouped_with_no_group_open",
-                {"grouping": {"mode": "by_result_labels", "keys": ["service_name"]}},
-                {},
-                HandbackRefusal.NOT_PORTABLE,
-            ),
-        ]
-    )
-    def test_the_platform_keeps_an_alert_its_source_cannot_take_back(
-        self,
-        _name: str,
-        configuration_fields: dict[str, Any],
-        alert_fields: dict[str, Any],
-        refusal: HandbackRefusal | None,
-    ) -> None:
-        legacy_id = uuid4()
-        with team_scope(self.team.id):
-            PlatformAlertConfiguration.objects.filter(id=self.configuration.id).update(
-                **{
-                    "legacy_configuration_id": legacy_id,
-                    "owner": "platform",
-                    "next_check_at": self.cutoff + timedelta(minutes=5),
-                    **configuration_fields,
-                }
-            )
-            PlatformAlert.objects.create(team=self.team, configuration=self.configuration, **alert_fields)
-
-        handback = give_back_ownership(team_id=self.team.id, legacy_configuration_id=legacy_id, at=self.cutoff)
-
-        assert (handback if isinstance(handback, HandbackRefusal) else None) == refusal
-        self.configuration.refresh_from_db()
-        assert self.configuration.owner == ("platform" if refusal else "source")
-        if refusal is None:
-            # A check that started before the handback finds the row no longer due and records nothing.
-            assert self.configuration.next_check_at is not None and self.configuration.next_check_at > self.cutoff
 
     def test_a_disabling_outcome_stops_the_configuration_being_discovered(self) -> None:
         self._record(new_state="broken", notified=False, consecutive_failures=5, disable=True)
@@ -661,6 +594,66 @@ class TestPlatformAlertLifecycle(ClickhouseTestMixin, APIBaseTest):
         assert (api.state, api.firing_started_at, api.last_notified_at) == ("not_firing", None, self.cutoff)
         # A notification behind the firing's start is what makes the next unmuted check announce it.
         assert (web.state, web.firing_started_at, web.last_notified_at) == ("firing", due, None)
+
+    @parameterized.expand(
+        [
+            ("unmuted", False, [("api", "check", "not_firing", ""), ("web", "firing", "firing", "")]),
+            ("muted", True, [("api", "check", "not_firing", ""), ("web", "check", "firing", "fire")]),
+        ]
+    )
+    def test_an_alert_that_sends_no_resolve_records_its_end_without_announcing_it(
+        self, _name: str, snoozed: bool, expected: list[tuple[str, str, str, str]]
+    ) -> None:
+        self._record(
+            groups=(
+                GroupOutcome(
+                    grouping_key="api",
+                    kind=AlertEventKind.FIRING,
+                    new_state="firing",
+                    notified=True,
+                    firing_episode=FiringEpisode(started_at=self.cutoff, ended=False),
+                ),
+            )
+        )
+        due = self._next_due()
+        with team_scope(self.team.id):
+            PlatformAlertConfiguration.objects.filter(id=self.configuration.id).update(
+                send_resolved=False, snooze_until=due + timedelta(hours=1) if snoozed else None
+            )
+
+        self._record(
+            at=due,
+            groups=(
+                GroupOutcome(
+                    grouping_key="api",
+                    kind=AlertEventKind.RESOLVED,
+                    new_state="not_firing",
+                    notified=True,
+                    firing_episode=FiringEpisode(started_at=self.cutoff, ended=True),
+                ),
+                GroupOutcome(
+                    grouping_key="web",
+                    kind=AlertEventKind.FIRING,
+                    new_state="firing",
+                    notified=True,
+                    firing_episode=FiringEpisode(started_at=due, ended=False),
+                ),
+            ),
+        )
+
+        recorded = sync_execute(
+            "SELECT grouping_key, kind, state, muted_notification FROM platform_alert_events "
+            "WHERE team_id = %(team_id)s AND configuration_id = %(configuration_id)s "
+            "AND evaluation_key = %(evaluation_key)s ORDER BY grouping_key",
+            {
+                "team_id": self.team.id,
+                "configuration_id": self.configuration.id,
+                "evaluation_key": f"window:{due.isoformat()}",
+            },
+        )
+        assert recorded == expected
+        api = self._alert("api")
+        assert (api.state, api.firing_started_at, api.last_notified_at) == ("not_firing", None, self.cutoff)
 
     def _group(self, key: str, *, state: str = "not_firing") -> GroupOutcome:
         return GroupOutcome(grouping_key=key, kind=AlertEventKind.CHECK, new_state=state, notified=False)

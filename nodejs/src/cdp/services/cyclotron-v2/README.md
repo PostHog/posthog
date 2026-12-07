@@ -60,8 +60,14 @@ Each dequeued job exposes an ack interface:
 
 Every release write (`ack`, `fail`, `reschedule`, `defer`, `cancel`) matches the row on `lock_id`, so a write from a worker that lost its claim changes nothing.
 With `CDP_CYCLOTRON_RELEASE_WRITE_RETRY` on, a release write that loses its Postgres connection runs once more on a fresh connection, within what is left of the heartbeat limit.
+For the teams in `CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS` (comma-separated team ids, or `*`; an entry that is not a whole team id matches no team), it keeps retrying with backoff until the heartbeat limit while each write loses its connection or reaches a writer that is now read-only. No wait takes more than half of what is left, so a writer that recovers late still gets a try. A write then survives a writer failover that takes several seconds.
 Without the retry, a write whose connection drops before it commits leaves the job claimed until the janitor's stall reset, which then runs it a second time.
-`cdp_cyclotron_v2_release_write_retries_total` counts each retry by outcome.
+`cdp_cyclotron_v2_release_write_retries_total` counts each retried release write once, by its final outcome, however many connections it tried.
+
+A worker holds every job in its batch until the whole batch finishes.
+A wake the hogflow subscription matcher sees in that time cannot reach a parked row, so the matcher records it in `pending_wake`, keyed by the wait step.
+When `reschedule()` parks the job on a step with a wake recorded after the dequeue, the job wakes at once instead of at its requested time.
+Only a park on a wait opts in (`wakeOnPendingWake`). A wait retrying a failed cohort lookup keeps its backoff, and the recorded wake applies when the retry runs.
 
 ### Janitor (standalone service)
 
@@ -79,7 +85,12 @@ Responsibilities:
   deleted. Workers reset `janitor_touch_count = 0` on every deliberate release, so
   the budget counts CONSECUTIVE stalls — long-lived waits don't accrue touches for
   life.
-- **Queue depth metrics** — Prometheus gauges per queue
+- **Queue depth metrics** — Prometheus gauges per queue. `cdp_cyclotron_v2_queue_depth` counts available jobs that are due now.
+  `cdp_cyclotron_v2_queue_future_scheduled` counts available jobs scheduled for later per `{queue, priority}`, capped at 250,000 per pair.
+  A queue such as `email` carries transactional sends at priority 0 and bulk workflow sends at priority 1, so each priority reports on its own.
+  A pair that no longer has jobs scheduled for later reports 0.
+  When that count fails, the gauge drops all its series rather than keep a stale value.
+  These gauges only read, so they never advance `cdp_cyclotron_v2_janitor_last_success_timestamp_seconds`.
 
 ## Integration
 

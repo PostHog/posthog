@@ -24,6 +24,7 @@ import { toolInfoFromToolUse } from "../conversion/tool-use-to-acp";
 import {
   getMcpToolApprovalState,
   getMcpToolMetadata,
+  setMcpToolApprovalStates,
 } from "../mcp/tool-metadata";
 import {
   getClaudePlansDir,
@@ -39,7 +40,7 @@ import {
   type QuestionItem,
 } from "../questions/utils";
 import { isToolAllowedForMode, WRITE_TOOLS } from "../tools";
-import type { Session } from "../types";
+import type { Session, ToolUpdateMeta } from "../types";
 import {
   buildExitPlanModePermissionOptions,
   buildPermissionOptions,
@@ -166,6 +167,12 @@ async function emitToolDenial(
       toolCallId: context.toolUseID,
       status: "failed",
       content: [{ type: "content", content: text(message) }],
+      _meta: {
+        claudeCode: {
+          toolName: context.toolName,
+          failureReason: "permission_denied",
+        },
+      } satisfies ToolUpdateMeta,
     },
   });
 }
@@ -611,6 +618,18 @@ async function handleMcpApprovalFlow(
     },
   });
 
+  // A cancel carrying a message reaches the model as a denial, like a parked question.
+  const cancelMessage = (response._meta as Record<string, unknown> | undefined)
+    ?.message;
+  if (
+    !context.signal?.aborted &&
+    response.outcome?.outcome === "cancelled" &&
+    typeof cancelMessage === "string"
+  ) {
+    await emitToolDenial(context, cancelMessage);
+    return { behavior: "deny", message: cancelMessage };
+  }
+
   if (context.signal?.aborted || response.outcome?.outcome === "cancelled") {
     throw new Error("Tool use aborted");
   }
@@ -620,6 +639,11 @@ async function handleMcpApprovalFlow(
     (response.outcome.optionId === "allow" ||
       response.outcome.optionId === "allow_always")
   ) {
+    // Both clients record an allow in PostHog, so stop the needs_approval hook
+    // re-prompting. Relayed servers have no stored state and must keep asking.
+    if (metadata?.approvalState === "needs_approval") {
+      setMcpToolApprovalStates({ [toolName]: "approved" });
+    }
     if (response.outcome.optionId === "allow_always") {
       return {
         behavior: "allow",
@@ -693,7 +717,7 @@ async function handlePostHogExecApprovalFlow(
   ) {
     if (response.outcome.optionId === "allow_always") {
       try {
-        await session.settingsManager.addPostHogExecApproval(subTool);
+        await session.settingsManager.addPostHogExecApproval(toolName, subTool);
       } catch (error) {
         context.logger.warn(
           "[canUseTool] Failed to persist PostHog exec approval",
@@ -859,7 +883,7 @@ export async function canUseTool(
           session.posthogExecPermissionRegex,
         )
       ) {
-        if (session.settingsManager.hasPostHogExecApproval(subTool)) {
+        if (session.settingsManager.hasPostHogExecApproval(toolName, subTool)) {
           return {
             behavior: "allow",
             updatedInput: toolInput as Record<string, unknown>,

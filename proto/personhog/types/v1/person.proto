@@ -399,22 +399,6 @@ message SetPersonDistinctIdVersionFloorResponse {
   optional Person person = 1;
 }
 
-// SetPersonVersionFloorRequest bumps a person's version. Used by the undelete repair
-// flow to revive a soft-deleted person in ClickHouse. The update is guarded so it
-// never lowers a version: the row is updated only when its stored version is below
-// min_version.
-message SetPersonVersionFloorRequest {
-  int64 team_id = 1;
-  int64 person_id = 2;
-  // Minimum version to set; applied only if the stored version is lower.
-  int64 min_version = 3;
-}
-
-message SetPersonVersionFloorResponse {
-  // True if a row was updated (the stored version was below min_version).
-  bool updated = 1;
-}
-
 // What EnsurePersonVersionFloors found and did for one person.
 enum VersionFloorOutcome {
   VERSION_FLOOR_OUTCOME_UNSPECIFIED = 0;
@@ -671,6 +655,22 @@ message GetDistinctIdRowsRequest {
 
 message GetDistinctIdRowsResponse {
   repeated DistinctIdRow rows = 1;
+}
+
+message ResolvePersonIdsRequest {
+  int64 team_id = 1;
+  // At most 250. A distinct ID with no live mapping is left out of the response.
+  repeated string distinct_ids = 2;
+  ReadOptions read_options = 3;
+}
+
+message ResolvedPersonId {
+  string distinct_id = 1;
+  int64 person_id = 2;
+}
+
+message ResolvePersonIdsResponse {
+  repeated ResolvedPersonId results = 1;
 }
 
 // One persons-database person row, live or tombstoned, without properties.

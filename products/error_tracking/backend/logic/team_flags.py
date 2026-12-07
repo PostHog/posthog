@@ -9,6 +9,8 @@ from posthog.ph_client import feature_enabled_or_false
 
 logger = structlog.get_logger(__name__)
 
+AUTO_RESOLVE_FLAG = "error-tracking-auto-resolve"
+
 
 def _project_flag_options(team_id: int, *, only_evaluate_locally: bool = False) -> dict[str, Any]:
     return {
@@ -34,6 +36,15 @@ def team_flag_enabled(flag: str, team_id: int, *, only_evaluate_locally: bool = 
     except Exception:
         logger.exception("error_tracking_flag_check_failed", flag=flag, team_id=team_id)
         return False
+
+
+def local_flag_definitions_loaded() -> bool:
+    """Whether a local-only flag read can answer without a network call.
+
+    With no definitions loaded, the SDK makes a blocking definitions call even for a local-only read. The background
+    poller loads them later. Local dev reads as loaded, because `team_flag_enabled` answers there without the SDK.
+    """
+    return settings.DEBUG or posthoganalytics.feature_flag_definitions() is not None
 
 
 def team_flag_explicitly_off(flag: str, team_id: int) -> bool:

@@ -16,6 +16,7 @@ from unittest.mock import ANY, patch
 from django.conf import settings
 from django.core import mail
 from django.core.cache import cache
+from django.core.signing import TimestampSigner
 from django.db import connection
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -25,18 +26,22 @@ from django.utils.text import slugify
 import responses
 from django_otp.plugins.otp_static.models import StaticDevice
 from django_otp.plugins.otp_totp.models import TOTPDevice
+from loginas import settings as la_settings
 from parameterized import parameterized
 from rest_framework import status
 from social_django.models import UserSocialAuth
 
 from posthog.api.email_verification import email_verification_code_verifier
+from posthog.api.notification_settings import MAX_MESSAGING_FAILURE_PROJECTS, MAX_PIPELINE_NOTIFICATIONS
 from posthog.api.oauth.toolbar_service import ToolbarOAuthState, build_toolbar_oauth_state, new_state_nonce
+from posthog.api.test.test_code_based_verification import workflows_refuses_the_recipient
 from posthog.api.user import MAX_PRODUCT_INTROS_SEEN, UserSerializer
 from posthog.auth import SessionAuthentication
 from posthog.constants import AvailableFeature
 from posthog.helpers.two_factor_session import CodeBasedVerificationTokenGenerator
 from posthog.models import Team, User
-from posthog.models.instance_setting import set_instance_setting
+from posthog.models.id_jag_identity import IdJagIdentity
+from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthGrant, OAuthRefreshToken
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
@@ -45,8 +50,10 @@ from posthog.models.organization_ip_restrictions import OrganizationIPRestrictio
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.webauthn_credential import WebauthnCredential
+from posthog.session.activity import session_public_id
 from posthog.temporal.tests.delete_teams.inline import execute_deletion_workflows_inline
 from posthog.test.authentication_checks import covers_authentication
 
@@ -110,6 +117,7 @@ class TestUserAPI(APIBaseTest):
         response_data = response.json()
 
         self.assertEqual(response_data["uuid"], str(self.user.uuid))
+        self.assertEqual(response_data["type"], UserType.HUMAN)
         self.assertEqual(response_data["distinct_id"], self.user.distinct_id)
         self.assertEqual(response_data["first_name"], self.user.first_name)
         self.assertEqual(response_data["email"], self.user.email)
@@ -308,13 +316,35 @@ class TestUserAPI(APIBaseTest):
         self.user.refresh_from_db()
         self.assertEqual(self.user.ui_configuration, configuration_before)
 
-    def test_users_me_includes_active_realtime_notification_types(self):
+    @parameterized.expand(
+        [
+            ("flag_on", True, [], True),
+            ("flag_off", False, [], False),
+            ("definitions_unloaded", True, None, False),
+        ]
+    )
+    def test_users_me_includes_active_realtime_notification_types(
+        self, _name: str, failure_notices: bool, definitions: list | None, expected: bool
+    ) -> None:
+        def evaluate(key: str, *args, only_evaluate_locally: bool = False, **kwargs) -> bool:
+            if key != "messaging-failure-notices":
+                return False
+            if definitions is None:
+                raise AssertionError("@me must not call feature_enabled before local flag definitions are loaded")
+            if not only_evaluate_locally:
+                raise AssertionError("@me must not wait on a remote flag request")
+            return failure_notices
+
         self.client.force_login(self.user)
-        response = self.client.get("/api/users/@me/")
+        with (
+            patch("posthoganalytics.feature_flag_definitions", return_value=definitions),
+            patch("posthoganalytics.feature_enabled", side_effect=evaluate),
+        ):
+            response = self.client.get("/api/users/@me/")
         assert response.status_code == 200
-        body = response.json()
-        assert "active_realtime_notification_types" in body
-        assert "comment_mention" in body["active_realtime_notification_types"]
+        types = response.json()["active_realtime_notification_types"]
+        assert "comment_mention" in types
+        assert ("messaging_workflow_failing" in types) is expected
 
     def _provision_organization(self, provisioned_by: ProvisionedBy | None = "organization") -> None:
         if provisioned_by == "organization":
@@ -514,6 +544,113 @@ class TestUserAPI(APIBaseTest):
         assert me.status_code == 200, me.content
         assert me.json()["team"]["id"] == self.team.id
         assert [team["id"] for team in me.json()["organization"]["teams"]] == [self.team.id]
+
+    @parameterized.expand(
+        [
+            ("email", lambda team_id: {"messaging_failures_disabled": {team_id: True}}),
+            ("email_to_an_environment", lambda team_id: {"messaging_failures_disabled": {team_id: True}}),
+            (
+                "bell",
+                lambda team_id: {"realtime_notifications_disabled": {"messaging_workflow_failing": {team_id: True}}},
+            ),
+        ]
+    )
+    def test_team_scoped_key_cannot_mute_workflow_failures_of_another_project(self, name, mute) -> None:
+        sibling_project = Team.objects.create(organization=self.organization, name="Sibling")
+        sibling_team = (
+            Team.objects.create(
+                organization=self.organization,
+                project=sibling_project.project,
+                parent_team=sibling_project,
+                name="Sibling staging",
+            )
+            if name == "email_to_an_environment"
+            else sibling_project
+        )
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        own = self.client.patch("/api/users/@me/", {"notification_settings": mute(str(self.team.id))}, format="json")
+        self.user.refresh_from_db()
+        after_own = self.user.partial_notification_settings
+        sibling = self.client.patch(
+            "/api/users/@me/", {"notification_settings": mute(str(sibling_team.id))}, format="json"
+        )
+
+        assert own.status_code == 200, own.content
+        assert sibling.status_code == 403, sibling.content
+        self.user.refresh_from_db()
+        assert self.user.partial_notification_settings == after_own
+
+    def test_member_api_key_cannot_mute_workflow_failures_when_org_disables_member_keys(self) -> None:
+        self.organization.available_product_features = [
+            {
+                "key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
+                "name": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
+            }
+        ]
+        self.organization.members_can_use_personal_api_keys = False
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(self.team.id): True}}},
+            format="json",
+        )
+
+        assert response.status_code == 403, response.content
+
+    def test_scoped_key_checks_failure_notice_type_on_scoped_team_not_out_of_scope_current_team(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        self.user.current_team = other_team
+        self.user.save()
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        with patch(
+            "products.workflows.backend.facade.api.messaging_failure_notices_enabled",
+            side_effect=lambda team, **_kwargs: team.id == other_team.id,
+        ):
+            response = self.client.get("/api/users/@me/")
+        assert response.status_code == 200, response.content
+        assert "messaging_workflow_failing" not in response.json()["active_realtime_notification_types"]
+
+        with patch(
+            "products.workflows.backend.facade.api.messaging_failure_notices_enabled",
+            side_effect=lambda team, **_kwargs: team.id == self.team.id,
+        ):
+            response = self.client.get("/api/users/@me/")
+        assert response.status_code == 200, response.content
+        assert "messaging_workflow_failing" in response.json()["active_realtime_notification_types"]
+
+    def test_environment_scoped_key_cannot_mute_project_with_unscoped_sibling_environment(self) -> None:
+        Team.objects.create(
+            organization=self.organization, project=self.project, parent_team=self.team, name="Sibling staging"
+        )
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(self.team.project_id): True}}},
+            format="json",
+        )
+
+        assert response.status_code == 403, response.content
+
+    def test_scoped_key_ignores_noop_clear_of_unmuted_other_project(self) -> None:
+        sibling_team = Team.objects.create(organization=self.organization, name="Sibling")
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(sibling_team.id): False}}},
+            format="json",
+        )
+
+        assert response.status_code == 200, response.content
+        self.user.refresh_from_db()
+        assert (self.user.partial_notification_settings or {}).get("messaging_failures_disabled") == {}
 
     def test_switching_organization_with_a_team_scoped_key_picks_a_scoped_project(self) -> None:
         other_organization, _, first_team = Organization.objects.bootstrap(self.user)
@@ -1315,8 +1452,17 @@ class TestUserAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.content
         mock_report.assert_not_called()
 
-    @patch("posthog.api.user.report_user_identity_change_refused")
-    def test_refusing_a_token_identity_change_reports_the_reason(self, mock_report):
+    @staticmethod
+    def _identity_change_refused_properties(mock_capture) -> dict:
+        [properties] = [
+            call.kwargs["properties"]
+            for call in mock_capture.call_args_list
+            if call.kwargs.get("event") == "user identity change refused"
+        ]
+        return properties
+
+    @patch("posthoganalytics.capture")
+    def test_refusing_a_token_identity_change_reports_the_reason(self, mock_capture):
         self.user.email = "alpha@example.com"
         self.user.save()
         key = self.create_personal_api_key_with_scopes(["user:write"])
@@ -1330,10 +1476,15 @@ class TestUserAPI(APIBaseTest):
         )
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
-        mock_report.assert_called_once_with(self.user, field="email", reason="token_auth")
+        assert self._identity_change_refused_properties(mock_capture) == {
+            "field": "email",
+            "reason": "token_auth",
+            "$set": ANY,
+            "$ip": "127.0.0.1",
+        }
 
-    @patch("posthog.api.user.report_user_identity_change_refused")
-    def test_refusing_a_stale_session_email_change_reports_the_reason(self, mock_report):
+    @patch("posthoganalytics.capture")
+    def test_refusing_a_stale_session_email_change_reports_the_reason(self, mock_capture):
         self.user.email = "alpha@example.com"
         self.user.save()
         self.client.force_login(self.user)
@@ -1344,7 +1495,15 @@ class TestUserAPI(APIBaseTest):
         response = self.client.patch("/api/users/@me/", {"email": "beta@example.com"})
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
-        mock_report.assert_called_once_with(self.user, field="email", reason="stale_reauth")
+        session_key = session.session_key
+        assert session_key
+        assert self._identity_change_refused_properties(mock_capture) == {
+            "field": "email",
+            "reason": "stale_reauth",
+            "$set": ANY,
+            "$ip": "127.0.0.1",
+            "session_public_id": str(session_public_id(session_key)),
+        }
 
     @parameterized.expand(
         [
@@ -1411,6 +1570,13 @@ class TestUserAPI(APIBaseTest):
         self.user.refresh_from_db()
         assert self.user.pending_email == "beta.gamma@example.com"
         assert mock_send_code.call_args[0][2] == "beta.gamma@example.com"
+
+    def test_email_change_to_a_refused_address_reports_it(self):
+        with workflows_refuses_the_recipient():
+            response = self.client.patch("/api/users/@me/", {"email": "refused@example.com"})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["code"] == "email_verification_code_undeliverable"
 
     @patch("posthog.api.user.is_email_available", return_value=False)
     def test_email_change_without_email_configured_writes_the_normalized_address(self, _mock_is_email_available):
@@ -1504,6 +1670,21 @@ class TestUserAPI(APIBaseTest):
         other_user_social_auth_id = UserSocialAuth.objects.create(
             user=other_user, provider="google-oauth2", uid="other-google-sub"
         ).id
+        OrganizationDomain.objects.create(
+            organization=self.organization, domain="example.com", verified_at="2024-01-01T00:00:00Z"
+        )
+        other_organization = Organization.objects.create(name="Other")
+        id_jag_bindings = {
+            organization.pk: IdJagIdentity.objects.create(
+                identity_provider_config=IdentityProviderConfig.objects.create(
+                    organization=organization, id_jag_issuer_url="https://idp.example.com"
+                ),
+                issuer="https://idp.example.com",
+                subject="alpha",
+                user=self.user,
+            )
+            for organization in (self.organization, other_organization)
+        }
 
         with (
             patch("posthog.api.user.is_email_available", return_value=True) as mock_is_email_available,
@@ -1534,6 +1715,8 @@ class TestUserAPI(APIBaseTest):
             for social_auth_id in social_auth_ids:
                 assert not UserSocialAuth.objects.filter(id=social_auth_id).exists()
             assert UserSocialAuth.objects.filter(id=other_user_social_auth_id).exists()
+            assert not IdJagIdentity.objects.filter(pk=id_jag_bindings[self.organization.pk].pk).exists()
+            assert IdJagIdentity.objects.filter(pk=id_jag_bindings[other_organization.pk].pk).exists()
             mock_send_email_change_emails.assert_called_once_with(
                 ANY,
                 self.user.first_name,
@@ -2385,6 +2568,39 @@ class TestUserAPI(APIBaseTest):
         response = self.client.delete(f"/api/users/@me/")
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
+    @parameterized.expand([(True, None), (True, 123), (False, None), (False, 123)])
+    @responses.activate
+    def test_redirect_to_website(self, impersonated: bool, strapi_id: int | None) -> None:
+        self.user.strapi_id = strapi_id
+        self.user.save(update_fields=["strapi_id"])
+        if impersonated:
+            staff = User.objects.create_user(
+                email="website-staff@example.com", password="x", first_name="Staff", is_staff=True
+            )
+            session = self.client.session
+            session[la_settings.USER_SESSION_FLAG] = TimestampSigner().sign(str(staff.pk))
+            session.save()
+
+        responses.post(
+            "https://squeak.posthog.cc/api/auth/local/register",
+            json={"jwt": "website-token", "user": {"id": 456}},
+        )
+
+        response = self.client.get("/api/user/redirect_to_website?appUrl=https://posthog.com/handbook")
+
+        self.user.refresh_from_db()
+        if impersonated:
+            assert response.status_code == 403
+            assert "Location" not in response
+            assert response.json()["detail"] == "End impersonation before signing in to posthog.com."
+            assert not responses.calls
+            assert self.user.strapi_id == strapi_id
+        else:
+            assert response.status_code == 302
+            assert response["Location"].startswith("https://posthog.com/auth?userData=")
+            assert self.user.strapi_id == (strapi_id or 456)
+            assert len(responses.calls) == (0 if strapi_id else 1)
+
     def test_redirect_user_to_site_with_toolbar(self):
         self.team.app_urls = ["http://127.0.0.1:8010"]
         self.team.save()
@@ -2398,7 +2614,7 @@ class TestUserAPI(APIBaseTest):
         self.maxDiff = None
         assert (
             unquote(locationHeader)
-            == 'http://127.0.0.1:8010#__posthog={"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": null, "productTourId": null, "userIntent": "add-action", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}'
+            == 'http://127.0.0.1:8010#__posthog={"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": null, "userIntent": "add-action", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}'
         )
 
     def test_generate_params_for_user_to_load_toolbar(self):
@@ -2411,7 +2627,7 @@ class TestUserAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert (
             unquote(response.json()["toolbarParams"])
-            == '{"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": null, "productTourId": null, "userIntent": "add-action", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}'
+            == '{"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": null, "userIntent": "add-action", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}'
         )
 
     def test_generate_only_param_can_be_falsy(self):
@@ -2436,7 +2652,7 @@ class TestUserAPI(APIBaseTest):
         self.maxDiff = None
         self.assertEqual(
             unquote(locationHeader),
-            'http://127.0.0.1:8010#__posthog={"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": "12", "productTourId": null, "userIntent": "edit-experiment", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}',
+            'http://127.0.0.1:8010#__posthog={"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": "12", "userIntent": "edit-experiment", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}',
         )
 
     def test_redirect_only_to_allowed_urls(self):
@@ -2454,9 +2670,21 @@ class TestUserAPI(APIBaseTest):
             self.assertTrue(f"{url}#__posthog=" in location)
 
         def assert_forbidden_url(url):
-            response = self.client.get(f"/api/user/redirect_to_site/?appUrl={quote(url)}")
+            response = self.client.get(f"/api/user/redirect_to_site/?appUrl={quote(url)}", follow=True)
+            self.assertEqual(response.redirect_chain, [("/toolbar_oauth/error", 302)])
             self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
-            self.assertEqual(response.headers.get("location"), None)
+            self.assertEqual(
+                response.context["posthog_app_context"]["toolbar_oauth_error"],
+                {
+                    "title": "Domain not authorized",
+                    "message": "The toolbar cannot load on this domain because it is not in your project's authorized URLs.",
+                    "detail": (
+                        f"The hostname {urlparse(url).hostname} needs to be added to your project's "
+                        "authorized URLs before the toolbar can be used on this site."
+                    ),
+                    "links_to_authorized_urls": True,
+                },
+            )
 
         # hostnames
         assert_allowed_url("https://www.example.com")
@@ -2485,25 +2713,27 @@ class TestUserAPI(APIBaseTest):
         self.team.save()
 
         app_url = f"https://www.example.com{terminator}@evil.example.net/"
-        response = self.client.get(f"/api/user/redirect_to_site/?appUrl={quote(app_url, safe='')}")
+        response = self.client.get(f"/api/user/redirect_to_site/?appUrl={quote(app_url, safe='')}", follow=True)
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
-        assert response.headers.get("location") is None
+        assert response.redirect_chain == [("/toolbar_oauth/error", 302)]
 
     @parameterized.expand(
         [
             ("unterminated_ipv6_literal", "https://[::1"),
             ("nfkc_unstable_host", "https://exa℀mple.com/"),
+            ("free_text", "Your session expired. Sign in again at signin.example.net"),
         ]
     )
     def test_redirect_to_site_rejects_an_unparseable_app_url(self, _name: str, app_url: str) -> None:
         self.team.app_urls = ["https://www.example.com"]
         self.team.save()
 
-        response = self.client.get(f"/api/user/redirect_to_site/?appUrl={quote(app_url, safe='')}")
+        response = self.client.get(f"/api/user/redirect_to_site/?appUrl={quote(app_url, safe='')}", follow=True)
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
-        assert response.headers.get("location") is None
+        assert response.redirect_chain == [("/toolbar_oauth/error", 302)]
+        assert response.context["posthog_app_context"]["toolbar_oauth_error"]["detail"] is None
 
     @parameterized.expand([("http", "http%3A%2F%2Fwww.example.com"), ("https", "https%3A%2F%2Fwww.example.com")])
     def test_redirect_to_site_accepts_a_fully_encoded_app_url(self, _name: str, encoded: str) -> None:
@@ -2653,6 +2883,7 @@ class TestUserAPI(APIBaseTest):
             "uuid": str(uuid.uuid4()),
             "distinct_id": "distinct_id",
             "pending_email": "changed@example.com",
+            "type": UserType.SERVICE_ACCOUNT,
             "is_email_verified": True,
         }
 
@@ -2795,23 +3026,70 @@ class TestUserAPI(APIBaseTest):
             },
         )
 
-    def test_notification_settings_project_settings_are_merged_not_replaced(self):
+    @parameterized.expand([("project_weekly_digest_disabled",), ("messaging_failures_disabled",)])
+    def test_notification_settings_project_settings_are_merged_not_replaced(self, key):
         # First update
-        response = self.client.patch(
-            "/api/users/@me/", {"notification_settings": {"project_weekly_digest_disabled": {123: True}}}
-        )
+        response = self.client.patch("/api/users/@me/", {"notification_settings": {key: {123: True}}})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         # Second update with different project
-        response = self.client.patch(
-            "/api/users/@me/", {"notification_settings": {"project_weekly_digest_disabled": {456: True}}}
-        )
+        response = self.client.patch("/api/users/@me/", {"notification_settings": {key: {456: True}}})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         response_data = response.json()
-        self.assertEqual(
-            response_data["notification_settings"]["project_weekly_digest_disabled"], {"123": True, "456": True}
+        self.assertEqual(response_data["notification_settings"][key], {"123": True, "456": True})
+
+    @parameterized.expand(
+        [
+            ("namespaced", "hog_flow:1"),
+            ("leading_zero", "00123"),
+            ("superscript_digit", "\u00b2"),
+            ("past_the_int_conversion_limit", "9" * 5000),
+            ("above_bigint_max", str(2**63)),
+        ]
+    )
+    def test_messaging_failures_disabled_rejects_keys_that_are_not_project_ids(self, _name, key):
+        for payload in (
+            {"messaging_failures_disabled": {key: True}},
+            {"realtime_notifications_disabled": {"messaging_workflow_failing": {key: True}}},
+        ):
+            response = self.client.patch("/api/users/@me/", {"notification_settings": payload}, format="json")
+
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.json()["code"], "invalid_input")
+
+    @parameterized.expand(
+        [
+            ("email", lambda entries: {"messaging_failures_disabled": entries}),
+            ("bell", lambda entries: {"realtime_notifications_disabled": {"messaging_workflow_failing": entries}}),
+        ]
+    )
+    def test_workflow_mute_maps_reject_oversized_incoming_payloads(self, _name, build_payload):
+        entries = {str(i + 1): False for i in range(MAX_MESSAGING_FAILURE_PROJECTS + 1)}
+
+        response = self.client.patch(
+            "/api/users/@me/", {"notification_settings": build_payload(entries)}, format="json"
         )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "invalid_input")
+
+    def test_unmuting_a_project_frees_a_slot_in_the_failure_mute_map(self):
+        self.user.partial_notification_settings = {
+            "messaging_failures_disabled": {str(i + 1): True for i in range(MAX_MESSAGING_FAILURE_PROJECTS)}
+        }
+        self.user.save()
+        newcomer = str(MAX_MESSAGING_FAILURE_PROJECTS + 1)
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {"1": False, newcomer: True}}},
+            format="json",
+        )
+
+        assert response.status_code == 200, response.content
+        stored = response.json()["notification_settings"]["messaging_failures_disabled"]
+        assert "1" not in stored and stored[newcomer] is True
 
     def test_notification_settings_organization_member_join_settings_are_merged_not_replaced(self):
         # First update
@@ -2996,16 +3274,25 @@ class TestUserAPI(APIBaseTest):
             )
             self.assertEqual(response.status_code, status.HTTP_200_OK, f"key {good_key!r} was rejected")
 
-    def test_pipeline_notifications_caps_total_entries(self):
-        from posthog.api.notification_settings import MAX_PIPELINE_NOTIFICATIONS
-
-        too_many = {f"hog_function:fake-{i}": True for i in range(MAX_PIPELINE_NOTIFICATIONS + 1)}
+    @parameterized.expand(
+        [
+            ("pipeline_notifications_disabled", MAX_PIPELINE_NOTIFICATIONS, "hog_function:fake-{}", "more than"),
+            (
+                "messaging_failures_disabled",
+                MAX_MESSAGING_FAILURE_PROJECTS,
+                "{}",
+                "You can turn off messaging failure emails for at most 1,000 projects.",
+            ),
+        ]
+    )
+    def test_notification_maps_cap_total_entries(self, key, cap, key_format, expected_detail):
+        too_many = {key_format.format(i + 1): True for i in range(cap + 1)}
         response = self.client.patch(
             "/api/users/@me/",
-            {"notification_settings": {"pipeline_notifications_disabled": too_many}},
+            {"notification_settings": {key: too_many}},
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn("more than", response.json()["detail"])
+        self.assertIn(expected_detail, response.json()["detail"])
 
     def test_invalid_notification_settings_returns_error(self):
         response = self.client.patch("/api/users/@me/", {"notification_settings": {"invalid_key": True}})
@@ -3577,7 +3864,7 @@ class TestEmailVerificationAPI(APIBaseTest):
         cache.clear()
         super().setUp()
 
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         self.other_user = self._create_user("otheruser@posthog.com", password="12345678")
         assert not self.other_user.is_email_verified
@@ -3585,9 +3872,18 @@ class TestEmailVerificationAPI(APIBaseTest):
 
     # Email verification request
 
+    @patch("posthog.tasks.email.ph_scoped_capture")
+    def test_request_reports_an_address_workflows_refuses(self, mock_scoped_capture):
+        with workflows_refuses_the_recipient():
+            response = self.client.post("/api/users/request_email_verification/", {"uuid": self.other_user.uuid})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "email_verification_code_undeliverable")
+        mock_scoped_capture.assert_not_called()
+
     @patch("posthoganalytics.capture")
     def test_user_can_request_verification_email(self, mock_capture):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True, SITE_URL="https://my.posthog.net"):
             response = self.client.post(f"/api/users/request_email_verification/", {"uuid": self.user.uuid})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -3609,10 +3905,16 @@ class TestEmailVerificationAPI(APIBaseTest):
         self.assertTrue(self.user.is_email_verified)
 
         # assert events were captured
+        session_key = self.client.session.session_key
+        assert session_key
         mock_capture.assert_any_call(
             event="user logged in",
             distinct_id=self.user.distinct_id,
-            properties={"social_provider": ""},
+            properties={
+                "social_provider": "",
+                "$ip": "127.0.0.1",
+                "session_public_id": str(session_public_id(session_key)),
+            },
             groups={
                 "instance": ANY,
                 "organization": str(self.team.organization_id),
@@ -3628,7 +3930,7 @@ class TestEmailVerificationAPI(APIBaseTest):
         self.assertEqual(mock_capture.call_count, 2)
 
     def test_cant_verify_if_email_is_not_configured(self):
-        set_instance_setting("EMAIL_HOST", "")
+        self.enterContext(override_settings(EMAIL_HOST=""))
         with self.settings(CELERY_TASK_ALWAYS_EAGER=True):
             response = self.client.post(f"/api/users/request_email_verification/", {"uuid": self.user.uuid})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -3643,7 +3945,7 @@ class TestEmailVerificationAPI(APIBaseTest):
         )
 
     def test_cant_verify_more_than_six_times(self):
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
 
         for i in range(7):
             with self.settings(CELERY_TASK_ALWAYS_EAGER=True, SITE_URL="https://my.posthog.net"):
@@ -3756,7 +4058,7 @@ class TestEmailVerificationAPI(APIBaseTest):
     def test_can_request_verification_for_pending_email_change(self):
         # An already-verified user who initiated an email change still needs to
         # verify the new address, so re-requesting the code must work.
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         self.user.is_email_verified = True
         self.user.pending_email = "new-address@posthog.com"
         self.user.save()
@@ -3774,7 +4076,7 @@ class TestEmailVerificationCodeAPI(APIBaseTest):
     def setUp(self):
         cache.clear()
         super().setUp()
-        set_instance_setting("EMAIL_HOST", "localhost")
+        self.enterContext(override_settings(EMAIL_HOST="localhost"))
         email_verification_code_verifier.invalidate(self.user)
 
     def _request_code(self) -> str:
@@ -3795,6 +4097,20 @@ class TestEmailVerificationCodeAPI(APIBaseTest):
         self.user.refresh_from_db()
         assert self.user.is_email_verified
         assert self.client.session.get("_auth_user_id") == str(self.user.id)
+
+    def test_email_verification_refuses_service_account(self) -> None:
+        code = self._request_code()
+        User.objects.filter(pk=self.user.pk).update(type=UserType.SERVICE_ACCOUNT)
+        original_verified = self.user.is_email_verified
+
+        response = self.client.post("/api/users/verify_email/", {"uuid": self.user.uuid, "code": code})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "invalid_code")
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.is_email_verified, original_verified)
+        self.assertIsNone(self.user.last_login)
 
     def test_code_with_pasted_noise_verifies(self):
         code = self._request_code()

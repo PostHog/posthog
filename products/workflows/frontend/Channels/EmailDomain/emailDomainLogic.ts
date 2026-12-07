@@ -38,6 +38,7 @@ interface PhaseInput {
     sender: IntegrationConfigApi | null
     senderFailed: boolean
     senderMissing: boolean
+    domainVerified: boolean
     status: EmailDomainStatusApi | null
     statusUnavailable: boolean
     recordsAdded: boolean
@@ -52,6 +53,7 @@ const phaseOf = ({
     sender,
     senderFailed,
     senderMissing,
+    domainVerified,
     status,
     statusUnavailable,
     recordsAdded,
@@ -67,10 +69,12 @@ const phaseOf = ({
     if (!sender || !status) {
         return 'loading'
     }
-    if (status.verified) {
+    if (domainVerified) {
         return 'ready'
     }
-    const inProgress = recordsAdded || returnedFromAutoConfigure || STATUSES_IN_PROGRESS.includes(status.status)
+    // Only a stopped sender is verified but not ready, and its repair lives on the verifying step.
+    const inProgress =
+        status.verified || recordsAdded || returnedFromAutoConfigure || STATUSES_IN_PROGRESS.includes(status.status)
     return inProgress || setupEvidenceFound ? 'verifying' : 'settings'
 }
 
@@ -79,6 +83,7 @@ interface StepsInput {
     phase: EmailDomainPhase
     domain: string | null
     records: EmailDomainStatusRecordApi[]
+    expectedRecords: EmailDomainStatusRecordApi[]
     foundCount: number
     allRecordsFound: boolean
     pollingStopped: boolean
@@ -89,6 +94,7 @@ const verificationStepsOf = ({
     phase,
     domain,
     records,
+    expectedRecords,
     foundCount,
     allRecordsFound,
     pollingStopped,
@@ -115,7 +121,7 @@ const verificationStepsOf = ({
             : 'todo'
     const foundDetail =
         verifying || verified
-            ? `${foundCount} of ${records.length} found`
+            ? `${foundCount} of ${expectedRecords.length} found`
             : records.length
               ? `${records.length} settings to add`
               : 'Nothing to add yet'
@@ -144,6 +150,8 @@ export interface emailDomainLogicValues {
     senderLoading: boolean // emailDomainSenderLogic
     senderMissing: boolean // emailDomainSenderLogic
     allRecordsFound: boolean // emailDomainStatusLogic
+    domainVerified: boolean // emailDomainStatusLogic
+    expectedRecords: EmailDomainStatusRecordApi[] // emailDomainStatusLogic
     foundCount: number // emailDomainStatusLogic
     pollingStopped: boolean // emailDomainStatusLogic
     records: EmailDomainStatusRecordApi[] // emailDomainStatusLogic
@@ -191,6 +199,7 @@ export interface emailDomainLogicMeta {
             sender: IntegrationConfigApi | null,
             senderFailed: boolean,
             senderMissing: boolean,
+            domainVerified: boolean,
             status: EmailDomainStatusApi | null,
             statusUnavailable: boolean,
             recordsAdded: boolean,
@@ -202,6 +211,7 @@ export interface emailDomainLogicMeta {
             phase: EmailDomainPhase,
             domain: string | null,
             records: EmailDomainStatusRecordApi[],
+            expectedRecords: EmailDomainStatusRecordApi[],
             foundCount: number,
             allRecordsFound: boolean,
             pollingStopped: boolean
@@ -237,9 +247,11 @@ export const emailDomainLogic = kea<emailDomainLogicType>([
             emailDomainStatusLogic(props),
             [
                 'allRecordsFound',
+                'expectedRecords',
                 'foundCount',
                 'pollingStopped',
                 'records',
+                'domainVerified',
                 'setupEvidenceFound',
                 'status',
                 'statusUnavailable',
@@ -272,6 +284,7 @@ export const emailDomainLogic = kea<emailDomainLogicType>([
                 s.sender,
                 s.senderFailed,
                 s.senderMissing,
+                s.domainVerified,
                 s.status,
                 s.statusUnavailable,
                 s.recordsAdded,
@@ -283,6 +296,7 @@ export const emailDomainLogic = kea<emailDomainLogicType>([
                 sender: IntegrationConfigApi | null,
                 senderFailed: boolean,
                 senderMissing: boolean,
+                domainVerified: boolean,
                 status: EmailDomainStatusApi | null,
                 statusUnavailable: boolean,
                 recordsAdded: boolean,
@@ -294,6 +308,7 @@ export const emailDomainLogic = kea<emailDomainLogicType>([
                     sender,
                     senderFailed,
                     senderMissing,
+                    domainVerified,
                     status,
                     statusUnavailable,
                     recordsAdded,
@@ -302,17 +317,36 @@ export const emailDomainLogic = kea<emailDomainLogicType>([
                 }),
         ],
         verificationSteps: [
-            (s) => [s.status, s.phase, s.domain, s.records, s.foundCount, s.allRecordsFound, s.pollingStopped],
+            (s) => [
+                s.status,
+                s.phase,
+                s.domain,
+                s.records,
+                s.expectedRecords,
+                s.foundCount,
+                s.allRecordsFound,
+                s.pollingStopped,
+            ],
             (
                 status: EmailDomainStatusApi | null,
                 phase: EmailDomainPhase,
                 domain: string | null,
                 records: EmailDomainStatusRecordApi[],
+                expectedRecords: EmailDomainStatusRecordApi[],
                 foundCount: number,
                 allRecordsFound: boolean,
                 pollingStopped: boolean
             ): VerificationStep[] =>
-                verificationStepsOf({ status, phase, domain, records, foundCount, allRecordsFound, pollingStopped }),
+                verificationStepsOf({
+                    status,
+                    phase,
+                    domain,
+                    records,
+                    expectedRecords,
+                    foundCount,
+                    allRecordsFound,
+                    pollingStopped,
+                }),
         ],
         // The suggestions are written by an LLM, so they follow the organization's AI data processing approval.
         offersDataSuggestions: [

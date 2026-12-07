@@ -1,7 +1,9 @@
 import { JSONContent, getSchema } from '@tiptap/core'
 import { Node as ProseMirrorNode } from '@tiptap/pm/model'
 
-import { SUPPORT_PREVIEW_EXTENSIONS, serializeToMarkdown } from './SupportEditor'
+import { serializeToMarkdown } from './SupportEditor'
+import { SUPPORT_PREVIEW_EXTENSIONS } from './supportEditorExtensions'
+import { trimRichContent } from './trimRichContent'
 
 // jest.setup.ts stubs this module out, which would make schema construction meaningless here
 jest.unmock('@tiptap/extension-code-block-lowlight')
@@ -66,6 +68,30 @@ describe('SupportEditor serialization and preview schema', () => {
         ],
     ])('serializeToMarkdown handles %s', (_name, doc, expected) => {
         expect(serializeToMarkdown(doc)).toBe(expected)
+    })
+
+    const empty: JSONContent = { type: 'paragraph' }
+    const hardBreak: JSONContent = { type: 'hardBreak' }
+    test.each<[string, JSONContent[], JSONContent[]]>([
+        ['blank paragraphs at both ends', [empty, paragraph('hi'), empty, empty], [paragraph('hi')]],
+        [
+            'a blank line between paragraphs stays',
+            [paragraph('a'), empty, paragraph('b')],
+            [paragraph('a'), empty, paragraph('b')],
+        ],
+        [
+            'line breaks at the edges of the text',
+            [{ type: 'paragraph', content: [hardBreak, { type: 'text', text: 'hi' }, hardBreak, hardBreak] }],
+            [paragraph('hi')],
+        ],
+        [
+            'code block whitespace stays',
+            [{ type: 'codeBlock', content: [{ type: 'text', text: '  x\n' }] }, empty],
+            [{ type: 'codeBlock', content: [{ type: 'text', text: '  x\n' }] }],
+        ],
+        ['only blank lines', [empty, { type: 'paragraph', content: [hardBreak] }], []],
+    ])('trimRichContent trims %s', (_name, content, expected) => {
+        expect(trimRichContent({ type: 'doc', content })).toEqual({ type: 'doc', content: expected })
     })
 
     it('preview schema accepts docs authored with the full HogDesk node set', () => {

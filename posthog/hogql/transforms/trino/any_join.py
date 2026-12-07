@@ -5,6 +5,7 @@ from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
 from posthog.dataclasses import frozen
 
+_FILTER_JOIN_MATCH = "__hogql_filter_join_match"
 _SUPPORTED_ANY_JOIN_TYPES = {
     "ANY INNER JOIN": "INNER JOIN",
     "LEFT ANY JOIN": "LEFT JOIN",
@@ -153,7 +154,8 @@ class TrinoAnyJoinLowerer(CloningVisitor):
         source.next_join = None
         join.table = ast.SelectQuery(
             select=[
-                ast.Alias(alias=name, expr=ast.Field(chain=[alias, name])) for name in dict.fromkeys(names) if name
+                *(ast.Alias(alias=name, expr=ast.Field(chain=[alias, name])) for name in dict.fromkeys(names) if name),
+                ast.Alias(alias=_FILTER_JOIN_MATCH, expr=ast.Constant(value=1)),
             ],
             select_from=source,
             distinct=True,
@@ -164,7 +166,7 @@ class TrinoAnyJoinLowerer(CloningVisitor):
         join.table_final = None
         join.sample = None
         if "ANTI" in (join.join_type or "").split():
-            predicate = ast.Call(name="isNull", args=[ast.Field(chain=[alias, str(names[0])])])
+            predicate = ast.Call(name="isNull", args=[ast.Field(chain=[alias, _FILTER_JOIN_MATCH])])
             query.where = ast.And(exprs=[query.where, predicate]) if query.where is not None else predicate
             join.join_type = "LEFT JOIN"
         else:
@@ -235,11 +237,14 @@ class TrinoAnyJoinLowerer(CloningVisitor):
             )
         else:
             # Hidden sync columns are not in the Trino copy of the table, and `*` never exposes them.
-            column_names = [
-                field.name if self.physical_names else name
+            physical_columns = {
+                name: field.name if self.physical_names else name
                 for name, field in table_type.table.fields.items()
                 if isinstance(field, DatabaseField)
-                and (not field.hidden or name in key_names or name in self._referenced_names(lowered.alias))
+            }
+            read_names = {*key_names, *self._referenced_names(lowered.alias)}
+            column_names = [column for name, column in physical_columns.items() if name in read_names] or [
+                column for name, column in physical_columns.items() if not table_type.table.fields[name].hidden
             ]
         if not column_names:
             raise TrinoLoweringError("TRINO_ANY_JOIN_EMPTY_TABLE_UNSUPPORTED", f"{join_type} without columns", lowered)
@@ -535,6 +540,9 @@ def _collect_table_references(query: ast.SelectQuery) -> dict[str, set[str]]:
 
     class Collector(TraversingVisitor):
         def visit_field(self, node: ast.Field) -> None:
+            if node.type is None and len(node.chain) == 2 and all(isinstance(part, str) for part in node.chain):
+                references.setdefault(str(node.chain[0]), set()).add(str(node.chain[1]))
+                return
             field_type = node.type
             while isinstance(field_type, ast.FieldAliasType):
                 field_type = field_type.type

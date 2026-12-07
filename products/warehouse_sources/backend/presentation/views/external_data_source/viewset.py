@@ -12,7 +12,7 @@ from opentelemetry import trace
 from rest_framework import filters, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -42,6 +42,8 @@ from .schema_operations import ExternalDataSourceSchemaOperationsMixin
 from .source_setup import ExternalDataSourceSetupMixin
 from .webhook_setup import ExternalDataSourceWebhookSetupMixin
 
+ACTIONS_WITHOUT_SCHEMA_COLUMNS = frozenset({"list", "jobs"})
+
 
 class ExternalDataSourceExistsSerializer(serializers.Serializer):
     exists = serializers.BooleanField(help_text="Whether the project has any accessible external data sources.")
@@ -64,7 +66,7 @@ class ExternalDataSourceReadQuerySerializer(serializers.Serializer):
         help_text=(
             "Return source health only: id, created_at, source_type, prefix, description, access_method, status, "
             "latest_error, last_run_at, and one summary row per table (id, name, should_sync, status, last_synced_at, "
-            "latest_error). Errors are cut to 500 characters. Connection settings and sync configuration are left out."
+            "last_checked_at, latest_error). Errors are cut to 500 characters. Connection settings and sync configuration are left out."
         ),
     )
     include_schemas = serializers.BooleanField(
@@ -164,6 +166,15 @@ class ExternalDataSourceViewSet(
     search_fields = ["source_type", "prefix"]
     ordering = "-created_at"
 
+    def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
+        scopes = super().dangerously_get_required_scopes(request, view)
+        if scopes is not None:
+            return scopes
+        # `destinations` reads on GET and writes on PATCH; the action lists can only pick one.
+        if self.action == "destinations" and request.method == "GET":
+            return ["external_data_source:read"]
+        return None
+
     @extend_schema(responses=ExternalDataSourceExistsSerializer)
     @action(methods=["GET"], detail=False, pagination_class=None, filter_backends=[])
     def exists(self, request: Request, **kwargs: object) -> Response:
@@ -198,6 +209,7 @@ class ExternalDataSourceViewSet(
                 "sync_type",
                 "latest_error",
                 "last_synced_at",
+                "last_checked_at",
                 "table_id",
                 "table__row_count",
                 "table__deleted",
@@ -207,6 +219,18 @@ class ExternalDataSourceViewSet(
         # Keyed: the rows hold unredacted errors, so a plain hash would let a caller test guesses of a redacted secret.
         fingerprint = salted_hmac("warehouse_sources.sync_state", repr((source_rows, schema_rows))).hexdigest()
         return Response(ExternalDataSourceSyncStateSerializer({"fingerprint": fingerprint}).data)
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        # Every change to a source of a paused type is refused, so no action can reach its source.
+        if request.method in SAFE_METHODS:
+            return
+        if "pk" in kwargs:
+            # The normal lookup, so a missing or restricted source still answers 404 or 403.
+            source_type: object = self.get_object().source_type
+        else:
+            source_type = request.data.get("source_type") if isinstance(request.data, dict) else None
+        helpers.refuse_if_source_type_paused(self.team_id, source_type)
 
     def check_object_permissions(self, request: Request, obj: Any) -> None:
         super().check_object_permissions(request, obj)
@@ -296,7 +320,11 @@ class ExternalDataSourceViewSet(
         # Building the full HogQL Database and serializing per-schema table columns is expensive
         # and only needed when a caller reads `schemas[].table.columns` — which the source list view
         # never does (it only reads name/row_count). Gate both to single-source reads.
-        include_columns = self.action != "list" and not read_query["compact"] and read_query["include_schemas"]
+        include_columns = (
+            self.action not in ACTIONS_WITHOUT_SCHEMA_COLUMNS
+            and not read_query["compact"]
+            and read_query["include_schemas"]
+        )
         context["include_columns"] = include_columns
         # The list serializes a trimmed per-schema shape; single-source reads serialize the full one.
         context["schemas_list_only"] = self.action == "list"
@@ -334,9 +362,8 @@ class ExternalDataSourceViewSet(
             .select_related("created_by", "revenue_analytics_config")
             .annotate(latest_completed_run_at=ExternalDataJob.latest_completed_job_subquery(self.team_id, "created_at"))
             .prefetch_related(
-                # The one place schemas are read during serialization. `active_schemas` used to be a
-                # second prefetch over the same rows — it's now derived in Python from this one (see
-                # `_active_schemas`), so the schema table is scanned once.
+                # The one place schemas are read during serialization. The source status and error
+                # derive from it too (see `_live_schemas`), so the schema table is scanned once.
                 Prefetch("schemas", queryset=schemas_queryset.order_by("name")),
             )
             .order_by(self.ordering)

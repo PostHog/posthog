@@ -5,7 +5,7 @@
     },
     "build": {
         "base": {
-            "node": "24.13.0",
+            "node": "24.22.3",
             "pnpm": "10.29.3",
             "ios": {
                 "image": "macos-tahoe-26.6-xcode-27.1"

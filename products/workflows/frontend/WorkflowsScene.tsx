@@ -29,10 +29,12 @@ import { MessagingTabActions } from './MessagingTabActions'
 import { isMessagingSetupTab } from './messagingTabs'
 import { ImportFromAnotherToolButton } from './OptOuts/ImportFromAnotherToolButton'
 import { ProviderImportModal } from './OptOuts/ProviderImportModal'
+import { ProviderImportRunBanner } from './OptOuts/ProviderImportRunBanner'
 import { SendCalendar } from './SendCalendar/SendCalendar'
 import { SendCalendarTabLabel } from './SendCalendar/SendCalendarTabLabel'
 import { MessagingSetupTabLabel } from './setupGuide/MessagingSetupTabLabel'
 import { WorkflowsOnboardingWizard } from './setupGuide/wizard/WorkflowsOnboardingWizard'
+import { useMessagingSurfaceArrival } from './useMessagingSurfaceArrival'
 import { newWorkflowLogic } from './Workflows/newWorkflowLogic'
 import { NewWorkflowModal } from './Workflows/NewWorkflowModal'
 import { workflowTemplatesLogic } from './Workflows/templates/workflowTemplatesLogic'
@@ -193,8 +195,13 @@ function topTabFor(tab: WorkflowsSceneTab): WorkflowsTopTab {
     return isMessagingSetupTab(tab) ? 'messaging-setup' : 'workflows'
 }
 
+function isWorkflowListTab(tab: WorkflowsSceneTab): tab is 'workflows' | 'templates' | 'calendar' {
+    return tab === 'workflows' || tab === 'templates' || tab === 'calendar'
+}
+
 export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
     const { currentTab } = useValues(workflowsSceneLogic(props))
+    useMessagingSurfaceArrival(Scene.Workflows, currentTab)
     const { startNewWorkflow } = useActions(newWorkflowLogic)
     const { setTypeFilter } = useActions(workflowTemplatesLogic)
     const { filters } = useValues(workflowsLogic)
@@ -206,7 +213,8 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
         content: <WorkflowsTable />,
         link: urls.workflows(),
     }
-    const showsNewWorkflowButton = currentTab === 'workflows' || currentTab === 'templates' || currentTab === 'calendar'
+    const showsNewWorkflowButton = isWorkflowListTab(currentTab)
+    const importEntryPoint = currentTab === 'templates' ? 'templates' : 'workflows'
     const onNewWorkflow = (): void => {
         void addProductIntent({
             product_type: ProductKey.WORKFLOWS,
@@ -238,7 +246,7 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
                     <>
                         {showsNewWorkflowButton && (
                             <ImportFromAnotherToolButton
-                                entryPoint={currentTab === 'templates' ? 'templates' : 'workflows'}
+                                entryPoint={importEntryPoint}
                                 // pinned: data-attr predates the shared import window
                                 dataAttr="workflows-import-customerio"
                             />
@@ -264,13 +272,14 @@ export function WorkflowsScene(props: WorkflowsSceneProps = {}): JSX.Element {
                                 )}
                             </AccessControlAction>
                         )}
-                        {currentTab !== 'workflows' && currentTab !== 'templates' && currentTab !== 'calendar' && (
+                        {!showsNewWorkflowButton && (
                             <MessagingTabActions tab={currentTab} channelsUrl={urls.workflows('channels')} />
                         )}
                     </>
                 }
             />
             <ProviderImportModal />
+            <ProviderImportRunBanner entryPoint={importEntryPoint} />
             <EmailSuspensionBanner />
             <EngagementEventsBanner />
             <LemonTabs<WorkflowsTopTab>

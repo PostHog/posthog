@@ -61,4 +61,22 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "recurringCycleLimit": "The number of subscription payments the reward is restricted to.",
         },
     },
+    "loyalty_coupons": {
+        "description": "Active loyalty coupons that have been issued and not used yet.",
+        "docs_url": "https://docs.okendo.io/docs/open-api/merchant-rest-api/list-active-coupons",
+        "columns": {
+            "code": "The coupon code.",
+            "description": "A short description of the coupon, such as its discount.",
+            "appliesToCollectionIds": "Collection IDs, prefixed by a platform identifier, that the coupon is restricted to.",
+            "appliesToProductIds": "Product IDs, prefixed by a platform identifier, that the coupon is restricted to.",
+            "displayType": "How the coupon is displayed, such as discount.",
+            "expiryDate": "When the coupon expires.",
+            "maximumShipping": "The maximum shipping amount the coupon covers.",
+            "minimumPurchase": "The minimum purchase amount the coupon is restricted to.",
+            "purchaseType": "The purchase type the coupon is restricted to: single, subscription or both.",
+            "recurringCycleLimit": "The number of subscription payments the coupon is restricted to.",
+            "value": "The value of the coupon.",
+            "valueType": "How the value is applied, such as fixed_amount.",
+        },
+    },
 }

@@ -26,13 +26,13 @@ Logs and insight alerts both adapt their product state to the shared lifecycle e
 
 ## Boundary
 
-Consumers import `products.alerts.backend.facade.*` and `products.alerts_platform.backend.facade.*`. The `products.alerts` tach interface also exposes `presentation.views.*` and `routes.*`, which carry the DRF surface other products mount or reuse in process.
+Consumers import `products.alerts.backend.facade.*` and `products.alerts_platform.backend.facade.*`. Core mounts the DRF surface through `routes.*`. Other products that still mount or reuse `presentation.views.*` in process reach past the facade, and Hoglint's `public-surface` rule reports those imports.
 
 - Models, querysets and DRF objects never cross either facade in either direction.
 - Facade functions take and return contracts, ids, and plain values.
 - Consumers hold ids and come back to the facade for anything else.
 
-Core still runs the insight-alert pipeline itself, so its imports of the alert models, the insight evaluation, the insight lifecycle adapter, the investigation episode reader and the Max tool stay open. The legacy-leaks block for `products.alerts` in `tach.toml` names those paths, and keeps `backend:contract-check` off until it is empty. The alert models have a second exit of their own, because products outside core also import them.
+Core still runs the insight-alert pipeline itself, so its imports of the alert models, the insight evaluation, the insight lifecycle adapter, the investigation episode reader and the Max tool stay open. Hoglint's `public-surface` rule reports those imports, and `backend:contract-check` stays off until they are gone. The alert models have a second exit of their own, because products outside core also import them.
 
 ## Alerts platform
 
@@ -50,12 +50,12 @@ A source kind is one product's alerts on the platform, such as insight, logs, me
 
 ### Ownership and cutover
 
-A product's own alert row and its platform copy share one `owner`: `source` or `platform`. The owner is the only stack that evaluates, delivers and writes the alert. `legacy_configuration_id` links the copy to the source row.
+A product's own alert row and its platform copy share one `owner`: `source` or `platform`. The owner is the only stack that evaluates, delivers and writes the alert. `legacy_configuration_id` holds the id of the source row the copy came from, and that id stays the alert's public id. `delete_legacy_alert_rows` deletes a source's rows for platform-owned alerts, and after that the copy alone holds the alert.
 
-- Ownership changes through `take_ownership` and `give_back_ownership` in the platform facade, which write the copy. The caller writes `owner` and `owner_changed_at` on its own row in the same transaction. For insight, `hand_over` and `roll_back_team` in `products/alerts/backend/platform_cutover.py` do this for the cutover and rollback commands and for new alerts.
-- An edit to a platform-owned alert goes through the source's API and is mirrored into the copy. `products/alerts/backend/platform_ownership.py` holds the insight version.
-- A new alert in a team that has cut over starts on the platform. Behind a flag, an insight alert can be created with no source row at all.
-- After a cutover, the source stack keeps evaluating the moved alerts for a shadow week without delivering, so the two stacks can be compared.
+- Ownership moves one way, through `take_ownership` in the platform facade, which writes the copy. The caller writes `owner` and `owner_changed_at` on its own row in the same transaction, while that row exists. `hand_over` does this for new alerts: in `products/alerts/backend/platform_cutover.py` for insight, and in `products/logs/backend/platform_ownership.py` for logs. Nothing hands an alert back to its source stack.
+- An edit to a platform-owned alert goes through the source's API, starts from the copy's settings, and writes only the copy. Until its row is deleted, the source keeps what it still needs there, such as an insight alert's insight and subscriptions. `products/alerts/backend/platform_ownership.py` holds the insight version, and `products/logs/backend/platform_ownership.py` the logs one.
+- A new alert starts on the platform when the platform can run it. Behind a flag, an insight alert can be created with no source row at all.
+- The source stack does not evaluate a platform-owned alert after the move. An insight copy the insight stack still owns gets none of its alert's edits, so the platform switches it off at its next check.
 
 ### Destinations and delivery
 

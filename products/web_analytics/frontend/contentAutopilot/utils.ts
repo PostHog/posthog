@@ -1,19 +1,15 @@
 import { AI_LAB_SHADES, type AiLab, MAIN_LAB_SHADE } from 'lib/components/BrandMark/aiLabShades'
 import type { BrandMarkName } from 'lib/components/BrandMark/brandMarks'
+import { dayjs } from 'lib/dayjs'
 import { pluralize } from 'lib/utils/strings'
-import { parseWebAnalyticsURL } from 'scenes/web-analytics/common'
 
 import type {
     AEOPromptCheckApi,
     AEOPromptApi,
     AEOPromptImportResultApi,
     BrandedSegmentEnumApi,
-    ContentAutopilotOpportunityApi,
-    ContentAutopilotProposalListApi,
     PatchedAEOPromptUpdateRequestApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
-
-const OPPORTUNITIES_STALE_AFTER_MS = 60 * 60 * 1000
 
 export const ENGINE_LABELS: Record<string, string> = {
     'claude-web-search': 'Claude',
@@ -21,19 +17,30 @@ export const ENGINE_LABELS: Record<string, string> = {
     'exa-answer': 'Exa',
     'gemini-google-search': 'Gemini',
     'perplexity-web-search': 'Perplexity',
-    'claude-no-search': 'Claude (no search)',
     'openai-no-search': 'ChatGPT (no search)',
 }
 
 export const engineLabel = (engine: string): string => ENGINE_LABELS[engine] ?? engine
 
+/** Topics that differ only in letter case are one topic, as the API counts them. */
+export const sameTopic = (a: string | null | undefined, b: string | null | undefined): boolean =>
+    a !== null && a !== undefined && b !== null && b !== undefined && a.toLowerCase() === b.toLowerCase()
+
 export const unavailableEngineReason = (setting: { available: boolean }): string | undefined =>
     setting.available ? undefined : "This engine isn't set up for this project yet."
 
 /** Engines that answer from training data alone. They never cite, so their columns show mentions. */
-const NO_SEARCH_ENGINES = new Set(['claude-no-search', 'openai-no-search'])
+const NO_SEARCH_ENGINES = new Set(['openai-no-search'])
 
 export const isNoSearchEngine = (engine: string): boolean => NO_SEARCH_ENGINES.has(engine)
+
+// Settings no longer offers these, but their past answers still show. A project that runs one keeps it listed,
+// so it can be switched off.
+const RETIRED_ENGINES = new Set(['perplexity-web-search', 'exa-answer', 'openai-no-search'])
+
+export const settingsEngines = <T extends { engine: string; enabled: boolean; available: boolean }>(
+    engines: readonly T[]
+): T[] => engines.filter((setting) => !RETIRED_ENGINES.has(setting.engine) || (setting.enabled && setting.available))
 
 // Matched on the id's prefix, so a new engine from the same assistant (a no-search variant, say) gets
 // its mark and color without an entry here.
@@ -108,47 +115,6 @@ export const sortEngines = (engines: Iterable<string>): string[] => {
     return [...new Set(engines)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
 }
 
-export type ContentAutopilotPageTarget =
-    | { isNewPage: true; path: string }
-    | { isNewPage: false; path: string; url: string }
-
-export const proposalPagePath = (proposal: Pick<ContentAutopilotProposalListApi, 'file_path' | 'target_url'>): string =>
-    (proposal.target_url && parseWebAnalyticsURL(proposal.target_url).pathname) ||
-    (proposal.file_path ? `/${proposal.file_path.replace(/\.mdx?$/, '')}` : '')
-
-export const pageToUpdate = (
-    opportunity: Pick<ContentAutopilotOpportunityApi, 'recommended_type' | 'target_url'>,
-    proposal: ContentAutopilotProposalListApi | undefined
-): ContentAutopilotPageTarget | null => {
-    if (proposal && proposal.lifecycle_status !== 'generating') {
-        const path = proposalPagePath(proposal)
-        if (proposal.proposal_type === 'new_content' && path) {
-            return { isNewPage: true, path }
-        }
-        if (proposal.proposal_type !== 'new_content' && proposal.target_url) {
-            return { isNewPage: false, path, url: proposal.target_url }
-        }
-    }
-    if (opportunity.recommended_type === 'page_improvement' && opportunity.target_url) {
-        return {
-            isNewPage: false,
-            path: parseWebAnalyticsURL(opportunity.target_url).pathname ?? opportunity.target_url,
-            url: opportunity.target_url,
-        }
-    }
-    return null
-}
-
-export const opportunitiesNeedRefresh = (
-    opportunities: Pick<ContentAutopilotOpportunityApi, 'last_refreshed_at'>[],
-    now: number
-): boolean => {
-    const refreshedAt = opportunities
-        .map(({ last_refreshed_at }) => Date.parse(last_refreshed_at))
-        .filter((time) => !Number.isNaN(time))
-    return refreshedAt.length === 0 || now - Math.max(...refreshedAt) > OPPORTUNITIES_STALE_AFTER_MS
-}
-
 // Checks recorded before prompts had versions carry no version. A prompt's text could not change
 // before then, so those checks all ran the text that became version 1.
 export const checkPromptVersion = (check: Pick<AEOPromptCheckApi, 'prompt_version'>): number =>
@@ -193,17 +159,6 @@ export const promptEditPatch = (
     return Object.keys(patch).length ? patch : null
 }
 
-const normalizedPrompt = (text: string): string => text.trim().replace(/\s+/g, ' ').toLowerCase()
-
-// An opportunity drafts from the text it was found for, so after an edit it stays hidden until a refresh matches it.
-export const draftableOpportunity = (
-    opportunityByPromptId: Record<string, ContentAutopilotOpportunityApi>,
-    prompt: Pick<AEOPromptApi, 'id' | 'prompt'>
-): ContentAutopilotOpportunityApi | null => {
-    const opportunity = opportunityByPromptId[prompt.id]
-    return opportunity && normalizedPrompt(opportunity.title) === normalizedPrompt(prompt.prompt) ? opportunity : null
-}
-
 const SEGMENT_PROMPTS: Record<BrandedSegmentEnumApi, string> = {
     all: 'all prompts',
     branded: 'prompts that name your brand',
@@ -216,18 +171,16 @@ export const segmentPrompts = (segment: BrandedSegmentEnumApi): string => SEGMEN
 export const brandedAnswersNote = (segment: BrandedSegmentEnumApi, answers: number): string =>
     `From ${pluralize(answers, 'answer')} to ${SEGMENT_PROMPTS[segment]}.`
 
-/** The heading over a tab's numbers, such as "Last 30 days, Claude, topic Pricing". */
-export const filtersHeading = ({
-    days,
-    engine,
-    topic,
-}: {
-    days: number
-    engine?: string | null
-    topic?: string | null
-}): string =>
-    [
-        `Last ${days} days`,
-        engine ? engineLabel(engine) : 'all engines',
-        ...(topic === null || topic === undefined ? [] : [topic ? `topic ${topic}` : 'prompts with no topic']),
-    ].join(', ')
+interface ReportWindow {
+    /** First and last day of a report's window, as the API returns them: "2026-11-01". */
+    window_from: string
+    window_to: string
+}
+
+const windowDay = (day: string): string => dayjs(day).format('MMM D')
+
+/** A report's window as it reads in a sentence, such as "from Oct 18 to Nov 17" or "on Nov 17". */
+export const windowRange = ({ window_from, window_to }: ReportWindow): string =>
+    window_from === window_to
+        ? `on ${windowDay(window_to)}`
+        : `from ${windowDay(window_from)} to ${windowDay(window_to)}`

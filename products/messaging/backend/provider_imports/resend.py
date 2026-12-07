@@ -6,8 +6,9 @@ email; the other contact steps read only who opted out.
 """
 
 import re
+import threading
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
@@ -17,6 +18,8 @@ from typing import Any
 from urllib.parse import quote
 
 from django.utils.dateparse import parse_datetime
+
+import structlog
 
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
@@ -30,6 +33,7 @@ from products.messaging.backend.models.message_suppression import SuppressionSou
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ImportProviderKey
 from products.messaging.backend.provider_imports.base import (
+    DomainSetupCheck,
     ImportContext,
     ImportCredentials,
     ImportCredentialsInvalid,
@@ -53,7 +57,19 @@ from products.messaging.backend.provider_imports.contacts import (
     save_contact_lists,
     save_contact_properties,
 )
+from products.messaging.backend.provider_imports.domain_setup import (
+    DOMAIN_CHECK_BUDGET_SECONDS,
+    MAIL_FROM_DEFAULT,
+    ProviderDomain,
+    can_add,
+    domain_setup_step,
+    plan_domain_setup,
+    save_domain_setup,
+    sender_url,
+    senders_by_domain,
+)
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
+from products.messaging.backend.provider_imports.images import TemplateImages
 from products.messaging.backend.provider_imports.liquid_text import literal_liquid
 from products.messaging.backend.provider_imports.resend_templates import (
     ConvertedTemplate,
@@ -68,19 +84,29 @@ from products.messaging.backend.services.imported_data import (
     import_categories,
     import_opt_outs,
     import_suppressions,
+    taken_template_keys,
 )
 from products.messaging.backend.services.message_templates import create_template, with_editor_design
 from products.messaging.backend.services.resend_client import (
     ResendAPIError,
     ResendClient,
+    ResendClientStopped,
     ResendKeyCannotRead,
     ResendKeyRejected,
+    ResendPage,
     ResendRateLimited,
+    read_ahead,
 )
-from products.workflows.backend.facade.contracts import ImportedEmail, ImportedStepEmail
+from products.workflows.backend.facade.contracts import EmailImageSource, ImportedEmail, ImportedStepEmail
 from products.workflows.backend.facade.people_import import MAX_SOURCE_NAME_LENGTH, resend_segment_description
-from products.workflows.backend.facade.workflow_imports import import_resend_automation, reuse_import_access
+from products.workflows.backend.facade.workflow_imports import (
+    import_resend_automation,
+    imported_resend_automation_ids,
+    reuse_import_access,
+)
 from products.workflows.backend.facade.writes import defer_hog_flow_reloads
+
+logger = structlog.get_logger(__name__)
 
 # The key check runs on the request path, so it gets a short timeout and doesn't wait out a rate limit or retry.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
@@ -104,8 +130,6 @@ TOPIC_KEY_PREFIX = "resend_"
 # Sending by key caps it at 256 characters, the longest tag value SES takes.
 TEMPLATE_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,256}")
 IMPORT_TAG = "imported-from-resend"
-# The label PostHog uses for a sender's MAIL FROM subdomain unless the person picks another.
-MAIL_FROM_DEFAULT = "feedback"
 
 _SUPPRESSION_ORIGINS: dict[str, tuple[SuppressionSource, str]] = {
     "bounce": (SuppressionSource.BOUNCE, "Imported from Resend (bounced)"),
@@ -119,7 +143,11 @@ class ResendImportProvider(ImportProvider):
     label = ImportProviderKey.RESEND.label
     retains_credentials = False
     resumes_after_failure = True
-    feature_flag = "workflows-resend-import"
+    image_source = EmailImageSource(
+        key="resend",
+        label="Resend",
+        hosts=("resend-attachments.s3.amazonaws.com", "resend-attachments.s3.us-east-1.amazonaws.com"),
+    )
     api_key_label = "Resend API key"
     api_key_help = (
         "Resend has no read-only keys, so this needs a key with full access. PostHog only reads from your account, "
@@ -129,8 +157,8 @@ class ResendImportProvider(ImportProvider):
     api_key_url = "https://resend.com/api-keys"
     not_imported = "API keys, webhooks, send history and stats stay in Resend, so rebuild what you need."
     next_steps = (
-        "Add each sending domain in PostHog and publish its DNS records. PostHog signs mail with its own keys, so "
-        "this needs new records. Leave your Resend records in place, because both tools can sign mail for one domain "
+        "Add each sending domain in PostHog, unless the import added it, and publish its DNS records. PostHog signs "
+        "mail with its own keys, so this needs new records. Leave your Resend records in place, because both tools can sign mail for one domain "
         "while you move.",
         "Open each template with notes and fix what they mention, then send yourself a test.",
         "Make a template transactional and change your app to send it through PostHog. Start with a low-risk email "
@@ -146,6 +174,7 @@ class ResendImportProvider(ImportProvider):
             description="Creates a marketing message category for each Resend topic.",
             count_labels=(
                 ("created", "New categories"),
+                ("matched", "Matched an existing category"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("private", "Private topics, left in Resend"),
             ),
@@ -174,6 +203,10 @@ class ResendImportProvider(ImportProvider):
                 ("already_present", "Already in PostHog, left as they are"),
                 ("subscribed", "Still subscribed, not imported"),
             ),
+        ),
+        domain_setup_step(
+            "Resend",
+            "Templates and draft workflows from this import use it, and can send once PostHog verifies it.",
         ),
         ImportStepSpec(
             key="templates",
@@ -218,6 +251,7 @@ class ResendImportProvider(ImportProvider):
                 "time, so PostHog reads up to about 25,000 contacts an hour."
             ),
             count_labels=(("opted_out", "People with a new topic opt-out"), ("contacts", "Contacts checked")),
+            total_from=("opt_outs",),
         ),
         # Needs the opt-out steps in the same run and after them, so no imported contact can be sent marketing email
         # they left in Resend.
@@ -246,6 +280,7 @@ class ResendImportProvider(ImportProvider):
                 "PostHog reads up to about 25,000 contacts an hour."
             ),
             count_labels=(("people", "People with properties sent"), ("contacts", "Contacts checked")),
+            total_from=("contacts", "opt_outs"),
             requires=("contacts",),
             needs=("contacts",),
             counts_as_events=True,
@@ -265,6 +300,39 @@ class ResendImportProvider(ImportProvider):
         with _translated_errors():
             client.check_access()
         return ImportCredentials(api_key=api_key)
+
+    def check_domain_setup(
+        self, team_id: int, organization_id: str, api_key: str | None, settings: Mapping[str, str]
+    ) -> DomainSetupCheck:
+        if not api_key:
+            raise ImportCredentialsMissing(MISSING_KEY_MESSAGE)
+        if not api_key.isascii():
+            raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE)
+        client = ResendClient(
+            api_key,
+            timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS,
+            max_rate_limit_waits=0,
+            max_transient_retries=0,
+        )
+        team_domains = set(senders_by_domain(team_id))
+        names: list[str] = []
+        checked_all = True
+        deadline = threading.Timer(DOMAIN_CHECK_BUDGET_SECONDS, client.stop)
+        deadline.start()
+        try:
+            with _translated_errors():
+                for page in client.pages("/domains"):
+                    names.extend(
+                        name
+                        for domain in page.data
+                        if domain.get("status") == "verified"
+                        and can_add(name := str(domain.get("name") or "").strip().lower(), team_domains)
+                    )
+        except ResendClientStopped:
+            checked_all = False
+        finally:
+            deadline.cancel()
+        return plan_domain_setup(organization_id, names, checked_all)
 
     def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:
         if not context.api_key:
@@ -291,7 +359,9 @@ class ResendImportProvider(ImportProvider):
                 case "automations":
                     yield from _fetch_automations(client, context, checkpoint)
                 case "domains":
-                    yield from _fetch_domains(client, context, checkpoint)
+                    yield from _fetch_domains(client, context, checkpoint, _save_domains)
+                case "domain_setup":
+                    yield from _fetch_domains(client, context, checkpoint, _save_domain_setup)
                 case _:
                     raise UnknownImportStep(f"Resend has no import step named {step}.")
 
@@ -350,10 +420,16 @@ def _save_topics(context: ImportContext, topics: list[dict[str, Any]]) -> SavedP
     private = [topic for topic in topics if topic.get("visibility") == "private"]
     public = [topic for topic in topics if topic.get("visibility") != "private"]
     categories = [category for category in map(_to_category, public) if category]
-    result = import_categories(context.team_id, categories, context.created_by_id)
+    result = import_categories(context.team_id, categories, context.created_by_id, context.category_matches)
     return SavedPage(
         imported=result.created,
-        counts={"created": result.created, "already_present": result.already_present, "private": len(private)},
+        category_matches=result.matches,
+        counts={
+            "created": result.created,
+            "matched": result.matched,
+            "already_present": result.already_present,
+            "private": len(private),
+        },
         warnings=tuple(
             warning
             for warning in (
@@ -434,13 +510,17 @@ def _fetch_contacts(client: ResendClient, context: ImportContext) -> Iterator[Im
     # Each list's cohort fills in one go, so the step reads every contact before it saves, and a retry reads them again.
     contacts = ContactCollector()
     unsubscribed: set[str] = set()
+    read = 0
     for page in client.pages("/contacts"):
+        read += len(page.data)
         _collect(contacts, page.data)
         unsubscribed.update(
             email.lower()
             for contact in page.data
             if contact.get("unsubscribed") is True and (email := exact_email(contact.get("email")))
         )
+    # Read before the segments, whose contacts are all repeats of contacts already read.
+    repeats_merged, invalid_skipped = contacts.repeats_merged, contacts.invalid_skipped
     # The opt-out steps saw only these contacts, so a contact added to Resend later waits for the next import.
     scanned = {row["email"].lower() for row in contacts.everyone}
     segments: list[ContactList] = []
@@ -477,11 +557,16 @@ def _fetch_contacts(client: ResendClient, context: ImportContext) -> Iterator[Im
     # One shared set, so a large opt-out list isn't copied once per segment.
     non_members = frozenset(unsubscribed)
     yield ImportPage(
-        processed=len(everyone),
+        processed=read,
         save=partial(
             save_contact_lists,
             context,
-            replace(_everyone(everyone), non_members=non_members),
+            replace(
+                _everyone(everyone),
+                non_members=non_members,
+                repeats_merged=repeats_merged,
+                invalid_skipped=invalid_skipped,
+            ),
             # Unsubscribed contacts stay out of every cohort, as they do for the cohort of all contacts.
             [replace(segment, non_members=non_members) for segment in segments],
             contacts.other_spellings,
@@ -511,18 +596,31 @@ def _fetch_contact_properties(
     if "contacts" not in context.steps or not any(page.data for page in client.pages("/contact-properties")):
         yield ImportPage(processed=0, save=lambda: SavedPage(imported=0))
         return
-    for page in client.pages("/contacts", _after(checkpoint)):
-        listed = [contact for contact in page.data if contact.get("id")]
+    # Saving looks up each contact's person, which can take longer than reading the next page, so the reads go on
+    # meanwhile and the next save takes every page read since.
+    for batch in read_ahead(
+        client, client.pages("/contacts", _after(checkpoint)), partial(_read_page_properties, client)
+    ):
         contacts = ContactCollector()
-        for contact, properties in zip(listed, client.each(partial(_read_properties, client), listed)):
-            if properties:
-                contacts.add(contact.get("email"), {name: _property_value(value) for name, value in properties.items()})
+        for _, page_properties in batch:
+            for email, properties in page_properties:
+                contacts.add(email, properties)
         rows = tuple(row for row in contacts.everyone if len(row) > 1)
+        read = sum(len(page.data) for page, _ in batch)
         yield ImportPage(
-            processed=len(page.data),
-            save=partial(save_contact_properties, context, _everyone(rows), len(page.data)),
-            checkpoint=_next_checkpoint(page.next_after),
+            processed=read,
+            save=partial(save_contact_properties, context, _everyone(rows), read),
+            checkpoint=_next_checkpoint(batch[-1][0].next_after),
         )
+
+
+def _read_page_properties(client: ResendClient, page: ResendPage) -> list[tuple[Any, dict[str, Any]]]:
+    listed = [contact for contact in page.data if contact.get("id")]
+    return [
+        (contact.get("email"), {name: _property_value(value) for name, value in properties.items()})
+        for contact, properties in zip(listed, client.each(partial(_read_properties, client), listed))
+        if properties
+    ]
 
 
 def _read_properties(client: ResendClient, contact: dict[str, Any]) -> dict[str, Any] | None:
@@ -646,13 +744,16 @@ def _save_topic_opt_outs(
         for category in map(_to_category, topics)
         if category
     }
-    ids_by_key = import_categories(context.team_id, categories.values(), context.created_by_id).ids_by_key
+    result = import_categories(context.team_id, categories.values(), context.created_by_id, context.category_matches)
+    ids_by_key = result.ids_by_key
     opt_outs = {
         email: [ids_by_key[key] for topic in topics if (key := _topic_key(str(topic.get("id")))) in ids_by_key]
         for email, topics in topics_by_email.items()
     }
     changed = import_opt_outs(context.team_id, opt_outs, context.created_by_id)
-    return SavedPage(imported=changed, counts={"opted_out": changed, "contacts": contacts})
+    return SavedPage(
+        imported=changed, counts={"opted_out": changed, "contacts": contacts}, category_matches=result.matches
+    )
 
 
 def _fetch_templates(
@@ -663,6 +764,9 @@ def _fetch_templates(
         templates = [
             client.get(f"/templates/{_path_part(template['id'])}") for template in page.data if template.get("id")
         ]
+        if context.images.enabled:
+            taken = taken_template_keys(context.team_id, [_template_key(template) for template in templates])
+            context.images.copy(_html(template) for template in templates if _template_key(template) not in taken)
         yield ImportPage(
             processed=len(page.data),
             save=partial(_save_templates, context, templates),
@@ -677,14 +781,23 @@ def _template_key(template: dict[str, Any]) -> str:
     return f"resend-{template.get('id')}"[:256]
 
 
+def _html(template: dict[str, Any]) -> str:
+    return str(template.get("html") or "")
+
+
+def _converted(template: dict[str, Any], images: TemplateImages) -> ConvertedTemplate:
+    converted = convert_template(template)
+    placed = images.place(converted.html)
+    return replace(converted, html=placed.html, notes=(*converted.notes, *placed.notes))
+
+
 def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> SavedPage:
     senders = _senders(context.team_id)
-    # A deleted template counts too: importing again must not bring back one someone deleted.
     keys = [_template_key(t) for t in templates]
+    code_keys = code_email_keys(context.team_id, keys)
     template_keys = set(
         MessageTemplate.objects.filter(team_id=context.team_id, key__in=keys).values_list("key", flat=True)
     )
-    code_keys = code_email_keys(context.team_id, keys)
     taken = template_keys | code_keys
     items: list[ImportItem] = []
     counts: Counter[str] = Counter()
@@ -706,7 +819,7 @@ def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> 
             )
             continue
         taken.add(key)
-        converted = convert_template(template)
+        converted = _converted(template, context.images)
         content = _email_content(template, converted, senders)
         email = content.email
         notes = (*converted.notes, *converted.send_notes, *content.subject_notes, *content.sender_notes)
@@ -817,6 +930,17 @@ def _fetch_automations(
         for segment_id in segment_ids:
             if segment_id not in segments:
                 segments[segment_id] = _read_segment_name(client, segment_id)
+        if context.images.enabled:
+            imported = imported_resend_automation_ids(
+                context.team_id, [str(automation.get("id")) for automation in automations]
+            )
+            new_references = {
+                reference
+                for automation in automations
+                if str(automation.get("id")) not in imported
+                for reference in _template_references(automation)
+            }
+            context.images.copy(_html(template) for reference in new_references if (template := templates[reference]))
         yield ImportPage(
             processed=len(page.data),
             save=partial(
@@ -885,7 +1009,8 @@ def _save_automations(
 ) -> SavedPage:
     senders = _senders(context.team_id)
     emails = {
-        reference: _imported_email(template, senders) if template else None for reference, template in templates.items()
+        reference: _imported_email(template, senders, context.images) if template else None
+        for reference, template in templates.items()
     }
     items: list[ImportItem] = []
     counts: Counter[str] = Counter()
@@ -913,8 +1038,10 @@ def _save_automations(
     return SavedPage(imported=counts["created"], counts=dict(counts), items=tuple(items))
 
 
-def _imported_email(template: dict[str, Any], senders: Mapping[str, IntegrationRecord]) -> ImportedEmail:
-    converted = convert_template(template)
+def _imported_email(
+    template: dict[str, Any], senders: Mapping[str, IntegrationRecord], images: TemplateImages | None = None
+) -> ImportedEmail:
+    converted = _converted(template, images or TemplateImages())
     content = _email_content(template, converted, senders, target="step")
     return ImportedEmail(
         subject=converted.subject,
@@ -974,26 +1101,27 @@ def _step_email(config: dict[str, Any], senders: Mapping[str, IntegrationRecord]
 
 
 def _fetch_domains(
-    client: ResendClient, context: ImportContext, checkpoint: StepCheckpoint | None
+    client: ResendClient,
+    context: ImportContext,
+    checkpoint: StepCheckpoint | None,
+    save: Callable[[ImportContext, list[dict[str, Any]]], SavedPage],
 ) -> Iterator[ImportPage]:
     for page in client.pages("/domains", _after(checkpoint)):
         details = [client.get(f"/domains/{_path_part(domain['id'])}") for domain in page.data if domain.get("id")]
         yield ImportPage(
             processed=len(page.data),
-            save=partial(_save_domains, context, details),
+            save=partial(save, context, details),
             checkpoint=_next_checkpoint(page.next_after),
         )
 
 
 def _save_domains(context: ImportContext, domains: list[dict[str, Any]]) -> SavedPage:
-    senders_by_domain: dict[str, list[IntegrationRecord]] = {}
-    for sender in IntegrationManager.email.credentials.list(context.team_id):
-        senders_by_domain.setdefault(str(sender.config.get("domain", "")).lower(), []).append(sender)
+    by_domain = senders_by_domain(context.team_id)
     items: list[ImportItem] = []
     counts: Counter[str] = Counter()
     for domain in domains:
         name = str(domain.get("name") or "")
-        senders = senders_by_domain.get(name.lower(), [])
+        senders = by_domain.get(name.lower(), [])
         ready = any(sender.config.get("verified") for sender in senders)
         notes: list[str] = []
         if not ready:
@@ -1012,11 +1140,30 @@ def _save_domains(context: ImportContext, domains: list[dict[str, Any]]) -> Save
             ImportItem(
                 label=name,
                 status="listed",
-                url=f"/workflows/channels/email/{senders[0].id}" if senders else "/workflows/channels",
+                url=sender_url(senders),
                 notes=tuple(notes),
             )
         )
     return SavedPage(imported=0, counts=dict(counts), items=tuple(items))
+
+
+def _save_domain_setup(context: ImportContext, domains: list[dict[str, Any]]) -> SavedPage:
+    return save_domain_setup(
+        context,
+        [
+            ProviderDomain(
+                name=str(domain.get("name") or ""),
+                verified=domain.get("status") == "verified",
+                record_labels=frozenset(
+                    str(record.get("name", "")).split(".")[0].lower()
+                    for record in domain.get("records") or []
+                    if isinstance(record, dict)
+                ),
+            )
+            for domain in domains
+        ],
+        "Resend",
+    )
 
 
 def _uses_mail_from_label(domain: dict[str, Any], label: str) -> bool:

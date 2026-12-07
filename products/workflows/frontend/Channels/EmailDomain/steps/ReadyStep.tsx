@@ -3,10 +3,14 @@ import { useValues } from 'kea'
 import { IconCheck, IconInfo, IconWarning } from '@posthog/icons'
 import { LemonCollapse, Link } from '@posthog/lemon-ui'
 
+import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { urls } from 'scenes/urls'
+
+import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { DnsRecordRows } from '../components/DnsRecordRows'
 import { NextWorkflowCard } from '../components/NextWorkflowCard'
+import { PreviousProviderCard } from '../components/PreviousProviderCard'
 import { SenderCard } from '../components/SenderCard'
 import { SendFromCodeNextCard } from '../components/SendFromCodeNextCard'
 import { StepHeading } from '../components/StepHeading'
@@ -27,11 +31,17 @@ const NEXT_STEP: Record<EmailDomainSetupOrigin, () => JSX.Element> = {
     transactional: SendFromCodeNextCard,
 }
 
-export function ReadyStep(): JSX.Element {
-    const { domain } = useValues(emailDomainSenderLogic)
+export function ReadyStep({
+    nextStep,
+    offersImport = false,
+}: {
+    nextStep?: JSX.Element
+    offersImport?: boolean
+}): JSX.Element {
+    const { domain, integrationId } = useValues(emailDomainSenderLogic)
     const { origin } = useValues(emailDomainLogic)
     const NextStep = NEXT_STEP[origin]
-    const { records, foundCount, allRecordsFound } = useValues(emailDomainStatusLogic)
+    const { records, expectedRecords, foundCount, allRecordsFound } = useValues(emailDomainStatusLogic)
     const { hostName } = useValues(emailDomainAutoConfigureLogic)
     const host = hostName ?? 'your DNS host'
     return (
@@ -46,12 +56,21 @@ export function ReadyStep(): JSX.Element {
                     }
                     lead={
                         allRecordsFound
-                            ? `All ${records.length} settings are in place. Inboxes now know these emails really come from you.`
-                            : `The email provider verified this domain. ${foundCount} of ${records.length} settings are in place, so add the rest at ${host}.`
+                            ? `All ${expectedRecords.length} settings are in place. Inboxes now know these emails really come from you.`
+                            : `The email provider verified this domain. ${foundCount} of ${expectedRecords.length} settings are in place, so add the rest at ${host}.`
                     }
                 />
             </div>
             <SenderCard />
+            {integrationId !== null && (
+                <PreviousProviderCard
+                    integrationId={integrationId}
+                    offersImport={
+                        offersImport &&
+                        !getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor)
+                    }
+                />
+            )}
             <LemonCollapse
                 defaultActiveKey={allRecordsFound ? undefined : 'records'}
                 panels={[
@@ -66,15 +85,15 @@ export function ReadyStep(): JSX.Element {
                                 )}
                                 <span>
                                     {allRecordsFound
-                                        ? `${records.length} settings in place at ${host}`
-                                        : `${foundCount} of ${records.length} settings in place at ${host}`}
+                                        ? `${expectedRecords.length} settings in place at ${host}`
+                                        : `${foundCount} of ${expectedRecords.length} settings in place at ${host}`}
                                 </span>
                             </span>
                         ),
                         content: (
                             <DnsRecordRows
                                 records={records}
-                                missing={records.filter((record) => record.status === 'pending')}
+                                missing={expectedRecords.filter((record) => record.status === 'pending')}
                                 showStatus
                             />
                         ),
@@ -119,7 +138,7 @@ export function ReadyStep(): JSX.Element {
                     },
                 ]}
             />
-            <NextStep />
+            {nextStep ?? <NextStep />}
         </div>
     )
 }

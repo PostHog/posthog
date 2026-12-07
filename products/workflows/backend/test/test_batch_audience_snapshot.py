@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from unittest.mock import patch
 
 from django.db import DatabaseError
@@ -10,9 +12,11 @@ from posthog.errors import ClickHouseAtCapacity, ClickHouseQueryTimeOut
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded
 from posthog.models.user import User
 
+from products.cohorts.backend.models.cohort import Cohort
 from products.workflows.backend.facade.enums import HogFlowBatchJobAudienceStatus, HogFlowBatchJobState
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob, HogFlowBatchJobAudienceMember
+from products.workflows.backend.services import batch_audience
 from products.workflows.backend.services.batch_audience_snapshot import (
     get_audience_snapshot_page,
     request_audience_snapshot,
@@ -20,6 +24,9 @@ from products.workflows.backend.services.batch_audience_snapshot import (
 )
 from products.workflows.backend.services.batch_jobs import set_batch_job_status
 from products.workflows.backend.tasks.batch_jobs import resolve_batch_job_audience_snapshot
+
+_ON = datetime(2026, 1, 1, tzinfo=UTC)
+_NOT_FREE = {"key": "plan", "type": "person", "value": ["free"], "operator": "exact", "negation": True}
 
 PERSON_IDS = [f"0197000{i}-0000-0000-0000-000000000000" for i in range(1, 8)]
 
@@ -72,6 +79,39 @@ class TestBatchAudienceSnapshot(TestCase):
         assert again.status == HogFlowBatchJobAudienceStatus.RESOLVING
         mock_task.assert_called_once_with(self.team.pk, str(job.id), "email", 5)
 
+    @parameterized.expand(
+        [
+            ("ready", True, ["$host"]),
+            ("still_resolving", False, []),
+        ]
+    )
+    def test_a_ready_audience_names_the_test_account_filters_it_left_out(self, _dispatch, _name, resolved, expected):
+        self.team.test_account_filters = [
+            {"key": "$host", "type": "event", "value": "localhost", "operator": "is_not"},
+            {"key": "email", "type": "person", "value": "@internal.example.com", "operator": "not_icontains"},
+        ]
+        self.team.save()
+        job = self._job(
+            audience_status=HogFlowBatchJobAudienceStatus.RESOLVING,
+            filters={"properties": [], "filter_test_accounts": True},
+        )
+        if resolved:
+            with patch(QUERY, return_value=PERSON_IDS):
+                resolve_audience_snapshot(
+                    team_id=self.team.pk, batch_job_id=str(job.id), dedupe_key=None, max_audience_size=100
+                )
+        # The audience above already left `$host` out, so a later settings change can't change what the run reports.
+        self.team.test_account_filters = [
+            {"key": "$browser", "type": "event", "value": "Chrome", "operator": "is_not"},
+        ]
+        self.team.save()
+
+        snapshot = request_audience_snapshot(
+            team_id=self.team.pk, batch_job_id=str(job.id), dedupe_key=None, max_audience_size=5
+        )
+
+        assert snapshot.skipped_test_account_filters == expected
+
     def test_resolve_stores_the_audience_and_marks_it_ready(self, _dispatch):
         job = self._job(audience_status=HogFlowBatchJobAudienceStatus.RESOLVING)
 
@@ -89,6 +129,8 @@ class TestBatchAudienceSnapshot(TestCase):
         assert mock_query.call_args.kwargs["limit"] == 101
         # The whole audience runs under the long cap, not the interactive one.
         assert mock_query.call_args.kwargs["settings"].max_execution_time == 1200
+        # A query that runs out of time must raise. A cut-short result would store a partial audience as ready.
+        assert getattr(mock_query.call_args.kwargs["settings"], "timeout_overflow_mode", None) == "throw"
 
     @parameterized.expand(
         [
@@ -128,6 +170,45 @@ class TestBatchAudienceSnapshot(TestCase):
         job.refresh_from_db()
         assert job.audience_status == HogFlowBatchJobAudienceStatus.FAILED
         assert "Feature flags can't be used" in (job.audience_error or "")
+
+    @parameterized.expand(
+        [
+            ("never_calculated", {"last_calculation": None}, None),
+            # A concurrent change can only be timed from inside the expansion, so the stub injects it there.
+            ("first_calculation_finishes_meanwhile", {"last_calculation": None}, {"last_calculation": _ON}),
+            ("static_cohort_turns_dynamic_meanwhile", {"is_static": True}, {"is_static": False}),
+        ]
+    )
+    def test_resolve_fails_a_run_whose_cohort_has_not_calculated_and_stores_no_audience(
+        self, _dispatch, _name, cohort_state, state_during_expansion
+    ):
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Plans",
+            filters={"properties": {"type": "OR", "values": [{"type": "AND", "values": [_NOT_FREE]}]}},
+            **cohort_state,
+        )
+        job = self._job(
+            audience_status=HogFlowBatchJobAudienceStatus.RESOLVING,
+            filters={"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]},
+        )
+        expand = batch_audience.replace_proxy_properties
+
+        def expand_then_change(team, audience_filters):
+            expanded = expand(team, audience_filters)
+            if state_during_expansion:
+                Cohort.objects.filter(pk=cohort.pk).update(**state_during_expansion)
+            return expanded
+
+        with patch.object(batch_audience, "replace_proxy_properties", side_effect=expand_then_change):
+            resolve_audience_snapshot(
+                team_id=self.team.pk, batch_job_id=str(job.id), dedupe_key=None, max_audience_size=100
+            )
+
+        job.refresh_from_db()
+        assert job.audience_status == HogFlowBatchJobAudienceStatus.FAILED
+        assert "Can't send to this audience until every cohort in it has calculated" in (job.audience_error or "")
+        assert self._members(job) == []
 
     def test_request_releases_the_claim_when_the_task_cannot_be_queued(self, _dispatch):
         job = self._job()

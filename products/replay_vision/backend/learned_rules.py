@@ -19,7 +19,6 @@ from django.utils import timezone
 
 import structlog
 import posthoganalytics
-from google.genai.types import GenerateContentConfig
 from pydantic import BaseModel, Field
 
 from posthog.dataclasses import frozen
@@ -27,8 +26,16 @@ from posthog.event_usage import groups
 from posthog.models.team import Team
 from posthog.models.team.extensions import get_or_create_team_extension
 
+from products.replay_vision.backend.core.prompt_text import sanitize_prompt_text
+from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
-from products.replay_vision.backend.gemini_client import gemini_text_models
+from products.replay_vision.backend.gemini_client import (
+    REASONING_TEXT_MODEL,
+    StructuredOutputError,
+    gemini_text_models,
+    json_output_config,
+    parse_json_output,
+)
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerOrigin
@@ -39,14 +46,13 @@ from products.replay_vision.backend.models.replay_vision_learned_ruleset import 
 from products.replay_vision.backend.models.team_replay_vision_config import TeamReplayVisionConfig
 from products.replay_vision.backend.observation_formatting import describe_output, explanation_text, read_output
 from products.replay_vision.backend.scanner_access import snapshot_experiment_scope_q
-from products.replay_vision.backend.temporal.team_context import sanitize_prompt_text
 
 from ee.hogai.utils.untrusted import neutralize_markup
 
 logger = structlog.get_logger(__name__)
 
 # Distilling weighs conflicting evidence across scanners, so it gets the reasoning model; it runs rarely.
-_RULES_MODEL = "gemini-3.8-flash"
+_RULES_MODEL = REASONING_TEXT_MODEL
 _MODEL_CALL_TIMEOUT_MS = 120_000
 
 MAX_PROJECT_RULES = 12
@@ -733,7 +739,7 @@ def _build_user_content(
 ) -> str:
     sections: list[str] = []
     for key, scanner in scanner_keys.items():
-        question = str((scanner.scanner_config or {}).get("prompt") or "")[:_SCANNER_PROMPT_CHARS]
+        question = parse_scanner_config(scanner.scanner_type, scanner.scanner_config).prompt[:_SCANNER_PROMPT_CHARS]
         new = [
             _describe(r, scanner.scanner_version) for r in new_ratings if r.label.observation.scanner_id == scanner.id
         ]
@@ -757,11 +763,7 @@ def _generate(*, user_content: str, team_id: int, trace_id: str) -> _LlmRules:
         models = gemini_text_models(timeout_ms=_MODEL_CALL_TIMEOUT_MS)
     except Exception as e:
         raise LearnedRulesError("model client unavailable") from e
-    config = GenerateContentConfig(
-        system_instruction=_SYSTEM_PROMPT,
-        response_mime_type="application/json",
-        response_json_schema=_LlmRules.model_json_schema(),
-    )
+    config = json_output_config(_LlmRules, system_instruction=_SYSTEM_PROMPT)
     try:
         response = models.generate_content(
             model=_RULES_MODEL,
@@ -774,9 +776,8 @@ def _generate(*, user_content: str, team_id: int, trace_id: str) -> _LlmRules:
     except Exception as e:
         logger.exception("replay_vision.learned_rules.generate_failed", team_id=team_id)
         raise LearnedRulesError("model call failed") from e
-    if not response.text:
-        raise LearnedRulesError("empty response")
     try:
-        return _LlmRules.model_validate_json(response.text)
-    except Exception as e:
-        raise LearnedRulesError("invalid response") from e
+        return parse_json_output(response, _LlmRules)
+    except StructuredOutputError as e:
+        logger.warning("replay_vision.learned_rules.unusable_output", team_id=team_id, reason=e.reason)
+        raise LearnedRulesError(e.reason) from e

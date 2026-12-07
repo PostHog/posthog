@@ -297,9 +297,8 @@ function InsightMetaBody({
         ) : null
 
     const showDashboardAlertsMenuItem = isUsedAsDashboardTile && !!dashboardId && !!insight.id && canViewInsight
-    const alertSupportOptions = { metricsAlertsEnabled: !!featureFlags[FEATURE_FLAGS.METRICS] }
-    const canCreateAlertForInsight = areAlertsSupportedForInsight(query, alertSupportOptions)
-    const canCreateAnomalyAlertForInsight = areAnomalyAlertsSupportedForInsight(query, alertSupportOptions)
+    const canCreateAlertForInsight = areAlertsSupportedForInsight(query)
+    const canCreateAnomalyAlertForInsight = areAnomalyAlertsSupportedForInsight(query)
 
     const showCopyTableData = isInsightVizNode(query) && isTrendsQuery(query.source)
     const copyTableAdapter = useMemo(() => getInsightExportAdapter(insightDataRaw, query), [insightDataRaw, query])
@@ -419,9 +418,8 @@ function InsightMetaBody({
         (nextRefreshFromNow
             ? `These results are already up to date. The next refresh is available ${nextRefreshFromNow}.`
             : undefined)
-    // The always-visible "⋯" menu keeps refresh reachable on touch/keyboard. Unlike the hover
-    // icon (which hides while this tile refreshes) the menu item stays but disables.
-    const refreshMenuDisabledReason = tileRefreshing ? 'Refreshing…' : refreshDisabledReason
+    // Shared by the hover icon and the always-visible "⋯" menu, which keeps refresh reachable on touch/keyboard.
+    const refreshControlDisabledReason = tileRefreshing ? 'Refreshing…' : refreshDisabledReason
 
     // A browser capture takes whatever is on screen, so a tile captured mid-load makes a valid PNG of an
     // empty card.
@@ -432,20 +430,21 @@ function InsightMetaBody({
           : undefined
 
     // Gate the hover icon on `showEditingControls` so it doesn't appear on public/export
-    // dashboards, matching the "⋯" menu (which is already gated there).
-    const showRefreshControl = refresh && showEditingControls && !tileRefreshing
+    // dashboards, matching the "⋯" menu (which is already gated there). It stays mounted (disabled)
+    // while the tile refreshes so the title doesn't widen and shrink back.
+    const showRefreshControl = refresh && showEditingControls
     const refreshControl = !showRefreshControl ? null : showQuillCard ? (
         <QuillCardMetaRefreshButton
             onRefresh={() => refresh()}
             lastRefresh={insight.last_refresh}
-            disabledReason={refreshDisabledReason}
+            disabledReason={refreshControlDisabledReason}
             dataAttr="insight-card-refresh"
         />
     ) : (
         <CardMetaRefreshButton
             onRefresh={() => refresh()}
             lastRefresh={insight.last_refresh}
-            disabledReason={refreshDisabledReason}
+            disabledReason={refreshControlDisabledReason}
             dataAttr="insight-card-refresh"
         />
     )
@@ -529,7 +528,12 @@ function InsightMetaBody({
                           ? urls.sqlEditor({ insightShortId: short_id, dashboard: dashboardId ?? undefined })
                           : urls.insightEdit(short_id, dashboardId)
                   ),
-                  overrideWarning: getOverrideWarningPropsForButton(insight.query, filtersOverride, variablesOverride),
+                  overrideWarning: getOverrideWarningPropsForButton(
+                      insight.query,
+                      filtersOverride,
+                      variablesOverride,
+                      tileFiltersOverride
+                  ),
               }
             : null,
         rename: canEditInsight && rename ? rename : null,
@@ -613,7 +617,7 @@ function InsightMetaBody({
             disabledReason: copyImageDisabledReason,
         },
         refresh: refresh
-            ? { onRefresh: refresh, disabledReason: refreshMenuDisabledReason, lastRefresh: insight.last_refresh }
+            ? { onRefresh: refresh, disabledReason: refreshControlDisabledReason, lastRefresh: insight.last_refresh }
             : null,
     }
     const menuTooltip = canEditInsight

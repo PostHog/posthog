@@ -1,14 +1,13 @@
 import { AI_LAB_SHADES, MAIN_LAB_SHADE } from 'lib/components/BrandMark/aiLabShades'
 
-import type { AEOPromptEngineCheckApi, ContentAutopilotOpportunityApi } from '../generated/api.schemas'
-import { EXAMPLE_OPPORTUNITIES, EXAMPLE_PROMPTS } from './contentAutopilotStoryFixtures'
-import { draftableOpportunity, engineColor, engineMark, promptSearches } from './utils'
+import type { AEOPromptEngineCheckApi } from '../generated/api.schemas'
+import { EXAMPLE_PROMPTS } from './contentAutopilotStoryFixtures'
+import { engineColor, engineMark, promptSearches, settingsEngines } from './utils'
 
 describe('utils', () => {
     describe('engine identity', () => {
         it.each([
             ['claude-web-search', 'Claude', AI_LAB_SHADES.Anthropic[MAIN_LAB_SHADE]],
-            ['claude-no-search', 'Claude', AI_LAB_SHADES.Anthropic[MAIN_LAB_SHADE - 1]],
             ['openai-web-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE]],
             ['openai-no-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE - 1]],
             ['gemini-google-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE]],
@@ -19,24 +18,14 @@ describe('utils', () => {
         })
     })
 
-    describe('draftableOpportunity', () => {
-        const opportunity: ContentAutopilotOpportunityApi = {
-            ...EXAMPLE_OPPORTUNITIES[0],
-            aeo_prompt_id: 'prompt-1',
-            title: 'Best session replay tool?',
-        }
-        const byPrompt = { 'prompt-1': opportunity }
-
+    describe('settingsEngines', () => {
         it.each([
-            ['the same text', 'Best session replay tool?', true],
-            ['the same text with other case and spacing', '  best   session replay TOOL? ', true],
-            ['edited text', 'Best open source session replay tool?', false],
-        ])('offers the opportunity for %s', (_name, text, expected) => {
-            expect(draftableOpportunity(byPrompt, { id: 'prompt-1', prompt: text })).toBe(expected ? opportunity : null)
-        })
-
-        it('offers nothing for a prompt without an opportunity', () => {
-            expect(draftableOpportunity(byPrompt, { id: 'prompt-2', prompt: 'Best session replay tool?' })).toBeNull()
+            ['an offered engine that is off', 'claude-web-search', false, true, true],
+            ['a retired engine that is off', 'exa-answer', false, true, false],
+            ['a retired engine the project runs', 'perplexity-web-search', true, true, true],
+            ['a retired engine this deployment cannot run', 'openai-no-search', true, false, false],
+        ])('lists %s: %s', (_name, engine, enabled, available, listed) => {
+            expect(settingsEngines([{ engine, enabled, available }]).length === 1).toBe(listed)
         })
     })
 

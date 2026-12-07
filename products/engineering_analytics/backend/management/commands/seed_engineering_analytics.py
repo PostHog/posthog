@@ -769,7 +769,7 @@ _SPAN_TEAMS: list[tuple[str, str, list[tuple[str, str, int, int]]]] = [
         ],
     ),
     (
-        "team-product-analytics",
+        "team-analytics",
         "posthog/hogql_queries/insights/trends/test",
         [
             ("TestTrendsQueryRunner", "test_interval_boundary_timezone", 3, 2),
@@ -816,7 +816,7 @@ _SPAN_TEAMS: list[tuple[str, str, list[tuple[str, str, int, int]]]] = [
         ],
     ),
     (
-        "team-web-analytics",
+        "team-analytics",
         "products/web_analytics/backend/test",
         [
             ("TestWebOverview", "test_preaggregated_table_parity", 2, 2),
@@ -911,9 +911,9 @@ _SPAN_TEAMS: list[tuple[str, str, list[tuple[str, str, int, int]]]] = [
     ),
     (
         "team-ai-gateway",
-        "services/llm-gateway/tests",
+        "posthog/llm",
         [
-            ("TestProviderFailover", "test_anthropic_fallback_order", 1, 0),
+            ("TestGatewayClient", "test_builder_requires_gateway_config", 1, 0),
         ],
     ),
     (
@@ -1212,12 +1212,12 @@ def _seed_ci_failure_logs(team: Team, jobs: list[dict[str, Any]]) -> int:
 
 
 def _warehouse_endpoint() -> str:
-    # ClickHouse runs in docker, so it reaches a localhost object-storage endpoint through the docker host.
+    # ClickHouse runs in docker-compose, and the host publishes object storage on loopback only.
     endpoint = settings.OBJECT_STORAGE_ENDPOINT.rstrip("/")
     parsed = urlparse(endpoint)
     if parsed.hostname not in {"localhost", "127.0.0.1"}:
         return endpoint
-    netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
+    netloc = f"objectstorage:{parsed.port}" if parsed.port else "objectstorage"
     return urlunparse(parsed._replace(netloc=netloc))
 
 
