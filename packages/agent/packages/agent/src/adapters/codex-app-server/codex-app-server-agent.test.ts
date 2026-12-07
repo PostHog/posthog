@@ -2780,6 +2780,22 @@ describe("CodexAppServerAgent", () => {
       turnStarts: 1,
       turnCompletes: ["cancelled"],
     },
+    {
+      scenario: "stops when the run is cancelled while the fork stalls",
+      fork: "stalls",
+      continuationRejected: false,
+      outcome: "cancelled",
+      turnStarts: 1,
+      turnCompletes: ["cancelled"],
+    },
+    {
+      scenario: "fails the turn when the rollout belongs to another thread",
+      fork: "foreign",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: ["refusal"],
+    },
   ])(
     "on a rejected replayed reasoning item, $scenario",
     async ({
@@ -2808,7 +2824,10 @@ describe("CodexAppServerAgent", () => {
       fs.writeFileSync(
         rolloutPath,
         `${[
-          entry("session_meta", { id: threadId, session_id: threadId }),
+          entry("session_meta", {
+            id: fork === "foreign" ? forkId : threadId,
+            session_id: threadId,
+          }),
           entry("compacted", {
             message: "",
             replacement_history: [
@@ -2851,6 +2870,8 @@ describe("CodexAppServerAgent", () => {
       );
       let forkedRollout = "";
       let turns = 0;
+      let forkRequests = 0;
+      let forkPath = "";
       let agent: CodexAppServerAgent | undefined;
       const stub = makeStubRpc({
         "thread/start": { thread: { id: threadId, path: rolloutPath } },
@@ -2859,11 +2880,14 @@ describe("CodexAppServerAgent", () => {
         }),
         "turn/start": () => ({ turn: { id: `turn_${++turns}` } }),
         "thread/fork": async (params: { path: string }) => {
+          forkRequests++;
+          forkPath = params.path;
           if (fork === "fails") throw new Error("fork failed");
           forkedRollout = fs.readFileSync(params.path, "utf8");
-          if (fork === "cancelled") {
+          if (fork === "cancelled" || fork === "stalls") {
             await agent?.cancel({ sessionId: threadId });
           }
+          if (fork === "stalls") return new Promise(() => {});
           return {
             thread: {
               id: forkId,
@@ -2908,6 +2932,10 @@ describe("CodexAppServerAgent", () => {
         await expect(done).resolves.toMatchObject({ stopReason: outcome });
       }
       expect(turns).toBe(turnStarts);
+      expect(forkRequests).toBe(fork === "foreign" ? 0 : 1);
+      if (fork === "succeeds" || fork === "fails") {
+        expect(fs.existsSync(forkPath)).toBe(fork === "succeeds");
+      }
       expect(
         extNotifications
           .filter((n) => n.method === "_posthog/turn_complete")
