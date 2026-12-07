@@ -84,7 +84,7 @@ def assign_semantics_batch(
         return {}
     assigned: dict[str, SemanticAssignment] = {}
     try:
-        # A caller's transaction already rolls back as a whole, so a savepoint here would only add round trips.
+        # Callers roll back as a whole, so a savepoint would only add round trips; never catch this inside an atomic.
         with transaction.atomic(savepoint=False):
             center, _ = (
                 ReplayScannerSemanticCenter.objects.for_team(team_id)

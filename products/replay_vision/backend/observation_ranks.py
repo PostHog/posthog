@@ -82,7 +82,8 @@ def record_ranks(team_id: int, anchor_version: int, ranks: Mapping[str, NewRank]
     vector and nothing takes that contribution back. Returns the observations it wrote a row for."""
     row_team_id = resolve_effective_team_id(team_id)
     written: set[uuid.UUID] = set()
-    for chunk in batched(ranks.items(), _WRITE_CHUNK, strict=False):
+    # Rows are written in id order, so two transactions inserting the same observations lock them in one order.
+    for chunk in batched(sorted(ranks.items()), _WRITE_CHUNK, strict=False):
         params: list[Any] = []
         for observation_id, rank in chunk:
             params += [observation_id, rank.contrast, CATEGORY_CODES[rank.category]]

@@ -260,6 +260,7 @@ class HighlightRankConsumer:
             if now + backoff > give_up_at:
                 # The backfill command can write a rank this gave up on.
                 self._first_failed_at.pop(request.observation_id, None)
+                await self._replace_connection()
                 return "failed"
             if now + backoff > batch_deadline:
                 return "deferred"

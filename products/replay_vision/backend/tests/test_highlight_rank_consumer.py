@@ -28,10 +28,15 @@ from products.replay_vision.backend.embeddings import (
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
 from products.replay_vision.backend.highlight_rank.rank_store import RankRequest
 from products.replay_vision.backend.highlight_rank_consumer import HighlightRankConsumer, parse_rank_request
+from products.replay_vision.backend.highlight_semantics import assign_semantics_batch
+from products.replay_vision.backend.models.replay_highlight_feed import ReplayHighlightFeedState
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_rank import RankCategory, ReplayObservationRank
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
-from products.replay_vision.backend.models.replay_scanner_semantics import ReplayScannerSemanticCenter
+from products.replay_vision.backend.models.replay_scanner_semantics import (
+    ReplayScannerFeedGroup,
+    ReplayScannerSemanticCenter,
+)
 from products.replay_vision.backend.tests.helpers import axis_anchors, set_rank, snapshot_for
 
 _HIGHLIGHT_RANK = "products.replay_vision.backend.highlight_rank"
@@ -261,6 +266,8 @@ class TestHighlightRankConsumer(BaseTest):
         grouped = ReplayObservationRank.objects.unscoped().filter(feed_group_id__isnull=False).count()
         assert grouped == len(observations)
         assert len(queries) <= 60
+        changes = ReplayHighlightFeedState.objects.unscoped().values_list("team_id", "changes")
+        assert sorted(changes) == sorted([(self.team.id, 1), (other_team.id, 1)])
 
     def test_a_poison_message_fails_alone_and_the_rest_of_its_team_still_ranks(self) -> None:
         scanner = self._scanner("busy")
@@ -277,6 +284,54 @@ class TestHighlightRankConsumer(BaseTest):
         assert kafka.store_offsets.call_count == len(observations)
         grouped = ReplayObservationRank.objects.for_team(self.team.id).filter(feed_group_id__isnull=False)
         assert set(grouped.values_list("observation_id", flat=True)) == {observations[0].id, observations[2].id}
+
+    def test_a_scanner_that_fails_inside_a_team_rolls_back_the_whole_team(self) -> None:
+        good_scanner, bad_scanner = self._scanner("good"), self._scanner("bad")
+        good = [self._observation(good_scanner, f"sess-{i}") for i in range(2)]
+        bad = self._observation(bad_scanner, "sess-bad")
+        feed_group_cache.clear()
+        real_assign = assign_semantics_batch
+
+        def assign(*, team_id: int, scanner_id: str, items: Any) -> Any:
+            assigned = real_assign(team_id=team_id, scanner_id=scanner_id, items=items)
+            if scanner_id == str(bad_scanner.id):
+                raise RuntimeError("theme table locked")
+            return assigned
+
+        with (
+            patch(f"{_CONSUMER}.assign_semantics_batch", side_effect=assign),
+            patch(f"{_CONSUMER}._ERROR_RETRY_WINDOW_S", 0),
+        ):
+            kafka = self._process(self._kafka_messages([*good, bad]))
+
+        assert kafka.store_offsets.call_count == 3
+        ranks = ReplayObservationRank.objects.for_team(self.team.id)
+        assert set(ranks.values_list("observation_id", flat=True)) == {o.id for o in good}
+        groups = ReplayScannerFeedGroup.objects.for_team(self.team.id).filter(scanner_id=good_scanner.id)
+        assert sum(groups.values_list("member_count", flat=True)) == len(good)
+
+    def test_a_deferral_in_one_team_rewinds_from_the_first_unhandled_message(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, project=self.team.project)
+        observations = [
+            self._observation(self._scanner("a"), "sess-a0"),
+            self._observation(self._scanner("b", other_team), "sess-b1"),
+            self._observation(self._scanner("a2"), "sess-a2"),
+        ]
+        messages = self._kafka_messages(observations)
+        kafka = MagicMock()
+
+        async def handle_team(requests: Any, _deadline: float) -> list[str]:
+            return ["ranked", "deferred"] if requests[0].team_id == self.team.id else ["ranked"]
+
+        with (
+            patch.object(HighlightRankConsumer, "_handle_team", side_effect=handle_team),
+            patch(f"{_CONSUMER}.close_old_connections"),
+        ):
+            async_to_sync(HighlightRankConsumer(MagicMock()).process_batch)(kafka, messages)
+
+        assert [c.kwargs["message"] for c in kafka.store_offsets.call_args_list] == [messages[0]]
+        (seek,) = kafka.seek.call_args_list
+        assert seek.args[0].offset == 1
 
     def test_a_deferred_failure_keeps_its_retry_window_in_the_next_batch(self) -> None:
         consumer = HighlightRankConsumer(MagicMock())
