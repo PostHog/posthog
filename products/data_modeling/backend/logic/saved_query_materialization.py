@@ -49,6 +49,8 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import Data
 from products.data_modeling.backend.models.node import Node, NodeType
 
 if TYPE_CHECKING:
+    from posthog.schema import HogQLQueryModifiers
+
     from posthog.hogql.database.database import Database
 
 logger = structlog.get_logger(__name__)
@@ -420,27 +422,45 @@ def _saved_query_references_field(sql: str | None, field_names: set[str]) -> boo
     return finder.matched
 
 
+@frozen
+class _ResolutionCache:
+    database: "Database"
+    modifiers: "HogQLQueryModifiers"
+
+
 def _saved_query_resolves_to_warehouse_tables(
     team_id: int,
     sql: str,
     target_table_names: set[str],
     join_field_names: set[str],
-    database_cache: list["Database"],
+    resolution_cache: list[_ResolutionCache],
 ) -> bool:
     from posthog.hogql import ast
     from posthog.hogql.context import HogQLContext
     from posthog.hogql.database.database import Database
+    from posthog.hogql.modifiers import create_default_modifiers_for_team
     from posthog.hogql.parser import parse_select
     from posthog.hogql.resolver import resolve_types
     from posthog.hogql.visitor import TraversingVisitor
 
+    from posthog.models import Team
     from posthog.models.property.util import S3TableVisitor
 
-    if not database_cache:
-        database_cache.append(Database.create_for(team_id, bypass_warehouse_access_control=True))
+    if not resolution_cache:
+        team = Team.objects.get(id=team_id)
+        modifiers = create_default_modifiers_for_team(team)
+        database = Database.create_for(team_id, modifiers=modifiers, bypass_warehouse_access_control=True)
+        resolution_cache.append(_ResolutionCache(database=database, modifiers=modifiers))
+
+    cached = resolution_cache[0]
 
     def _collect_s3_tables(expr: ast.SelectQuery | ast.SelectSetQuery) -> set[str]:
-        context = HogQLContext(team_id=team_id, enable_select_queries=True, database=database_cache[0])
+        context = HogQLContext(
+            team_id=team_id,
+            enable_select_queries=True,
+            database=cached.database,
+            modifiers=cached.modifiers,
+        )
         resolved = resolve_types(expr, context, dialect="clickhouse")
         visitor = S3TableVisitor(context)
         visitor.visit(resolved)
@@ -451,24 +471,24 @@ def _saved_query_resolves_to_warehouse_tables(
     except Exception:
         pass
 
-    # If a column was just deselected from the target table, resolving `e.<join>.<removed_col>` fails
-    # on the leaf column even though `e.<join>` still resolves to the linked S3Table. Retry with join
-    # chains truncated at the join field so deselection still invalidates dependent models.
+    # Deselecting or hiding a leaf column fails full resolution; truncating at the deepest join hop keeps chained links intact.
     folded_fields = {name.lower() for name in join_field_names}
 
     class _TruncateJoinChains(TraversingVisitor):
         def visit_field(self, node: ast.Field) -> None:
-            for index, part in enumerate(node.chain):
-                if isinstance(part, str) and part.lower() in folded_fields and index + 1 < len(node.chain):
-                    node.chain = node.chain[: index + 1]
-                    break
+            last_match: int | None = None
+            for index, part in enumerate(node.chain[:-1]):
+                if isinstance(part, str) and part.lower() in folded_fields:
+                    last_match = index
+            if last_match is not None:
+                node.chain = node.chain[: last_match + 1]
 
     try:
         truncated = parse_select(sql)
         _TruncateJoinChains().visit(truncated)
         return bool(_collect_s3_tables(truncated) & target_table_names)
     except Exception:
-        return False
+        return True
 
 
 def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) -> set[UUID]:
@@ -527,7 +547,7 @@ def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) 
             .select_related("table")
             .only("id", "name", "query", "table__name")
         )
-        database_cache: list[Database] = []
+        resolution_cache: list[_ResolutionCache] = []
         for saved_query in candidate_queries:
             query_dict = saved_query.query or {}
             sql = query_dict.get("query") if isinstance(query_dict, dict) else None
@@ -535,7 +555,7 @@ def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) 
                 sql
                 and _saved_query_references_field(sql, join_sources.field_names)
                 and _saved_query_resolves_to_warehouse_tables(
-                    team_id, sql, table_names, join_sources.field_names, database_cache
+                    team_id, sql, table_names, join_sources.field_names, resolution_cache
                 )
             ):
                 saved_query_ids.add(saved_query.id)

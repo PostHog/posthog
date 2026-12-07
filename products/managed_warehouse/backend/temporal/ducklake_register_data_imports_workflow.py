@@ -280,6 +280,7 @@ class DuckLakeRegisterDataImportsMetadata:
     # When True, drop file columns absent from `declared_columns` before publishing to Trino so deselected columns
     # carried by older incremental Parquet files are not exposed in Trino.
     enforce_declared_columns: bool = False
+    projection_revision: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -537,6 +538,7 @@ async def prepare_ducklake_data_imports_registration_activity(
             trino_canary=trino_canary,
             declared_columns=declared_columns(schema.table.columns),
             enforce_declared_columns=schema.enabled_columns is not None,
+            projection_revision=_schema_projection_revision(schema),
         )
 
 
@@ -575,6 +577,9 @@ async def _prepare_gigahog_registration(
         ducklake_schema_name=hoglake_schema(inputs.team_id),
         ducklake_table_name=table_name,
         engine=ENGINE_GIGAHOG,
+        declared_columns=declared_columns(schema.table.columns),
+        enforce_declared_columns=schema.enabled_columns is not None,
+        projection_revision=_schema_projection_revision(schema),
     )
 
 
@@ -828,6 +833,8 @@ def _copy_and_register_in_gigahog(
                     should_publish=lambda: _should_publish_prepared_generation(inputs),
                     before_commit=mark_commit_started,
                     client=client,
+                    declared_columns=metadata.declared_columns,
+                    enforce_declared_columns=metadata.enforce_declared_columns,
                 )
         except Exception as error:
             # No table references this execution's files before the commit or after Gigahog refuses it, and no other
@@ -1194,7 +1201,32 @@ def _register_completed_for_generation(*, team_id: int, schema_id: str, prepared
     )
 
 
+def _schema_projection_revision(schema: ExternalDataSchema) -> str:
+    from products.warehouse_sources.backend.facade.api import compute_schema_projection_revision
+
+    config = schema.sync_type_config if isinstance(schema.sync_type_config, dict) else {}
+    raw_generation = config.get("mask_rebuild_generation")
+    table_columns = schema.table.columns if schema.table is not None and isinstance(schema.table.columns, dict) else {}
+    return compute_schema_projection_revision(
+        enabled_columns=schema.enabled_columns if isinstance(schema.enabled_columns, list) else None,
+        table_column_names=list(table_columns.keys()),
+        mask_rebuild_generation=raw_generation if isinstance(raw_generation, int) else None,
+        mask_rebuild_pending=bool(config.get("mask_rebuild_pending")),
+    )
+
+
+def _projection_revision_matches(inputs: DuckLakeRegisterDataImportsActivityInputs) -> bool:
+    expected = inputs.metadata.projection_revision
+    if expected is None:
+        return True
+    from products.warehouse_sources.backend.facade.api import schema_projection_revision
+
+    return schema_projection_revision(inputs.team_id, inputs.metadata.source_schema_id) == expected
+
+
 def _should_publish_prepared_generation(inputs: DuckLakeRegisterDataImportsActivityInputs) -> bool:
+    if not _projection_revision_matches(inputs):
+        return False
     # A newer folder appearing mid-run is the common case for large generations.
     # Aborting after ducklake_add_data_files leaves the live table unchanged and
     # the next run can lose the same race. Publish this verified snapshot unless

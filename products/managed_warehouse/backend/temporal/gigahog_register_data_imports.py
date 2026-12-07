@@ -31,7 +31,10 @@ from posthog.dataclasses import frozen
 
 from products.data_warehouse.backend.facade.api import boto_proxy_config_kwargs
 from products.managed_warehouse.backend.backfill_trino import SHARED_TABLES, hoglake_schema
-from products.managed_warehouse.backend.temporal.ducklake_register_data_imports_trino import ParquetFilesystem
+from products.managed_warehouse.backend.temporal.ducklake_register_data_imports_trino import (
+    DeclaredColumn,
+    ParquetFilesystem,
+)
 from products.managed_warehouse.backend.temporal.gigahog_client import (
     GigahogClient,
     GigahogColumn,
@@ -529,6 +532,8 @@ def register_prepared_files_in_gigahog(
     should_publish: Callable[[], bool],
     before_commit: Callable[[], None] | None = None,
     client: GigahogClient | None = None,
+    declared_columns: Sequence[DeclaredColumn] = (),
+    enforce_declared_columns: bool = False,
 ) -> GigahogRegistrationResult:
     """Replace Gigahog table `team_<id>.<table_name>` with the files under `landing_uri`.
 
@@ -558,6 +563,14 @@ def register_prepared_files_in_gigahog(
 
     prepared = _read_prepared_files(filesystem, sorted(landing_paths))
     columns = gigahog_columns([(file.path, file.schema) for file in prepared])
+    if enforce_declared_columns and declared_columns:
+        allowed = {column.name.lower() for column in declared_columns}
+        columns = tuple(column for column in columns if column.name.lower() in allowed)
+        if not columns:
+            raise ApplicationError(
+                f"None of the declared columns for Gigahog table {namespace}.{table_name} exist in the prepared files",
+                non_retryable=True,
+            )
     row_count = sum(file.num_rows for file in prepared)
 
     owned_client = client is None

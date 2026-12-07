@@ -18,6 +18,7 @@ import pyarrow.parquet as pq
 from temporalio.exceptions import ApplicationError
 
 from products.managed_warehouse.backend.temporal import gigahog_client as client_module
+from products.managed_warehouse.backend.temporal.ducklake_register_data_imports_trino import DeclaredColumn
 from products.managed_warehouse.backend.temporal.gigahog_client import GigahogClient, GigahogConfig
 from products.managed_warehouse.backend.temporal.gigahog_register_data_imports import (
     REPLACEMENT_MAX_FILES,
@@ -366,6 +367,8 @@ def _register(
     hive_partition_columns: tuple[str, ...] = (),
     should_publish: Callable[[], bool] = lambda: True,
     config: GigahogConfig = CONFIG,
+    declared_columns: tuple[DeclaredColumn, ...] = (),
+    enforce_declared_columns: bool = False,
 ):
     return register_prepared_files_in_gigahog(
         config=config,
@@ -379,7 +382,40 @@ def _register(
         filesystem=files,
         object_store=files,
         should_publish=should_publish,
+        declared_columns=declared_columns,
+        enforce_declared_columns=enforce_declared_columns,
     )
+
+
+def test_registration_enforces_declared_columns_over_historical_file_columns(gigahog, files) -> None:
+    historical = pa.table(
+        {
+            "id": pa.array(["1", "2"]),
+            "amount": pa.array([10, 20], pa.int64()),
+            "email": pa.array(["a@example.com", "b@example.com"]),
+        }
+    )
+    first_uri = _landing_uri("1000000000_aaaaaaaa")
+    first = _write_generation(files, first_uri, {"a.parquet": historical})
+    _register(files, first_uri, first)
+    assert [col["name"] for col in gigahog.tables[("team_42", TABLE)]["columns"]] == ["id", "amount", "email"]
+
+    second_uri = _landing_uri("2000000000_bbbbbbbb")
+    second = _write_generation(files, second_uri, {"a.parquet": historical})
+    result = _register(
+        files,
+        second_uri,
+        second,
+        attempt=uuid.uuid4().hex,
+        declared_columns=(
+            DeclaredColumn(name="id", clickhouse_type="String"),
+            DeclaredColumn(name="amount", clickhouse_type="Int64"),
+        ),
+        enforce_declared_columns=True,
+    )
+    assert result.published is True
+    assert result.replaced_through_write_path is True
+    assert [col["name"] for col in gigahog.tables[("team_42", TABLE)]["columns"]] == ["id", "amount"]
 
 
 def test_registration_creates_the_team_table_and_each_sync_replaces_all_its_files(gigahog, files) -> None:

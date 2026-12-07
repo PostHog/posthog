@@ -165,7 +165,9 @@ __all__ = [
     "build_file_upload_s3_key",
     "build_file_upload_s3_path",
     "build_file_upload_url_pattern",
+    "compute_schema_projection_revision",
     "hosted_upload_s3_path",
+    "schema_projection_revision",
 ]
 
 # GitHub multi-repo source helpers live in ``github_warehouse_repos`` and pull the source
@@ -1249,3 +1251,49 @@ def warehouse_table_ids_with_mask_rebuild_state(team_id: int) -> list[contracts.
                 )
             )
     return result
+
+
+def compute_schema_projection_revision(
+    *,
+    enabled_columns: Sequence[str] | None,
+    table_column_names: Collection[str],
+    mask_rebuild_generation: int | None,
+    mask_rebuild_pending: bool,
+) -> str:
+    """Stable digest of a schema's column projection and mask rebuild state."""
+    import json
+    import hashlib
+
+    folded_table_columns = sorted(name.lower() for name in table_column_names if isinstance(name, str))
+    folded_enabled = (
+        sorted(name.lower() for name in enabled_columns if isinstance(name, str))
+        if isinstance(enabled_columns, list | tuple)
+        else None
+    )
+    payload = {
+        "enabled_columns": folded_enabled,
+        "table_columns": folded_table_columns,
+        "mask_rebuild_generation": mask_rebuild_generation,
+        "mask_rebuild_pending": mask_rebuild_pending,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+
+
+def schema_projection_revision(team_id: int, schema_id: str | UUID) -> str | None:
+    """Current projection/mask revision digest for a schema, or None if missing."""
+    row = (
+        _ExternalDataSchema.objects.filter(team_id=team_id, id=schema_id)
+        .values_list("enabled_columns", "table__columns", "sync_type_config")
+        .first()
+    )
+    if row is None:
+        return None
+    enabled_columns, table_columns, sync_type_config = row
+    config = sync_type_config if isinstance(sync_type_config, dict) else {}
+    raw_generation = config.get("mask_rebuild_generation")
+    return compute_schema_projection_revision(
+        enabled_columns=enabled_columns if isinstance(enabled_columns, list) else None,
+        table_column_names=list(table_columns.keys()) if isinstance(table_columns, dict) else (),
+        mask_rebuild_generation=raw_generation if isinstance(raw_generation, int) else None,
+        mask_rebuild_pending=bool(config.get("mask_rebuild_pending")),
+    )

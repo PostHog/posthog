@@ -1976,6 +1976,53 @@ def test_trino_registration_skips_publish_for_a_stale_generation(monkeypatch, tm
     assert fake.statements_matching("publish_as") == []
 
 
+@pytest.mark.django_db
+def test_should_publish_rejects_in_flight_run_when_projection_revision_changes() -> None:
+    from posthog.models import Organization, Team
+
+    org = Organization.objects.create(name="proj-rev-org")
+    team = Team.objects.create(organization=org, name="proj-rev-team")
+    source = ExternalDataSource.objects.create(team=team, source_type="Stripe")
+    table = DataWarehouseTable.objects.create(
+        name="stripe_customer",
+        format="DeltaS3Wrapper",
+        team=team,
+        url_pattern="https://bucket.s3/customer/*",
+        queryable_folder="customer__query_1",
+        external_data_source=source,
+        columns={"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}},
+    )
+    schema = ExternalDataSchema.objects.create(
+        name="Customer",
+        team=team,
+        source=source,
+        table=table,
+        should_sync=True,
+        enabled_columns=None,
+    )
+    prepared_revision = registration_module._schema_projection_revision(schema)
+    base = _activity_inputs()
+    inputs = dataclasses.replace(
+        base,
+        team_id=team.pk,
+        metadata=dataclasses.replace(
+            base.metadata,
+            source_schema_id=str(schema.id),
+            prepared_queryable_folder="customer__query_1",
+            projection_revision=prepared_revision,
+        ),
+    )
+
+    assert registration_module._should_publish_prepared_generation(inputs) is True
+
+    schema.enabled_columns = ["id"]
+    schema.save(update_fields=["enabled_columns"])
+    table.columns = {"id": {"clickhouse": "String"}}
+    table.save(update_fields=["columns"])
+
+    assert registration_module._should_publish_prepared_generation(inputs) is False
+
+
 @pytest.mark.parametrize(
     "_name, tables_present, counts_as_published",
     [

@@ -6856,8 +6856,61 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert same_field_unrelated_model.table_id == same_field_unrelated_backing_table.id
         assert same_field_unrelated_backing_table.deleted is False
 
-        # Also verify deselection invalidates a warehouse-link dependent model even after the deselected
-        # column has been removed from source_table.columns, without touching the unrelated model.
+        orders_table = DataWarehouseTable.objects.create(
+            name="shop_orders",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/shop_orders/*",
+            columns={"id": {"clickhouse": "String"}, "customer_id": {"clickhouse": "String"}},
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="events",
+            source_table_key="distinct_id",
+            joining_table_name=orders_table.name,
+            joining_table_key="id",
+            field_name="order",
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name=orders_table.name,
+            source_table_key="customer_id",
+            joining_table_name="stripe.customer",
+            joining_table_key="id",
+            field_name="customer",
+        )
+        chained_backing_table = DataWarehouseTable.objects.create(
+            name="events_with_order_customer",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/chained/*",
+            columns={"email": {"clickhouse": "Nullable(String)"}},
+        )
+        chained_model = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="events_with_order_customer",
+            query={"kind": "HogQLQuery", "query": "SELECT e.order.customer.email FROM events AS e"},
+            external_tables=[],
+            is_materialized=True,
+            table=chained_backing_table,
+            last_run_at=timezone.now(),
+        )
+        unresolvable_backing_table = DataWarehouseTable.objects.create(
+            name="broken_customer_model",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/broken/*",
+            columns={"email": {"clickhouse": "Nullable(String)"}},
+        )
+        unresolvable_model = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="broken_customer_model",
+            query={"kind": "HogQLQuery", "query": "SELECT d.customer.email FROM missing_deleted_table AS d"},
+            external_tables=[],
+            is_materialized=True,
+            table=unresolvable_backing_table,
+            last_run_at=timezone.now(),
+        )
         linked_rebuilt_table = DataWarehouseTable.objects.create(
             name="events_with_customer_rebuilt",
             format="DeltaS3Wrapper",
@@ -6876,8 +6929,12 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             )
         assert deselect_response.status_code == 200, deselect_response.json()
         linked_model.refresh_from_db()
+        chained_model.refresh_from_db()
+        unresolvable_model.refresh_from_db()
         same_field_unrelated_model.refresh_from_db()
         assert linked_model.table_id is None
+        assert chained_model.table_id is None
+        assert unresolvable_model.table_id is None
         assert same_field_unrelated_model.table_id == same_field_unrelated_backing_table.id
 
     def test_trino_model_stays_blocked_until_masked_source_lands_in_trino(self) -> None:
