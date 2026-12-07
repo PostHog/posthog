@@ -24,7 +24,6 @@ from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.constants import (
     AGENT_EGRESS_ENROLLMENT_FEATURE_FLAG,
     AGENT_SERVER_SHADOW_FEATURE_FLAG,
-    BAKED_REPO_CLONE_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     CLAUDE_OWN_SUBSCRIPTION_CLOUD_FEATURE_FLAG,
     DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
@@ -72,7 +71,6 @@ from products.tasks.backend.temporal.process_task.activities.get_task_processing
     _ensure_subscription_allowed,
     _fetch_run_flags,
     _is_agent_shadow_enabled,
-    _is_baked_repo_clone_enabled,
     _is_benjamin_enabled,
     _is_burstable_sandbox_resources_enabled,
     _is_desktop_workspace_warm_enabled,
@@ -693,16 +691,10 @@ def test_a_run_drops_a_model_outside_its_gateway_products_pin(
     assert context.model == expected
 
 
-@pytest.mark.parametrize(
-    "flag_check,flag_key",
-    [
-        (_is_desktop_workspace_warm_enabled, DESKTOP_WORKSPACE_WARM_FEATURE_FLAG),
-        (_is_baked_repo_clone_enabled, BAKED_REPO_CLONE_FEATURE_FLAG),
-    ],
-)
 @pytest.mark.parametrize("flag_value,expected", [(True, True), (False, False), (None, False)])
-def test_organization_rollout_flags_follow_the_flag_value(flag_check, flag_key, flag_value, expected):
-    assert flag_check(flags=_flags({flag_key: flag_value}), run_id="run-id") is expected
+def test_desktop_workspace_warm_follows_the_flag_value(flag_value, expected):
+    flags = _flags({DESKTOP_WORKSPACE_WARM_FEATURE_FLAG: flag_value})
+    assert _is_desktop_workspace_warm_enabled(flags=flags, run_id="run-id") is expected
 
 
 def test_run_flags_keep_local_results_and_ask_remotely_only_for_the_rest():
@@ -736,7 +728,6 @@ def test_run_flags_keep_local_results_and_ask_remotely_only_for_the_rest():
     [
         (lambda flags: _is_agent_shadow_enabled(flags=flags), False),
         (lambda flags: _is_desktop_workspace_warm_enabled(flags=flags, run_id="run-id"), False),
-        (lambda flags: _is_baked_repo_clone_enabled(flags=flags, run_id="run-id"), False),
         (lambda flags: _is_rtk_enabled(flags=flags, run_id="run-id"), True),
         (
             lambda flags: _is_benjamin_enabled(
@@ -757,7 +748,6 @@ def test_run_flags_keep_local_results_and_ask_remotely_only_for_the_rest():
     ids=[
         "agent_shadow",
         "desktop_workspace_warm",
-        "baked_repo_clone",
         "rtk",
         "benjamin",
         "modal_vm_sandbox",
@@ -1516,10 +1506,10 @@ class TestGetTaskProcessingContextActivity:
         assert result.agent_egress_enrollment_enabled is enrollment
         assert result.agent_egress_maintain_for_run is (enrollment and configuration != "enrollment")
         assert result.agent_egress_git_reads is (configuration == "enrollment_git")
+        assert result.baked_repo_clone_enabled is (configuration != "enrollment_git")
         if configuration == "enrollment_git":
             task_run.refresh_from_db()
             assert task_run.state["agent_egress_git_reads"] is True
-            assert not result.baked_repo_clone_enabled
             assert not result.use_modal_resume_snapshots
             assert not result.sandbox_rotation_enabled
             assert not result.continue_as_new_enabled
