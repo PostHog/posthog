@@ -63,6 +63,7 @@ describe('frameShapes', () => {
         expect(calendar?.yLabels).toEqual(['Sun', 'Sat', 'Fri', 'Thu', 'Wed', 'Tue', 'Mon'])
         expect(calendar?.cells[0][9]).toBe(10)
         expect(calendar?.cells[6][23]).toBe(2)
+        expect(calendarFromFrames([times], 'sunday', 'America/Los_Angeles')?.cells[6][1]).toBe(6)
         expect(calendarFromFrames([total], 'sunday')).toBeNull()
     })
 

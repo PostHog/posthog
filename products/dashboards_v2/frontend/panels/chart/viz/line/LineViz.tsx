@@ -3,27 +3,10 @@ import { useMemo } from 'react'
 import { TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/quill-charts'
 
 import type { DataFrame } from '../../../../query/queryTypes'
+import { runningTotals } from '../../data/timeSeriesFrames'
 import { useTimeSeriesChart } from '../../data/useTimeSeriesChart'
 import { styledSeries } from '../../options/timeSeriesConfig'
 import type { LineOptions } from './lineSpec'
-
-function runningTotals(frames: DataFrame[]): DataFrame[] {
-    return frames.map((frame) => ({
-        ...frame,
-        fields: frame.fields.map((field) => {
-            if (field.type !== 'number') {
-                return field
-            }
-            let total = 0
-            return {
-                ...field,
-                values: field.values.map((value) =>
-                    typeof value === 'number' && Number.isFinite(value) ? (total += value) : value
-                ),
-            }
-        }),
-    }))
-}
 
 export function LineViz({ frames, options }: { frames: DataFrame[]; options: LineOptions }): JSX.Element {
     const shownFrames = useMemo(

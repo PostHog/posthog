@@ -8,6 +8,8 @@ import type {
     Series,
 } from '@posthog/quill-charts'
 
+import { dayjs } from 'lib/dayjs'
+
 import type { DataFrame } from '../../../query/queryTypes'
 import { fieldValues, seriesNames, timeKey, timeOf, timeSeriesFromFrames } from './timeSeriesFrames'
 
@@ -116,13 +118,14 @@ export function heatmapFromFrames(frames: DataFrame[]): { xLabels: string[]; yLa
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 /**
- * Values summed by day of the week and hour, from times or from `day` and `hour` number fields. A `day` is ClickHouse's
+ * Values summed by day of the week and hour, from times read in `timezone` or from `day` and `hour` number fields. A `day` is ClickHouse's
  * `toDayOfWeek`, 1 (Monday) to 7 (Sunday). Rows run from the last day of the week up, since the heatmap draws row 0 at
  * the bottom. Null when the frames have neither shape.
  */
 export function calendarFromFrames(
     frames: DataFrame[],
-    weekStart: 'sunday' | 'monday'
+    weekStart: 'sunday' | 'monday',
+    timezone = 'UTC'
 ): { xLabels: string[]; yLabels: string[]; cells: number[][] } | null {
     const byDay = WEEKDAYS.map(() => Array.from({ length: 24 }, () => 0))
     let found = false
@@ -143,8 +146,8 @@ export function calendarFromFrames(
             times.values.forEach((time, row) => {
                 const ms = timeOf(String(time))
                 if (Number.isFinite(ms)) {
-                    const date = new Date(ms)
-                    add(date.getUTCDay(), date.getUTCHours(), values.values[row])
+                    const local = dayjs(ms).tz(timezone)
+                    add(local.day(), local.hour(), values.values[row])
                 }
             })
         }
