@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { writeRolloutWithoutReasoning } from "./rollout-copy";
+import { openRollout, writeRolloutWithoutReasoning } from "./rollout-copy";
 
 const ANCESTOR_ID = "0190a000-0000-7000-8000-00000000000a";
 const PARENT_ID = "0190a000-0000-7000-8000-00000000000b";
@@ -138,5 +138,32 @@ describe("writeRolloutWithoutReasoning", () => {
         new AbortController().signal,
       ),
     ).rejects.toThrow("Rollout is not a regular file");
+  });
+
+  it.each([
+    ["opens a rollout inside the sessions folder", "day", true],
+    ["refuses a rollout reached through a symlinked folder", "linked", false],
+  ])("%s", async (_case, folder, opens) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
+    const sessions = path.join(dir, "sessions");
+    const outside = path.join(dir, "outside");
+    fs.mkdirSync(path.join(sessions, "day"), { recursive: true });
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(sessions, "linked"));
+    for (const target of [path.join(sessions, "day"), outside]) {
+      fs.writeFileSync(path.join(target, `rollout-${ANCESTOR_ID}.jsonl`), "");
+    }
+    const open = openRollout(
+      path.join(sessions, folder, `rollout-${ANCESTOR_ID}.jsonl`),
+      fs.realpathSync(sessions),
+    );
+
+    if (opens) {
+      await (await open).close();
+    } else {
+      await expect(open).rejects.toThrow(
+        "Inherited rollout is outside the sessions folder",
+      );
+    }
   });
 });

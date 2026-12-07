@@ -1,6 +1,6 @@
 import { constants, createWriteStream } from "node:fs";
-import { open } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { type FileHandle, open, realpath, stat } from "node:fs/promises";
+import { basename, dirname, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
   findCodexRollout,
@@ -39,14 +39,20 @@ export async function writeRolloutWithoutReasoning(
   };
   await pipeline(
     () =>
-      sanitizedRollout(source, sourceThreadId, threadId, undefined, context),
+      sanitizedRollout(
+        { file: source },
+        sourceThreadId,
+        threadId,
+        undefined,
+        context,
+      ),
     createWriteStream(target, { mode: 0o600, flags: "wx" }),
     { signal },
   );
 }
 
 async function* sanitizedRollout(
-  file: string,
+  rollout: { file: string; root?: string },
   ownerId: string,
   copyId: string | undefined,
   endByteOffset: number | undefined,
@@ -56,14 +62,7 @@ async function* sanitizedRollout(
     throw new Error("Rollout history is too deep to copy");
   }
   context.seen.add(ownerId);
-  const handle = await open(
-    file,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
-  if (!(await handle.stat()).isFile()) {
-    await handle.close();
-    throw new Error("Rollout is not a regular file");
-  }
+  const handle = await openRollout(rollout.file, rollout.root);
   const input = handle.createReadStream({
     signal: context.signal,
     start: 0,
@@ -96,6 +95,35 @@ async function* sanitizedRollout(
   if (!owned) throw new Error("Rollout does not belong to the thread");
 }
 
+export async function openRollout(
+  file: string,
+  root?: string,
+): Promise<FileHandle> {
+  const handle = await open(
+    file,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile()) throw new Error("Rollout is not a regular file");
+    if (root !== undefined) {
+      const real = await realpath(file);
+      const current = await stat(real);
+      if (
+        !real.startsWith(`${root}${sep}`) ||
+        current.dev !== opened.dev ||
+        current.ino !== opened.ino
+      ) {
+        throw new Error("Inherited rollout is outside the sessions folder");
+      }
+    }
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
 function sessionsRoot(file: string): string | undefined {
   for (let dir = dirname(file); dir !== dirname(dir); dir = dirname(dir)) {
     if (basename(dir) === "sessions") return dir;
@@ -123,17 +151,17 @@ function parseHistoryBase(base: unknown): { threadId: string; end: number } {
 async function findRollout(
   context: CopyContext,
   threadId: string,
-): Promise<string> {
+): Promise<{ file: string; root: string }> {
   if (!context.sessionsDir) {
     throw new Error("Rollout is outside a sessions folder");
   }
-  const rollout = await findCodexRollout(
+  const file = await findCodexRollout(
     context.sessionsDir,
     threadId,
     context.sessionScan,
   );
-  if (!rollout) throw new Error("Inherited rollout is missing");
-  return rollout;
+  if (!file) throw new Error("Inherited rollout is missing");
+  return { file, root: await realpath(context.sessionsDir) };
 }
 
 function standaloneSessionMeta(meta: RolloutEntry, copyId: string): string {
