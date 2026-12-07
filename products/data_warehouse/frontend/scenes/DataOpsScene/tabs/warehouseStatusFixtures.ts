@@ -33,6 +33,7 @@ export function trinoStatusFixture(overrides: Partial<WarehouseTrinoStatusApi> =
         connection: null,
         hoglake: false,
         shared_hoglake_access: false,
+        shared_hoglake_schema: null,
         ...overrides,
     }
 }

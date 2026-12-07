@@ -5,7 +5,6 @@ import { Provider } from 'kea'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { teamLogic } from 'scenes/teamLogic'
 
 import { initKeaTests } from '~/test/init'
 
@@ -54,6 +53,7 @@ describe('SettingsTab', () => {
                     ready_at: '2026-09-01T12:00:00Z',
                     hoglake: false,
                     shared_hoglake_access: false,
+                    shared_hoglake_schema: null,
                     connection: {
                         host: 'my-warehouse.dw.example.com',
                         port: 443,
@@ -123,6 +123,7 @@ describe('SettingsTab', () => {
                     connection: null,
                     trino: trinoStatusFixture({
                         shared_hoglake_access: shared,
+                        shared_hoglake_schema: shared ? 'team_1' : null,
                         connection: {
                             host: 'my-warehouse.dw.example.com',
                             port: 443,
@@ -137,7 +138,7 @@ describe('SettingsTab', () => {
             expect(await screen.findByText('Catalog')).toBeInTheDocument()
             const pageText = document.body.textContent ?? ''
             if (shown) {
-                expect(pageText).toContain(`This project's data is in schema team_${teamLogic.values.currentTeamId}.`)
+                expect(pageText).toContain("schema team_1 holds this project's events and warehouse source imports.")
             } else {
                 expect(pageText).not.toContain('can also read the hoglake catalog')
             }

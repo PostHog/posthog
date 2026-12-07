@@ -13,7 +13,6 @@ import { LemonInput } from 'lib/lemon-ui/LemonInput'
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel'
 import { LemonTag } from 'lib/lemon-ui/LemonTag'
 import { Spinner } from 'lib/lemon-ui/Spinner'
-import { teamLogic } from 'scenes/teamLogic'
 
 import type {
     WarehouseConnectionApi,
@@ -148,7 +147,6 @@ export function SettingsTab(): JSX.Element {
         minimumAccessLevel: OrganizationMembershipLevel.Admin,
     })
     const { dataOpsVariant } = useValues(dataWarehouseSceneLogic)
-    const { currentTeamId } = useValues(teamLogic)
     const isTrino = dataOpsVariant === 'trino'
 
     const hasWarehouse = warehouseStatus && warehouseStatus.state !== 'deleted'
@@ -365,11 +363,7 @@ export function SettingsTab(): JSX.Element {
                               <TrinoConnectionDetails
                                   connection={warehouseStatus.trino.connection}
                                   schemaName={teamSchemaName}
-                                  sharedHoglakeSchema={
-                                      warehouseStatus.trino.shared_hoglake_access && currentTeamId
-                                          ? `team_${currentTeamId}`
-                                          : null
-                                  }
+                                  sharedHoglakeSchema={warehouseStatus.trino.shared_hoglake_schema}
                               />
                           ) : (
                               <p className="text-muted text-xs mb-0">

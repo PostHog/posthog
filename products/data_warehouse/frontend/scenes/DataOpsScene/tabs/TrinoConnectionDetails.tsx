@@ -74,8 +74,8 @@ export function TrinoConnectionDetails({
             {sharedHoglakeSchema && (
                 <p className="text-muted text-xs mb-2">
                     A direct Trino connection with this login can also read the <code>hoglake</code> catalog, read-only.
-                    This project's data is in schema <code>{sharedHoglakeSchema}</code>. The SQL editor does not query
-                    that catalog.
+                    In it, schema <code>{sharedHoglakeSchema}</code> holds this project's events and warehouse source
+                    imports. The SQL editor does not query that catalog.
                 </p>
             )}
             <p className="text-muted text-xs mb-0">
