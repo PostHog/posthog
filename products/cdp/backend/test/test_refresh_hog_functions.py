@@ -1,5 +1,6 @@
 import json
 from io import StringIO
+from typing import Any
 
 from posthog.test.base import BaseTest
 from unittest.mock import ANY, patch
@@ -231,6 +232,30 @@ class TestRefreshHogFunctions(BaseTest):
         # The fixture's bytecode was stored without signatures. The refresh leaves none unsigned.
         assert unsigned_programs(fn) == 0
         assert "Functions with unsigned bytecode: 0" in out.getvalue()
+
+    @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
+    def test_saves_the_other_inputs_when_one_is_too_deep_to_sign(self, mock_reload):
+        deep: Any = "{event.uuid}"
+        for _ in range(600):
+            deep = [deep]
+        template = json.loads(json.dumps(generate_template_bytecode("{event.uuid}", set())))
+        fn = self._unstamped(
+            inputs={
+                "url": {"value": "{event.uuid}", "bytecode": template},
+                "deep": {"value": deep, "bytecode": ["_H", 1]},
+            },
+            inputs_schema=[{"key": "url", "type": "string"}, {"key": "deep", "type": "json"}],
+        )
+
+        out = StringIO()
+        call_command("refresh_hog_functions", hog_function_id=str(fn.id), stdout=out)
+
+        fn.refresh_from_db()
+        inputs = fn.inputs or {}
+        assert inputs["url"]["bytecode_contract"] == RUNTIME_CONTRACT
+        assert inputs["url"]["bytecode_sig"]
+        assert "bytecode_sig" not in inputs["deep"]
+        assert "Errors: 0" in out.getvalue(), out.getvalue()
 
     @patch("products.cdp.backend.models.hog_functions.hog_function.reload_hog_functions_on_workers")
     def test_keeps_every_secret_in_the_encrypted_store_and_out_of_the_plain_one(self, mock_reload):

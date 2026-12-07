@@ -49,6 +49,11 @@ def signing_is_configured() -> bool:
     return bool(_signing_keys())
 
 
+def current_signing_keys() -> list[str]:
+    """Only the key new signatures use. A signature that verifies with an older key still needs signing again."""
+    return _signing_keys()[:1]
+
+
 def _js_number(value: float) -> str:
     # Number::toString from ECMAScript, which JSON.stringify uses: the shortest digits that round-trip,
     # in plain notation for exponents from -7 to 20 and in exponent notation outside that range.
