@@ -1732,7 +1732,17 @@ class ActivityLoggingMiddleware:
             # django-structlog's RequestMiddleware wraps this one, so it logs request_finished after clear_all()
             # below. request_failed fires inside the view, so it calls the live resolver set above instead.
             credential = request_credential()
-            setattr(request, REQUEST_CREDENTIAL_RESOLVER_ATTR, lambda: credential)
+            if credential is not None and credential.type == "session" and credential.id is None:
+                # A login over another user's session flushes it, so the new session has no key yet.
+                # SessionMiddleware saves it with a key before django-structlog writes request_finished.
+                impersonated_by_id = credential.impersonated_by_id
+                setattr(
+                    request,
+                    REQUEST_CREDENTIAL_RESOLVER_ATTR,
+                    lambda: session_activity_credential(request, impersonated_by_id),
+                )
+            else:
+                setattr(request, REQUEST_CREDENTIAL_RESOLVER_ATTR, lambda: credential)
             # Clean up activity storage after request
             activity_storage.clear_all()
 

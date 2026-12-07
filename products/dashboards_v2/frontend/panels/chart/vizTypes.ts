@@ -32,6 +32,8 @@ export type VizSpec<Options = unknown> = {
     drawsPrevious?: boolean
     /** Whether it calls `onItemClick`, so its tile offers a choice of what a click does. */
     clickable?: boolean
+    /** Options the chart ignores while the others are as given, such as a legend on horizontal bars. Forms leave them out. */
+    unusedOptions?: (options: VizOptions) => string[]
 }
 
 /**

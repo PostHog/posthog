@@ -115,6 +115,7 @@ export function SurveyNoResponsesBanner({
                 <motion.div
                     className="absolute left-1/2 top-0 z-20 -translate-x-1/2 max-w-[220px] rounded-full border bg-surface-primary px-3 py-1 text-center text-xs text-secondary shadow-sm"
                     initial={{ opacity: 0, y: 4, scale: 0.96 }}
+                    // oxlint-disable-next-line react-doctor/prefer-motion-transform-property
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     transition={{
                         duration: 0.3,
