@@ -58,6 +58,12 @@
     }
 }
 
+/* Quill's action spans a description row too. Without a description that row is empty but keeps its gap, which
+   takes a line from a short text tile's body (see `markdownSize`). */
+.dash-ContentTile > .quill-card__header:not(:has([data-slot='card-description'])) > .quill-card__action {
+    grid-row: 1;
+}
+
 /* A header that appears animates in from its hidden look. Only a header turned back on gets this, not one on load. */
 .dash-ContentTile > .dash-ContentTile__header--entering {
     @starting-style {

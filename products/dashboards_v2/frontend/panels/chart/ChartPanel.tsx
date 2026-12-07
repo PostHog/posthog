@@ -24,7 +24,7 @@ import {
     withClickProperty,
 } from './chartClick'
 import { ChartClickMenu, type OpenChartClick } from './ChartClickMenu'
-import { type ChartConfig, chartTargets, hasNoOwnRange } from './chartSpec'
+import { type ChartConfig, chartRequests, chartTargets, hasNoOwnRange } from './chartSpec'
 import { type TargetFailure, combineTargetResults } from './data/targetResults'
 import { showFrames } from './shownFrames'
 import type { ChartStates, VizDefinition } from './vizTypes'
@@ -116,18 +116,7 @@ function ChartData({
         [viz.ignoredFilterTypes, viz.drawsPrevious]
     )
     const { time, filters, ownsTime, rejectedOverrides: ignoredOverrides } = usePanelFilters(panel.config, ignoredTypes)
-    const targets = chartTargets(panel.config)
-    // Filters are left out when empty, so a chart's cached result from before any filter existed still matches.
-    const results = useQueryFrames(
-        targets.map(({ query, legend, project = panel.config.project }) => ({
-            query,
-            time,
-            ...(project ? { project } : {}),
-            ...(legend ? { legend } : {}),
-            ...(filters.length > 0 ? { filters } : {}),
-        })),
-        runQuery
-    )
+    const results = useQueryFrames(chartRequests(panel.config, viz, time, filters), runQuery)
     // Rebuilt only when a result arrives, so the chart keeps its frames, and skips a redraw, on every other render.
     const result = useMemo(
         () => combineTargetResults(chartTargets(panel.config), results, !!panel.config.targets),
