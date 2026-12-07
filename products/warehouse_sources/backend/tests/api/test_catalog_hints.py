@@ -29,6 +29,7 @@ from products.warehouse_sources.backend.models.external_data_schema import Exter
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.presentation.views.external_data_source.catalog_hints import (
+    CATALOG_HINTS_FLAG,
     CatalogHintsSourceThrottle,
 )
 
@@ -97,13 +98,33 @@ def test_refusals(hint: DescriptionHint, refused: bool) -> None:
     assert (0 in refusals([hint], TABLES)) is refused
 
 
-def test_refusals_refuse_a_second_hint_for_the_same_column() -> None:
-    assert list(refusals([_hint(), _hint(description="2 is refunded.")], TABLES)) == [1]
+@pytest.mark.parametrize("second_name", ["public.orders", "orders"])
+def test_refusals_refuse_a_second_hint_for_the_same_column(second_name: str) -> None:
+    tables = {**TABLES, "orders": TABLES["public.orders"]}
+    hints = [_hint(), _hint(table_name=second_name, description="2 is refunded.")]
+
+    assert list(refusals(hints, tables)) == [1]
+
+
+def test_a_refusal_never_repeats_a_credential() -> None:
+    secret = FAKE_SECRETS[1]
+
+    reasons = refusals([_hint(column_name=secret), _hint(table_name=secret)], TABLES)
+
+    assert len(reasons) == 2
+    assert not any(secret in reason for reason in reasons.values())
+
+
+def _enable_catalog_hints(test: APIBaseTest) -> None:
+    flag = patch("posthoganalytics.feature_enabled", side_effect=lambda key, *args, **kwargs: key == CATALOG_HINTS_FLAG)
+    flag.start()
+    test.addCleanup(flag.stop)
 
 
 class TestCatalogHintsEndpoint(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
+        _enable_catalog_hints(self)
         self.source = ExternalDataSource.objects.create(
             team_id=self.team.pk,
             source_id=str(uuid.uuid4()),
@@ -232,6 +253,31 @@ class TestCatalogHintsEndpoint(APIBaseTest):
         assert result["status"] == status.HTTP_400_BAD_REQUEST
         assert self._stored() == []
 
+    def test_a_source_at_the_cap_can_still_replace_a_description(self) -> None:
+        hint = {"table_name": "public.orders", "column_name": "status", "description": "1 is paid."}
+        assert self._post([hint])["status"] == status.HTTP_200_OK
+
+        with patch("products.warehouse_sources.backend.logic.catalog_hints.MAX_HINTS_PER_SOURCE", 1):
+            result = self._post([{**hint, "description": "1 is paid, 2 is refunded."}])
+
+        assert result == {"status": status.HTTP_200_OK, "body": {"saved": 1}}
+
+    def test_the_descriptions_of_a_deleted_table_leave_room(self) -> None:
+        assert self._post([{"table_name": "customers", "description": "People who pay."}])["status"] == 200
+        ExternalDataSchema.objects.filter(name="customers").update(deleted=True)
+
+        with patch("products.warehouse_sources.backend.logic.catalog_hints.MAX_HINTS_PER_SOURCE", 1):
+            result = self._post([{"table_name": "public.orders", "description": "Orders."}])
+
+        assert result["status"] == status.HTTP_200_OK
+
+    def test_the_endpoint_is_off_without_the_flag(self) -> None:
+        with patch("posthoganalytics.feature_enabled", return_value=False):
+            result = self._post([{"table_name": "public.orders", "description": "Orders."}])
+
+        assert result["status"] == status.HTTP_404_NOT_FOUND
+        assert self._stored() == []
+
     def test_hints_saved_from_an_environment_are_read_through_its_project(self) -> None:
         environment = Team.objects.create(
             organization=self.organization, project=self.team.project, parent_team=self.team, name="Staging"
@@ -291,6 +337,7 @@ def test_throttle_buckets_ignore_id_spelling_and_belong_to_the_project() -> None
 class TestCatalogHintsTableAccess(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
+        _enable_catalog_hints(self)
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -333,6 +380,28 @@ class TestCatalogHintsTableAccess(APIBaseTest):
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
         assert not WarehouseCatalogHint.objects.for_team(self.team.pk).exists()
+
+    def test_a_name_in_another_schema_is_an_unknown_table_and_not_a_locked_one(self) -> None:
+        ExternalDataSchema.objects.filter(name="payroll").update(
+            sync_type_config={"schema_metadata": {"source_schema": "public", "source_table_name": "payroll"}}
+        )
+        member = User.objects.create_and_join(self.organization, "member@example.com", "testtest")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="warehouse_table",
+            resource_id=str(self.table.id),
+            access_level="viewer",
+            organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+        )
+        self.client.force_login(member)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.pk}/external_data_sources/{self.source.pk}/catalog_hints/",
+            {"descriptions": [{"table_name": "other.payroll", "description": "Net pay."}]},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
 
     def test_a_refused_member_does_not_use_up_the_source_limit(self) -> None:
         member = User.objects.create_and_join(self.organization, "member@example.com", "testtest")

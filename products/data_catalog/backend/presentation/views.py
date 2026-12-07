@@ -13,6 +13,7 @@ from django.contrib.postgres.search import SearchQuery, SearchRank
 from django.db.models import Q, QuerySet
 from django.db.models.expressions import CombinedExpression
 
+import posthoganalytics
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import mixins, status, viewsets
@@ -121,6 +122,8 @@ _USAGE_404 = OpenApiResponse(description="Usage is not enabled for this project,
 
 
 JOIN_CANDIDATES_SAVED_EVENT = "data catalog join candidates saved"
+# The MCP tools of the catalog hints step show behind this flag.
+CATALOG_HINTS_FLAG = "warehouse-catalog-hints"
 
 
 class JoinCandidatesSourceThrottle(SimpleRateThrottle):
@@ -813,6 +816,8 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         throttle_classes=[BurstRateThrottle, SustainedRateThrottle],
     )
     def join_candidates(self, request: ValidatedRequest, **kwargs) -> Response:
+        if not _catalog_hints_enabled(self.team, cast(User, request.user)):
+            raise NotFound()
         # AccessControlPermission checks only the data_catalog resource, and the candidates name warehouse tables. A
         # source without access answers like a missing one, so the call cannot probe its tables.
         subject = request_subject(request)
@@ -860,6 +865,21 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             request=request,
         )
         return Response(JoinCandidatesResponseSerializer({"saved": saved}).data)
+
+
+def _catalog_hints_enabled(team: Team, user: User) -> bool:
+    """Whether the flag of the catalog hints tools is on. Nothing checks the joins before the whole feature ships."""
+    organization_id = str(team.organization_id)
+    return bool(
+        posthoganalytics.feature_enabled(
+            CATALOG_HINTS_FLAG,
+            str(user.distinct_id),
+            groups={"organization": organization_id, "project": str(team.id)},
+            group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
+            only_evaluate_locally=False,
+            send_feature_flag_events=False,
+        )
+    )
 
 
 class CatalogAttentionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
