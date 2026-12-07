@@ -617,6 +617,31 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert properties["live_cached"] is is_cached
         assert self._jobs() == 0
 
+    def test_a_comparison_carries_the_threshold_the_check_parsed_not_the_saved_text(self) -> None:
+        alert = self._alert(detector=None)
+        assert alert.threshold is not None
+        alert.threshold.configuration = {"type": "absolute", "bounds": {"upper": f"{' ' * 1000}100"}}
+        alert.threshold.save()
+
+        with self._enrolled(), collecting_shadow_comparisons() as requested:
+            calculate_alert_trends(
+                alert,
+                TrendsQuery.model_validate(_trends_query("day")),
+                None,
+                alert_kind="threshold",
+                calculate=lambda: InsightResult(
+                    result=[{"days": ["2024-01-14"], "data": [1.0]}],
+                    last_refresh=None,
+                    cache_key=None,
+                    is_cached=False,
+                    timezone=None,
+                ),
+            )
+        [request] = [comparison.deferred(live_duration_ms=_LIVE_DURATION_MS) for comparison in requested]
+
+        assert request is not None and request.threshold is not None
+        assert request.threshold.configuration == {"type": "absolute", "bounds": {"lower": None, "upper": 100.0}}
+
     @parameterized.expand(
         [
             ("flag_off", {"return_value": False}, 0),

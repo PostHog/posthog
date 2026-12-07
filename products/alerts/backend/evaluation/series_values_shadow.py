@@ -11,7 +11,7 @@ import posthoganalytics
 from clickhouse_driver.errors import ServerException
 from temporalio.exceptions import CancelledError
 
-from posthog.schema import TrendsQuery
+from posthog.schema import AlertCondition, InsightThreshold, TrendsAlertConfig, TrendsQuery
 
 from posthog.hogql.constants import HogQLGlobalSettings
 
@@ -238,9 +238,9 @@ class ShadowComparisonRequest:
         if self.alert_kind != "threshold" or self.alert.threshold is None:
             return None
         return SeriesValuesShadowThreshold(
-            config=self.alert.config or {},
-            condition=self.alert.condition,
-            configuration=self.alert.threshold.configuration,
+            config=TrendsAlertConfig.model_validate(self.alert.config).model_dump(mode="json"),
+            condition=AlertCondition.model_validate(self.alert.condition).model_dump(mode="json"),
+            configuration=InsightThreshold.model_validate(self.alert.threshold.configuration).model_dump(mode="json"),
             evaluation_delay_intervals=self.alert.evaluation_delay_intervals,
         )
 
