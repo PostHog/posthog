@@ -389,9 +389,11 @@ export const VisionAlertsEventsListParams = () => zod.object({
 
 export const VisionAlertsEventsListQueryParams = () => zod.object({
     kind: zod
-        .enum(['check', 'disable', 'enable', 'reset', 'snooze', 'threshold_change', 'unsnooze'])
+        .enum(['check', 'reset', 'enable', 'disable', 'snooze', 'unsnooze', 'threshold_change'])
         .optional()
-        .describe('Narrow the history to one event kind.'),
+        .describe(
+            'Narrow the history to one event kind.\n\n\* `check` - Check\n\* `reset` - Reset\n\* `enable` - Enable\n\* `disable` - Disable\n\* `snooze` - Snooze\n\* `unsnooze` - Unsnooze\n\* `threshold_change` - Threshold change'
+        ),
     limit: zod.number().optional().describe('Number of results to return per page.'),
     offset: zod.number().optional().describe('The initial index from which to return the results.'),
 })
@@ -815,7 +817,7 @@ export const VisionObservationsSearchRetrieveQueryParams = () => zod.object({
         .describe('Comma-separated monitor verdicts to keep, e.g. `yes,inconclusive`.'),
 })
 
-export const EnvironmentVisionQuotaRetrieveParams = () => zod.object({
+export const VisionQuotaRetrieveParams = () => zod.object({
     project_id: zod
         .string()
         .describe(
@@ -823,7 +825,7 @@ export const EnvironmentVisionQuotaRetrieveParams = () => zod.object({
         ),
 })
 
-export const EnvironmentVisionQuotaSpendSeriesRetrieveParams = () => zod.object({
+export const VisionQuotaSpendSeriesRetrieveParams = () => zod.object({
     project_id: zod
         .string()
         .describe(
@@ -974,7 +976,7 @@ export const VisionScannersListQueryParams = () => zod.object({
         .string()
         .optional()
         .describe(
-            'Sort scanners by name, created_at, updated_at, scanner_type, enabled, sampling_rate, created_by, credits_this_month. Prefix with `-` for descending.'
+            'Sort scanners by name, created_at, updated_at, scanner_type, enabled, sampling_rate, created_by, credits_this_period. Prefix with `-` for descending.'
         ),
     scanner_type: zod
         .string()
@@ -1015,6 +1017,26 @@ export const visionScannersCreateBodyTagsMax = 32
 
 export const visionScannersCreateBodyGoalMax = 2000
 
+export const visionScannersCreateBodyScannerConfigOneOnePromptMax = 20000
+
+export const visionScannersCreateBodyScannerConfigOneOneLengthDefault = `medium`
+
+export const visionScannersCreateBodyScannerConfigOneOneBalanceVariantsDefault = true
+export const visionScannersCreateBodyScannerConfigOneOneStartOnLaunchDefault = false
+export const visionScannersCreateBodyScannerConfigOneTwoPromptMax = 20000
+
+export const visionScannersCreateBodyScannerConfigOneThreePromptMax = 20000
+
+export const visionScannersCreateBodyScannerConfigOneThreeTagsMax = 100
+
+export const visionScannersCreateBodyScannerConfigOneThreeMultiLabelDefault = true
+export const visionScannersCreateBodyScannerConfigOneThreeAllowFreeformTagsDefault = false
+export const visionScannersCreateBodyScannerConfigOneFourPromptMax = 20000
+
+export const visionScannersCreateBodyScannerConfigOneFourLengthDefault = `medium`
+export const visionScannersCreateBodyScannerConfigOneFivePromptMax = 20000
+
+export const visionScannersCreateBodyScannerConfigOneFiveAllowInconclusiveDefault = false
 export const visionScannersCreateBodySamplingRateMin = 0
 export const visionScannersCreateBodySamplingRateMax = 1
 
@@ -1077,9 +1099,104 @@ export const VisionScannersCreateBody = () => zod
                 "Set with `enabled: true` to turn on a scanner whose creator can no longer view recordings. The caller becomes the scanner's creator, and scheduled scans then run as the caller. Without it, that request fails with code `scanner_creator_lost_access`."
             ),
         scanner_config: zod
-            .unknown()
+            .union([
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersCreateBodyScannerConfigOneOnePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        length: zod
+                            .enum(['short', 'medium', 'long'])
+                            .default(visionScannersCreateBodyScannerConfigOneOneLengthDefault)
+                            .describe('How long each summary runs.'),
+                        experiment_id: zod.number().min(1).describe('The experiment the scanner watches.'),
+                        variants: zod
+                            .union([zod.array(zod.string()).min(1), zod.null()])
+                            .optional()
+                            .describe('Variant keys to watch; null watches every variant.'),
+                        balance_variants: zod
+                            .boolean()
+                            .default(visionScannersCreateBodyScannerConfigOneOneBalanceVariantsDefault)
+                            .describe(
+                                'Sample each watched variant about evenly instead of in proportion to its rollout.'
+                            ),
+                        start_on_launch: zod
+                            .boolean()
+                            .default(visionScannersCreateBodyScannerConfigOneOneStartOnLaunchDefault)
+                            .describe('Save disabled on a draft experiment and turn on when it launches.'),
+                    })
+                    .describe('`experiment`: summarizes how each watched variant of an experiment is experienced.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersCreateBodyScannerConfigOneTwoPromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        scale: zod
+                            .object({
+                                min: zod.number().describe('Lowest score; must be below `max`.'),
+                                max: zod.number().describe('Highest score.'),
+                                label: zod
+                                    .union([zod.string(), zod.null()])
+                                    .optional()
+                                    .describe('What the score measures, e.g. `buying intent`.'),
+                            })
+                            .describe('The range scores fall in.'),
+                    })
+                    .describe('`scorer`: scores each session on a numeric scale.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersCreateBodyScannerConfigOneThreePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        tags: zod
+                            .array(zod.string())
+                            .min(1)
+                            .max(visionScannersCreateBodyScannerConfigOneThreeTagsMax)
+                            .describe(
+                                'The categories to pick from, unique after slugifying, each at most 100 characters.'
+                            ),
+                        multi_label: zod
+                            .boolean()
+                            .default(visionScannersCreateBodyScannerConfigOneThreeMultiLabelDefault)
+                            .describe('Allow more than one category per session.'),
+                        allow_freeform_tags: zod
+                            .boolean()
+                            .default(visionScannersCreateBodyScannerConfigOneThreeAllowFreeformTagsDefault)
+                            .describe('Let the model add its own tags alongside the fixed categories.'),
+                    })
+                    .describe('`classifier`: tags each session from a fixed set of categories.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersCreateBodyScannerConfigOneFourPromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        length: zod
+                            .enum(['short', 'medium', 'long'])
+                            .default(visionScannersCreateBodyScannerConfigOneFourLengthDefault)
+                            .describe('How long the summary runs.'),
+                    })
+                    .describe('`summarizer`: a free-text summary of each session.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersCreateBodyScannerConfigOneFivePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        allow_inconclusive: zod
+                            .boolean()
+                            .default(visionScannersCreateBodyScannerConfigOneFiveAllowInconclusiveDefault)
+                            .describe(
+                                "Let the model answer `inconclusive` when the session can't settle the question."
+                            ),
+                    })
+                    .describe('`monitor`: an open-ended observation against the prompt.'),
+            ])
             .describe(
-                'Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`.'
+                'Type-specific configuration, shaped by `scanner_type`. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`.'
             ),
         sampling_rate: zod
             .number()
@@ -1241,6 +1358,26 @@ export const visionScannersPartialUpdateBodyTagsMax = 32
 
 export const visionScannersPartialUpdateBodyGoalMax = 2000
 
+export const visionScannersPartialUpdateBodyScannerConfigOneOnePromptMax = 20000
+
+export const visionScannersPartialUpdateBodyScannerConfigOneOneLengthDefault = `medium`
+
+export const visionScannersPartialUpdateBodyScannerConfigOneOneBalanceVariantsDefault = true
+export const visionScannersPartialUpdateBodyScannerConfigOneOneStartOnLaunchDefault = false
+export const visionScannersPartialUpdateBodyScannerConfigOneTwoPromptMax = 20000
+
+export const visionScannersPartialUpdateBodyScannerConfigOneThreePromptMax = 20000
+
+export const visionScannersPartialUpdateBodyScannerConfigOneThreeTagsMax = 100
+
+export const visionScannersPartialUpdateBodyScannerConfigOneThreeMultiLabelDefault = true
+export const visionScannersPartialUpdateBodyScannerConfigOneThreeAllowFreeformTagsDefault = false
+export const visionScannersPartialUpdateBodyScannerConfigOneFourPromptMax = 20000
+
+export const visionScannersPartialUpdateBodyScannerConfigOneFourLengthDefault = `medium`
+export const visionScannersPartialUpdateBodyScannerConfigOneFivePromptMax = 20000
+
+export const visionScannersPartialUpdateBodyScannerConfigOneFiveAllowInconclusiveDefault = false
 export const visionScannersPartialUpdateBodySamplingRateMin = 0
 export const visionScannersPartialUpdateBodySamplingRateMax = 1
 
@@ -1305,10 +1442,105 @@ export const VisionScannersPartialUpdateBody = () => zod
                 "Set with `enabled: true` to turn on a scanner whose creator can no longer view recordings. The caller becomes the scanner's creator, and scheduled scans then run as the caller. Without it, that request fails with code `scanner_creator_lost_access`."
             ),
         scanner_config: zod
-            .unknown()
+            .union([
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneOnePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        length: zod
+                            .enum(['short', 'medium', 'long'])
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneOneLengthDefault)
+                            .describe('How long each summary runs.'),
+                        experiment_id: zod.number().min(1).describe('The experiment the scanner watches.'),
+                        variants: zod
+                            .union([zod.array(zod.string()).min(1), zod.null()])
+                            .optional()
+                            .describe('Variant keys to watch; null watches every variant.'),
+                        balance_variants: zod
+                            .boolean()
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneOneBalanceVariantsDefault)
+                            .describe(
+                                'Sample each watched variant about evenly instead of in proportion to its rollout.'
+                            ),
+                        start_on_launch: zod
+                            .boolean()
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneOneStartOnLaunchDefault)
+                            .describe('Save disabled on a draft experiment and turn on when it launches.'),
+                    })
+                    .describe('`experiment`: summarizes how each watched variant of an experiment is experienced.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneTwoPromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        scale: zod
+                            .object({
+                                min: zod.number().describe('Lowest score; must be below `max`.'),
+                                max: zod.number().describe('Highest score.'),
+                                label: zod
+                                    .union([zod.string(), zod.null()])
+                                    .optional()
+                                    .describe('What the score measures, e.g. `buying intent`.'),
+                            })
+                            .describe('The range scores fall in.'),
+                    })
+                    .describe('`scorer`: scores each session on a numeric scale.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneThreePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        tags: zod
+                            .array(zod.string())
+                            .min(1)
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneThreeTagsMax)
+                            .describe(
+                                'The categories to pick from, unique after slugifying, each at most 100 characters.'
+                            ),
+                        multi_label: zod
+                            .boolean()
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneThreeMultiLabelDefault)
+                            .describe('Allow more than one category per session.'),
+                        allow_freeform_tags: zod
+                            .boolean()
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneThreeAllowFreeformTagsDefault)
+                            .describe('Let the model add its own tags alongside the fixed categories.'),
+                    })
+                    .describe('`classifier`: tags each session from a fixed set of categories.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneFourPromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        length: zod
+                            .enum(['short', 'medium', 'long'])
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneFourLengthDefault)
+                            .describe('How long the summary runs.'),
+                    })
+                    .describe('`summarizer`: a free-text summary of each session.'),
+                zod
+                    .object({
+                        prompt: zod
+                            .string()
+                            .max(visionScannersPartialUpdateBodyScannerConfigOneFivePromptMax)
+                            .describe('What the scanner looks for, in plain language.'),
+                        allow_inconclusive: zod
+                            .boolean()
+                            .default(visionScannersPartialUpdateBodyScannerConfigOneFiveAllowInconclusiveDefault)
+                            .describe(
+                                "Let the model answer `inconclusive` when the session can't settle the question."
+                            ),
+                    })
+                    .describe('`monitor`: an open-ended observation against the prompt.'),
+            ])
             .optional()
             .describe(
-                'Type-specific configuration. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`.'
+                'Type-specific configuration, shaped by `scanner_type`. All scanner types require `prompt`; monitors add optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`.'
             ),
         sampling_rate: zod
             .number()
@@ -2006,6 +2238,8 @@ export const VisionScannersObservationsStatsRetrieveParams = () => zod.object({
     scanner_id: zod.string(),
 })
 
+export const visionScannersObservationsStatsRetrieveQueryRecentDaysDefault = 14
+
 export const VisionScannersObservationsStatsRetrieveQueryParams = () => zod.object({
     backfill_id: zod.string().optional().describe('Only observations dispatched by this backfill.'),
     date_from: zod
@@ -2064,10 +2298,8 @@ export const VisionScannersObservationsStatsRetrieveQueryParams = () => zod.obje
         ),
     recent_days: zod
         .number()
-        .optional()
-        .describe(
-            'Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. Defaults to 14 when omitted.'
-        ),
+        .default(visionScannersObservationsStatsRetrieveQueryRecentDaysDefault)
+        .describe('Window size in days for the coverage `recent_sessions` count. Clamped to [1, 365]. Defaults to 14.'),
     recording_subject: zod
         .string()
         .optional()

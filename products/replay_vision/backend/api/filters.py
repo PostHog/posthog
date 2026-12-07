@@ -1,5 +1,7 @@
 """Shared django-filter primitives for the Replay Vision viewsets."""
 
+from collections.abc import Collection
+from datetime import datetime
 from typing import Any
 
 from django.db.models import F, Q, QuerySet
@@ -9,14 +11,6 @@ from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
 from products.replay_vision.backend.search import parse_date_bound
-
-
-def validate_date_bound(value: str) -> str:
-    try:
-        parse_date_bound(value, None, end_of_range=False)
-    except ValueError as e:
-        raise serializers.ValidationError(str(e))
-    return value
 
 
 def split_csv(value: str) -> list[str]:
@@ -37,6 +31,41 @@ def validate_csv_choices(
     if invalid:
         raise ValidationError({error_key: f"Invalid value(s) {invalid}; allowed: {sorted(valid_choices)}."})
     return values
+
+
+class CsvField(serializers.CharField):
+    """A comma-separated query parameter, parsed to its entries. Documented as a plain string."""
+
+    def __init__(self, *, choices: Collection[str] | None = None, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._choices = frozenset(choices) if choices is not None else None
+
+    def to_internal_value(self, data: Any) -> list[str]:  # type: ignore[override]
+        values = split_csv(super().to_internal_value(data))
+        if self._choices is not None and (invalid := sorted({v for v in values if v not in self._choices})):
+            raise serializers.ValidationError(f"Invalid value(s) {invalid}; allowed: {sorted(self._choices)}.")
+        return values
+
+
+class DateBoundField(serializers.CharField):
+    """A date bound parsed with `parse_date_bound`, in the `timezone_info` and at the `now` the serializer
+    context carries. Documented as a plain string, since relative dates like `-7d` are not ISO 8601."""
+
+    def __init__(self, *, end_of_range: bool, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._end_of_range = end_of_range
+
+    def to_internal_value(self, data: Any) -> datetime:  # type: ignore[override]
+        value = super().to_internal_value(data)
+        try:
+            return parse_date_bound(
+                value,
+                self.context.get("timezone_info"),
+                end_of_range=self._end_of_range,
+                now=self.context.get("now"),
+            )
+        except ValueError as e:
+            raise serializers.ValidationError(str(e))
 
 
 def ordering_enum(fields: tuple[str, ...]) -> list[str]:
@@ -101,6 +130,8 @@ class OrderByFilter(django_filters.CharFilter):
 
 
 __all__ = [
+    "CsvField",
+    "DateBoundField",
     "MultiChoiceFilter",
     "OrderByFilter",
     "ordering_enum",
