@@ -45,6 +45,7 @@ AI_VISIBILITY_AI_PRODUCT = "ai_visibility"
 CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
 OPENAI_NO_SEARCH = "openai-no-search"
+GEMINI_NO_SEARCH = "gemini-no-search"
 # Answered by DataForSEO from the assistant's consumer app or page (see dataforseo.py).
 CHATGPT_APP = "chatgpt-app"
 GOOGLE_AI_MODE = "google-ai-mode"
@@ -200,6 +201,7 @@ class _SharedBackoff:
 GATEWAY_BACKOFF = _SharedBackoff()
 
 CREDIT_REFUSAL_DENIAL = "credit_bucket_exhausted"
+ENGINE_TURNED_OFF = "engine_turned_off: the engine was turned off during the run"
 
 
 class AICreditsExhausted(Exception):
@@ -207,12 +209,17 @@ class AICreditsExhausted(Exception):
 
 
 def gateway_request_headers(
-    gateway: AIGatewayConfig, *, trace_id: str, properties: dict[str, str], anthropic: bool = False
+    gateway: AIGatewayConfig,
+    *,
+    trace_id: str,
+    properties: dict[str, str],
+    anthropic: bool = False,
+    privacy_mode: bool = False,
 ) -> dict[str, str]:
-    headers = {
-        "Authorization": f"Bearer {gateway.api_key}",
-        **(ai_gateway_headers(ai_product=AI_VISIBILITY_AI_PRODUCT, trace_id=trace_id, properties=properties) or {}),
-    }
+    labels = ai_gateway_headers(
+        ai_product=AI_VISIBILITY_AI_PRODUCT, trace_id=trace_id, properties=properties, privacy_mode=privacy_mode
+    )
+    headers = {"Authorization": f"Bearer {gateway.api_key}", **(labels or {})}
     if anthropic:
         headers["anthropic-version"] = "2023-06-01"
     return headers
@@ -224,18 +231,27 @@ def raise_for_gateway_status(response: requests.Response) -> None:
     response.raise_for_status()
 
 
+class EngineTurnedOff(Exception):
+    """The run revoked the engine while a request waited to go out."""
+
+
 def gateway_post_json(
     session: requests.Session,
     url: str,
     headers: dict[str, str],
     payload: dict[str, Any],
     timeout: int = GATEWAY_TIMEOUT_SECONDS,
+    *,
+    turned_off: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     """POST and decode JSON, retrying throttled and transient errors a bounded number of
     times; raises requests.RequestException once the attempts run out or on any other failure,
-    and AICreditsExhausted when the gateway refuses the team for lack of AI credits."""
+    and AICreditsExhausted when the gateway refuses the team for lack of AI credits. `turned_off` is read after every
+    wait, before each request, and raises EngineTurnedOff once it is true."""
     for attempt in range(GATEWAY_MAX_ATTEMPTS):
         GATEWAY_BACKOFF.wait()
+        if turned_off():
+            raise EngineTurnedOff()
         response = session.post(url, headers=headers, json=payload, timeout=timeout)
         if response.status_code in RETRYABLE_STATUS_CODES and attempt < GATEWAY_MAX_ATTEMPTS - 1:
             GATEWAY_BACKOFF.pause(_retry_delay_seconds(response, attempt))
@@ -507,50 +523,118 @@ def _request_error(e: requests.RequestException) -> str:
 class ClaudeWebSearchEngine:
     """Claude with Anthropic's native web_search server tool, via the AI gateway."""
 
+    name = CLAUDE_WEB_SEARCH
+    mode = CheckMode.WEB_SEARCH
+    # Gemini turns it on, so the gateway does not capture its prompts and answers.
+    _privacy_mode = False
+
     def __init__(self, model: str | None = None) -> None:
-        self.model = model or settings.AEO_ANTHROPIC_MODEL
-        self.mode = CheckMode.WEB_SEARCH
-        self.name = CLAUDE_WEB_SEARCH
+        self.model = model or self._default_model()
         gateway = resolve_ai_gateway_config()
         if gateway is None:
             raise ValueError("AI gateway is not configured (AI_GATEWAY_URL / AI_GATEWAY_API_KEY)")
         self._gateway = gateway
         self._sessions = _gateway_sessions()
 
+    def _default_model(self) -> str:
+        return settings.AEO_ANTHROPIC_MODEL
+
+    def _tools(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
+                "name": "web_search",
+                "max_uses": MAX_WEB_SEARCHES_PER_PROMPT,
+                # This tool version runs searches from code execution by default. Claude then reads
+                # the results through encrypted stdout, and the answer text carries no citations.
+                # Direct calls attach web_search_result_location citations, and they keep the tool
+                # eligible for zero data retention.
+                "allowed_callers": ["direct"],
+            }
+        ]
+
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
         payload: dict[str, Any] = {
             "model": self.model,
             "max_tokens": CLAUDE_MAX_OUTPUT_TOKENS,
             "messages": [{"role": "user", "content": prompt}],
-            "tools": [
-                {
-                    "type": ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
-                    "name": "web_search",
-                    "max_uses": MAX_WEB_SEARCHES_PER_PROMPT,
-                    # This tool version runs searches from code execution by default. Claude then reads
-                    # the results through encrypted stdout, and the answer text carries no citations.
-                    # Direct calls attach web_search_result_location citations, and they keep the tool
-                    # eligible for zero data retention.
-                    "allowed_callers": ["direct"],
-                }
-            ],
         }
+        if tools := self._tools():
+            payload["tools"] = tools
         headers = gateway_request_headers(
-            self._gateway, trace_id=trace_id, properties=custom_properties, anthropic=True
+            self._gateway,
+            trace_id=trace_id,
+            properties=custom_properties,
+            anthropic=True,
+            privacy_mode=self._privacy_mode,
         )
         try:
             body = gateway_post_json(
-                self._sessions.get(), self._gateway.url.rstrip("/") + "/messages", headers, payload
+                self._sessions.get(),
+                self._gateway.url.rstrip("/") + "/messages",
+                headers,
+                payload,
+                turned_off=self._turned_off,
             )
+        except EngineTurnedOff:
+            return self._check(trace_id, error=ENGINE_TURNED_OFF)
         except requests.RequestException as e:
             return self._check(trace_id, error=_request_error(e))
         parsed = parse_anthropic_citations(body)
-        if (truncated := anthropic_truncated_error(body, parsed.cited_urls)) is not None:
-            return self._check(trace_id, error=truncated)
+        if (error := self._answer_error(body, parsed)) is not None:
+            return self._check(trace_id, error=error)
         return _answered_check(self, trace_id, parsed)
+
+    def _turned_off(self) -> bool:
+        return False
+
+    def _answer_error(self, body: dict[str, Any], parsed: ParsedAnswer) -> str | None:
+        return anthropic_truncated_error(body, parsed.cited_urls)
 
     def _check(self, trace_id: str, *, error: str) -> CitationCheck:
         return CitationCheck(engine=self.name, model=self.model, mode=self.mode, trace_id=trace_id, error=error)
+
+
+class GeminiNoSearchEngine(ClaudeWebSearchEngine):
+    """Gemini through the gateway's Anthropic-format /messages path, which the gateway translates to Gemini's
+    generateContent. It never searches: Google's search grounding terms forbid storing and analysing the results,
+    so the gateway does not offer the tool."""
+
+    name = GEMINI_NO_SEARCH
+    mode = CheckMode.NO_SEARCH
+    _privacy_mode = True
+
+    def __init__(self, model: str | None = None) -> None:
+        super().__init__(model)
+        self._revoked = threading.Event()
+
+    def revoke(self) -> None:
+        """The project's flag or setting turned the engine off during a run: make no more calls."""
+        self._revoked.set()
+
+    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
+        if self._revoked.is_set():
+            return self._check(trace_id, error=ENGINE_TURNED_OFF)
+        return super().run(prompt, trace_id=trace_id, custom_properties=custom_properties)
+
+    def _turned_off(self) -> bool:
+        return self._revoked.is_set()
+
+    def _default_model(self) -> str:
+        return settings.AEO_GEMINI_MODEL
+
+    def _tools(self) -> list[dict[str, Any]]:
+        return []
+
+    def _answer_error(self, body: dict[str, Any], parsed: ParsedAnswer) -> str | None:
+        # The request carries no tool, so a reply with search evidence is not a training-data answer and is not
+        # stored as one. A reply cut at the token limit still holds an answer: no citation was ever coming.
+        searches = (body.get("usage") or {}).get("server_tool_use") or {}
+        if parsed.cited_urls or parsed.retrieved_urls or parsed.search_queries or searches.get("web_search_requests"):
+            return "unexpected_search: the reply searched the web, which this engine never asks for"
+        if not parsed.answer_text:
+            return "no_answer: the reply holds no answer text"
+        return None
 
 
 def _post_gateway_responses(
@@ -710,6 +794,14 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         default_enabled=False,
         build=lambda: OpenAIWebSearchEngine(search=False),
         is_configured=_gateway_configured,
+    ),
+    EngineSpec(
+        engine=GEMINI_NO_SEARCH,
+        mode=CheckMode.NO_SEARCH,
+        default_enabled=False,
+        build=GeminiNoSearchEngine,
+        is_configured=_gateway_configured,
+        feature_flag=AEO_DATAFORSEO_ENGINES_FLAG,
     ),
     _dataforseo_spec(CHATGPT_APP),
     _dataforseo_spec(GOOGLE_AI_MODE),

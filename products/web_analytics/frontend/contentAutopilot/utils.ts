@@ -30,7 +30,7 @@ export const unavailableEngineReason = (setting: { available: boolean }): string
     setting.available ? undefined : "This engine isn't set up for this project yet."
 
 /** Engines that answer from training data alone. They never cite, so their columns show mentions. */
-const NO_SEARCH_ENGINES = new Set(['openai-no-search'])
+const NO_SEARCH_ENGINES = new Set(['openai-no-search', 'gemini-no-search'])
 
 export const isNoSearchEngine = (engine: string): boolean => NO_SEARCH_ENGINES.has(engine)
 
