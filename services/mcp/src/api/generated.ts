@@ -66253,6 +66253,7 @@ export namespace Schemas {
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
+      SearchSettings: 'search_settings',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -106932,7 +106933,7 @@ export namespace Schemas {
       events_queued_for_deletion: boolean;
       /** Whether recording deletion was requested for the matched persons. If a deletion was already queued for a person, it will not be duplicated. */
       recordings_queued_for_deletion: boolean;
-      /** Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' and 'step', the deletion step that failed for that person. Failures are reported here rather than as an error status, so a 202 with entries means those persons were not deleted and the request should be retried for them. Two steps are exceptions, and retrying won't find these persons. For 'log_activity', the person was deleted, but the activity log entry was not written. For 'publish_clickhouse_tombstone', the person was deleted, but it can still show in analytics until a weekly cleanup job removes it. Always empty when the deletion was queued (see persons_queued_for_deletion). Contact support if this persists. */
+      /** Persons whose deletion did not fully complete in this request. Each entry contains 'person_uuid' and 'step', the deletion step that failed for that person. Failures are reported here rather than as an error status, so a 202 with entries means those persons were not deleted and the request should be retried for them. The exception is 'log_activity': the person was deleted, but the activity log entry was not written, and retrying won't find the person. Always empty when the deletion was queued (see persons_queued_for_deletion). Contact support if this persists. */
       deletion_errors?: PersonBulkDeleteResponseDeletionErrorsItem[];
     }
 
@@ -116789,6 +116790,7 @@ export namespace Schemas {
      * * `striking_distance` - Striking Distance
      * * `keyword_tracking` - Keyword Tracking
      * * `conversion_mismatch` - Conversion Mismatch
+     * * `search_settings` - Search Settings
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116806,6 +116808,7 @@ export namespace Schemas {
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
+      SearchSettings: 'search_settings',
     } as const;
 
     /**
@@ -116832,7 +116835,8 @@ export namespace Schemas {
        * * `spend_without_conversions` - Spend Without Conversions
        * * `striking_distance` - Striking Distance
        * * `keyword_tracking` - Keyword Tracking
-       * * `conversion_mismatch` - Conversion Mismatch */
+       * * `conversion_mismatch` - Conversion Mismatch
+       * * `search_settings` - Search Settings */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
