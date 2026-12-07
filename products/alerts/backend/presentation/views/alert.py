@@ -996,7 +996,7 @@ class AlertSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerialize
             data.pop("checks_total", None)
         return data
 
-    def add_threshold(self, threshold_data, validated_data):
+    def add_threshold(self, threshold_data: dict[str, Any], validated_data: dict[str, Any]) -> Threshold:
         threshold_instance = Threshold(
             **threshold_data,
             team_id=self.context["team_id"],

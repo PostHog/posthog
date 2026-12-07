@@ -441,6 +441,8 @@ class UpsertAlertTool(MaxTool):
 
         except AlertLimitReached as e:
             return str(e), {"error": "plan_limit_reached"}
+        except PlatformCannotOwn as e:
+            return str(e), {"error": "validation_failed"}
         except Exception as e:
             capture_exception(e, {"team_id": self._team.id, "user_id": self._user.id})
             return f"Failed to create alert: {str(e)}", {
