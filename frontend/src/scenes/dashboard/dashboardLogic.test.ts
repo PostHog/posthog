@@ -4789,8 +4789,8 @@ describe('dashboardLogic', () => {
                 ],
                 [
                     'a 15s auto refresh',
+                    { kind: NodeKind.MetricsQuery, clauses: [{ metricName: 'http.requests' }] },
                     { kind: NodeKind.MetricsHistogramQuery, metricName: 'http.duration' },
-                    undefined,
                     false,
                     (): void => {
                         const interval = jest.spyOn(window, 'setInterval')
@@ -4802,6 +4802,8 @@ describe('dashboardLogic', () => {
             ])(
                 '%s inside the bulk refresh limit reloads only metrics panels',
                 async (_case, metricsQuery, limitedQuery, updatesLastSeen, refresh) => {
+                    const flags = [FEATURE_FLAGS.DASHBOARD_V2, FEATURE_FLAGS.DASHBOARD_V2_USERS]
+                    featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((f) => [f, true])))
                     await expectLogic(logic).toFinishAllListeners()
                     const [metricsTile, analyticsTile] = logic.values.insightTiles
                     for (const tile of [metricsTile, analyticsTile]) {
@@ -4809,9 +4811,7 @@ describe('dashboardLogic', () => {
                             {
                                 ...tile.insight!,
                                 last_refresh: now().toISOString(),
-                                query: (tile === metricsTile
-                                    ? metricsQuery
-                                    : (limitedQuery ?? tile.insight!.query)) as any,
+                                query: (tile === metricsTile ? metricsQuery : limitedQuery) as any,
                             },
                             undefined,
                             5

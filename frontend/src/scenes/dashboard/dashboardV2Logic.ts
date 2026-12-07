@@ -9,7 +9,7 @@ import { uuid } from 'lib/utils/dom'
 import { isSharedView } from '~/exporter/exporterViewLogic'
 import { dashboardsModel } from '~/models/dashboardsModel'
 import type { DashboardFilter, HogQLVariable } from '~/queries/schema/schema-general'
-import { MetricsHistogramQuery, MetricsQuery, NodeKind } from '~/queries/schema/schema-general'
+import { MetricsQuery, NodeKind } from '~/queries/schema/schema-general'
 import { DashboardPlacement } from '~/types'
 import type { DashboardTile, InsightModel } from '~/types'
 
@@ -56,18 +56,6 @@ export function isTelemetryInsight(insight: InsightModel): boolean {
         return false
     }
     return !(query as MetricsQuery).clauses?.some((clause) => clause.metricName?.startsWith(DERIVED_METRIC_PREFIX))
-}
-
-/** Exempt from the bulk refresh limit. A derived metric scans the events cluster, so it is not. */
-export function isMetricsInsight(insight: InsightModel | undefined): boolean {
-    const query = insight?.query
-    const metricNames =
-        query?.kind === NodeKind.MetricsQuery
-            ? ((query as MetricsQuery).clauses ?? []).map((clause) => clause.metricName)
-            : query?.kind === NodeKind.MetricsHistogramQuery
-              ? [(query as MetricsHistogramQuery).metricName]
-              : null
-    return !!metricNames && !metricNames.some((name) => name?.startsWith(DERIVED_METRIC_PREFIX))
 }
 
 interface OffscreenTileSplit<T extends DashboardTile> {

@@ -234,7 +234,6 @@ import {
 } from './dashboardUtils'
 import {
     deferOffscreenTiles,
-    isMetricsInsight,
     isTelemetryInsight,
     dashboardV2Logic,
     loadScrolledInTiles,
@@ -2095,8 +2094,12 @@ export interface dashboardLogicMeta {
         ) => string[]
         collapsedTileIds: (tileGroupKeys: Map<number, string>, collapsedTileGroupKeys: string[]) => Set<number>
         insightTiles: (tiles: DashboardTile[]) => DashboardTile[]
-        hasAnalyticsInsights: (insightTiles: DashboardTile[]) => boolean
-        openMetricsTileIds: (insightTiles: DashboardTile[], collapsedTileIds: Set<number>) => number[]
+        hasAnalyticsInsights: (insightTiles: DashboardTile[], dashboardV2Enabled: boolean) => boolean
+        openMetricsTileIds: (
+            insightTiles: DashboardTile[],
+            collapsedTileIds: Set<number>,
+            dashboardV2Enabled: boolean
+        ) => number[]
         textTiles: (tiles: DashboardTile[]) => DashboardTile[]
         dashboardControlScopes: (insightTiles: DashboardTile[]) => Record<DashboardControl, DashboardControlScope>
         itemsLoading: (
@@ -4517,15 +4520,19 @@ export const dashboardLogic = kea<dashboardLogicType>([
             (tiles: DashboardTile[]) => tiles.filter((t) => !!t.insight).filter((i) => !i.insight?.deleted),
         ],
         hasAnalyticsInsights: [
-            (s) => [s.insightTiles],
-            (insightTiles: DashboardTile[]): boolean => insightTiles.some((tile) => !isMetricsInsight(tile.insight)),
+            (s) => [s.insightTiles, s.dashboardV2Enabled],
+            (insightTiles: DashboardTile[], dashboardV2Enabled: boolean): boolean =>
+                insightTiles.some((tile) => !dashboardV2Enabled || !isTelemetryInsight(tile.insight!)),
         ],
         openMetricsTileIds: [
-            (s) => [s.insightTiles, s.collapsedTileIds],
-            (insightTiles: DashboardTile[], collapsedTileIds: Set<number>): number[] =>
-                insightTiles
-                    .filter((tile) => isMetricsInsight(tile.insight) && !collapsedTileIds.has(tile.id))
-                    .map((tile) => tile.id),
+            (s) => [s.insightTiles, s.collapsedTileIds, s.dashboardV2Enabled],
+            (insightTiles: DashboardTile[], collapsedTileIds: Set<number>, dashboardV2Enabled: boolean): number[] =>
+                // Only telemetry tiles run outside the analytics slots that the bulk refresh limit protects.
+                dashboardV2Enabled
+                    ? insightTiles
+                          .filter((tile) => isTelemetryInsight(tile.insight!) && !collapsedTileIds.has(tile.id))
+                          .map((tile) => tile.id)
+                    : [],
         ],
         textTiles: [(s) => [s.tiles], (tiles: DashboardTile[]) => tiles.filter((t) => !!t.text)],
         dashboardControlScopes: [
