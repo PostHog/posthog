@@ -15,6 +15,7 @@ from posthog.schema import HogQLQueryResponse
 
 from posthog.hogql.query import execute_hogql_query
 
+from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.constants import AvailableFeature
 from posthog.exceptions import (
     ClickHouseAtCapacity,
@@ -55,7 +56,8 @@ from products.data_catalog.backend.logic.relationships import (
     relationships_visible_to_user,
 )
 from products.data_catalog.backend.models import JoinCandidate, RelationshipProposal
-from products.data_catalog.backend.tasks.tasks import probe_join_candidates_task
+from products.data_catalog.backend.tasks import tasks as data_catalog_tasks
+from products.data_catalog.backend.tasks.tasks import MAX_PROBE_SLOT_WAITS, probe_join_candidates_task
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 from products.warehouse_sources.backend.facade.catalog_hints import synced_source_tables
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema, ExternalDataSource
@@ -544,6 +546,24 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         assert started == [self.team.id, self.team.id, another_team_id]
         assert [call.kwargs["args"][0] for call in send_again.call_args_list] == [self.team.id]
         assert send_again.call_args.kwargs["retries"] == 4
+        assert send_again.call_args.kwargs["kwargs"] == {"slot_waits": 1}
+
+    def test_a_check_stops_waiting_for_a_slot_after_the_last_free_wait(self) -> None:
+        args = [self.team.id, str(self.users.source_id), [], self.user.id]
+        with (
+            patch.object(data_catalog_tasks, "_probe_join_candidates", side_effect=ConcurrencyLimitExceeded("busy")),
+            patch.object(probe_join_candidates_task, "apply_async") as send_again,
+        ):
+            probe_join_candidates_task.apply(args=args, kwargs={"slot_waits": MAX_PROBE_SLOT_WAITS - 1}, throw=True)
+            assert send_again.call_args.kwargs["kwargs"] == {"slot_waits": MAX_PROBE_SLOT_WAITS}
+
+            # The wait now counts as a retry, and the task has no retries left.
+            send_again.reset_mock()
+            with pytest.raises(ConcurrencyLimitExceeded):
+                probe_join_candidates_task.apply(
+                    args=args, kwargs={"slot_waits": MAX_PROBE_SLOT_WAITS}, retries=6, throw=True
+                )
+            send_again.assert_not_called()
 
     def test_a_run_that_takes_too_long_leaves_the_rest_for_the_next_run(self) -> None:
         candidate = self._send()

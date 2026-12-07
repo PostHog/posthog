@@ -48,6 +48,8 @@ def refresh_metric_embedding_task(metric_id: str, team_id: int) -> None:
 
 
 PROBE_SLOT_WAIT_SECONDS = 60
+# After this many waits, a busy slot counts as a retry, so `max_retries` ends the task.
+MAX_PROBE_SLOT_WAITS = 60
 
 
 @shared_task(
@@ -60,15 +62,18 @@ PROBE_SLOT_WAIT_SECONDS = 60
     max_retries=6,
 )
 def probe_join_candidates_task(
-    self: Task, team_id: int, source_id: str, candidate_ids: list[str], user_id: int
+    self: Task, team_id: int, source_id: str, candidate_ids: list[str], user_id: int, slot_waits: int = 0
 ) -> None:
     try:
         _probe_join_candidates(team_id, source_id, candidate_ids, user_id)
     except ConcurrencyLimitExceeded:
+        if slot_waits >= MAX_PROBE_SLOT_WAITS:
+            raise
         # A setup can send more batches than the limit lets through in the time that the retries cover.
         # So a wait for a free slot does not count as a retry.
         self.apply_async(
             args=[team_id, source_id, candidate_ids, user_id],
+            kwargs={"slot_waits": slot_waits + 1},
             countdown=PROBE_SLOT_WAIT_SECONDS,
             retries=self.request.retries,
         )
