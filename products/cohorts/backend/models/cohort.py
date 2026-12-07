@@ -17,8 +17,10 @@ from django.utils import timezone
 
 import structlog
 from celery.exceptions import SoftTimeLimitExceeded
+from clickhouse_driver.errors import ServerException
 
 from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
 from posthog.clickhouse.query_tagging import Feature, tag_queries
 from posthog.constants import PropertyOperatorType
 from posthog.exceptions_capture import capture_exception
@@ -1286,6 +1288,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             remove_person_from_static_cohort,
         )
         from products.cohorts.backend.static_reconciliation import record_static_cohort_member_removal
+        from products.cohorts.backend.tasks import remove_person_from_static_cohort_in_clickhouse
 
         try:
             # Only person.id/uuid are used (to resolve and remove the row), so skip the distinct-id fetch.
@@ -1315,7 +1318,16 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
             # Always attempt CH delete - it's idempotent and handles cases where
             # data exists in CH but not PG due to past sync issues
-            remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
+            try:
+                remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
+            except ServerException as err:
+                # The table refuses a mutation while another is unfinished, so removals in quick succession
+                # land here. Postgres no longer has the member, so retry the ClickHouse delete in the background.
+                if err.code != TOO_MANY_MUTATIONS:
+                    raise
+                remove_person_from_static_cohort_in_clickhouse.delay(
+                    team_id=team_id, cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid)
+                )
 
             try:
                 count = get_static_cohort_size(
