@@ -217,6 +217,12 @@ const WIZARD_RUN_ERROR_CATALOG: Record<string, WizardRunErrorDetails> = {
         title: 'The setup plan is invalid',
         description: 'The agent could not create a safe plan for the selected program.',
     },
+    PHW_GATEWAY_MINT_REFUSED: {
+        title: 'The setup agent was not allowed to run',
+        description:
+            "PostHog refused the setup agent's AI access. Usually this account has used its Wizard runs for the week.",
+        resolution: 'Try again next week. If it still fails, contact PostHog support.',
+    },
     PHW_SETTINGS_UNFIXABLE_CONFLICT: {
         title: 'A local settings conflict cannot be fixed automatically',
         description: 'A managed or read-only Claude setting conflicts with the Wizard.',

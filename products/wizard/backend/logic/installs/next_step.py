@@ -61,5 +61,11 @@ def _failure(error_code: str | None) -> str:
             )
         case WizardRunErrorCode.TIMEOUT:
             return f"The run took too long and stopped. {_RUN_LOCALLY}"
+        case "PHW_GATEWAY_MINT_REFUSED":
+            # The weekly run limit applies on the user's machine too, so running locally does not help.
+            return (
+                "PostHog refused the setup agent's AI access, usually because this account has used its "
+                "Wizard runs for the week. Suggest trying again next week."
+            )
         case _:
             return f"The setup agent could not finish. {_RUN_LOCALLY}"
