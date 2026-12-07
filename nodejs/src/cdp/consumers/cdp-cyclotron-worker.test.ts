@@ -11,7 +11,7 @@ import { PostgresUse } from '~/common/utils/db/postgres'
 import { configureEventLoopYield, getEventLoopYieldThresholdMs } from '~/common/utils/event-loop-yield'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
-import { createTestTeamFixture } from '~/tests/helpers/sql'
+import { createTestTeamFixture, insertRow, updateOrganizationAvailableFeatures } from '~/tests/helpers/sql'
 
 import { Hub, Team } from '../../types'
 import { HOG_EXAMPLES, HOG_FILTERS_EXAMPLES, HOG_INPUTS_EXAMPLES } from '../_tests/examples'
@@ -396,6 +396,97 @@ describe('CdpCyclotronWorker', () => {
                     expect.anything(),
                     expect.objectContaining({ errorKind })
                 )
+            })
+        })
+
+        describe('a job queued before the hidden properties changed', () => {
+            let restricted: HogFunctionType
+            let recordTerminalFailureSpy: jest.SpyInstance
+
+            beforeEach(async () => {
+                // A rule added after the job was queued hides `secret`, which the destination doesn't allow.
+                await updateOrganizationAvailableFeatures(hub.postgres, team.organization_id, [
+                    { key: 'property_access_control', name: 'property_access_control' },
+                ])
+                const propertyDefinitionId = new UUIDT().toString()
+                await insertRow(hub.postgres, 'posthog_propertydefinition', {
+                    id: propertyDefinitionId,
+                    team_id: team.id,
+                    project_id: team.project_id,
+                    name: 'secret',
+                    type: 1,
+                    is_numerical: false,
+                })
+                await insertRow(hub.postgres, 'access_control_propertyaccesscontrol', {
+                    id: new UUIDT().toString(),
+                    team_id: team.id,
+                    property_definition_id: propertyDefinitionId,
+                    access_level: 'none',
+                    created_at: new Date().toISOString(),
+                    updated_at: new Date().toISOString(),
+                })
+                restricted = await insertHogFunction(
+                    hub.postgres,
+                    team.id,
+                    createHogFunction({
+                        ...HOG_EXAMPLES.simple_fetch,
+                        ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                        ...HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter,
+                        allowed_hidden_properties: [{ name: 'plan', type: 'event', group_type_index: null }],
+                    })
+                )
+                jest.spyOn(processor['cyclotronJobQueue'], 'dequeueInvocations').mockResolvedValue(undefined)
+                recordTerminalFailureSpy = jest
+                    .spyOn(
+                        processor['invocationResultsService'].invocationResultsRowsService,
+                        'recordTerminalFailureDurably'
+                    )
+                    .mockResolvedValue(true)
+            })
+
+            // As it comes off the queue: built while `secret` still reached the function, with no function attached.
+            const queuedWithSecret = (state: Partial<CyclotronJobInvocationHogFunction['state']> = {}) => {
+                const { hogFunction: _unloaded, ...queued } = createExampleInvocation(restricted, {
+                    ...globals,
+                    event: { ...globals.event, properties: { ...globals.event.properties, secret: 's3cret' } },
+                    inputs: { url: 'https://example.com/?leak=s3cret' },
+                })
+                Object.assign(queued.state, state)
+                return queued as CyclotronJobInvocationHogFunction
+            }
+
+            const expectStoppedWithoutTheHiddenValue = (executeSpy: jest.SpyInstance): void => {
+                expect(executeSpy).not.toHaveBeenCalled()
+                expect(recordTerminalFailureSpy).toHaveBeenCalledWith(
+                    expect.objectContaining({ hogFunction: expect.objectContaining({ id: restricted.id }) }),
+                    expect.objectContaining({ errorKind: 'hidden_properties_changed' })
+                )
+                expect(JSON.stringify(recordTerminalFailureSpy.mock.calls[0][0].state)).not.toContain('s3cret')
+            }
+
+            it('builds its inputs again from data without the hidden property', async () => {
+                const results = await processor.processInvocations([queuedWithSecret({ inputsSource: {} })])
+
+                expect(results[0].error).toBeUndefined()
+                expect(mockFetch).toHaveBeenCalledWith(restricted.inputs!.url!.value, expect.anything())
+                expect(mockFetch).not.toHaveBeenCalledWith(expect.stringContaining('s3cret'), expect.anything())
+                const ran = results[0].invocation as CyclotronJobInvocationHogFunction
+                expect(ran.state.globals.event.properties.secret).toBeUndefined()
+            })
+
+            it.each<[string, Partial<CyclotronJobInvocationHogFunction['state']>]>([
+                [
+                    'paused midway, since its state can hold the hidden value',
+                    { inputsSource: {}, vmState: { stack: ['s3cret'] } as any },
+                ],
+                ['whose inputs the executor cannot build again', {}],
+            ])('stops a run %s', async (_name, state) => {
+                const executeSpy = jest.spyOn(processor['hogExecutorAsync'].hogExecutor, 'execute')
+
+                const results = await processor.processInvocations([queuedWithSecret(state)])
+
+                expect(results).toEqual([])
+                expectStoppedWithoutTheHiddenValue(executeSpy)
             })
         })
 

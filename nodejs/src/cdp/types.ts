@@ -806,6 +806,15 @@ export type HogFunctionType = {
     updated_at: string
     metadata?: Record<string, any>
     batch_export_id?: string | null
+    /** The hidden properties this function may receive. Null receives all of them. */
+    allowed_hidden_properties?: AllowedHiddenProperty[] | null
+}
+
+/** A property that a property access rule hides, which a function may still receive. */
+export type AllowedHiddenProperty = {
+    name: string
+    type: 'event' | 'person' | 'group' | 'session'
+    group_type_index?: number | null
 }
 
 export type HogFunctionMappingTemplate = HogFunctionMappingType & {

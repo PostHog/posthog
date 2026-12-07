@@ -86,6 +86,8 @@ export class CdpCyclotronWorker<
             error: string
         }[] = []
 
+        const strippers = await this.hiddenPropertiesManager.getStrippers(invocations.map((item) => item.teamId))
+
         await Promise.all(
             invocations.map(async (item) => {
                 const hogFunction = await this.hogFunctionManager.getHogFunction(item.functionId)
@@ -150,6 +152,38 @@ export class CdpCyclotronWorker<
                     return
                 }
 
+                // Stored data that strips differently now was built before the rules or the allow list changed.
+                // Inputs built from it can carry a hidden value, so they are built again where the executor can,
+                // and the run stops where it can't or where a run paused midway holds such values in its state.
+                const storedGlobals = hogFuncState.globals
+                const strippedGlobals = strippers[item.teamId].strip(storedGlobals, hogFunction)
+                if (strippedGlobals !== storedGlobals) {
+                    const canRebuildInputs = !storedGlobals.inputs || !!hogFuncState.inputsSource
+                    if (hogFuncState.vmState || !canRebuildInputs) {
+                        const { inputs: _inputs, ...globalsWithoutInputs } = strippedGlobals
+                        failedInvocations.push({
+                            // Recorded with the stripped data so the run can be rerun.
+                            invocation: {
+                                ...item,
+                                state: {
+                                    ...hogFuncState,
+                                    globals: globalsWithoutInputs as typeof storedGlobals,
+                                    vmState: undefined,
+                                },
+                                hogFunction,
+                            },
+                            errorKind: 'hidden_properties_changed',
+                            error: 'The hidden properties this function may receive changed while it ran, so this run was stopped.',
+                        })
+                        return
+                    }
+                    if (storedGlobals.inputs) {
+                        const { inputs: _inputs, ...globalsWithoutInputs } = storedGlobals
+                        hogFuncState.globals = globalsWithoutInputs as typeof storedGlobals
+                        hogFuncState.inputsOmitted = true
+                    }
+                }
+
                 await Promise.all([
                     this.groupsManager.addGroupsToGlobals(hogFuncState.globals),
                     !hogFuncState.globals.person
@@ -169,6 +203,10 @@ export class CdpCyclotronWorker<
                               })
                         : undefined,
                 ])
+
+                // Again at run time: a rerun, a retry or a run queued before the allow list changed carries
+                // data stripped by an older allow list, and the person and groups were just loaded.
+                hogFuncState.globals = strippers[item.teamId].strip(hogFuncState.globals, hogFunction)
 
                 loadedInvocations.push({
                     ...item,

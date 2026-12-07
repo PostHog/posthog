@@ -39,6 +39,7 @@ import { HogFlowFunctionsService } from './services/hogflows/hogflow-functions.s
 import { HogFlowInvocationRunner } from './services/hogflows/hogflow-invocation-runner.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
 import { InvocationResultsService } from './services/invocation-results.service'
+import { HiddenPropertiesManagerService } from './services/managers/hidden-properties-manager.service'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
 import { HogFunctionTemplateManagerService } from './services/managers/hog-function-template-manager.service'
 import { IntegrationManagerService } from './services/managers/integration-manager.service'
@@ -105,6 +106,8 @@ export interface CdpCoreServices {
      */
     valkeyShadow: CdpValkeyShadowPools
     hogFunctionManager: HogFunctionManagerService
+    /** The properties each project hides, which destinations with an allow list must not receive. */
+    hiddenPropertiesManager: HiddenPropertiesManagerService
     hogFlowManager: HogFlowManagerService
     hogWatcher: HogWatcherService
     /**
@@ -507,6 +510,7 @@ export function createCdpCoreServices(
     configureValkeyReads(config.CDP_VALKEY_READ_FEATURES)
 
     const hogFunctionManager = new HogFunctionManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
+    const hiddenPropertiesManager = new HiddenPropertiesManagerService(deps.postgres, deps.pubSub, deps.teamManager)
     const hogFlowManager = new HogFlowManagerService(
         deps.postgres,
         deps.pubSub,
@@ -768,6 +772,7 @@ export function createCdpCoreServices(
         redis,
         valkeyShadow,
         hogFunctionManager,
+        hiddenPropertiesManager,
         hogFlowManager,
         hogWatcher,
         hogWatcherMirror,

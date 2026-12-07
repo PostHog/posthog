@@ -20,6 +20,7 @@ import { dualRead } from '../utils/dual-store'
 import { buildHogFunctionInvocations } from '../utils/invocation-utils'
 import { InvocationFailureSink } from './dead-letter/cdp-dead-letter.service'
 import { HogInputsService } from './hog-inputs.service'
+import { HiddenPropertiesManagerService } from './managers/hidden-properties-manager.service'
 import { HogFunctionManagerService } from './managers/hog-function-manager.service'
 import { HogFunctionMonitoringService } from './monitoring/hog-function-monitoring.service'
 import { HogMaskerService } from './monitoring/hog-masker.service'
@@ -36,6 +37,7 @@ export interface HogFunctionInvocationPipelineConfig {
 
 export interface HogFunctionInvocationPipelineDeps {
     hogFunctionManager: HogFunctionManagerService
+    hiddenPropertiesManager: HiddenPropertiesManagerService
     hogInputsService: HogInputsService
     hogWatcher: HogWatcherService
     hogWatcherMirror: HogWatcherService
@@ -110,11 +112,10 @@ export class HogFunctionInvocationPipeline {
             'hog_function_trigger'
         )
         const teamsToLoad = [...new Set(invocationGlobals.map((x) => x.project.id))]
-        const hogFunctionsByTeam = await this.deps.hogFunctionManager.getHogFunctionsForTeams(
-            teamsToLoad,
-            opts.hogTypes,
-            opts.filterFn
-        )
+        const [hogFunctionsByTeam, strippersByTeam] = await Promise.all([
+            this.deps.hogFunctionManager.getHogFunctionsForTeams(teamsToLoad, opts.hogTypes, opts.filterFn),
+            this.deps.hiddenPropertiesManager.getStrippers(teamsToLoad),
+        ])
 
         const possibleInvocations = (
             await Promise.all(
@@ -128,7 +129,7 @@ export class HogFunctionInvocationPipeline {
                             this.deps.hogInputsService,
                             teamHogFunctions,
                             globals,
-                            { markInputsRebuildable: true }
+                            { markInputsRebuildable: true, stripper: strippersByTeam[globals.project.id] }
                         )
 
                         this.deps.hogFunctionMonitoringService.queueAppMetrics(metrics, 'hog_function')

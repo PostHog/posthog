@@ -34,6 +34,7 @@ import { shouldBlockHogFlowDueToQuota } from '../services/hogflows/hogflow-quota
 import { InvocationResultsService } from '../services/invocation-results.service'
 import { LegacyPluginExecutorService } from '../services/legacy-plugin-executor.service'
 import { GroupsManagerService } from '../services/managers/groups-manager.service'
+import { HiddenPropertiesManagerService } from '../services/managers/hidden-properties-manager.service'
 import { HogFunctionManagerService } from '../services/managers/hog-function-manager.service'
 import { HogFunctionTemplateManagerService } from '../services/managers/hog-function-template-manager.service'
 import { PersonsManagerService } from '../services/managers/persons-manager.service'
@@ -94,6 +95,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
     groupsManager: GroupsManagerService
     hogFlowManager: HogFlowManagerService
     hogFunctionManager: HogFunctionManagerService
+    hiddenPropertiesManager: HiddenPropertiesManagerService
     hogFunctionTemplateManager: HogFunctionTemplateManagerService
     hogFlowFunctionsService: HogFlowFunctionsService
     personsManager: PersonsManagerService
@@ -123,6 +125,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         this.redis = services.redis
         this.valkeyShadow = services.valkeyShadow
         this.hogFunctionManager = services.hogFunctionManager
+        this.hiddenPropertiesManager = services.hiddenPropertiesManager
         this.hogFlowManager = services.hogFlowManager
         this.hogWatcher = services.hogWatcher
         this.hogWatcherMirror = services.hogWatcherMirror
@@ -171,6 +174,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         return new HogFunctionInvocationPipeline(config, {
             organizationAdmission: this.organizationAdmission,
             hogFunctionManager: this.hogFunctionManager,
+            hiddenPropertiesManager: this.hiddenPropertiesManager,
             hogInputsService: this.hogInputsService,
             hogWatcher: this.hogWatcher,
             hogWatcherMirror: this.hogWatcherMirror,

@@ -1337,7 +1337,8 @@ describe('Hog Inputs', () => {
             const { invocations } = await buildHogFunctionInvocations(
                 hogInputsService,
                 [{ ...hogFunction, ...HOG_FILTERS_EXAMPLES.no_filters }],
-                createHogExecutionGlobals()
+                createHogExecutionGlobals(),
+                { stripper: null }
             )
             expect(invocations).toHaveLength(1)
             expect(invocations[0].state.globals.inputs.oauth.access_token_raw).toBe('token')

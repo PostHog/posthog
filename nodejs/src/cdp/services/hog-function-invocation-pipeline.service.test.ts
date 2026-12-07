@@ -96,6 +96,7 @@ describe('HogFunctionInvocationPipeline', () => {
 
         pipeline = new HogFunctionInvocationPipeline(config, {
             hogFunctionManager,
+            hiddenPropertiesManager: { getStrippers: jest.fn().mockResolvedValue({}) } as any,
             hogInputsService: {} as any,
             hogWatcher,
             hogWatcherMirror: hogWatcher,
