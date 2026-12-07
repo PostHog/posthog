@@ -108,7 +108,7 @@ describe('renderEmailHtml', () => {
             expect(html).toContain('.ph-video td { height: auto !important;')
             // Outlook's link is a plain anchor, so link tagging at send time reaches it.
             expect(html).toContain(
-                `<div style="text-align:center"><a href="${url.replace(/&/g, '&amp;')}" target="_blank"><img src="`
+                `<td align="center" valign="middle" height="225" style="text-align:center"><a href="${url.replace(/&/g, '&amp;')}" target="_blank"><img src="`
             )
             expect(html).not.toMatch(/<v:rect[^>]*href=/)
             expect(renderEmailText(video)).toEqual(`A "big" bunny (${url})`)
