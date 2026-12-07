@@ -19,6 +19,10 @@ After enabling a workflow, the user watches its runs.
 - MCP: `workflows-stats`, `workflows-global-stats`, `workflows-logs`, `workflows-list-invocations`, `workflows-get-invocation`, `workflows-list-revisions`, `workflows-restore-revision`.
 - Flag: `workflows-email-activity` (email viewer).
 
+## Driving it with control
+
+Unproven.
+
 ## Gotchas
 
 - Metrics come from ClickHouse app metrics, so they lag the run by the ingestion delay.
