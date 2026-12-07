@@ -128,7 +128,7 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
     if not won_transition:
         run.save(update_fields=["status", "envelope", "result_id", "error", "updated_at"])
 
-    _store_frame_snapshot(run, frames, team_id)
+    _store_frame_snapshot(run, frames, team_id, producing_runtime_id)
 
     # The kernel lane's release site. This callback claims its own transition rather than going
     # through finish_node_run, so it has to hand the slot back itself or the notebook stays
@@ -141,7 +141,7 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
     return JsonResponse({"ok": True})
 
 
-def _store_frame_snapshot(run: NotebookNodeRun, frames: list | None, team_id: int) -> None:
+def _store_frame_snapshot(run: NotebookNodeRun, frames: list | None, team_id: int, runtime_id: UUID | None) -> None:
     """File the run's DuckDB catalog snapshot against the kernel that produced it (Journey 7).
 
     `frames` is absent for a hogql run (it never enters the kernel) and for a kernel whose
@@ -149,7 +149,7 @@ def _store_frame_snapshot(run: NotebookNodeRun, frames: list | None, team_id: in
     local state, and a failed read knows nothing. Only an actual empty list means "the kernel
     has nothing", so absent must never be coerced to empty here.
     """
-    if frames is None or not run.kernel_runtime_id:
+    if frames is None or not runtime_id:
         return
     # Scoped to the dispatch-time kernel rather than "the notebook's current kernel": if the
     # kernel was replaced mid-run, this snapshot describes the dead one and must not overwrite
@@ -163,7 +163,7 @@ def _store_frame_snapshot(run: NotebookNodeRun, frames: list | None, team_id: in
     # a newer catalog and leave deleted frames on show until the next run. Done as a
     # conditional UPDATE rather than read-then-write so concurrent callbacks can't interleave.
     (
-        KernelRuntime.objects.filter(id=run.kernel_runtime_id, team_id=team_id, user=run.user)
+        KernelRuntime.objects.filter(id=runtime_id, team_id=team_id, user=run.user)
         .filter(Q(frames_run_created_at__isnull=True) | Q(frames_run_created_at__lt=run.created_at))
         .update(frames=frames, frames_run_created_at=run.created_at)
     )

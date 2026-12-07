@@ -106,15 +106,22 @@ def touch_run_progress(team_id: int, notebook_short_id: str, run_id: str) -> Non
         logger.warning("notebook_run_progress_touch_invalid_run_id", run_id=run_id, team_id=team_id)
 
 
-def record_kernel_read_scopes(team_id: int, run_id: str, read_scopes: set[str]) -> bool:
+def record_kernel_read_scopes(team_id: int, run_id: str, read_scopes: set[str], runtime_id: str | None = None) -> bool:
     """Add what the data plane served `run_id` to its kernel's read scopes, before the rows leave.
 
     Not best effort: a lost write would let the kernel's later outputs reach readers denied these
     resources, so a failure fails the fetch. False when no kernel can be named, and the caller
     must then refuse the rows.
     """
+    # The token names the kernel the run was dispatched to. The run's own field can already point at a
+    # replacement kernel, which does not hold these rows.
     kernel_runtime_id = (
-        NotebookNodeRun.objects.for_team(team_id).filter(id=run_id).values_list("kernel_runtime_id", flat=True).first()
+        UUID(runtime_id)
+        if runtime_id
+        else NotebookNodeRun.objects.for_team(team_id)
+        .filter(id=run_id)
+        .values_list("kernel_runtime_id", flat=True)
+        .first()
     )
     if kernel_runtime_id is None:
         return False

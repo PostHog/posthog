@@ -307,7 +307,9 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
         except PermissionDenied as error:
             return JsonResponse({"error": str(error.detail)}, status=403)
         # The kernel keeps these rows past this response, so its outputs must stay gated on them.
-        if not claims.run_id or not record_kernel_read_scopes(claims.team_id, claims.run_id, read_scopes):
+        if not claims.run_id or not record_kernel_read_scopes(
+            claims.team_id, claims.run_id, read_scopes, claims.runtime_id
+        ):
             return JsonResponse(
                 {"error": "Couldn't find the notebook kernel this query belongs to. Run the cell again."}, status=403
             )

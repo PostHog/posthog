@@ -218,7 +218,13 @@ def build_heartbeat_url() -> str:
     return f"{_backend_base_url()}/api/notebooks/sandbox/heartbeat/"
 
 
-def mint_data_plane_token(notebook_short_id: str, team_id: int, user_id: int | None, run_id: str | None = None) -> str:
+def mint_data_plane_token(
+    notebook_short_id: str,
+    team_id: int,
+    user_id: int | None,
+    run_id: str | None = None,
+    runtime_id: str | None = None,
+) -> str:
     """Sign a data-plane token for the sandbox.
 
     `run_id` names the run the fetch belongs to, so a data-plane query counts as observable
@@ -227,7 +233,13 @@ def mint_data_plane_token(notebook_short_id: str, team_id: int, user_id: int | N
     the backend dispatched to it.
     """
     return signing.dumps(
-        {"notebook_short_id": notebook_short_id, "team_id": team_id, "user_id": user_id, "run_id": run_id},
+        {
+            "notebook_short_id": notebook_short_id,
+            "team_id": team_id,
+            "user_id": user_id,
+            "run_id": run_id,
+            "runtime_id": runtime_id,
+        },
         salt=_DATA_PLANE_TOKEN_SALT,
     )
 
@@ -240,6 +252,9 @@ class DataPlaneClaims:
     # Absent on a token minted before the run-progress claim existed, so it stays optional:
     # such a token still fetches data, it just cannot advance its run's watchdog clock.
     run_id: str | None = None
+    # The kernel the run was dispatched to, so its reads are recorded on the kernel that holds the rows
+    # even after a retry moves the run elsewhere. Absent on older tokens.
+    runtime_id: str | None = None
 
 
 def verify_data_plane_token(token: str) -> DataPlaneClaims:
@@ -252,6 +267,7 @@ def verify_data_plane_token(token: str) -> DataPlaneClaims:
         team_id=int(data["team_id"]),
         user_id=int(user_id) if user_id is not None else None,
         run_id=str(run_id) if run_id else None,
+        runtime_id=str(data["runtime_id"]) if data.get("runtime_id") else None,
     )
 
 
@@ -456,7 +472,9 @@ def dispatch_sql_v2_run(
         "callback_url": build_callback_url(str(run.id)),
         "callback_token": mint_callback_token(str(run.id), notebook.team_id, str(runtime.id)),
         "data_plane_url": build_data_plane_url(),
-        "data_plane_token": mint_data_plane_token(notebook.short_id, notebook.team_id, user_id, str(run.id)),
+        "data_plane_token": mint_data_plane_token(
+            notebook.short_id, notebook.team_id, user_id, str(run.id), str(runtime.id)
+        ),
         # Authenticated with the data-plane token above.
         "heartbeat_url": build_heartbeat_url(),
         "page_limit": DISPLAY_PAGE_LIMIT,

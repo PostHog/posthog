@@ -1770,24 +1770,30 @@ class TestSQLV2RunResult(APIBaseTest):
         self.assertEqual(callback.status_code, 200)
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
-    @parameterized.expand([("none", 403), ("viewer", 200)])
-    def test_callback_gates_on_the_kernel_that_produced_the_result(self, access_level, expected):
-        set_tracing_access(self, access_level)
+    @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
+    def test_retried_run_is_gated_on_the_kernel_that_produced_it(self, _mock_status):
+        set_tracing_access(self, "viewer")
         producing, replacement = (
             KernelRuntime.objects.create(
                 team=self.team,
                 notebook=self.notebook,
                 notebook_short_id=self.notebook.short_id,
                 user=self.user,
-                read_scopes=read_scopes,
+                read_scopes=[],
             )
-            for read_scopes in (["tracing"], [])
+            for _ in range(2)
         )
         run = self._create_run(NotebookNodeRun.Status.RUNNING, node_type=NotebookNodeRun.NodeType.PYTHON)
         # A retried dispatch moved the run to a fresh kernel while the first one was still running it.
         with team_scope(self.team.id):
             run.kernel_runtime_id = replacement.id
             run.save(update_fields=["kernel_runtime_id"])
+        # The first kernel fetches trace rows and reports, with the tokens it was dispatched with.
+        token = mint_data_plane_token(
+            self.notebook.short_id, self.team.id, self.user.id, str(run.id), str(producing.id)
+        )
+        fetch = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
+        self.assertEqual(fetch.status_code, 200)
         callback = self.client.post(
             f"/internal/notebooks/runs/{run.id}/result/",
             data=json.dumps({"envelope": {"status": "ok", "first_page": [["GET /api"]]}}),
@@ -1795,7 +1801,9 @@ class TestSQLV2RunResult(APIBaseTest):
             HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id, str(producing.id))}",
         )
         self.assertEqual(callback.status_code, 200)
-        self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
+
+        AccessControl.objects.filter(team=self.team, resource="tracing").update(access_level="none")
+        self.assertEqual(self.client.get(self._url(str(run.id))).status_code, 403)
 
     @parameterized.expand([("kernel_none", "none", 403), ("kernel_viewer", "viewer", 200)])
     def test_result_stored_before_reads_were_recorded(self, _name, access_level, expected):
