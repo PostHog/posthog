@@ -50,7 +50,7 @@ from rest_framework.settings import api_settings
 
 from posthog.schema import ProductKey
 
-from posthog.api.cohort import CohortSerializer
+from posthog.api.cohort import CohortSerializer, cohort_label
 from posthog.api.documentation import FeatureFlagFiltersSchemaSerializer, extend_schema
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.mixins import ValidatedRequest, validated_request
@@ -1041,8 +1041,8 @@ def _redact_restricted_actual_values(
 # the property access checks already ran.
 APPROVED_FLAG_CHANGE_REPLAY = "approved_flag_change_replay"
 
-# Serializer context key that marks a scheduled change being applied. Its payload was checked against the
-# person who saved it, and it applies as saved even if that person's access has changed since.
+# Serializer context key that marks a write as a scheduled change that the dispatcher applies. The save checked
+# its payload against the person who saved it. The change applies as saved even if that person's access has changed.
 SCHEDULED_FLAG_CHANGE_APPLY = "scheduled_flag_change_apply"
 
 _TARGETING_CONDITION_KEYS = ("groups", "super_groups", "holdout_groups")
@@ -1819,13 +1819,8 @@ def _validate_cohort_reference(cohort_id: Any, cohorts_by_id: Mapping[int, Cohor
             code="cohort_does_not_exist",
         )
     if cohort.deleted:
-        label = (
-            f"Cohort '{cohort.name}' (ID {cohort.pk})"
-            if cohort.name and cohort.pk in viewable_ids
-            else f"Cohort with id {cohort.pk}"
-        )
         raise serializers.ValidationError(
-            detail=f"{label} has been deleted. Restore the cohort, choose another cohort, or remove this condition.",
+            detail=f"Cohort {cohort_label(cohort, cohort.pk in viewable_ids)} has been deleted. Restore the cohort, choose another cohort, or remove this condition.",
             code="cohort_does_not_exist",
         )
     return cohort
@@ -3376,7 +3371,7 @@ class FeatureFlagSerializer(
 
         A write may keep the references to such a cohort, but it may not add one. Changing the operator,
         the negation, or the aggregation of a reference counts as adding one.
-        A scheduled change was checked against the member who saved it, so it applies without this check when it fires.
+        Saving a scheduled change checked it against the member who saved it. The change applies without this check when it fires.
         """
         if self.context.get(SCHEDULED_FLAG_CHANGE_APPLY):
             return None
@@ -3385,7 +3380,7 @@ class FeatureFlagSerializer(
         if unknown:
             cohorts = _load_condition_cohort_objects(unknown, self.context["project_id"])
             viewable_ids = _viewable_cohort_ids(cohorts.values(), self.context.get("request"))
-            # A missing cohort fails with its own error, so it counts as viewable here and is not looked up again.
+            # A missing cohort fails with its own error. This check counts it as viewable and does not look it up again.
             self._cohort_viewable.update({pk: pk not in cohorts or pk in viewable_ids for pk in unknown})
         return next((key[0] for key in added if self._cohort_viewable.get(key[0]) is False), None)
 
@@ -4588,10 +4583,10 @@ def reject_unreadable_scheduled_change(flag: FeatureFlag, payload: Any, user: Us
     """Refuse a scheduled change to ``flag`` whose release conditions use a property ``user`` cannot read,
     or that adds a reference to a cohort ``user`` cannot view.
 
-    Call it when the change is saved. The schedule applies as saved when it fires, without checking again.
-    A payload that leaves restricted targeting unchanged is still refused, because it fires against whatever
+    Call it when the member saves the change. The schedule applies as saved when it fires, without checking again.
+    It refuses a payload that leaves restricted targeting unchanged too, because the payload fires against whatever
     targeting the flag has by then.
-    A payload too malformed to apply is left to the applier.
+    It accepts a payload too malformed to apply, and the applier refuses that payload when it fires.
     """
     if not isinstance(payload, dict):
         return
@@ -4616,18 +4611,19 @@ def reject_unreadable_scheduled_change(flag: FeatureFlag, payload: Any, user: Us
         )
     except serializers.ValidationError:
         turns_on = False
+    writes_filters = "filters" in serializer_data
+    if not (turns_on or writes_filters):
+        return
     if turns_on:
-        # The flag may be off by the time this fires, so a scheduled turn-on is checked whatever its state now.
+        # The flag may be off by the time this fires. This check runs on a scheduled turn-on whatever the flag's state is now.
         keys = serializer._unreadable_keys(flag.filters, flag.key)
         if keys:
             raise _restricted_flag_change_error(keys, "whether it is on")
-    if not turns_on and "filters" not in serializer_data:
-        return
-    # A turn-on or a targeting write changes the answers that dependent flags match on. Both are checked whatever
-    # the flag looks like now, because it can change before the schedule fires.
+    # A turn-on or a targeting write changes the answers that dependent flags match on. This check covers both
+    # whatever the flag looks like now, because the flag can change before the schedule fires.
     if not serializer._can_read_every_targeting_property():
         serializer._reject_restricted_dependents(_transitive_dependent_flags(flag))
-    if "filters" not in serializer_data:
+    if not writes_filters:
         return
     hidden_cohort = serializer._added_hidden_cohort(serializer_data["filters"], flag.filters or {})
     if hidden_cohort is not None:

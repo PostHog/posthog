@@ -6083,7 +6083,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self, _name: str, change_filters: bool, expected_status: int
     ) -> None:
         cohort = self._cohort_of_another_member()
-        # Stored in the shape an API save writes, so the resent filters can equal the opened ones.
+        # The test stores the filters in the shape an API save writes, so the resent filters can equal the opened ones.
         cohort_group = {
             "properties": [{"key": "id", "type": "cohort", "value": cohort.pk}],
             "rollout_percentage": 100,

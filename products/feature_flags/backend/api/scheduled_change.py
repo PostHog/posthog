@@ -343,7 +343,7 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
         if feature_flag is None or "payload" not in validated_data:
             return super().update(instance, validated_data)
 
-        # Dict equality treats 2 and 2.0 as equal, but they name different properties ("2" and "2.0").
+        # Dict equality treats 2 and 2.0 as equal. They name different properties, "2" and "2.0".
         if json.dumps(validated_data["payload"], sort_keys=True) != json.dumps(instance.payload, sort_keys=True):
             reject_unreadable_scheduled_change(feature_flag, validated_data["payload"], self.context["request"].user)
 

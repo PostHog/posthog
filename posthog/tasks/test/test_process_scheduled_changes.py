@@ -296,7 +296,6 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
     def test_scheduled_enable_rejected_by_the_flag_api(
         self, rejection: str, classification: str, expected_error: str
     ) -> None:
-        payload: dict[str, Any] = {"operation": "update_status", "value": True}
         if rejection == "deleted_cohort":
             cohort = Cohort.objects.create(team=self.team, name="Retired cohort", deleted=True)
             prop = {"key": "id", "type": "cohort", "value": cohort.id}
@@ -317,7 +316,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
             team=self.team,
             record_id=feature_flag.id,
             model_name="FeatureFlag",
-            payload=payload,
+            payload={"operation": "update_status", "value": True},
             scheduled_at=(datetime.now(UTC) - timedelta(seconds=30)),
             created_by=self.user,
         )
