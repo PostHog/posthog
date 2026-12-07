@@ -18,7 +18,6 @@ export function ChartOptionInput({
     optionKey: string
     type: 'number' | 'text'
     value: OptionValue | undefined
-    /** Whether the chart takes this value. One it does not take stays in the field, marked, and is not saved. */
     accepts: (value: string | number | undefined) => boolean
     onChange: (value: string | number | undefined) => void
 }): JSX.Element {

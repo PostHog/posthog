@@ -12,8 +12,6 @@ import { type OptionValue, VIZ_SECTIONS, type VizDefinition, type VizSpec } from
 
 type MenuViz = VizSpec & Pick<VizDefinition, 'optionEditors'>
 
-/** A menu entry for each option a menu can set: the chart's own form when it has one, a checkbox for a boolean and a
- * submenu of choices for an enum. A number or text option is set in the Edit panel only. */
 function optionActions(
     viz: MenuViz,
     { panel, setConfig, disabledReason }: PanelMenuContext<ChartConfig>
