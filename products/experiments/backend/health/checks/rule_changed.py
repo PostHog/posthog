@@ -29,12 +29,8 @@ RULE_REMOVED = "rule_removed"
 FLAG_RENAMED = "flag_renamed"
 SPLIT_CHANGED = "split_changed"
 
-ONLY_ON_FLAG_RULE = "Runs only on experiments on a feature flag rule"
-
 
 def rule_changed_since_launch(ctx: HealthContext) -> CheckOutcome:
-    if not ctx.on_flag_rule:
-        return not_applicable(ONLY_ON_FLAG_RULE)
     if ctx.archived:
         return not_applicable(NOT_ON_ARCHIVED)
     if not ctx.is_launched:

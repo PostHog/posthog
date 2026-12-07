@@ -76,7 +76,7 @@ def evaluate_experiment_health(
     ctx = _health_context(experiment, team_config, reader_access, user)
     launched = _launched_now(experiment, ctx) if at_launch and not ctx.is_launched else None
     return replace(
-        evaluate(ctx, EXPERIMENT_HEALTH_CHECKS, launched=launched, on_flag_rule=experiment.is_rule_linked),
+        evaluate(ctx, EXPERIMENT_HEALTH_CHECKS, launched=launched),
         setup=_health_setup(experiment, ctx, team_config),
         stale_before=_stale_before(experiment, timezone.now()),
     )

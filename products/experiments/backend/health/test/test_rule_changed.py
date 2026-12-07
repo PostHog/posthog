@@ -8,7 +8,6 @@ from parameterized import parameterized
 from products.experiments.backend.facade.contracts import ExperimentHealthFinding
 from products.experiments.backend.health.checks.rule_changed import (
     FLAG_RENAMED,
-    ONLY_ON_FLAG_RULE,
     RULE_REMOVED,
     SPLIT_CHANGED,
     rule_changed_since_launch,
@@ -48,11 +47,10 @@ def _context(
     now: ExperimentRuleConfig | None = UNCHANGED,
     flag_key: str = "flag",
     flag_deleted: bool = False,
-    on_flag_rule: bool = True,
     readable: bool = True,
 ) -> HealthContext:
     rule = RuleSinceLaunch(at_launch=_rule(), now=now, flag_key=flag_key, flag_deleted=flag_deleted)
-    return replace(RUNNING_CONTEXT, **status, on_flag_rule=on_flag_rule, rule_since_launch=rule if readable else None)
+    return replace(RUNNING_CONTEXT, **status, on_flag_rule=True, rule_since_launch=rule if readable else None)
 
 
 class TestRuleChangedSinceLaunch(TestCase):
@@ -78,7 +76,6 @@ class TestRuleChangedSinceLaunch(TestCase):
                 ),
                 SPLIT_CHANGED,
             ),
-            ("not_on_a_rule", _context(on_flag_rule=False), not_applicable(ONLY_ON_FLAG_RULE)),
             ("draft", _context(DRAFT), not_applicable(RUNS_AFTER_LAUNCH)),
             ("ended", _context(ENDED, now=None), not_applicable(NOT_AFTER_END)),
             ("flag_deleted", _context(now=None, flag_deleted=True), not_applicable(FLAG_DELETED)),

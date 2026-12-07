@@ -385,6 +385,7 @@ class TestEvaluate(TestCase):
 
         statuses = {check.key: check.status for check in health.checks}
         self.assertEqual({key: statuses[key] for key in expected}, expected)
+        self.assertNotIn(Key.RULE_CHANGED_SINCE_LAUNCH, statuses)
         self.assertEqual(
             [check.key for check in health.checks if (check.reason is None) == (check.status in NOT_LOOKED)], []
         )

@@ -1515,9 +1515,7 @@ class ExperimentService:
             # launcher may query.
             health_context = load_health_context(experiment, can_read_flag_calls=True)
             # Every launch reports the findings it leaves open, also for a launcher who has no health findings.
-            findings = evaluate_health(
-                health_context, EXPERIMENT_HEALTH_CHECKS, on_flag_rule=experiment.is_rule_linked
-            ).findings
+            findings = evaluate_health(health_context, EXPERIMENT_HEALTH_CHECKS).findings
             self._report_lifecycle_event(
                 experiment,
                 "experiment launched",
