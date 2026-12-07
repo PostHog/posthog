@@ -37,6 +37,16 @@ def _epoch_reset_header_seconds(response: requests.Response, now: float) -> floa
     return float(value) - now if value is not None else None
 
 
+class _TrackedResponse(requests.Response):
+    def __init__(self, status_code: int) -> None:
+        super().__init__()
+        self.status_code = status_code
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
 class TestPatientCaller(SimpleTestCase):
     def setUp(self) -> None:
         self.sleeps: list[float] = []
@@ -144,6 +154,25 @@ class TestPatientCaller(SimpleTestCase):
         assert raised.exception.requested_seconds == requested_seconds
         assert len(responses.calls) == 1
         assert self.sleeps == []
+
+    @parameterized.expand([("rate_limited", 429), ("server_error", 503)])
+    def test_retried_response_is_closed_before_the_wait(self, _name: str, status: int) -> None:
+        sent: list[_TrackedResponse] = []
+        closed_while_waiting: list[bool] = []
+
+        def request() -> requests.Response:
+            response = _TrackedResponse(200 if sent else status)
+            sent.append(response)
+            return response
+
+        caller = PatientCaller(
+            PatiencePolicy(),
+            sleep=lambda _seconds: closed_while_waiting.append(sent[0].closed),
+            random_fraction=lambda: _JITTER,
+        )
+
+        assert caller.send(request).status_code == 200
+        assert closed_while_waiting == [True]
 
     @responses.activate
     def test_rate_limit_waits_run_out(self) -> None:
