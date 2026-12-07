@@ -241,7 +241,7 @@ class MessagingOverviewCreatorSerializer(serializers.Serializer):
     )
 
 
-class MessagingMessageSerializer(serializers.Serializer):
+class _MessagingMessageIdentitySerializer(serializers.Serializer):
     workflow_id = serializers.UUIDField(help_text="ID of the workflow behind the message.")
     name = serializers.CharField(help_text="The message's name.")
     kind = serializers.ChoiceField(choices=MessagingOverviewKind.choices, help_text="What kind of message it is.")
@@ -259,6 +259,9 @@ class MessagingMessageSerializer(serializers.Serializer):
     template_id = serializers.UUIDField(
         allow_null=True, help_text="ID of the transactional email's template. Null for other messages."
     )
+
+
+class MessagingMessageSerializer(_MessagingMessageIdentitySerializer):
     email_sending_paused = serializers.BooleanField(help_text="Whether PostHog paused this workflow's email.")
     paused = serializers.BooleanField(help_text="Whether the message is paused, by PostHog or by a person.")
     updated_at = serializers.DateTimeField(help_text="When the workflow last changed.")
@@ -289,24 +292,7 @@ class MessagingMessageSerializer(serializers.Serializer):
     )
 
 
-class MessagingAttentionRowSerializer(serializers.Serializer):
-    workflow_id = serializers.UUIDField(help_text="ID of the workflow behind the message.")
-    name = serializers.CharField(help_text="The message's name.")
-    kind = serializers.ChoiceField(choices=MessagingOverviewKind.choices, help_text="What kind of message it is.")
-    channels = serializers.ListField(
-        child=serializers.ChoiceField(choices=MessageChannel.choices), help_text="Channels the message sends on."
-    )
-    status = serializers.ChoiceField(choices=HogFlowState.choices, help_text="The workflow's saved status.")
-    broadcast_state = serializers.ChoiceField(
-        choices=MessagingBroadcastState.choices,
-        allow_null=True,
-        help_text="The status the broadcasts page shows. Null when the message is not a broadcast.",
-    )
-    is_code_send = serializers.BooleanField(help_text="Whether code sends the email under a template key.")
-    code_email_id = serializers.UUIDField(allow_null=True, help_text="ID of the code email. Null for other messages.")
-    template_id = serializers.UUIDField(
-        allow_null=True, help_text="ID of the transactional email's template. Null for other messages."
-    )
+class MessagingAttentionRowSerializer(_MessagingMessageIdentitySerializer):
     attention_reasons = serializers.ListField(
         child=serializers.ChoiceField(choices=MessagingAttentionReason.choices), help_text="The problems found."
     )
