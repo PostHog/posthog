@@ -2097,23 +2097,36 @@ class TestMarketingRecommendations(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("exact_same_text", "free crm software", "EXACT", None, True),
-            ("exact_other_text", "crm", "EXACT", None, False),
-            ("phrase_inside_the_keyword", "crm software", "PHRASE", None, True),
-            ("phrase_out_of_order", "software crm", "PHRASE", None, False),
-            ("broad_words_in_any_order", "software free", "BROAD", None, True),
-            ("broad_word_missing", "cheap crm", "BROAD", None, False),
-            ("broad_match_modifier", "+free +crm", "BROAD", None, True),
-            ("negative_on_the_same_ad_group", "free", "BROAD", "g1", True),
-            ("negative_on_another_ad_group", "free", "BROAD", "g2", False),
+            ("exact_same_text", "free crm software", "EXACT", "EXACT", None, True),
+            ("exact_other_text", "crm", "EXACT", "EXACT", None, False),
+            ("exact_negative_sculpts_a_phrase_keyword", "free crm software", "EXACT", "PHRASE", None, False),
+            ("exact_negative_sculpts_a_broad_keyword", "free crm software", "EXACT", "BROAD", None, False),
+            ("exact_negative_on_a_keyword_of_unknown_match_type", "free crm software", "EXACT", None, None, False),
+            ("phrase_inside_the_keyword", "crm software", "PHRASE", "PHRASE", None, True),
+            ("phrase_out_of_order", "software crm", "PHRASE", "PHRASE", None, False),
+            ("broad_words_in_any_order", "software free", "BROAD", "BROAD", None, True),
+            ("broad_word_missing", "cheap crm", "BROAD", "BROAD", None, False),
+            ("broad_match_modifier", "+free +crm", "BROAD", "BROAD", None, True),
+            ("negative_on_the_same_ad_group", "free", "BROAD", "BROAD", "g1", True),
+            ("negative_on_another_ad_group", "free", "BROAD", "BROAD", "g2", False),
         ]
     )
     def test_blocked_keywords_follow_negative_match_types(
-        self, _name: str, negative: str, match_type: str, ad_group_id: str | None, blocked: bool
+        self,
+        _name: str,
+        negative: str,
+        match_type: str,
+        keyword_match_type: str | None,
+        ad_group_id: str | None,
+        blocked: bool,
     ) -> None:
         inputs = replace(
             _inputs((_campaign(),)),
-            active_keywords=(ActiveKeyword(campaign_id="c1", ad_group_id="g1", text="free crm software"),),
+            active_keywords=(
+                ActiveKeyword(
+                    campaign_id="c1", ad_group_id="g1", text="free crm software", match_type=keyword_match_type
+                ),
+            ),
             negative_keywords=(
                 NegativeKeyword(campaign_id="c1", ad_group_id=ad_group_id, text=negative, match_type=match_type),
             ),

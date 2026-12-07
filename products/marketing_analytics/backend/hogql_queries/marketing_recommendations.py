@@ -220,6 +220,8 @@ class ActiveKeyword:
     campaign_id: str
     ad_group_id: str
     text: str
+    # None when the keyword table does not sync the match type.
+    match_type: str | None = None
 
 
 @frozen
@@ -1277,6 +1279,9 @@ class _Recommender:
         for keyword in self.inputs.active_keywords:
             words = _match_words(keyword.text)
             for negative, blocking in negatives.get(keyword.campaign_id, ()):
+                # An exact negative on a phrase or broad keyword only sends that one search to another keyword.
+                if negative.match_type == "EXACT" and keyword.match_type != "EXACT":
+                    continue
                 if negative.ad_group_id in (None, keyword.ad_group_id) and _negative_blocks(
                     blocking, negative.match_type, words
                 ):

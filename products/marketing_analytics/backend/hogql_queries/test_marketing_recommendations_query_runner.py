@@ -846,17 +846,18 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "ad_group_id": "Int64",
             "ad_group_criterion_keyword_text": "String",
             "ad_group_criterion_status": "String",
+            "ad_group_criterion_keyword_match_type": "String",
         }
         keywords = self._table(
             "keyword",
             keyword_columns,
             ",".join(keyword_columns) + "\n"
-            "1,11,Free CRM,ENABLED\n"
-            "1,11,crm pricing,ENABLED\n"
-            "1,12,crm demo,ENABLED\n"
-            "1,13,free trial,ENABLED\n"
+            "1,11,Free CRM,ENABLED,BROAD\n"
+            "1,11,crm pricing,ENABLED,PHRASE\n"
+            "1,12,crm demo,ENABLED,EXACT\n"
+            "1,13,free trial,ENABLED,BROAD\n"
             # A paused keyword shows no ads either way.
-            "1,11,crm trial,PAUSED\n",
+            "1,11,crm trial,PAUSED,BROAD\n",
         )
         ad_group_table_columns = {"ad_group_id": "Int64", "ad_group_status": "String"}
         ad_groups = self._table(

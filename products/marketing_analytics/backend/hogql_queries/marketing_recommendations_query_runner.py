@@ -1138,11 +1138,13 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             return (), ()
         rows = self._select(
             """
-            SELECT DISTINCT toString(campaign_id), toString(ad_group_id), lower(trim(ad_group_criterion_keyword_text))
+            SELECT DISTINCT toString(campaign_id), toString(ad_group_id), lower(trim(ad_group_criterion_keyword_text)),
+                toString({match_type})
             FROM {table}
             WHERE toString(ad_group_criterion_status) = 'ENABLED' AND trim(ad_group_criterion_keyword_text) != ''
             """,
             keyword_table,
+            match_type=self._field(keyword_table, "ad_group_criterion_keyword_match_type"),
         )
         # A keyword in a paused ad group shows no ads anyway, so a negative there blocks nothing that runs.
         if source.adGroupTable and self._readable(source.adGroupTable):
@@ -1154,7 +1156,10 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 )
             }
             rows = [row for row in rows if row[1] in enabled]
-        active = tuple(ActiveKeyword(campaign_id=row[0], ad_group_id=row[1], text=row[2]) for row in rows)
+        active = tuple(
+            ActiveKeyword(campaign_id=row[0], ad_group_id=row[1], text=row[2], match_type=row[3] or None)
+            for row in rows
+        )
         return active, tuple(negatives)
 
     def _linked_assets(
