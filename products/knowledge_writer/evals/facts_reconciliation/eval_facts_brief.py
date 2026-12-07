@@ -46,19 +46,17 @@ def _arm_builders(case: FactsBriefCase) -> dict[str, CaseLaunchBuilder]:
 
 
 async def eval_facts_brief(ctx: EvalContext) -> None:
-    case = load_facts_brief_case(FACTS_BRIEF_CASES_DIR / "pure_addition.json")
-    builders = _arm_builders(case)
+    brief_case = load_facts_brief_case(FACTS_BRIEF_CASES_DIR / "pure_addition.json")
+    builders = _arm_builders(brief_case)
     outputs_root = Path(tempfile.gettempdir()) / "kw-facts-brief" / time.strftime("%Y%m%dT%H%M%S")
     logger.warning("Knowledge Writer facts brief outputs: %s", outputs_root)
 
-    async def run_arm(
-        eval_case: SandboxedEvalCase, context: CustomPromptSandboxContext, **kwargs: Any
-    ) -> EvalCaseResult:
+    async def run_arm(case: SandboxedEvalCase, context: CustomPromptSandboxContext, **kwargs: Any) -> EvalCaseResult:
         return await run_facts_reconciliation(
-            case.scenario,
+            brief_case.scenario,
             context,
-            build_launch=builders[eval_case.name],
-            outputs_dir=outputs_root / eval_case.name,
+            build_launch=builders[case.name],
+            outputs_dir=outputs_root / case.name,
             **kwargs,
         )
 
@@ -66,7 +64,8 @@ async def eval_facts_brief(ctx: EvalContext) -> None:
         send_to_posthog=False,
         experiment_name=EXPERIMENT_NAME,
         cases=[
-            SandboxedEvalCase(name=arm, prompt=case.summary, expected={}, inherit_demo_data=False) for arm in builders
+            SandboxedEvalCase(name=arm, prompt=brief_case.summary, expected={}, inherit_demo_data=False)
+            for arm in builders
         ],
         scorers=[],
         case_runner=run_arm,

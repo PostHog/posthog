@@ -121,6 +121,12 @@ def read_facts_source_diff(github: GitHubReader | None, source: SourceChange) ->
     return "".join(chunks) or None
 
 
+def is_launch_shadowed(request: DocsRequest, team: Team) -> bool:
+    if request.source == DocsRequestSource.FACTS_BRIEF and not is_facts_brief_flag_enabled(team):
+        return True
+    return not is_agent_launch_enabled(team)
+
+
 def launch_request(
     request: DocsRequest, writer: WriterSettings, *, team_id: int, replacing_task_id: UUID | None = None
 ) -> IntakeOutcome:
@@ -128,9 +134,7 @@ def launch_request(
     if existing_task is not None and existing_task.id != replacing_task_id:
         return IntakeOutcome(status="duplicate", task_id=existing_task.id)
     team = Team.objects.get(id=team_id)
-    if request.source == DocsRequestSource.FACTS_BRIEF and not is_facts_brief_flag_enabled(team):
-        return IntakeOutcome(status="shadow")
-    if not is_agent_launch_enabled(team):
+    if is_launch_shadowed(request, team):
         return IntakeOutcome(status="shadow")
     if daily_run_cap_reached(writer):
         alert_cap_reached("daily_run", team_id=team_id, dedupe_id=request.dedupe_id)

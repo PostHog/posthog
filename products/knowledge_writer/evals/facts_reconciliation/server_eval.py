@@ -193,7 +193,7 @@ def _build_local_base_tree(repo_dir: Path, paths: frozenset[str]) -> server_comm
         elif full.is_file():
             raw = full.read_bytes()
             entries[rel] = server_commit.BaseEntry(
-                mode=server_commit.REGULAR_FILE_MODE, oid=hashlib.sha1(raw).hexdigest()
+                mode=server_commit.REGULAR_FILE_MODE, oid=hashlib.sha256(raw).hexdigest()[:40]
             )
             texts[rel] = docs_pages.decoded_text(raw)
         else:
