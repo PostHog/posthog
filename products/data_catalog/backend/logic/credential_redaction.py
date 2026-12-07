@@ -26,8 +26,10 @@ _POSTHOG_SECRET_PREFIXES = (
 )
 
 # A key can sit next to an underscore, as in `my_phx_...` or `phx_..._prod`, so these bounds take an underscore as a
-# separator, which `\b` does not.
-_START = r"(?<![A-Za-z0-9])"
+# separator, which `\b` does not. HogQL reads `\n` and the other escapes in a string as control characters, so a key
+# can also start right after one.
+_ESCAPE_BEFORE = r"(?<=\\[nrtbfv0])"
+_START = r"(?:(?<![A-Za-z0-9])|" + _ESCAPE_BEFORE + ")"
 _END = r"(?![A-Za-z0-9])"
 _POSTHOG_SECRET = (
     _START + "(?:" + "|".join(re.escape(prefix) for prefix in _POSTHOG_SECRET_PREFIXES) + ")[A-Za-z0-9]{16,}" + _END
@@ -47,7 +49,16 @@ _OPENAI_KEY = _START + r"sk-[A-Za-z0-9_-]{20,}"
 _PRIVATE_KEY = r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[^'\"]*"
 # The header of a JWT is JSON that starts with `{"`, but its claims can start with white space. The lookbehind starts
 # one scan for each run of token characters, so a long run stays cheap.
-_JWT = r"(?<![\w-])eyJ[\w-]+\.[\w-]+\.[\w-]*"
+_JWT = r"(?:(?<![\w-])|" + _ESCAPE_BEFORE + r")eyJ[\w-]+\.[\w-]+\.[\w-]*"
+# A legacy personal API key is a bare `secrets.token_urlsafe(32)`, 43 URL-safe characters with no prefix, as
+# `looks_like_legacy_personal_api_key` reads it. A random key of that length holds a digit and letters of both cases,
+# and a column name of the same length rarely does.
+_LEGACY_PERSONAL_API_KEY = (
+    r"(?:(?<![A-Za-z0-9_-])|"
+    + _ESCAPE_BEFORE
+    + r")(?=[A-Za-z0-9_-]{0,42}[0-9])(?=[A-Za-z0-9_-]{0,42}[A-Z])(?=[A-Za-z0-9_-]{0,42}[a-z])[A-Za-z0-9_-]{43}"
+    + r"(?![A-Za-z0-9_-])"
+)
 
 _CREDENTIAL = re.compile(
     "|".join(
@@ -64,12 +75,13 @@ _CREDENTIAL = re.compile(
             _OPENAI_KEY,
             _PRIVATE_KEY,
             _JWT,
+            _LEGACY_PERSONAL_API_KEY,
         )
     )
 )
 # The password in a URL, such as `https://user:password@example.com/` or `redis://:password@example.com/`.
-# A SQL string escapes a quote as `''` or `\'`, so the password takes those, and an unescaped quote ends it.
-_URL_PASSWORD = re.compile(r"(://[^/\s:@'\"?#]*:)(?:[^/\s'\"?#\\]|\\.|'')+(?=@)")
+# A SQL string escapes a quote as `''` or `\'`, so the user and the password take those, and an unescaped quote ends them.
+_URL_PASSWORD = re.compile(r"(://(?:[^/\s:@'\"?#\\]|\\.|'')*:)(?:[^/\s'\"?#\\]|\\.|'')+(?=@)")
 
 
 def redact_credentials(text: str) -> str:

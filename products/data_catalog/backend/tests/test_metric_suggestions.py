@@ -432,19 +432,19 @@ class TestSuggestMetricsForTeam(BaseTest):
             ("proSessionLength", False),
         ]
 
-    def test_a_stored_draft_that_the_expiry_deletes_during_a_run_comes_back(self) -> None:
+    def test_a_stored_draft_that_the_expiry_deletes_during_a_run_stays_hidden_until_a_new_draft(self) -> None:
         self._run(_Drafter(), [self._shape(3, DURATION)])
 
         def expire() -> None:
             MetricSuggestion.objects.for_team(self.team.id).delete()
 
-        drafter = _Drafter()
-        self._run(drafter, [self._shape(3, DURATION)], during={"shape_sources": expire})
+        racing, next_run = _Drafter(), _Drafter()
+        self._run(racing, [self._shape(3, DURATION)], during={"shape_sources": expire})
+        listed_after_the_race = [item.proposal.name for item in suggested_metrics(self.team.id)]
+        self._run(next_run, [self._shape(3, DURATION)])
 
-        assert (len(drafter.prompts), [item.proposal.name for item in suggested_metrics(self.team.id)]) == (
-            0,
-            ["proSessionLength"],
-        )
+        assert (len(racing.prompts), listed_after_the_race, len(next_run.prompts)) == (0, [], 1)
+        assert [item.proposal.name for item in suggested_metrics(self.team.id)] == ["proSessionLength"]
 
     def test_the_cleanup_deletes_each_row_no_run_renewed_also_for_a_team_without_runs(self) -> None:
         self._run(_Drafter(), [self._shape(1, REVENUE), self._shape(2, ERRORS), self._shape(3, DURATION)])

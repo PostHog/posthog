@@ -6,7 +6,7 @@ every region. It shares no step with the usage scan.
 
 import asyncio
 import dataclasses
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import datetime, timedelta
 
 from django.conf import settings
@@ -186,6 +186,7 @@ def store_suggestions(
     samples: Mapping[str, StoredSample],
     *,
     renewed: Iterable[str],
+    reused: Collection[str] = (),
 ) -> None:
     """Store the new drafts and replace the team's list with ``proposals`` in one transaction.
 
@@ -195,6 +196,8 @@ def store_suggestions(
     with a sample in this run adds the tables of that sample, also when it makes no proposal, so a later run that
     reuses it keeps them.
     ``renewed`` holds the run's draft candidates, noise rows included, and their rows get a new renewal time.
+    ``reused`` holds the measures whose drafts came from stored rows. Such a row only changes, and a row that the expiry
+    deleted during the run stays deleted, because the tables of the queries that informed its draft went with it.
     """
     renewed_at = timezone.now()
     canonical_team_id = resolve_effective_team_id(team_id)
@@ -219,7 +222,9 @@ def store_suggestions(
             sample_tables=tables[digest],
         )
         for digest, draft in drafted.items()
+        if digest not in reused
     ]
+    refused = [digest for digest in reused if digest in drafted and drafted[digest] is None]
     with transaction.atomic():
         # Two overlapping runs for one team would each clear the list and write their own rows, which leaves the
         # union of both lists. This lock holds the second run until the first commits, so the later list wins.
@@ -233,6 +238,9 @@ def store_suggestions(
             update_conflicts=True,
             unique_fields=["team", "fingerprint_digest"],
             update_fields=["noise", "name", "description", "definition", "merge_key", "draft_model"],
+        )
+        rows.filter(fingerprint_digest__in=refused).update(
+            noise=True, name="", description="", definition="", merge_key=""
         )
         rows.filter(proposal__isnull=False).update(proposal=None)
         # The first measure of a proposal ranks highest of its measures, so its row holds the proposal.
@@ -551,12 +559,12 @@ async def _suggest_metrics_for_team(
     }
     await database_sync_to_async(store_suggestions, thread_sensitive=False)(
         team_id,
-        # Every draft of the run is written, so a stored row that the check caught becomes noise, and a row that the
-        # daily expiry deleted during the run comes back.
+        # A stored draft that the credential check now refuses becomes noise.
         drafts,
         proposals,
         samples,
         renewed=[group.fingerprint_digest for group in candidates],
+        reused=stored.keys(),
     )
     return SuggestionRun(
         skipped=False, drafted=len(new_drafts), proposals=len(proposals), draft_failures=drafted.failed
