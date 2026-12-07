@@ -155,7 +155,7 @@ def _reopen(unlocked: Run, user_id: int, via: DecisionChannel) -> Run:
     _require_rows_not_landing(run, rows)
 
     now = timezone.now()
-    BaselineApproval.objects.using(WRITER_DB).filter(id__in=[row.id for row in rows]).update(
+    BaselineApproval.objects.using(WRITER_DB).filter(team_id=run.team_id, id__in=[row.id for row in rows]).update(
         state=BaselineApprovalState.SUPERSEDED,
         detail=baseline_approvals.DETAIL_REOPENED,
         resolved_at=now,

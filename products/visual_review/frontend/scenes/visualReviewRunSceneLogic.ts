@@ -190,15 +190,6 @@ export interface visualReviewRunSceneLogicActions {
     finalizeRunSuccess: () => {
         value: true
     }
-    reopenRun: () => {
-        value: true
-    }
-    reopenRunFailure: () => {
-        value: true
-    }
-    reopenRunSuccess: () => {
-        value: true
-    }
     loadDeepLinkedSnapshot: (snapshotId: string) => string
     loadDeepLinkedSnapshotFailure: (
         error: string,
@@ -377,6 +368,15 @@ export interface visualReviewRunSceneLogicActions {
     ) => {
         reason: string
         snapshot: SnapshotApi
+    }
+    reopenRun: () => {
+        value: true
+    }
+    reopenRunFailure: () => {
+        value: true
+    }
+    reopenRunSuccess: () => {
+        value: true
     }
     requestLiftOnMerge: (snapshot: SnapshotApi) => {
         snapshot: SnapshotApi

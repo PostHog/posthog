@@ -1301,11 +1301,10 @@ class TestReopenRun(VisualReviewTeamScopedTestMixin, APIBaseTest):
     @parameterized.expand([("browser_session", False, "web"), ("mcp_agent", True, "mcp")])
     def test_reopen_unfinalizes_the_run_once_and_records_who_and_how(self, _name: str, via_mcp: bool, channel: str):
         run = self._finalized_run()
-        headers = {}
         if via_mcp:
             key = self.create_personal_api_key_with_scopes(["visual_review:write"])
             self.client.logout()
-            headers = {"HTTP_AUTHORIZATION": f"Bearer {key}", "HTTP_USER_AGENT": "posthog/mcp-server"}
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}", HTTP_USER_AGENT="posthog/mcp-server")
         open_pull_request = github_api.PullRequestState(
             state="open", merged=False, merge_commit_sha=None, base_ref="master", head_sha="abc123"
         )
@@ -1315,8 +1314,8 @@ class TestReopenRun(VisualReviewTeamScopedTestMixin, APIBaseTest):
             patch.object(github_api, "pull_request_state", return_value=open_pull_request),
             patch.object(github_api, "merge_queue_branch_heads", return_value=[]),
         ):
-            reopened = self.client.post(url, format="json", **headers)
-            again = self.client.post(url, format="json", **headers)
+            reopened = self.client.post(url, format="json")
+            again = self.client.post(url, format="json")
 
         assert reopened.status_code == status.HTTP_200_OK, reopened.json()
         assert reopened.json()["approved"] is False
