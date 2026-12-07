@@ -725,7 +725,7 @@ class OauthIntegration:
         if kind == "slack":
             return OauthConfig(
                 authorize_url="https://slack.com/oauth/v2/authorize",
-                # nosemgrep: vendor-api-hosts-go-through-egress -- OauthConfig requires a token URL, and the Slack code exchange sends its path through slack_request instead
+                # nosemgrep: vendor-api-hosts-go-through-egress -- a config value that sends nothing; the code exchange and the token refresh both go through slack_request
                 token_url="https://slack.com/api/oauth.v2.access",
                 scope=posthog_slack_scope(),
                 id_path="team.id",
@@ -1780,6 +1780,22 @@ class OauthIntegration:
             if res.status_code == 200:
                 return res
             return requests.post(APPLE_ADS_REFRESH_TOKEN_FALLBACK_URL, data=body, timeout=10, allow_redirects=False)
+        elif kind == "slack":
+            # Same endpoint as the code exchange, so the Slack app secret goes through the Slack egress domain.
+            return slack_request(
+                "POST",
+                "/oauth.v2.access",
+                source="oauth_refresh",
+                endpoint="oauth.v2.access",
+                app_id="posthog",
+                data={
+                    "client_id": client.client_id,
+                    "client_secret": client.client_secret,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                },
+                timeout=10,
+            )
         else:
             token_url = oauth_config.token_url
             # Salesforce sandbox integrations are stored under the production kind (the sandbox

@@ -60,6 +60,27 @@ class EgressBudgetExhausted(Exception):
         self.scope = scope
 
 
+class EgressRedirectRefused(requests.exceptions.RequestException):
+    """A call sent with ``allow_redirects=False`` got a redirect back.
+
+    The domain helpers never follow a redirect, because the next host would get the caller's
+    credentials, so a redirect is a failed call. It subclasses ``RequestException`` so that every
+    caller's existing transport-failure handling treats it as one. ``response`` holds the sync
+    redirect response, for a helper that checks and follows redirects itself.
+    """
+
+
+# The statuses that ``requests`` treats as redirects when a Location header comes with them.
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def _redirect_refused(egress_domain: str, response: requests.Response | None = None) -> EgressRedirectRefused:
+    # The message names the domain only, because the Location can carry a token or a signed URL.
+    return EgressRedirectRefused(
+        f"{egress_domain} answered with a redirect, which egress does not follow", response=response
+    )
+
+
 def _raise_if_denied(granted: bool, priority: Priority, make_error: Callable[[], EgressBudgetExhausted]) -> None:
     # CRITICAL never blocks: it records the decision (and consumes if there's room) but proceeds
     # regardless, so a user-facing call is never shed by us — the API's own 429 is the backstop.
@@ -101,13 +122,16 @@ def api_url(base_url: str, path: str) -> str:
 
     The error does not repeat the path, because a rejected path can carry a token.
     """
-    if not _is_safe_api_path(path):
+    # A file or branch name can hold spaces, so percent-encode the way requests does for a full URL.
+    # requote_uri also un-escapes unreserved characters, so `/%2%65%2%65/x` becomes `/%2e%2e/x`. Both
+    # the raw path and the path that is sent must pass.
+    sent_path = requote_uri(path)
+    if not _is_safe_api_path(path) or not _is_safe_api_path(sent_path):
         raise ValueError(
             "Egress helpers take an API path that starts with a single '/' and has no '.' or '..' "
             "segment, fragment or backslash"
         )
-    # A file or branch name can hold spaces, so percent-encode the way requests does for a full URL.
-    return f"{base_url}{requote_uri(path)}"
+    return f"{base_url}{sent_path}"
 
 
 class _EgressHooks:
@@ -212,6 +236,14 @@ class _SyncEgressTransport(_EgressHooks):
             self._set_span_response_metadata(
                 span, getattr(response, "url", None), getattr(response, "status_code", None)
             )
+            if (
+                kwargs.get("allow_redirects") is False
+                and response.status_code in _REDIRECT_STATUSES
+                and "Location" in response.headers
+            ):
+                refused = _redirect_refused(self.egress_domain, response)
+                self._mark_span_exception(span, refused)
+                raise refused
             return response
 
     def _before_request(self, scope: str | None, source: str, priority: Priority, url: str) -> None:
@@ -381,6 +413,15 @@ class AsyncEgressClient(_EgressHooks, ABC):
 
             self._set_span_response_metadata(span, response.url, response.status)
             self._record_response(response, source=source, scope=scope, method=method, endpoint=endpoint)
+            if (
+                kwargs.get("allow_redirects") is False
+                and response.status in _REDIRECT_STATUSES
+                and "Location" in response.headers
+            ):
+                response.release()
+                refused = _redirect_refused(self.egress_domain)
+                self._mark_span_exception(span, refused)
+                raise refused
             return response
 
     async def _gate(self, scope: str | None, source: str, priority: Priority, url: str) -> None:

@@ -12,7 +12,7 @@ from posthog.egress.limiter.policies import Priority
 from posthog.egress.notion.limiter import consume_notion_sync
 from posthog.egress.notion.observability import notion_egress
 from posthog.egress.observability.observability import scope_fingerprint
-from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient, api_url
 
 _API_URL = "https://api.notion.com"
 
@@ -73,7 +73,7 @@ def notion_request(
         raise ValueError(f"Notion API path must start with /v1/, got {path!r}")
     return _notion_client.request(
         method,
-        f"{_API_URL}{path}",
+        api_url(_API_URL, path),
         source=source,
         headers={"Authorization": f"Bearer {token}", "Notion-Version": notion_version},
         scope=None if token_check else scope_fingerprint(token),

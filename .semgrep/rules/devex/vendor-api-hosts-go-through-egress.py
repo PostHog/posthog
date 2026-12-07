@@ -102,3 +102,21 @@ def flagged_host_boundaries(path: str):
     # ruleid: vendor-api-hosts-go-through-egress
     joined_in_f_string = f"https://api.notion.com{path}"
     return bare_path_prefix, with_port, with_query, joined_in_f_string
+
+
+def flagged_explicit_port_before_a_path():
+    # ruleid: vendor-api-hosts-go-through-egress
+    slack_with_port = "https://slack.com:443/api/chat.postMessage"
+    # ruleid: vendor-api-hosts-go-through-egress
+    workos_with_port = "https://api.workos.com:443/radar/attempts"
+    return None
+
+
+def flagged_scheme_from_a_variable(scheme: str):
+    # ruleid: vendor-api-hosts-go-through-egress
+    return requests.get(f"{scheme}://api.notion.com/v1/pages")
+
+
+def ok_bare_host_without_a_scheme():
+    # ok: vendor-api-hosts-go-through-egress
+    return "api.notion.com"
