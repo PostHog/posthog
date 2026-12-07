@@ -915,6 +915,22 @@ export const AutoresearchTrainCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Set the project's own monthly budget for sandbox training, in whole US dollars, up to the ceiling that the limits endpoint reports. At the budget a new training run is refused, a run in progress finishes, and scoring continues. The month is the UTC calendar month. Null clears the project's budget, so the ceiling applies. The other limits can only be changed by staff. The change is recorded in the activity log.
+ * @summary Change the project's training budget
+ */
+export const autoresearchLimitsPartialUpdateBodyMaxTrainingSpendUsdPerMonthMin = 0
+
+export const AutoresearchLimitsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    max_training_spend_usd_per_month: zod
+        .number()
+        .min(autoresearchLimitsPartialUpdateBodyMaxTrainingSpendUsdPerMonthMin)
+        .nullish()
+        .describe(
+            "The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: at the budget a new training run is refused, a run in progress finishes, and scoring continues. Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. Null clears the project's budget, so the ceiling applies."
+        ),
+})
+
+/**
  * Resolve a template key and optional overrides into a concrete pipeline config. For activity-based templates ('likely_active_soon', 'at_risk_of_inactivity', 'return_after_first_use'), the target event is auto-resolved from your event schema — check resolved_activity_event and activity_event_alternatives, then override if needed. For 'feature_adoption' and 'repeat_key_behavior', supply target_event. After resolving, call autoresearch-validate-create to check volume and warnings, then autoresearch-create to create the pipeline.
  * @summary Resolve a template
  */
