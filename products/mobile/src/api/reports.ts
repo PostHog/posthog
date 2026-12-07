@@ -3,12 +3,20 @@ import type { ReportPriority } from '@/model/types'
 import { type DismissReason, type ResolveReason, VERDICT_NOTE_MAX_LENGTH } from '@/model/verdictReasons'
 import type {
     PullRequestChecksResponseApi,
+    SignalReportTaskActionApi,
+    SignalReportTaskActionListResponseApi,
+    SignalReportTaskActionRunRequestApi,
+    SignalReportTaskActionRunResponseApi,
     SignalsReportsListParams,
 } from '../../../signals/frontend/generated/api.schemas'
 
 import { ApiError, apiJson, apiUrl, scopedPath } from './client'
 
 // Shapes follow `products/signals/backend/serializers.py` and `report_read_state.py`, keeping the fields the app reads.
+
+export type ReportTaskActionApi = SignalReportTaskActionApi
+export type ReportTaskActionRequest = SignalReportTaskActionRunRequestApi
+export type ReportTaskActionRunApi = SignalReportTaskActionRunResponseApi
 
 export interface ReportUserApi {
     uuid: string
@@ -169,6 +177,7 @@ export const reportKeys = {
     readStatesAll: (scope: ProjectScope | null) => [...reportKeys.all(scope), 'read_states'] as const,
     report: (scope: ProjectScope | null, id: string) => [...reportKeys.all(scope), 'report', id] as const,
     detail: (scope: ProjectScope | null, id: string) => [...reportKeys.report(scope, id), 'detail'] as const,
+    taskActions: (scope: ProjectScope | null, id: string) => [...reportKeys.report(scope, id), 'task_actions'] as const,
     artefacts: (scope: ProjectScope | null, id: string) => [...reportKeys.report(scope, id), 'artefacts'] as const,
     reviewers: (scope: ProjectScope | null, id: string) => [...reportKeys.artefacts(scope, id), 'reviewers'] as const,
     signals: (scope: ProjectScope | null, id: string) => [...reportKeys.report(scope, id), 'signals'] as const,
@@ -468,5 +477,30 @@ export function fetchReportPullRequestChecks(
     return apiJson<PullRequestChecksResponseApi>(
         scopedPath(scope, `signals/reports/${encodeURIComponent(reportId)}/pr_checks/`),
         { query: { pull_request_id: pullRequestId }, signal }
+    )
+}
+
+/** `GET signals/reports/{id}/actions/`: every agent action the report has, available or not. */
+export function fetchReportTaskActions(
+    scope: ProjectScope | null,
+    reportId: string,
+    signal?: AbortSignal
+): Promise<SignalReportTaskActionListResponseApi> {
+    return apiJson<SignalReportTaskActionListResponseApi>(
+        scopedPath(scope, `signals/reports/${encodeURIComponent(reportId)}/actions/`),
+        { signal }
+    )
+}
+
+/** `POST signals/reports/{id}/actions/run/`: creates a report-linked task and starts its background run. */
+export function runReportTaskAction(
+    scope: ProjectScope | null,
+    reportId: string,
+    body: SignalReportTaskActionRunRequestApi,
+    signal?: AbortSignal
+): Promise<SignalReportTaskActionRunResponseApi> {
+    return apiJson<SignalReportTaskActionRunResponseApi>(
+        scopedPath(scope, `signals/reports/${encodeURIComponent(reportId)}/actions/run/`),
+        { method: 'POST', json: body, signal }
     )
 }

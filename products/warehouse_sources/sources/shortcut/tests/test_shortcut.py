@@ -211,6 +211,87 @@ class TestRequests:
         history_paths = [path for path in result.paths if path.endswith("/history")]
         assert sorted(history_paths) == [f"/api/v3/stories/{i}/history" for i in range(1, 5)]
 
+    def test_story_comments_requests_only_stories_with_comments_once(self) -> None:
+        stories = [
+            {**_story(1, "2025-01-01T00:00:00Z"), "comment_ids": [11, 12]},
+            {**_story(2, "2025-02-01T00:00:00Z"), "comment_ids": []},
+            # A story without the field is still requested rather than silently skipped.
+            _story(3, "2025-03-01T00:00:00Z"),
+            {**_story(4, "2025-04-01T00:00:00Z"), "comment_ids": [41]},
+        ]
+        search = _stories_search_fake(stories, cap=2, order="desc")
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/v3/stories/search":
+                return search(request)
+            story_id = int(request.path.split("/")[-2])
+            assert request.path == f"/api/v3/stories/{story_id}/comments"
+            assert request.method == "GET"
+            return ScriptedResponse(
+                json=[{"id": story_id * 10, "story_id": story_id, "text": "Example", "blocker": False}]
+            )
+
+        result = _driver().run("story_comments", respond)
+
+        assert result.raised is None
+        assert sorted(result.rows, key=lambda row: row["story_id"]) == [
+            {"story_id": i, "id": i * 10, "text": "Example", "blocker": False} for i in (1, 3, 4)
+        ]
+        comment_paths = [path for path in result.paths if path.endswith("/comments")]
+        assert sorted(comment_paths) == [f"/api/v3/stories/{i}/comments" for i in (1, 3, 4)]
+
+    def test_key_results_hydrates_each_listed_id_and_ignores_deleted_ones(self) -> None:
+        objectives = [
+            {"id": 1, "key_result_ids": ["kr-a", "kr-b"]},
+            {"id": 2, "key_result_ids": []},
+            {"id": 3, "key_result_ids": ["kr-gone"]},
+        ]
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/v3/objectives":
+                return ScriptedResponse(json=objectives)
+            key_result_id = request.path.rsplit("/", 1)[-1]
+            if key_result_id == "kr-gone":
+                return ScriptedResponse(status=404, json={"message": "Resource not found."})
+            return ScriptedResponse(
+                json={"id": key_result_id, "objective_id": 1, "type": "percent", "progress": 40},
+            )
+
+        result = _driver().run("key_results", respond)
+
+        assert result.raised is None
+        assert result.rows == [
+            {"objective_id": 1, "id": "kr-a", "type": "percent", "progress": 40},
+            {"objective_id": 1, "id": "kr-b", "type": "percent", "progress": 40},
+        ]
+        assert result.paths == [
+            "/api/v3/objectives",
+            "/api/v3/key-results/kr-a",
+            "/api/v3/key-results/kr-b",
+            "/api/v3/key-results/kr-gone",
+        ]
+
+    def test_epic_health_history_keeps_epic_id_and_drops_rows_without_id(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/v3/epics":
+                return ScriptedResponse(json=[{"id": 7}])
+            assert request.path == "/api/v3/epics/7/health-history"
+            return ScriptedResponse(
+                json=[
+                    {"id": "h-2", "epic_id": 7, "status": "At Risk", "created_at": "2025-02-01T00:00:00Z"},
+                    {"id": "h-1", "epic_id": 7, "status": "On Track", "created_at": "2025-01-01T00:00:00Z"},
+                    {"id": None, "epic_id": 7, "status": "No Health"},
+                ]
+            )
+
+        result = _driver().run("epic_health_history", respond)
+
+        assert result.raised is None
+        assert [(row["epic_id"], row["id"], row["status"]) for row in result.rows] == [
+            (7, "h-2", "At Risk"),
+            (7, "h-1", "On Track"),
+        ]
+
     def test_auth_uses_shortcut_token_header_and_content_headers(self) -> None:
         result = _driver().run("members", [ScriptedResponse(json=[{"id": 1}])])
 

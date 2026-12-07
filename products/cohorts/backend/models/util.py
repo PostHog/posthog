@@ -63,7 +63,7 @@ from products.cohorts.backend.models.calculation_history import CohortCalculatio
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
 from products.cohorts.backend.models.dependencies import get_cohort_dependents
 from products.cohorts.backend.models.leaf_shape import walk_filter_leaves
-from products.cohorts.backend.models.sql import GET_COHORT_SIZE_SQL, RECALCULATE_COHORT_BY_ID
+from products.cohorts.backend.models.sql import RECALCULATE_COHORT_BY_ID
 
 if TYPE_CHECKING:
     from celery import Task
@@ -915,9 +915,7 @@ def get_static_cohort_size(
     return count_cohort_members(team_id=team_id, cohort_id=cohort_id, consistency=consistency)
 
 
-def recalculate_cohortpeople(
-    cohort: Cohort, pending_version: int, *, initiating_user_id: Optional[int]
-) -> Optional[int]:
+def recalculate_cohortpeople(cohort: Cohort, pending_version: int, *, initiating_user_id: Optional[int]) -> int:
     """
     Recalculate cohort people for all environments of the project.
     NOTE: Currently, this only returns the count for the team where the cohort was created. Instead, it should return for all teams.
@@ -929,13 +927,12 @@ def recalculate_cohortpeople(
         tag_queries(user_id=initiating_user_id)
     for team in relevant_teams:
         tag_queries(team_id=team.id)
-        _recalculate_cohortpeople_for_team(cohort, pending_version, team)
-        count: Optional[int]
+        # The count of a dynamic cohort is the number of rows its insert wrote. A second query that counts the
+        # rows can reach a replica that has not received them yet, and the cohort then publishes a count of 0.
+        count = _recalculate_cohortpeople_for_team(cohort, pending_version, team)
         if cohort.is_static:
             count = get_static_cohort_size(cohort_id=cohort.id, team_id=team.id)
-        else:
-            count = get_cohort_size(cohort, override_version=pending_version, team_id=team.id)
-        count_by_team_id[team.id] = count if count is not None else 0
+        count_by_team_id[team.id] = count
 
     return count_by_team_id[cohort.team_id]
 
@@ -971,11 +968,13 @@ def hogql_cohort_subquery_sql(
     *,
     team: Team,
     bypass_warehouse_access_control: bool = False,
+    bypass_property_access_control: bool = False,
 ) -> tuple[str, HogQLContext]:
     from posthog.hogql_queries.hogql_cohort_query import HogQLCohortQuery
 
     executor = HogQLCohortQuery(cohort=cohort, team=team).get_query_executor(
-        bypass_warehouse_access_control=bypass_warehouse_access_control
+        bypass_warehouse_access_control=bypass_warehouse_access_control,
+        bypass_property_access_control=bypass_property_access_control,
     )
     sql, hogql_context = executor.generate_clickhouse_sql()
 
@@ -997,14 +996,20 @@ def _recalculate_cohortpeople_for_team_hogql(
         history.save(update_fields=["finished_at", "count", "error", "error_code"])
         return 0
     else:
-        # SECURITY-SENSITIVE: recalculation always executes without warehouse access control.
+        # SECURITY-SENSITIVE: recalculation always executes without warehouse or property access control.
         # It is internal maintenance of a team-owned definition with no acting user - access is
         # enforced when the filters are saved (CohortSerializer), and failing here would only
         # silently freeze the cohort's membership.
-        cohort_query, hogql_context = hogql_cohort_subquery_sql(cohort, team=team, bypass_warehouse_access_control=True)
+        cohort_query, hogql_context = hogql_cohort_subquery_sql(
+            cohort, team=team, bypass_warehouse_access_control=True, bypass_property_access_control=True
+        )
         cohort_params = hogql_context.values
 
-    recalculate_cohortpeople_sql = RECALCULATE_COHORT_BY_ID.format(cohort_filter=cohort_query)
+    # Group the member IDs so that the number of rows the insert writes is the number of distinct people.
+    # A static cohort's count comes from personhog, so its insert is not grouped.
+    recalculate_cohortpeople_sql = RECALCULATE_COHORT_BY_ID.format(
+        cohort_filter=cohort_query, group_by="" if cohort.is_static else "GROUP BY id"
+    )
 
     def execute_query():
         tag_queries(
@@ -1052,37 +1057,12 @@ def _recalculate_cohortpeople_for_team_hogql(
         query=recalculate_cohortpeople_sql,
     )
 
-    if history:
-        history.finished_at = query_end_time
-        if isinstance(result, list) and len(result) == 0:
-            history.count = 0
-        else:
-            history.count = result
-
-        history.save(update_fields=["finished_at", "count"])
-
-    return result
-
-
-def get_cohort_size(cohort: Cohort, override_version: Optional[int] = None, *, team_id: int) -> Optional[int]:
-    tag_queries(
-        product=ProductKey.COHORTS, name="get_cohort_size", feature=Feature.COHORT, cohort_id=cohort.pk, team_id=team_id
-    )
-    count_result = sync_execute(
-        GET_COHORT_SIZE_SQL,
-        {
-            "cohort_id": cohort.pk,
-            "version": override_version if override_version is not None else cohort.version,
-            "team_id": team_id,
-        },
-        workload=Workload.OFFLINE,
-        ch_user=ClickHouseUser.COHORTS,
-    )
-
-    if count_result and len(count_result) and len(count_result[0]):
-        return count_result[0][0]
-    else:
-        return None
+    # sync_execute returns the number of rows an insert wrote, or an empty list when it wrote none.
+    count = 0 if result == [] else result
+    history.finished_at = query_end_time
+    history.count = count
+    history.save(update_fields=["finished_at", "count"])
+    return count
 
 
 def simplified_cohort_filter_properties(cohort: Cohort, team: Team, is_negated=False) -> PropertyGroup:
@@ -1431,8 +1411,10 @@ def build_static_cohort_filters_query(cohort: Cohort, *, team: Team) -> tuple[st
     # it's being populated for the first time, so we evaluate the criteria rather than reading the
     # (still-empty) static cohort table — HogQLCohortQuery builds from cohort.properties regardless of is_static.
     # SECURITY-SENSITIVE: background population of a saved, team-owned definition with no acting
-    # user - warehouse access is enforced when the definition is saved (CohortSerializer).
-    cohort_query, hogql_context = hogql_cohort_subquery_sql(cohort, team=team, bypass_warehouse_access_control=True)
+    # user - warehouse and property access are enforced when the definition is saved (CohortSerializer).
+    cohort_query, hogql_context = hogql_cohort_subquery_sql(
+        cohort, team=team, bypass_warehouse_access_control=True, bypass_property_access_control=True
+    )
 
     # Params live on hogql_context.values, which the consumer already spreads — pass {} to avoid spreading twice.
     return f"SELECT id AS actor_id FROM ({cohort_query})", {}, hogql_context

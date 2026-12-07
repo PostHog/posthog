@@ -432,13 +432,14 @@ describe('taskTrackerSceneLogic', () => {
     )
 
     it.each([
-        [null, ''],
-        ['/tasks/another-task', ''],
-        ['/tasks/another-task', 'A different task'],
-        ['/activity/events', ''],
+        [null, '', false],
+        [null, '', true],
+        ['/tasks/another-task', '', false],
+        ['/tasks/another-task', 'A different task', false],
+        ['/activity/events', '', false],
     ] as const)(
-        'handles a startup stop and draft when navigating to %s with a new draft=%s',
-        async (destination, newDraft) => {
+        'handles a startup stop and draft when navigating to %s with a new draft=%s (composer focused: %s)',
+        async (destination, newDraft, composerFocused) => {
             let finishCreation!: (response: [number, Record<string, unknown>]) => void
             const creation = new Promise<[number, Record<string, unknown>]>((resolve) => {
                 finishCreation = resolve
@@ -465,6 +466,7 @@ describe('taskTrackerSceneLogic', () => {
             try {
                 cancellation.actions.requestCancellation()
                 logic.actions.setStartupDraft('A follow-up draft')
+                runInteractionLogic.findMounted(streamKey)!.actions.setComposerFocused(composerFocused)
                 if (destination) {
                     router.actions.push(destination)
                 }
@@ -491,7 +493,7 @@ describe('taskTrackerSceneLogic', () => {
                     expect(logic.values.activeCreation).toEqual({
                         streamKey,
                         interactionKey: streamKey,
-                        composerWasFocused: false,
+                        composerWasFocused: composerFocused,
                         taskId: 'new-task',
                         runId: 'run-1',
                         draft: 'A follow-up draft',

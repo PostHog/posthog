@@ -4,6 +4,7 @@ import { Counter, Gauge } from 'prom-client'
 import { instrumentFn, setSpanAttributes, withTracingSpan } from '~/common/tracing/tracing-utils'
 
 import { defaultConfig } from '../config/config'
+import { awaitDependency } from './dependency-wait'
 import { logger } from './logger'
 import { sleep } from './utils'
 
@@ -311,7 +312,7 @@ export class LazyLoader<T> {
 
                     // Another lookup can remove these keys from the cache while this one waits, so
                     // reading the cache here would turn a value that exists into null.
-                    const loaded = await this.load(Array.from(keysToLoad), options)
+                    const loaded = await awaitDependency(this.load(Array.from(keysToLoad), options))
                     for (const key of keysToLoad) {
                         results[key] = loaded[key]
                     }

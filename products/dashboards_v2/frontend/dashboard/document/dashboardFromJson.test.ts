@@ -35,6 +35,22 @@ describe('dashboardFromJson', () => {
         ])
     })
 
+    it('still loads a board whose hover tooltips value comes from a newer client', () => {
+        const { dashboard } = dashboardFromJson(
+            {
+                version: 2,
+                title: 'Newer',
+                hoverTooltips: 'pinned',
+                tabs: [
+                    { id: 'tab', title: 'Tab', tiles: [tile('note', { type: 'markdown', config: { text: 'hi' } })] },
+                ],
+            },
+            SPECS
+        )
+
+        expect(dashboard).not.toBeNull()
+    })
+
     it.each([
         ['no tabs', { version: 2, title: 'No tabs' }],
         [

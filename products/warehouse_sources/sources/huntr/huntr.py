@@ -130,7 +130,7 @@ def huntr_source(
 
     endpoint_config: Endpoint = {
         "path": config.path,
-        "params": {"limit": config.page_size},
+        "params": {**({"limit": config.page_size} if config.send_limit else {}), **config.params},
         "data_selector": "data",
         # An unexpected 200-body shape (non-dict body, or `data` not a list) is treated as
         # transient and reissued rather than failing the import.

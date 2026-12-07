@@ -1379,6 +1379,8 @@ class ClickHousePrinter(BasePrinter):
         if not table_type.table.primary_key:
             return None
 
+        # `FROM t AS x(a, b)` can give the access-control id column's name to another column. Resolve the guard
+        # against the original columns, as the team guard does.
         return build_access_control_guard(table_type.table, table_filter_type(node_type), self.context)
 
     def _events_retention_floor(

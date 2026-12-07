@@ -39,8 +39,26 @@ describe('ScoutToolsSection', () => {
                 surface="scout_detail"
             />
         )
+        fireEvent.click(screen.getByText('Tools'))
         return onUpdate
     }
+
+    it.each([
+        ['every tool', null, 'All tools'],
+        ['one tool', ['insight-get'], '1 chosen tool'],
+        ['several tools', ['dashboard-get', 'insight-get'], '2 chosen tools'],
+    ])('summarizes a scout with %s in the collapsed header', (_name, savedTools, summary) => {
+        render(
+            <ScoutToolsSection
+                config={{ ...mockScoutConfigs[0], id: 'config-1', allowed_mcp_tools: savedTools }}
+                onUpdate={jest.fn()}
+                surface="scout_detail"
+            />
+        )
+
+        expect(screen.getByText(summary)).toBeInTheDocument()
+        expect(screen.queryByText('Chosen tools')).not.toBeInTheDocument()
+    })
 
     it('opens the picker without saving when someone chooses a tool list', async () => {
         // Saving an empty list here would cut the scout off from every tool before anyone picked one.

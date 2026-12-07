@@ -225,6 +225,23 @@ def _packs_resource() -> EndpointResource:
     }
 
 
+def _pack_reviews_resource() -> EndpointResource:
+    return {
+        "name": "pack_reviews",
+        "endpoint": {
+            "path": "/packs/{pack_id}/reviews",
+            "params": {
+                "pack_id": {"type": "resolve", "resource": "packs", "field": "id"},
+                "limit": PAGE_SIZE,
+            },
+            "data_selector": "items",
+            "paginator": _cursor_paginator(),
+            # The packs list includes public Packs the token cannot manage; their reviews are not readable.
+            "response_actions": _SKIP_INACCESSIBLE_PARENT,
+        },
+    }
+
+
 def _categories_resource() -> EndpointResource:
     return {
         "name": "categories",
@@ -387,7 +404,7 @@ def _workspace_role_activity_resource() -> EndpointResource:
 
 def _resource_chain(endpoint: str) -> list[EndpointResource]:
     # Rows and columns fan out docs → tables → …, page content docs → pages → …; pages, controls, formulas, permissions and page
-    # analytics fan out over docs; workspace endpoints fan out over the distinct workspaces of the
+    # analytics fan out over docs; pack reviews fan out over packs; workspace endpoints fan out over the distinct workspaces of the
     # docs. Each endpoint's chain is the resources up to and including it, so iterating the leaf
     # drives its parents lazily. Fresh dicts per call — config setup mutates.
     if endpoint == "docs":
@@ -408,6 +425,8 @@ def _resource_chain(endpoint: str) -> list[EndpointResource]:
         return [_pack_analytics_resource(), _pack_formula_analytics_resource()]
     if endpoint == "packs":
         return [_packs_resource()]
+    if endpoint == "pack_reviews":
+        return [_packs_resource(), _pack_reviews_resource()]
     if endpoint == "categories":
         return [_categories_resource()]
     if endpoint == "folders":

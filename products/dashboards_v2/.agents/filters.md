@@ -32,7 +32,7 @@ A breakdown splits a chart into one series per value of a property. It is a filt
 
 - A dashboard holds at most one breakdown (`fieldOf` returns a constant). Its value lists up to three properties in order; a single `{ type, key }` is the older saved shape, which `breakdownPicks` still reads.
 - Trends splits by every picked property (`breakdowns`). Funnels and Retention take only the first.
-- A chart's own breakdown in `filterOverrides` wins over the dashboard's (`chartFilters` in `panels/chart/chartSpec.ts`).
+- A chart's own breakdown in `filterOverrides` wins over the dashboard's (`panelFilters` in `query/panelFilters.ts`).
 - A kind of chart that cannot split, such as a metric or gauge, lists `breakdown` in its `VizSpec.ignoredFilterTypes`. A chart can also list it in its own `config.ignoredFilterTypes`.
 - `analyticsBreakdownFilter` turns it into a `breakdownFilter` for Trends, Funnels and Retention queries. Other query kinds ignore it.
 - The batch runner sends it as the target's `filters.breakdown_filter`, which the endpoint applies as a v1 dashboard filter.
@@ -61,24 +61,26 @@ A preset is a named set of filter values, such as "Paid traffic", that a viewer 
 - Applying a preset replaces every value: filters it doesn't name are cleared, except the date range, which stays unless the preset sets it. Locked filters keep theirs unless the person can change locked filters.
 - The menu names the preset whose values match the current ones.
 
-## Per-chart overrides
+## Per-panel overrides
 
-Only chart panels take overrides. Other panel types, custom content included, read `FiltersContext` as it is.
-A chart sets them in its `config`:
+A panel type that runs queries takes overrides through `query/panelFilters.ts`: it spreads `panelFiltersConfigShape` into its `configSchema`, sets `savedFilters: savedOverrideFilters`, and reads its time and filters from `usePanelFilters(config, ignoredTypes)`. Charts and session recordings do. Other panel types, custom content included, read `FiltersContext` as it is.
+A panel sets them in its `config`:
 
-- `filterOverrides.values` adds filters of its own. With `replace: true`, it uses only its own and ignores the dashboard's.
+- `filterOverrides.values` adds filters of its own. Its own breakdown wins over the dashboard's. With `replace: true`, it uses only its own and ignores the dashboard's.
 - `ignoredFilterTypes` drops kinds of filter, such as `['breakdown']` or `['time']`.
-- `timeOverride` fixes the chart's range, so the picker no longer changes it.
+- A `time` entry in `filterOverrides.values` fixes the panel's range, so the picker no longer changes it. It needs no time kind on the host, and a panel takes one. Read and set it with `ownTime` and `withOwnTime`.
 
 ```ts
 config: {
   query: { ... },
   viz: { type: 'line' },
   filterOverrides: {
-    values: [{ type: 'property', config: { key: '$browser', source: 'event' }, value: [{ operator: 'exact', value: ['Chrome'] }] }],
+    values: [
+      { type: 'property', config: { key: '$browser', source: 'event' }, value: [{ operator: 'exact', value: ['Chrome'] }] },
+      { type: 'time', config: {}, value: { from: 'now-30d', to: 'now' } },
+    ],
   },
   ignoredFilterTypes: ['breakdown'],
-  timeOverride: { from: 'now-30d', to: 'now' },
 }
 ```
 
@@ -86,13 +88,13 @@ config: {
 - A chart holds at most 20 overrides.
 - A chart's own breakdown replaces the dashboard's, because a query splits by one property.
 
-`chartFilters` works out what one chart sends, in this order:
+`panelFilters` works out what one panel sends, in this order:
 
 1. The dashboard's filters that have a value.
 2. The chart's overrides on top, or alone with `replace: true`.
 3. `ignoredFilterTypes` from the chart and from its kind of chart, removed last.
 
-The time range follows its own order: the chart's `timeOverride`, then the picked range, then the time filter's `config.default`, then the query's own saved range. `'time'` in `ignoredFilterTypes` skips the middle two.
+The time range follows its own order: the panel's own `time` override, then the picked range, then the time filter's `config.default`, then the query's own saved range. `'time'` in `ignoredFilterTypes` skips the middle two.
 
 ## Analytics queries
 

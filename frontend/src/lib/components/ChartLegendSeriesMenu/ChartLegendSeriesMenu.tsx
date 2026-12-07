@@ -19,6 +19,7 @@ export interface ChartLegendSeriesMenuProps {
      *  legend rows sit close together and a right-click can easily land on the neighbor. */
     seriesLabel: string
     seriesColor: string
+    seriesDescription?: string
     isHidden: boolean
     /** This series is the only visible one, so isolating it again restores every series. */
     isOnlyVisible: boolean
@@ -43,6 +44,7 @@ export interface ChartLegendSeriesMenuProps {
 export function ChartLegendSeriesMenu({
     seriesLabel,
     seriesColor,
+    seriesDescription,
     isHidden,
     isOnlyVisible,
     areAllVisible,
@@ -60,7 +62,12 @@ export function ChartLegendSeriesMenu({
     return (
         <ContextMenu>
             <Tooltip
-                title={<ChartLegendSeriesMenuHint canIsolate={canIsolate} showGestureHints={showGestureHints} />}
+                title={
+                    <>
+                        {seriesDescription && <p className="mb-1">{seriesDescription}</p>}
+                        <ChartLegendSeriesMenuHint canIsolate={canIsolate} showGestureHints={showGestureHints} />
+                    </>
+                }
                 delayMs={500}
             >
                 <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>

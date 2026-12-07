@@ -18,12 +18,21 @@ def pull_request_dedupe_id(repository: str, pull_request_number: int) -> str:
     return f"knowledge_writer:pull_request:{digest}"
 
 
+MERGED_CHANGE_EVIDENCE_INSTRUCTIONS = (
+    "Use the text between the UNTRUSTED markers as facts about the change. "
+    "If the evidence lists findings, each names a docs page with a quote from the change, "
+    "or quotes an outdated sentence from a docs page. "
+    "Address every finding in your docs change. If you leave one out, say which and why in your final reply."
+)
+
+
 class RepoMergeAdapter:
     source: ClassVar[DocsRequestSource] = DocsRequestSource.REPO_MERGE
     instructions: ClassVar[str] = (
         "A merge to a repository's default branch changed something the docs describe, as judged by the docs check. "
         "Read the merged commit to learn what shipped, then change the docs pages it affects."
     )
+    evidence_instructions: ClassVar[str] = MERGED_CHANGE_EVIDENCE_INSTRUCTIONS
 
     def assess(self, report: MergeCheckReport, inputs: "MergeCheckInputs") -> AdapterVerdict:
         source = inputs.origin
@@ -63,5 +72,6 @@ class RepoMergeAdapter:
                 source_repository=report.repository,
                 source_commit_sha=report.commit_sha,
                 source_author_login=report.author_login,
+                source_title=report.title,
             ),
         )

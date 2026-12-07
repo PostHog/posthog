@@ -37,7 +37,7 @@ from posthog.models.team.team import Team
 
 from products.data_warehouse.backend.facade.api import reconcile_managed_trino_schemas, reconcile_postgres_schemas
 from products.managed_warehouse.backend.facade.contracts import ManagedWarehouseSourceAuth
-from products.managed_warehouse.backend.logic.console_labels import SCHEMA_DISCOVERY_PRINCIPAL_PREFIX
+from products.managed_warehouse.backend.logic.console_labels import schema_discovery_principal
 from products.managed_warehouse.backend.logic.sql_editor import managed_warehouse_sql_editor_uses_trino
 from products.managed_warehouse.backend.logic.sql_editor_credentials import (
     MANAGED_WAREHOUSE_SERVICE_CREDENTIAL_KIND,
@@ -104,10 +104,6 @@ def _is_dynamic_managed_warehouse_source(source: ExternalDataSource) -> bool:
 
 def _credential_kind(source: ExternalDataSource) -> str | None:
     return _source_auth(source).credential_kind
-
-
-def _schema_discovery_principal(team_id: int) -> str:
-    return f"{SCHEMA_DISCOVERY_PRINCIPAL_PREFIX}team:{team_id}"
 
 
 @frozen
@@ -484,7 +480,7 @@ def _discover_postgres_schemas(
         source_auth=_source_auth(source),
         organization_id=organization_id,
         team_id=team_id,
-        principal=_schema_discovery_principal(team_id),
+        principal=schema_discovery_principal(team_id),
     )
     source_config = (
         {

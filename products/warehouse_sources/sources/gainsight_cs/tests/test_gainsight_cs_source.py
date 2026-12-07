@@ -36,6 +36,11 @@ class TestGainsightCsSourceCredentials:
                 {"result": True, "data": [{"objectName": "call_to_action", "fields": [{"fieldName": "Gsid"}]}]},
                 "/v1/meta/services/objects/call_to_action/describe",
             ),
+            (
+                "customer_goal",
+                {"result": True, "data": {"recordList": []}},
+                "/v1/csgoal/external/fetch",
+            ),
         ]
     )
     def test_probes_the_cockpit_route_a_cockpit_table_reads(self, schema_name: str, body: dict, path: str) -> None:
