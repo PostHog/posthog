@@ -76,9 +76,9 @@ export const MAX_ATTEMPT_WINDOW_MS = 15_000
 
 const MIN_STATEMENT_TIMEOUT_MS = 100
 
-const whole = (name: string, value: number): number => {
-    if (!Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647) {
-        throw new Error(`The email delivery option ${name} must be a positive whole number`)
+const whole = (name: string, value: number, max = 2_147_483_647): number => {
+    if (!Number.isSafeInteger(value) || value < 1 || value > max) {
+        throw new Error(`The email delivery option ${name} must be a whole number from 1 to ${max}`)
     }
     return value
 }
@@ -238,7 +238,7 @@ export class MessageDelivery {
         this.attemptTimeoutMs = whole('attemptTimeoutMs', options.attemptTimeoutMs ?? 10_000)
         this.observerMarginMs = whole('observerMarginMs', options.observerMarginMs ?? 5_000)
         this.statementTimeoutMs = whole('statementTimeoutMs', options.statementTimeoutMs ?? 2_000)
-        this.maxProviderAttempts = whole('maxProviderAttempts', options.maxProviderAttempts ?? 5)
+        this.maxProviderAttempts = whole('maxProviderAttempts', options.maxProviderAttempts ?? 5, 32_767)
         this.maxCarriedTokens = whole('maxCarriedTokens', options.maxCarriedTokens ?? 5)
         const statementSlots = whole('statementSlots', options.statementSlots ?? 4)
         const settleSlots = whole('settleSlots', options.settleSlots ?? 2)

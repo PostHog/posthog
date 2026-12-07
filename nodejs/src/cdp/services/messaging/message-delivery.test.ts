@@ -132,8 +132,22 @@ describe('MessageDelivery', () => {
 
     const controlClock = (): { advance: (ms: number) => void; now: () => number } => {
         let now = 0
+        const timers: { at: number; controller: AbortController }[] = []
         jest.spyOn(performance, 'now').mockImplementation(() => now)
-        return { advance: (ms) => (now += ms), now: () => now }
+        jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+            const controller = new AbortController()
+            timers.push({ at: now + ms, controller })
+            return controller.signal
+        })
+        const advance = (ms: number): void => {
+            now += ms
+            for (const { at, controller } of timers) {
+                if (at <= now && !controller.signal.aborted) {
+                    controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+                }
+            }
+        }
+        return { advance, now: () => now }
     }
 
     const rowOf = async (messageId: string): Promise<Row | undefined> =>
@@ -618,12 +632,21 @@ describe('MessageDelivery', () => {
                 statement_timeout: 100,
             })
             const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 100 })
+            const clock = controlClock()
 
             const holder = oneSlot.deliverOnce(attemptOf(holdingMessageId, holdingJob), provider(ACCEPTED).call)
-            await holding
-            const starved = await oneSlot.deliverOnce(attemptOf(uuidv4(), job), ses.call)
-            release()
-            await holder
+            let starved: DeliveryResult | undefined
+            try {
+                await holding
+                const starving = oneSlot.deliverOnce(attemptOf(uuidv4(), job), ses.call)
+                await new Promise(setImmediate)
+                clock.advance(100)
+                const pending = new Promise<undefined>((resolve) => setImmediate(() => resolve(undefined)))
+                starved = await Promise.race([starving, pending])
+            } finally {
+                release()
+                await holder
+            }
 
             expect(starved).toEqual({ kind: 'not_attempted', reason: 'claim_failed', carry: NO_CARRY })
             expect(ses.calls).toHaveLength(0)
@@ -705,8 +728,11 @@ describe('MessageDelivery', () => {
     describe('attempt window', () => {
         const WINDOW = 10_000
 
-        const slowDatabase = (queryMs: number, afterClaim?: { messageId: string; run: () => unknown }): Pool => {
-            const clock = controlClock()
+        const slowDatabase = (
+            queryMs: number,
+            afterClaim?: { messageId: string; run: () => unknown },
+            clock = controlClock()
+        ): Pool => {
             return tappedPool({
                 before: async () => {
                     if (afterClaim && (await rowOf(afterClaim.messageId))) {
@@ -721,15 +747,22 @@ describe('MessageDelivery', () => {
             ['a slow claim leaves the provider only the rest of the window', 9_000, 1_000],
             ['a quick claim leaves the provider the whole window', 0, WINDOW],
         ])('%s', async (_, claimMs, providerMs) => {
-            const pool = slowDatabase(claimMs)
+            const clock = controlClock()
+            const pool = slowDatabase(claimMs, undefined, clock)
             let remainingMs: number | undefined
+            const abortedAfter: boolean[] = []
 
             await delivery({ pool }).deliverOnce(attemptOf(uuidv4(), await runningJob()), (deadline) => {
                 remainingMs = deadlineRemainingMs(deadline)
+                clock.advance(providerMs - 1)
+                abortedAfter.push(deadline.aborted)
+                clock.advance(1)
+                abortedAfter.push(deadline.aborted)
                 return Promise.resolve(ACCEPTED)
             })
 
             expect(remainingMs).toBe(providerMs)
+            expect(abortedAfter).toEqual([false, true])
         })
 
         it('releases a claim that used up the window without calling the provider, and returns its attempt', async () => {
@@ -840,7 +873,7 @@ describe('MessageDelivery', () => {
         const messageId = uuidv4()
         const job = await runningJob()
         await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
-        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 500, statement_timeout: 1_000 })
+        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 500 })
         tappedPools.push(pool)
         const tight = delivery({ pool, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
         const rowHolder = await db.connect()
@@ -857,7 +890,8 @@ describe('MessageDelivery', () => {
             expect(await someoneWaitsOn(holderPid)).toBe(true)
             await jest.advanceTimersByTimeAsync(600)
             jest.useRealTimers()
-            result = await claiming
+            const pending = new Promise<undefined>((resolve) => setImmediate(() => resolve(undefined)))
+            result = await Promise.race([claiming, pending])
         } finally {
             jest.useRealTimers()
             await endWaitersOn(holderPid)
@@ -1103,6 +1137,11 @@ describe('MessageDelivery', () => {
         ['a fractional attempt window', () => ({ attemptTimeoutMs: 9_999.5 }), /attemptTimeoutMs/],
         ['no provider attempt', () => ({ maxProviderAttempts: 0 }), /maxProviderAttempts/],
         ['a fractional attempt cap', () => ({ maxProviderAttempts: 1.5 }), /maxProviderAttempts/],
+        [
+            'an attempt cap the stored counter cannot hold',
+            () => ({ maxProviderAttempts: 32_768 }),
+            /maxProviderAttempts/,
+        ],
         [
             'a statement timeout too short for a round trip',
             () => ({
