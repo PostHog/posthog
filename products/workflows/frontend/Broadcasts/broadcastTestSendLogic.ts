@@ -447,9 +447,11 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                     actions.markTestSent(cache.pendingTest.to, cache.pendingTest.content)
                 }
             } else if (testSendResult?.status === 'success') {
-                const to = cache.pendingTest?.to ?? values.recipientEmail
+                // A toast sits outside the replay block, so the push recipient stays out of it.
                 lemonToast.success(
-                    values.channel === 'push' ? `Test notification sent to ${to}'s devices` : `Test email sent to ${to}`
+                    values.channel === 'push'
+                        ? 'Test notification sent'
+                        : `Test email sent to ${cache.pendingTest?.to ?? values.recipientEmail}`
                 )
                 if (cache.pendingTest) {
                     actions.markTestSent(cache.pendingTest.to, cache.pendingTest.content)

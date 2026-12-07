@@ -403,7 +403,7 @@ export const messageTemplatesLogic = kea<messageTemplatesLogicType>([
             null as number | null,
             {
                 loadTemplateCount: async (_: void, breakpoint) => {
-                    const page = await api.messaging.getTemplates({ basic: true, limit: 1 })
+                    const page = await api.messaging.getTemplates({ basic: true, limit: 1, type: 'email' })
                     breakpoint()
                     return page.count
                 },
@@ -424,6 +424,8 @@ export const messageTemplatesLogic = kea<messageTemplatesLogicType>([
                 created_by: createdByFilter ?? undefined,
                 tags: tagsFilter.length ? tagsFilter : undefined,
                 transactional: transactionalOnly || undefined,
+                // The library edits email templates. A push template has its own page under Transactional.
+                type: 'email',
             }),
         ],
         hasActiveFilters: [

@@ -149,9 +149,13 @@ export function HogFlowEditorPanelTest(): JSX.Element | null {
                         <div className="text-muted text-sm">No tests run yet</div>
                     ) : (
                         <>
-                            <LemonBanner {...testResultBanner(testResult)} />
+                            <div className="ph-replay-block ph-no-capture">
+                                <LemonBanner {...testResultBanner(testResult)} />
+                            </div>
 
-                            <div className="flex flex-col gap-2">
+                            {/* Test logs can name the test person and quote provider errors about their devices. Masked
+                                whatever step is selected, because a result can arrive after the selection changed. */}
+                            <div className="flex flex-col gap-2 ph-replay-block ph-no-capture">
                                 <LemonLabel>Logs</LemonLabel>
 
                                 <LogsViewerTable

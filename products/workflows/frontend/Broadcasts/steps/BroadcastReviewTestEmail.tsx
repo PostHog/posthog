@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useActions, useMountedLogic, useValues } from 'kea'
 
 import { IconCheckCircle, IconSend } from '@posthog/icons'
@@ -19,7 +20,13 @@ export function BroadcastReviewTestEmail(): JSX.Element {
         >
             <div className="flex min-w-0 flex-1 items-start gap-2">
                 {lastTestSentTo ? <IconCheckCircle className="mt-0.5 shrink-0 text-success text-lg" /> : null}
-                <div className="flex min-w-0 flex-col">
+                {/* Masked as a whole, so copying across both lines can't carry the push recipient's ID. */}
+                <div
+                    className={clsx(
+                        'flex min-w-0 flex-col',
+                        isPush && lastTestSentTo && 'ph-replay-block ph-no-capture'
+                    )}
+                >
                     <span className="font-semibold">
                         {lastTestSentTo
                             ? `Test sent to ${lastTestSentTo}${isPush ? "'s devices" : ''}`

@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 
 import { LemonBanner, LemonButton, LemonInput, LemonLabel, LemonModal } from '@posthog/lemon-ui'
@@ -81,24 +82,27 @@ export function SendTestBroadcastModal(): JSX.Element {
                         : 'No one matches this audience yet, so variables send as blank text.'}
                 </span>
 
-                {testSendSkipReason ? (
-                    <LemonBanner type="warning">{testSendSkipReason}</LemonBanner>
-                ) : testSendPartialFailure ? (
-                    <LemonBanner type="warning">
-                        Some apps took the notification, but at least one failed: {testSendPartialFailure}
-                    </LemonBanner>
-                ) : testSendResult?.status === 'skipped' ? (
-                    <LemonBanner type="warning">
-                        {testSendResult.logs?.map((log) => log.message).join(' ') ||
-                            `The ${isPush ? 'push' : 'email'} step was skipped, so nothing was sent.`}
-                    </LemonBanner>
-                ) : null}
-                {testSendResult?.status === 'error' && (
-                    <LemonBanner type="error">
-                        {testSendResult.errors?.join(', ') ||
-                            `Could not send the test ${isPush ? 'notification' : 'email'}.`}
-                    </LemonBanner>
-                )}
+                {/* A push result names the test person and quotes provider errors about their devices. */}
+                <div className={clsx(isPush && 'ph-replay-block ph-no-capture')}>
+                    {testSendSkipReason ? (
+                        <LemonBanner type="warning">{testSendSkipReason}</LemonBanner>
+                    ) : testSendPartialFailure ? (
+                        <LemonBanner type="warning">
+                            Some apps took the notification, but at least one failed: {testSendPartialFailure}
+                        </LemonBanner>
+                    ) : testSendResult?.status === 'skipped' ? (
+                        <LemonBanner type="warning">
+                            {testSendResult.logs?.map((log) => log.message).join(' ') ||
+                                `The ${isPush ? 'push' : 'email'} step was skipped, so nothing was sent.`}
+                        </LemonBanner>
+                    ) : null}
+                    {testSendResult?.status === 'error' && (
+                        <LemonBanner type="error">
+                            {testSendResult.errors?.join(', ') ||
+                                `Could not send the test ${isPush ? 'notification' : 'email'}.`}
+                        </LemonBanner>
+                    )}
+                </div>
             </div>
         </LemonModal>
     )

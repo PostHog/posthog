@@ -12,16 +12,14 @@ registerAsyncFunction('sendPushNotification', {
         })
     },
 
+    // The rendered title, body and data can hold a login code or a link, and test logs reach the browser.
     mock: (args, logs) => {
+        const integrationIds: unknown = args[0]?.integrationIds
+        const appCount = Array.isArray(integrationIds) ? integrationIds.length : 0
         logs.push({
             level: 'info',
             timestamp: DateTime.now(),
-            message: `Async function 'sendPushNotification' was mocked with arguments:`,
-        })
-        logs.push({
-            level: 'info',
-            timestamp: DateTime.now(),
-            message: `sendPushNotification(${JSON.stringify(args[0], null, 2)})`,
+            message: `Async function 'sendPushNotification' was mocked. A push notification would go to the person's devices on ${appCount} ${appCount === 1 ? 'app' : 'apps'}.`,
         })
 
         return {
