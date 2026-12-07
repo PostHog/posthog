@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { Heatmap, type HeatmapConfig } from '@posthog/quill-charts'
 
 import type { DataFrame } from '../../../../query/queryTypes'
+import { usePreviewFrames } from '../../chartPreviewContext'
 import { heatmapFromFrames } from '../../data/frameShapes'
 import { timeOf } from '../../data/timeSeriesFrames'
 import type { NoOptions } from '../../vizTypes'
@@ -24,7 +25,8 @@ function timeTickFormatter(xLabels: string[]): HeatmapConfig['xTickFormatter'] {
 }
 
 export function HeatmapViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
-    const { xLabels, yLabels, cells } = useMemo(() => heatmapFromFrames(frames), [frames])
+    const drawn = usePreviewFrames(frames)
+    const { xLabels, yLabels, cells } = useMemo(() => heatmapFromFrames(drawn), [drawn])
     const config = useMemo(() => ({ xTickFormatter: timeTickFormatter(xLabels) }), [xLabels])
     return <Heatmap xLabels={xLabels} yLabels={yLabels} cells={cells} config={config} />
 }

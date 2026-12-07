@@ -41,6 +41,10 @@ on:
             - tools/test_selection_verdict.py
             - tools/test_test_selection_verdict.py
             - tools/test_manage_diagnostics.py
+            - tools/runtime_test_map.py
+            - tools/runtime_test_map_plugin.py
+            - tools/runtime_test_selection.py
+            - tools/test_runtime_test_selection.py
             # The deploy requirements contract test runs the Rust manifest writer.
             - tools/deploy-requirements/**
             - tools/change-prover/**
@@ -131,7 +135,7 @@ jobs:
             - name: Install pytest
               run: |
                   uv --no-config venv --python python3 "$RUNNER_TEMP/script-tests-venv"
-                  uv --no-config pip install --python "$RUNNER_TEMP/script-tests-venv/bin/python" --quiet pytest parameterized defusedxml==0.7.1 coverage==7.16.1 opentelemetry-sdk==1.33.1 opentelemetry-exporter-otlp-proto-http==1.33.1 pyyaml==6.0.3 jsonschema==4.24.0 ./packages/owners-yaml
+                  uv --no-config pip install --python "$RUNNER_TEMP/script-tests-venv/bin/python" --quiet pytest parameterized defusedxml==0.7.1 coverage==7.16.1 opentelemetry-sdk==1.33.1 opentelemetry-exporter-otlp-proto-http==1.33.1 pyyaml==6.0.3 jsonschema==4.24.0 numpy==2.3.5 ./packages/owners-yaml
                   echo "$RUNNER_TEMP/script-tests-venv/bin" >> "$GITHUB_PATH"
 
             # `-c /dev/null` skips the repo pytest.ini (its --reuse-db addopt needs
@@ -155,6 +159,7 @@ jobs:
                       tools/test_snob_backend_test_selection_shadow.py \
                       tools/test_test_selection_verdict.py \
                       tools/test_manage_diagnostics.py \
+                      tools/test_runtime_test_selection.py \
                       "${optional_tests[@]}"
 
             # The dependency proof is its own uv project, so its tests run with its own locked

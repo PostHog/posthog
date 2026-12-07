@@ -66,6 +66,8 @@ with workflow.unsafe.imports_passed_through():
         AutoresearchTrainingRun,
     )
     from products.autoresearch.backend.query import BATCH_QUERY, SCORING_QUERY
+    from products.autoresearch.backend.training.promotion import needs_baseline
+    from products.autoresearch.backend.training.research_mode import pending_return_to_search, return_to_search_if_due
     from products.autoresearch.backend.training.runner import check_launchable, run_training
     from products.autoresearch.backend.training.schedule import (
         NO_CHAMPION_PRIORITY,
@@ -746,9 +748,9 @@ def evaluate_pipeline_outcome(
 @frozen
 class KickoffTrainingResult:
     kicked_off: bool
-    # "explore" | "scheduled" | "not_due" | "manual_only" | "already_running" | "already_ran_today"
-    # | "not_eligible" | "access_refused" | "no_creator" | "not_launchable" | "rescue_unscorable" | "rescue_throttled"
-    # | "team_daily_cap" | "team_monthly_budget"
+    # "explore" | "scheduled" | "refresh" | "not_due" | "manual_only" | "waiting_for_outcomes" | "needs_attention"
+    # | "already_running" | "already_ran_today" | "not_eligible" | "access_refused" | "no_creator" | "not_launchable"
+    # | "rescue_unscorable" | "rescue_throttled" | "team_daily_cap" | "team_monthly_budget"
     reason: str
     error: Optional[str] = None
     # Why an expected skip happened, without counting it as a failure.
@@ -761,6 +763,8 @@ _COORDINATOR_RETRY = RetryPolicy(maximum_attempts=3, initial_interval=timedelta(
 _KICKOFF_RETRY = RetryPolicy(maximum_attempts=2, initial_interval=timedelta(seconds=10))
 # The iterations of a rescue run, which is shorter than a research run.
 RESCUE_ITERATION_BUDGET = 3
+# The iterations of a refresh run: the champion's own recipe, refitted on fresh data.
+REFRESH_ITERATION_BUDGET = 1
 
 
 @activity.defn(name="autoresearch-coordinator.load_active_pipelines")
@@ -919,6 +923,9 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
 
     When the project has fewer free training runs than due pipelines, the runs go to the pipelines
     that come first in ``kickoff_rank()``, whichever kickoff runs first.
+
+    The pipeline's research mode decides which scheduled run is due, after the backend has checked
+    whether to move it back to search (``return_to_search_if_due()``). A rescue run ignores the mode.
     """
     fail_stale_training_runs(team_id=inp.team_id, pipeline_id=inp.pipeline_id)
     # The access gate can call out to flags, so it runs before the row lock is taken.
@@ -950,18 +957,26 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
         if AutoresearchTrainingRun.objects.filter(pipeline=pipeline, created_at__gte=today).exists():
             return KickoffTrainingResult(kicked_off=False, reason="already_ran_today")
 
+        champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
+        return_to_search_if_due(pipeline, champion=champion, champion_refittable=needs_baseline(champion), now=now)
         schedule = research_schedule(
             research_interval_days=pipeline.research_interval_days,
             pipeline_created_at=pipeline.created_at,
             runs=schedule_runs_for([pipeline.pk], inp.team_id).get(pipeline.pk, []),
+            research_mode=pipeline.research_mode,
         )
         kickoff_reason = scheduled_kickoff_reason(schedule, now)
-        skip_reason = "manual_only" if pipeline.research_interval_days is None else "not_due"
+        if pipeline.research_mode in (
+            AutoresearchPipeline.ResearchMode.WAITING_FOR_OUTCOMES,
+            AutoresearchPipeline.ResearchMode.NEEDS_ATTENTION,
+        ):
+            skip_reason = pipeline.research_mode
+        else:
+            skip_reason = "manual_only" if pipeline.research_interval_days is None else "not_due"
 
         # A champion that cannot score stops all predictions, and only a training run can replace
         # it. So a pipeline with no research run due still gets a small rescue run.
         if kickoff_reason is None:
-            champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
             if find_unscorable_champion(champion) is None:
                 return KickoffTrainingResult(kicked_off=False, reason=skip_reason)
             # At most one rescue run in each window of UNSCORABLE_AFTER_FAILED_DAYS UTC days, so a
@@ -994,6 +1009,7 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
             return KickoffTrainingResult(kicked_off=False, reason="team_monthly_budget", detail=detail)
 
         rescue = kickoff_reason == AutoresearchTrainingRun.KickoffReason.RESCUE
+        refresh = kickoff_reason == AutoresearchTrainingRun.KickoffReason.REFRESH
         if pipeline.status == AutoresearchPipeline.Status.BOOTSTRAPPING:
             priority = NO_CHAMPION_PRIORITY
         else:
@@ -1008,9 +1024,15 @@ def activity_kickoff_training(inp: KickoffTrainingInput) -> KickoffTrainingResul
                 return KickoffTrainingResult(kicked_off=False, reason="team_daily_cap", detail=detail)
         try:
             with transaction.atomic():
+                if rescue:
+                    iteration_budget = RESCUE_ITERATION_BUDGET
+                elif refresh:
+                    iteration_budget = REFRESH_ITERATION_BUDGET
+                else:
+                    iteration_budget = pipeline.iterations_per_run
                 run_training(
                     pipeline=pipeline,
-                    iteration_budget=RESCUE_ITERATION_BUDGET if rescue else pipeline.iterations_per_run,
+                    iteration_budget=iteration_budget,
                     user_id=pipeline.created_by_id,
                     rescue=rescue,
                     kickoff_reason=kickoff_reason,
@@ -1092,7 +1114,10 @@ def _pipelines_ranked_ahead(
     for other in candidates:
         runs = runs_by_pipeline.get(other.pk, [])
         schedule = research_schedule(
-            research_interval_days=other.research_interval_days, pipeline_created_at=other.created_at, runs=runs
+            research_interval_days=other.research_interval_days,
+            pipeline_created_at=other.created_at,
+            runs=runs,
+            research_mode=_effective_research_mode(other, now=now),
         )
         if scheduled_kickoff_reason(schedule, now) is not None:
             if other.status == AutoresearchPipeline.Status.BOOTSTRAPPING:
@@ -1116,6 +1141,17 @@ def _pipelines_ranked_ahead(
             continue
         ahead += 1
     return ahead
+
+
+def _effective_research_mode(pipeline: AutoresearchPipeline, *, now: datetime) -> str:
+    """The mode the pipeline's own kickoff follows after ``return_to_search_if_due()``, read without writing it."""
+    if pipeline.research_mode == AutoresearchPipeline.ResearchMode.SEARCH:
+        return pipeline.research_mode
+    champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
+    reason = pending_return_to_search(
+        pipeline, champion=champion, champion_refittable=needs_baseline(champion), now=now
+    )
+    return AutoresearchPipeline.ResearchMode.SEARCH if reason is not None else pipeline.research_mode
 
 
 @frozen
