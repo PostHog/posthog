@@ -68,6 +68,7 @@ import {
   agentErrorRetryAfterMs,
   classifyAgentError,
   isRetryableUpstreamErrorClassification,
+  providerSafetyRefusalCause,
   rejectedRequestMessage,
   sanitizeAgentErrorCause,
 } from "../error-classification";
@@ -2353,7 +2354,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         return;
       }
       this.refuseTurnWithMessage(
-        describeFatalError(cause),
+        providerSafetyRefusalCause(cause) ?? describeFatalError(cause),
         failure.classification,
       );
     }, 250);
