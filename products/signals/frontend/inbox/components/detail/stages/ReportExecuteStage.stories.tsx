@@ -1,5 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
+
 import { makeReport } from '../../../__mocks__/inboxMocks'
 import { primaryReportPullRequest } from '../../../utils/reportPullRequests'
 import { ReportExecuteStage } from './ReportExecuteStage'
@@ -10,7 +12,9 @@ const meta: Meta<typeof ReportExecuteStage> = {
     decorators: [
         (Story) => (
             <div className="w-full max-w-xl" data-quill>
-                <Story />
+                <QuillSurfaceContext.Provider value>
+                    <Story />
+                </QuillSurfaceContext.Provider>
             </div>
         ),
     ],

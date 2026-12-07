@@ -1,4 +1,4 @@
-import { ReactNode, useState } from 'react'
+import { DragEvent, ReactNode, useState } from 'react'
 
 import { IconChevronDown, IconExternal, IconPullRequest } from '@posthog/icons'
 import {
@@ -26,6 +26,13 @@ import { CommitContent } from '../artefactTypes'
 import { ReportStageProse } from './ReportStageProse'
 
 type BadgeVariant = 'default' | 'info' | 'success' | 'completed' | 'destructive'
+
+const proseControlsAboveLink = '[&_:is(a,button,:has(>pre,>table))]:relative [&_:is(a,button,:has(>pre,>table))]:z-10'
+
+function cancelCardLinkDrag(event: DragEvent): void {
+    event.preventDefault()
+    event.stopPropagation()
+}
 
 function parseCardPullRequestUrl(url: string): ParsedPrUrlParts | null {
     const storedUrl = url.replace(/[\t\r\n]/g, '').trim()
@@ -153,17 +160,7 @@ export function ReportActionCard({
                         {state.label}
                     </Badge>
                 </Text>
-                <ItemTitle
-                    className="text-sm"
-                    onDragStartCapture={
-                        pullRequestUrl
-                            ? (event) => {
-                                  event.preventDefault()
-                                  event.stopPropagation()
-                              }
-                            : undefined
-                    }
-                >
+                <ItemTitle className="text-sm" onDragStartCapture={pullRequestUrl ? cancelCardLinkDrag : undefined}>
                     {pullRequestUrl ? (
                         <LinkPrimitive
                             {...pullRequestLinkProps('card')}
@@ -177,7 +174,7 @@ export function ReportActionCard({
                     )}
                 </ItemTitle>
                 {solution && (
-                    <div className={cn({ '[&_:is(a,button)]:relative [&_:is(a,button)]:z-10': pullRequestUrl })}>
+                    <div className={cn({ [proseControlsAboveLink]: pullRequestUrl })}>
                         <ReportStageProse markdown={solution} tone="muted" size="xs" />
                     </div>
                 )}
