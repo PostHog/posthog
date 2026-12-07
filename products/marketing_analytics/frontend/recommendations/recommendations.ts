@@ -308,18 +308,28 @@ export function summarizeImpact(recommendations: MarketingAnalyticsRecommendatio
     })
     const totals = new Map<string, RecommendationTotal>()
     for (const { direction, currency, campaigns, sharedSearchTerms } of byAccount.values()) {
-        let amount = 0
-        let covered = 0
+        // Network savings can hold any search term spend, brand or not, so the total is the larger of two counts that
+        // never add the same money twice: one with network savings, and one without them but with the shared leak.
+        let withNetwork = 0
+        let withoutNetwork = 0
+        let reviewed = 0
         for (const { whole, network, searchTerms, rest } of campaigns.values()) {
-            // Search partner spend also shows up as search terms, so both savings can count the same money.
-            const partial = rest + Math.max(network, searchTerms)
-            // Reviewing a campaign covers every saving inside it; a budget raise and new keywords add up.
-            amount += direction === 'save' ? Math.max(whole, partial) : whole + network + searchTerms + rest
-            covered += Math.max(whole, network)
+            if (direction !== 'save') {
+                // A budget raise and new keywords add up.
+                withNetwork += whole + network + searchTerms + rest
+                continue
+            }
+            // Reviewing a campaign covers every saving inside it.
+            withNetwork += Math.max(whole, rest + Math.max(network, searchTerms))
+            withoutNetwork += Math.max(whole, rest + searchTerms)
+            // Only the part of a review beyond the campaign's other savings can hold shared brand spend.
+            reviewed += Math.max(0, whole - (rest + searchTerms))
         }
-        // The shared leak does not name its campaigns, so it counts only beyond the reviews and network savings that
-        // could already hold its spend.
-        amount += Math.max(0, sharedSearchTerms - covered)
+        // The shared leak carries no campaign field, so it counts only beyond the reviews that could hold its spend.
+        const amount =
+            direction === 'save'
+                ? Math.max(withNetwork, withoutNetwork + Math.max(0, sharedSearchTerms - reviewed))
+                : withNetwork + sharedSearchTerms
         const key = `${direction}|${currency}`
         const total = totals.get(key) ?? { direction, currency, amount: 0 }
         total.amount += amount

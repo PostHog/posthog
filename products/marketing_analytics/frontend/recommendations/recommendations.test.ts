@@ -393,6 +393,34 @@ describe('recommendations', () => {
                 expected: [{ direction: 'save', currency: 'USD', amount: 1500 }],
             },
             {
+                name: 'a network saving never lowers search term savings plus a shared brand leak',
+                rows: [
+                    campaignRow('search_settings', 'Generic', 400, 'save'),
+                    recommendation({ subject: 'waste', campaign: 'Generic', impact: 500 }),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 300,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 800 }],
+            },
+            {
+                name: 'reviewing a campaign whose spend is all search term savings keeps a shared brand leak',
+                rows: [
+                    recommendation({ subject: 'waste', campaign: 'Other', impact: 100 }),
+                    campaignRow('review_campaign', 'Other', 100, 'save'),
+                    recommendation({
+                        rule: 'brand_leak',
+                        level: 'account',
+                        subject: '2 non-brand campaigns',
+                        impact: 200,
+                    }),
+                ],
+                expected: [{ direction: 'save', currency: 'USD', amount: 300 }],
+            },
+            {
                 name: 'one ad account saving does not cover a shared brand leak in another',
                 rows: [
                     campaignRow('search_settings', 'Generic', 400, 'save'),
