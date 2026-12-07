@@ -459,7 +459,7 @@ function ChatButton({
             onClick={onClick}
         >
             {sent ? <Check /> : icon}
-            {sent ? 'Sent to the chat' : children}
+            {sent ? 'Added to the chat' : children}
         </Button>
     )
 }
