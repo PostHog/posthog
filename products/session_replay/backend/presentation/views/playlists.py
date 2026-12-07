@@ -36,6 +36,7 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import ObjectIds, Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.session_replay.backend.facade import api, contracts
+from products.session_replay.backend.presentation.views import recording_serializers
 
 tracer = trace.get_tracer(__name__)
 
@@ -377,7 +378,9 @@ class SessionRecordingPlaylistViewSet(
             limit=paging.validated_data["limit"],
             offset=paging.validated_data["offset"],
         )
-        return Response(page.payload, headers={"Server-Timing": page.timings_header})
+        # No list-view marker in the context, so each recording loads its linked issues.
+        team = self.team
+        return recording_serializers.list_recordings_response(page, context={"get_team": lambda: team})
 
     # As of now, you can only "update" a session recording by adding or removing a recording from a static playlist
     @extend_schema(parameters=[OpenApiParameter("session_recording_id", OpenApiTypes.STR, OpenApiParameter.PATH)])

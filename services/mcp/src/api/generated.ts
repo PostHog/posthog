@@ -13699,6 +13699,14 @@ export namespace Schemas {
       referenceLines?: ReferenceLines | null;
     }
 
+    export type PivotInitialState = typeof PivotInitialState[keyof typeof PivotInitialState];
+
+
+    export const PivotInitialState = {
+      Expanded: 'expanded',
+      Collapsed: 'collapsed',
+    } as const;
+
     export type Operator1 = typeof Operator1[keyof typeof Operator1];
 
 
@@ -13848,6 +13856,8 @@ export namespace Schemas {
       missingDates?: MissingDates | null;
       /** Split the returned groups into charts using these ordered dimension IDs. */
       panes?: BIPaneSettings | null;
+      /** Initial state of row and column groups, including on dashboard tiles. Unset means expanded. */
+      pivotInitialState?: PivotInitialState | null;
       /** Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves. */
       querySnapshot?: HogQLQuery | null;
       resultFilterGroup?: BIConditionGroup | null;
@@ -116798,7 +116808,7 @@ export namespace Schemas {
      * Request body for triggering a metrics recalculation.
      */
     export interface RecalculateMetricsRequest {
-      /** What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, timeseries_sync and scheduled are set by the server.
+      /** What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, api, api_retry, timeseries_sync and scheduled are set by the server. A request authenticated with an API key or OAuth token is recorded as api_retry when it sends manual_retry, metric_config_change or heal_latest_run, and as api otherwise.
        *
        * * `manual` - Manual
        * * `manual_retry` - Manual Retry
