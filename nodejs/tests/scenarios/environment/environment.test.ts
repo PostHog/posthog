@@ -706,6 +706,7 @@ describe('scenario environment', () => {
 
         it.each([
             ['KAFKA_CONSUMER_GROUP_ID', 'so the events role joins the group a reset moves', 'dev-group'],
+            ['CDP_LINK_SIGNING_KEYS', 'so links sign with the salt keys the SES edge verifies with', 'link-key'],
             [
                 'CDP_RATE_LIMITER_REFILL_RATE',
                 "since a setting the loader's rate check reads comes from the profile or the server default only",
