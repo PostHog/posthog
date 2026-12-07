@@ -19,6 +19,7 @@ from products.tasks.backend.feature_flags import run_stream_presence_gated
 from products.tasks.backend.logic.services.agent_command import (
     FOLLOWUP_TIMEOUT_SECONDS,
     REFRESH_TIMEOUT_SECONDS,
+    TEMPORARY_DNS_FAILURE_ERROR,
     TURN_ENDED_WITHOUT_RESPONSE_ERROR,
     CommandResult,
     send_refresh_session,
@@ -592,7 +593,8 @@ def _send_refresh_with_retry(
     while True:
         attempts += 1
         result = send_refresh_session(task_run, mcp_servers, auth_token=auth_token, timeout=REFRESH_TIMEOUT_SECONDS)
-        if result.success or not result.retryable or time.monotonic() + delay > deadline:
+        transient = result.retryable or TEMPORARY_DNS_FAILURE_ERROR in (result.error or "")
+        if result.success or not transient or time.monotonic() + delay > deadline:
             return result, attempts
         logger.info(
             "refresh_mcp_retrying",

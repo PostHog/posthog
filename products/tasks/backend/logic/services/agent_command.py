@@ -44,6 +44,7 @@ BLOCKED_IP_RANGES = [
 ]
 
 NO_ACTIVE_SESSION_ERROR = "No active session for this run"
+TEMPORARY_DNS_FAILURE_ERROR = "Temporary failure resolving hostname"
 # /command re-codes the agent-server's -32002 busy reply as -32000, so only this message prefix survives.
 REFRESH_SESSION_BUSY_ERROR = "Cannot refresh session while"
 # The provider rejects a turn whose transcript content blocks do not line up
@@ -120,7 +121,9 @@ def validate_sandbox_url(url: str) -> str | None:
 
     try:
         resolved = socket.getaddrinfo(hostname, None, socket.AF_UNSPEC, socket.SOCK_STREAM)
-    except socket.gaierror:
+    except socket.gaierror as e:
+        if e.errno == socket.EAI_AGAIN:
+            return f"{TEMPORARY_DNS_FAILURE_ERROR} {hostname!r}"
         return f"Cannot resolve hostname {hostname!r}"
 
     for _family, _type, _proto, _canonname, sockaddr in resolved:
