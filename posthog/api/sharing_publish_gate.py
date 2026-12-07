@@ -201,7 +201,9 @@ def _breakdown_as_hogql(breakdown_type: str, key: str) -> str | None:
 
 def _queries_exposed_by(config: SharingConfiguration) -> list[dict[str, Any]]:
     queries: list[dict[str, Any]] = []
-    insight_ids = config.get_connected_insight_ids()
+    # The gate runs before the enabling user is stored as the publisher, so the publisher filter of
+    # get_connected_insight_ids would apply the previous publisher's access. Check every insight.
+    insight_ids = config.get_referenced_insight_ids()
     if insight_ids:
         queries.extend(
             q

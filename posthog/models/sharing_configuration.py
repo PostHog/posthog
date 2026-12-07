@@ -22,6 +22,17 @@ def get_default_access_token() -> str:
     return secrets.token_urlsafe(22)
 
 
+SHARED_INSIGHT_IDS_CONTEXT_KEY = "shared_insight_ids"
+
+
+def withheld_shared_insight(context: dict[str, Any], insight: Insight) -> dict[str, Any] | None:
+    """The redacted form of an insight that the share may not show, or None if it may show it."""
+    shared_insight_ids = context.get(SHARED_INSIGHT_IDS_CONTEXT_KEY)
+    if shared_insight_ids is None or insight.id in shared_insight_ids:
+        return None
+    return {"id": insight.id, "short_id": insight.short_id, "user_access_level": "none"}
+
+
 class SharingConfiguration(models.Model):
     # Relations
     team = models.ForeignKey("Team", on_delete=models.CASCADE)
@@ -298,6 +309,63 @@ class SharingConfiguration(models.Model):
         return False
 
     def get_connected_insight_ids(self) -> list[int]:
+        """The insights this share serves: for a dashboard or notebook, only the ones the publisher can view now.
+
+        Enabling a share checks access to the shared resource only, which for a shared insight is the insight itself.
+        """
+        insight_ids = self.get_referenced_insight_ids()
+        if self.insight or not insight_ids:
+            return insight_ids
+        return self._insight_ids_visible_to_publisher(insight_ids)
+
+    def _insight_ids_visible_to_publisher(self, insight_ids: list[int]) -> list[int]:
+        from posthog.models.organization import OrganizationMembership
+
+        from products.access_control.backend.facade.api import object_ids_restricted_from_any_member
+        from products.access_control.backend.facade.user_access_control import (
+            UserAccessControl,
+            access_level_satisfied_for_resource,
+        )
+
+        insights = list(Insight.objects.filter(id__in=insight_ids).values_list("id", "team_id", "created_by_id"))
+        team_ids = {team_id for _, team_id, _ in insights}
+
+        publisher_is_member = (
+            self.shared_by_id is not None
+            and OrganizationMembership.objects.filter(
+                organization_id=self.team.organization_id, user_id=self.shared_by_id, user__is_active=True
+            ).exists()
+        )
+        if not publisher_is_member:
+            # Shares enabled before shared_by was recorded have no publisher, and a publisher who
+            # left the organization has no access to resolve. Hide every insight that a rule
+            # restricts from any member, because nobody can say who was meant to see it.
+            restricted = {
+                (team_id, insight_id)
+                for team_id in team_ids
+                for insight_id in object_ids_restricted_from_any_member(
+                    team_id=team_id, resource="insight", required_level="viewer"
+                )
+            }
+            return [insight_id for insight_id, team_id, _ in insights if (team_id, str(insight_id)) not in restricted]
+
+        assert self.shared_by is not None
+        # A tile insight can belong to a sibling environment, whose own rules decide its access.
+        access_by_team = UserAccessControl(self.shared_by, team=self.team).for_team_ids(team_ids)
+        visible: list[int] = []
+        for team_id, access_control in access_by_team.items():
+            levels = access_control.bulk_object_access_levels(
+                "insight",
+                [(str(insight_id), created_by_id) for insight_id, tid, created_by_id in insights if tid == team_id],
+            )
+            visible.extend(
+                int(insight_id)
+                for insight_id, level in levels.items()
+                if level and access_level_satisfied_for_resource("insight", level, "viewer")
+            )
+        return visible
+
+    def get_referenced_insight_ids(self) -> list[int]:
         if self.insight:
             if self.insight.deleted:
                 return []

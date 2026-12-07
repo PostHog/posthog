@@ -48,6 +48,7 @@ from posthog.ip_restrictions import ip_restrictions_exempt
 from posthog.models import SharePassword, SharingConfiguration, Team
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.resource_transfer.visitors.insight import InsightVisitor
+from posthog.models.sharing_configuration import SHARED_INSIGHT_IDS_CONTEXT_KEY
 from posthog.models.user import User
 from posthog.rate_limit import (
     BurstRateThrottle,
@@ -876,6 +877,21 @@ def _compute_inline_query_results_for_shared_notebook(
     return results_by_node_id
 
 
+def _insight_ids_shared_by(resource: SharingConfiguration | ExportedAsset) -> frozenset[int] | None:
+    """None when the render is not a share. A share's preview image is an export that names its share."""
+    if isinstance(resource, SharingConfiguration):
+        return frozenset(resource.get_connected_insight_ids())
+    sharing_configuration_id = (resource.export_context or {}).get("sharing_configuration_id")
+    if sharing_configuration_id is None:
+        return None
+    sharing_configuration = SharingConfiguration.objects.filter(
+        pk=sharing_configuration_id, team_id=resource.team_id
+    ).first()
+    if sharing_configuration is None:
+        return frozenset()
+    return frozenset(sharing_configuration.get_connected_insight_ids())
+
+
 def _collect_cohorts_for_sharing(insights: list[Insight], team: Team) -> list[dict[str, Any]]:
     # Shared viewers can't hit /api/cohorts/, so inline id+name for any referenced cohort.
     cohort_ids: set[int] = set()
@@ -1208,6 +1224,7 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
             asset_title = resource.dashboard.name
             asset_description = resource.dashboard.description or ""
             record_dashboard_view(dashboard_id=resource.dashboard.id, access_method=context["dashboard_access_method"])
+            shared_insight_ids = _insight_ids_shared_by(resource)
             # Reload the stamp that the view just wrote, so the payload shows this view as the last access.
             resource.dashboard.refresh_from_db(fields=["last_accessed_at"])
 
@@ -1215,6 +1232,8 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                 # Viewers of a shared dashboard never get the tile details panel, so the people
                 # who created and last modified the dashboard and its tiles stay out of the payload
                 dashboard_context = {**context, "hide_extra_details": True}
+                if shared_insight_ids is not None:
+                    dashboard_context[SHARED_INSIGHT_IDS_CONTEXT_KEY] = shared_insight_ids
                 dashboard = resource.dashboard
                 if is_export_render and isinstance(resource, ExportedAsset):
                     dashboard = copy(dashboard)
@@ -1226,7 +1245,7 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
             dashboard_insights = [
                 tile.insight
                 for tile in resource.dashboard.tiles.select_related("insight").filter(insight__deleted=False)
-                if tile.insight is not None
+                if tile.insight is not None and (shared_insight_ids is None or tile.insight.id in shared_insight_ids)
             ]
             exported_data.update({"cohorts": _collect_cohorts_for_sharing(dashboard_insights, resource.team)})
         elif (

@@ -104,6 +104,7 @@ from posthog.models.group_type_mapping import (
     get_group_type_mapping_dashboard_ids,
 )
 from posthog.models.quick_filter import QuickFilter
+from posthog.models.sharing_configuration import withheld_shared_insight
 from posthog.models.tag import tagify_filter
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.user import User
@@ -1232,7 +1233,9 @@ class DashboardTileErrorSerializer(DashboardTileSerializer):
         representation = super().to_representation(instance)
 
         insight = instance.insight
-        if insight is not None and self.context.get("dashboard"):
+        if insight is not None and (withheld := withheld_shared_insight(self.context, insight)) is not None:
+            representation["insight"] = withheld
+        elif insight is not None and self.context.get("dashboard"):
             insight_representation = representation.get("insight") or {}
             user_access_level = insight_representation.get("user_access_level")
             if user_access_level and not access_level_satisfied_for_resource("insight", user_access_level, "viewer"):

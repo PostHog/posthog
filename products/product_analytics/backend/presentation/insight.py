@@ -123,6 +123,7 @@ from posthog.models.activity_logging.activity_page import (
 )
 from posthog.models.file_system.file_system import delete_files
 from posthog.models.organization import Organization
+from posthog.models.sharing_configuration import withheld_shared_insight
 from posthog.models.tag import tagify_filter
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.team.team import Team
@@ -1424,6 +1425,10 @@ class InsightSerializer(InsightBasicSerializer):
         )
 
     def to_representation(self, instance: Insight):
+        # Checked before super() so that a withheld insight never computes its result.
+        if (withheld := withheld_shared_insight(self.context, instance)) is not None:
+            return withheld
+
         representation = super().to_representation(instance)
 
         # Check if user has access to this insight when viewed in dashboard context
