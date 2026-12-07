@@ -55,7 +55,18 @@ class TestAgentEgressGitHubGrants(TestCase):
             team=cls.team,
             task=task,
             status=TaskRun.Status.IN_PROGRESS,
-            state={"sandbox_id": "sb-github", "sandbox_backend": "modal"},
+            github_api_read_access={
+                "repositories": [
+                    {"repository": repository, "operations": list(GitHubReadOperation)}
+                    for repository in ("example/repo", "example/second")
+                ]
+            },
+            state={
+                "sandbox_id": "sb-github",
+                "sandbox_backend": "modal",
+                "github_read_access": True,
+                "agent_egress_git_reads": True,
+            },
         )
 
     def setUp(self) -> None:
@@ -80,7 +91,14 @@ class TestAgentEgressGitHubGrants(TestCase):
         self.version = uuid4()
 
     def publish(self) -> None:
-        self.grants.publish(**self.scope, credentials=(self.credential,), version=self.version, previous_version=None)
+        self.grants.publish(
+            integration_ref=self.integration.reference,
+            installation_id=123,
+            **self.scope,
+            credentials=(self.credential,),
+            version=self.version,
+            previous_version=None,
+        )
 
     def lookup(self) -> tuple[AgentEgressRegistration, GitHubApiReadCredential] | None:
         return self.grants.lookup(
@@ -127,12 +145,24 @@ class TestAgentEgressGitHubGrants(TestCase):
     def test_rotation_replaces_the_whole_set_and_fences_old_writers(self) -> None:
         other = self.credential.model_copy(update={"repository": "example/second"})
         self.grants.publish(
-            **self.scope, credentials=(other, self.credential), version=self.version, previous_version=None
+            integration_ref=self.integration.reference,
+            installation_id=123,
+            **self.scope,
+            credentials=(other, self.credential),
+            version=self.version,
+            previous_version=None,
         )
         reordered = GitHubApiReadCredential(
             **{**self.credential.model_dump(), "operations": self.credential.operations[::-1]}
         )
-        self.grants.publish(**self.scope, credentials=(reordered, other), version=self.version, previous_version=None)
+        self.grants.publish(
+            integration_ref=self.integration.reference,
+            installation_id=123,
+            **self.scope,
+            credentials=(reordered, other),
+            version=self.version,
+            previous_version=None,
+        )
         rotated = GitHubApiReadCredential(
             **{
                 **self.credential.model_dump(),
@@ -141,11 +171,23 @@ class TestAgentEgressGitHubGrants(TestCase):
             }
         )
         version = uuid4()
-        self.grants.publish(**self.scope, credentials=(rotated,), version=version, previous_version=self.version)
+        self.grants.publish(
+            integration_ref=self.integration.reference,
+            installation_id=123,
+            **self.scope,
+            credentials=(rotated,),
+            version=version,
+            previous_version=self.version,
+        )
         for stale_version in (uuid4(), version):
             with self.assertRaises(GitHubGrantConflict):
                 self.grants.publish(
-                    **self.scope, credentials=(self.credential,), version=stale_version, previous_version=self.version
+                    integration_ref=self.integration.reference,
+                    installation_id=123,
+                    **self.scope,
+                    credentials=(self.credential,),
+                    version=stale_version,
+                    previous_version=self.version,
                 )
         current = self.lookup()
         assert current is not None
@@ -173,7 +215,12 @@ class TestAgentEgressGitHubGrants(TestCase):
         self.assertIsNone(self.lookup())
         with self.assertRaises(GitHubGrantConflict):
             self.grants.publish(
-                **self.scope, credentials=(self.credential,), version=uuid4(), previous_version=previous_version
+                integration_ref=self.integration.reference,
+                installation_id=123,
+                **self.scope,
+                credentials=(self.credential,),
+                version=uuid4(),
+                previous_version=previous_version,
             )
         if published:
             with self.assertRaises(GitHubGrantConflict):
@@ -226,13 +273,20 @@ class TestAgentEgressGitHubGrants(TestCase):
         self.assertIsNone(self.lookup())
         with self.assertRaises(ValueError):
             self.grants.publish(
-                **self.scope, credentials=(self.credential,), version=uuid4(), previous_version=self.version
+                integration_ref=self.integration.reference,
+                installation_id=123,
+                **self.scope,
+                credentials=(self.credential,),
+                version=uuid4(),
+                previous_version=self.version,
             )
         if change in ("revoked", "replacement", "sandbox"):
             self.registration.refresh_from_db()
             self.assertIsNone(self.registration.github_api_read_grant)
 
-    @parameterized.expand([("cancelled",), ("terminal",), ("deleted",), ("actor",)])
+    @parameterized.expand(
+        [("cancelled",), ("terminal",), ("deleted",), ("actor",), ("api_access",), ("provider",), ("task_policy",)]
+    )
     def test_authority_loss_during_grant_read_is_denied(self, change: str) -> None:
         self.publish()
 
@@ -247,6 +301,12 @@ class TestAgentEgressGitHubGrants(TestCase):
                     Task.objects.filter(id=self.task_run.task_id).update(deleted=True)
                 elif change == "actor":
                     User.objects.filter(id=self.actor.id).update(is_active=False)
+                elif change == "provider":
+                    Task.objects.filter(id=self.task_run.task_id).update(repository_integration_id=self.integration.id)
+                elif change == "task_policy":
+                    Task.objects.filter(id=self.task_run.task_id).update(options={"github_access": "none"})
+                elif change == "api_access":
+                    runs.update(github_api_read_access={"repositories": []})
                 else:
                     runs.update(status=TaskRun.Status.COMPLETED)
             return execute(sql, params, many, context)
@@ -254,11 +314,38 @@ class TestAgentEgressGitHubGrants(TestCase):
         with connection.execute_wrapper(end_run_before_grant_read):
             self.assertIsNone(self.lookup())
 
-    @parameterized.expand([("disconnect",), ("reconnect",), ("installation",)])
+    @parameterized.expand([("missing",), ("repository",), ("operation",), ("disabled",)])
+    def test_publication_cannot_expand_run_access(self, change: str) -> None:
+        if change == "missing":
+            TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access=None)
+        elif change == "disabled":
+            TaskRun.update_state_atomic(self.task_run.id, updates={"github_read_access": False})
+        else:
+            TaskRun.objects.filter(id=self.task_run.id).update(
+                github_api_read_access={
+                    "repositories": [
+                        {
+                            "repository": "example/other" if change == "repository" else "example/repo",
+                            "operations": ["pull_request_get"],
+                        }
+                    ]
+                }
+            )
+        with self.assertRaisesRegex(GitHubGrantInvalidCredential, "access has changed"):
+            self.publish()
+        self.assertIsNone(self.lookup())
+
+    @parameterized.expand([("disconnect",), ("reconnect",), ("installation",), ("unavailable",)])
     def test_grants_require_the_original_project_connection(self, change: str) -> None:
         self.publish()
         shared = IntegrationManager.github.oauth.create(self.other_team.id, external_id="123", config={})
-        if change == "installation":
+        if change == "unavailable":
+            IntegrationManager.github.oauth.update(
+                self.team.id,
+                self.integration.id,
+                config_patch={"installation_unavailable_since": "2026-11-12T11:00:00Z"},
+            )
+        elif change == "installation":
             IntegrationManager.github.oauth.change_external_id(self.team.id, self.integration.id, "456")
         else:
             IntegrationManager.github.oauth.delete(self.team.id, self.integration.id)
@@ -295,16 +382,19 @@ class TestAgentEgressGitHubGrants(TestCase):
             self.assertIsNone(self.lookup())
             with self.assertRaises(GitHubGrantInvalidCredential):
                 self.grants.publish(
-                    **self.scope, credentials=(self.credential,), version=uuid4(), previous_version=self.version
+                    integration_ref=self.integration.reference,
+                    installation_id=123,
+                    **self.scope,
+                    credentials=(self.credential,),
+                    version=uuid4(),
+                    previous_version=self.version,
                 )
 
-    @parameterized.expand([("empty",), ("duplicate",), ("oversized",), ("long_lived",), ("copied",)])
+    @parameterized.expand([("duplicate",), ("oversized",), ("long_lived",), ("copied",)])
     def test_invalid_replacement_preserves_the_grant(self, invalid: str) -> None:
         self.publish()
         credentials: tuple[GitHubApiReadCredential, ...] = (self.credential,)
-        if invalid == "empty":
-            credentials = ()
-        elif invalid == "duplicate":
+        if invalid == "duplicate":
             credentials = (self.credential, self.credential)
         elif invalid == "oversized":
             credentials = tuple(
@@ -315,7 +405,14 @@ class TestAgentEgressGitHubGrants(TestCase):
         else:
             credentials = (self.credential.model_copy(update={"expires_at": timezone.now() + timedelta(hours=2)}),)
         with self.assertRaises(GitHubGrantInvalidCredential):
-            self.grants.publish(**self.scope, credentials=credentials, version=uuid4(), previous_version=self.version)
+            self.grants.publish(
+                integration_ref=self.integration.reference,
+                installation_id=123,
+                **self.scope,
+                credentials=credentials,
+                version=uuid4(),
+                previous_version=self.version,
+            )
         current = self.lookup()
         assert current is not None
         self.assertEqual(current[1], self.credential)

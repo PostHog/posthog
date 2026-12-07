@@ -28,7 +28,14 @@ if TYPE_CHECKING:
     import requests
 
 from posthog.egress.limiter.outbound import get_outbound_rate_limiter
-from posthog.egress.limiter.policies import DEFAULT_RESERVE, Priority, RatePolicy, register_policy, resolve_policy
+from posthog.egress.limiter.policies import (
+    DEFAULT_RESERVE,
+    Priority,
+    RatePolicy,
+    per_minute_and_hourly_policy,
+    register_policy,
+    resolve_policy,
+)
 
 GITHUB_DOMAIN = "github"
 GITHUB_SEARCH_DOMAIN = "github_search"
@@ -322,6 +329,15 @@ def _agent_read_policy(key: str) -> RatePolicy:
 register_policy("github_agent_read", _agent_read_policy)
 register_policy("github_agent_read_search", _agent_read_policy)
 register_policy("github_agent_read_code_search", _agent_read_policy)
+register_policy(
+    "github_agent_mint",
+    per_minute_and_hourly_policy(
+        per_minute_setting="GITHUB_AGENT_MINT_PER_MINUTE",
+        per_minute_default=30,
+        hourly_setting="GITHUB_AGENT_MINT_PER_HOUR",
+        hourly_default=300,
+    ),
+)
 
 
 def github_agent_read_key(installation_id: str | int, *, resource: GitHubRateResource) -> str:
