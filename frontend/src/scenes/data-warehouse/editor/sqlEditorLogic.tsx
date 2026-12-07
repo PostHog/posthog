@@ -485,6 +485,16 @@ function sanitizeSourceQuery(sourceQuery: DataVisualizationNode, allowRawSql = t
     }
 }
 
+function openQueryText(openQuery: unknown): string {
+    if (typeof openQuery === 'string') {
+        return openQuery
+    }
+    if (typeof openQuery === 'object') {
+        return toDataVisualizationNode(openQuery as InsightModel['query'])?.source.query ?? ''
+    }
+    return String(openQuery)
+}
+
 export function toDataVisualizationNode(
     query: InsightModel['query'] | null | undefined
 ): DataVisualizationNode | undefined {
@@ -4562,10 +4572,8 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                             ? localDraft
                             : null
                     const outdatedDraftQuery = outdatedDraft ? String(outdatedDraft.q) : null
-                    const requestedQuery: string =
-                        outdatedDraftQuery === null
-                            ? (searchParams.open_query ?? (hasOwnProperty(hashParams, 'q') ? String(hashParams.q) : ''))
-                            : ''
+                    const linkedQuery = searchParams.open_query ?? (hasOwnProperty(hashParams, 'q') ? hashParams.q : '')
+                    const requestedQuery = outdatedDraftQuery === null ? openQueryText(linkedQuery) : ''
                     const opensRequestedQuery = requestedQuery.trim() !== ''
                     const queryToOpen = opensRequestedQuery ? requestedQuery : savedViewQuery
 

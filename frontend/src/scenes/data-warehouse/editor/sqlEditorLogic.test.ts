@@ -514,14 +514,27 @@ describe('sqlEditorLogic', () => {
                 .toMatchValues({ queryInput: restoredQuery, hasEditorChanges: false })
         })
 
-        it('opens a view with the query in the link as unsaved edits', async () => {
+        it.each([
+            ['SQL', 'SELECT edited', 'SELECT edited', true],
+            [
+                'visualization node',
+                {
+                    kind: NodeKind.DataVisualizationNode,
+                    source: { kind: NodeKind.HogQLQuery, query: 'SELECT edited' },
+                },
+                'SELECT edited',
+                true,
+            ],
+            ['number', 5, '5', true],
+            ['node with no source', { kind: NodeKind.DataVisualizationNode }, MOCK_VIEW.query.query, false],
+        ])('opens a view with the %s in the link', async (_, openQuery, expectedQuery, expectedChanges) => {
             mountEditor()
             await expectLogic(logic, () =>
-                router.actions.push(urls.sqlEditor({ view_id: MOCK_VIEW.id, query: 'SELECT edited' }))
+                router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id, open_query: openQuery })
             )
                 .toDispatchActions(['createTab', 'setQueryInput'])
                 .toFinishAllListeners()
-                .toMatchValues({ queryInput: 'SELECT edited', hasEditorChanges: true })
+                .toMatchValues({ queryInput: expectedQuery, hasEditorChanges: expectedChanges })
             expect(logic.values.editingView?.id).toBe(MOCK_VIEW.id)
             expect(logic.values.editingView?.query?.query).toBe(MOCK_VIEW.query.query)
         })
