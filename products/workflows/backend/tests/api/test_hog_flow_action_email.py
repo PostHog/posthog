@@ -335,6 +335,21 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         assert response.status_code == status, response.json()
         assert steps == ["render", "lock"]
 
+    @patch(f"{HOG_FLOW_VIEWS}.MAX_RENDERED_EMAIL_BYTES_PER_SAVE", 10_000)
+    @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
+    def test_reused_renders_count_against_the_saves_size_budget(self, _renderer):
+        actions = [_document_step(f"email_{index}", AGENT_DOC) for index in range(30)]
+        edges = [{"from": "trigger_node", "to": "email_0", "type": "continue"}]
+        edges += [{"from": f"email_{i}", "to": f"email_{i + 1}", "type": "continue"} for i in range(len(actions) - 1)]
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "Reused documents", "status": "draft", "actions": [_trigger_action(), *actions], "edges": edges},
+        )
+
+        assert response.status_code == 400, response.json()
+        assert _renderer.call_count == 1
+
     @parameterized.expand([("distinct", True, 400, 0), ("identical", False, 201, 1)])
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
     def test_one_save_renders_a_bounded_number_of_documents(self, _name, distinct, status, renders, _renderer):
@@ -852,3 +867,5 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
         )
         staged_value = _stored_action_email_value(workflow, "email_1", from_draft=True)
         assert staged_value is not None and staged_value["subject"] == "Staged"
+        malformed = SimpleNamespace(actions=[{"id": "email_1", "config": {"inputs": "x"}}], draft=None)
+        assert _stored_action_email_value(malformed, "email_1", from_draft=False) is None
