@@ -116,6 +116,7 @@ export function QuillComposerLayout({
                 }
             >
                 {chips && (
+                    // oxlint-disable-next-line react-doctor/no-tailwind-layout-transition
                     <InputGroupAddon
                         ref={chipsRowRef}
                         align="block-start"

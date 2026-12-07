@@ -9,6 +9,7 @@ import { IconPencil } from '@posthog/icons'
 import { useCancelAnimationsOnUnmount } from 'lib/hooks/useCancelAnimationsOnUnmount'
 
 function useTimingCapture(captureTime: boolean): void {
+    // oxlint-disable-next-line react-doctor/rerender-lazy-ref-init
     const mountTimeRef = useRef<number>(performance.now())
 
     useEffect(() => {

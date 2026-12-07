@@ -1502,6 +1502,7 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
             errors: (data: HogflowTestInvocation) => {
                 const errors: Record<string, string> = {}
                 try {
+                    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                     JSON.parse(JSON.stringify(data.globals))
                 } catch {
                     errors.globals = 'Invalid JSON'
