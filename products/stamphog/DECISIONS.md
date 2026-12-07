@@ -6,7 +6,8 @@ Why some behaviors are the way they are.
 ## 2026-12-07: Familiarity covers modified code only
 
 STRONG familiarity counts as independent assurance in risky territory only when it covers the change.
-It covers the change when the PR modifies at least `FAMILIARITY_MIN_MODIFIED_LINES` existing lines and its net added lines (added minus deleted, over the whole diff) do not outnumber the modified lines.
+It covers the change when the PR modifies at least `FAMILIARITY_MIN_MODIFIED_LINES` existing lines and its new lines (added lines over the whole diff, minus the modified lines blame measured) do not outnumber the modified lines.
+Deletions that blame skips, such as lockfiles, oversize files and files past the cap, do not offset added lines, because they add nothing to the familiarity.
 The check is in `_familiarity_covers_change` in `packages/pr-approval-agent/reviewer.py`, applied where the pipeline caps the reviewer's assurance facts.
 
 **Why:** the STRONG band is blame overlap on the base-side lines a PR modifies.
@@ -18,4 +19,5 @@ The band is still shown to the reviewer as before; only its weight as assurance 
 
 **Trade-off:** risky areas are free text and name no files, so the added-line count covers the whole diff, tests included.
 A familiar author who modifies a little code and adds many new lines anywhere in the PR escalates where it used to approve.
+The modified count is pooled across files too, so edits to the author's own lines in one file cover up to as many new lines in another.
 That errs toward a human review.

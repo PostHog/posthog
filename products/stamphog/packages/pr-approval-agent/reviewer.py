@@ -157,16 +157,18 @@ def _familiarity_covers_change(familiarity: AuthorFamiliarity, classification: d
 
     Blame overlap measures the base-side lines the PR modifies. Lines the PR only adds have no
     history, so the author's familiarity says nothing about them. Familiarity covers the change
-    only when it modifies at least FAMILIARITY_MIN_MODIFIED_LINES lines and its net added lines do
-    not outnumber them. The diff stats cover the whole PR, because the risky areas are free text
-    and name no files. Missing stats count as not covered.
+    only when it modifies at least FAMILIARITY_MIN_MODIFIED_LINES lines and its new lines do not
+    outnumber them. New lines are the added lines minus the modified lines that blame measured.
+    Deletions that blame skipped (lockfiles, oversize files, files past the cap) do not offset
+    added lines, because they add nothing to the familiarity. The added count covers the whole
+    PR, because the risky areas are free text and name no files. Missing stats count as not covered.
     """
     diff_lines = classification.get("diff_lines")
     if not isinstance(diff_lines, dict):
         return False
     modified = familiarity.modified_lines_total
-    net_added = diff_lines.get("added", 0) - diff_lines.get("deleted", 0)
-    return modified >= FAMILIARITY_MIN_MODIFIED_LINES and net_added <= modified
+    new_lines = diff_lines.get("added", 0) - modified
+    return modified >= FAMILIARITY_MIN_MODIFIED_LINES and new_lines <= modified
 
 
 def _cap_assurance_facts(facts: ReviewFacts, classification: dict, head_reviewed: bool) -> ReviewFacts:

@@ -33,7 +33,7 @@ It reports facts in a fixed schema: the risky territory the diff enters, the rev
 - risky territory with no current-head review, no owning-team author and no STRONG familiarity that covers the change: `ESCALATE`
 - everything else: `APPROVE`
 
-STRONG familiarity covers the change only when the PR modifies at least `FAMILIARITY_MIN_MODIFIED_LINES` existing lines (in `policy.py`) and its net added lines do not outnumber them.
+STRONG familiarity covers the change only when the PR modifies at least `FAMILIARITY_MIN_MODIFIED_LINES` existing lines (in `policy.py`) and its new lines (added lines minus the modified lines blame measured) do not outnumber them.
 Blame measures the lines a PR modifies, so familiarity says nothing about code the PR only adds.
 
 Asked for a verdict directly, the model sees the same facts but does not apply this rule reliably, so the rule lives in code.

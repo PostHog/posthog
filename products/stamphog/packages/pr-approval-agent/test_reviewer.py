@@ -354,6 +354,13 @@ def _strong_familiarity(modified_lines: int, added: int, deleted: int) -> dict:
             "ESCALATE",
             id="strong-familiarity-outweighed-by-added-lines",
         ),
+        pytest.param(
+            {**_RISKY_FACTS, "strong_familiarity": True},
+            _strong_familiarity(modified_lines=10, added=410, deleted=2011),
+            False,
+            "ESCALATE",
+            id="strong-familiarity-unmeasured-deletions-do-not-offset-added-lines",
+        ),
     ],
 )
 def test_verdict_from_facts_keeps_the_consumer_contract(
