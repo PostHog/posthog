@@ -6,23 +6,12 @@ import { formatErrorRate, formatLLMLatency } from '../utils'
 import { clustersLogic } from './clustersLogic'
 
 export function PatternSummaryCards(): JSX.Element | null {
-    const {
-        currentRun,
-        currentRunMatchesLevel,
-        clusteringLevel,
-        filteredItemCount,
-        visibleItemMetrics,
-        anyFiltersActive,
-        propertyFilteredItemIdsLoading,
-        clusterMetricsLoading,
-    } = useValues(clustersLogic)
+    const { currentRun, currentRunMatchesLevel, clusteringLevel, visibleItemMetrics, clusterMetricsLoading } =
+        useValues(clustersLogic)
     if (!currentRun || !currentRunMatchesLevel || clusteringLevel === 'evaluation') {
         return null
     }
 
-    const count = anyFiltersActive ? filteredItemCount : currentRun.totalItemsAnalyzed
-    const filtering = anyFiltersActive && propertyFilteredItemIdsLoading
-    const loadingMetrics = filtering || clusterMetricsLoading
     const latencyDescription =
         clusteringLevel === 'trace'
             ? 'of the longest measured AI event in each visible trace.'
@@ -33,8 +22,7 @@ export function PatternSummaryCards(): JSX.Element | null {
             <AnalyticsMetricCard
                 compact
                 title={clusteringLevel === 'trace' ? 'Traces' : 'Generations'}
-                value={count}
-                loading={filtering}
+                value={currentRun.totalItemsAnalyzed}
             />
             <AnalyticsMetricCard
                 compact
@@ -45,7 +33,7 @@ export function PatternSummaryCards(): JSX.Element | null {
                 }
                 value={visibleItemMetrics.errorRate ?? undefined}
                 formatValue={formatErrorRate}
-                loading={loadingMetrics}
+                loading={clusterMetricsLoading}
                 emptyMessage="—"
             />
             {[
@@ -58,7 +46,7 @@ export function PatternSummaryCards(): JSX.Element | null {
                     title={<span title={`${statistic} ${latencyDescription}`}>{label}</span>}
                     value={value ?? undefined}
                     formatValue={formatLLMLatency}
-                    loading={loadingMetrics}
+                    loading={clusterMetricsLoading}
                     emptyMessage="—"
                 />
             ))}

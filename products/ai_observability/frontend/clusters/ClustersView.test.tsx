@@ -20,7 +20,6 @@ import { AccessControlLevel, AccessControlResourceType, PropertyFilterType, Prop
 import { clustersEmptyState } from '../emptyState/clustersEmptyState'
 import { traceDrawerLogic } from '../redesign/trace/traceDrawerLogic'
 import { clusteringConfigLogic } from './clusteringConfigLogic'
-import { clustersLogic } from './clustersLogic'
 import { ClustersView } from './ClustersView'
 
 describe('ClustersView', () => {
@@ -145,12 +144,12 @@ describe('cluster setup and jobs', () => {
     ])('identifies the run by its job (%s)', async (jobId, jobName, expectedName) => {
         query.mockImplementation(async (sql) => ({
             results: String(sql).includes('ORDER BY timestamp DESC')
-                ? [['1_trace_20260107_120000', '2026-01-07', '2026-01-07T12:00:00Z', jobId, jobName]]
+                ? [['1_trace_20260107_120000', '2026-01-06', '2026-01-07T12:00:00Z', jobId, jobName]]
                 : [],
         }))
         render(<ClustersView />)
-        fireEvent.click(await screen.findByRole('button', { name: /Run date, Jan 7, 2026/ }))
-        expect(await screen.findByText(new RegExp(`Jan 7, 2026.* · ${expectedName}`))).toBeVisible()
+        fireEvent.click(await screen.findByRole('button', { name: 'Run date, Jan 6, 2026' }))
+        expect(await screen.findByText(new RegExp(`Jan 7, 2026.*(?:AM|PM) · ${expectedName}`))).toBeVisible()
     })
 
     it.each([false, true])(
@@ -177,7 +176,8 @@ describe('cluster setup and jobs', () => {
             await userEvent.click(await screen.findByLabelText(/Run date, Jan 7/))
             await userEvent.click(await screen.findByText(/Jan 7.* · Issues \(generation\)/))
             expect(await screen.findByRole('button', { name: 'Issues' })).toHaveAttribute('aria-pressed', 'true')
-            expect(screen.getByRole('button', { name: 'Filter generations' })).toBeVisible()
+            expect(screen.queryByRole('button', { name: 'Filter generations' })).not.toBeInTheDocument()
+            expect(screen.queryByText('Filter out internal and test users')).not.toBeInTheDocument()
             expect(router.values.searchParams.configuration).toBe(generationId)
             expect(
                 query.mock.calls.some(
@@ -275,7 +275,7 @@ describe('cluster setup and jobs', () => {
         ['table', true],
         ['map', false],
         ['map', true],
-    ])('navigates through the visible cluster members from the %s (filtered=%s)', async (source, filtered) => {
+    ])('navigates all pattern members from the %s (legacy filters in URL: %s)', async (source, legacyFilters) => {
         const clusters = [0, 1].map((clusterId) => ({
             cluster_id: clusterId,
             title: `Cluster ${clusterId}`,
@@ -329,35 +329,37 @@ describe('cluster setup and jobs', () => {
                         ]
                       : [],
         }))
-        router.actions.push(`/ai-observability/clusters/${runId}`)
+        router.actions.push(
+            `/ai-observability/clusters/${runId}`,
+            legacyFilters
+                ? {
+                      filters: [
+                          {
+                              type: PropertyFilterType.Event,
+                              key: 'environment',
+                              value: 'production',
+                              operator: PropertyOperator.Exact,
+                          },
+                      ],
+                      filter_test_accounts: true,
+                  }
+                : {}
+        )
         render(<ClustersView />)
         await screen.findByText('Cluster 0')
         expect(
             within(screen.getByRole('region', { name: 'Patterns table' })).getByLabelText('Run summary')
         ).toHaveTextContent('4 traces analyzed')
-        if (filtered) {
-            await act(async () => {
-                await expectLogic(clustersLogic, () =>
-                    clustersLogic.actions.setPropertyFilters([
-                        {
-                            type: PropertyFilterType.Event,
-                            key: 'environment',
-                            value: 'production',
-                            operator: PropertyOperator.Exact,
-                        },
-                    ])
-                ).toFinishAllListeners()
-            })
-        }
+        expect(screen.queryByRole('button', { name: 'Filter traces' })).not.toBeInTheDocument()
         const cards = within(screen.getByRole('region', { name: 'Pattern summary' }))
-        expect(await cards.findByText(filtered ? '2 s' : '3 s')).toBeVisible()
-        expect(cards.getByText(filtered ? '4 s' : '10 s')).toBeVisible()
-        expect(cards.getByText(filtered ? '3' : '4')).toBeVisible()
+        expect(await cards.findByText('3 s')).toBeVisible()
+        expect(cards.getByText('10 s')).toBeVisible()
+        expect(cards.getByText('4')).toBeVisible()
         const table = within(screen.getByRole('region', { name: 'Patterns table' }))
         const header = table.getByRole('row', { name: /Avg\. cost/ })
         const firstPattern = table.getByRole('row', { name: /Cluster 0/ })
         expect(header.lastElementChild).toHaveTextContent('P95 latency')
-        expect(firstPattern.lastElementChild).toHaveTextContent(filtered ? '0.25 s' : '10 s')
+        expect(firstPattern.lastElementChild).toHaveTextContent('10 s')
         if (source === 'map') {
             const chart = await findChart({ seriesCount: 2 })
             await waitFor(() => {
@@ -371,10 +373,9 @@ describe('cluster setup and jobs', () => {
         }
         const drawer = traceDrawerLogic({ listId: 'clusters' })
         await waitFor(() => expect(drawer.values.openTraceId).toBe('trace-0-0'))
-        expect(drawer.values.rows.map((row) => row.traceId)).toEqual(
-            filtered ? ['trace-0-0'] : ['trace-0-0', 'trace-0-1']
-        )
-        expect(drawer.values.nextTrace?.traceId ?? null).toBe(filtered ? null : 'trace-0-1')
+        expect(drawer.values.rows.map((row) => row.traceId)).toEqual(['trace-0-0', 'trace-0-1'])
+        expect(drawer.values.nextTrace?.traceId).toBe('trace-0-1')
+        expect(query.mock.calls.some(([sql]) => String(sql).includes('SELECT DISTINCT'))).toBe(false)
     })
 
     it('shows setup only while disabled and a separate waiting page after enabling', async () => {

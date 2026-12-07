@@ -1,18 +1,12 @@
 import { useActions, useValues } from 'kea'
 
 import { IconQuestion, IconScatter } from '@posthog/icons'
-import { LemonBanner, LemonButton, Spinner, Tooltip } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, Tooltip } from '@posthog/lemon-ui'
 import { Button, Card, Item, ItemContent, ItemDescription } from '@posthog/quill'
 
-import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
-import { QuillTestAccountFilterSwitch } from 'lib/components/QuillTestAccountFilterSwitch'
-import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
-import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
 import { dayjs } from 'lib/dayjs'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
-
-import { groupsModel } from '~/models/groupsModel'
 
 import { TraceDrawerHost } from '../redesign/trace/TraceDrawerHost'
 import { clusteringConfigLogic } from './clusteringConfigLogic'
@@ -35,15 +29,10 @@ export function ClustersView(): JSX.Element {
         currentRun,
         currentRunLoading,
         filteredSortedClusters,
-        effectiveRunId,
         currentRunMatchesLevel,
         isScatterPlotExpanded,
-        propertyFilters,
-        shouldFilterTestAccounts,
-        propertyFilteredItemIdsLoading,
     } = useValues(clustersLogic)
-    const { toggleScatterPlotExpanded, setPropertyFilters, setShouldFilterTestAccounts } = useActions(clustersLogic)
-    const { groupsTaxonomicTypes } = useValues(groupsModel)
+    const { toggleScatterPlotExpanded } = useActions(clustersLogic)
 
     const { config, configLoading } = useValues(clusteringConfigLogic)
     const isLoading = clusteringRunsLoading || currentRunLoading
@@ -63,43 +52,6 @@ export function ClustersView(): JSX.Element {
     const disabledMessage = 'Patterns is off. Enable it to include this project in scheduled runs.'
     const results = (
         <>
-            {clusteringLevel !== 'evaluation' && (
-                <div className="flex items-center justify-between flex-wrap gap-x-3 gap-y-1 border-b px-3 py-2">
-                    <div className="flex items-center flex-wrap gap-1.5 min-w-0">
-                        <PropertyFilters
-                            buttonSize="xsmall"
-                            buttonText={clusteringLevel === 'trace' ? 'Filter traces' : 'Filter generations'}
-                            propertyFilters={propertyFilters}
-                            taxonomicGroupTypes={[
-                                TaxonomicFilterGroupType.EventProperties,
-                                TaxonomicFilterGroupType.PersonProperties,
-                                ...groupsTaxonomicTypes,
-                                TaxonomicFilterGroupType.Cohorts,
-                                TaxonomicFilterGroupType.HogQLExpression,
-                            ]}
-                            onChange={setPropertyFilters}
-                            pageKey={`llm-analytics-clusters-${effectiveRunId || 'none'}`}
-                        />
-                        <Tooltip title="Filter the items shown in this run by their properties. This does not change how patterns are found or affect future runs.">
-                            <IconQuestion className="text-muted" />
-                        </Tooltip>
-                        {propertyFilteredItemIdsLoading && <Spinner className="text-sm" captureTime />}
-                    </div>
-                    {todayRailNav ? (
-                        <QuillTestAccountFilterSwitch
-                            checked={shouldFilterTestAccounts}
-                            onChange={setShouldFilterTestAccounts}
-                        />
-                    ) : (
-                        <TestAccountFilterSwitch
-                            bordered={false}
-                            size="xsmall"
-                            checked={shouldFilterTestAccounts}
-                            onChange={setShouldFilterTestAccounts}
-                        />
-                    )}
-                </div>
-            )}
             {clusteringLevel === 'evaluation' && (
                 <div className="px-3 pt-2">
                     <EvaluationFilterBar />
@@ -118,7 +70,9 @@ export function ClustersView(): JSX.Element {
                             {isLoading
                                 ? 'Loading patterns…'
                                 : currentRun && currentRunMatchesLevel
-                                  ? 'No patterns match the current filters.'
+                                  ? clusteringLevel === 'evaluation'
+                                      ? 'No patterns match the current filters.'
+                                      : 'No patterns found in this run.'
                                   : configurationId
                                     ? 'No runs yet for this configuration.'
                                     : config.enabled

@@ -36,7 +36,7 @@ export function PatternConfigurationPicker(): JSX.Element {
         runs.unshift({
             runId: currentRun.runId,
             jobId: currentRun.jobId,
-            windowEnd: currentRun.windowEnd,
+            windowEnd: currentRun.windowEnd || currentRun.timestamp,
             label: dayjs(currentRun.timestamp).format('MMM D, YYYY h:mm A'),
         })
     }
@@ -58,7 +58,11 @@ export function PatternConfigurationPicker(): JSX.Element {
             setSelectedRunId(run.runId, run.jobId || getJobIdFromRunId(run.runId))
         }
     }
-    const date = selectedRun?.label || (clusteringRunsLoading ? 'Loading dates…' : 'Select a run date')
+    const date = selectedRun
+        ? dayjs(selectedRun.windowEnd).format('MMM D, YYYY')
+        : clusteringRunsLoading
+          ? 'Loading dates…'
+          : 'Select a run date'
     const disabledReason = options.length ? undefined : 'No pattern runs yet'
     const editLabel = `Edit ${selectedJob?.name}`
 

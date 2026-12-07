@@ -821,8 +821,6 @@ export const aiObservabilitySharedLogic = kea<aiObservabilitySharedLogicType>([
             [urls.aiObservabilitySessions()]: (_, searchParams) => applyShellBody(searchParams),
             '/ai-observability/sessions/:id': (_, searchParams) => applyShellBody(searchParams),
             [urls.aiObservabilityPlayground()]: (_, searchParams) => applyNonDashboard(searchParams),
-            // Cluster list and detail both honor the same `filters` / `filter_test_accounts`
-            // params so deep links from generations/traces tabs carry their filter set through.
             [urls.aiObservabilityClusters()]: (_, searchParams) => applyNonDashboard(searchParams),
             '/ai-observability/clusters/:runId': (_, searchParams) => applyNonDashboard(searchParams),
             [AI_OBSERVABILITY_CLUSTER_URL_PATTERN]: (_, searchParams) => applyNonDashboard(searchParams),
