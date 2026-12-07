@@ -13,7 +13,14 @@ from products.error_tracking.backend.facade import (
     contracts as error_tracking_contracts,
 )
 
-from .prompts import ERROR_TRACKING_ISSUE_CONTEXT_TEMPLATE
+from ee.hogai.utils.helpers import collapse_to_single_line, fence_untrusted_data
+
+from .prompts import ERROR_TRACKING_DATA_ORIGIN, ERROR_TRACKING_DATA_TAG, ERROR_TRACKING_ISSUE_CONTEXT_TEMPLATE
+
+
+def _single_line(value: object) -> str:
+    # An event can carry any JSON type in these fields, so coerce before collapsing.
+    return collapse_to_single_line(str(value))
 
 
 class ErrorTrackingIssueContext:
@@ -122,8 +129,8 @@ class ErrorTrackingIssueContext:
         lines: list[str] = []
 
         for i, exception in enumerate(exception_list):
-            exc_type = exception.get("type", "Unknown")
-            exc_value = exception.get("value", "")
+            exc_type = _single_line(exception.get("type", "Unknown"))
+            exc_value = _single_line(exception.get("value") or "")
 
             lines.append(f"Exception {i + 1}: {exc_type}")
             if exc_value:
@@ -139,20 +146,20 @@ class ErrorTrackingIssueContext:
                     in_app = frame.get("in_app", False)
                     marker = "[IN-APP]" if in_app else ""
 
-                    filename = frame.get("source", "unknown")
-                    lineno = frame.get("line", "?")
+                    filename = _single_line(frame.get("source", "unknown"))
+                    lineno = _single_line(frame.get("line", "?"))
                     colno = frame.get("column")
-                    function = frame.get("resolved_name") or frame.get("mangled_name") or "<unknown>"
+                    function = _single_line(frame.get("resolved_name") or frame.get("mangled_name") or "<unknown>")
 
                     location = f"{filename}:{lineno}"
                     if colno:
-                        location += f":{colno}"
+                        location += f":{_single_line(colno)}"
 
                     lines.append(f"  {marker} at {function} ({location})")
 
                     context_line = frame.get("context_line")
                     if context_line:
-                        lines.append(f"       > {context_line.strip()}")
+                        lines.append(f"       > {_single_line(context_line)}")
 
                 lines.append("")
 
@@ -178,10 +185,11 @@ class ErrorTrackingIssueContext:
         if not stacktrace:
             return f"No stack trace available for issue '{issue_name}'."
 
-        return ERROR_TRACKING_ISSUE_CONTEXT_TEMPLATE.format(
+        formatted = ERROR_TRACKING_ISSUE_CONTEXT_TEMPLATE.format(
             issue_id=self._issue_id,
-            issue_name=issue_name,
+            issue_name=_single_line(issue_name),
             issue_status=issue.status,
-            issue_description=issue.description or "No description available.",
+            issue_description=_single_line(issue.description or "No description available."),
             stacktrace=stacktrace,
         )
+        return fence_untrusted_data(formatted, ERROR_TRACKING_DATA_TAG, ERROR_TRACKING_DATA_ORIGIN)

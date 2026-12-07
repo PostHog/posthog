@@ -24,10 +24,12 @@ from posthog.schema import (
 )
 
 from ee.hogai.chat_agent.schema_generator.parsers import PydanticOutputParserException
+from ee.hogai.context.error_tracking.prompts import ERROR_TRACKING_DATA_ORIGIN, ERROR_TRACKING_DATA_TAG
 from ee.hogai.context.insight.query_executor import AssistantQueryExecutor
 from ee.hogai.llm import MaxChatOpenAI
 from ee.hogai.tool import MaxTool
 from ee.hogai.tool_errors import MaxToolError
+from ee.hogai.utils.helpers import collapse_to_single_line, fence_untrusted_data
 
 from .prompts import (
     ERROR_TRACKING_FILTER_INITIAL_PROMPT,
@@ -390,8 +392,9 @@ class SearchErrorTrackingIssuesTool(MaxTool):
             content = f"Found {total_count} issues matching your criteria:\n\n"
 
         # Show up to 10 issues in the response
-        for i, issue in enumerate(results[:10], 1):
-            content += self._format_issue(i, issue)
+        issues = "".join(self._format_issue(i, issue) for i, issue in enumerate(results[:10], 1))
+        content += fence_untrusted_data(issues.rstrip("\n"), ERROR_TRACKING_DATA_TAG, ERROR_TRACKING_DATA_ORIGIN)
+        content += "\n"
 
         if total_count > 10:
             content += f"\n...and {total_count - 10} more issues in this batch"
@@ -404,8 +407,9 @@ class SearchErrorTrackingIssuesTool(MaxTool):
     def _format_issue(self, index: int, issue: ErrorTrackingIssue) -> str:
         """Format a single issue for display."""
         issue_id = issue.id or ""
-        name = issue.name or "Unnamed issue"
-        description = issue.description or self._extract_exception_message(issue)
+        # A name or a message that spans several lines could imitate the fields of another issue.
+        name = collapse_to_single_line(issue.name or "Unnamed issue")
+        description = collapse_to_single_line(str(issue.description or self._extract_exception_message(issue) or ""))
         status = issue.status or "unknown"
         first_seen = issue.first_seen
         last_seen = issue.last_seen
