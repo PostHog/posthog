@@ -16,9 +16,10 @@ from dateutil.relativedelta import relativedelta
 from prometheus_client import Counter
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
+from posthog.exceptions import ApprovedChangeNotApplied
 from posthog.exceptions_capture import capture_exception
 
-from products.approvals.backend.exceptions import ApplyFailed, ApprovalRequired, PreconditionFailed
+from products.approvals.backend.exceptions import ApprovalRequired
 from products.approvals.backend.scheduled_changes import apply_gated_scheduled_change, regate_recurring_scheduled_change
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
@@ -73,9 +74,7 @@ def is_unrecoverable_error(exception: Exception) -> bool:
     """
     # Exception types that indicate permanent failures
     unrecoverable_types = (
-        # apply_change_request marks the change request FAILED before raising these, so it never applies again.
-        ApplyFailed,
-        PreconditionFailed,
+        ApprovedChangeNotApplied,
         ValidationError,
         ObjectDoesNotExist,
         IntegrityError,
@@ -381,7 +380,7 @@ def process_scheduled_changes() -> None:
                     # The retry finds the FAILED change request, skips it, and re-gates the next occurrence.
                     # It does not count against the retry budget. Otherwise a fifth skipped occurrence would end the schedule.
                     ends_only_this_occurrence = scheduled_change.is_recurring and isinstance(
-                        e, (ApplyFailed, PreconditionFailed)
+                        e, ApprovedChangeNotApplied
                     )
                     if not ends_only_this_occurrence:
                         scheduled_change.failure_count += 1
