@@ -22,6 +22,7 @@ import {
     withClickProperty,
 } from './chartClick'
 import { ChartClickMenu, type OpenChartClick } from './ChartClickMenu'
+import { drawnOptions } from './chartOptionFields'
 import {
     type ChartConfig,
     chartFilters,
@@ -31,7 +32,7 @@ import {
     rejectedOverrideCount,
 } from './chartSpec'
 import { type TargetFailure, combineTargetResults } from './data/targetResults'
-import { type DisplayOptions, displayOptionsFor, drawnOptions } from './options/displayOptions'
+import { type DisplayOptions, displayOptionsFor } from './options/displayOptions'
 import { showFrames } from './shownFrames'
 import type { ChartStates, VizDefinition, VizOptions } from './vizTypes'
 

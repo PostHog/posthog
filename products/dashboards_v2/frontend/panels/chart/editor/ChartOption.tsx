@@ -27,7 +27,7 @@ export function ChartOption({
         return Editor ? (
             <FieldSet className="ChartOptions__group">
                 <FieldLegend variant="label">{field.label}</FieldLegend>
-                <ChartOptionCustom Editor={Editor} value={value} onChange={onChange} />
+                <ChartOptionCustom Editor={Editor} value={shown} onChange={onChange} />
             </FieldSet>
         ) : null
     }

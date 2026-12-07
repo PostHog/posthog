@@ -1,7 +1,9 @@
-import { chartOptionFields } from '../chartOptionFields'
+import { z } from 'zod'
+
+import { chartOptionFields, drawnOptions } from '../chartOptionFields'
 import { barSpec } from '../viz/bar/barSpec'
 import { lineSpec } from '../viz/line/lineSpec'
-import { ESSENTIAL_DISPLAY_OPTIONS, displayOptionsFor, drawnOptions } from './displayOptions'
+import { ESSENTIAL_DISPLAY_OPTIONS, displayOptionsFor } from './displayOptions'
 
 describe('displayOptions', () => {
     const display = {
@@ -30,6 +32,21 @@ describe('displayOptions', () => {
             stack: true,
         })
         expect(drawnOptions({}, saved)).toBe(saved)
+    })
+
+    it('leaves out the options a chart ignores because of a host default', () => {
+        const host = displayOptionsFor({ shown: 'all', defaults: { orientation: 'horizontal' } }, barSpec)
+        const keys = chartOptionFields(barSpec, {}, host).map((field) => field.key)
+        expect(keys).not.toContain('legend.show')
+        expect(keys).toContain('barCornerRadius')
+    })
+
+    it('gives the chart a host default as its schema reads it', () => {
+        const viz = {
+            ...lineSpec,
+            optionsSchema: z.strictObject({ buckets: z.string().transform(Number).optional() }),
+        }
+        expect(displayOptionsFor({ defaults: { buckets: '12' } }, viz).defaults).toEqual({ buckets: 12 })
     })
 
     it("offers a kind's main options and the grouped ones the host shows, with the host's defaults", () => {

@@ -63,7 +63,7 @@ function optionActions(
         if (!Editor) {
             return []
         }
-        const inlineForm = createElement(Editor, { value, onChange: setOption, disabledReason })
+        const inlineForm = createElement(Editor, { value: shown, onChange: setOption, disabledReason })
         return [{ key, label, dataAttr, disabledReason, inlineForm }]
     })
 }

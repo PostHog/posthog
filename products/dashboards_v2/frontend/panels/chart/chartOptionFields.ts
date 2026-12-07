@@ -84,7 +84,8 @@ export function chartOptionFields(
     if (!(viz.optionsSchema instanceof z.ZodObject)) {
         return []
     }
-    const unused = viz.unusedOptions?.(options) ?? []
+    // A host default counts as set, so an option the chart ignores because of one is left out too.
+    const unused = viz.unusedOptions?.(host ? drawnOptions(host.defaults, options) : options) ?? []
     const offered = (field: ChartOptionField): boolean =>
         !host || host.shown === 'all' || field.group === DEFAULT_OPTION_GROUP || covers(host.shown, field.key)
     return fieldsOf(viz.optionsSchema.shape as Shape, null, DEFAULT_OPTION_GROUP, viz.optionEditors)
@@ -141,7 +142,7 @@ export function optionFallback(field: ChartOptionField): OptionValue | undefined
     return field.control === 'choice' ? field.choices[0] : undefined
 }
 
-function keptBy(shape: Shape, options: VizOptions): VizOptions {
+function keptBy(shape: Shape, options: VizOptions, parsed: boolean): VizOptions {
     const kept: VizOptions = {}
     for (const [name, field] of Object.entries(shape)) {
         const value = options[name]
@@ -150,17 +151,43 @@ function keptBy(shape: Shape, options: VizOptions): VizOptions {
             continue
         }
         if (inner instanceof z.ZodObject) {
-            const child = keptBy(inner.shape as Shape, childOptions(value))
+            const child = keptBy(inner.shape as Shape, childOptions(value), parsed)
             if (Object.keys(child).length > 0) {
                 kept[name] = child
             }
-        } else if (field.safeParse(value).success) {
-            kept[name] = value
+            continue
+        }
+        const result = field.safeParse(value)
+        if (result.success) {
+            kept[name] = parsed ? (result.data as OptionValue) : value
         }
     }
     return kept
 }
 
 export function keptOptions(options: VizOptions, viz: VizSpec): VizOptions {
-    return viz.optionsSchema instanceof z.ZodObject ? keptBy(viz.optionsSchema.shape as Shape, options) : {}
+    return viz.optionsSchema instanceof z.ZodObject ? keptBy(viz.optionsSchema.shape as Shape, options, false) : {}
+}
+
+/** Like `keptOptions`, with each value as the kind's schema reads it, which is what a chart component is given. */
+export function parsedOptions(options: VizOptions, viz: VizSpec): VizOptions {
+    return viz.optionsSchema instanceof z.ZodObject ? keptBy(viz.optionsSchema.shape as Shape, options, true) : {}
+}
+
+function isOptions(value: OptionValue | undefined): value is VizOptions {
+    return typeof value === 'object' && !Array.isArray(value)
+}
+
+export function mergedOptions(under: VizOptions, over: VizOptions): VizOptions {
+    const result = { ...under }
+    for (const [name, value] of Object.entries(over)) {
+        const below = result[name]
+        result[name] = isOptions(below) && isOptions(value) ? mergedOptions(below, value) : value
+    }
+    return result
+}
+
+/** The options a chart draws with: what its dashboard saved, on top of the host's defaults. */
+export function drawnOptions(defaults: VizOptions, saved: VizOptions): VizOptions {
+    return Object.keys(defaults).length === 0 ? saved : mergedOptions(defaults, saved)
 }
