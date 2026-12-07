@@ -1,5 +1,6 @@
 from copy import deepcopy
 from types import SimpleNamespace
+from typing import cast
 from uuid import UUID
 
 from posthog.test.base import APIBaseTest
@@ -340,7 +341,7 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         actions = [
             _document_step(
                 f"email_{index}",
-                {**AGENT_DOC, "content": AGENT_DOC["content"][:1] * (index + 1)} if distinct else AGENT_DOC,
+                {**AGENT_DOC, "content": cast(list, AGENT_DOC["content"])[:1] * (index + 1)} if distinct else AGENT_DOC,
             )
             for index in range(MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE + 1)
         ]
@@ -806,6 +807,12 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
         assert len(_prerender_email_documents(None, steps, from_draft=False)) == 1
         assert renderer.call_count == 1
 
+    def test_a_template_email_step_with_malformed_inputs_is_skipped(self, renderer) -> None:
+        step = {"id": "email_1", "type": "function", "config": {"template_id": "template-email", "inputs": "x"}}
+
+        assert _prerender_email_documents(None, [step], from_draft=False) == {}
+        renderer.assert_not_called()
+
     def test_a_function_step_running_the_email_template_is_rendered(self, renderer) -> None:
         step = _document_step("email_1", AGENT_DOC)
         step["type"] = "function"
@@ -815,7 +822,7 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
 
     def test_too_many_documents_are_refused_before_rendering_past_the_cap(self, renderer) -> None:
         steps = [
-            _document_step(f"email_{i}", {**AGENT_DOC, "content": AGENT_DOC["content"][:1] * (i + 1)})
+            _document_step(f"email_{i}", {**AGENT_DOC, "content": cast(list, AGENT_DOC["content"])[:1] * (i + 1)})
             for i in range(MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE + 1)
         ]
 
@@ -843,4 +850,5 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
             _stored_action_email_value(workflow, "email_1", from_draft=False)
             == live["config"]["inputs"]["email"]["value"]
         )
-        assert _stored_action_email_value(workflow, "email_1", from_draft=True)["subject"] == "Staged"
+        staged_value = _stored_action_email_value(workflow, "email_1", from_draft=True)
+        assert staged_value is not None and staged_value["subject"] == "Staged"

@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 from unittest import TestCase
 
@@ -141,13 +143,13 @@ class TestApplyGraphOperations(TestCase):
         assert a["config"]["inputs"]["keep"]["value"] == "v"  # untouched sibling preserved
         assert a["config"]["inputs"]["email"]["value"] == "a@example.com"
 
-    @parameterized.expand([("update_action",), ("add_action",)])
-    def test_an_email_document_too_deep_to_copy_is_refused(self, op):
-        node: dict = {"type": "text", "text": "deep"}
+    @parameterized.expand([("update_action", False), ("add_action", False), ("update_action", True)])
+    def test_an_email_document_too_deep_to_copy_is_refused(self, op, as_list):
+        node: Any = {"type": "text", "text": "deep"}
         for _ in range(400):
-            node = {"type": "blockquote", "content": [node]}
+            node = [node] if as_list else {"type": "blockquote", "content": [node]}
         actions = [TRIGGER, {"id": "a", "name": "a", "type": "function_email", "config": {}}]
-        design = {"emailDocument": {"doc": {"type": "doc", "content": [node]}}}
+        design = {"emailDocument": {"doc": node if as_list else {"type": "doc", "content": [node]}}}
         config = {"inputs": {"email": {"value": {"design": design}}}}
         operation = (
             {"op": "update_action", "id": "a", "patch": {"config": config}}

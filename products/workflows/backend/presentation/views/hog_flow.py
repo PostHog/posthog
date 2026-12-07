@@ -1963,7 +1963,8 @@ def _document_email_value(action: dict) -> dict | None:
     config = config if isinstance(config, dict) else {}
     if action.get("type") not in _DOCUMENT_EMAIL_ACTION_TYPES and config.get("template_id") != "template-email":
         return None
-    email = ((action.get("config") or {}).get("inputs") or {}).get("email")
+    inputs = config.get("inputs")
+    email = inputs.get("email") if isinstance(inputs, dict) else None
     value = email.get("value") if isinstance(email, dict) else None
     return value if isinstance(value, dict) else None
 
@@ -2006,7 +2007,7 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
         value = _document_email_value(step) if isinstance(step, dict) else None
         if value is None or not _needs_document_render(value):
             continue
-        depth_problem = email_document_size_problem(value["design"]["emailDocument"]["doc"], check_size=False)
+        depth_problem = email_document_size_problem(value, check_size=False)
         if depth_problem:
             raise serializers.ValidationError({"actions": depth_problem})
         previous = _stored_action_email_value(workflow, step.get("id"), from_draft=from_draft)
@@ -2028,7 +2029,11 @@ def _document_render_count(actions: Any) -> int:
     documents = set()
     for step in actions if isinstance(actions, list) else []:
         value = _document_email_value(step) if isinstance(step, dict) else None
-        if value is not None and _needs_document_render(value):
+        if (
+            value is not None
+            and _needs_document_render(value)
+            and not email_document_size_problem(value, check_size=False)
+        ):
             documents.add(json.dumps(value, sort_keys=True, default=str))
     return len(documents)
 
@@ -2632,6 +2637,9 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if not _needs_document_render(email):
                     render_document_email(email, previous_email, error_key="inputs")
                 else:
+                    depth_problem = email_document_size_problem(email, check_size=False)
+                    if depth_problem:
+                        raise serializers.ValidationError({"inputs": depth_problem})
                     rendered_documents = self.context.setdefault("_rendered_documents", {})
                     if not rendered_documents:
                         initial = getattr(self.root, "initial_data", None)
@@ -7544,9 +7552,12 @@ class HogFlowViewSet(
         if not instance.draft:
             raise StaleWorkflowUpdateError()
 
+        # Publishing writes the draft to the live row, so its documents render against the live steps, before the lock.
+        prerendered = _prerender_email_documents(instance, list(instance.draft.get("actions") or []), from_draft=False)
+
         def validate(state: WorkflowEditState, content: dict) -> dict:
             try:
-                return self._validate_locked_content(state, content)
+                return self._validate_locked_content(state, content, prerendered_emails=prerendered)
             except exceptions.ValidationError as error:
                 action_errors: Any = error.detail.get("actions") if isinstance(error.detail, dict) else None
                 actions = content.get("actions")
