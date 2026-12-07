@@ -388,7 +388,10 @@ export function buildCatalogTableRows(sources: CatalogTableSources): CatalogTabl
                     kind,
                     origin: KIND_LABELS[kind],
                     node,
-                    subject: { subjectType: SubjectTypeEnumApi.View, subjectId: view.id },
+                    subject:
+                        savedQuery?.engine?.capabilities.referenceable_from_clickhouse.available === false
+                            ? null
+                            : { subjectType: SubjectTypeEnumApi.View, subjectId: view.id },
                     checkGroup,
                     savedQuery,
                     certificationTarget: { targetType: 'view', targetId: view.id },

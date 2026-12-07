@@ -358,7 +358,11 @@ describe('catalogTableRows', () => {
     it('lists a view that runs on a direct connection once, though the schema leaves it out', () => {
         const connectionView = savedQuery('query-paid', 'paid_orders', {
             is_materialized: true,
-            engine: { target: 'connection', connection_id: 'source-1' } as DataWarehouseSavedQuerySummary['engine'],
+            engine: {
+                target: 'connection',
+                connection_id: 'source-1',
+                capabilities: { referenceable_from_clickhouse: { available: false, reason: 'runs on a connection' } },
+            } as DataWarehouseSavedQuerySummary['engine'],
         })
         const rows = buildRows({
             savedQueries: [savedQuery('query-orders', 'orders_daily'), connectionView],
@@ -372,6 +376,7 @@ describe('catalogTableRows', () => {
         expect(rowNamed(rowsWithoutSchemaEntry, 'paid_orders')).toMatchObject({
             key: 'view:query-paid',
             subtitle: 'Materialized view',
+            subject: null,
         })
     })
 

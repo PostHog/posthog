@@ -1391,7 +1391,11 @@ export interface sqlEditorLogicMeta {
         ) => boolean
         exportContext: (sourceQuery: DataVisualizationNode) => ExportContext
         selectedConnectionId: (sourceQuery: DataVisualizationNode) => string | undefined
-        saveAsViewDisabledReason: (sourceQuery: DataVisualizationNode, featureFlags: FeatureFlagsSet) => string | null
+        saveAsViewDisabledReason: (
+            sourceQuery: DataVisualizationNode,
+            featureFlags: FeatureFlagsSet,
+            selectedDirectSource: ExternalDataSourceConnectionOptionApi | undefined
+        ) => string | null
         selectedSchemaConnectionId: (
             sourceQuery: DataVisualizationNode,
             selectedConnectionId: string | undefined
@@ -4095,11 +4099,18 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             },
         ],
         saveAsViewDisabledReason: [
-            (s) => [s.sourceQuery, s.featureFlags],
-            (sourceQuery: DataVisualizationNode, featureFlags: FeatureFlagsSet): string | null =>
+            (s) => [s.sourceQuery, s.featureFlags, s.selectedDirectSource],
+            (
+                sourceQuery: DataVisualizationNode,
+                featureFlags: FeatureFlagsSet,
+                selectedDirectSource: ExternalDataSourceConnectionOptionApi | undefined
+            ): string | null =>
                 saveAsViewDisabledReason(
                     sourceQuery.source,
-                    !!featureFlags[FEATURE_FLAGS.DATA_MODELING_CONNECTION_MATERIALIZATION]
+                    !!featureFlags[FEATURE_FLAGS.DATA_MODELING_CONNECTION_MATERIALIZATION] &&
+                        selectedDirectSource?.engine === 'postgres' &&
+                        selectedDirectSource.access_method === 'direct' &&
+                        !selectedDirectSource.is_builtin_managed_warehouse
                 ),
         ],
         selectedSchemaConnectionId: [

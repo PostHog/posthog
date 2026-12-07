@@ -2331,14 +2331,20 @@ describe('sqlEditorLogic', () => {
                 reason: CONNECTION_SAVE_AS_VIEW_REASON,
             },
             {
+                source: { connectionId: 'source-id' },
+                engine: 'mysql' as const,
+                connectionModels: true,
+                reason: CONNECTION_SAVE_AS_VIEW_REASON,
+            },
+            {
                 source: { executionTarget: 'managed_trino' as const, sendRawQuery: true },
                 connectionModels: false,
                 reason: null,
             },
             { source: {}, connectionModels: false, reason: null },
         ])(
-            'gates saving as a view on the query engine ($source, $connectionModels)',
-            async ({ source, connectionModels, reason }) => {
+            'gates saving as a view on the query engine ($source, $engine, $connectionModels)',
+            async ({ source, engine = 'postgres' as const, connectionModels, reason }) => {
                 const openForm = jest.spyOn(LemonDialog, 'openForm').mockImplementation(() => {})
                 featureFlagLogic.actions.setFeatureFlags(
                     connectionModels ? [FEATURE_FLAGS.DATA_MODELING_CONNECTION_MATERIALIZATION] : [],
@@ -2350,6 +2356,19 @@ describe('sqlEditorLogic', () => {
                     editor: createMockEditor(),
                 })
                 logic.mount()
+                connectionSelectorLogic.actions.loadConnectionOptionsSuccess([
+                    {
+                        id: 'source-id',
+                        schema_name: null,
+                        prefix: 'shop',
+                        engine,
+                        source_type: 'Postgres',
+                        access_method: 'direct',
+                        supports_hogql: true,
+                        is_builtin_managed_warehouse: false,
+                        description: null,
+                    },
+                ])
                 logic.actions.setQueryInput('SELECT 1 AS value')
                 logic.actions.setSourceQuery({
                     ...logic.values.sourceQuery,

@@ -34,10 +34,10 @@ export function queryEngineTarget(
 
 export function saveAsViewDisabledReason(
     source: Pick<HogQLQuery, 'executionTarget' | 'connectionId' | 'sendRawQuery'>,
-    connectionModelsEnabled: boolean
+    connectionAcceptsViews: boolean
 ): string | null {
     if (queryEngineTarget(source) !== 'connection') {
         return null
     }
-    return connectionModelsEnabled && !source.sendRawQuery ? null : CONNECTION_SAVE_AS_VIEW_REASON
+    return connectionAcceptsViews && !source.sendRawQuery ? null : CONNECTION_SAVE_AS_VIEW_REASON
 }
