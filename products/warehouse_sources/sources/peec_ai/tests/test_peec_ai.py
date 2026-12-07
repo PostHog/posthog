@@ -247,17 +247,115 @@ def test_search_fanout_rows_get_chat_and_query_keys(config: PeecAISourceConfig) 
     assert result.response.primary_keys == ["chat_id", "query_index"]
 
 
-def test_tag_groups_fetch_one_unpaginated_page(driver: SourceDriver) -> None:
-    rows = [{"group": "persona", "color": "blue", "tag_count": 3}, {"group": "region", "color": None, "tag_count": 1}]
-    result = driver.run("tag_groups", [ScriptedResponse(json={"data": rows})])
+@pytest.mark.parametrize(
+    "endpoint,path,rows,primary_keys",
+    [
+        (
+            "tag_groups",
+            "tag-groups",
+            [{"group": "persona", "color": "blue", "tag_count": 3}, {"group": "region", "color": None, "tag_count": 1}],
+            ["group"],
+        ),
+        (
+            "categories",
+            "categories",
+            [
+                {"id": "cat-1", "name": "Shoes", "path": "Shoes", "parent_id": None},
+                {"id": "cat-2", "name": "Trail", "path": "Shoes > Trail", "parent_id": "cat-1"},
+            ],
+            ["id"],
+        ),
+    ],
+)
+def test_unpaginated_endpoints_fetch_one_page(
+    driver: SourceDriver, endpoint: str, path: str, rows: list[dict], primary_keys: list[str]
+) -> None:
+    result = driver.run(endpoint, [ScriptedResponse(json={"data": rows, "total_count": len(rows)})])
 
     assert result.raised is None
     assert result.items == [rows]
     assert result.response is not None
-    assert result.response.primary_keys == ["group"]
+    assert result.response.primary_keys == primary_keys
     assert len(result.requests) == 1
+    assert result.requests[0].url.split("?")[0] == f"https://api.peec.ai/customer/v1/{path}"
     assert result.requests[0].query == {"project_id": ("or_example",)}
     assert result.saved_states == []
+
+
+def _log_line(**overrides: object) -> dict:
+    return {
+        "bot_id": "GPTBot",
+        "timestamp": f"{_day(1)}T10:00:00.000Z",
+        "request_method": "GET",
+        "request_host": "example.com",
+        "request_path": "/pricing",
+        "response_status": 200,
+        "user_agent": "Mozilla/5.0 (compatible; GPTBot/1.0)",
+        "client_ip": "192.0.2.10",
+        "referer": None,
+        **overrides,
+    }
+
+
+def test_agent_logs_send_daily_windows_as_query_params(config: PeecAISourceConfig) -> None:
+    config.start_date = _day(1)
+    first_page = [_log_line(request_path=f"/page-{index}") for index in range(10000)]
+    result = SourceDriver(PeecAISource(), config).run(
+        "agent_logs",
+        [
+            ScriptedResponse(json={"data": first_page, "total_count": 10001}),
+            ScriptedResponse(json={"data": [_log_line()], "total_count": 10001}),
+            ScriptedResponse(json={"data": [], "total_count": 10001}),
+        ],
+        should_use_incremental_field=True,
+        db_incremental_field_last_value=datetime.fromisoformat(f"{_day(1)}T09:00:00+00:00"),
+    )
+
+    assert result.raised is None
+    assert [(request.method, request.url.split("?")[0], request.query) for request in result.requests] == [
+        (
+            "GET",
+            "https://api.peec.ai/customer/v1/agent-analytics/logs",
+            {
+                "project_id": ("or_example",),
+                "start_date": (day,),
+                "end_date": (day,),
+                "limit": ("10000",),
+                "offset": (offset,),
+            },
+        )
+        for day, offset in [(_day(1), "0"), (_day(1), "10000"), (_day(0), "0")]
+    ]
+    assert len(result.rows) == 10001
+    assert all(len(row["log_id"]) == 64 for row in result.rows)
+    assert result.response is not None
+    assert result.response.primary_keys == ["log_id"]
+    assert result.response.sort_mode == "asc"
+
+
+@pytest.mark.parametrize(
+    "other,same_id",
+    [
+        (_log_line(), True),
+        ({**_log_line(), "new_vendor_field": "value"}, True),
+        ({key: value for key, value in _log_line().items() if key != "referer"}, True),
+        (_log_line(timestamp=f"{_day(1)}T10:00:00.001Z"), False),
+        (_log_line(response_status=404), False),
+        (_log_line(client_ip="192.0.2.11"), False),
+        (_log_line(referer="https://example.org/"), False),
+        (_log_line(bot_id="ClaudeBot"), False),
+    ],
+)
+def test_agent_log_id_hashes_the_documented_log_fields(config: PeecAISourceConfig, other: dict, same_id: bool) -> None:
+    config.start_date = _day(0)
+    result = SourceDriver(PeecAISource(), config).run(
+        "agent_logs", [ScriptedResponse(json={"data": [_log_line(), other], "total_count": 2})]
+    )
+
+    assert result.raised is None
+    first, second = result.rows
+    assert (first["log_id"] == second["log_id"]) is same_id
+    assert {key: value for key, value in second.items() if key != "log_id"} == other
 
 
 @pytest.mark.parametrize("project_id", [None, "or_example"])

@@ -534,7 +534,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                     any(campaign_budget_amount_micros) / 1000000, any({recommended_budget}) / 1000000,
                     any(toString({budget_id})), any(toString({serving_status})), any({target_cpa}) / 1000000,
                     any(toString({tracking_url_template})), any(toString({search_partners})),
-                    any(toString({display})), any(toString({geo_target_type}))
+                    any(toString({display}))
                 FROM {table} GROUP BY campaign_id
                 """,
                 source.campaignTable,
@@ -549,9 +549,6 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 tracking_url_template=self._field(source.campaignTable, "campaign_tracking_url_template"),
                 search_partners=self._field(source.campaignTable, "campaign_network_settings_target_search_network"),
                 display=self._field(source.campaignTable, "campaign_network_settings_target_content_network"),
-                geo_target_type=self._field(
-                    source.campaignTable, "campaign_geo_target_type_setting_positive_geo_target_type"
-                ),
             )
         }
         spend = {
@@ -607,7 +604,6 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                     google_conversions=float(google_conversions or 0) if posthog_by_campaign is not None else None,
                     targets_search_partners=_setting(definition[11]),
                     targets_display=_setting(definition[12]),
-                    positive_geo_target_type=definition[13] or None,
                     google_search_spend=campaign_networks.get("SEARCH"),
                     search_partners_spend=campaign_networks.get("SEARCH_PARTNERS"),
                     display_spend=campaign_networks.get("CONTENT"),

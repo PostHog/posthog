@@ -239,6 +239,7 @@ class TestWebhookTransport(SimpleTestCase):
             ("redirected", 307, None, DestinationMisconfigured),
             ("blocked", 0, SSRFBlockedError(f"{SECRET_URL} resolves to a private address"), DestinationMisconfigured),
             ("unresolved", 0, SSRFBlockedError(UNRESOLVED_HOST_REASON), DeliveryError),
+            ("no such host", 0, SSRFBlockedError(UNRESOLVED_HOST_REASON, host_not_found=True), DestinationRefused),
             ("request timeout", 408, None, DestinationUnavailable),
             ("rate limited", 429, None, DestinationUnavailable),
             ("server error", 503, None, DestinationUnavailable),

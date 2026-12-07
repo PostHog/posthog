@@ -46,7 +46,6 @@ from products.tasks.backend.models import (
     MAX_PENDING_FOLLOWUP_CONTENT_CHARS,
     MAX_PENDING_FOLLOWUP_MESSAGES,
     MCP_GATEWAY_SERVER_ALLOWLIST_STATE_KEY,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
     TASK_RUN_FINISH_REPORT_STATE_KEY,
     AgentEgressRegistration,
     MCPBuiltInAgentKey,
@@ -60,6 +59,7 @@ from products.tasks.backend.models import (
     bump_task_activity,
 )
 from products.tasks.backend.run_options import run_options_record
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.task_profiles import USER
 
 SCOUT_PROFILE = get_task_profile("signals.scout")

@@ -308,8 +308,8 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         rule: 'search_settings',
         level: 'campaign',
         subject: 'Search - Generic',
-        action: 'Turn off search partners and show ads only to people in your locations',
-        reason: 'Its ads on search partners cost $180 per conversion ($900 for 5), against $60 on Google Search. It can also show ads to people outside its locations who search for them or show interest in them.',
+        action: 'Turn off search partners',
+        reason: 'Its ads on search partners cost $180 per conversion ($900 for 5 conversions), against $60 on Google Search.',
         impact: 600,
         steps: [
             {
@@ -319,9 +319,6 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
                 linkText: 'Campaigns',
             },
             { text: 'Open its settings, expand Networks, clear Include Google search partners, and save.' },
-            {
-                text: 'Open its settings, expand Locations, open Location options, under Include choose Presence: People in or regularly in your included locations, and save.',
-            },
         ],
     }),
     recommendation({
@@ -330,7 +327,7 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         subject: 'Pricing',
         campaign: 'Search - Generic',
         action: 'Add a second responsive search ad and improve ad strength',
-        reason: 'It spent $1,200 in the selected dates. It has 1 enabled responsive search ad. A second one with a different angle, such as price, speed or proof, tests which message works better. Its best ad strength is Average. Google recommends at least two responsive search ads rated Good or Excellent in each ad group.',
+        reason: 'It spent $1,200 in the selected dates. It has 1 enabled responsive search ad. A second one with a different angle, such as price, speed or proof, tests which message works better. Its best ad strength is Average. Google recommends at least one responsive search ad rated Good or Excellent in each ad group.',
         impactDirection: 'gain',
         steps: [
             {

@@ -3,6 +3,9 @@ import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+
+import { featureFlagLogic } from '~/lib/logic/featureFlagLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
@@ -28,6 +31,9 @@ jest.mock('./components/ScannerAlertsTab', () => {
     mockImportedTabs.push('Alerts')
     return { ScannerAlertsTab: ({ scannerId }: { scannerId: string }) => <div>Alerts content {scannerId}</div> }
 })
+jest.mock('./components/variants/VariantsTab', () => ({
+    VariantsTab: ({ scannerId }: { scannerId: string }) => <div>Variants content {scannerId}</div>,
+}))
 
 describe('ReplayScanner', () => {
     let observationRequests: URLSearchParams[]
@@ -108,5 +114,29 @@ describe('ReplayScanner', () => {
         await waitFor(() => expect(tableLogicMounted()).toBe(true))
         unmount()
         expect(tableLogicMounted()).toBe(false)
+    })
+
+    it('offers the variants tab to a scoped scanner, whatever answer format it is', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team/vision/scanners/:id/': {
+                    id: 'scanner-example',
+                    name: 'Example scanner',
+                    scanner_type: 'monitor',
+                    scanner_config: { prompt: 'Find navigation failures.' },
+                    scope: { kind: 'experiment', experiment_id: 7, variants: ['control', 'test'] },
+                    sampling_rate: 1,
+                    enabled: true,
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.VISION_EXPERIMENT_SCANNER]: true,
+            [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true,
+        })
+
+        render(<ReplayScannerSceneComponent />)
+
+        await screen.findByText('Variants', { exact: true })
     })
 })
