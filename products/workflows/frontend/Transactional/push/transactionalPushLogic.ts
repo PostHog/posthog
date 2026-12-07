@@ -5,6 +5,7 @@ import posthog from 'posthog-js'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
+import { uuid } from 'lib/utils/dom'
 import { isUUIDLike } from 'lib/utils/guards'
 import { Scene } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
@@ -281,7 +282,10 @@ export const transactionalPushLogic = kea<transactionalPushLogicType>([
                         const updated = await messagingTemplatesMakeTransactionalCreate(
                             String(values.currentTeamIdStrict),
                             props.id,
-                            { confirmed_digest: values.template ? await pushDigest(values.template) : undefined }
+                            {
+                                expected_type: 'push',
+                                confirmed_digest: values.template ? await pushDigest(values.template) : undefined,
+                            }
                         )
                         lemonToast.success('This push notification can now be sent over the API')
                         return updated
@@ -306,7 +310,7 @@ export const transactionalPushLogic = kea<transactionalPushLogicType>([
                             )
                             return values.lastTestSend
                         }
-                        const sent = await messagingSendPushCreate(String(values.currentTeamIdStrict), {
+                        const request = {
                             template_id: props.id,
                             // Distinct IDs match exactly, so " ada" and "ada" are two people.
                             distinct_id: values.testDistinctId,
@@ -316,7 +320,17 @@ export const transactionalPushLogic = kea<transactionalPushLogicType>([
                                     .filter((name) => Object.hasOwn(values.testVariables, name))
                                     .map((name) => [name, values.testVariables[name]])
                             ),
+                        }
+                        // A failed attempt may still have been queued, so sending the same test again reuses its key
+                        // and goes out once. The API refuses a key reused for a different request.
+                        const fingerprint = JSON.stringify(request)
+                        if (cache.testSend?.fingerprint !== fingerprint) {
+                            cache.testSend = { fingerprint, key: uuid() }
+                        }
+                        const sent = await messagingSendPushCreate(String(values.currentTeamIdStrict), request, {
+                            headers: { 'Idempotency-Key': cache.testSend.key },
                         })
+                        cache.testSend = null
                         lemonToast.success(
                             'Test sent. It reaches every device this person registered for the chosen apps.'
                         )
@@ -342,7 +356,8 @@ export const transactionalPushLogic = kea<transactionalPushLogicType>([
             EMPTY_PUSH_DRAFT as PushDraft,
             {
                 setDraft: (state, { draft }) => ({ ...state, ...draft }),
-                loadTemplateSuccess: (_, { template }) => pushDraftFrom(template?.content?.push),
+                loadTemplateSuccess: (_, { template }) =>
+                    pushDraftFrom(template?.draft_content?.push ?? template?.content?.push),
             },
         ],
         tab: ['content' as TransactionalPushTab, { setTab: (_, { tab }) => tab }],
@@ -424,9 +439,8 @@ export const transactionalPushLogic = kea<transactionalPushLogicType>([
         // The setting is part of the workflow, so changing it writes a new workflow version too.
         setSensitiveSuccess: ({ template }) => reloadWorkflowTabs(template),
         discardChanges: () => {
-            if (values.template) {
-                actions.loadTemplateSuccess(values.template)
-            }
+            actions.setName(values.template?.name ?? '')
+            actions.setDraft(values.savedDraft)
         },
     })),
     beforeUnload(({ values }) => ({

@@ -36,6 +36,13 @@ const holdsPushTemplate = (name: string, requestBody: unknown, responseBody: unk
     MESSAGE_TEMPLATES_PATH.test(name) &&
     (PUSH_TEMPLATE_BODY.test(textOf(requestBody)) || PUSH_TEMPLATE_BODY.test(textOf(responseBody)))
 
+// A workflow's sends and run logs come through the query endpoint, and name each recipient and what they were sent.
+const QUERY_PATH = /\/query(\/[^/?#]*)?(\.\w+)?\/?(\?|#|$)/
+const WORKFLOW_RUNS_QUERY = /\blog_entries\b|\bhog_invocation_results\b/
+
+const holdsWorkflowRuns = (name: string, requestBody: unknown): boolean =>
+    QUERY_PATH.test(name) && WORKFLOW_RUNS_QUERY.test(textOf(requestBody))
+
 function redactPushSend(request: unknown): unknown {
     if (!request || typeof request !== 'object') {
         return request
@@ -47,7 +54,8 @@ function redactPushSend(request: unknown): unknown {
             PUSH_SEND_PATH.test(name) ||
             HOG_FLOW_TEST_SEND_PATH.test(name) ||
             holdsPushTemplate(name, requestBody, responseBody) ||
-            holdsPushStep(name, requestBody, responseBody)
+            holdsPushStep(name, requestBody, responseBody) ||
+            holdsWorkflowRuns(name, requestBody)
         )
     ) {
         return request

@@ -36,7 +36,7 @@ export function NewTransactionalPushModal(): JSX.Element {
                 </>
             }
         >
-            <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-3 ph-replay-block ph-no-capture">
                 <div className="flex flex-col gap-1">
                     <LemonLabel htmlFor="new-transactional-push-name">Name</LemonLabel>
                     <LemonInput

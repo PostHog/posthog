@@ -1,8 +1,8 @@
 import type { MessageTemplateApi, PushTemplateApi } from 'products/messaging/frontend/generated/api.schemas'
 
-// Any Liquid output `{{ … }}` or tag `{% … %}`, and a `variables.<name>` reference inside one.
+// Any Liquid output `{{ … }}` or tag `{% … %}`, and a `variables.<name>` or `variables['<name>']` reference inside one.
 const LIQUID_EXPRESSION = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}/g
-const VARIABLE_REFERENCE = /\bvariables\.([A-Za-z_][A-Za-z0-9_]*)/g
+const VARIABLE_REFERENCE = /\bvariables(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[\s*(['"])(.*?)\2\s*\])/g
 
 export interface PushDraft {
     title: string
@@ -13,6 +13,9 @@ export interface PushDraft {
     data: string
     channels: number[]
 }
+
+// A send goes through at most this many apps. MAX_PUSH_CHANNELS in push-notification.service.ts must match.
+const MAX_PUSH_CHANNELS = 10
 
 export const EMPTY_PUSH_DRAFT: PushDraft = { title: '', body: '', image: '', link: '', data: '', channels: [] }
 
@@ -52,6 +55,9 @@ export function pushDraftError(draft: PushDraft): string | null {
     if (!draft.channels.length) {
         return 'Choose at least one app to send through'
     }
+    if (new Set(draft.channels).size > MAX_PUSH_CHANNELS) {
+        return `Choose at most ${MAX_PUSH_CHANNELS} apps to send through`
+    }
     if (!draft.title.trim()) {
         return 'Add a title'
     }
@@ -78,7 +84,9 @@ export function variablesInPush(draft: PushDraft): string[] {
     const expressions = source.match(LIQUID_EXPRESSION) ?? []
     return [
         ...new Set(
-            expressions.flatMap((expression) => [...expression.matchAll(VARIABLE_REFERENCE)].map((match) => match[1]))
+            expressions.flatMap((expression) =>
+                [...expression.matchAll(VARIABLE_REFERENCE)].map((match) => match[1] ?? match[3])
+            )
         ),
     ]
 }

@@ -12,6 +12,7 @@ import { WorkflowRevisions } from '../../Workflows/WorkflowRevisions'
 import { TransactionalPushApiExample } from './TransactionalPushApiExample'
 import { TransactionalPushEditor } from './TransactionalPushEditor'
 import { transactionalPushLogic } from './transactionalPushLogic'
+import { TransactionalPushWorkflowTab } from './TransactionalPushWorkflowTab'
 
 export function TransactionalPushTabs({
     id,
@@ -27,12 +28,35 @@ export function TransactionalPushTabs({
 
     const workflowTabs = transactionalHogFlowId
         ? [
-              { key: 'metrics' as const, label: 'Metrics', content: <WorkflowMetrics id={transactionalHogFlowId} /> },
-              { key: 'sends' as const, label: 'Sends', content: <WorkflowInvocations id={transactionalHogFlowId} /> },
+              {
+                  key: 'metrics' as const,
+                  label: 'Metrics',
+                  content: (
+                      <TransactionalPushWorkflowTab hogFlowId={transactionalHogFlowId}>
+                          <WorkflowMetrics id={transactionalHogFlowId} />
+                      </TransactionalPushWorkflowTab>
+                  ),
+              },
+              {
+                  key: 'sends' as const,
+                  label: 'Sends',
+                  content: (
+                      <TransactionalPushWorkflowTab hogFlowId={transactionalHogFlowId}>
+                          <WorkflowInvocations
+                              id={transactionalHogFlowId}
+                              rerunDisabledReason="Push notification sends don't store their message data, so they can't be sent again"
+                          />
+                      </TransactionalPushWorkflowTab>
+                  ),
+              },
               {
                   key: 'versions' as const,
                   label: 'Versions',
-                  content: <WorkflowRevisions id={transactionalHogFlowId} />,
+                  content: (
+                      <TransactionalPushWorkflowTab hogFlowId={transactionalHogFlowId}>
+                          <WorkflowRevisions id={transactionalHogFlowId} />
+                      </TransactionalPushWorkflowTab>
+                  ),
               },
           ]
         : []

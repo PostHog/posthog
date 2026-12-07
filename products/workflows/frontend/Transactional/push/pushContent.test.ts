@@ -7,6 +7,7 @@ import {
     pushContentFrom,
     pushDataError,
     pushDigest,
+    pushDraftError,
     pushDraftFrom,
     variablesInPush,
 } from './pushContent'
@@ -35,16 +36,24 @@ describe('pushContent', () => {
         expect(pushDataError(data)).toEqual(expected)
     })
 
+    it.each([
+        ['ten apps', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], null],
+        ['eleven apps', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], 'Choose at most 10 apps to send through'],
+    ])('checks a push sent through %s', (_name, channels, expected) => {
+        expect(pushDraftError({ ...EMPTY_PUSH_DRAFT, title: 'Hi', body: 'There', channels })).toEqual(expected)
+    })
+
     it('lists the variables a push reads anywhere, once each, in order', () => {
         expect(
             variablesInPush({
                 ...EMPTY_PUSH_DRAFT,
                 title: 'Hi {{ variables.first_name }}',
                 body: '{% if variables.vip %}VIP{% endif %} {{ variables.first_name }}',
-                link: 'myapp://orders/{{ variables.order_id }}',
+                image: "https://example.com/{{ variables['avatar id'] }}.png",
+                link: 'myapp://orders/{{ variables[ "order_id" ] }}',
                 data: '{"ref": "{{ variables.ref | default: variables.fallback }}"}',
             })
-        ).toEqual(['first_name', 'vip', 'order_id', 'ref', 'fallback'])
+        ).toEqual(['first_name', 'vip', 'avatar id', 'order_id', 'ref', 'fallback'])
     })
 
     it('computes the digest the API compares when a push is made sendable', async () => {

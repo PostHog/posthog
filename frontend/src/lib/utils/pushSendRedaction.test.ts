@@ -47,6 +47,19 @@ describe('push send redaction', () => {
         expect(requestsOf(event)).toEqual([{ name, requestBody: expected, responseBody: expected }])
     })
 
+    it.each([
+        ['the run logs', '/api/environments/1/query/', 'SELECT message FROM log_entries WHERE log_source_id = 1', true],
+        ['the sends', '/api/projects/1/query/HogQLQuery/', 'SELECT * FROM posthog.hog_invocation_results', true],
+        ['another query', '/api/environments/1/query/', 'SELECT count() FROM events', false],
+    ])('redacts the bodies of a query for %s only', (_name, name, query, redacted) => {
+        const body = JSON.stringify({ query: { kind: 'HogQLQuery', query } })
+        const event = redactPushSendsInReplay(recorded([{ name, requestBody: body, responseBody: RESPONSE }]))
+
+        expect(requestsOf(event)).toEqual([
+            { name, requestBody: redacted ? REDACTED : body, responseBody: redacted ? REDACTED : RESPONSE },
+        ])
+    })
+
     it('redacts a test send response recorded without its request', () => {
         const name = '/api/projects/1/hog_flows/new/invocations/'
         const event = redactPushSendsInReplay(recorded([{ name, responseBody: RESPONSE }]))

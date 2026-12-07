@@ -112,6 +112,7 @@ export const newTransactionalPushLogic = kea<newTransactionalPushLogicType>([
             try {
                 // So a change someone made right after creating it isn't activated.
                 await messagingTemplatesMakeTransactionalCreate(projectId, template.id, {
+                    expected_type: 'push',
                     confirmed_digest: await pushDigest(template),
                 })
                 posthog.capture('transactional push created', { channel_count: values.draft.channels.length })
