@@ -486,13 +486,11 @@ function sanitizeSourceQuery(sourceQuery: DataVisualizationNode, allowRawSql = t
 }
 
 function openQueryText(openQuery: unknown): string {
-    if (typeof openQuery === 'string') {
-        return openQuery
+    if (typeof openQuery !== 'object') {
+        return String(openQuery)
     }
-    if (typeof openQuery === 'object') {
-        return toDataVisualizationNode(openQuery as InsightModel['query'])?.source.query ?? ''
-    }
-    return String(openQuery)
+    const query = toDataVisualizationNode(openQuery as InsightModel['query'])?.source.query
+    return typeof query === 'string' ? query : ''
 }
 
 export function toDataVisualizationNode(

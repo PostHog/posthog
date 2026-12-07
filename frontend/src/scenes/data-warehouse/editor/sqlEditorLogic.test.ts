@@ -526,7 +526,12 @@ describe('sqlEditorLogic', () => {
                 true,
             ],
             ['number', 5, '5', true],
-            ['node with no source', { kind: NodeKind.DataVisualizationNode }, MOCK_VIEW.query.query, false],
+            [
+                'node with a non-string query',
+                { kind: NodeKind.DataVisualizationNode, source: { kind: NodeKind.HogQLQuery, query: 5 } },
+                MOCK_VIEW.query.query,
+                false,
+            ],
         ])('opens a view with the %s in the link', async (_, openQuery, expectedQuery, expectedChanges) => {
             mountEditor()
             await expectLogic(logic, () =>
