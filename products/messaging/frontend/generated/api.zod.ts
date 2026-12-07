@@ -197,6 +197,7 @@ export const MessagingSendEmailCreateBody = /* @__PURE__ */ zod.object({
  * @summary Send a transactional push notification
  */
 export const messagingSendPushCreateBodyDistinctIdMax = 400
+
 export const messagingSendPushCreateBodyConfirmedDigestMax = 64
 
 export const MessagingSendPushCreateBody = /* @__PURE__ */ zod.object({

@@ -598,10 +598,8 @@ def _post_within_deadline(url: str, *, data: bytes, headers: dict[str, str], dea
     port = parts.port or connection.default_port
     *_, address = _resolve_within(parts.hostname or "", port, deadline)
     # Connects to the address already found. TLS still checks the certificate against the host name.
-    connection._create_connection = (
-        lambda _address, timeout, source_address=None: socket.create_connection(  # type: ignore[attr-defined]
-            address[:2], timeout, source_address
-        )
+    connection._create_connection = (  # type: ignore[attr-defined]
+        lambda _address, timeout, source_address=None: socket.create_connection(address[:2], timeout, source_address)
     )
     try:
         connection.connect()
