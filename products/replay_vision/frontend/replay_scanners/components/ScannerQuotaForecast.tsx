@@ -30,14 +30,7 @@ export function ScannerQuotaForecast({ scannerId }: Props): JSX.Element | null {
     const { scannerEstimate, scannerEstimateLoading, scannerEstimateError } = useValues(
         scannerEstimateLogic({ id: scannerId })
     )
-    const {
-        displayQuota: quota,
-        showUsd,
-        onFreePlan,
-        startupCapCredits,
-        showStartupCapLine,
-        freeCreditsLeft,
-    } = useValues(visionQuotaLogic)
+    const { quota, showUsd, onFreePlan, freeCreditsLeft } = useValues(visionQuotaLogic)
 
     if (!scanner) {
         return null
@@ -118,11 +111,6 @@ export function ScannerQuotaForecast({ scannerId }: Props): JSX.Element | null {
             {hasCap && (
                 <div>
                     Monthly limit: <strong>{formatCreditCount(cap)}</strong>
-                </div>
-            )}
-            {showStartupCapLine && (
-                <div>
-                    Startup program cap: <strong>{formatCreditCount(startupCapCredits ?? 0)}/month</strong>
                 </div>
             )}
             {resetsOn && <div className="text-muted">Resets {resetsOn}</div>}

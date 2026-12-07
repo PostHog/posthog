@@ -5,7 +5,6 @@ import {
     getBillingLimitConfig,
     MAX_BILLING_LIMIT,
     POSTHOG_CODE_USAGE_PRODUCT_KEY,
-    REPLAY_VISION_PRODUCT_KEY,
 } from './billingLimitConfig'
 
 describe('getBillingLimitConfig', () => {
@@ -21,36 +20,33 @@ describe('getBillingLimitConfig', () => {
             billingLimitNextPeriod: limits.billingLimitNextPeriod ?? null,
         })
 
-    it.each([
-        [POSTHOG_CODE_USAGE_PRODUCT_KEY, 'Desktop', 500],
-        [REPLAY_VISION_PRODUCT_KEY, 'Replay vision', 3000],
-    ])('caps %s for startup program customers and explains why', (productType, productName, cap) => {
-        const config = getConfig(productType, StartupProgramLabel.YC)
-        expect(config.max).toBe(cap)
+    it('caps Desktop for startup program customers and explains why', () => {
+        const config = getConfig(POSTHOG_CODE_USAGE_PRODUCT_KEY, StartupProgramLabel.YC)
+        expect(config.max).toBe(500)
         expect(config.removalDisabledReason).toBeTruthy()
-        expect(config.help).toContain(`${productName} billing limits`)
-        expect(config.help).toContain(`$${cap.toLocaleString()}`)
-        expect(config.maxExceededError).toContain(`${productName} billing limits`)
-        expect(config.maxExceededError).toContain(`$${cap.toLocaleString()}`)
+        expect(config.help).toContain('Desktop billing limits')
+        expect(config.help).toContain('$500')
+        expect(config.maxExceededError).toContain('Desktop billing limits')
+        expect(config.maxExceededError).toContain('$500')
     })
 
-    it.each(['posthog_code_usage', 'replay_vision', 'product_analytics'])(
-        'does not cap %s without startup program enrollment',
-        (productType) => {
-            const config = getConfig(productType, null)
-            expect(config.max).toBe(MAX_BILLING_LIMIT)
-            expect(config.removalDisabledReason).toBeNull()
-            expect(config.help).toBeNull()
-        }
-    )
+    it.each([
+        ['posthog_code_usage', null],
+        ['replay_vision', null],
+        ['replay_vision', StartupProgramLabel.YC],
+        ['product_analytics', null],
+    ])('does not cap %s with startup program label %s', (productType, startupProgramLabel) => {
+        const config = getConfig(productType, startupProgramLabel)
+        expect(config.max).toBe(MAX_BILLING_LIMIT)
+        expect(config.removalDisabledReason).toBeNull()
+        expect(config.help).toBeNull()
+    })
 
     it.each([
         [POSTHOG_CODE_USAGE_PRODUCT_KEY, 750, 500, 'The $500 limit starts next period.'],
         [POSTHOG_CODE_USAGE_PRODUCT_KEY, 750, null, 'future edits must be $500 or less.'],
         [POSTHOG_CODE_USAGE_PRODUCT_KEY, 750, 600, 'future edits must be $500 or less.'],
-        [REPLAY_VISION_PRODUCT_KEY, 3750, 2000, 'The $2,000 limit starts next period.'],
-        [REPLAY_VISION_PRODUCT_KEY, 3750, 5000, 'future edits must be $3,000 or less.'],
-        [REPLAY_VISION_PRODUCT_KEY, null, 2000, null],
+        [POSTHOG_CODE_USAGE_PRODUCT_KEY, null, 400, null],
     ])(
         'for %s with current limit %p and next period limit %p, above-cap notice includes %p',
         (productType, customLimitUsd, billingLimitNextPeriod, expectedNotice) => {

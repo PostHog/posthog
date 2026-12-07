@@ -164,10 +164,8 @@ export function projectQuota(quota: VisionQuotaApi | null, inputs: ProjectionInp
               : null
     const capReachInPeriod = !!capReachDate && !capReachDate.isAfter(periodEnd)
 
-    // `used >= cap` without `exhausted`: a display clamp (startup cap) lowered the limit below spend,
-    // so the backend isn't blocking yet. Being over the limit must not read quieter than approaching it.
     const status: QuotaStatus =
-        quota.exhausted || capReachInPeriod || used >= cap
+        quota.exhausted || capReachInPeriod
             ? 'danger'
             : projectedPeriodEndRatio >= QUOTA_WARN_THRESHOLD
               ? 'warning'

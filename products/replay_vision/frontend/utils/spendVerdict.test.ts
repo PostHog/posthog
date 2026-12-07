@@ -34,14 +34,6 @@ describe('spendVerdict', () => {
             'paused',
             'Out of free credits',
         ],
-        // The startup cap can clamp the displayed limit below spend while the backend still allows scanning.
-        [
-            'over the displayed limit, not exhausted',
-            { credits_used: 11_000, exhausted: false },
-            false,
-            'danger',
-            'Over limit',
-        ],
     ])('%s', (_name, overrides, onFreePlan, expectedKind, expectedPill) => {
         const quota = overrides === null ? null : makeQuota(overrides)
         const verdict = spendVerdict(quota, fleetContributions(quota), { onFreePlan })

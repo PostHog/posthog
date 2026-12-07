@@ -27,7 +27,6 @@ interface visionUsageLogicValues {
     spendSeriesLoading: boolean
     spendSeriesFailed: boolean
     quota: VisionQuotaApi | null
-    displayQuota: VisionQuotaApi | null
     onFreePlan: boolean
     verdict: SpendVerdict
     usageRows: ReplayScanner[]
@@ -62,7 +61,7 @@ export type visionUsageLogicType = MakeLogicType<visionUsageLogicValues, visionU
 export const visionUsageLogic = kea<visionUsageLogicType>([
     path(['products', 'replay_vision', 'frontend', 'replay_scanners', 'visionUsageLogic']),
     connect(() => ({
-        values: [visionQuotaLogic, ['quota', 'displayQuota', 'onFreePlan']],
+        values: [visionQuotaLogic, ['quota', 'onFreePlan']],
         actions: [visionQuotaLogic, ['loadQuotaSuccess']],
     })),
     actions({
@@ -123,7 +122,7 @@ export const visionUsageLogic = kea<visionUsageLogicType>([
         ],
         spendSeriesLoading: [(s) => [s.spendSeriesResponseLoading], (loading: boolean): boolean => loading],
         verdict: [
-            (s) => [s.displayQuota, s.onFreePlan],
+            (s) => [s.quota, s.onFreePlan],
             (quota: VisionQuotaApi | null, onFreePlan: boolean): SpendVerdict =>
                 spendVerdict(quota, fleetContributions(quota), { onFreePlan }),
         ],
@@ -147,7 +146,7 @@ export const visionUsageLogic = kea<visionUsageLogicType>([
             (usageRows: ReplayScanner[]): number => usageRows.reduce((sum, s) => sum + s.credits_this_month, 0),
         ],
         resetsOn: [
-            (s) => [s.displayQuota],
+            (s) => [s.quota],
             // UTC, like the ledger's day buckets and the chart axis, so every surface names the same reset day.
             (quota: VisionQuotaApi | null): dayjs.Dayjs | null =>
                 quota?.period_end ? dayjs.utc(quota.period_end) : null,
@@ -159,7 +158,7 @@ export const visionUsageLogic = kea<visionUsageLogicType>([
         ],
         // What the period will actually cost: spend stops at the limit, so demand past it is not billed.
         projectedTotalCredits: [
-            (s) => [s.displayQuota, s.verdict],
+            (s) => [s.quota, s.verdict],
             (quota: VisionQuotaApi | null, verdict: SpendVerdict): number | null => {
                 const demand = verdict.projectedDemandCredits
                 if (demand === null) {
@@ -169,7 +168,7 @@ export const visionUsageLogic = kea<visionUsageLogicType>([
             },
         ],
         projectedPctOfLimit: [
-            (s) => [s.displayQuota, s.projectedTotalCredits],
+            (s) => [s.quota, s.projectedTotalCredits],
             (quota: VisionQuotaApi | null, projectedTotalCredits: number | null): number | null =>
                 hasCreditLimit(quota) && quota.credit_limit > 0 && projectedTotalCredits !== null
                     ? Math.round((projectedTotalCredits / quota.credit_limit) * 100)

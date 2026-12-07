@@ -24,7 +24,7 @@ interface Props {
  * itself. A backfill is charged once, so it is added at full value as its own segment on top.
  */
 export function BackfillCostEstimate({ estimate, loading }: Props): JSX.Element {
-    const { displayQuota: quota, showUsd, onFreePlan } = useValues(visionQuotaLogic)
+    const { quota, showUsd, onFreePlan } = useValues(visionQuotaLogic)
 
     // Rendered even with no estimate yet, showing the period as it already stands. Picking a range
     // then adds a segment to the existing bar instead of making a whole card appear.

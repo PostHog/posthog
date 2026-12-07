@@ -10,7 +10,6 @@ import { visionQuotaLogic } from '../../logics/visionQuotaLogic'
 import { creditsToUsd, formatCreditCount } from '../../utils/credits'
 import { buildQuotaMeter, fleetContributions } from '../../utils/quotaContributions'
 import { QUOTA_STATUS_STYLES } from '../../utils/quotaProjection'
-import { STARTUP_CAP_EXPLANATION } from '../../utils/startupCap'
 import { replayScannersLogic } from '../replayScannersLogic'
 import { EnabledScannersCard } from './EnabledScannersCard'
 import { ObservationsOverTimeCard } from './ObservationsOverTimeCard'
@@ -20,17 +19,7 @@ import { QuotaStatusLine } from './QuotaStatusLine'
 export function VisionMetrics(): JSX.Element {
     const { chartDateFrom, chartDateTo } = useValues(replayScannersLogic)
     const { setChartDateRange } = useActions(replayScannersLogic)
-    const {
-        displayQuota: quota,
-        quotaLoading,
-        showUsd,
-        onFreePlan,
-        billedCredits,
-        billedLimitCredits,
-        startupCapCredits,
-        showStartupCap,
-        showStartupCapLine,
-    } = useValues(visionQuotaLogic)
+    const { quota, quotaLoading, showUsd, onFreePlan, billedCredits, billedLimitCredits } = useValues(visionQuotaLogic)
 
     // Backfills are charged once, so they can't ride in the pro-rated projection; the model keeps them apart.
     const model = buildQuotaMeter(quota, fleetContributions(quota))
@@ -97,14 +86,6 @@ export function VisionMetrics(): JSX.Element {
                                                     Monthly limit:{' '}
                                                     <strong>{formatCreditCount(quota.credit_limit ?? 0)}</strong>
                                                 </div>
-                                                {showStartupCapLine && (
-                                                    <div>
-                                                        Startup program cap:{' '}
-                                                        <strong>
-                                                            {formatCreditCount(startupCapCredits ?? 0)}/month
-                                                        </strong>
-                                                    </div>
-                                                )}
                                                 {resetsOn && <div className="text-muted">Resets {resetsOn}</div>}
                                             </div>
                                         }
@@ -131,9 +112,6 @@ export function VisionMetrics(): JSX.Element {
                                 <div className="mt-2">
                                     <NoBillingLimitNote projectedCredits={quota.projected_monthly_credits} />
                                 </div>
-                            )}
-                            {showStartupCap && (
-                                <div className="text-xs text-muted mt-1.5">{STARTUP_CAP_EXPLANATION}</div>
                             )}
                             <div className="mt-2">
                                 <Link to={`${urls.replayVision()}?tab=usage`} className="text-xs">

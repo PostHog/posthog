@@ -24,13 +24,6 @@ describe('QuotaStatusLine', () => {
             text: 'Spend limit reached',
         },
         {
-            // The startup-cap clamp can put spend past the displayed limit while the backend still allows scans;
-            // this must stay a visible red line, not disappear.
-            name: 'exceeded when spend passed the displayed limit without backend exhaustion',
-            projection: { ...base, status: 'danger' as const, usedPct: 104 },
-            text: 'Monthly spend limit exceeded',
-        },
-        {
             name: 'projected reach date when on track to hit the limit',
             projection: { ...base, status: 'danger' as const, usedPct: 80, capReachDate: dayjs('2026-07-21') },
             text: 'July 21',

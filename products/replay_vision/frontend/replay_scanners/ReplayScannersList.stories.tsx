@@ -10,16 +10,12 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { mswDecorator } from '~/mocks/browser'
-import { billingJson } from '~/mocks/fixtures/_billing'
-import { StartupProgramLabel } from '~/types'
 
 import { replayScannersStoryConfig } from '../__mocks__/replayScannersStoryConfig'
 import {
     freeCreditsUsedQuota,
     freeOnlyLimitReachedScanner,
     observation,
-    quota,
-    scannerStats,
     scanners,
     summarizerScanner,
 } from '../__mocks__/replayScannersStoryFixtures'
@@ -321,25 +317,6 @@ export const HomeHighlightFeedEmpty: StoryObj = {
     decorators: [
         mswDecorator({
             get: { '/api/projects/:team_id/vision/scanners/highlight_feed/': { results: [] } },
-        }),
-    ],
-}
-
-// Billing hasn't clamped this org's limit yet, so the API still reports it as uncapped.
-export const StartupProgramCap: StoryObj = {
-    parameters: { pageUrl: `${urls.replayVision()}?tab=scanners` },
-    decorators: [
-        mswDecorator({
-            get: {
-                '/api/projects/:team_id/tags/': { results: ['checkout', 'core flows'], next: null, count: 2 },
-                '/api/projects/:team_id/vision/scanners/': scanners,
-                '/api/projects/:team_id/vision/scanners/stats/': scannerStats,
-                '/api/projects/:team_id/vision/quota/': { ...quota, credit_limit: null, remaining: null },
-                '/api/organizations/:organization_id/billing/': {
-                    ...billingJson,
-                    startup_program_label: StartupProgramLabel.YC,
-                },
-            },
         }),
     ],
 }

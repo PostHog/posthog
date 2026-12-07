@@ -22,7 +22,6 @@ import {
     formatCreditsRange,
 } from '../../utils/credits'
 import { verdictColorVar, verdictTextClass } from '../../utils/spendVerdict'
-import { STARTUP_CAP_EXPLANATION } from '../../utils/startupCap'
 import { ReplayScanner } from '../types'
 import { visionUsageLogic } from '../visionUsageLogic'
 import { SpendTrajectoryChart } from './SpendTrajectoryChart'
@@ -51,14 +50,7 @@ export function VisionUsageTab(): JSX.Element {
         projectedPctOfLimit,
     } = useValues(visionUsageLogic)
     const { toggleScannerEnabled, loadSpendSeries } = useActions(visionUsageLogic)
-    const {
-        displayQuota: quota,
-        quotaLoading,
-        showUsd,
-        billedCredits,
-        billedLimitCredits,
-        showStartupCap,
-    } = useValues(visionQuotaLogic)
+    const { quota, quotaLoading, showUsd, billedCredits, billedLimitCredits } = useValues(visionQuotaLogic)
 
     const statusText = verdictTextClass(verdict.kind)
     const hasCap = verdict.hasCap
@@ -71,7 +63,7 @@ export function VisionUsageTab(): JSX.Element {
               showUsd
                   ? ` ≈ ${creditsToUsd(billedCredits)} billed${hasCap ? ` of ${creditsToUsd(billedLimitCredits)}` : ''}.`
                   : ''
-          }${showStartupCap ? ` ${STARTUP_CAP_EXPLANATION}` : ''}`
+          }`
         : undefined
 
     const columns: LemonTableColumns<ReplayScanner> = [

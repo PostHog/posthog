@@ -102,17 +102,6 @@ export function spendVerdict(
         }
     }
 
-    // Over the displayed limit without the backend blocking (the startup cap clamps the display
-    // below billing's limit): state the overshoot without claiming scanning is paused.
-    if (projection.usedPct >= 100) {
-        return {
-            ...base,
-            kind: 'danger',
-            pillLabel: 'Over limit',
-            sentence: `Spend has exceeded the ${limitNoun} for this period.`,
-        }
-    }
-
     if (model.status === 'danger') {
         const capDate = projection.capReachDate ? projection.capReachDate.format('MMM D') : null
         return {
