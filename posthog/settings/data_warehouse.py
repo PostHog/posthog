@@ -320,3 +320,7 @@ WAREHOUSE_SOURCES_AWS_ROLE_ARN: str = os.getenv("WAREHOUSE_SOURCES_AWS_ROLE_ARN"
 WAREHOUSE_QUEUE_SCHEDULER_FIRING_ENABLED: bool = get_from_env(
     "WAREHOUSE_QUEUE_SCHEDULER_FIRING_ENABLED", False, type_cast=str_to_bool
 )
+
+# When false, no worker runs an import and the sources API is absent. Schedules of existing sources
+# keep firing with no worker to run them, so delete those sources first.
+WAREHOUSE_SOURCES_ENABLED: bool = get_from_env("WAREHOUSE_SOURCES_ENABLED", True, type_cast=str_to_bool)

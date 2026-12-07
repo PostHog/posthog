@@ -15,6 +15,7 @@ export const manifest: ProductManifest = {
     name: 'ELT',
     scenes: {
         PipelineOverview: {
+            needsWarehouseSources: true,
             import: () => import('./frontend/scenes/PipelineOverviewScene/PipelineOverviewScene'),
             projectBased: true,
             name: 'ELT',

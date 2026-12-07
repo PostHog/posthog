@@ -233,7 +233,14 @@ function isProjectAccessDenied(sceneId: string, pathname: string, isCurrentProje
 // `isHobby` is true until preflight loads, so a cloud user must not be redirected before it loads
 function isCloudOnlySceneOnSelfHosted(sceneId: string | null): boolean {
     const { preflight, isHobby } = preflightLogic.values
-    return !!sceneId && !!sceneConfigurations[sceneId]?.cloudOnly && !!preflight && isHobby
+    if (!sceneId || !preflight) {
+        return false
+    }
+    const config = sceneConfigurations[sceneId]
+    return (
+        (!!config?.cloudOnly && isHobby) ||
+        (!!config?.needsWarehouseSources && preflight.warehouse_sources_enabled === false)
+    )
 }
 
 function isFirstProjectWithoutData(user: UserType): boolean {

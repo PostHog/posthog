@@ -447,6 +447,23 @@ describe('sceneLogic', () => {
         expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(expectedPath)
     })
 
+    it.each([
+        ['sends an instance that runs no sources to the Move to PostHog Cloud page', false, urls.moveToPostHogCloud()],
+        ['keeps a self-hosted install that runs sources on the scene', true, urls.sources()],
+        ['keeps an install whose preflight does not say on the scene', undefined, urls.sources()],
+    ])('warehouse source scene: %s', async (_, warehouseSourcesEnabled, expectedPath) => {
+        await expectLogic(preflightLogic).toDispatchActions(['loadPreflightSuccess'])
+        preflightLogic.actions.loadPreflightSuccess({
+            ...preflightJson,
+            cloud: false,
+            is_debug: false,
+            warehouse_sources_enabled: warehouseSourcesEnabled,
+        } as any)
+        router.actions.push(urls.sources())
+        await expectLogic(logic).delay(1)
+        expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(expectedPath)
+    })
+
     // ?review=<report id> is a permanent public contract baked into GitHub PR comments, and saved
     // dashboard tiles and digest emails link to /activity/explore#q=<query>. The redirect must carry
     // both across. The hash also carries global side-panel state, so it has to survive too.

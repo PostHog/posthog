@@ -94,6 +94,7 @@ class TestPreflight(APIBaseTest, QueryMatchingTest):
             "initiated": True,
             "cloud": False,
             "batch_exports_enabled": True,
+            "warehouse_sources_enabled": True,
             "is_test": True,
             "data_warehouse_integrations": {"hubspot": {"client_id": ""}, "salesforce": {"client_id": ""}},
             "demo": False,

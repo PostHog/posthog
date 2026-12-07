@@ -42,6 +42,7 @@ export const manifest: ProductManifest = {
             docsHref: 'https://posthog.com/docs/sql',
         },
         Sources: {
+            needsWarehouseSources: true,
             import: () => import('./frontend/scenes/SourcesScene/SourcesScene'),
             projectBased: true,
             name: 'Sources',
@@ -51,32 +52,38 @@ export const manifest: ProductManifest = {
             iconType: 'data_pipeline',
         },
         DataWarehouseSource: {
+            needsWarehouseSources: true,
             import: () => import('./frontend/scenes/SourceScene/SourceScene'),
             projectBased: true,
             name: 'Data warehouse source',
         },
         DataWarehouseSourceNew: {
+            needsWarehouseSources: true,
             import: () => import('./frontend/scenes/NewSourceScene/NewSourceScene'),
             projectBased: true,
             name: 'New data warehouse source',
         },
         DataWarehouseSourceConnect: {
+            needsWarehouseSources: true,
             import: () => import('./frontend/scenes/SourceConnectScene/SourceConnectScene'),
             projectBased: true,
             name: 'Connect data warehouse source',
             layout: 'plain',
         },
         DataWarehouseMigrationConnect: {
+            needsWarehouseSources: true,
             import: () => import('./frontend/scenes/MigrationConnectScene/MigrationConnectScene'),
             projectBased: true,
             name: 'Import from Fivetran',
         },
         DataWarehouseSourceSchema: {
+            needsWarehouseSources: true,
             import: () => import('./frontend/scenes/SchemaScene/SchemaScene'),
             projectBased: true,
             name: 'Data warehouse schema',
         },
         WarehouseDestinations: {
+            needsWarehouseSources: true,
             import: () => import('./frontend/scenes/WarehouseDestinationsScene/WarehouseDestinationsScene'),
             projectBased: true,
             name: 'Warehouse destinations',
@@ -84,6 +91,7 @@ export const manifest: ProductManifest = {
             iconType: 'data_warehouse',
         },
         WarehouseDestinationConnect: {
+            needsWarehouseSources: true,
             import: () => import('./frontend/scenes/DestinationConnectScene/DestinationConnectScene'),
             projectBased: true,
             name: 'Connect warehouse destination',

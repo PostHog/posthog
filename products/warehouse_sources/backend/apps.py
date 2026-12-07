@@ -1,11 +1,17 @@
 """Django app configuration for warehouse_sources."""
 
 from django.apps import AppConfig
+from django.conf import settings
 
 
 class WarehouseSourcesConfig(AppConfig):
     name = "products.warehouse_sources.backend"
     label = "warehouse_sources"
+
+    @property
+    def hosts_temporal_code(self) -> bool:
+        # Core's Temporal loaders read this before they import facade/temporal.py.
+        return settings.WAREHOUSE_SOURCES_ENABLED
 
     def ready(self) -> None:
         # Connect the external-data-source / -schema activity-log receivers at app-population. The

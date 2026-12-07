@@ -219,6 +219,7 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
         "initiated": in_cloud or _traced("preflight.organization_exists", Organization.objects.exists),
         "cloud": in_cloud,
         "batch_exports_enabled": settings.BATCH_EXPORTS_ENABLED,
+        "warehouse_sources_enabled": settings.WAREHOUSE_SOURCES_ENABLED,
         "demo": settings.DEMO,
         "realm": get_instance_realm(),
         "region": get_instance_region(),
