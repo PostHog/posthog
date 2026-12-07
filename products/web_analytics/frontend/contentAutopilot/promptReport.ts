@@ -2,11 +2,12 @@ import { dayjs } from 'lib/dayjs'
 
 import type {
     AEOPromptDailyEngineStatsApi,
+    AEOPromptEngineStatsApi,
     AEOPromptStatsApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { formatShare, shareDelta } from './shares'
-import { isNoSearchEngine } from './utils'
+import { isNoSearchEngine, sortEngines } from './utils'
 
 export type PromptVisibilityMetric = 'cited' | 'mentioned' | 'position'
 /** The metrics a single answer can only pass or fail, so the prompt page can count yes and no answers. */
@@ -268,3 +269,28 @@ export const promptSentimentSummary = (stats: AEOPromptStatsApi, engines: string
     )
     return { ...totals, scored: totals.positive + totals.neutral + totals.negative, byEngine }
 }
+
+export type PromptEngineRow = Pick<
+    AEOPromptEngineStatsApi,
+    'engine' | 'checks' | 'failed' | 'mention_rate' | 'citation_rate' | 'avg_position'
+>
+
+/** The API's `engines` cover the prompt's whole history, so these rows sum the window's daily counts, as the tiles do. */
+export const promptEngineRows = (stats: Pick<AEOPromptStatsApi, 'daily'>): PromptEngineRow[] =>
+    sortEngines(stats.daily.map((row) => row.engine)).flatMap((engine) => {
+        const rows = stats.daily.filter((row) => row.engine === engine)
+        const totals = sumDaily(rows)
+        const answered = totals.checks - totals.failed
+        return answered > 0
+            ? [
+                  {
+                      engine,
+                      checks: totals.checks,
+                      failed: totals.failed,
+                      mention_rate: rate(totals.mentioned, answered),
+                      citation_rate: rate(totals.cited, answered),
+                      avg_position: pooledPosition(rows),
+                  },
+              ]
+            : []
+    })

@@ -74,11 +74,18 @@ At or above the budget, `start_training` raises `TrainingBudgetReached` (a 429 w
 A run in progress is never stopped, and scoring and validation do not depend on the budget, so live models keep scoring.
 All four limits resolve from the `autoresearch-limits` flag payload: the project's `team_configs["<team_id>"]` entry, then `default_team_config`, then the code constants.
 Edit the payload to change a limit without a deploy.
+A project can also store its own `max_training_spend_usd_per_month` in `AutoresearchProjectSettings` (one row per project).
+The payload value stays the ceiling: the effective budget is the lower of the two, so a project can lower its cap and never raise it past what staff allow.
+A missing row or a null cap means the project has made no choice, and `0` stops training as it does in the payload.
+A person sets or clears the cap with `PATCH` on the `limits` action.
+A cap above the ceiling is refused with a 400 that names the ceiling, a body that names another limit is refused, and every request from a sandbox is refused.
+Each change writes an `AutoresearchProjectSettings` row to the activity log (`backend/activity_logging.py`).
+`check_training_budget` stays the only place the budget is enforced.
 `autoresearch-limits` holds only the payload and must stay 100% on.
 The read uses a synthetic distinct id, so a flag with release conditions on people serves no payload and every project silently gets the code constants.
 Until the payload moves, a read that gets no payload from `autoresearch-limits` falls back to the `autoresearch` payload.
 When neither flag serves a payload on PostHog Cloud, `limits.py` logs `autoresearch_limits_payload_missing`.
-The pipeline viewset's `limits` action reports each limit with the project's current usage, for the Setup tab, and the layer each limit came from (`project`, `default` or `code`).
+The pipeline viewset's `limits` action reports each limit with the project's current usage, for the Setup tab, the layer each limit came from (`project`, `default` or `code`, or `project_setting` for a training spend cap the project stored), and the training spend ceiling.
 Each run also records the runtime adapter, model and reasoning effort it was dispatched with (see `backend/training/AGENTS.md`).
 `iteration_budget` and `iteration_budget_remaining` are deprecated: nothing scheduled reads them.
 

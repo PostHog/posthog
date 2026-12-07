@@ -29,6 +29,7 @@ export function EmailEditorFeedback(): JSX.Element | null {
     const { isDismissed } = useValues(lemonBannerLogic({ dismissKey: DISMISS_KEY }))
     const { dismiss } = useActions(lemonBannerLogic({ dismissKey: DISMISS_KEY }))
     const [rating, setRating] = useState<Rating | null>(null)
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [submissionId, setSubmissionId] = useState<string | null>(null)
     const [noteOpen, setNoteOpen] = useState(false)
 

@@ -45,6 +45,8 @@ The match runs in SQL with the expressions the report ran at read time, so the r
 
 Every catalog brand is found by the same identifiers, whatever its kind: its name, its aliases, the label of its domain (`example` for `example.co.uk`; a site on a subdomain such as `news.ycombinator.com` has none), the domain written in the text, and a URL on it.
 A name matches as a whole phrase, case ignored, so `Yahoo!` matches in "Yahoo! Mail" and `acme` does not match in "acmes".
+A name of one word of letters, such as `Plain`, matches only where the text writes it with a capital, so "plain text" does not name it.
+A brand whose name or alias writes that word in lowercase, such as `fal.ai`, matches it in any case.
 A cited or retrieved URL counts for the brand whose domain is its host or one the host sits under.
 
 The runner writes the rows with the check, against the catalog of that moment.

@@ -13,8 +13,8 @@ import { topicLabel } from './aiVisibilityFilters'
 import { AiVisibilityLabelledChip } from './AiVisibilityLabelledChip'
 import { AiVisibilityTable } from './AiVisibilityTable'
 import { contentAutopilotHeadToHeadModalLogic } from './contentAutopilotHeadToHeadModalLogic'
+import { ContentAutopilotLabelledRateBar } from './ContentAutopilotLabelledRateBar'
 import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
-import { formatShare } from './shares'
 import { segmentPrompts } from './utils'
 
 /** The prompts behind one topic of a competitor's head-to-head: who each prompt's shared answers name first. */
@@ -65,12 +65,14 @@ export const ContentAutopilotHeadToHeadModal = (): JSX.Element => {
                                             <AiVisibilityLabelledChip label="Shared answers">
                                                 {humanFriendlyNumber(shared)}
                                             </AiVisibilityLabelledChip>
-                                            {shared > 0 ? (
-                                                <AiVisibilityLabelledChip label="You first">
-                                                    {formatShare(ownFirst / shared)}
-                                                </AiVisibilityLabelledChip>
-                                            ) : null}
                                         </div>
+                                    ) : null}
+                                    {headToHeadPrompts && shared > 0 ? (
+                                        <ContentAutopilotLabelledRateBar
+                                            label="You first"
+                                            rate={ownFirst / shared}
+                                            tooltip={`${ownFirst} of ${pluralize(shared, 'shared answer')}`}
+                                        />
                                     ) : null}
                                     <AiVisibilityTable<AEOHeadToHeadPromptApi>
                                         size="small"

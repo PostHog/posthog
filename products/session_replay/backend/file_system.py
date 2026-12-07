@@ -15,11 +15,9 @@ from posthog.models.user import User
 
 
 def _playlist_post_restore(context: RestoreContext, playlist: Any) -> None:
-    # Deferred: the playlist API pulls in the session summary workflow and its LLM client, which
+    # Deferred: the playlist logic pulls in the recordings API, the session summary workflow and its LLM client, which
     # registration at app start must not load.
-    from products.session_replay.backend.api.session_recording_playlist_api import (  # noqa: PLC0415
-        log_playlist_activity,
-    )
+    from products.session_replay.backend.logic.playlists import log_playlist_activity  # noqa: PLC0415
 
     organization = context.organization
     if not organization:
@@ -56,11 +54,9 @@ def _playlist_post_restore(context: RestoreContext, playlist: Any) -> None:
 
 
 def _playlist_post_delete(context: DeletionContext, playlist: Any) -> None:
-    # Deferred: the playlist API pulls in the session summary workflow and its LLM client, which
+    # Deferred: the playlist logic pulls in the recordings API, the session summary workflow and its LLM client, which
     # registration at app start must not load.
-    from products.session_replay.backend.api.session_recording_playlist_api import (  # noqa: PLC0415
-        log_playlist_activity,
-    )
+    from products.session_replay.backend.logic.playlists import log_playlist_activity  # noqa: PLC0415
 
     organization = context.organization
     if not organization:

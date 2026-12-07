@@ -7227,6 +7227,7 @@ def append_suggested_reviewers(
             if (requested.get(user_uuid=prior.get("user_uuid"), github_login=prior.get("github_login")) is not None)
             == (edit.action == "remove")
         ]
+        removed_positions = [prior_identities.index(label) + 1 for label in chosen_removals]
         default_owner_labels = _default_owner_labels(prior_payloads)
         evidence_removals = [label for label in chosen_removals if label not in default_owner_labels]
         correction: ReviewerCorrection | None = None
@@ -7321,6 +7322,7 @@ def append_suggested_reviewers(
                     entry["user_uuid"] for entry in new_content if entry["user_uuid"] and not entry["github_login"]
                 ],
                 correction=correction,
+                removed_positions=removed_positions,
             )
         )
 
@@ -7529,6 +7531,8 @@ def remove_suggested_reviewer(
         new_content = SuggestedReviewers.model_validate_json(new_artefact.content).model_dump(mode="json")
         default_owner_labels = _default_owner_labels(prior)
         removed_default_owner = any(entry.get("is_default_owner") for entry in prior if entry not in kept)
+        prior_identities = list(dict.fromkeys(_reviewer_identity_label(entry) for entry in prior))
+        removed_identity = _reviewer_identity_label(next(entry for entry in prior if entry not in kept))
 
         log_activity(
             organization_id=None,
@@ -7545,7 +7549,7 @@ def remove_suggested_reviewer(
                         type="SignalReport",
                         action="changed",
                         field="suggested_reviewers",
-                        before=list(dict.fromkeys(_reviewer_identity_label(entry) for entry in prior)),
+                        before=prior_identities,
                         after=list(dict.fromkeys(_reviewer_identity_label(entry) for entry in new_content)),
                     ),
                     *_removal_reason_changes(
@@ -7583,6 +7587,7 @@ def remove_suggested_reviewer(
                 correction=correction,
                 forward_note=forward_note,
                 self_removal=True,
+                removed_positions=[prior_identities.index(removed_identity) + 1],
             )
         )
     return True
@@ -7597,6 +7602,7 @@ def _record_reviewer_edit(
     correction: ReviewerCorrection | None,
     forward_note: bool = True,
     self_removal: bool = False,
+    removed_positions: list[int] | None = None,
 ) -> None:
     """The post-commit tail of a reviewer edit: steer the scouts, then record what the edit did.
 
@@ -7617,6 +7623,7 @@ def _record_reviewer_edit(
         removal_reason=correction.removal_reason if correction else None,
         has_removal_note=bool(correction.removal_note) if correction and correction.removed_reviewers else None,
         self_removal=self_removal,
+        removed_reviewer_positions=removed_positions,
     )
 
 
