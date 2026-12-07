@@ -7,13 +7,16 @@ from unittest.mock import patch
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.clickhouse.client.connection import Workload, events_cluster_host
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.constants import AvailableFeature
+from posthog.models.event.new_events_schema import new_events_schema_for_request
 from posthog.uuidt import UUIDT
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
 from products.messaging.backend.models.message_template import MessageTemplate
+from products.messaging.backend.services.transactional_push_log import list_transactional_pushes
 from products.workflows.backend.facade.testing import create_workflow_for_test
 
 NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
@@ -287,3 +290,29 @@ class TestTransactionalPushLog(ClickhouseTestMixin, APIBaseTest):
         assert first["has_more"] is True
         assert [row["run_id"] for row in second["results"]] == runs[2:]
         assert second["has_more"] is False
+
+    def test_search_matches_a_distinct_id_exactly_including_its_spaces(self, _flag):
+        spaced = self._run(1, " ada", "succeeded")
+        self._run(0, "ada", "succeeded")
+
+        response = self.client.get(f"/api/projects/{self.team.id}/transactional_push_log/", {"search": " ada"})
+
+        assert [row["run_id"] for row in response.json()["results"]] == [spaced]
+
+    def test_a_project_on_the_events_cluster_still_reads_sends_from_the_main_cluster(self, _flag):
+        run_id = self._run(0, "alice", "succeeded")
+        hosts: list[str | None] = []
+
+        def record_host(query, args=None, *, workload=Workload.DEFAULT, team_id=None, **kwargs):
+            hosts.append(events_cluster_host(workload, team_id))
+            return sync_execute(query, args, workload=workload, team_id=team_id, **kwargs)
+
+        with (
+            self.settings(CLICKHOUSE_EVENTS_ONLINE_HOST="events.example.com"),
+            new_events_schema_for_request(True),
+            patch("products.messaging.backend.services.transactional_push_log.sync_execute", side_effect=record_host),
+        ):
+            entries, _ = list_transactional_pushes(self.team.id)
+
+        assert [entry.run_id for entry in entries] == [run_id]
+        assert hosts and set(hosts) == {None}

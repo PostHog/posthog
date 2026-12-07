@@ -10,10 +10,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
+from posthog.schema import HogQLQueryModifiers
+
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.dataclasses import frozen
+from posthog.models.event.new_events_schema import events_route_scope
 
 from products.messaging.backend.facade.contracts import (
     PushSendStatus,
@@ -53,6 +56,8 @@ _NOT_SENT_REASONS: tuple[tuple[PushStatusReason, re.Pattern[str]], ...] = (
         re.compile(r"^(?:No (?:active|verified) (?:FCM|APNS) device token found|FCM: |APNs: )"),
     ),
 )
+# An attempt that will be retried logs this, so it says nothing about the outcome of the final attempt.
+_RETRY_LINE = re.compile(r"^Push notification throttled or temporarily unavailable; retrying")
 _FAILED_REASONS: tuple[tuple[PushStatusReason, re.Pattern[str]], ...] = (
     (
         PushStatusReason.INTEGRATION_ERROR,
@@ -139,6 +144,8 @@ def _ch_time(value: datetime) -> str:
     return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
 
 
+# A project on the events cluster would send these queries there, and that cluster has none of their tables.
+@events_route_scope(HogQLQueryModifiers(useNewEventsSchema=False))
 def _execute(team_id: int, query: str, params: dict[str, Any], workload: Workload = Workload.ONLINE) -> list[tuple]:
     """The log and its numbers are read by a person on the page. A server polling a send's status reads OFFLINE, like
     the email status, so it can't take query slots from dashboards."""
@@ -306,7 +313,7 @@ def get_push_status(team_id: int, run_id: UUID) -> TransactionalPushStatus | Non
         step_messages = [*step_messages, run_error]
     if (
         (status == PushSendStatus.NOT_SENT or (status == PushSendStatus.FAILED and run_status != "canceled"))
-        and not step_messages
+        and not any(not _RETRY_LINE.match(message) for message in step_messages)
         and finished_at is not None
         and finished_at.replace(tzinfo=UTC) > now - _OUTCOME_LAG
     ):
@@ -351,8 +358,8 @@ def list_transactional_pushes(
     }
     search_condition = ""
     asset_condition = ""
-    if search and search.strip():
-        params["search"] = search.strip()
+    if search:
+        params["search"] = search
         search_condition = "AND (distinct_id = %(search)s OR invocation_id = %(search)s)"
         # A search names a few runs, so the sent lookup reads only theirs instead of every push since the start.
         asset_condition = (

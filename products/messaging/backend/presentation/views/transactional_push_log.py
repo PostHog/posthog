@@ -42,6 +42,8 @@ class TransactionalPushLogListQuerySerializer(PushDateRangeQuerySerializer):
     search = serializers.CharField(
         required=False,
         allow_blank=True,
+        # A distinct ID can start or end with a space, and the search matches it exactly.
+        trim_whitespace=False,
         help_text="The recipient's exact distinct ID, or the ID of one send.",
     )
     status = serializers.ChoiceField(

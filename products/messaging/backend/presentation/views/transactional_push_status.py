@@ -148,8 +148,7 @@ class MessagingPushesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         summary="Get a transactional push notification's status",
         description=(
             "Get the status of one transactional push notification by the `message_id` that the send returned, "
-            "for 30 days after the send. Needs a project secret API key with the `messaging:read` scope. A "
-            "key with `hog_flow:read` also works, but that scope reaches the rest of Workflows too. The send is "
+            "for 30 days after the send. Needs a project secret API key with the `messaging:read` scope. The send is "
             "recorded a few seconds after it is accepted, so a read right after a send can answer 404. Read again a "
             "few seconds later."
         ),
@@ -201,13 +200,12 @@ class MessagingPushesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         require_transactional_push_api(self.team)
         lookup = PushStatusLookupSerializer(data=request.query_params)
         lookup.is_valid(raise_exception=True)
-        run_id = lookup.validated_data.get("message_id") or keyed_push_run_id(
-            self.team_id, lookup.validated_data["template_id"], lookup.validated_data["idempotency_key"]
-        )
-        if run_id is None:
-            return self._respond(request, None)
+        # The slot is taken before the template is looked up, so a full pool can't tell which templates exist.
         with query_concurrency_slots(self.team):
-            push_status = get_push_status(self.team_id, run_id)
+            run_id = lookup.validated_data.get("message_id") or keyed_push_run_id(
+                self.team_id, lookup.validated_data["template_id"], lookup.validated_data["idempotency_key"]
+            )
+            push_status = get_push_status(self.team_id, run_id) if run_id is not None else None
         return self._respond(request, push_status)
 
     def _respond(self, request: Request, push_status: TransactionalPushStatus | None) -> Response:

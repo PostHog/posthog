@@ -24,6 +24,9 @@ from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.services.transactional_push_log import keyed_push_run_id, push_status_reason
 from products.workflows.backend.facade.testing import create_workflow_for_test
 
+RETRY_LINE = (
+    "[Action:transactional_push] Push notification throttled or temporarily unavailable; retrying (attempt 1/3)."
+)
 NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
 
 
@@ -202,17 +205,18 @@ class TestTransactionalPushStatus(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("just_finished", "succeeded", 10, "sending"),
-            ("finished_a_while_ago", "succeeded", 120, "not_sent"),
-            ("just_failed", "failed", 10, "sending"),
-            ("failed_a_while_ago", "failed", 120, "failed"),
-            ("just_canceled", "canceled", 10, "failed"),
+            ("just_finished", "succeeded", 10, (), "sending"),
+            ("just_finished_after_a_retry", "succeeded", 10, (("warn", RETRY_LINE),), "sending"),
+            ("finished_a_while_ago", "succeeded", 120, (), "not_sent"),
+            ("just_failed", "failed", 10, (), "sending"),
+            ("failed_a_while_ago", "failed", 120, (), "failed"),
+            ("just_canceled", "canceled", 10, (), "failed"),
         ]
     )
     def test_a_finished_send_whose_outcome_is_not_recorded_yet_is_still_sending(
-        self, _flag, _name, run_status, seconds_ago, expected_status
+        self, _flag, _name, run_status, seconds_ago, logs, expected_status
     ):
-        run_id = self._run(run_status, at=NOW - timedelta(seconds=seconds_ago))
+        run_id = self._run(run_status, at=NOW - timedelta(seconds=seconds_ago), logs=logs)
 
         response = self.client.get(f"/api/projects/{self.team.id}/messaging/pushes/{run_id}/")
 
@@ -313,7 +317,11 @@ class TestTransactionalPushStatus(ClickhouseTestMixin, APIBaseTest):
         assert response.status_code == expected_status
 
     @parameterized.expand(
-        [("by_id", "{run_id}/"), ("by_key", "status/?idempotency_key=order-7&template_id={template_id}")]
+        [
+            ("by_id", "{run_id}/"),
+            ("by_key", "status/?idempotency_key=order-7&template_id={template_id}"),
+            ("by_key_of_an_unknown_template", "status/?idempotency_key=order-7&template_id=" + str(uuid4())),
+        ]
     )
     def test_a_full_query_slot_answers_429(self, _flag, _name, path):
         run_id = self._run("succeeded", sent=True, run_id=self._keyed("order-7"))
