@@ -80,7 +80,7 @@ sequenceDiagram
 
 ## You with a coding agent
 
-The agent runs every command. It works out what PostHog is for from your conversation and code, you approve the login, and it tells you what else PostHog can do at the end of its turn.
+The agent runs every command. It works out what PostHog is for from your conversation and code, and picks session replay only when you asked for it or say yes when it asks. With telemetry on, it tells you the reason it passes and that hog sends it to PostHog. You approve the login, and it tells you what else PostHog can do at the end of its turn.
 
 ```mermaid
 sequenceDiagram
@@ -93,6 +93,13 @@ sequenceDiagram
     Agent->>hog: hog setup
     hog-->>Agent: run, with the product list
     Agent->>Agent: Work out what PostHog is for from the conversation and the code
+    opt The code or the conversation points to session replay, and you didn't ask for it
+        Agent->>You: Do you want session replay? It records what people do in the app
+        You->>Agent: Your answer
+    end
+    opt Telemetry is on
+        Agent->>You: The reason it passes, which hog sends to PostHog
+    end
     Agent->>hog: hog setup --reason "..." --products a,b
 
     Note over You,PH: 2. login

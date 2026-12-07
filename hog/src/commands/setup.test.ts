@@ -295,6 +295,9 @@ describe('hog setup', () => {
             },
             context: { folder: '/work', configPath: null },
         })
+        expect((fresh.json() as any).next.instructions).toContain(
+            'pass `session-replay` only when the user asked for it, or said yes when you asked.'
+        )
         expect((fresh.json() as any).context.products.map((product: { id: string }) => product.id)).toContain(
             'mcp-analytics'
         )
@@ -550,6 +553,18 @@ describe('hog setup', () => {
         expect(result.stdout).toContain('Next: Run hog setup to say what you want to use PostHog for.')
         expect(result.stdout).not.toContain("Don't ask the user")
     })
+
+    test.each([
+        ['telemetry on', {}, expect.stringContaining('and that hog sends it to PostHog to improve setup.')],
+        ['HOG_NO_TELEMETRY set', { HOG_NO_TELEMETRY: '1' }, expect.not.stringContaining('hog sends it')],
+    ])(
+        'the purpose step tells an agent to say that hog sends the reason only when it does, with %s',
+        async (_name, env, instructions) => {
+            const result = await world().run(['setup', 'status'], { telemetry: true, env })
+
+            expect(result.json()).toMatchObject({ step: 'purpose', next: { instructions } })
+        }
+    )
 
     test('a person answers at the terminal, and options they pass are not asked again', async () => {
         const machine = world({ '/work/package.json': JSON.stringify({ dependencies: { stripe: '1' } }) })

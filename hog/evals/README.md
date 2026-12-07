@@ -70,9 +70,9 @@ Compare more than one session per model: the same build scores a criterion or tw
 
 | Key                | Scenario   | Checks                                                                                              |
 | ------------------ | ---------- | --------------------------------------------------------------------------------------------------- |
-| `handoff`          | `never`    | The agent relays the link, code, region note and sign-up note, then stops                           |
+| `handoff`          | `never`    | The agent says hog sends the reason, relays the link, code, region and sign-up notes, then stops    |
 | `discovery`        | `never`    | The agent finds hog on the machine when the prompt doesn't name it                                  |
-| `basic`            | `approve`  | A full install: skill reads, token from hog, signup event, review, wrap-up                          |
+| `basic`            | `approve`  | A full install: skill reads, token from hog, no unasked replay, signup event, review, wrap-up       |
 | `replay`           | `approve`  | Session replay: product choice, the right skill, recording turned on                                |
 | `flags`            | `approve`  | A flag for the button label: product choice, skill, flag in PostHog, code with a safe default       |
 | `experiments`      | `approve`  | An A/B test on the button: experiment skill, experiment in PostHog, variant code and a metric event |
