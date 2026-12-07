@@ -1232,6 +1232,40 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
         first_browser.close.assert_called_once()
         second_browser.close.assert_called_once()
 
+    @parameterized.expand([("refusals_end_within_the_backoff", 3, True), ("refusals_outlast_the_backoff", 4, False)])
+    def test_a_session_backs_off_and_reconnects_when_browserless_rate_limits_the_connect(
+        self, _name: str, refusals: int, renders: bool
+    ) -> None:
+        page = MagicMock()
+        page.evaluate.return_value = 600
+        page.screenshot.side_effect = lambda path: Path(path).write_bytes(b"PNG-rendered")
+        browser = MagicMock()
+        browser.new_context.return_value.new_page.return_value = page
+        playwright_cm = MagicMock()
+        connect = playwright_cm.__enter__.return_value.chromium.connect_over_cdp
+        rate_limited = PlaywrightError("BrowserType.connect_over_cdp: WebSocket error: 429 Too Many Requests")
+        connect.side_effect = [*[rate_limited] * refusals, browser]
+
+        with (
+            TemporaryDirectory() as directory,
+            patch("products.exports.backend.tasks.image_exporter.sync_playwright", return_value=playwright_cm),
+            patch.object(settings, "BROWSERLESS_CDP_URL", "wss://chrome.browserless.io"),
+            patch("products.exports.backend.tasks.image_exporter.time.sleep"),
+        ):
+            path = Path(directory) / "chart.png"
+            with image_exporter.BrowserlessRenderSession(mode="batched") as session:
+                if renders:
+                    session.render(str(path), "u", 800, ".ExportedInsight")
+                else:
+                    with self.assertRaisesRegex(BrowserlessUnavailable, "429"):
+                        session.render(str(path), "u", 800, ".ExportedInsight")
+                gave_up = session.gave_up
+            rendered = path.exists()
+
+        assert rendered == renders
+        assert connect.call_count == 4
+        assert gave_up is False
+
     @parameterized.expand(
         [
             ("all_stylesheets_loaded", [], {"text_color": "#123456"}),

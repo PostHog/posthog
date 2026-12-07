@@ -274,7 +274,9 @@ def export_image_assets_batched(
         session_timeout_ms=BATCH_SESSION_TIMEOUT_MS, mode="batched"
     ) as session:
         for index, (run, insight_cache_keys) in enumerate(warmed):
-            if should_stop():
+            # Once the session gives up on browserless, every later render would fail without trying. Hand the
+            # rest back unrendered so each one retries on its own instead of being recorded as a failure here.
+            if should_stop() or session.gave_up:
                 errors.update(_stopped_before_render([unrendered.exported_asset for unrendered, _ in warmed[index:]]))
                 break
             try:

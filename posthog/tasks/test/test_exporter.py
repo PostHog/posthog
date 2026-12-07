@@ -11,6 +11,7 @@ from django.test import override_settings
 from parameterized import parameterized
 from playwright.sync_api import (
     BrowserType,
+    Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
 )
 
@@ -201,6 +202,41 @@ class TestExporterTask(APIBaseTest):
             "export started",
             "export succeeded",
         ]
+
+    @patch("posthog.tasks.exporter.posthoganalytics.capture")
+    @patch("products.exports.backend.tasks.image_exporter.sync_playwright")
+    def test_batched_export_hands_back_the_rest_once_the_session_gives_up_on_browserless(
+        self, mock_sync_playwright: MagicMock, mock_capture: MagicMock, mock_uuid: MagicMock
+    ) -> None:
+        mock_uuid.uuid4.side_effect = ["refused_first", "refused_second", "handed_back"]
+        assets = [
+            ExportedAsset.objects.create(
+                team=self.team,
+                dashboard_id=self.exported_asset.dashboard_id,
+                export_format="image/png",
+                created_by=self.user,
+            )
+            for _ in range(3)
+        ]
+        connect = mock_sync_playwright.return_value.__enter__.return_value.chromium.connect_over_cdp
+        connect.side_effect = PlaywrightError("connect ECONNREFUSED")
+
+        failures = exporter.export_image_assets_batched(
+            assets, source=EventSource.SUBSCRIPTION, should_stop=lambda: False
+        )
+
+        assert {asset_id: type(error).__name__ for asset_id, error in failures.items()} == {
+            assets[0].id: "BrowserlessUnavailable",
+            assets[1].id: "BrowserlessUnavailable",
+            assets[2].id: "RetryableExportError",
+        }
+        assert ExportedAsset.objects.get(pk=assets[2].pk).exception_type is None
+        failed = [
+            call.kwargs["properties"]["asset_id"]
+            for call in mock_capture.call_args_list
+            if call.kwargs["event"] == "export failed"
+        ]
+        assert failed == [assets[0].id, assets[1].id]
 
     def test_batched_export_saves_every_chart_under_a_real_playwright_session(self, mock_uuid: MagicMock) -> None:
         mock_uuid.uuid4.side_effect = ["real_playwright_first", "real_playwright_second"]

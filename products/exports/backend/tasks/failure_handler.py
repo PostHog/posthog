@@ -66,6 +66,13 @@ class ExportFailureDetails(TypedDict):
 
 
 RATE_LIMIT_MESSAGE_PREFIX_CHARS = 8_000
+_RATE_LIMIT_MARKERS = ("429", "too many requests", "rate limit", "rate_limited")
+
+
+def is_rate_limited_message(message: str) -> bool:
+    prefix = message[:RATE_LIMIT_MESSAGE_PREFIX_CHARS].lower()
+    return any(marker in prefix for marker in _RATE_LIMIT_MARKERS)
+
 
 # Video renders fail with a code from the recording rasterizer rather than a Python exception, so they
 # classify by code (RASTERIZATION_ERROR_CODES in
@@ -279,10 +286,10 @@ def export_slo_failure_details(exception: Exception | str) -> ExportFailureDetai
     """
 
     exception_type = type(exception).__name__ if isinstance(exception, Exception) else exception
-    message = str(exception)[:RATE_LIMIT_MESSAGE_PREFIX_CHARS].lower() if isinstance(exception, Exception) else ""
+    message = str(exception) if isinstance(exception, Exception) else ""
 
     if exception_type == BrowserlessUnavailable.__name__:
-        if any(marker in message for marker in ("429", "too many requests", "rate limit", "rate_limited")):
+        if is_rate_limited_message(message):
             return {
                 "failure_category": SLO_FAILURE_CATEGORY_RENDERER_RATE_LIMITED,
                 "failure_component": SLO_FAILURE_COMPONENT_BROWSERLESS,

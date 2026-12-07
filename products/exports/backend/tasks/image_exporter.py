@@ -2,6 +2,7 @@ import os
 import json
 import time
 import uuid
+import random
 import functools
 import contextlib
 import contextvars
@@ -53,6 +54,7 @@ from products.exports.backend.tasks.failure_handler import (
     BrowserlessUnavailable,
     InvalidExportContext,
     classify_failure_type,
+    is_rate_limited_message,
     is_reportable_export_failure,
 )
 from products.exports.backend.tasks.image_size import fit_image_to_size
@@ -77,6 +79,11 @@ IMAGE_EXPORT_BROWSERLESS_SESSIONS_COUNTER = Counter(
     "image_export_browserless_sessions_total",
     "Browserless sessions opened for image exports, by whether the session renders one asset or a batch",
     labelnames=["mode"],
+)
+IMAGE_EXPORT_BROWSERLESS_RATE_LIMITED_COUNTER = Counter(
+    "image_export_browserless_rate_limited_connects_total",
+    "Browserless connects refused with a rate limit, by session mode and whether the session backed off and retried",
+    labelnames=["mode", "outcome"],
 )
 IMAGE_EXPORT_RENDER_FAILURE_COUNTER = Counter(
     "image_export_render_failure_total",
@@ -625,6 +632,16 @@ class _RenderStages:
 
 
 _MAX_SESSION_CONNECTION_FAILURES = 2
+# Browserless answers a connect with 429 when its concurrent sessions are full. That is backpressure, not an
+# outage, so the session waits and connects again, and only a refusal that outlasts the backoff counts as a
+# connection failure.
+_MAX_RATE_LIMITED_CONNECT_RETRIES = 3
+_RATE_LIMITED_CONNECT_BACKOFF_SECONDS = 2.0
+
+
+def _rate_limited_connect_backoff_seconds(retry: int) -> float:
+    ceiling = _RATE_LIMITED_CONNECT_BACKOFF_SECONDS * 2**retry
+    return random.uniform(ceiling / 2, ceiling)
 
 
 RenderSessionMode = Literal["single", "batched"]
@@ -683,25 +700,40 @@ class BrowserlessRenderSession:
         if self._browser is not None and self._browser.is_connected():
             return self._browser
         self._close_browser()
-        if self._connection_failures >= _MAX_SESSION_CONNECTION_FAILURES:
+        if self.gave_up:
             raise BrowserlessUnavailable("Browserless session gave up after repeated connection failures")
         if self._playwright is None:
             self._playwright = self._exit_stack.enter_context(sync_playwright())
 
-        try:
-            browser = self._playwright.chromium.connect_over_cdp(
-                self._endpoint, timeout=settings.BROWSERLESS_CONNECT_TIMEOUT_MS
-            )
-        except (PlaywrightError, PlaywrightTimeoutError) as e:
-            self._connection_failures += 1
-            raise BrowserlessUnavailable(
-                f"Failed to connect to browserless: {_redact_browserless_token(str(e))}"
-            ) from None
-
+        browser = self._connect(self._playwright)
         IMAGE_EXPORT_BROWSERLESS_SESSIONS_COUNTER.labels(mode=self._mode).inc()
         self._browser = browser
         stages.done("connect")
         return browser
+
+    def _connect(self, playwright: Playwright) -> Browser:
+        retry = 0
+        while True:
+            try:
+                return playwright.chromium.connect_over_cdp(
+                    self._endpoint, timeout=settings.BROWSERLESS_CONNECT_TIMEOUT_MS
+                )
+            except (PlaywrightError, PlaywrightTimeoutError) as e:
+                message = _redact_browserless_token(str(e))
+                rate_limited = is_rate_limited_message(message)
+                if rate_limited and retry < _MAX_RATE_LIMITED_CONNECT_RETRIES:
+                    IMAGE_EXPORT_BROWSERLESS_RATE_LIMITED_COUNTER.labels(mode=self._mode, outcome="retried").inc()
+                    time.sleep(_rate_limited_connect_backoff_seconds(retry))
+                    retry += 1
+                    continue
+                if rate_limited:
+                    IMAGE_EXPORT_BROWSERLESS_RATE_LIMITED_COUNTER.labels(mode=self._mode, outcome="gave_up").inc()
+                self._connection_failures += 1
+                raise BrowserlessUnavailable(f"Failed to connect to browserless: {message}") from None
+
+    @property
+    def gave_up(self) -> bool:
+        return self._connection_failures >= _MAX_SESSION_CONNECTION_FAILURES
 
     def _drop_after_connection_error(self) -> None:
         self._connection_failures += 1
