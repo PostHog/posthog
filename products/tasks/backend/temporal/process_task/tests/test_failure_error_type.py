@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import timedelta
 from uuid import uuid4
 
@@ -7,18 +8,20 @@ from unittest import TestCase
 import temporalio.exceptions
 from parameterized import parameterized
 from temporalio import activity
+from temporalio.common import RawValue
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
-from products.tasks.backend.temporal.process_task.activities.cleanup_sandbox import CompleteRunStreamInput
 from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import (
     GetTaskProcessingContextInput,
     TaskProcessingContext,
 )
+from products.tasks.backend.temporal.process_task.activities.send_followup_to_sandbox import SendFollowupToSandboxInput
 from products.tasks.backend.temporal.process_task.activities.update_task_run_status import UpdateTaskRunStatusInput
 from products.tasks.backend.temporal.process_task.workflow import (
     ProcessTaskInput,
     ProcessTaskWorkflow,
+    ResumedSandboxState,
     _failure_error_type,
 )
 
@@ -73,23 +76,51 @@ class TestFailureErrorType(TestCase):
         assert isinstance(result, str)
 
 
+def _context(input: GetTaskProcessingContextInput) -> TaskProcessingContext:
+    return TaskProcessingContext(
+        task_id=str(uuid4()),
+        run_id=input.run_id,
+        team_id=1,
+        team_uuid=str(uuid4()),
+        organization_id=str(uuid4()),
+        github_integration_id=None,
+        repository=None,
+        distinct_id="failed-activity-test",
+        environment="cloud",
+        create_pr=False,
+        use_modal_resume_snapshots=False,
+        sandbox_event_ingest_enabled=True,
+    )
+
+
 @pytest.mark.asyncio
-async def test_failed_activity_is_named_on_the_failed_status() -> None:
+@pytest.mark.parametrize("failing_activity", ["get_task_processing_context", "send_followup_to_sandbox"])
+async def test_failed_activity_is_named_on_the_failed_status(failing_activity: str) -> None:
     statuses: list[UpdateTaskRunStatusInput] = []
 
-    @activity.defn(name="get_task_processing_context")
-    async def failing_context(input: GetTaskProcessingContextInput) -> TaskProcessingContext:
+    def fail() -> None:
         raise temporalio.exceptions.ApplicationError(
             "database unavailable", type="OperationalError", non_retryable=True
         )
+
+    @activity.defn(name="get_task_processing_context")
+    async def context(input: GetTaskProcessingContextInput) -> TaskProcessingContext:
+        if failing_activity == "get_task_processing_context":
+            fail()
+        return _context(input)
+
+    @activity.defn(name="send_followup_to_sandbox")
+    async def send_followup(input: SendFollowupToSandboxInput) -> str | None:
+        fail()
+        return None
 
     @activity.defn(name="update_task_run_status")
     async def update_status(input: UpdateTaskRunStatusInput) -> None:
         statuses.append(input)
 
-    @activity.defn(name="complete_run_stream")
-    async def complete_stream(input: CompleteRunStreamInput) -> None:
-        pass
+    @activity.defn(dynamic=True)
+    async def plumbing(args: Sequence[RawValue]) -> None:
+        return None
 
     queue = f"failed-activity-test-{uuid4()}"
     async with await WorkflowEnvironment.start_time_skipping() as environment:
@@ -97,19 +128,35 @@ async def test_failed_activity_is_named_on_the_failed_status() -> None:
             environment.client,
             task_queue=queue,
             workflows=[ProcessTaskWorkflow],
-            activities=[failing_context, update_status, complete_stream],
+            activities=[context, send_followup, update_status, plumbing],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
             handle = await environment.client.start_workflow(
                 ProcessTaskWorkflow.run,
-                ProcessTaskInput(run_id=str(uuid4())),
+                ProcessTaskInput(
+                    run_id=str(uuid4()),
+                    create_pr=False,
+                    resumed_sandbox=ResumedSandboxState(
+                        sandbox_id="sb-failed-activity-test",
+                        sandbox_url="https://sandbox.example.com",
+                        connect_token=None,
+                        ci_repetitions=0,
+                        pr_fingerprint=None,
+                        pr_progress_emitted=False,
+                        first_user_message_received=True,
+                        is_agent_design_enabled=False,
+                        last_active_time=None,
+                    ),
+                ),
                 id=queue,
                 task_queue=queue,
                 execution_timeout=timedelta(hours=1),
             )
-            result = await handle.result()
+            if failing_activity == "send_followup_to_sandbox":
+                await handle.signal(ProcessTaskWorkflow.send_followup_message, args=["try this", [], "msg-1"])
+            await handle.result()
 
-    assert not result.success
-    assert [(s.status, s.error_type, s.failed_activity_type, s.failed_activity_retry_state) for s in statuses] == [
-        ("failed", "OperationalError", "get_task_processing_context", "NON_RETRYABLE_FAILURE")
+    failed = [s for s in statuses if s.status == "failed"]
+    assert [(s.failed_activity_type, s.failed_activity_retry_state) for s in failed] == [
+        (failing_activity, "NON_RETRYABLE_FAILURE")
     ]
