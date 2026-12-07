@@ -92,7 +92,7 @@ def _seed_stale_dashboard(team: Team, user: User, modified_at: datetime) -> list
         )
         add_insight_tile(dashboard_id=dashboard_id, insight_id=insight.pk)
         insights.append(insight)
-    Insight.objects.filter(pk__in=[insight.pk for insight in insights]).update(created_at=modified_at)
+    Insight.objects.filter(team=team, pk__in=[insight.pk for insight in insights]).update(created_at=modified_at)
     return insights
 
 
