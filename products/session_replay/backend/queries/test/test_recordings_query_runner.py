@@ -127,6 +127,8 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             assert runner.get_cache_key() != open_key
 
     def _scope(self, kind: str) -> RecordingsQueryScope:
+        if kind == "empty":
+            return RecordingsQueryScope()
         if kind in ("saved_filter", "unreachable_saved_filter"):
             saved = SessionRecordingPlaylist.objects.create(
                 team=self.team,
@@ -152,6 +154,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             ("collection", ["old"]),
             ("unreachable_collection", []),
             ("unreachable_saved_filter", []),
+            ("empty", []),
         ]
     )
     def test_scope_narrows_the_list(self, kind: str, expected: list[str]):

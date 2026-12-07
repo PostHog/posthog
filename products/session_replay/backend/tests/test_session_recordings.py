@@ -1546,6 +1546,12 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         )
         assert response.json() == self.snapshot
 
+    def test_400_when_list_query_carries_a_scope(self) -> None:
+        scope = json.dumps({"collection": "abc123"})
+        response = self.client.get(f"/api/projects/{self.team.id}/session_recordings?scope={scope}")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "scope"
+
     @parameterized.expand(
         [
             (

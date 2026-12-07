@@ -112,16 +112,19 @@ def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) 
 
 def collection_session_ids(team: Team, short_id: str, user: User | None, *, limit: int) -> list[str] | None:
     playlist = _viewable_playlist(team, short_id, "collection", user)
-    if playlist is None:
+    if playlist is None or user is None:
         return None
     # Legacy items can have a null recording FK (they used the deprecated session_id field), so skip them
     # to keep None out of the ClickHouse IN clause.
-    return list(
+    session_ids = list(
         SessionRecordingPlaylistItem.objects.filter(playlist=playlist, recording__isnull=False)
         .exclude(deleted=True)
         .order_by("-created_at")
         .values_list("recording_id", flat=True)[:limit]
     )
+    # Viewing a collection doesn't grant access to every recording pinned in it.
+    access = recording_viewer_access(team.pk, session_ids, Subject(user_id=user.pk))
+    return [session_id for session_id in session_ids if access.get(session_id)]
 
 
 def recordings_viewed_count(team_id: int) -> int:

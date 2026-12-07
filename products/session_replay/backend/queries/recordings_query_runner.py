@@ -77,7 +77,11 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
         required: list[AnyPropertyFilter] = []
         if scope is None:
             return self.query, required
-        query = self.query
+        # The listing refuses a query that still carries a scope, since it can't resolve one.
+        query = self.query.model_copy(update={"scope": None})
+        if not (scope.saved_filter or scope.collection):
+            # A scope whose id went missing matches nothing rather than every recording.
+            return query.model_copy(update={"session_ids": []}), required
         if scope.saved_filter:
             saved = recordings.saved_filter_recordings_query(self.team, scope.saved_filter, self.user)
             if saved is None:
@@ -93,7 +97,7 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
                 if getattr(query, field) is not None
                 and getattr(query, field) != RecordingsQuery.model_fields[field].default
             }
-            query = saved.model_copy(update=own)
+            query = saved.model_copy(update={**own, "scope": None})
             # Kept out of the saved list so they narrow it even when it matches any of its filters.
             required += list(self.query.properties or [])
         if scope.collection:
