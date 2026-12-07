@@ -2214,9 +2214,18 @@ def send_team_hog_functions_digest(team_id: int, hog_function_ids: list[str] | N
     logger.info(f"Scheduled HogFunctions digest email for team {team_id} with {len(function_metrics)} failed functions")
 
 
+PERSONAL_API_KEY_EXPOSED_TEXT = "was publicly exposed."
+
+
 @shared_task(**EMAIL_TASK_KWARGS)
 @skip_team_scope_audit
-def send_personal_api_key_exposed(user_id: int, personal_api_key_id: str, old_mask_value: str, more_info: str) -> None:
+def send_personal_api_key_exposed(
+    user_id: int,
+    personal_api_key_id: str,
+    old_mask_value: str | None,
+    more_info: str,
+    exposure_text: str = PERSONAL_API_KEY_EXPOSED_TEXT,
+) -> None:
     if not is_email_available(with_absolute_urls=True):
         return
 
@@ -2230,6 +2239,7 @@ def send_personal_api_key_exposed(user_id: int, personal_api_key_id: str, old_ma
         template_context={
             "preheader": "Personal API key has been deactivated",
             "label": personal_api_key.label,
+            "exposure_text": exposure_text,
             "more_info": more_info,
             "mask_value": old_mask_value,
             "url": f"{settings.SITE_URL}/settings/user-api-keys",

@@ -2,7 +2,7 @@
 {% block heading %}Personal API key has been deactivated{% endblock %}
 {% block section %}
     <p>
-        Your personal API key <strong>{{ label }}</strong> with value <strong>{{ mask_value }}</strong> was publicly exposed.
+        Your personal API key <strong>{{ label }}</strong>{% if mask_value %} with value <strong>{{ mask_value }}</strong>{% endif %} {{ exposure_text }}
         {% if more_info %}{{ more_info }}{% endif %}
     </p>
     <p>To protect your account, this key is no longer valid. You can reactivate this key by rolling it.</p>

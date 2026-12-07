@@ -78,6 +78,8 @@ rules:
     - match:
           - '/management/commands/null_out_legacy_secret_tokens.py'
           - '/management/commands/test/test_null_out_legacy_secret_tokens.py'
+          - '/management/commands/roll_personal_api_keys.py'
+          - '/management/commands/test/test_roll_personal_api_keys.py'
       owners: team-security
     - match: '/organization_admission/'
       owners: team-platform-features

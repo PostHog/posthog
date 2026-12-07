@@ -1,3 +1,4 @@
+import re
 import html
 import uuid
 import hashlib
@@ -21,7 +22,7 @@ from parameterized import parameterized
 from posthog.api.authentication import password_reset_token_generator
 from posthog.constants import AvailableFeature
 from posthog.invite_analytics import invite_analytics_id, invite_distinct_id
-from posthog.models import Comment, Organization, Team, User
+from posthog.models import Comment, Organization, PersonalAPIKey, Team, User
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
 from posthog.models.messaging import MessagingRecord, get_email_hashes
 from posthog.models.organization import OrganizationMembership
@@ -50,6 +51,7 @@ from posthog.tasks.email import (
     send_member_join,
     send_new_ticket_notification,
     send_password_reset,
+    send_personal_api_key_exposed,
     send_personal_api_keys_changed_by_org_admin,
     send_posthog_ai_access_request,
     send_project_secret_api_key_exposed,
@@ -2369,6 +2371,49 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         send_posthog_ai_access_request(organization_id=str(org.id), requesting_user_id=owner.id)
 
         assert len(mocked_email_messages) == 0
+
+    @parameterized.expand(
+        [
+            (
+                "default_text",
+                "phx_...abcd",
+                {},
+                "Your personal API key Leaked key with value phx_...abcd was publicly exposed. Found in a repo.",
+            ),
+            (
+                "custom_text",
+                "phx_...abcd",
+                {"exposure_text": "was used by someone else."},
+                "Your personal API key Leaked key with value phx_...abcd was used by someone else. Found in a repo.",
+            ),
+            (
+                "no_mask",
+                None,
+                {},
+                "Your personal API key Leaked key was publicly exposed. Found in a repo.",
+            ),
+        ]
+    )
+    def test_send_personal_api_key_exposed(
+        self,
+        MockEmailMessage: MagicMock,
+        _name: str,
+        old_mask_value: str | None,
+        kwargs: dict[str, str],
+        expected_sentence: str,
+    ) -> None:
+        mocked_email_messages = mock_email_messages(MockEmailMessage)
+        key = PersonalAPIKey.objects.create(user=self.user, label="Leaked key", secure_value="sha256$abc")
+
+        send_personal_api_key_exposed(self.user.id, key.id, old_mask_value, "Found in a repo.", **kwargs)
+
+        assert len(mocked_email_messages) == 1
+        message = mocked_email_messages[0]
+        assert message.send.call_count == 1
+        assert [dest["raw_email"] for dest in message.to] == [self.user.email]
+        body_text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", message.html_body)).split())
+        assert expected_sentence in body_text
+        assert message.properties["exposure_text"] == kwargs.get("exposure_text", "was publicly exposed.")
 
     def test_send_project_secret_api_key_exposed(self, MockEmailMessage: MagicMock) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)

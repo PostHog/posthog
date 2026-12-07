@@ -24,6 +24,7 @@ from posthog.permissions import TimeSensitiveActionPermission
 from posthog.personal_api_key_minting import mint_personal_api_key
 from posthog.scopes.catalog import API_SCOPE_ACTIONS, translate_renamed_scopes
 from posthog.scopes.exposure import GRANTABLE_API_SCOPE_OBJECTS
+from posthog.tasks.email import PERSONAL_API_KEY_EXPOSED_TEXT, send_personal_api_key_exposed
 from posthog.user_permissions import UserPermissions
 
 SCOPED_TEAMS_ACCESS_ERROR = "You must be a member of all teams that you are scoping the key to."
@@ -374,6 +375,25 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
         personal_api_key = super().update(personal_api_key, updates)
         personal_api_key._value = value  # type: ignore
         return personal_api_key
+
+
+def roll_personal_api_key_and_notify(
+    personal_api_key: PersonalAPIKey,
+    more_info: str,
+    *,
+    exposure_text: str = PERSONAL_API_KEY_EXPOSED_TEXT,
+    notify: bool = True,
+) -> None:
+    """Roll a key whose value is no longer secret, then email its owner.
+
+    The roll is saved before the email is sent, so a failed email leaves the key rolled.
+    """
+    old_mask_value = personal_api_key.mask_value
+    PersonalAPIKeySerializer(instance=personal_api_key).roll(personal_api_key)
+    if notify:
+        send_personal_api_key_exposed(
+            personal_api_key.user_id, personal_api_key.id, old_mask_value, more_info, exposure_text=exposure_text
+        )
 
 
 class PersonalApiKeySelfAccessPermission(BasePermission):

@@ -1,0 +1,137 @@
+import argparse
+from collections import Counter
+from datetime import datetime
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError, CommandParser
+
+from posthog.api.personal_api_key import roll_personal_api_key_and_notify
+from posthog.email import is_email_available
+from posthog.exceptions_capture import capture_exception
+from posthog.models.personal_api_key import PersonalAPIKey
+
+
+class Outcome(StrEnum):
+    WOULD_ROLL = "would roll"
+    ROLLED = "rolled"
+    SKIPPED = "skipped"
+    NOT_FOUND = "not found"
+    EMAIL_FAILED = "email failed"
+
+
+def _aware_datetime(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"not an ISO 8601 datetime: {value}") from error
+    if parsed.tzinfo is None:
+        raise argparse.ArgumentTypeError(f"add a UTC offset, for example {value}+00:00")
+    return parsed
+
+
+def planned_outcome(key: PersonalAPIKey | None, skip_rolled_since: datetime | None, live: bool) -> Outcome:
+    if key is None:
+        return Outcome.NOT_FOUND
+    if skip_rolled_since is not None and key.last_rolled_at is not None and key.last_rolled_at >= skip_rolled_since:
+        return Outcome.SKIPPED
+    return Outcome.ROLLED if live else Outcome.WOULD_ROLL
+
+
+class Command(BaseCommand):
+    help = (
+        "Roll personal API keys by PersonalAPIKey.id and email each owner. "
+        "Dry run by default; pass --live to roll. Run it once in each region."
+    )
+
+    def add_arguments(self, parser: CommandParser) -> None:
+        targets = parser.add_mutually_exclusive_group(required=True)
+        targets.add_argument("--key-ids", nargs="+", help="PersonalAPIKey.id values, not key values or masks.")
+        targets.add_argument("--key-ids-file", type=Path, help="File containing one PersonalAPIKey.id per line.")
+        parser.add_argument(
+            "--exposure-text",
+            required=True,
+            help='Replaces "was publicly exposed." in the email, after "Your personal API key <label> with value <mask>".',
+        )
+        parser.add_argument("--more-info", default="", help="Text added to the email after the exposure text.")
+        parser.add_argument("--no-email", action="store_true", help="Roll the keys without emailing the owners.")
+        parser.add_argument(
+            "--skip-rolled-since",
+            type=_aware_datetime,
+            help="Skip keys whose last_rolled_at is at or after this ISO 8601 datetime, so a rerun does not roll twice.",
+        )
+        parser.add_argument("--live", action="store_true", help="Roll the keys. Without it, only report.")
+
+    def _read_key_ids(self, values: list[str] | None, path: Path | None) -> list[str]:
+        if path is not None:
+            try:
+                values = path.read_text().splitlines()
+            except OSError as error:
+                raise CommandError(f"Cannot read key id file: {error}") from error
+        key_ids = list(dict.fromkeys(value.strip() for value in values or [] if value.strip()))
+        if not key_ids:
+            raise CommandError("At least one key id is required.")
+        return key_ids
+
+    def _roll(self, key: PersonalAPIKey, exposure_text: str, more_info: str, notify: bool) -> Outcome:
+        old_secure_value = key.secure_value
+        try:
+            roll_personal_api_key_and_notify(key, more_info, exposure_text=exposure_text, notify=notify)
+        except Exception as error:
+            # The helper saves the roll before it sends the email, so a key without its old hash failed in the email.
+            if PersonalAPIKey.objects.filter(pk=key.pk, secure_value=old_secure_value).exists():
+                raise
+            capture_exception(error)
+            self.stderr.write(f"key_id={key.id}: rolled, but the email failed with {type(error).__name__}")
+            return Outcome.EMAIL_FAILED
+        return Outcome.ROLLED
+
+    def handle(self, *args: Any, **options: Any) -> None:
+        live: bool = options["live"]
+        notify = not options["no_email"]
+        exposure_text: str = options["exposure_text"].strip()
+        more_info: str = options["more_info"].strip()
+        skip_rolled_since: datetime | None = options["skip_rolled_since"]
+        if not exposure_text:
+            raise CommandError("--exposure-text must not be empty.")
+        key_ids = self._read_key_ids(options["key_ids"], options["key_ids_file"])
+
+        if notify and not is_email_available(with_absolute_urls=True):
+            message = (
+                "Email is not available on this instance, so no owner gets an email. Pass --no-email to roll anyway."
+            )
+            if live:
+                raise CommandError(message)
+            self.stdout.write(self.style.WARNING(message))
+
+        region = settings.CLOUD_DEPLOYMENT or "LOCAL"
+        self.stdout.write(
+            f"Region: {region}. Mode: {'live' if live else 'dry run'}. Emails: {'on' if notify else 'off'}. "
+            f"Key ids: {len(key_ids)}."
+        )
+
+        outcomes: Counter[Outcome] = Counter()
+        for key_id in key_ids:
+            key = PersonalAPIKey.objects.filter(pk=key_id).first()
+            outcome = planned_outcome(key, skip_rolled_since, live)
+            if key is None:
+                self.stdout.write(f"key_id={key_id} outcome={outcome}")
+            else:
+                details = (
+                    f"key_id={key.id} label={key.label!r} mask={key.mask_value} user_id={key.user_id} "
+                    f"last_used_at={key.last_used_at} last_rolled_at={key.last_rolled_at}"
+                )
+                if outcome is Outcome.ROLLED:
+                    outcome = self._roll(key, exposure_text, more_info, notify)
+                self.stdout.write(f"{details} outcome={outcome}")
+            outcomes[outcome] += 1
+
+        self.stdout.write("Summary: " + ", ".join(f"{outcome}={outcomes[outcome]}" for outcome in Outcome))
+        if not live:
+            self.stdout.write("Dry run: nothing changed. Pass --live to roll the keys.")
+        if outcomes[Outcome.EMAIL_FAILED]:
+            raise CommandError(
+                f"{outcomes[Outcome.EMAIL_FAILED]} email(s) failed. Those keys are rolled. Tell their owners another way."
+            )
