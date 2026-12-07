@@ -218,10 +218,11 @@ def _add_foreign_key_lazy_join(
 def _queryable_column(hogql_table: Table, column: str) -> str:
     """The name under which the table has a column that the source database calls `column`.
 
-    A foreign key keeps the name from the source database. A direct connection queries that name, but a sync stores
-    the column in snake case, so `teamId` becomes `team_id`.
+    A foreign key keeps the name from the source database. A sync stores the column in snake case, so `teamId`
+    becomes `team_id`.
     """
-    if hogql_table.fields.get(column) is not None:
+    # A direct connection queries the source's own names, so a different column with the snake case name is not this one.
+    if hogql_table.fields.get(column) is not None or isinstance(hogql_table, DirectSQLTable):
         return column
     try:
         synced_column = NamingConvention.normalize_identifier(column)

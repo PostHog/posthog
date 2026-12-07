@@ -4002,6 +4002,49 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             sync_type_config={"schema_metadata": {"foreign_keys": foreign_keys}},
         )
 
+    def test_a_direct_foreign_key_keeps_the_exact_column_name(self) -> None:
+        credentials = DataWarehouseCredential.objects.create(
+            access_key="test_key", access_secret="test_secret", team=self.team
+        )
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="source_id",
+            connection_id="connection_id",
+            source_type=ExternalDataSourceType.POSTGRES,
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            prefix="ph3",
+        )
+        tables = {}
+        for name, columns in (("customers", ("id", "name")), ("orders", ("id", "customer_id"))):
+            tables[name] = DataWarehouseTable.objects.create(
+                name=name,
+                format="Parquet",
+                team=self.team,
+                credential=credentials,
+                external_data_source=source,
+                url_pattern="direct://postgres",
+                columns={
+                    column: {"hogql": "string", "clickhouse": "String", "schema_valid": True} for column in columns
+                },
+            )
+        ExternalDataSchema.objects.create(name="customers", team=self.team, source=source, table=tables["customers"])
+        # The foreign key column `customerId` is left out of the table. `customer_id` is another column.
+        ExternalDataSchema.objects.create(
+            name="orders",
+            team=self.team,
+            source=source,
+            table=tables["orders"],
+            sync_type_config={
+                "schema_metadata": {
+                    "foreign_keys": [{"column": "customerId", "target_table": "customers", "target_column": "id"}]
+                }
+            },
+        )
+
+        database = Database.create_for(team=self.team, connection_id=str(source.id))
+
+        assert not isinstance(database.get_table("orders").fields.get("customer"), LazyJoin)
+
     def test_synced_foreign_key_join_uses_the_stored_column_names(self) -> None:
         # The sync stores `teamId` as `team_id`. The foreign key keeps the name from the source database.
         self._postgres_warehouse_source_with_foreign_key(
