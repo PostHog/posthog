@@ -250,9 +250,9 @@ workflows:
     '.github/workflows/shellcheck.yml':
         - 'actions/checkout@v6.1.0'
     '.github/workflows/stale.yaml':
+        - 'actions/checkout@v6.1.0'
         - 'actions/create-github-app-token@v3.4.0'
         - 'actions/stale@v10.4.0'
-        - 'fpicalausa/remove-stale-branches@v2.6.1'
     '.github/workflows/terragrunt-posthog.yaml':
         - 'actions/checkout@v6.1.0'
         - 'aws-actions/configure-aws-credentials@v6.3.0'
@@ -451,11 +451,6 @@ dependencies:
         commit: 'sha1-5bb9eaaffbeaa699a8251a1ae21ecf4c8e0e37d4'
         owner_id: 72631827
         repo_id: 533711082
-    'fpicalausa/remove-stale-branches@v2.6.1':
-        ref: 'v2.6.1'
-        commit: 'sha1-9b829bc2975ade0c61e64e9613def53ec0732440'
-        owner_id: 2117814
-        repo_id: 462150593
     'getsentry/action-github-app-token@v4.0.0':
         ref: 'v4.0.0'
         commit: 'sha1-5c1e90706fe007857338ac1bfbd7a4177db2f789'
