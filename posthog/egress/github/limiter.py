@@ -57,7 +57,11 @@ def classify_github_resource(url: str) -> GitHubRateResource:
     to ``core``: GitHub meters it on its own tier-scaled *point*-based resource, and a plain
     request counter can't model point costs — charging it to our core envelope errs conservative.
     """
-    path = urlparse(url).path
+    parsed = urlparse(url)
+    # Only the API host meters search; a raw file at /search/code/... is an ordinary core read.
+    if parsed.hostname is not None and parsed.hostname != "api.github.com":
+        return GitHubRateResource.CORE
+    path = parsed.path
     if path == "/search/code" or path.startswith("/search/code/"):
         return GitHubRateResource.CODE_SEARCH
     if path == "/search" or path.startswith("/search/"):

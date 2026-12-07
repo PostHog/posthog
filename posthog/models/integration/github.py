@@ -297,7 +297,7 @@ class GitHubIntegration(GitHubIntegrationBase):
         # Identity-blind: a fresh user OAuth token with no installation budget behind it.
         user_response = github_request(
             "GET",
-            "https://api.github.com/user",
+            "/user",
             source="integration",
             headers={"Authorization": f"Bearer {access_token}"},
             timeout=10,
@@ -485,7 +485,7 @@ class GitHubIntegration(GitHubIntegrationBase):
         logins: list[str] | None = cache.get(cache_key)
         if logins is None:
             responses, complete = self._installation_authenticated_get_pages(
-                f"https://api.github.com/repos/{repo_path}/assignees",
+                f"/repos/{repo_path}/assignees",
                 endpoint="/repos/{owner}/{repo}/assignees",
                 params={"per_page": 100},
             )

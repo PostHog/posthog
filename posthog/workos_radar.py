@@ -30,6 +30,7 @@ import posthoganalytics
 from rest_framework.exceptions import APIException
 
 from posthog.dataclasses import frozen
+from posthog.egress.transport.transport import EgressRedirectRefused
 from posthog.egress.workos_radar import workos_radar_check, workos_radar_report
 from posthog.models.instance_setting import get_instance_setting
 from posthog.turnstile import (
@@ -44,7 +45,6 @@ from products.security.backend.facade.api import is_signup_risk_exempt
 
 logger = structlog.get_logger(__name__)
 
-WORKOS_RADAR_API_URL = "https://api.workos.com/radar/attempts"
 WORKOS_RADAR_TIMEOUT = 5.0
 # Every login waits on this call, so login gets a shorter timeout than signup
 WORKOS_RADAR_LOGIN_TIMEOUT = 2.0
@@ -411,7 +411,6 @@ def _decide_outcome(verdict: RadarVerdict, email: str, action: RadarAction = Rad
 
 def _post_attempt(payload: dict[str, str], timeout: float, action: RadarAction) -> requests.Response:
     return workos_radar_check(
-        WORKOS_RADAR_API_URL,
         api_key=settings.WORKOS_RADAR_API_KEY,
         source=action.value,
         timeout=timeout,
@@ -505,12 +504,18 @@ def send_attempt_success(attempt_id: str, challenge_completed: bool = False) -> 
     body = {"attempt_status": "success"}
     if challenge_completed:
         body["challenge_status"] = "success"
-    response = workos_radar_report(
-        f"{WORKOS_RADAR_API_URL}/{attempt_id}",
-        api_key=settings.WORKOS_RADAR_API_KEY,
-        timeout=WORKOS_RADAR_TIMEOUT,
-        json=body,
-    )
+    try:
+        response = workos_radar_report(
+            attempt_id,
+            api_key=settings.WORKOS_RADAR_API_KEY,
+            timeout=WORKOS_RADAR_TIMEOUT,
+            json=body,
+        )
+    except EgressRedirectRefused as redirect:
+        # A redirect is a refusal like a 4xx: a retry gets the same answer, so it is logged, not raised.
+        status_code = redirect.response.status_code if redirect.response is not None else None
+        logger.warning("workos_radar_success_report_refused", status_code=status_code)
+        return
     if response.status_code == 429 or response.status_code >= 500:
         raise RadarReportFailed(response.status_code, retry_after=_retry_after_seconds(response))
     if not response.ok:
