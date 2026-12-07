@@ -482,18 +482,20 @@ def test_a_step_set_elsewhere_keeps_its_number_and_shows_as_checked_in_the_threa
 
 
 @pytest.mark.parametrize(
-    "linked, expected_start, expected_end",
+    "linked, expected_start, expected_end, expected_link_source",
     [
         (
             True,
-            "Your PostHog setup is waiting at step 2 of 3, Your model.",
+            "Next in your PostHog setup: Your model.",
             "Pick it up above when you have a minute, or skip the steps you don't need.",
+            None,
         ),
         (
             False,
-            "Your PostHog setup is waiting at step 1 of 3, Link your PostHog account. After you link, ask me about "
-            "your product data and I answer from your PostHog projects.",
-            "Pick it up above when you have a minute.",
+            "Next in your PostHog setup: Link your PostHog account. Then I can answer questions about your "
+            "product data, like _how many people signed up this week?_",
+            "_how many people signed up this week?_",
+            "reminder",
         ),
     ],
 )
@@ -506,6 +508,7 @@ def test_a_stalled_thread_gets_one_reminder_that_names_the_waiting_step(
     linked: bool,
     expected_start: str,
     expected_end: str,
+    expected_link_source: str | None,
 ) -> None:
     _, team, user = org_team_user
     integration = _install(team)
@@ -523,6 +526,11 @@ def test_a_stalled_thread_gets_one_reminder_that_names_the_waiting_step(
     assert reminder["thread_ts"] == "100.1"
     assert reminder["text"].startswith(f"<@{SLACK_USER_ID}> {expected_start}")
     assert reminder["text"].endswith(expected_end)
+    buttons = [el for block in reminder["blocks"] if block["type"] == "actions" for el in block["elements"]]
+    assert [json.loads(button["value"]).get("source") for button in buttons] == (
+        [expected_link_source] if expected_link_source else []
+    )
+    assert all(button["url"].startswith("http") for button in buttons)
 
 
 @pytest.mark.django_db

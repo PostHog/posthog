@@ -27,11 +27,22 @@ LINK_BENEFIT = (
 )
 
 
+def _consent_text(ctx: OnboardingContext) -> str:
+    # The click goes through the PostHog login and then the Slack consent screen. This line prepares the
+    # person for both, under the button, so the benefit stays the first thing they read.
+    user = ctx.posthog_user
+    consent = "The button opens PostHog in your browser, then Slack asks you to allow access. "
+    if slack_mcp_user_scopes(ctx.integration.team_id, user.id if user else None):
+        # The link then asks for exactly the Slack MCP's scopes, so the same token connects the server.
+        return consent + "Your PostHog tasks can then search Slack as you, in the conversations you can access."
+    return consent + "Slack lets you choose which kinds of conversations I can search."
+
+
 class LinkAccountStep(OnboardingStep):
     key = OnboardingStepKey.LINK_ACCOUNT
     title = "Link your PostHog account"
     done_text = "PostHog account linked"
-    reminder_hint = "After you link, ask me about your product data and I answer from your PostHog projects."
+    reminder_hint = "Then I can answer questions about your product data, like _how many people signed up this week?_"
     skippable = False
     # The org mismatch DM carries both buttons too, so its clicks come here as well.
     action_ids = frozenset({LINK_ACCOUNT_ACTION_ID, LINK_AGAIN_ACTION_ID, INVITE_REQUEST_ACTION_ID})
@@ -52,18 +63,17 @@ class LinkAccountStep(OnboardingStep):
                 "\nAfter you link, I read your recent Slack messages and suggest what I can help with, then do it "
                 "again each workday morning. You can turn that off in the Home tab."
             )
-        # The click goes through the PostHog login and then the Slack consent screen. This line prepares the
-        # person for both, under the button, so the benefit stays the first thing they read.
-        consent = "The button opens PostHog in your browser, then Slack asks you to allow access. "
-        if slack_mcp_user_scopes(ctx.integration.team_id, user.id if user else None):
-            # The link then asks for exactly the Slack MCP's scopes, so the same token connects the server.
-            consent += "Your PostHog tasks can then search Slack as you, in the conversations you can access."
-        else:
-            consent += "Slack lets you choose which kinds of conversations I can search."
         return [
             section_block(text),
             {"type": "actions", "elements": [link_button(ctx, "Link account", source="setup_card", primary=True)]},
-            context_block(consent),
+            context_block(_consent_text(ctx)),
+        ]
+
+    def reminder_blocks(self, ctx: OnboardingContext) -> list[dict]:
+        # The card's button is a day old and far up the thread. The reminder's `source` tells their clicks apart.
+        return [
+            {"type": "actions", "elements": [link_button(ctx, "Link account", source="reminder", primary=True)]},
+            context_block(_consent_text(ctx)),
         ]
 
     def apply_action(self, ctx: OnboardingContext, action_id: str, value: dict[str, Any]) -> StepClick:
