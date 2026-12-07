@@ -1315,6 +1315,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
                               !!integration.installation_shared
                           )
                         : IN_USE_DISCONNECT_DESCRIPTION,
+                shouldAwaitSubmit: true,
                 primaryButton: {
                     children: 'Disconnect',
                     status: 'danger',
@@ -1325,6 +1326,7 @@ export const integrationsLogic = kea<integrationsLogicType>([
                         }
                         try {
                             await api.integrations.delete(id)
+                            lemonToast.success(`Disconnected ${integrationName}.`)
                             actions.loadIntegrations()
                         } catch (e) {
                             if (e instanceof ApiError && e.status === 404) {

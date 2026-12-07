@@ -337,23 +337,35 @@ describe('integrationsLogic', () => {
             await waitFor(() => expect(logic.values.githubAvailableInstallationsResponseLoading).toBe(false))
         })
 
-        it('treats a 404 on delete as already disconnected and reloads', async () => {
-            integrationsPayload = [githubIntegration()]
-            await expectLogic(logic, () => logic.actions.loadIntegrations()).toDispatchActions([
-                'loadIntegrationsSuccess',
-            ])
-            jest.spyOn(apiReal.integrations, 'delete').mockRejectedValue(new ApiError('Not found', 404))
-            const infoSpy = jest.spyOn(lemonToast, 'info').mockImplementation(() => 'toast')
-            const errorSpy = jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast')
+        it.each([
+            ['succeeds', null, 'success', 'Disconnected GitHub.'],
+            ['returns 404', new ApiError('Not found', 404), 'info', 'Already disconnected.'],
+        ] as const)(
+            'keeps the dialog open until the delete %s, then confirms and reloads',
+            async (_name, deleteError, toastKind, message) => {
+                integrationsPayload = [githubIntegration()]
+                await expectLogic(logic, () => logic.actions.loadIntegrations()).toDispatchActions([
+                    'loadIntegrationsSuccess',
+                ])
+                jest.spyOn(apiReal.integrations, 'delete').mockImplementation(() =>
+                    deleteError ? Promise.reject(deleteError) : Promise.resolve(githubIntegration())
+                )
+                const toastSpies = {
+                    success: jest.spyOn(lemonToast, 'success').mockImplementation(() => 'toast'),
+                    info: jest.spyOn(lemonToast, 'info').mockImplementation(() => 'toast'),
+                    error: jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast'),
+                }
 
-            logic.actions.deleteIntegration(42)
-            await expectLogic(logic, async () => {
-                await dialogProps.primaryButton.onClick()
-            }).toDispatchActions(['loadIntegrations'])
+                logic.actions.deleteIntegration(42)
+                expect(dialogProps.shouldAwaitSubmit).toBe(true)
+                await expectLogic(logic, async () => {
+                    await dialogProps.primaryButton.onClick()
+                }).toDispatchActions(['loadIntegrations'])
 
-            expect(infoSpy).toHaveBeenCalledWith('Already disconnected.')
-            expect(errorSpy).not.toHaveBeenCalled()
-        })
+                expect(toastSpies[toastKind]).toHaveBeenCalledWith(message)
+                expect(toastSpies.error).not.toHaveBeenCalled()
+            }
+        )
     })
 
     describe('warehouse source credentials rows', () => {
