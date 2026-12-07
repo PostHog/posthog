@@ -251,7 +251,7 @@ export class MessageDelivery {
         this.connectTimeoutMs = pool.connectionTimeoutMillis ?? 0
         if (
             this.statementTimeoutMs < MIN_STATEMENT_TIMEOUT_MS ||
-            this.connectTimeoutMs <= 0 ||
+            !(this.connectTimeoutMs > 0) ||
             this.connectTimeoutMs * 2 > this.statementTimeoutMs
         ) {
             throw new Error(`A statement timeout needs ${MIN_STATEMENT_TIMEOUT_MS} ms and twice the connection timeout`)

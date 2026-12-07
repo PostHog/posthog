@@ -964,11 +964,15 @@ describe('MessageDelivery', () => {
             await locker.query('BEGIN')
             await locker.query('LOCK TABLE cyclotron_email_deliveries IN ACCESS EXCLUSIVE MODE')
             jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
-            const sweeping = expect(tight.sweepExpired(10)).rejects.toThrow('Query read timeout')
+            const outcome = tight.sweepExpired(10).then(
+                () => 'resolved',
+                (error: Error) => error.message
+            )
             expect(await someoneWaitsOn(lockerPid)).toBe(true)
             await jest.advanceTimersByTimeAsync(600)
             jest.useRealTimers()
-            await sweeping
+            const pending = new Promise((resolve) => setImmediate(() => resolve('still waiting')))
+            expect(await Promise.race([outcome, pending])).toBe('Query read timeout')
         } finally {
             jest.useRealTimers()
             await endWaitersOn(lockerPid)
@@ -1096,6 +1100,7 @@ describe('MessageDelivery', () => {
         ['an attempt window that is not positive', () => ({ attemptTimeoutMs: -1 }), /attemptTimeoutMs/],
         ['an attempt window that is not a number', () => ({ attemptTimeoutMs: NaN }), /attemptTimeoutMs/],
         ['a fractional statement timeout', () => ({ statementTimeoutMs: 1_999.5 }), /statementTimeoutMs/],
+        ['a fractional attempt window', () => ({ attemptTimeoutMs: 9_999.5 }), /attemptTimeoutMs/],
         ['no provider attempt', () => ({ maxProviderAttempts: 0 }), /maxProviderAttempts/],
         ['a fractional attempt cap', () => ({ maxProviderAttempts: 1.5 }), /maxProviderAttempts/],
         [
@@ -1105,6 +1110,11 @@ describe('MessageDelivery', () => {
                 observerMarginMs: 5_000,
                 pool: new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1 }),
             }),
+            /connection timeout/,
+        ],
+        [
+            'a connection timeout that is not a number',
+            () => ({ pool: new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: NaN }) }),
             /connection timeout/,
         ],
         [
