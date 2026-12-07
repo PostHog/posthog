@@ -20,6 +20,7 @@ def summarize(
     user_id: str | None = None,
     flex: bool = False,
     final_attempt: bool = True,
+    focus: str = "",
 ) -> SummarizationResponse:
     """
     Generate AI-powered summary from text representation via LLM gateway.
@@ -38,5 +39,5 @@ def summarize(
     """
     openai_model = cast(OpenAIModel, model) if model else DEFAULT_MODEL_OPENAI
     return summarize_with_openai(
-        text_repr, team_id, mode, openai_model, user_id, flex=flex, final_attempt=final_attempt
+        text_repr, team_id, mode, openai_model, user_id, flex=flex, final_attempt=final_attempt, focus=focus
     )

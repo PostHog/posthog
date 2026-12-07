@@ -30,6 +30,7 @@ class TestClusteringExecution(TestCase):
             ("project_disabled", "config", {"enabled": False}),
             ("consent_revoked", "organization", {"is_ai_data_processing_approved": False}),
             ("job_disabled", "job", {"enabled": False}),
+            ("focus_changed", "job", {"focus": "Identify tool failures."}),
             ("job_changed", "job", {"event_filters": [{"key": "model", "value": "test-model", "type": "event"}]}),
         ]
     )

@@ -117,6 +117,7 @@ class BatchTraceSummarizationWorkflow(PostHogWorkflow):
         job_id: str,
         job_name: str,
         job_scope: str,
+        focus: str,
     ) -> SummarizationActivityResult:
         """Process a single trace or generation with semaphore-controlled concurrency."""
         async with semaphore:
@@ -167,6 +168,7 @@ class BatchTraceSummarizationWorkflow(PostHogWorkflow):
                     job_id=job_id,
                     job_name=job_name,
                     job_scope=job_scope,
+                    focus=focus,
                 ),
                 activity_id=f"llma-summarize-{item_suffix}-{idx}",
                 start_to_close_timeout=SUMMARIZE_AND_SAVE_START_TO_CLOSE_TIMEOUT,
@@ -186,6 +188,11 @@ class BatchTraceSummarizationWorkflow(PostHogWorkflow):
         Returns:
             BatchSummarizationResult containing metrics and results
         """
+        if inputs.focus and not inputs.job_id:
+            raise temporalio.exceptions.ApplicationError(
+                "A pattern focus requires a saved configuration", non_retryable=True
+            )
+
         start_time = temporalio.workflow.now()
         batch_run_id = f"{inputs.team_id}_{start_time.isoformat()}"
         if inputs.job_id:
@@ -248,6 +255,7 @@ class BatchTraceSummarizationWorkflow(PostHogWorkflow):
         record_items_sampled(len(items), inputs.analysis_level)
 
         # Process all items
+        job_scope = scope_key(inputs.analysis_level, inputs.event_filters, inputs.focus) if inputs.job_id else ""
         tasks: list[Coroutine[Any, Any, SummarizationActivityResult]] = [
             self._process_item(
                 semaphore=semaphore,
@@ -262,7 +270,8 @@ class BatchTraceSummarizationWorkflow(PostHogWorkflow):
                 max_length=batch_text_repr_budget(inputs.model),
                 job_id=inputs.job_id,
                 job_name=inputs.job_name,
-                job_scope=scope_key(inputs.analysis_level, inputs.event_filters) if inputs.job_id else "",
+                job_scope=job_scope,
+                focus=inputs.focus,
             )
             for idx, item in enumerate(items)
         ]

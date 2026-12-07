@@ -154,7 +154,7 @@ labels = run_labeling_agent(
 
 - **Recursion limit reached**: Agent stops and returns current labels
 - **LLM errors**: Caught and logged, returns current labels with defaults filled
-- **Missing labels**: `_fill_missing_labels()` provides defaults ("Cluster N" or "Outliers")
+- **Missing labels**: `_fill_missing_labels()` provides defaults ("Pattern N" or "Outliers")
 
 ## Key Design Decisions
 

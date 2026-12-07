@@ -380,6 +380,7 @@ export const clustersLogic = kea<clustersLogicType>([
             {} as Record<string, TraceSummary>,
             {
                 setTraceSummaries: (state, { summaries }) => ({ ...state, ...summaries }),
+                loadClusteringRunSuccess: () => ({}),
             },
         ],
         traceSummariesLoading: [
@@ -615,7 +616,7 @@ export const clustersLogic = kea<clustersLogicType>([
             (): Breadcrumb[] => [
                 {
                     key: 'AIObservabilityClusters',
-                    name: 'Clusters',
+                    name: 'Patterns',
                     path: urls.aiObservabilityClusters(),
                     iconType: 'llm_clusters',
                 },
@@ -891,7 +892,8 @@ export const clustersLogic = kea<clustersLogicType>([
                     run.windowStart,
                     run.windowEnd,
                     level,
-                    values.detectorEvaluationIds
+                    values.detectorEvaluationIds,
+                    run.clusteringParams?.focus_scope
                 )
                 breakpoint()
                 if (values.currentRun?.runId !== run.runId) {
@@ -980,9 +982,12 @@ export const clustersLogic = kea<clustersLogicType>([
                             run.windowStart,
                             run.windowEnd,
                             values.clusteringLevel,
-                            values.detectorEvaluationIds
+                            values.detectorEvaluationIds,
+                            run.clusteringParams?.focus_scope
                         )
-                        actions.setTraceSummaries(summaries)
+                        if (values.currentRun?.runId === run.runId) {
+                            actions.setTraceSummaries(summaries)
+                        }
                     } catch (error) {
                         console.error('Failed to load trace summaries:', error)
                     } finally {

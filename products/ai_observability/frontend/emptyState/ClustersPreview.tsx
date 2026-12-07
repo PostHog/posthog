@@ -135,7 +135,7 @@ export function ClustersPreview({ mode }: { mode: ProductEmptyStateMode }): JSX.
                 {mode === 'waiting-for-data' ? (
                     <div className="ClustersPreview__listening">New results appear after scheduled analysis</div>
                 ) : (
-                    <div className="ClustersPreview__hint">Select a cluster to see what it groups.</div>
+                    <div className="ClustersPreview__hint">Select a pattern to see the traces in it.</div>
                 )}
             </div>
 

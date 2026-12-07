@@ -84,6 +84,8 @@ export interface ClusteringParams {
     dimensionality_reduction_ndims: number // Target dimensions
     visualization_method: string // "umap", "pca", or "tsne"
     max_samples: number // Max traces to sample
+    focus?: string
+    focus_scope?: string
 }
 
 // Full clustering run event data

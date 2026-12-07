@@ -152,7 +152,7 @@ def test_an_empty_title_reads_as_none() -> None:
 @parameterized.expand(
     [
         ("a titled cluster", 3, "Billing questions", "Billing questions"),
-        ("an untitled cluster", 3, None, "Cluster 3"),
+        ("an untitled cluster", 3, None, "Pattern 3"),
         ("untitled outliers", NOISE_CLUSTER_ID, None, "Outliers"),
         ("titled outliers", NOISE_CLUSTER_ID, "Odd ones", "Odd ones"),
     ]

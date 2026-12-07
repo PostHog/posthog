@@ -20,7 +20,7 @@ export function ClusteringJobsButton(): JSX.Element {
                 className="self-start"
                 data-attr="clusters-jobs-button"
             >
-                {jobs.length ? `Jobs (${jobs.length})` : 'Jobs'}
+                {jobs.length ? `Configurations (${jobs.length})` : 'Configurations'}
             </LemonButton>
             <ClusteringJobsPanel />
         </>

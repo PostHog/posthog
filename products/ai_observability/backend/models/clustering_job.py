@@ -31,6 +31,7 @@ class ClusteringJob(UUIDModel):
         choices=ClusteringAnalysisLevel.choices,
     )
     event_filters = models.JSONField(default=list, blank=True)
+    focus = models.CharField(max_length=2000, blank=True, default="", db_default="")
     enabled = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

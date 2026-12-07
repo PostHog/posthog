@@ -58,7 +58,7 @@ export function ClusterDetailTooltip({
 }): JSX.Element {
     const meta = point.meta ?? {}
     if (meta.isCentroid) {
-        return <TooltipShell color={point.color} title="Cluster centroid" subtitle="Center of this cluster" />
+        return <TooltipShell color={point.color} title="Pattern center" subtitle="Center of this pattern" />
     }
     return (
         <TooltipShell
@@ -88,8 +88,8 @@ export function ClusterOverviewTooltip({
             <TooltipShell
                 color={point.color}
                 title={point.seriesLabel.replace(' (centroid)', '')}
-                subtitle="Cluster centroid"
-                footer="click to view cluster"
+                subtitle="Pattern center"
+                footer="Click to view pattern"
             />
         )
     }

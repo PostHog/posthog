@@ -54,6 +54,7 @@ class ClusteringJobSerializer(serializers.ModelSerializer):
             "name",
             "analysis_level",
             "event_filters",
+            "focus",
             "enabled",
             "created_at",
             "updated_at",
@@ -129,17 +130,17 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
                 existing_count = self.get_queryset().count()
                 if existing_count >= MAX_JOBS_PER_TEAM:
                     return Response(
-                        {"detail": f"Maximum of {MAX_JOBS_PER_TEAM} clustering jobs per team."},
+                        {"detail": f"Maximum of {MAX_JOBS_PER_TEAM} pattern configurations per team."},
                         status=status.HTTP_400_BAD_REQUEST,
                     )
                 return super().create(request, *args, **kwargs)
         except IntegrityError:
             return Response(
-                {"detail": "A clustering job with this name already exists."},
+                {"detail": "A pattern configuration with this name already exists."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    def perform_create(self, serializer):
+    def perform_create(self, serializer: serializers.BaseSerializer) -> None:
         instance = serializer.save(team_id=self.team_id)
 
         # Disable the migration-created default job for the same level.
@@ -160,6 +161,7 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
                 "name": instance.name,
                 "analysis_level": instance.analysis_level,
                 "defaults_disabled": disabled_count,
+                "has_focus": bool(instance.focus),
             },
             team=self.team,
             request=self.request,
@@ -172,16 +174,16 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             return super().partial_update(request, *args, **kwargs)
         except IntegrityError:
             return Response(
-                {"detail": "A clustering job with this name already exists."},
+                {"detail": "A pattern configuration with this name already exists."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    def perform_update(self, serializer):
+    def perform_update(self, serializer: serializers.BaseSerializer) -> None:
         instance = serializer.save()
         report_user_action(
             self.request.user,
             "llma clustering job updated",
-            {"job_id": instance.id, "name": instance.name},
+            {"job_id": instance.id, "name": instance.name, "has_focus": bool(instance.focus)},
             team=self.team,
             request=self.request,
         )

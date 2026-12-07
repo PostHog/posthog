@@ -16,7 +16,8 @@ export async function loadTraceSummaries(
     windowStart: string,
     windowEnd: string,
     level: ClusteringLevel,
-    detectorEvaluationIds: string[]
+    detectorEvaluationIds: string[],
+    focusScope = ''
 ): Promise<Record<string, TraceSummary>> {
     const missingItemIds = itemIds.filter((id) => !existingSummaries[id])
 
@@ -46,6 +47,7 @@ export async function loadTraceSummaries(
                 AND timestamp >= parseDateTimeBestEffort(${windowStart})
                 AND timestamp <= parseDateTimeBestEffort(${windowEnd})
                 AND ${hogql.raw(idExpression)} IN ${missingItemIds}
+                AND coalesce(properties.$ai_pattern_focus_scope, '') = ${focusScope}
             GROUP BY item_id
             LIMIT ${missingItemIds.length}
         `,

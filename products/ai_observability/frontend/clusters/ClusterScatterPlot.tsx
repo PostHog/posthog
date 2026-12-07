@@ -78,7 +78,7 @@ export function ClusterScatterPlot(): JSX.Element {
     }
 
     if (sortedClusters.length === 0) {
-        return <div className="text-muted text-center py-8">No cluster data available for visualization</div>
+        return <div className="text-muted text-center py-8">No patterns to show on the map.</div>
     }
 
     return (

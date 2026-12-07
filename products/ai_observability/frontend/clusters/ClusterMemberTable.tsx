@@ -32,7 +32,7 @@ export function ClusterMemberTable({ cluster }: { cluster: Cluster }): JSX.Eleme
                     to={urls.aiObservabilityCluster(effectiveRunId || '', cluster.cluster_id)}
                     data-attr="clusters-view-all-link"
                 >
-                    View cluster details
+                    View pattern details
                 </LemonButton>
             </div>
         </div>

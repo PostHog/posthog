@@ -62,6 +62,7 @@ class TestClusteringJobViewSet(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.json()["name"], "Prod Traffic")
+        self.assertEqual(response.json()["focus"], "")
         self.assertEqual(ClusteringJob.objects.filter(team=self.team).count(), 1)
 
     # The default test client uses force_login, which skips the scope check, so these
@@ -192,11 +193,12 @@ class TestClusteringJobViewSet(APIBaseTest):
     def test_create_with_analysis_level(self, level):
         response = self.client.post(
             self._url(),
-            {"name": f"Test {level}", "analysis_level": level},
+            {"name": f"Test {level}", "analysis_level": level, "focus": "Describe user intent."},
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertEqual(response.json()["analysis_level"], level)
+        self.assertEqual(ClusteringJob.objects.get(pk=response.json()["id"]).focus, "Describe user intent.")
 
     @parameterized.expand([("invalid",), ("evaluation",)])
     def test_create_rejects_invalid_analysis_level(self, level):
@@ -419,7 +421,7 @@ class TestClusteringRunWithJobId(APIBaseTest):
         mock_connect.return_value = mock_client
 
         filters = [{"key": "$ai_model", "value": "gpt-4", "operator": "exact", "type": "event"}]
-        job = self._create_job(analysis_level="generation", event_filters=filters)
+        job = self._create_job(analysis_level="generation", event_filters=filters, focus="Describe tool errors.")
 
         response = self.client.post(
             self._run_url(),
@@ -432,6 +434,7 @@ class TestClusteringRunWithJobId(APIBaseTest):
         workflow_inputs = call_kwargs[0][1]
         self.assertEqual(workflow_inputs.analysis_level, "generation")
         self.assertEqual(workflow_inputs.event_filters, filters)
+        self.assertEqual(workflow_inputs.focus, job.focus)
 
     @parameterized.expand([("unknown",), ("evaluation",)])
     @patch("posthoganalytics.feature_enabled", return_value=True)

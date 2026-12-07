@@ -2874,6 +2874,8 @@ export const LlmAnalyticsClusteringJobsCreateParams = () => zod.object({
 
 export const llmAnalyticsClusteringJobsCreateBodyNameMax = 100
 
+export const llmAnalyticsClusteringJobsCreateBodyFocusMax = 2000
+
 export const LlmAnalyticsClusteringJobsCreateBody = () => zod.object({
     name: zod.string().max(llmAnalyticsClusteringJobsCreateBodyNameMax),
     analysis_level: zod.enum(['trace', 'generation']).describe('\* `trace` - trace\n\* `generation` - generation'),
@@ -2881,6 +2883,7 @@ export const LlmAnalyticsClusteringJobsCreateBody = () => zod.object({
         .array(zod.record(zod.string(), zod.unknown()))
         .optional()
         .describe('PostHog property filters that scope this clustering job. Empty array means no filters.'),
+    focus: zod.string().max(llmAnalyticsClusteringJobsCreateBodyFocusMax).optional(),
     enabled: zod.boolean().optional(),
 })
 
@@ -2910,6 +2913,8 @@ export const LlmAnalyticsClusteringJobsPartialUpdateParams = () => zod.object({
 
 export const llmAnalyticsClusteringJobsPartialUpdateBodyNameMax = 100
 
+export const llmAnalyticsClusteringJobsPartialUpdateBodyFocusMax = 2000
+
 export const LlmAnalyticsClusteringJobsPartialUpdateBody = () => zod.object({
     name: zod.string().max(llmAnalyticsClusteringJobsPartialUpdateBodyNameMax).optional(),
     analysis_level: zod
@@ -2920,6 +2925,7 @@ export const LlmAnalyticsClusteringJobsPartialUpdateBody = () => zod.object({
         .array(zod.record(zod.string(), zod.unknown()))
         .optional()
         .describe('PostHog property filters that scope this clustering job. Empty array means no filters.'),
+    focus: zod.string().max(llmAnalyticsClusteringJobsPartialUpdateBodyFocusMax).optional(),
     enabled: zod.boolean().optional(),
 })
 

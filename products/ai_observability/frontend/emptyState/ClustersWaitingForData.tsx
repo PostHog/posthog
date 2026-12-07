@@ -15,13 +15,12 @@ export function ClustersWaitingForData({ onDocs }: { onDocs: () => void }): JSX.
     return (
         <>
             <LemonCard hoverEffect={false} className="w-full max-w-3xl mx-auto mt-6" data-attr="product-empty-state">
-                <h2 className="mb-2">No clusters yet</h2>
+                <h2 className="mb-2">No patterns yet</h2>
                 <p className="mb-6 text-secondary">
-                    Jobs run automatically on a schedule. Clusters appear here when a job finds similar items that match
-                    its filters.
+                    Patterns runs daily. Results appear when a configuration finds similar items that match its filters.
                 </p>
 
-                <h3 className="text-base mb-3">Minimum data per job</h3>
+                <h3 className="text-base mb-3">Minimum data per configuration</h3>
                 <dl className="space-y-3 mb-4">
                     <div>
                         <dt className="font-semibold">Traces</dt>
@@ -31,15 +30,9 @@ export function ClustersWaitingForData({ onDocs }: { onDocs: () => void }): JSX.
                         <dt className="font-semibold">Generations</dt>
                         <dd className="text-secondary">10 generations from different traces in the last 7 days.</dd>
                     </div>
-                    <div>
-                        <dt className="font-semibold">Evaluations</dt>
-                        <dd className="text-secondary">
-                            10 evaluation results from the last 3 days. Numeric and categorical scores are excluded.
-                        </dd>
-                    </div>
                 </dl>
                 <p className="text-secondary mb-6">
-                    These minimums apply after filtering. Enough data alone doesn't guarantee a cluster. The items also
+                    These minimums apply after filtering. Enough data alone doesn't guarantee a pattern. The items also
                     need to be similar enough in content to form a group.
                 </p>
 
@@ -50,7 +43,7 @@ export function ClustersWaitingForData({ onDocs }: { onDocs: () => void }): JSX.
                         onClick={openJobsPanel}
                         data-attr="clusters-jobs-button"
                     >
-                        Manage jobs
+                        Manage configurations
                     </LemonButton>
                     <LemonButton
                         type="tertiary"

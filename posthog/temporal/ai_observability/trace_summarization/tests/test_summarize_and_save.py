@@ -15,6 +15,9 @@ from temporalio.testing import ActivityEnvironment
 from posthog.temporal.ai_observability.trace_summarization.models import SummarizeAndSaveInput, TextReprExpiredError
 from posthog.temporal.ai_observability.trace_summarization.summarize_and_save import summarize_and_save_activity
 
+from products.ai_observability.backend.facade.clustering_runtime import scope_key
+from products.ai_observability.backend.models.clustering_job import ClusteringJob
+
 
 @asynccontextmanager
 async def _noop_heartbeater(*args, **kwargs):
@@ -27,7 +30,6 @@ def mock_team(db):
     from posthog.models.team import Team
 
     from products.ai_observability.backend.models.clustering_config import ClusteringConfig
-    from products.ai_observability.backend.models.clustering_job import ClusteringJob
 
     organization = Organization.objects.create(name="Test Org", is_ai_data_processing_approved=True)
     team = Team.objects.create(organization=organization, name="Test Team")
@@ -85,9 +87,7 @@ class TestSummarizeAndSaveActivity:
     async def test_obsolete_job_does_not_request_a_summary(self, mock_team, change):
         from asgiref.sync import sync_to_async
 
-        from products.ai_observability.backend.facade.clustering_runtime import scope_key
         from products.ai_observability.backend.models.clustering_config import ClusteringConfig
-        from products.ai_observability.backend.models.clustering_job import ClusteringJob
 
         @sync_to_async
         def change_job():
@@ -196,7 +196,12 @@ class TestSummarizeAndSaveActivity:
     async def test_generation_summary_success(self, mock_team):
         mock_summary = _make_mock_summary()
         generation_id = str(uuid.uuid4())
-        input_data = _make_input(mock_team, generation_id=generation_id)
+        focus = "Describe user intent."
+        job_scope = scope_key("generation", [], focus)
+        await ClusteringJob.objects.filter(team=mock_team).aupdate(analysis_level="generation", focus=focus)
+        input_data = dataclasses.replace(
+            _make_input(mock_team, generation_id=generation_id), focus=focus, job_scope=job_scope
+        )
 
         with (
             patch("posthog.temporal.ai_observability.trace_summarization.summarize_and_save.get_async_client"),
@@ -223,6 +228,8 @@ class TestSummarizeAndSaveActivity:
             call_kwargs = mock_create_event.call_args.kwargs
             assert call_kwargs["event"] == "$ai_generation_summary"
             assert call_kwargs["properties"]["$ai_generation_id"] == generation_id
+            assert call_kwargs["properties"]["$ai_pattern_focus_scope"] == job_scope
+            assert mock_summarize.call_args.kwargs["focus"] == focus
             assert call_kwargs["properties"]["$ai_clustering_job_id"] == input_data.job_id
             assert call_kwargs["properties"]["$ai_clustering_job_name"] == input_data.job_name
 
@@ -233,8 +240,9 @@ class TestSummarizeAndSaveActivity:
             assert embed_kwargs["metadata"] == {
                 "batch_run_id": input_data.batch_run_id,
                 "job_id": input_data.job_id,
+                "job_scope": job_scope,
             }
-            assert embed_kwargs["document_id"] == f"{generation_id}::{input_data.job_id}"
+            assert embed_kwargs["document_id"] == f"{generation_id}::{input_data.job_id}::{job_scope}"
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio

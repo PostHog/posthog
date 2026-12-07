@@ -203,6 +203,7 @@ class AIObservabilityClusteringRunViewSet(TeamAndOrgViewSetMixin, viewsets.ViewS
         clustering_job_id = serializer.validated_data.get("clustering_job_id")
         job_id = ""
         job_name = ""
+        focus = ""
         if clustering_job_id:
             try:
                 job = ClusteringJob.objects.supported().get(id=clustering_job_id, team_id=self.team_id)
@@ -214,6 +215,7 @@ class AIObservabilityClusteringRunViewSet(TeamAndOrgViewSetMixin, viewsets.ViewS
             event_filters = job.event_filters
             job_id = str(job.id)
             job_name = job.name
+            focus = job.focus
             analysis_level = cast(AnalysisLevel, job.analysis_level)
         else:
             analysis_level = ClusteringWorkflowInputs.analysis_level
@@ -247,6 +249,7 @@ class AIObservabilityClusteringRunViewSet(TeamAndOrgViewSetMixin, viewsets.ViewS
             event_filters=event_filters,
             job_id=job_id,
             job_name=job_name,
+            focus=focus,
         )
 
         # Generate unique workflow ID (follows naming convention from trace_clustering constants)

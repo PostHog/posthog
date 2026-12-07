@@ -22,7 +22,7 @@
             "intents": ["llm_analytics"]
         },
         {
-            "path": "Clusters",
+            "path": "Patterns",
             "category": "AI engineering",
             "iconType": null,
             "type": "llm_clusters",

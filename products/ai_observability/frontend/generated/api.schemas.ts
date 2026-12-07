@@ -5579,6 +5579,8 @@ export interface ClusteringJobApi {
     analysis_level: ClusteringAnalysisLevelEnumApi
     /** PostHog property filters that scope this clustering job. Empty array means no filters. */
     event_filters?: ClusteringJobApiEventFiltersItem[]
+    /** @maxLength 2000 */
+    focus?: string
     enabled?: boolean
     readonly created_at: string
     readonly updated_at: string
@@ -5602,6 +5604,8 @@ export interface PatchedClusteringJobApi {
     analysis_level?: ClusteringAnalysisLevelEnumApi
     /** PostHog property filters that scope this clustering job. Empty array means no filters. */
     event_filters?: PatchedClusteringJobApiEventFiltersItem[]
+    /** @maxLength 2000 */
+    focus?: string
     enabled?: boolean
     readonly created_at?: string
     readonly updated_at?: string

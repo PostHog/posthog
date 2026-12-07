@@ -424,6 +424,7 @@ class BatchTraceSummarizationCoordinatorWorkflow(PostHogWorkflow):
                 event_filters=job.event_filters,
                 job_id=job.job_id,
                 job_name=job.name,
+                focus=job.focus,
             ),
             id=f"{child_id_prefix}{child_suffix}-{temporalio.workflow.now().isoformat()}",
             execution_timeout=timedelta(minutes=WORKFLOW_EXECUTION_TIMEOUT_MINUTES),

@@ -17,7 +17,7 @@ export const clustersEmptyState: SceneProductEmptyState = {
     statusLogic: clustersSetupLogic,
     config: {
         productKey: ProductKey.LLM_CLUSTERS,
-        productName: 'Clusters',
+        productName: 'Patterns',
         skippable: false,
         icon: <IconScatter />,
         accentColor: 'var(--color-product-llm-clusters-light)',
@@ -33,7 +33,7 @@ export const clustersEmptyState: SceneProductEmptyState = {
         PrimaryAction: ClustersSetupActions,
         docsUrl: 'https://posthog.com/docs/ai-observability/clusters',
         manualSetupUrl: 'https://posthog.com/docs/ai-observability/installation',
-        previewLabel: 'Example: conversations grouped by topic',
+        previewLabel: 'Example of traces grouped by topic',
         Preview: ClustersPreview,
     },
 }

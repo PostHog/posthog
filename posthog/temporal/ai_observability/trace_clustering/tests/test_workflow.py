@@ -349,7 +349,7 @@ class TestLabelingWorkflowWiring:
             patch("posthog.temporal.ai_observability.trace_clustering.workflow.record_clusters_generated"),
         ):
             await DailyTraceClusteringWorkflow().run(
-                ClusteringWorkflowInputs(team_id=1, job_id="job-1", job_name="Job 1")
+                ClusteringWorkflowInputs(team_id=1, job_id="job-1", job_name="Job 1", focus="Describe user intent.")
             )
 
         label_inputs = activity_inputs[1]
@@ -358,6 +358,13 @@ class TestLabelingWorkflowWiring:
         assert label_inputs.session_id == f"{trace_uuid}:session"
         assert label_inputs.clustering_run_id == compute_result.clustering_run_id
         assert label_inputs.clustering_job_id == "job-1"
+        assert label_inputs.focus == "Describe user intent."
+        compute_inputs, emit_inputs = activity_inputs[0], activity_inputs[3]
+        assert isinstance(compute_inputs, ClusteringActivityInputs)
+        assert isinstance(emit_inputs, EmitEventsActivityInputs) and emit_inputs.clustering_params is not None
+        assert label_inputs.job_scope == compute_inputs.job_scope
+        assert emit_inputs.clustering_params.focus == label_inputs.focus
+        assert emit_inputs.clustering_params.focus_scope == label_inputs.job_scope
         assert label_inputs.properties_to_log == {
             "team_id": 1,
             "trace_id": str(trace_uuid),

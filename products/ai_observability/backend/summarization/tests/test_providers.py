@@ -55,7 +55,8 @@ def valid_response_json():
 
 
 class TestSummarizeWithOpenAI:
-    def test_successful_summarization(self, valid_response_json):
+    @pytest.mark.parametrize("focus", ["", "Identify the requested capability."])
+    def test_successful_summarization(self, valid_response_json: str, focus: str) -> None:
         mock_response = MagicMock()
         mock_response.choices = [MagicMock()]
         mock_response.choices[0].message.content = valid_response_json
@@ -71,8 +72,15 @@ class TestSummarizeWithOpenAI:
                 team_id=1,
                 mode=SummarizationMode.MINIMAL,
                 model=OpenAIModel.GPT_4_1_MINI,
+                focus=focus,
             )
 
+            messages = mock_client.chat.completions.create.call_args.kwargs["messages"]
+            if focus:
+                assert messages[1] == {"role": "user", "content": f"Pattern focus:\n{focus}"}
+            else:
+                assert len(messages) == 2
+            assert "L1: Test content" in messages[-1]["content"]
             assert isinstance(result, SummarizationResponse)
             assert result.title == "Test Summary"
             mock_get_client.assert_called_once_with(

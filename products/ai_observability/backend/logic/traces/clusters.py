@@ -29,7 +29,7 @@ class TraceCluster:
     def label(self) -> str:
         if self.title is not None:
             return self.title
-        return "Outliers" if self.is_outlier else f"Cluster {self.cluster_id}"
+        return "Outliers" if self.is_outlier else f"Pattern {self.cluster_id}"
 
 
 def _parsed_clusters(raw: str | None) -> list[object]:

@@ -354,8 +354,8 @@ class TestFillMissingLabels:
 
         result = _fill_missing_labels(existing, cluster_data)
 
-        assert result[0].title == "Cluster 0"
-        assert "5 similar traces" in result[0].description
+        assert result[0].title == "Pattern 0"
+        assert "5 similar items" in result[0].description
 
     def test_fills_outliers_label_for_noise_cluster(self):
         existing: dict = {}
@@ -402,10 +402,11 @@ class TestRunLabelingAgentIntegration:
             clustering_run_id="trace-clustering-run-1",
             clustering_job_id="clustering-job-1",
             analysis_level="trace",
+            focus="Identify missing capabilities.",
         )
 
         assert result[0].title == "Generated Label"
-        assert result[1].title == "Cluster 1"
+        assert result[1].title == "Pattern 1"
         mock_create_agent.assert_called_once()
         mock_get_labeling_llm.assert_called_once_with(
             ANY,
@@ -420,6 +421,7 @@ class TestRunLabelingAgentIntegration:
             },
             distinct_id="team-1",
         )
+        assert "Identify missing capabilities." in mock_agent.invoke.call_args.args[0]["messages"][0].content
         assert mock_agent.invoke.call_args.args[1]["callbacks"] == callbacks
 
     @patch("posthog.temporal.ai_observability.trace_clustering.labeling_agent.graph.get_labeling_llm")
@@ -442,7 +444,7 @@ class TestRunLabelingAgentIntegration:
             all_trace_summaries={},
         )
 
-        assert result[0].title == "Cluster 0"
+        assert result[0].title == "Pattern 0"
         observability_kwargs = mock_get_labeling_llm.call_args.kwargs
         assert observability_kwargs["session_id"] == observability_kwargs["trace_id"]
         assert observability_kwargs["distinct_id"] == "team-1"

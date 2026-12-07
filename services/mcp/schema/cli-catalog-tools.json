@@ -32388,6 +32388,10 @@
                     "key": "event_filters"
                 },
                 {
+                    "param": "focus",
+                    "key": "focus"
+                },
+                {
                     "param": "enabled",
                     "key": "enabled"
                 }
@@ -32542,6 +32546,10 @@
                 {
                     "param": "event_filters",
                     "key": "event_filters"
+                },
+                {
+                    "param": "focus",
+                    "key": "focus"
                 },
                 {
                     "param": "enabled",

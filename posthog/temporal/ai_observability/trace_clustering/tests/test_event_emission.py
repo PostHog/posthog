@@ -205,8 +205,8 @@ class TestBuildClusterData:
             item_timestamps=item_timestamps,
         )
 
-        assert clusters[0].title == "Cluster 0"
-        assert clusters[1].title == "Cluster 1"
+        assert clusters[0].title == "Pattern 0"
+        assert clusters[1].title == "Pattern 1"
 
     def test_includes_trace_timestamps(self):
         labels = [0]

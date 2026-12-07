@@ -153,8 +153,8 @@ export const manifest: ProductManifest = {
         AIObservabilityClusters: {
             import: () => import('./frontend/clusters/AIObservabilityClustersScene'),
             projectBased: true,
-            name: 'Clusters',
-            description: 'Discover patterns and clusters in your AI usage.',
+            name: 'Patterns',
+            description: 'Find recurring patterns in your traces and generations.',
             layout: 'app-container',
             iconType: 'llm_clusters',
             docsHref: 'https://posthog.com/docs/ai-observability/clusters',
@@ -475,14 +475,14 @@ export const manifest: ProductManifest = {
             sceneKey: 'AIObservabilityPlayground',
         },
         {
-            path: 'Clusters',
+            path: 'Patterns',
             intents: [ProductKey.LLM_CLUSTERS],
             category: ProductItemCategory.AI_ENGINEERING,
             type: 'llm_clusters',
             iconType: 'llm_clusters' as FileSystemIconType,
             iconColor: ['var(--color-product-llm-clusters-light)', 'var(--color-product-llm-clusters-dark)'],
             href: urls.aiObservabilityClusters(),
-            searchKeywords: ['topics'],
+            searchKeywords: ['topics', 'clusters'],
             sceneKey: 'AIObservabilityClusters',
         },
         {

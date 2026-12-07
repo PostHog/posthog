@@ -111,7 +111,7 @@ const examples: Record<string, string> = {
     Broadcasts: 'Send an announcement to a cohort of beta testers.',
     Transactional: 'Send a password reset email from your backend.',
     'Business knowledge': 'Give your AI assistant context about how your business works.',
-    Clusters: 'Discover common themes in conversations with your AI assistant.',
+    Patterns: 'Discover common themes in AI traces and generations.',
     'Code review': 'Review automated findings on a pull request before it merges.',
     'Customer analytics': 'Explore activity across the accounts that use your product.',
     'Data catalog': 'Find the agreed definition of a metric before using it.',

@@ -143,6 +143,7 @@ def _perform_clustering_compute(inputs: ClusteringActivityInputs) -> ClusteringC
         team=team,
         item_ids=item_ids,
         batch_run_ids=batch_run_ids_map,
+        job_scope=job_scope,
         window_start=window_start,
         window_end=window_end,
         analysis_level=inputs.analysis_level,
@@ -370,6 +371,8 @@ def _generate_cluster_labels(inputs: GenerateLabelsActivityInputs) -> GenerateLa
         session_id=inputs.session_id,
         clustering_run_id=inputs.clustering_run_id,
         clustering_job_id=inputs.clustering_job_id,
+        focus=inputs.focus,
+        job_scope=inputs.job_scope,
     )
 
     return GenerateLabelsActivityOutputs(cluster_labels=cluster_labels)

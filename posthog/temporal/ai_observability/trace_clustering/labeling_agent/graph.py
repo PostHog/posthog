@@ -31,6 +31,7 @@ def run_labeling_agent(
     clustering_run_id: str = "",
     clustering_job_id: str = "",
     analysis_level: AnalysisLevel = "trace",
+    focus: str = "",
 ) -> dict[int, ClusterLabel]:
     """Run the cluster labeling agent and return generated labels.
 
@@ -77,9 +78,14 @@ def run_labeling_agent(
         state_schema=ClusterLabelingState,
     )
 
-    # Initialize state
+    label_request = "Please begin labeling the clusters."
+    if focus:
+        label_request += (
+            "\nDescribe the shared evidence relevant to this pattern focus in the titles and descriptions:\n" + focus
+        )
+
     initial_state: dict[str, Any] = {
-        "messages": [HumanMessage(content="Please begin labeling the clusters.")],
+        "messages": [HumanMessage(content=label_request)],
         "team_id": team_id,
         "cluster_data": cluster_data,
         "all_trace_summaries": all_trace_summaries,
@@ -131,6 +137,4 @@ def _apply_fallbacks(
     return fill_missing_labels(
         labels,
         cluster_sizes={cid: data["size"] for cid, data in cluster_data.items()},
-        outlier_description="- Traces that didn't fit other clusters\n- May include edge cases or rare patterns",
-        fallback_description_singular="similar traces",
     )

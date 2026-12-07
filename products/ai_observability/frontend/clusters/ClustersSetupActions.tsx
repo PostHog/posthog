@@ -36,7 +36,7 @@ export function ClustersSetupActions(): JSX.Element {
                 data-attr="clusters-enable"
                 onClick={() => setEnabled(true)}
             >
-                Enable clustering
+                Enable Patterns
             </LemonButton>
         </AccessControlAction>
     )

@@ -1,10 +1,12 @@
 """Tests for data access layer in trace clustering."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
+from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import MagicMock, patch
 
+from posthog.models.event.util import bulk_create_events
 from posthog.temporal.ai_observability.trace_clustering.data import (
     fetch_item_embeddings_for_clustering,
     fetch_item_summaries,
@@ -196,6 +198,38 @@ class TestFetchItemEmbeddingsForClustering:
         )
 
         assert mock_execute.call_count == 1
+
+
+class TestPatternSummaryScope(ClickhouseTestMixin, BaseTest):
+    def test_reads_only_the_summary_from_the_runs_focus(self) -> None:
+        item_id = "example-trace"
+        now = datetime.now(UTC)
+        bulk_create_events(
+            [
+                {
+                    "event": "$ai_trace_summary",
+                    "team": self.team,
+                    "distinct_id": "example-user",
+                    "timestamp": now,
+                    "properties": {"$ai_trace_id": item_id, "$ai_summary_title": title, **properties},
+                }
+                for title, properties in [
+                    ("General summary", {}),
+                    ("User intent", {"$ai_pattern_focus_scope": "focus-intent"}),
+                    ("Observed outcome", {"$ai_pattern_focus_scope": "focus-outcome"}),
+                ]
+            ]
+        )
+
+        for scope, expected in [
+            ("", "General summary"),
+            ("focus-intent", "User intent"),
+            ("focus-outcome", "Observed outcome"),
+        ]:
+            summaries = fetch_item_summaries(
+                self.team, [item_id], {}, now - timedelta(hours=1), now + timedelta(hours=1), job_scope=scope
+            )
+            assert summaries[item_id]["title"] == expected
 
 
 class TestFetchItemSummaries:

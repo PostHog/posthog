@@ -75,7 +75,7 @@ export function TraceClustersChip({ clusters }: TraceClustersChipProps): JSX.Ele
                     ]}
                 >
                     <ChipButton
-                        aria-label={`${others.length} more ${others.length === 1 ? 'cluster' : 'clusters'}`}
+                        aria-label={`${others.length} more ${others.length === 1 ? 'pattern' : 'patterns'}`}
                         data-attr="trace-view-cluster-chip-more"
                     >
                         {`+${others.length}`}

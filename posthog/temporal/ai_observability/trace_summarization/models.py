@@ -53,6 +53,7 @@ class BatchSummarizationInputs:
     event_filters: list[dict[str, Any]] = field(default_factory=list)
     job_id: str = ""  # empty = no job (legacy/manual run without a job)
     job_name: str = ""
+    focus: str = ""
 
     @property
     def properties_to_log(self) -> dict[str, Any]:
@@ -160,6 +161,7 @@ class SummarizeAndSaveInput:
     job_id: str = ""  # empty = no job (legacy/manual run without a job)
     job_name: str = ""
     job_scope: str = ""
+    focus: str = ""
 
     @property
     def properties_to_log(self) -> dict[str, Any]:

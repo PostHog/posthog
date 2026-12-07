@@ -19,8 +19,8 @@ export function AIObservabilityClustersScene(): JSX.Element {
     return (
         <SceneContent>
             <SceneTitleSection
-                name="Clusters"
-                description="Discover patterns and clusters in your AI usage."
+                name="Patterns"
+                description="Find recurring patterns in your traces and generations."
                 resourceType={{ type: 'llm_clusters' }}
             />
             <ClustersView />

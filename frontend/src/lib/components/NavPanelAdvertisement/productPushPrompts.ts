@@ -78,9 +78,9 @@ export const PRODUCT_PUSH_PROMPTS: Partial<Record<string, ProductPushPrompt>> = 
         action: 'Create an endpoint',
     },
     [ProductKey.LLM_CLUSTERS]: {
-        title: 'Clusters aren’t set up in this project yet',
-        description: 'Clusters group similar LLM conversations into patterns.',
-        action: 'Set up clusters',
+        title: 'Patterns isn’t set up in this project yet',
+        description: 'Group similar traces and generations to see what people ask for and where things go wrong.',
+        action: 'Set up Patterns',
     },
     [ProductKey.LLM_EVALUATIONS]: {
         title: 'This project has no LLM evaluations yet',

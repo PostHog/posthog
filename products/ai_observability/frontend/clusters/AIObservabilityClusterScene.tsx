@@ -74,7 +74,7 @@ export function AIObservabilityClusterScene(): JSX.Element {
         )
     }
     if (!cluster) {
-        return <NotFound object="cluster" />
+        return <NotFound object="pattern" />
     }
 
     const itemLabel =
@@ -86,7 +86,7 @@ export function AIObservabilityClusterScene(): JSX.Element {
             <SceneTitleSection
                 name={cluster.title}
                 resourceType={{ type: 'llm_analytics' }}
-                forceBackTo={{ key: 'clusters', name: 'Clusters', path: backUrl }}
+                forceBackTo={{ key: 'clusters', name: 'Patterns', path: backUrl }}
             />
             <div className="@container space-y-4">
                 {windowStart && windowEnd && (
@@ -99,7 +99,7 @@ export function AIObservabilityClusterScene(): JSX.Element {
                     <div className="min-w-0 space-y-4">
                         <ClusterDetailMetrics />
                         <LemonCard hoverEffect={false} className="p-4">
-                            <h3 className="text-sm font-semibold mb-2">About this cluster</h3>
+                            <h3 className="text-sm font-semibold mb-2">About this pattern</h3>
                             <ClusterDescription description={cluster.description} />
                         </LemonCard>
                         <LemonCard hoverEffect={false} className="p-0 overflow-hidden">
@@ -132,7 +132,7 @@ export function AIObservabilityClusterScene(): JSX.Element {
                                             onChange={setPropertyFilters}
                                             pageKey="llm-analytics-cluster-detail"
                                         />
-                                        <Tooltip title="Filter the items shown in this cluster by their properties. This does not change how clusters are created or affect future runs.">
+                                        <Tooltip title="Filter the items shown in this pattern by their properties. This does not change how patterns are found or affect future runs.">
                                             <IconQuestion className="text-muted" />
                                         </Tooltip>
                                         <div className="flex-1" />
@@ -185,7 +185,7 @@ export function AIObservabilityClusterScene(): JSX.Element {
                     </div>
                     <LemonCard hoverEffect={false} className="min-w-0 p-3 sticky top-4">
                         <div className="flex items-center justify-between mb-3">
-                            <h3 className="text-sm font-semibold mb-0">Cluster map</h3>
+                            <h3 className="text-sm font-semibold mb-0">Pattern map</h3>
                             <span className="text-xs text-muted">
                                 {totalTraces} {itemLabel.toLowerCase()}
                             </span>

@@ -37,6 +37,7 @@ class TestSummarize:
                 None,
                 flex=False,
                 final_attempt=True,
+                focus="",
             )
             assert result == mock_response
 

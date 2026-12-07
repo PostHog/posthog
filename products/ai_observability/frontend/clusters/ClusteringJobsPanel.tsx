@@ -1,128 +1,22 @@
 import { useActions, useValues } from 'kea'
-import { useState } from 'react'
+import posthog from 'posthog-js'
 
 import { IconPlus, IconTrash } from '@posthog/icons'
-import {
-    LemonBadge,
-    LemonBanner,
-    LemonButton,
-    LemonDialog,
-    LemonInput,
-    LemonModal,
-    LemonSegmentedButton,
-    LemonSwitch,
-} from '@posthog/lemon-ui'
+import { LemonBadge, LemonButton, LemonDialog, LemonModal, LemonSwitch } from '@posthog/lemon-ui'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
-import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
-import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 
-import { AccessControlLevel, AccessControlResourceType, type AnyPropertyFilter } from '~/types'
+import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
-import type { ClusteringJobApi } from '../generated/api.schemas'
 import { clusteringConfigLogic } from './clusteringConfigLogic'
-import { type ClusteringJobInput, clusteringJobsLogic } from './clusteringJobsLogic'
+import { clusteringJobsLogic } from './clusteringJobsLogic'
+import { PatternConfigurationEditor } from './PatternConfigurationEditor'
 
 // Per-team cap. Must stay in sync with MAX_JOBS_PER_TEAM in
 // products/ai_observability/backend/api/clustering_job.py — the backend enforces
 // the real limit and returns 400 past it; this only drives the "Add job" disable
 // state.
 const MAX_JOBS = 10
-
-function JobEditor({
-    job,
-    onSave,
-    onCancel,
-    saving,
-}: {
-    job: Partial<ClusteringJobApi>
-    onSave: (data: ClusteringJobInput) => void
-    onCancel: () => void
-    saving: boolean
-}): JSX.Element {
-    const [name, setName] = useState(job.name ?? '')
-    const [analysisLevel, setAnalysisLevel] = useState<ClusteringJobApi['analysis_level']>(
-        job.analysis_level ?? 'trace'
-    )
-    const [eventFilters, setEventFilters] = useState<AnyPropertyFilter[]>(
-        (job.event_filters as AnyPropertyFilter[] | undefined) ?? []
-    )
-    const [enabled, setEnabled] = useState(job.enabled ?? true)
-
-    return (
-        <div className="space-y-4">
-            <div>
-                <label className="font-semibold text-sm mb-1 block">Name</label>
-                <LemonInput value={name} onChange={setName} placeholder="e.g. Production GPT-4o" fullWidth />
-            </div>
-            <div>
-                <label className="font-semibold text-sm mb-1 block">Analysis level</label>
-                <LemonSegmentedButton
-                    value={analysisLevel}
-                    onChange={setAnalysisLevel}
-                    options={[
-                        { value: 'trace', label: 'Traces' },
-                        { value: 'generation', label: 'Generations' },
-                    ]}
-                    size="small"
-                />
-            </div>
-            <div>
-                <label className="font-semibold text-sm mb-1 block">Event filters</label>
-                <div className="text-xs text-muted mb-2">
-                    Only include items matching these criteria. Leave empty to include all.
-                </div>
-                <PropertyFilters
-                    propertyFilters={eventFilters}
-                    onChange={(properties) => setEventFilters(properties)}
-                    pageKey={`llma-clustering-job-editor-${job.id ?? 'new'}`}
-                    taxonomicGroupTypes={[
-                        TaxonomicFilterGroupType.EventProperties,
-                        TaxonomicFilterGroupType.EventMetadata,
-                        TaxonomicFilterGroupType.PersonProperties,
-                        TaxonomicFilterGroupType.Cohorts,
-                    ]}
-                    addText="Add filter"
-                    hasRowOperator={false}
-                    sendAllKeyUpdates
-                    allowRelativeDateOptions={false}
-                />
-            </div>
-            <div className="flex items-center gap-2">
-                <LemonSwitch checked={enabled} onChange={setEnabled} />
-                <span className="text-sm">Enabled</span>
-            </div>
-            <div className="flex justify-end gap-2">
-                <LemonButton type="secondary" data-attr="llma-clustering-job-cancel" onClick={onCancel}>
-                    Cancel
-                </LemonButton>
-                <AccessControlAction
-                    resourceType={AccessControlResourceType.AiObservabilityClusters}
-                    minAccessLevel={AccessControlLevel.Editor}
-                >
-                    {({ disabledReason: accessDisabledReason }) => (
-                        <LemonButton
-                            type="primary"
-                            data-attr="llma-clustering-job-save"
-                            disabledReason={!name.trim() ? 'Name is required' : accessDisabledReason}
-                            loading={saving}
-                            onClick={() =>
-                                onSave({
-                                    name: name.trim(),
-                                    analysis_level: analysisLevel,
-                                    event_filters: eventFilters as Record<string, unknown>[],
-                                    enabled,
-                                })
-                            }
-                        >
-                            {job.id ? 'Save' : 'Create'}
-                        </LemonButton>
-                    )}
-                </AccessControlAction>
-            </div>
-        </div>
-    )
-}
 
 export function ClusteringJobsPanel(): JSX.Element {
     const { config, configLoading, dataProcessingAccepted, dataProcessingApprovalDisabledReason } =
@@ -135,37 +29,38 @@ export function ClusteringJobsPanel(): JSX.Element {
         <LemonModal
             isOpen={isJobsPanelOpen}
             onClose={closeJobsPanel}
-            title="Clustering jobs"
-            description="Choose which traces or generations each job groups."
+            title={editingJob ? (editingJob.id ? 'Edit configuration' : 'New configuration') : 'Pattern configurations'}
             width={600}
         >
-            <div className="flex items-center justify-between gap-3 mb-4 border-b pb-4">
-                <div>
-                    <div className="font-semibold">Clustering for this project</div>
-                    <div className="text-muted text-xs">
-                        Turning this off stops future runs. Existing results stay available.
+            {!editingJob && (
+                <div className="flex items-center justify-between gap-3 mb-4 border-b pb-4">
+                    <div>
+                        <div className="font-semibold">Patterns for this project</div>
+                        <div className="text-muted text-xs">
+                            Turning this off stops future runs. Existing results stay available.
+                        </div>
                     </div>
+                    <AccessControlAction
+                        resourceType={AccessControlResourceType.AiObservabilityClusters}
+                        minAccessLevel={AccessControlLevel.Editor}
+                    >
+                        <LemonSwitch
+                            checked={config.enabled}
+                            onChange={setEnabled}
+                            loading={configLoading}
+                            disabledReason={
+                                !config.enabled && !dataProcessingAccepted
+                                    ? dataProcessingApprovalDisabledReason
+                                    : undefined
+                            }
+                            label={config.enabled ? 'Enabled' : 'Disabled'}
+                            data-attr="clusters-enabled-switch"
+                        />
+                    </AccessControlAction>
                 </div>
-                <AccessControlAction
-                    resourceType={AccessControlResourceType.AiObservabilityClusters}
-                    minAccessLevel={AccessControlLevel.Editor}
-                >
-                    <LemonSwitch
-                        checked={config.enabled}
-                        onChange={setEnabled}
-                        loading={configLoading}
-                        disabledReason={
-                            !config.enabled && !dataProcessingAccepted
-                                ? dataProcessingApprovalDisabledReason
-                                : undefined
-                        }
-                        label={config.enabled ? 'Enabled' : 'Disabled'}
-                        data-attr="clusters-enabled-switch"
-                    />
-                </AccessControlAction>
-            </div>
+            )}
             {editingJob ? (
-                <JobEditor
+                <PatternConfigurationEditor
                     job={editingJob}
                     saving={jobsLoading}
                     onCancel={() => setEditingJob(null)}
@@ -219,7 +114,7 @@ export function ClusteringJobsPanel(): JSX.Element {
                                         data-attr="llma-clustering-job-delete"
                                         onClick={() => {
                                             LemonDialog.open({
-                                                title: 'Delete clustering job?',
+                                                title: 'Delete configuration?',
                                                 description: `Are you sure you want to delete "${job.name}"? This cannot be undone.`,
                                                 primaryButton: {
                                                     children: 'Delete',
@@ -233,7 +128,7 @@ export function ClusteringJobsPanel(): JSX.Element {
                                                 },
                                             })
                                         }}
-                                        tooltip="Delete job"
+                                        tooltip="Delete configuration"
                                     />
                                 </AccessControlAction>
                             </div>
@@ -241,12 +136,8 @@ export function ClusteringJobsPanel(): JSX.Element {
                     ))}
 
                     {jobs.length === 0 && !jobsLoading && (
-                        <div className="text-center text-muted p-4">No clustering jobs configured yet.</div>
+                        <div className="text-center text-muted p-4">No pattern configurations yet.</div>
                     )}
-
-                    <LemonBanner type="info">
-                        Jobs run automatically during the next scheduled clustering and summarization cycle.
-                    </LemonBanner>
 
                     <AccessControlAction
                         resourceType={AccessControlResourceType.AiObservabilityClusters}
@@ -257,14 +148,19 @@ export function ClusteringJobsPanel(): JSX.Element {
                                 type="secondary"
                                 icon={<IconPlus />}
                                 data-attr="llma-clustering-job-add"
-                                onClick={() => setEditingJob({})}
+                                onClick={() => {
+                                    posthog.capture('pattern configuration creation started')
+                                    setEditingJob({})
+                                }}
                                 disabledReason={
-                                    jobs.length >= MAX_JOBS ? `Maximum of ${MAX_JOBS} jobs` : accessDisabledReason
+                                    jobs.length >= MAX_JOBS
+                                        ? `Maximum of ${MAX_JOBS} configurations`
+                                        : accessDisabledReason
                                 }
                                 fullWidth
                                 center
                             >
-                                Add job
+                                New configuration
                             </LemonButton>
                         )}
                     </AccessControlAction>

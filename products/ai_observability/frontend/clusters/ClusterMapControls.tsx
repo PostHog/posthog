@@ -33,7 +33,7 @@ export function ClusterMapControls({
                         onClick={() => onHighlightChange(value)}
                         data-attr="clusters-map-highlight"
                     >
-                        {value === 'cluster' ? 'Cluster' : 'Errors'}
+                        {value === 'cluster' ? 'Pattern' : 'Errors'}
                     </LemonButton>
                 ))}
             </div>

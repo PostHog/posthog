@@ -66,6 +66,7 @@ class JobConfig:
     name: str
     analysis_level: AnalysisLevel
     event_filters: list[dict[str, Any]]
+    focus: str = ""
 
 
 @dataclass
@@ -97,6 +98,7 @@ async def fetch_all_clustering_jobs_activity(
                     name=job.name,
                     analysis_level=cast(AnalysisLevel, job.analysis_level),
                     event_filters=job.event_filters,
+                    focus=job.focus,
                 )
             )
         return result

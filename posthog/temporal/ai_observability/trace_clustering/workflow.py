@@ -163,12 +163,19 @@ class DailyTraceClusteringWorkflow(PostHogWorkflow):
         Returns:
             ClusteringResult with clustering metrics and cluster info
         """
+        if inputs.focus and not inputs.job_id:
+            raise temporalio.exceptions.ApplicationError(
+                "A pattern focus requires a saved configuration", non_retryable=True
+            )
+
         analysis_level = inputs.analysis_level
 
         # Calculate window from workflow time (deterministic for replays)
         now = workflow.now()
         window_end = now.isoformat()
         window_start = (now - timedelta(days=inputs.lookback_days)).isoformat()
+
+        job_scope = scope_key(inputs.analysis_level, inputs.event_filters, inputs.focus) if inputs.job_id else ""
 
         # Activity 1: Compute clustering (fetch embeddings, cluster, distances)
         compute_result = await workflow.execute_activity(
@@ -192,7 +199,7 @@ class DailyTraceClusteringWorkflow(PostHogWorkflow):
                     event_filters=inputs.event_filters,
                     job_id=inputs.job_id,
                     job_name=inputs.job_name,
-                    job_scope=scope_key(inputs.analysis_level, inputs.event_filters) if inputs.job_id else "",
+                    job_scope=job_scope,
                 )
             ],
             start_to_close_timeout=COMPUTE_ACTIVITY_TIMEOUT,
@@ -243,7 +250,8 @@ class DailyTraceClusteringWorkflow(PostHogWorkflow):
                     session_id=f"{trace_id}:session",
                     clustering_run_id=compute_result.clustering_run_id,
                     clustering_job_id=inputs.job_id,
-                    job_scope=scope_key(inputs.analysis_level, inputs.event_filters) if inputs.job_id else "",
+                    job_scope=job_scope,
+                    focus=inputs.focus,
                 )
             ],
             start_to_close_timeout=LLM_ACTIVITY_TIMEOUT,
@@ -303,10 +311,12 @@ class DailyTraceClusteringWorkflow(PostHogWorkflow):
                         dimensionality_reduction_ndims=inputs.dimensionality_reduction_ndims,
                         visualization_method=inputs.visualization_method,
                         max_samples=inputs.max_samples,
+                        focus=inputs.focus,
+                        focus_scope=job_scope if inputs.focus else "",
                     ),
                     job_id=inputs.job_id,
                     job_name=inputs.job_name,
-                    job_scope=scope_key(inputs.analysis_level, inputs.event_filters) if inputs.job_id else "",
+                    job_scope=job_scope,
                     cluster_metrics=cluster_metrics,
                 )
             ],

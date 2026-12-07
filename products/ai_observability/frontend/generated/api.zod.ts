@@ -2824,6 +2824,8 @@ export const LlmAnalyticsClusteringConfigSetEventFiltersCreateBody = /* @__PURE_
  */
 export const llmAnalyticsClusteringJobsCreateBodyNameMax = 100
 
+export const llmAnalyticsClusteringJobsCreateBodyFocusMax = 2000
+
 export const LlmAnalyticsClusteringJobsCreateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(llmAnalyticsClusteringJobsCreateBodyNameMax),
     analysis_level: zod.enum(['trace', 'generation']).describe('\* `trace` - trace\n\* `generation` - generation'),
@@ -2831,6 +2833,7 @@ export const LlmAnalyticsClusteringJobsCreateBody = /* @__PURE__ */ zod.object({
         .array(zod.record(zod.string(), zod.unknown()))
         .optional()
         .describe('PostHog property filters that scope this clustering job. Empty array means no filters.'),
+    focus: zod.string().max(llmAnalyticsClusteringJobsCreateBodyFocusMax).optional(),
     enabled: zod.boolean().optional(),
 })
 
@@ -2839,6 +2842,8 @@ export const LlmAnalyticsClusteringJobsCreateBody = /* @__PURE__ */ zod.object({
  */
 export const llmAnalyticsClusteringJobsUpdateBodyNameMax = 100
 
+export const llmAnalyticsClusteringJobsUpdateBodyFocusMax = 2000
+
 export const LlmAnalyticsClusteringJobsUpdateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(llmAnalyticsClusteringJobsUpdateBodyNameMax),
     analysis_level: zod.enum(['trace', 'generation']).describe('\* `trace` - trace\n\* `generation` - generation'),
@@ -2846,6 +2851,7 @@ export const LlmAnalyticsClusteringJobsUpdateBody = /* @__PURE__ */ zod.object({
         .array(zod.record(zod.string(), zod.unknown()))
         .optional()
         .describe('PostHog property filters that scope this clustering job. Empty array means no filters.'),
+    focus: zod.string().max(llmAnalyticsClusteringJobsUpdateBodyFocusMax).optional(),
     enabled: zod.boolean().optional(),
 })
 
@@ -2853,6 +2859,8 @@ export const LlmAnalyticsClusteringJobsUpdateBody = /* @__PURE__ */ zod.object({
  * CRUD for clustering job configurations (max 10 per team).
  */
 export const llmAnalyticsClusteringJobsPartialUpdateBodyNameMax = 100
+
+export const llmAnalyticsClusteringJobsPartialUpdateBodyFocusMax = 2000
 
 export const LlmAnalyticsClusteringJobsPartialUpdateBody = /* @__PURE__ */ zod.object({
     name: zod.string().max(llmAnalyticsClusteringJobsPartialUpdateBodyNameMax).optional(),
@@ -2864,6 +2872,7 @@ export const LlmAnalyticsClusteringJobsPartialUpdateBody = /* @__PURE__ */ zod.o
         .array(zod.record(zod.string(), zod.unknown()))
         .optional()
         .describe('PostHog property filters that scope this clustering job. Empty array means no filters.'),
+    focus: zod.string().max(llmAnalyticsClusteringJobsPartialUpdateBodyFocusMax).optional(),
     enabled: zod.boolean().optional(),
 })
 

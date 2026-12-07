@@ -133,9 +133,9 @@ function Body({
         return (
             <SetupState
                 title="See what people ask your AI about"
-                description="Clusters group your traces by topic once a day. Set them up and your top topics show here."
+                description="Patterns groups similar traces daily. Set up a configuration to see your top topics here."
                 primaryAction={{
-                    label: 'Set up clusters',
+                    label: 'Set up Patterns',
                     to: setupHref,
                     // pinned: data-attrs feed autocapture; dashboards find the link by this value
                     'data-attr': 'home-topics-set-up',
@@ -154,8 +154,8 @@ function Body({
         return (
             <SetupState
                 title="No topics yet"
-                description="Clusters run once a day and need enough recent traces to find topics. Your topics show here once a run finds them."
-                secondaryAction={{ label: 'Go to clusters', to: setupHref, 'data-attr': 'home-topics-go-to-clusters' }}
+                description="Patterns runs daily and needs enough recent traces to find topics. Your topics show here once a run finds them."
+                secondaryAction={{ label: 'Go to Patterns', to: setupHref, 'data-attr': 'home-topics-go-to-clusters' }}
                 example={<ExampleTopics />}
             />
         )

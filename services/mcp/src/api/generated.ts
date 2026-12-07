@@ -31126,6 +31126,8 @@ export namespace Schemas {
       analysis_level: ClusteringAnalysisLevelEnum;
       /** PostHog property filters that scope this clustering job. Empty array means no filters. */
       event_filters?: ClusteringJobEventFiltersItem[];
+      /** @maxLength 2000 */
+      focus?: string;
       enabled?: boolean;
       readonly created_at: string;
       readonly updated_at: string;
@@ -96260,6 +96262,8 @@ export namespace Schemas {
       analysis_level?: ClusteringAnalysisLevelEnum;
       /** PostHog property filters that scope this clustering job. Empty array means no filters. */
       event_filters?: PatchedClusteringJobEventFiltersItem[];
+      /** @maxLength 2000 */
+      focus?: string;
       enabled?: boolean;
       readonly created_at?: string;
       readonly updated_at?: string;

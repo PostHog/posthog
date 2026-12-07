@@ -113,7 +113,7 @@ export function ClusterCard({
                                     <Tooltip
                                         title={`${Math.round(
                                             (metrics.passRate as number) * 100
-                                        )}% of evaluations in this cluster passed`}
+                                        )}% of evaluations in this pattern passed`}
                                     >
                                         <LemonTag
                                             type={
@@ -137,7 +137,7 @@ export function ClusterCard({
                                     </Tooltip>
                                 )}
                                 {isEvalLevel && metrics.dominantEvaluationName && (
-                                    <Tooltip title="Most common evaluator in this cluster">
+                                    <Tooltip title="Most common evaluator in this pattern">
                                         <LemonTag type="muted" size="small">
                                             Evaluator: {metrics.dominantEvaluationName}
                                         </LemonTag>
@@ -151,7 +151,7 @@ export function ClusterCard({
                                     </Tooltip>
                                 )}
                                 {isEvalLevel && (metrics.avgJudgeCost ?? null) !== null && (
-                                    <Tooltip title="Average cost of running the LLM-as-judge evaluator per eval in this cluster">
+                                    <Tooltip title="Average cost of running the LLM-as-judge evaluator per eval in this pattern">
                                         <LemonTag type="muted" size="small">
                                             Avg Judge Cost: {formatLLMCost(metrics.avgJudgeCost as number)}
                                         </LemonTag>
@@ -206,7 +206,7 @@ export function ClusterCard({
                                     </Tooltip>
                                 )}
                                 {!isEvalLevel && metrics.totalCost !== null && (
-                                    <Tooltip title={`Total cost across all ${itemLabel} in this cluster`}>
+                                    <Tooltip title={`Total cost across all ${itemLabel} in this pattern`}>
                                         <LemonTag type="muted" size="small">
                                             Total Cost: {formatLLMCost(metrics.totalCost)}
                                         </LemonTag>

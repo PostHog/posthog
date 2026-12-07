@@ -167,13 +167,13 @@ export const clusteringConfigLogic = kea<clusteringConfigLogicType>([
             })
         },
         saveEnabledSuccess: ({ config }) => {
-            lemonToast.success(config.enabled ? 'Clustering enabled' : 'Clustering disabled')
+            lemonToast.success(config.enabled ? 'Patterns enabled' : 'Patterns disabled')
             if (clusteringJobsLogic.isMounted()) {
                 clusteringJobsLogic.actions.loadJobs()
             }
         },
         saveEventFiltersSuccess: () => {
-            lemonToast.success('Clustering filters saved')
+            lemonToast.success('Pattern filters saved')
         },
     })),
 

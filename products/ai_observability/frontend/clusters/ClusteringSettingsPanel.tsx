@@ -18,8 +18,8 @@ export function ClusteringSettingsPanel(): JSX.Element {
         <LemonModal
             isOpen={isSettingsPanelOpen}
             onClose={closeSettingsPanel}
-            title="Clustering settings"
-            description="Configure event filters applied to both summarization and clustering pipelines."
+            title="Pattern settings"
+            description="Choose which traces and generations Patterns analyzes."
             footer={
                 <>
                     <div className="flex-1" />
@@ -46,8 +46,8 @@ export function ClusteringSettingsPanel(): JSX.Element {
                 <div>
                     <h4 className="font-semibold mb-3">Event filters</h4>
                     <div className="text-sm text-muted mb-3">
-                        Only include traces and generations matching these criteria in automated summarization and
-                        clustering. Leave empty to include all.
+                        Only include traces and generations that match these filters. Leave empty to include all sampled
+                        items.
                     </div>
                     <PropertyFilters
                         propertyFilters={localEventFilters}
@@ -65,7 +65,7 @@ export function ClusteringSettingsPanel(): JSX.Element {
                         allowRelativeDateOptions={false}
                     />
                     <LemonBanner type="info" className="mt-3">
-                        Saved filters will be applied on the next automated clustering and summarization run.
+                        Saved filters apply to the next scheduled run.
                     </LemonBanner>
                 </div>
             </div>

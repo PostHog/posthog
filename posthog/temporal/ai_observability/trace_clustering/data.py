@@ -28,6 +28,7 @@ from posthog.temporal.ai_observability.trace_clustering.models import (
 )
 from posthog.temporal.ai_observability.trace_summarization.constants import EMBEDDING_DOCUMENT_ID_JOB_DELIMITER
 
+from products.ai_observability.backend.facade.clustering_runtime import FOCUSED_SCOPE_PREFIX
 from products.ai_observability.backend.summarization.models import SummarizationMode
 
 logger = structlog.get_logger(__name__)
@@ -83,7 +84,8 @@ def fetch_item_embeddings_for_clustering(
                 AND document_type = {document_type}
                 AND length(embedding) > 0
                 AND (JSONExtractString(metadata, 'job_id') = {job_id} OR endsWith(rendering, {job_id_suffix}))
-                AND ({job_scope} = '' OR JSONExtractString(metadata, 'job_scope') = {job_scope})
+                AND (JSONExtractString(metadata, 'job_scope') = {job_scope}
+                     OR ({job_scope} = '' AND NOT startsWith(JSONExtractString(metadata, 'job_scope'), {focused_prefix})))
             ORDER BY rand()
             LIMIT {max_samples}
             """
@@ -100,6 +102,7 @@ def fetch_item_embeddings_for_clustering(
                     document_type = {document_type}
                     OR (document_type = {document_type_legacy} AND rendering = {rendering_legacy})
                 )
+                AND NOT startsWith(JSONExtractString(metadata, 'job_scope'), {focused_prefix})
                 AND length(embedding) > 0
             ORDER BY rand()
             LIMIT {max_samples}
@@ -110,6 +113,7 @@ def fetch_item_embeddings_for_clustering(
         "start_dt": ast.Constant(value=window_start),
         "end_dt": ast.Constant(value=window_end),
         "product": ast.Constant(value=constants.LLMA_TRACE_PRODUCT),
+        "focused_prefix": ast.Constant(value=FOCUSED_SCOPE_PREFIX),
         "document_type": ast.Constant(value=document_type),
         "max_samples": ast.Constant(value=max_samples),
     }
@@ -205,6 +209,7 @@ def fetch_item_summaries(
     window_start: datetime,
     window_end: datetime,
     analysis_level: AnalysisLevel = "trace",
+    job_scope: str = "",
 ) -> ItemSummaries:
     """Fetch item summaries from $ai_trace_summary or $ai_generation_summary events using HogQL.
 
@@ -250,6 +255,7 @@ def fetch_item_summaries(
             AND timestamp >= {start_dt}
             AND timestamp < {end_dt}
             AND {id_prop} IN {item_ids}
+            AND coalesce(properties.$ai_pattern_focus_scope, '') = {focus_scope}
         LIMIT {max_rows}
         """
     )
@@ -267,6 +273,7 @@ def fetch_item_summaries(
                 "start_dt": ast.Constant(value=window_start),
                 "end_dt": ast.Constant(value=window_end),
                 "item_ids": item_ids_tuple,
+                "focus_scope": ast.Constant(value=job_scope if job_scope.startswith(FOCUSED_SCOPE_PREFIX) else ""),
                 "max_rows": ast.Constant(value=max_rows),
             },
             team=team,

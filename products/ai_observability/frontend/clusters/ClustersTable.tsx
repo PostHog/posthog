@@ -34,7 +34,7 @@ export function ClustersTable(): JSX.Element {
                 })}
                 columns={[
                     {
-                        title: 'Cluster',
+                        title: 'Pattern',
                         key: 'cluster',
                         render: (_, cluster) => (
                             <div className="flex gap-2 items-start min-w-48 py-1">

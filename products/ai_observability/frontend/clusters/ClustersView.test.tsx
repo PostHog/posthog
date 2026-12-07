@@ -50,22 +50,22 @@ describe('ClustersView', () => {
             expect(screen.getByText('Traces')).toBeVisible()
             expect(screen.getByText('Generations')).toBeVisible()
             expect(screen.queryByText('Evaluations')).not.toBeInTheDocument()
-            const toggle = await screen.findByLabelText('Clustering enabled')
+            const toggle = await screen.findByLabelText('Patterns enabled')
             expect(toggle).toBeEnabled()
             fireEvent.click(toggle)
             await waitFor(() => expect(config.enabled).toBe(false))
             expect(
-                await screen.findByText('Clustering is off. Enable it to include this project in scheduled runs.')
+                await screen.findByText('Patterns is off. Enable it to include this project in scheduled runs.')
             ).toBeVisible()
-            const disabledToggle = screen.getByLabelText('Clustering disabled')
+            const disabledToggle = screen.getByLabelText('Patterns disabled')
             expect(disabledToggle).not.toBeChecked()
             expect(
-                screen.getByText('No clustering runs yet. Enable clustering to start finding patterns in your data.')
+                screen.getByText('No pattern runs yet. Enable Patterns to start finding patterns in your data.')
             ).toBeVisible()
             expect(screen.queryByText(/after the first automatic run/)).not.toBeInTheDocument()
             fireEvent.click(disabledToggle)
             await waitFor(() => expect(config.enabled).toBe(true))
-            expect(await screen.findByLabelText('Clustering enabled')).toBeChecked()
+            expect(await screen.findByLabelText('Patterns enabled')).toBeChecked()
         } finally {
             cleanup()
             logic.unmount()
@@ -80,8 +80,10 @@ describe('cluster setup and jobs', () => {
     const jobId = '019cb7f3-a126-7809-bffc-7f13bffe1325'
     let query: jest.SpyInstance
     let config: { enabled: boolean; event_filters: []; created_at: string; updated_at: string }
+    let createdConfiguration: unknown
 
     beforeEach(async () => {
+        createdConfiguration = undefined
         config = { enabled: false, event_filters: [], created_at: '', updated_at: '' }
         useMocks({
             get: {
@@ -99,6 +101,10 @@ describe('cluster setup and jobs', () => {
                 },
             },
             post: {
+                '/api/projects/:teamId/llm_analytics/clustering_jobs/': async ({ request }) => {
+                    createdConfiguration = await request.json()
+                    return { id: jobId }
+                },
                 '/api/projects/:teamId/llm_analytics/clustering_config/set_enabled/': async ({ request }) => {
                     config.enabled = ((await request.json()) as { enabled: boolean }).enabled
                     return config
@@ -153,14 +159,38 @@ describe('cluster setup and jobs', () => {
                     </ProductEmptyStateGate>
                 )
             )
-            fireEvent.click(await screen.findByText(page === 'waiting screen' ? 'Manage jobs' : 'Jobs (1)'))
+            fireEvent.click(
+                await screen.findByText(page === 'waiting screen' ? 'Manage configurations' : 'Configurations (1)')
+            )
             expect(await screen.findByText('All traces')).toBeVisible()
-            fireEvent.click(screen.getByText('Add job'))
-            expect(await screen.findByText('Create')).toBeVisible()
+            fireEvent.click(screen.getByText('New configuration'))
+            const choice = page === 'cluster list' ? 'Intent' : 'Start from scratch'
+            fireEvent.click(await screen.findByText(choice))
+            expect(await screen.findByText('Create configuration')).toBeVisible()
             const editor = within(screen.getByRole('dialog'))
             expect(editor.getByText('Traces')).toBeVisible()
-            expect(editor.getByText('Generations')).toBeVisible()
+            const focus = editor.getByLabelText('What should Patterns look for in each trace?')
+            expect(editor.getByLabelText('Name')).toHaveValue(page === 'cluster list' ? 'Intent' : '')
+            expect((focus as HTMLTextAreaElement).value).toEqual(
+                page === 'cluster list' ? expect.stringContaining('task the user') : ''
+            )
+            fireEvent.change(focus, { target: { value: 'Identify timeouts.' } })
+            fireEvent.click(editor.getByText('Generations'))
+            expect(editor.getByLabelText('What should Patterns look for in each generation?')).toHaveValue(
+                'Identify timeouts.'
+            )
             expect(editor.queryByText('Evaluations')).not.toBeInTheDocument()
+            fireEvent.change(editor.getByLabelText('Name'), { target: { value: 'Timeouts' } })
+            fireEvent.click(editor.getByText('Create configuration'))
+            await waitFor(() =>
+                expect(createdConfiguration).toEqual({
+                    name: 'Timeouts',
+                    focus: 'Identify timeouts.',
+                    analysis_level: 'generation',
+                    event_filters: [],
+                    enabled: true,
+                })
+            )
         }
     )
 
@@ -258,19 +288,19 @@ describe('cluster setup and jobs', () => {
                 <div>Previous clusters</div>
             </ProductEmptyStateGate>
         )
-        expect(await screen.findByText('Enable clustering')).toBeVisible()
-        expect(screen.queryByText(/Jobs/)).not.toBeInTheDocument()
-        fireEvent.click(await screen.findByText('Enable clustering'))
+        expect(await screen.findByText('Enable Patterns')).toBeVisible()
+        expect(screen.queryByText(/Configurations/)).not.toBeInTheDocument()
+        fireEvent.click(await screen.findByText('Enable Patterns'))
         await waitFor(() => expect(config.enabled).toBe(true))
-        expect(await screen.findByText('No clusters yet')).toBeVisible()
+        expect(await screen.findByText('No patterns yet')).toBeVisible()
         expect(screen.queryByText('Find the patterns in how people use your AI')).not.toBeInTheDocument()
         expect(screen.queryByText('Clusters, once your traces are grouped')).not.toBeInTheDocument()
-        expect(screen.queryByText('Enable clustering')).not.toBeInTheDocument()
-        expect(await screen.findByText('Manage jobs')).toBeVisible()
-        fireEvent.click(screen.getByLabelText('Clustering enabled'))
-        expect(await screen.findByText('Enable clustering')).toBeVisible()
-        expect(screen.queryByText(/Jobs/)).not.toBeInTheDocument()
-        expect(screen.queryByText('No clusters yet')).not.toBeInTheDocument()
+        expect(screen.queryByText('Enable Patterns')).not.toBeInTheDocument()
+        expect(await screen.findByText('Manage configurations')).toBeVisible()
+        fireEvent.click(screen.getByLabelText('Patterns enabled'))
+        expect(await screen.findByText('Enable Patterns')).toBeVisible()
+        expect(screen.queryByText(/Configurations/)).not.toBeInTheDocument()
+        expect(screen.queryByText('No patterns yet')).not.toBeInTheDocument()
     })
 
     it.each([false, true])('shows previous clusters when enabled=%s', async (enabled) => {
@@ -282,7 +312,7 @@ describe('cluster setup and jobs', () => {
             </ProductEmptyStateGate>
         )
         expect(await screen.findByText('Previous clusters')).toBeVisible()
-        expect(screen.queryByText('Enable clustering')).not.toBeInTheDocument()
+        expect(screen.queryByText('Enable Patterns')).not.toBeInTheDocument()
         expect(screen.queryByText('Waiting for your first clusters')).not.toBeInTheDocument()
     })
 })

@@ -106,6 +106,7 @@ def emit_cluster_events(
         team=team,
         item_ids=item_ids,
         batch_run_ids=batch_run_ids or {},
+        job_scope=clustering_params.focus_scope if clustering_params else "",
         window_start=window_start_dt,
         window_end=window_end_dt,
         analysis_level=analysis_level,
@@ -233,7 +234,7 @@ def _build_cluster_data(
             title = cluster_labels[cluster_id].title
             description = cluster_labels[cluster_id].description
         else:
-            title = f"Cluster {cluster_id}"
+            title = f"Pattern {cluster_id}"
             description = ""
 
         clusters.append(

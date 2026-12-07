@@ -69,7 +69,7 @@ describe('TopTopicsSection', () => {
 
         expect(container.textContent).toContain('See what people ask your AI about')
         const setUp = container.querySelector('[data-attr="home-topics-set-up"]')
-        expect(setUp?.textContent).toBe('Set up clusters')
+        expect(setUp?.textContent).toBe('Set up Patterns')
         expect(setUp?.getAttribute('href')).toMatch(/\/ai-observability\/clusters$/)
         expect(container.querySelector('[data-attr="home-topics-learn-more"]')?.getAttribute('href')).toBe(
             'https://posthog.com/docs/ai-observability/clusters'
@@ -82,7 +82,7 @@ describe('TopTopicsSection', () => {
         const { container } = renderSection({ latest: LATEST_CLUSTER_RUN_NONE })
 
         expect(container.textContent).toContain('No topics yet')
-        expect(container.textContent).toContain('Clusters run once a day and need enough recent traces to find topics.')
+        expect(container.textContent).toContain('Patterns runs daily and needs enough recent traces to find topics.')
         expect(container.querySelector('[data-attr="home-topics-go-to-clusters"]')?.getAttribute('href')).toMatch(
             /\/ai-observability\/clusters$/
         )

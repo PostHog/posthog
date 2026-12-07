@@ -37,7 +37,7 @@ export function ClusterDetailMetrics(): JSX.Element {
             tooltip:
                 clusteringLevel === 'evaluation'
                     ? 'Average cost of the linked generations.'
-                    : 'Average cost across this cluster.',
+                    : 'Average cost across this pattern.',
         },
         {
             label: 'Avg. latency',
@@ -45,7 +45,7 @@ export function ClusterDetailMetrics(): JSX.Element {
             tooltip:
                 clusteringLevel === 'evaluation'
                     ? 'Average latency of the linked generations.'
-                    : 'Average latency across this cluster.',
+                    : 'Average latency across this pattern.',
         },
         {
             label: clusteringLevel === 'evaluation' ? 'Pass rate' : 'Errors',
@@ -59,8 +59,8 @@ export function ClusterDetailMetrics(): JSX.Element {
                       : '—',
             tooltip:
                 clusteringLevel === 'evaluation'
-                    ? 'Share of evaluations that passed across this cluster.'
-                    : 'Share of items with errors across this cluster.',
+                    ? 'Share of evaluations that passed across this pattern.'
+                    : 'Share of items with errors across this pattern.',
         },
     ]
 

@@ -25,8 +25,8 @@ export function ClusteringEnabledSwitch(): JSX.Element {
                 disabledReason={
                     !config.enabled && !dataProcessingAccepted ? dataProcessingApprovalDisabledReason : undefined
                 }
-                label={config.enabled ? 'Clustering enabled' : 'Clustering disabled'}
-                tooltip="Clustering runs automatically. Turning this off stops future runs and keeps existing results."
+                label={config.enabled ? 'Patterns enabled' : 'Patterns disabled'}
+                tooltip="Patterns runs daily. Turning this off stops future runs and keeps existing results."
                 data-attr="clusters-enabled-switch"
             />
         </AccessControlAction>

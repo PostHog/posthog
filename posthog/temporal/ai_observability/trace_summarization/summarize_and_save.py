@@ -44,6 +44,7 @@ class SaveSummaryEventContext:
     job_name: str
     team: Team
     team_id: int
+    focus_scope: str = ""
 
 
 def _save_trace_summary_event(
@@ -60,6 +61,7 @@ def _save_trace_summary_event(
         "$ai_clustering_job_id": ctx.job_id,
         "$ai_clustering_job_name": ctx.job_name,
         "$ai_summary_mode": ctx.mode,
+        **({"$ai_pattern_focus_scope": ctx.focus_scope} if ctx.focus_scope else {}),
         "$ai_summary_title": sr.title,
         "$ai_summary_flow_diagram": sr.flow_diagram,
         "$ai_summary_bullets": summary_bullets_json,
@@ -93,6 +95,7 @@ def _save_generation_summary_event(
         "$ai_clustering_job_id": ctx.job_id,
         "$ai_clustering_job_name": ctx.job_name,
         "$ai_summary_mode": ctx.mode,
+        **({"$ai_pattern_focus_scope": ctx.focus_scope} if ctx.focus_scope else {}),
         "$ai_summary_title": sr.title,
         "$ai_summary_flow_diagram": sr.flow_diagram,
         "$ai_summary_bullets": summary_bullets_json,
@@ -220,6 +223,7 @@ async def summarize_and_save_activity(input: SummarizeAndSaveInput) -> Summariza
             text_repr=text_repr,
             team_id=input.team_id,
             mode=mode_enum,
+            focus=input.focus,
             model=model_enum,
             user_id=f"temporal-workflow-team-{input.team_id}",
             # The batch pipeline can wait for its summaries, so it takes the cheaper flex tier.
@@ -249,6 +253,7 @@ async def summarize_and_save_activity(input: SummarizeAndSaveInput) -> Summariza
             batch_run_id=input.batch_run_id,
             job_id=input.job_id,
             job_name=input.job_name,
+            focus_scope=job_scope if input.focus else "",
             team=team,
             team_id=input.team_id,
         )

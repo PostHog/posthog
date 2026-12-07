@@ -144,9 +144,11 @@ The coordinator runs hourly via Temporal schedule (configured in `schedule.py`).
 
 Clustering is opt-in. Enabling it saves the project setting and adds missing default jobs within the project's 10-job limit. Preparation and clustering use the existing schedules; enabling or editing a job does not start an immediate run or backfill historical traces.
 
-Scheduled preparation samples recent windows. Clustering requires at least 10 prepared items within its lookback: 7 days for traces and generations, or 3 days for evaluations. Generation sampling takes the last generation from each trace. Evaluation sampling excludes numeric and categorical results. Ten items permit clustering but do not guarantee groups; HDBSCAN can classify all items as outliers.
+Patterns samples traces and generations from recent windows. Generation sampling takes the last matching generation from each trace in the window. The daily run needs at least 10 prepared items from the last 7 days. HDBSCAN can classify all items as outliers.
 
-Workers check project opt-in, AI data processing consent, and the job's current enabled state and scope before paid work and result emission. Disabling a job or changing its scope prevents subsequent processing; an already-issued provider request cannot be undone. Embedding metadata and document IDs include a hash of the job's analysis level and filters so jobs do not consume data prepared for an obsolete scope. Existing unversioned embeddings are excluded from scoped runs.
+Configurations can start from scratch or from an editable Intent, Outcome, Issues, or Capability gaps template. A focus guides the per-item summary that gets embedded and the final pattern labels. Leaving the focus empty uses the standard summary. Embedding metadata and document IDs identify the configuration scope by analysis level, filters, and effective focus. Editing the focus applies to newly sampled items. Each run stores the focus it used.
+
+Workers check project opt-in, AI data processing consent, and the job's current enabled state and scope before paid work and result emission.
 
 ### Team Discovery
 

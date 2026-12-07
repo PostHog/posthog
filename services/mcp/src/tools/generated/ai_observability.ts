@@ -119,6 +119,9 @@ const llmaClusteringJobCreate = (): ToolBase<
         if (params.event_filters !== undefined) {
             body['event_filters'] = params.event_filters
         }
+        if (params.focus !== undefined) {
+            body['focus'] = params.focus
+        }
         if (params.enabled !== undefined) {
             body['enabled'] = params.enabled
         }
@@ -217,6 +220,9 @@ const llmaClusteringJobUpdate = (): ToolBase<
         }
         if (params.event_filters !== undefined) {
             body['event_filters'] = params.event_filters
+        }
+        if (params.focus !== undefined) {
+            body['focus'] = params.focus
         }
         if (params.enabled !== undefined) {
             body['enabled'] = params.enabled

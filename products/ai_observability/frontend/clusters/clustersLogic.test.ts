@@ -342,7 +342,7 @@ describe('clustersLogic', () => {
                 expect(logic.values.breadcrumbs).toEqual([
                     {
                         key: 'AIObservabilityClusters',
-                        name: 'Clusters',
+                        name: 'Patterns',
                         path: '/ai-observability/clusters',
                         iconType: 'llm_clusters',
                     },

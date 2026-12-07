@@ -36,6 +36,8 @@ def generate_cluster_labels(
     session_id: str = "",
     clustering_run_id: str = "",
     clustering_job_id: str = "",
+    focus: str = "",
+    job_scope: str = "",
 ) -> dict[int, ClusterLabel]:
     """Generate titles and descriptions for all clusters using the labeling agent.
 
@@ -76,6 +78,7 @@ def generate_cluster_labels(
         team=team,
         item_ids=item_ids,
         batch_run_ids=batch_run_ids or {},
+        job_scope=job_scope,
         window_start=window_start,
         window_end=window_end,
         analysis_level=analysis_level,
@@ -90,6 +93,7 @@ def generate_cluster_labels(
         session_id=session_id,
         clustering_run_id=clustering_run_id,
         clustering_job_id=clustering_job_id,
+        focus=focus,
         analysis_level=analysis_level,
     )
 

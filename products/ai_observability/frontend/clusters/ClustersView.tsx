@@ -52,7 +52,7 @@ export function ClustersView(): JSX.Element {
         <div className="space-y-4 @container">
             {!configLoading && !config.enabled && (
                 <LemonBanner type="info">
-                    Clustering is off. Enable it to include this project in scheduled runs.
+                    Patterns is off. Enable it to include this project in scheduled runs.
                 </LemonBanner>
             )}
             <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -75,12 +75,14 @@ export function ClustersView(): JSX.Element {
                             const jobId = run.jobId || getJobIdFromRunId(run.runId)
                             const job = jobs.find((job) => job.id === jobId)
                             const jobName =
-                                job?.name || run.jobName || (jobId ? `Job ${jobId.slice(0, 8)}` : 'Unassigned run')
+                                job?.name ||
+                                run.jobName ||
+                                (jobId ? `Configuration ${jobId.slice(0, 8)}` : 'Unassigned run')
                             return { value: run.runId, label: `${jobName} · ${run.label}` }
                         })}
                         placeholder={clusteringRunsLoading ? 'Loading runs…' : 'Select a run'}
                         loading={clusteringRunsLoading}
-                        disabledReason={!clusteringRuns.length ? 'No clustering runs yet' : undefined}
+                        disabledReason={!clusteringRuns.length ? 'No pattern runs yet' : undefined}
                         data-attr="clusters-run-select"
                     />
                     {isLoading && <Spinner className="text-base" captureTime />}
@@ -106,6 +108,11 @@ export function ClustersView(): JSX.Element {
                     {dayjs(currentRun.windowStart).format('MMM D')}–{dayjs(currentRun.windowEnd).format('MMM D, YYYY')}
                 </div>
             )}
+            {currentRun?.clusteringParams?.focus && (
+                <div className="text-sm break-words whitespace-pre-wrap">
+                    <strong>Focus</strong> {currentRun.clusteringParams.focus}
+                </div>
+            )}
             {clusteringLevel !== 'evaluation' && (
                 <div className="flex gap-x-4 gap-y-2 items-center flex-wrap">
                     <PropertyFilters
@@ -121,7 +128,7 @@ export function ClustersView(): JSX.Element {
                         onChange={setPropertyFilters}
                         pageKey={`llm-analytics-clusters-${effectiveRunId || 'none'}`}
                     />
-                    <Tooltip title="Filter the items shown in this run by their properties. This does not change how clusters are created or affect future runs.">
+                    <Tooltip title="Filter the items shown in this run by their properties. This does not change how patterns are found or affect future runs.">
                         <IconQuestion className="text-muted" />
                     </Tooltip>
                     <div className="flex-1" />
@@ -150,7 +157,7 @@ export function ClustersView(): JSX.Element {
                             <div className="flex justify-between items-center gap-2 text-xs text-muted mt-3">
                                 <span>Drag to zoom · Double-click to reset</span>
                                 <Tooltip
-                                    title="Each dot is an item. Similar items sit near each other. Hover a cluster row to highlight its dots, or click a dot to open its conversation."
+                                    title="Each dot is an item. Similar items sit near each other. Hover a pattern row to highlight its dots, or click a dot to open its conversation."
                                     docLink="https://posthog.com/docs/ai-observability/clusters"
                                 >
                                     <span
@@ -167,12 +174,12 @@ export function ClustersView(): JSX.Element {
             ) : (
                 <div className="border rounded p-12 text-center text-muted">
                     {isLoading
-                        ? 'Loading clusters…'
+                        ? 'Loading patterns…'
                         : currentRun
-                          ? 'No clusters match the current filters.'
+                          ? 'No patterns match the current filters.'
                           : config.enabled
-                            ? 'No clustering runs yet. Scheduled analysis needs at least 10 eligible items. Check your jobs and their filters to see what’s included.'
-                            : 'No clustering runs yet. Enable clustering to start finding patterns in your data.'}
+                            ? 'No pattern runs yet. Scheduled analysis needs at least 10 eligible items. Check your configurations and their filters to see what’s included.'
+                            : 'No pattern runs yet. Enable Patterns to start finding patterns in your data.'}
                 </div>
             )}
             <TraceDrawerHost listId="clusters" />
