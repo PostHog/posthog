@@ -9,7 +9,9 @@ import { PersonEventProcessor } from '~/ingestion/common/persons/person-event-pr
 import type { MergeFoldDecision } from '~/ingestion/common/persons/person-merge-fold'
 import { PersonMergeService } from '~/ingestion/common/persons/person-merge-service'
 import { PersonPropertyService } from '~/ingestion/common/persons/person-property-service'
+import { PERSON_PROPERTY_MAX_NESTING, dropOverNestedPersonProperties } from '~/ingestion/common/persons/person-update'
 import { PersonsStoreForBatch } from '~/ingestion/common/persons/persons-store-for-batch'
+import { PipelineWarning } from '~/ingestion/framework/pipeline.interface'
 import { PipelineResult, drop, isOkResult, ok } from '~/ingestion/framework/results'
 import { ProcessingStep } from '~/ingestion/framework/steps'
 import { PluginEvent } from '~/plugin-scaffold'
@@ -50,8 +52,27 @@ export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
 
         const shouldUpdateLastSeenAt = team.extra_settings?.person_last_seen_at_enabled === true
 
+        // The trimmed copy feeds person processing only, so the emitted event keeps every property.
+        const { event: personEvent, droppedKeys } = dropOverNestedPersonProperties(normalizedEvent)
+        const nestingWarnings: PipelineWarning[] =
+            droppedKeys.length === 0
+                ? []
+                : [
+                      {
+                          type: 'person_properties_depth_violation',
+                          details: {
+                              distinctId: normalizedEvent.distinct_id,
+                              eventUuid: normalizedEvent.uuid,
+                              propertyKeys: droppedKeys,
+                              message: overNestedMessage(droppedKeys),
+                          },
+                          pipelineStep: 'person-store',
+                          key: String(normalizedEvent.distinct_id),
+                      },
+                  ]
+
         const context = new PersonContext(
-            normalizedEvent,
+            personEvent,
             team,
             String(normalizedEvent.distinct_id),
             timestamp,
@@ -109,6 +130,14 @@ export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
             person.force_upgrade = true
         }
 
-        return ok({ ...input, person }, result.sideEffects)
+        return ok({ ...input, person }, result.sideEffects, nestingWarnings)
     }
+}
+
+function overNestedMessage(keys: string[]): string {
+    return (
+        `These person properties were not saved because they are nested more than ${PERSON_PROPERTY_MAX_NESTING} ` +
+        `levels deep: ${keys.join(', ')}. The event's other properties were processed. ` +
+        'Pass a plain value where the property is set.'
+    )
 }

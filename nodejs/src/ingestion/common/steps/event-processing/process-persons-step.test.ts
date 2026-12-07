@@ -166,4 +166,33 @@ describe('createProcessPersonsStep with the personhog store', () => {
 
         expect(result).toMatchObject({ type: PipelineResultType.DLQ, reason: 'Processing error - non-retriable' })
     })
+
+    it('drops a $set value nested past the leader limit and writes the other keys', async () => {
+        repository.fetchPersonById.mockResolvedValue(person)
+        repository.updatePersonProperties.mockResolvedValue({ person, updated: true })
+        let deep: unknown = 'leaf'
+        for (let i = 0; i < 10_000; i++) {
+            deep = [deep]
+        }
+
+        const first = await settle(
+            runStep({ event: '$set', properties: { $set: { plan: 'pro', deep } } }, { prefetch: true })
+        )
+        const second = await settle(runStep({ event: '$set', properties: { $set: { seats: 3 } } }, { prefetch: false }))
+        await settle(store.flush())
+
+        expect(first).toMatchObject({
+            type: PipelineResultType.OK,
+            warnings: [
+                {
+                    type: 'person_properties_depth_violation',
+                    details: { distinctId: DISTINCT_ID, eventUuid: 'event-uuid', propertyKeys: ['deep'] },
+                    key: DISTINCT_ID,
+                },
+            ],
+        })
+        expect(second).toMatchObject({ type: PipelineResultType.OK, warnings: [] })
+        const written = repository.updatePersonProperties.mock.calls.map(([update]) => update.setProperties)
+        expect(written).toEqual([{ plan: 'pro', seats: 3 }])
+    })
 })

@@ -3,7 +3,14 @@ import { DateTime } from 'luxon'
 import { PluginEvent, Properties } from '~/plugin-scaffold'
 import { InternalPerson } from '~/types'
 
-import { EventOps, extractEventOps, foldOps, projectEventOps } from './person-update'
+import {
+    EventOps,
+    PERSON_PROPERTY_MAX_NESTING,
+    dropOverNestedPersonProperties,
+    extractEventOps,
+    foldOps,
+    projectEventOps,
+} from './person-update'
 
 const pluginEvent = (event: string, properties: Properties): PluginEvent => ({ event, properties }) as PluginEvent
 
@@ -11,6 +18,35 @@ const personWith = (properties: Properties, overrides: Partial<InternalPerson> =
     ({ properties, is_identified: false, last_seen_at: null, ...overrides }) as InternalPerson
 
 describe('person-update', () => {
+    describe('dropOverNestedPersonProperties', () => {
+        const nested = (levels: number): unknown => {
+            let value: unknown = 'leaf'
+            for (let i = 0; i < levels; i++) {
+                value = i % 2 === 0 ? [value] : { k: value }
+            }
+            return value
+        }
+
+        it.each([
+            ['keeps a value at the leader limit', PERSON_PROPERTY_MAX_NESTING, []],
+            ['drops a value one level past the leader limit', PERSON_PROPERTY_MAX_NESTING + 1, ['deep']],
+        ])('%s, in $set and $set_once', (_label, levels, dropped) => {
+            const event = pluginEvent('pageview', {
+                $set: { plan: 'pro', deep: nested(levels) },
+                $set_once: { first: 'a', deep: nested(levels) },
+            })
+
+            const result = dropOverNestedPersonProperties(event)
+
+            expect(result.droppedKeys).toEqual([...dropped, ...dropped])
+            expect(Object.keys(result.event.properties!.$set)).toEqual(dropped.length ? ['plan'] : ['plan', 'deep'])
+            expect(Object.keys(result.event.properties!.$set_once)).toEqual(
+                dropped.length ? ['first'] : ['first', 'deep']
+            )
+            expect(event.properties!.$set.deep).toBeDefined()
+        })
+    })
+
     describe('extractEventOps', () => {
         it('drops a $set_once for a key the same event sets', () => {
             const ops = extractEventOps(

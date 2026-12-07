@@ -1,6 +1,7 @@
 import { DateTime } from 'luxon'
 
 import { cloneObject } from '~/common/utils/utils'
+import { nestsDeeperThan } from '~/ingestion/common/utils/json-depth'
 import { PluginEvent, Properties } from '~/plugin-scaffold'
 import { InternalPerson } from '~/types'
 
@@ -73,6 +74,39 @@ export function extractEventOps(event: PluginEvent, updateAllProperties: boolean
         shouldForceUpdate: PERSON_EVENTS.has(event.event) || updateAllProperties,
         eventName: event.event,
     }
+}
+
+// serde_json in the leader refuses the 128th nested container, and the properties object is the first.
+export const PERSON_PROPERTY_MAX_NESTING = 126
+
+export interface NestingLimitedEvent {
+    event: PluginEvent
+    droppedKeys: string[]
+}
+
+/** A leader refusal discards the person's other queued updates along with the over-nested value. */
+export function dropOverNestedPersonProperties(event: PluginEvent): NestingLimitedEvent {
+    const droppedKeys: string[] = []
+    let properties = event.properties
+    for (const field of ['$set', '$set_once'] as const) {
+        const values: unknown = properties?.[field]
+        if (values === null || typeof values !== 'object' || Array.isArray(values)) {
+            continue
+        }
+        const overNested = Object.keys(values).filter((key) =>
+            nestsDeeperThan((values as Properties)[key], PERSON_PROPERTY_MAX_NESTING)
+        )
+        if (overNested.length === 0) {
+            continue
+        }
+        const kept: Properties = { ...values }
+        for (const key of overNested) {
+            delete kept[key]
+        }
+        properties = { ...properties, [field]: kept }
+        droppedKeys.push(...overNested)
+    }
+    return { event: properties === event.properties ? event : { ...event, properties }, droppedKeys }
 }
 
 /**
