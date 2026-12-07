@@ -2285,18 +2285,18 @@ Note: Read the reference index in llms.txt and each candidate .md page for the r
 
 ## Bluesky — gaps
 
-Today (6): `Followers`, `Follows`, `Likes`, `Posts`, `Profile`, `Quotes`
+Today (10): `Followers`, `Follows`, `ListMembers`, `Likes`, `Lists`, `Posts`, `Profile`, `Quotes`, `Replies`, `Reposts`
 
 Diffed against: <https://github.com/bluesky-social/atproto/tree/main/lexicons/app/bsky>
 
 - [x] `getLikes (GET /xrpc/app.bsky.feed.getLikes)` — identify people who like synced posts for audience attribution and engagement analysis (high). Added as `Likes` (fan-out over `Posts`).
 - [ ] `searchPosts (GET /xrpc/app.bsky.feed.searchPosts)` — find brand mentions and relevant conversations beyond the selected account posts (high); skipped, the public AppView this source uses answers it with 403 without an authenticated session, and it needs a search query the source has no field for
-- [ ] `getRepostedBy (GET /xrpc/app.bsky.feed.getRepostedBy)` — identify accounts that amplify posts and connect reposts to audience growth (medium)
-- [ ] `getPostThread (GET /xrpc/app.bsky.feed.getPostThread)` — analyze replies and conversation structure around synced posts (medium)
+- [x] `getRepostedBy (GET /xrpc/app.bsky.feed.getRepostedBy)` — identify accounts that amplify posts and connect reposts to audience growth (medium). Added as `Reposts` (fan-out over `Posts`).
+- [x] `getPostThread (GET /xrpc/app.bsky.feed.getPostThread)` — analyze replies and conversation structure around synced posts (medium). Added as `Replies` (fan-out over `Posts`, one row per reply in the tree).
 - [x] `getQuotes (GET /xrpc/app.bsky.feed.getQuotes)` — analyze quoted posts and commentary that aggregate quote counts cannot explain (medium). Added as `Quotes` (fan-out over `Posts`).
 - [ ] `listNotifications (GET /xrpc/app.bsky.notification.listNotifications)` — track engagement notifications with timestamps, including mentions, likes, reposts, and follows (medium); skipped, it returns the authenticated account's own notifications and needs an account session, while this source only takes a public handle
-- [ ] `getLists (GET /xrpc/app.bsky.graph.getLists)` — analyze named audience lists created by the selected account (medium)
-- [ ] `getList (GET /xrpc/app.bsky.graph.getList)` — analyze list membership and connections between curated audiences (medium)
+- [x] `getLists (GET /xrpc/app.bsky.graph.getLists)` — analyze named audience lists created by the selected account (medium). Added as `Lists`.
+- [x] `getList (GET /xrpc/app.bsky.graph.getList)` — analyze list membership and connections between curated audiences (medium). Added as `ListMembers` (fan-out over `Lists`).
 
 Note: Official AT Protocol lexicons were downloaded and parsed, including query inputs and authentication requirements. The source uses public queries and imports Posts with posts_no_replies. Likes, reposts, quotes, and threads need calls for each post; list members need calls for each list. Notifications require authenticated access; preferences, moderation settings, and experimental queries are excluded.
 
@@ -5703,7 +5703,7 @@ Re-audited 2026-11-19 against <https://www.fillout.com/llms.txt>: no new gaps wo
 
 ## Finage — **thin**
 
-Today (16): `aggregates`, `balance_sheet_statements`, `cash_flow_statement`, `crypto_aggregates`, `crypto_last_trade`, `dividend_calendar`, `forex_aggregates`, `forex_last_quote`, `historical_dividends`, `historical_stock_splits`, `income_statement`, `last_quote`, `last_trade`, `stock_details`, `stock_split_calendar`, `symbol_list`
+Today (23): `aggregates`, `balance_sheet_statements`, `cash_flow_statement`, `crypto_aggregates`, `crypto_last_trade`, `crypto_snapshot`, `dividend_calendar`, `earnings_calendar`, `financial_ratios`, `forex_aggregates`, `forex_last_quote`, `forex_snapshot`, `historical_dividends`, `historical_stock_splits`, `income_statement`, `ipo_calendar`, `last_quote`, `last_trade`, `previous_close`, `stock_details`, `stock_snapshot`, `stock_split_calendar`, `symbol_list`
 
 Diffed against: <https://finage.co.uk/docs/api>
 
@@ -5714,10 +5714,10 @@ Diffed against: <https://finage.co.uk/docs/api>
 - [x] `/fnd/cash-flow-statement/{symbol}` — completes the three-statement set (high)
 - [x] `/fnd/historical-dividends/{symbol} and /fnd/dividend-calendar` — dividend events needed for total-return calculations on the aggregates already synced (high)
 - [x] `/fnd/historical-stock-splits/{symbol} and /fnd/stock-split-calendar` — split events are required to make historical aggregates comparable across time (high)
-- [ ] `/fnd/financial-ratios/{symbol}` — precomputed valuation and profitability ratios (medium)
-- [ ] `/agg/stock/prev-close/{symbol}` — previous close reference price for daily change calculations (medium)
-- [ ] `/snapshot/stock (also /snapshot/forex, /snapshot/crypto)` — whole-market snapshot in one call rather than per-symbol quote fetches (medium)
-- [ ] `/fnd/earning-calendar and /fnd/ipo-calendar` — scheduled corporate events to join against price moves (medium)
+- [x] `/fnd/financial-ratios/{symbol}` — precomputed valuation and profitability ratios (medium). Added as `financial_ratios`, one row per symbol and fiscal period. The docs list no `period` or `limit` param, so the endpoint is called with its defaults.
+- [x] `/agg/stock/prev-close/{symbol}` — previous close reference price for daily change calculations (medium). Added as `previous_close`, the previous trading day's bar per configured stock symbol.
+- [x] `/snapshot/stock (also /snapshot/forex, /snapshot/crypto)` — whole-market snapshot in one call rather than per-symbol quote fetches (medium). Added as `stock_snapshot`, `forex_snapshot` and `crypto_snapshot`, off by default, with one quote row and one trade row per symbol.
+- [x] `/fnd/earning-calendar and /fnd/ipo-calendar` — scheduled corporate events to join against price moves (medium). Added as `earnings_calendar` and `ipo_calendar`, off by default, walked in date windows like the other calendars. The earnings calendar docs list no `from` / `to`, so rows outside each window are dropped.
 - [x] `/last/crypto, /last/forex, /agg/crypto, /agg/forex (non-equity asset classes)` — same quote/trade/aggregate shapes for FX, crypto, ETF and index, none of which are reachable today (medium). Added as `forex_last_quote`, `forex_aggregates`, `crypto_last_trade` and `crypto_aggregates`, each fanning out over its own optional symbol field. ETF and index are left out: they need their own symbol fields and were not part of the named endpoints.
 
 Note: The docs are a client-rendered playground, but the full endpoint catalog is embedded in the /docs/api HTML (126 distinct api.finage.co.uk paths, ~72 titled endpoints across US/UK/CA/IN/RU equities, forex, crypto, ETF, index, fundamentals, news and technical indicators). get_schemas uses a fixed FINAGE_ENDPOINTS map - no dynamic discovery. None of the endpoints above take a server-side `updated_after` filter, so they all sync full refresh like the rest of the source.
@@ -6197,7 +6197,7 @@ Note: Ticket conversations and canned responses are per-parent sub-resources, so
 
 ## Freshsales — gaps
 
-Today (20): `completed_tasks`, `contact_statuses`, `contacts`, `deal_pipelines`, `deal_stages`, `deals`, `lead_sources`, `leads`, `lifecycle_stages`, `list_contacts`, `lists`, `open_tasks`, `owners`, `past_appointments`, `sales_accounts`, `sales_activities`, `sales_activity_outcomes`, `sales_activity_types`, `territories`, `upcoming_appointments`
+Today (21): `completed_tasks`, `contact_activities`, `contact_statuses`, `contacts`, `deal_pipelines`, `deal_stages`, `deals`, `lead_sources`, `leads`, `lifecycle_stages`, `list_contacts`, `lists`, `open_tasks`, `owners`, `past_appointments`, `sales_accounts`, `sales_activities`, `sales_activity_outcomes`, `sales_activity_types`, `territories`, `upcoming_appointments`
 
 Diffed against: <https://developers.freshworks.com/crm/api/>
 
@@ -6211,8 +6211,8 @@ Diffed against: <https://developers.freshworks.com/crm/api/>
 - [x] `/api/selector/territories` — lookup resolving territory_id for regional breakdowns (medium)
 - [x] `/api/lists (+ /lists/{id} contacts)` — marketing lists and their contact membership (medium). Added as `lists` and `list_contacts` (fan-out over `lists` to `/api/contacts/lists/{id}`).
 - ~~`/api/cpq/products`~~ — not listable: the API reference documents create, view by id, update, delete and bulk actions on `/api/cpq/products`, but no endpoint that lists the catalog (medium)
-- [ ] `/api/cpq/cpq_documents (+ /{id}/related_products)` — quotes/documents with their product line items - quoted vs won revenue (medium)
-- [ ] `/api/contacts/{id}/activities.json` — per-contact activity timeline (notes, calls, emails) not reachable from any synced table (medium)
+- ~~`/api/cpq/cpq_documents (+ /{id}/related_products)`~~ — not listable: the API reference documents create, view by id, update, delete, restore and bulk actions on `/api/cpq/cpq_documents`, but no endpoint that lists documents, so there is no parent to read `related_products` for (medium)
+- [x] `/api/contacts/{id}/activities.json` — per-contact activity timeline (notes, calls, emails) not reachable from any synced table (medium). Added as `contact_activities` (fan-out over the contacts view, off by default).
 
 Note: The `/api/selector/\*` family is a set of ~18 small lookup collections (also deal_reasons, deal_types, industry_types, business_types, campaigns, currencies, designations, deal_payment_statuses) that resolve nearly every foreign key on the objects PostHog already syncs - cheap to add and the highest leverage here. `/api/settings/{module}/fields` additionally exposes custom-field metadata and dropdown choices. Notes have no list endpoint (create/read/update/delete only), so they are only reachable via the contact activities sub-resource.
 
@@ -6507,7 +6507,7 @@ Note: Read-only content-search API with an inherently small analytical surface; 
 
 ## GitBook — gaps
 
-Today (14): `change_requests`, `collections`, `comments`, `members`, `organizations`, `pages`, `site_answers`, `site_findings`, `site_questions`, `site_spaces`, `sites`, `spaces`, `team_members`, `teams`
+Today (18): `change_request_changes`, `change_request_reviews`, `change_requests`, `collections`, `comments`, `files`, `members`, `organizations`, `pages`, `site_answers`, `site_findings`, `site_questions`, `site_scans`, `site_spaces`, `sites`, `spaces`, `team_members`, `teams`
 
 Diffed against: <https://api.gitbook.com/openapi.json>
 
@@ -6519,10 +6519,10 @@ Diffed against: <https://api.gitbook.com/openapi.json>
 - [x] `/orgs/{organizationId}/sites/{siteId}/findings` — detected content gaps per site, the actionable output of site scans (medium)
 - [ ] `/orgs/{organizationId}/sites/{siteId}/insights/visitor-segments` — published-site visitor breakdown dimensions (medium). Skipped: aggregate counts with no identifier and no time window, not warehouse-table material.
 - [x] `/orgs/{organizationId}/sites/{siteId}/site-spaces` — lookup joining sites to the spaces they publish, both of which are already synced (medium)
-- [ ] `/spaces/{spaceId}/change-requests/{changeRequestId}/reviews` — review state and reviewer per change request for docs review-cycle analysis (medium)
-- [ ] `/spaces/{spaceId}/change-requests/{changeRequestId}/changes` — page-level changes inside a change request — the diff granularity of docs edits (medium)
-- [ ] `/orgs/{organizationId}/sites/{siteId}/scans` — scan history behind findings, giving a time dimension to site quality (low)
-- [ ] `/spaces/{spaceId}/content/files` — asset inventory per space (low)
+- [x] `/spaces/{spaceId}/change-requests/{changeRequestId}/reviews` — review state and reviewer per change request for docs review-cycle analysis (medium)
+- [x] `/spaces/{spaceId}/change-requests/{changeRequestId}/changes` — page-level changes inside a change request — the diff granularity of docs edits (medium)
+- [x] `/orgs/{organizationId}/sites/{siteId}/scans` — scan history behind findings, giving a time dimension to site quality (low)
+- [x] `/spaces/{spaceId}/content/files` — asset inventory per space (low)
 
 Note: Source already does parent-child resolution (orgs -> spaces -> child resource), so nested paths are within reach of the existing transport.
 
@@ -6948,7 +6948,7 @@ Re-audited 2026-11-19 against <https://open-platform.theguardian.com/documentati
 
 ## Gumroad — gaps
 
-Today (13): `custom_fields`, `earnings`, `emails`, `offer_codes`, `payouts`, `product_reviews`, `products`, `sales`, `subscribers`, `upcoming_payouts`, `variant_categories`, `workflow_emails`, `workflows`
+Today (16): `categories`, `custom_fields`, `earnings`, `emails`, `offer_codes`, `payouts`, `product_reviews`, `products`, `sales`, `store_offer_codes`, `subscribers`, `tax_forms`, `upcoming_payouts`, `variant_categories`, `workflow_emails`, `workflows`
 
 Diffed against: <https://raw.githubusercontent.com/antiwork/gumroad/main/app/javascript/pages/Public/Api.tsx>
 
@@ -6961,9 +6961,9 @@ Note: Read the current API page source, its endpoint modules, and shared respons
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/antiwork/gumroad/main/app/javascript/pages/Public/Api.tsx>
 
-- [ ] `Categories (GET /v2/categories)` — Resolves taxonomy_id and category on products to category names, labels and parent categories (medium)
-- [ ] `Store offer codes (GET /v2/offer_codes)` — Lists all store-wide offer codes, including scheduled, expired and automatic sale codes with sale labels, which the per-product list may not expose (medium)
-- [ ] `Tax forms (GET /v2/tax_forms)` — Lists generated 1099-K and 1099-MISC forms per tax year for tax reconciliation (low)
+- [x] `Categories (GET /v2/categories)` — Resolves taxonomy_id and category on products to category names, labels and parent categories (medium)
+- [x] `Store offer codes (GET /v2/offer_codes)` — Lists all store-wide offer codes, including scheduled, expired and automatic sale codes with sale labels, which the per-product list may not expose (medium)
+- [x] `Tax forms (GET /v2/tax_forms)` — Lists generated 1099-K and 1099-MISC forms per tax year for tax reconciliation (low)
 
 Note (2026-11-19): Read the API page source and the Products, OfferCodes, Media and TaxForms endpoint modules in the official repository. Categories is a small flat lookup with no paging. Store offer codes page 10 at a time with next_page_key and need view_sales or edit_products. Tax forms are US sellers only and need the view_tax_data scope. Excluded: media library (file metadata), covers, thumbnails, files, licenses, refund policy and public profile (single records or writes).
 
