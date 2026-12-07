@@ -188,7 +188,10 @@ export class SandboxEmailService {
             isTest,
             ...(parentRunId ? { parentRunId } : {}),
         })
-        if (sent.status !== 'accepted' && (sent.reason === 'ses_rejected' || sent.reason === 'ses_throttled')) {
+        if (
+            sent.status !== 'accepted' &&
+            (sent.reason === 'ses_rejected' || sent.reason === 'ses_throttled' || sent.reason === 'ses_transient')
+        ) {
             await (request.isTest ? caps.refundUnsent() : caps.releaseUnsent())
         }
         return sent

@@ -494,6 +494,16 @@ describe('SandboxEmailSendStep', () => {
         expect(metricNames([retried])).toEqual([['email_sandbox_sent', 'email']])
     }, 5_000)
 
+    it('sends a step on its retry with the daily allowance it claimed when its first send never reached SES', async () => {
+        world.sesNeverReachedOnce()
+
+        const { segments, finished } = await runToNextAction(member())
+
+        expect(segments).toHaveLength(2)
+        expect(world.ses.delivered).toHaveLength(1)
+        expect(finished.invocation.state.variables?.email_result).toEqual({ status: 'accepted', message_id: 'ses-1' })
+    })
+
     it('keeps the daily allowance it spent before an SES throttle through a later pause-state outage', async () => {
         world.ses.replyNext(SES_THROTTLE)
 
