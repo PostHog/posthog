@@ -414,6 +414,13 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
         # A name sent for one source does not load the table of that name in another source.
         assert set(listed[other.id]) == {"orders"}
 
+    def test_the_access_check_loads_no_connection_settings(self) -> None:
+        with CaptureQueriesContext(connection) as captured:
+            listed_source_tables(self.team.pk, {self.app.id: {"users"}}, subject=Subject(user_id=self.user.id))
+
+        source_reads = [query["sql"] for query in captured if 'FROM "posthog_externaldatasource"' in query["sql"]]
+        assert source_reads and not any("job_inputs" in sql for sql in source_reads)
+
     def test_the_lookup_cost_does_not_grow_with_the_number_of_target_sources(self) -> None:
         targets = {}
         for _ in range(3):
