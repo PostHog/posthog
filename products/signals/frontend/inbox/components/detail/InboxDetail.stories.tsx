@@ -725,6 +725,22 @@ export const QuillReportMonitoring: Story = {
     render: () => <ReportDetail report={monitoringQuillReport} />,
 }
 
+const taggedQuillReport: SignalReport = {
+    ...unclaimedQuillReport,
+    tags: ['invites', 'forms', 'validation', 'onboarding', 'errors'],
+}
+
+// Five tags show three chips and a `+2` chip.
+export const QuillReportWithTags: Story = {
+    ...QuillReportUnclaimed,
+    decorators: [reportNotesMocks, quillReportMocksFor(taggedQuillReport), mainContentContainer],
+    parameters: {
+        ...QuillReportUnclaimed.parameters,
+        featureFlags: { ...quillReportFlags, [FEATURE_FLAGS.INBOX_TAG_FILTER]: true },
+    },
+    render: () => <ReportDetail report={taggedQuillReport} />,
+}
+
 export const QuillReportPhone: Story = {
     ...QuillReportUnclaimed,
     parameters: {
