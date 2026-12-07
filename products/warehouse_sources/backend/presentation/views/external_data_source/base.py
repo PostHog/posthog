@@ -36,7 +36,7 @@ from products.data_warehouse.backend.facade.api import (
     unpause_cdc_extraction_schedule,
 )
 from products.revenue_analytics.backend.facade.api import ensure_person_join
-from products.warehouse_sources.backend.connector_gateway.executor import ConnectorExecutor
+from products.warehouse_sources.backend.facade.connector_executor import ConnectorExecutor
 from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.source_management import (
     AnySource,

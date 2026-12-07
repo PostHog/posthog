@@ -22,8 +22,8 @@ from posthog.api.utils import action
 from posthog.event_usage import get_event_source, report_user_action
 from posthog.models.user import User
 
-from products.warehouse_sources.backend.connector_gateway.executor import get_executor
 from products.warehouse_sources.backend.facade import warehouse_migration as migrations
+from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.models import PendingSourceCredential
 from products.warehouse_sources.backend.facade.source_management import known_source_key
 from products.warehouse_sources.backend.presentation.views.external_data_source.source_type_field import (

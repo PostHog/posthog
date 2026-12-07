@@ -7,6 +7,7 @@ from unittest.mock import patch
 from parameterized import parameterized
 from rest_framework import status
 
+from products.data_modeling.backend.facade.models import DataWarehouseManagedViewSet
 from products.warehouse_sources.backend.facade.models import ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 
@@ -130,13 +131,13 @@ class TestSourceSetupRoutesThroughExecutor(APIBaseTest):
         ]
     )
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.ensure_person_join")
-    @patch("products.data_modeling.backend.models.datawarehouse_managed_viewset.DataWarehouseManagedViewSet.sync_views")
     def test_connection_calls_go_through_the_executor(
-        self, action: str, expected_calls: set[str], _mock_sync_views, _mock_person_join
+        self, action: str, expected_calls: set[str], _mock_person_join
     ) -> None:
         executor = _FakeExecutor()
 
         with (
+            patch.object(DataWarehouseManagedViewSet, "sync_views"),
             patch(f"{SETUP_MODULE}.get_executor", return_value=executor),
             patch(f"{CREDENTIAL_STORE_MODULE}.get_executor", return_value=executor),
         ):
