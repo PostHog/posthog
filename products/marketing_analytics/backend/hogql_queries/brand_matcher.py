@@ -35,11 +35,13 @@ class Brand:
         return "".join(self.words)
 
 
+def strip_accents(text: str) -> str:
+    return "".join(char for char in unicodedata.normalize("NFKD", text) if not unicodedata.combining(char))
+
+
 def _normalize(text: str) -> str:
-    decomposed = unicodedata.normalize("NFKD", text.lower())
-    stripped = "".join(char for char in decomposed if not unicodedata.combining(char))
     # "Coca-Cola" and "McDonald's" are searched as separate or joined words, never with the punctuation.
-    return " ".join(PUNCTUATION.sub(" ", stripped).split())
+    return " ".join(PUNCTUATION.sub(" ", strip_accents(text.lower())).split())
 
 
 def _site_brand(site_url: str) -> Brand | None:

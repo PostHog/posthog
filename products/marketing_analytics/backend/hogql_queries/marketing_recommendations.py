@@ -20,7 +20,7 @@ from posthog.schema import (
 from posthog.dataclasses import frozen
 from posthog.taxonomy.taxonomy import CAMPAIGN_PROPERTIES
 
-from products.marketing_analytics.backend.hogql_queries.brand_matcher import Brand, BrandMatcher
+from products.marketing_analytics.backend.hogql_queries.brand_matcher import Brand, BrandMatcher, strip_accents
 from products.marketing_analytics.backend.hogql_queries.recommendation_identity import (
     ACCOUNT_AGNOSTIC_RULES,
     SEARCH_TERM_RULES,
@@ -1668,7 +1668,11 @@ class _Recommender:
         named = self.brands.by_name(brand)
         # A phrase match negative for "post hog" does not block "posthog", which also counts as the brand.
         joined = [named.compact] if named and len(named.words) > 1 else []
-        negatives = [brand, *joined]
+        # Negatives do not cover close variants, so "Café" does not block "cafe", which also counts as the brand.
+        unaccented = (
+            [without_accents] if (without_accents := strip_accents(brand.casefold())) != brand.casefold() else []
+        )
+        negatives = [brand, *unaccented, *joined]
         negatives.extend(self._uncovered_brand_spans(named, campaign_ids, negatives) if named else [])
         negatives.extend(self._brand_misspellings(campaign_ids, brand))
         return Step(

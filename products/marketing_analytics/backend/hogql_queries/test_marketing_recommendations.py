@@ -640,6 +640,14 @@ class TestMarketingRecommendations(SimpleTestCase):
                 'Add "PostHog" as a negative keyword',
                 '"PostHog"\n"post hog"',
             ),
+            ("accented_name", ("Café",), "café pricing", 'Add "Café" as a negative keyword', '"Café"\n"cafe"'),
+            (
+                "punctuated_name",
+                ("McDonald's",),
+                "mcdonald's menu",
+                'Add "McDonald\'s" as a negative keyword',
+                '"McDonald\'s"\n"mcdonalds"',
+            ),
         ]
     )
     def test_saved_brand_names_decide_which_searches_leak_brand(
