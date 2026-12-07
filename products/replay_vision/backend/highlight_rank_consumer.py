@@ -318,7 +318,10 @@ class HighlightRankConsumer:
             now = timezone.now()
             items: dict[str, list[SemanticItem]] = defaultdict(list)
             for key, request in pending.items():
-                items[request.scanner_id].append(SemanticItem(observation_id=str(key), vector=request.vector, now=now))
+                # The stored scanner wins over the message's, so a result can only join its own scanner's clusters.
+                items[states[key].scanner_id].append(
+                    SemanticItem(observation_id=str(key), vector=request.vector, now=now)
+                )
             result = await sync_to_async(_write_team)(
                 team_id=team_id,
                 canonical_team_id=team.canonical_team_id,

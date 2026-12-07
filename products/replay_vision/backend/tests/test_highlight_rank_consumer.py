@@ -310,6 +310,18 @@ class TestHighlightRankConsumer(BaseTest):
         groups = ReplayScannerFeedGroup.objects.for_team(self.team.id).filter(scanner_id=good_scanner.id)
         assert sum(groups.values_list("member_count", flat=True)) == len(good)
 
+    def test_a_result_joins_its_observations_stored_scanner_not_the_one_it_names(self) -> None:
+        owner, other = self._scanner("owner"), self._scanner("other")
+        observation = self._observation(owner, "sess-0")
+        message = _result_message(team_id=self.team.id, observation_id=str(observation.id), scanner_id=str(other.id))
+        messages = self._kafka_messages([observation])
+        messages[0].value.return_value = message
+
+        self._process(messages)
+
+        centres = ReplayScannerSemanticCenter.objects.for_team(self.team.id)
+        assert list(centres.values_list("scanner_id", "member_count")) == [(owner.id, 1)]
+
     def test_a_deferral_in_one_team_rewinds_from_the_first_unhandled_message(self) -> None:
         other_team = Team.objects.create(organization=self.organization, project=self.team.project)
         observations = [

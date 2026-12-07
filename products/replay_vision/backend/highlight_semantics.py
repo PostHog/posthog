@@ -78,7 +78,7 @@ def assign_semantics_batch(
         return {}
     keys = [as_uuid(item.observation_id) for item in items]
     ids = [key for key in keys if key]
-    ungrouped = current_ranks(team_id).filter(observation_id__in=ids, feed_group_id__isnull=True)
+    ungrouped = current_ranks(team_id).filter(observation_id__in=ids, scanner_id=scanner_id, feed_group_id__isnull=True)
     # A redelivered message or a re-run chunk whose ranks all have a group takes no centre lock.
     if not ungrouped.exists():
         return {}

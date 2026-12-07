@@ -32,20 +32,24 @@ def as_uuid(observation_id: str) -> uuid.UUID | None:
 
 @frozen
 class RankState:
+    scanner_id: str
     current: bool
     grouped: bool
 
 
 def rank_states(team_id: int, observation_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, RankState]:
-    """Whether each observation has a rank under the current anchors and a feed group, in one read. A deleted
-    observation is left out."""
+    """Each observation's stored scanner and whether it has a rank under the current anchors and a feed group, in one
+    read. A deleted observation is left out."""
     ranks = current_ranks(team_id).filter(observation_id=OuterRef("id"))
     rows = (
         ReplayObservation.objects.filter(team_id=team_id, id__in=observation_ids)
         .annotate(current=Exists(ranks), grouped=Exists(ranks.filter(feed_group_id__isnull=False)))
-        .values_list("id", "current", "grouped")
+        .values_list("id", "scanner_id", "current", "grouped")
     )
-    return {observation_id: RankState(current=current, grouped=grouped) for observation_id, current, grouped in rows}
+    return {
+        observation_id: RankState(scanner_id=str(scanner_id), current=current, grouped=grouped)
+        for observation_id, scanner_id, current, grouped in rows
+    }
 
 
 def save_ranks(team_id: int, ranks: Mapping[str, taxonomy.HighlightRank]) -> set[uuid.UUID]:
