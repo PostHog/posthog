@@ -36,7 +36,7 @@ _RESERVED_LABELS: Final = frozenset({"alertname"})
 
 _LINK_SCHEME: Final = "https://"
 _LINK_HOST: Final = re2.compile(r"[a-zA-Z0-9.-]+(:[0-9]+)?")
-_LINK_HOST_END: Final = re2.compile(r"[/?#\\]")
+_LINK_HOST_END: Final = re2.compile(r"[/?#]")
 
 
 class InvalidRuleMetadata(ValueError):
@@ -91,6 +91,8 @@ def render_annotations(
     for name, source in annotations.items():
         try:
             text = _render(name, source, labels, value)
+            if UNSTORABLE.search(text):
+                raise InvalidRuleMetadata(f"Annotation `{name}` renders a character that cannot be stored.")
             if name.endswith("_url") and encoded_length(text) > _MAX_ANNOTATION_VALUE_BYTES:
                 raise InvalidRuleMetadata(f"Annotation `{name}` renders a link that is too long.")
             rendered[name] = clipped_to(text, _MAX_ANNOTATION_VALUE_BYTES)

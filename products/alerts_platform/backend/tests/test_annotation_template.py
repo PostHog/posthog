@@ -44,6 +44,12 @@ _LABELS = {"service": "checkout", "environment": "staging-prod-eu", "bytes": "57
             0.0,
             "%!d(float64=1.5)|1 %!d(MISSING)|%!s(int=1)%!(EXTRA int=2)",
         ),
+        (
+            "printf_argument_index",
+            '{{ printf "%[1]s/%[1]s|%[3]s" $labels.service }}',
+            0.0,
+            "checkout/checkout|%!s(BADINDEX)",
+        ),
         ("printf_reads_past_an_unknown_verb", '{{ printf "5%) of %s" "x" }}', 0.0, "5%!)(string=x) of %!s(MISSING)"),
         (
             "re_replace_all",
@@ -69,6 +75,12 @@ _LABELS = {"service": "checkout", "environment": "staging-prod-eu", "bytes": "57
             "{{ with $labels.service }}[{{ . }}]{{ end }}{{ with $labels.region }}x{{ else }}none{{ end }}",
             0.0,
             "[checkout]none",
+        ),
+        (
+            "with_labels_sets_dot_to_the_labels",
+            "{{ with $labels }}{{ .service }}{{ end }}|{{ with .Labels }}{{ .service }}{{ end }}",
+            0.0,
+            "checkout|checkout",
         ),
         ("dot_fields", "{{ .Labels.service }} {{ .Value }} {{ $.Labels.service }}", 2.5, "checkout 2.5 checkout"),
         (
@@ -134,6 +146,10 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
     [
         ("replacement_that_multiplies", '{{ reReplaceAll "" "' + "x" * 1000 + '" "' + "y" * 200 + '" }}'),
         ("wide_printf", '{{ printf "%99999999d" 1 }}'),
+        (
+            "replacement_that_searches_long_text_per_match",
+            '{{ reReplaceAll "." "" (printf "' + "%1000s" * 48 + '"' + ' ""' * 48 + ") }}",
+        ),
     ]
 )
 def test_a_render_is_bounded(_name: str, template: str) -> None:

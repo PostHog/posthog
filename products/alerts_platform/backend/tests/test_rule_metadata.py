@@ -19,6 +19,7 @@ from products.alerts_platform.backend.logic.rule_metadata import (
         ("two_labels", "{{ $labels.team }}/{{ $labels.env }}", ["team", "env"]),
         ("inside_a_condition", '{{ if eq $labels.team "a" }}a{{ end }}', ["team"]),
         ("as_a_field_of_dot", "{{ .Labels.team | toUpper }}", ["team"]),
+        ("as_a_field_inside_with_labels", "{{ with $labels }}{{ .team }}{{ end }}", ["team"]),
     ]
 )
 def test_a_template_needs_every_label_it_references(_name: str, value: str, referenced: list[str]) -> None:
@@ -33,6 +34,7 @@ def test_a_template_needs_every_label_it_references(_name: str, value: str, refe
         ("unclosed", "{{ $labels.team is down"),
         ("unclosed_after_a_valid_one", "{{ $value }} then {{ humanize $value"),
         ("invalid_pattern", '{{ reReplaceAll "(" "" $labels.team }}'),
+        ("field_the_alert_data_lacks", "{{ .Team }}"),
     ]
 )
 def test_a_template_that_cannot_render_is_refused(_name: str, value: str) -> None:
@@ -72,6 +74,7 @@ def test_a_link_may_template_its_path_and_a_constant_host(_name: str, value: str
         ("templated_host", "https://{{ $labels.team }}/runbook"),
         ("templated_subdomain", "https://{{ $labels.team }}.example.com/runbook"),
         ("backslash_for_a_host", "https://\\/{{ $labels.team }}"),
+        ("backslash_before_credentials", "https://runbooks.example\\@{{ $labels.team }}/d"),
         ("credentials_before_the_host", "https://user@{{ $labels.team }}/runbook"),
         ("host_from_a_function_of_a_label", 'https://{{ reReplaceAll "a" "b" $labels.team }}.example.com/'),
         ("constant_host_with_a_slash", 'https://{{ "evil.example/x" }}.example.com/'),
@@ -103,6 +106,7 @@ def test_a_link_may_not_template_its_site(_name: str, value: str) -> None:
         ),
         ("template_that_no_longer_validates", "summary", "{{ query $value }}", None),
         ("template_that_fails_for_this_group", "summary", "{{ humanize $labels.service }}", None),
+        ("template_that_prints_a_nul", "summary", '{{ "a\\x00b" }}', None),
         ("link_value_that_climbs_the_path", "runbook_url", "https://r.example.com/a/{{ $labels.up }}/b", None),
         (
             "link_value_beside_an_encoded_dot",

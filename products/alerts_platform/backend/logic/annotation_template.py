@@ -6,11 +6,12 @@ prints.
 
 The subset has `if`, `else if`, `else` and `with`, pipelines, parentheses, and the functions in
 `_FUNCTIONS`. It has no `range`, no variable assignment and no `define` or `template`. So a render
-visits each node of the parse tree at most once, and the tree is no larger than the annotation. Each
-function is linear in its input, because patterns run on RE2, and `_Budget` stops a render that
-writes more than `_MAX_RENDER_CHARS`.
+visits each node of the parse tree at most once, and the tree is no larger than the annotation. Patterns
+run on RE2, so one search is linear in its text, but `reReplaceAll` searches once per match. `_Budget`
+stops a render that writes more than `_MAX_RENDER_CHARS` or scans more than `_MAX_SCAN_CHARS`.
 """
 
+import enum
 import math
 import operator
 import functools
@@ -24,6 +25,9 @@ import re2
 from posthog.dataclasses import frozen
 
 _MAX_RENDER_CHARS: Final = 64 * 1024
+_MAX_SCAN_CHARS: Final = 16 * 1024 * 1024
+# RE2's memory for one pattern, its lazily built DFA included. Past it RE2 falls back to a slower linear matcher.
+_MAX_PATTERN_MEMORY: Final = 256 * 1024
 _MAX_NESTING: Final = 32
 _MAX_FORMAT_WIDTH: Final = 1024
 
@@ -140,8 +144,11 @@ class Template:
     nodes: tuple[Node, ...]
 
     def label_references(self) -> list[str]:
-        """The label names the template reads through `$labels.<name>`, `.Labels.<name>` or `$.Labels.<name>`."""
-        return [name for operand in _operands(self.nodes) if (name := _label_reference(operand)) is not None]
+        """The label names the template reads, such as `$labels.<name>`, or `.<name>` inside `{{ with $labels }}`.
+
+        Raises for a field of `.` or `$` that the alert data does not have, such as `.Foo` outside a `with`.
+        """
+        return list(_label_references(self.nodes, _DotKind.ROOT))
 
     def literal_patterns(self) -> list[str]:
         """The patterns the template passes to `reReplaceAll` or `match` as literals, to check when it is saved."""
@@ -160,14 +167,64 @@ def reads_data(nodes: Sequence[Node]) -> bool:
     return any(isinstance(operand, _Variable | _Dot) for operand in _operands(nodes))
 
 
-def _label_reference(operand: _Operand) -> str | None:
+class _DotKind(enum.Enum):
+    """What `.` holds where an operand sits: the alert data, its labels, or anything else a `with` set."""
+
+    ROOT = "root"
+    LABELS = "labels"
+    OTHER = "other"
+
+
+def _label_references(nodes: Sequence[Node], dot: _DotKind) -> Iterator[str]:
+    for node in nodes:
+        if isinstance(node, Action):
+            yield from _pipeline_label_references(node.pipeline, dot)
+        elif isinstance(node, Conditional):
+            for pipeline, body in node.branches:
+                yield from _pipeline_label_references(pipeline, dot)
+                yield from _label_references(body, _dot_after(pipeline, dot) if node.sets_dot else dot)
+            yield from _label_references(node.otherwise, dot)
+
+
+def _pipeline_label_references(pipeline: _Pipeline, dot: _DotKind) -> Iterator[str]:
+    for command in _pipeline_commands(pipeline):
+        for operand in command.operands:
+            if (name := _label_reference(operand, dot)) is not None:
+                yield name
+
+
+def _label_reference(operand: _Operand, dot: _DotKind) -> str | None:
     if isinstance(operand, _Variable) and operand.name == "$labels":
-        fields = operand.fields
-    elif isinstance(operand, _Variable) and operand.name == "$" or isinstance(operand, _Dot):
-        fields = operand.fields[1:] if operand.fields[:1] == ("Labels",) else ()
-    else:
+        return operand.fields[0] if operand.fields else None
+    if isinstance(operand, _Variable) and operand.name == "$":
+        return _root_label_reference(operand.fields)
+    if not isinstance(operand, _Dot):
         return None
-    return fields[0] if fields else None
+    if dot == _DotKind.ROOT:
+        return _root_label_reference(operand.fields)
+    if dot == _DotKind.LABELS:
+        return operand.fields[0] if operand.fields else None
+    return None
+
+
+def _root_label_reference(fields: tuple[str, ...]) -> str | None:
+    if fields and fields[0] not in ("Labels", "Value"):
+        raise TemplateError(f"`.{fields[0]}` is not available. Use `.Labels` or `.Value`.")
+    return fields[1] if fields[:1] == ("Labels",) and len(fields) > 1 else None
+
+
+def _dot_after(pipeline: _Pipeline, dot: _DotKind) -> _DotKind:
+    """What a `with` sets `.` to. Only a bare `$labels`, `$.Labels` or `.Labels` is known to be the labels."""
+    if len(pipeline.commands) != 1 or len(pipeline.commands[0].operands) != 1:
+        return _DotKind.OTHER
+    operand = pipeline.commands[0].operands[0]
+    if isinstance(operand, _Variable):
+        is_labels = (operand.name, operand.fields) in (("$labels", ()), ("$", ("Labels",)))
+    elif isinstance(operand, _Dot):
+        is_labels = (dot, operand.fields) in ((_DotKind.ROOT, ("Labels",)), (_DotKind.LABELS, ()))
+    else:
+        is_labels = False
+    return _DotKind.LABELS if is_labels else _DotKind.OTHER
 
 
 def _operands(nodes: Sequence[Node]) -> Iterator[_Operand]:
@@ -515,8 +572,6 @@ def _operand(token: _Token) -> _Operand:
         return _Number(value=token.value)
     if token.kind == "dot":
         assert isinstance(token.value, tuple)
-        if token.value and token.value[0] not in ("Labels", "Value"):
-            raise TemplateError(f"`.{token.value[0]}` is not available. Use `.Labels` or `.Value`.")
         return _Dot(fields=token.value)
     if token.kind == "variable":
         assert isinstance(token.value, tuple)
@@ -551,12 +606,19 @@ def _command(operands: list[_Operand], stage: int) -> _Command:
 class _Budget:
     def __init__(self) -> None:
         self.remaining = _MAX_RENDER_CHARS
+        self.scan_remaining = _MAX_SCAN_CHARS
 
     def spend(self, text: str) -> str:
         self.remaining -= len(text)
         if self.remaining < 0:
             raise TemplateError("A template renders too much text.")
         return text
+
+    def scan(self, length: int) -> None:
+        # A search can read to the end of its text before it settles on a match, so each one is charged that much.
+        self.scan_remaining -= length
+        if self.scan_remaining < 0:
+            raise TemplateError("A template's patterns search too much text.")
 
 
 def render(
@@ -768,44 +830,104 @@ def _shortest_digits(value: float, *, fixed: bool = False, exponent: bool = Fals
     return prefix + digits[:point] + "." + digits[point:]
 
 
-_FORMAT_SPEC: Final = re2.compile(r"%([-+# 0]*)([0-9]+)?(?:\.([0-9]*))?([a-zA-Z%])?")
+_FLAGS: Final = "-+# 0"
+
+
+@frozen
+class _ArgumentIndex:
+    """A `[n]` in a format: the argument it selects, whether it was valid, and the position after it."""
+
+    index: int | None
+    good: bool
+    end: int
+
+
+def _argument_index(template: str, position: int, count: int) -> _ArgumentIndex | None:
+    if template[position : position + 1] != "[":
+        return None
+    close = template.find("]", position + 1)
+    if close == -1 or len(template) - position < 3:
+        return _ArgumentIndex(index=None, good=False, end=position + 1)
+    digits = template[position + 1 : close]
+    index = int(digits) - 1 if digits.isascii() and digits.isdigit() else None
+    good = index is not None and 0 <= index < count
+    return _ArgumentIndex(index=index if good else None, good=good, end=close + 1)
+
+
+def _digits(template: str, position: int) -> int:
+    while position < len(template) and template[position].isascii() and template[position].isdigit():
+        position += 1
+    return position
 
 
 def sprintf(template: str, arguments: Sequence[Value]) -> str:
-    """Go's fmt.Sprintf for the verbs b, c, d, e, f, g, o, q, s, t, v and x, with Go's `%!` markers for misuse."""
+    """Go's fmt.Sprintf for the verbs b, c, d, e, f, g, o, q, s, t, v and x, with `[n]` argument indexes and Go's `%!` markers for misuse."""
     parts: list[str] = []
     position = 0
-    argument_index = 0
+    argument_number = 0
+    reordered = False
     while (start := template.find("%", position)) != -1:
         parts.append(template[position:start])
-        spec = _FORMAT_SPEC.match(template, start)
-        assert spec is not None
-        flags, width_text, precision_text, verb = spec.groups()
-        position = spec.end()
-        if verb is None:
-            if position == len(template):
-                parts.append("%!(NOVERB)")
-                break
-            # Go reads any other character as a verb it does not know and keeps going after it.
-            verb = template[position]
-            position += 1
+        position = start + 1
+        flags_end = position
+        while flags_end < len(template) and template[flags_end] in _FLAGS:
+            flags_end += 1
+        flags = template[position:flags_end]
+        position = flags_end
+        good_index = True
+
+        index_before_width = _argument_index(template, position, len(arguments))
+        if index_before_width is not None:
+            reordered = True
+            good_index = index_before_width.good
+            if index_before_width.index is not None:
+                argument_number = index_before_width.index
+            position = index_before_width.end
+
+        width_end = _digits(template, position)
+        width = int(template[position:width_end]) if width_end > position else None
+        position = width_end
+        precision = None
+        if template[position : position + 1] == ".":
+            precision_end = _digits(template, position + 1)
+            precision = int(template[position + 1 : precision_end] or "0")
+            position = precision_end
+        if index_before_width is not None and (width is not None or precision is not None):
+            good_index = False
+
+        if index_before_width is None:
+            index_before_verb = _argument_index(template, position, len(arguments))
+            if index_before_verb is not None:
+                reordered = True
+                good_index = index_before_verb.good
+                if index_before_verb.index is not None:
+                    argument_number = index_before_verb.index
+                position = index_before_verb.end
+
+        if position >= len(template):
+            parts.append("%!(NOVERB)")
+            break
+        # Go reads whatever character comes next as the verb, known or not, and carries on after it.
+        verb = template[position]
+        position += 1
         if verb == "%":
             parts.append("%")
             continue
-        width = int(width_text) if width_text else None
-        precision = None if precision_text is None else int(precision_text or "0")
         if (width or 0) > _MAX_FORMAT_WIDTH or (precision or 0) > _MAX_FORMAT_WIDTH:
             raise TemplateError(f"`printf` allows a width or precision of at most {_MAX_FORMAT_WIDTH}.")
-        if argument_index >= len(arguments):
+        if not good_index:
+            parts.append(f"%!{verb}(BADINDEX)")
+            continue
+        if argument_number >= len(arguments):
             parts.append(f"%!{verb}(MISSING)")
             continue
-        argument = arguments[argument_index]
-        argument_index += 1
+        argument = arguments[argument_number]
+        argument_number += 1
         parts.append(_format_one(argument, verb, flags, width, precision))
     else:
         parts.append(template[position:])
-    if argument_index < len(arguments):
-        extra = ", ".join(f"{_go_type(value)}={_sprint_one(value)}" for value in arguments[argument_index:])
+    if not reordered and argument_number < len(arguments):
+        extra = ", ".join(f"{_go_type(value)}={_sprint_one(value)}" for value in arguments[argument_number:])
         parts.append(f"%!(EXTRA {extra})")
     return "".join(parts)
 
@@ -1028,10 +1150,21 @@ def _humanize_percentage(value: Value) -> str:
     return format_float(_float_argument("humanizePercentage", value) * 100, "g", 4) + "%"
 
 
-@functools.lru_cache(maxsize=256)
+def _pattern_options() -> re2.Options:
+    options = re2.Options()
+    options.max_mem = _MAX_PATTERN_MEMORY
+    # RE2 otherwise writes a refused pattern to stderr, and a pattern can come from a label value.
+    options.log_errors = False
+    return options
+
+
+_PATTERN_OPTIONS: Final = _pattern_options()
+
+
+@functools.lru_cache(maxsize=64)
 def compile_pattern(pattern: str) -> re2._Regexp:
     try:
-        return re2.compile(pattern)
+        return re2.compile(pattern, _PATTERN_OPTIONS)
     except re2.error:
         raise TemplateError(f"{pattern!r} is not a valid regular expression.") from None
 
@@ -1039,46 +1172,41 @@ def compile_pattern(pattern: str) -> re2._Regexp:
 _GROUP_REFERENCE: Final = re2.compile(r"\$(?:\{([a-zA-Z0-9_]+)\}|([a-zA-Z0-9_]+)|(\$))")
 
 
-def _expand(replacement: str, match: re2._Match) -> str:
+def _expand(replacement: str, match: re2._Match, budget: _Budget, parts: list[str]) -> None:
     # Go's Regexp.Expand: $1, ${1}, $name and ${name}, with $$ for a dollar. A reference to no group is empty.
-    parts: list[str] = []
     position = 0
     for reference in _GROUP_REFERENCE.finditer(replacement):
-        parts.append(replacement[position : reference.start()])
+        parts.append(budget.spend(replacement[position : reference.start()]))
         name = reference.group(1) or reference.group(2)
         if reference.group(3):
-            parts.append("$")
+            parts.append(budget.spend("$"))
         else:
             assert name is not None
             group: int | str = int(name) if name.isdigit() else name
             try:
-                parts.append(match.group(group) or "")
+                parts.append(budget.spend(match.group(group) or ""))
             except (IndexError, KeyError):
-                parts.append("")
+                pass
         position = reference.end()
-    parts.append(replacement[position:])
-    return "".join(parts)
+    parts.append(budget.spend(replacement[position:]))
 
 
 def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
     _arity("reReplaceAll", arguments, 3)
     pattern, replacement, text = (_string_argument("reReplaceAll", argument) for argument in arguments)
     regex = compile_pattern(pattern)
-    # Go's ReplaceAllString loop: an empty match right after a match is not replaced, and each search
-    # advances at least one character.
+    # finditer finds the matches Go's ReplaceAllString finds. Go does not replace an empty match that
+    # starts where the previous match ended, unless it is at the start of the text.
     parts: list[str] = []
     last_match_end = 0
-    search_position = 0
-    while search_position <= len(text):
-        match = regex.search(text, search_position)
-        if match is None:
-            break
+    budget.scan(len(text))
+    for match in regex.finditer(text):
         start, end = match.span()
+        budget.scan(len(text) - end)
         parts.append(budget.spend(text[last_match_end:start]))
         if end > last_match_end or start == 0:
-            parts.append(budget.spend(_expand(replacement, match)))
+            _expand(replacement, match, budget, parts)
         last_match_end = end
-        search_position = max(search_position + 1, end)
     parts.append(budget.spend(text[last_match_end:]))
     return "".join(parts)
 
@@ -1086,6 +1214,7 @@ def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
 def _match(arguments: list[Value], budget: _Budget) -> Value:
     _arity("match", arguments, 2)
     pattern, text = (_string_argument("match", argument) for argument in arguments)
+    budget.scan(len(text))
     return compile_pattern(pattern).search(text) is not None
 
 
