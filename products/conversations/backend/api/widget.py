@@ -554,14 +554,16 @@ class WidgetMessageView(APIView):
                                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
                         # Only HMAC-verified requests may (re)bind a ticket's distinct_id.
-                        # Anonymous → identified continuity is still handled by person merging.
                         # A ticket that a signed ID already owns keeps that ID. Any client can send
                         # the event that merges two persons, and file URLs go to the ticket's ID.
-                        if (
-                            ownership_match == "distinct_id"
-                            and ticket.distinct_id != distinct_id
-                            and ticket.identity_verified is not True
-                        ):
+                        # So a signed ID that reaches the ticket only through a merge becomes the
+                        # ticket's ID only when the request also carries the ticket's own session.
+                        request_session = serializer.validated_data.get("widget_session_id")
+                        binds_signed_id = ownership_match == "distinct_id" and (
+                            ticket.distinct_id == distinct_id
+                            or (request_session is not None and ticket.widget_session_id == str(request_session))
+                        )
+                        if binds_signed_id and ticket.identity_verified is not True:
                             ticket.distinct_id = distinct_id
 
                         # Other channels set traits from the attested sender, and the email bridge lets a
@@ -577,7 +579,7 @@ class WidgetMessageView(APIView):
 
                         # The HMAC attests only the distinct ID. On other channels identity_verified attests the
                         # sender's address or platform account, and this request proves neither.
-                        if ownership_match == "distinct_id" and ticket.channel_source == Channel.WIDGET:
+                        if binds_signed_id and ticket.channel_source == Channel.WIDGET:
                             ticket.identity_verified = True
 
                         # Increment unread count for team (customer sent a message)
