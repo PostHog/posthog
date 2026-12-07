@@ -32,6 +32,7 @@ from posthog.clickhouse.client.connection import Workload
 from posthog.event_usage import AnalyticsProps
 from posthog.hogql_queries.utils.parallel import run_in_parallel_threads
 from posthog.models import Team, User
+from posthog.models.instance_setting import get_instance_setting
 from posthog.scopes.catalog import APIScopeObject
 
 from products.error_tracking.backend.facade.api import list_latest_spike_events
@@ -880,7 +881,9 @@ def list_metric_names(
     team can query follow the ingested names, within `limit`.
     """
     # Without the scope, each HogQL query below builds the team's whole catalog again.
-    with sharing_databases(SharedDatabases()):
+    with sharing_databases(
+        SharedDatabases(enabled=lambda: bool(get_instance_setting("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED")))
+    ):
         if names:
             derived_names = [name for name in names if _is_derived_metric_name(name)]
             ingested_names = [name for name in names if not _is_derived_metric_name(name)]
