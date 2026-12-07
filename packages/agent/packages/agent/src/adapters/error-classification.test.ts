@@ -90,6 +90,10 @@ describe("classifyAgentError", () => {
       "upstream_rate_limited",
     ],
     ["API Error: 4020 unrelated", "agent_error"],
+    [
+      "API Error: 400 the example body quotes API Error: 402",
+      "upstream_request_rejected",
+    ],
     ["API Error: 400 invalid request", "upstream_request_rejected"],
     [
       '{"error":{"message":"router rejected request","type":"invalid_request_error","param":null,"code":"bad_request"}}',

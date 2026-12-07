@@ -51,8 +51,8 @@ const TURN_ENDED_WITHOUT_RESPONSE_PATTERN =
 // loosely rather than a fixed string. Update this if the real wording turns
 // out to differ.
 const SUBSCRIPTION_USAGE_LIMIT_PATTERN = /usage limit/i;
-const GATEWAY_PAYMENT_REQUIRED_PATTERN =
-  /\b(?:API Error:|unexpected status)\s*402\b/i;
+const LEADING_STATUS_PATTERN =
+  /\b(?:API Error:|unexpected status)\s*(\d{3})\b/i;
 
 /**
  * Classify error strings surfaced by agent adapters. Transient upstream
@@ -117,7 +117,7 @@ export function classifyAgentError(
   if (SUBSCRIPTION_USAGE_LIMIT_PATTERN.test(text)) {
     return "subscription_usage_limit";
   }
-  if (GATEWAY_PAYMENT_REQUIRED_PATTERN.test(text)) {
+  if (text.match(LEADING_STATUS_PATTERN)?.[1] === "402") {
     return "gateway_usage_limit";
   }
   if (isUpstreamRequestRejected(text)) {
