@@ -91,36 +91,28 @@ class TestReportQualityChecks(SimpleTestCase):
                 "Summary for this week: nothing new.",
                 False,
                 "Summary for this week: nothing new.",
-                ["brief_names_scout_or_date"],
+                ["brief_names_scout_or_opener"],
             ),
             (
-                "iso_date",
-                "Nothing new on 2026-12-07.",
+                "a_date_is_allowed",
+                "Checkout p99 doubled since the Dec 7 deploy.",
                 False,
-                "Nothing new on 2026-12-07.",
-                ["brief_names_scout_or_date"],
-            ),
-            ("month_day", "Signups fell on Dec 7.", False, "Signups fell on Dec 7.", ["brief_names_scout_or_date"]),
-            (
-                "day_month",
-                "Signups fell on 7 December.",
-                False,
-                "Signups fell on 7 December.",
-                ["brief_names_scout_or_date"],
+                "Checkout p99 doubled since the Dec 7 deploy.",
+                [],
             ),
             (
                 "skill_name",
                 "signals-scout-error-tracking found nothing new.",
                 False,
                 "signals-scout-error-tracking found nothing new.",
-                ["brief_names_scout_or_date"],
+                ["brief_names_scout_or_opener"],
             ),
             (
                 "display_name_as_scout",
                 "The Error tracking scout found nothing new.",
                 False,
                 "The Error tracking scout found nothing new.",
-                ["brief_names_scout_or_date"],
+                ["brief_names_scout_or_opener"],
             ),
             (
                 "display_name_as_product_area",
@@ -130,10 +122,10 @@ class TestReportQualityChecks(SimpleTestCase):
                 [],
             ),
             (
-                "words_that_start_like_months",
-                "Market share of 12 accounts may change.",
+                "hyphenated_display_name_as_product_area",
+                "Check-out funnel lost 12 accounts.",
                 False,
-                "Market share of 12 accounts may change.",
+                "Check-out funnel lost 12 accounts.",
                 [],
             ),
         ]
@@ -142,7 +134,7 @@ class TestReportQualityChecks(SimpleTestCase):
         self, _name: str, brief: str | None, is_edit: bool, expected: str | None, check_ids: list[str]
     ) -> None:
         result = repair_report_brief(
-            brief, is_edit=is_edit, scout_names=["signals-scout-error-tracking", "Error tracking"]
+            brief, is_edit=is_edit, scout_names=["signals-scout-error-tracking", "Error tracking", "Check-out funnel"]
         )
         assert result.brief == expected
         assert [hint.check_id for hint in result.hints] == check_ids

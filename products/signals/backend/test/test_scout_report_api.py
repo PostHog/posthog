@@ -3765,6 +3765,8 @@ class TestUserReportCreateAPI(APIBaseTest):
             outcome = async_to_sync(maybe_autostart_from_report_artefacts)(team_id=self.team.id, report_id=report_id)
 
         assert response.json()["report_status"] == SignalReport.Status.READY
+        # A member cannot send a brief, so the missing-brief hint is for scouts only.
+        assert response.json()["quality_hints"] == []
         assert outcome.status == "blocked"
         start_task.assert_not_awaited()
         dispatch.assert_not_called()

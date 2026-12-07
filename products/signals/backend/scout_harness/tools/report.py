@@ -555,7 +555,9 @@ def _report_scout_names(author: ReportAuthor) -> tuple[str, ...]:
     if run.scout_config_id is not None:
         try:
             display_name = (
-                SignalScoutConfig.objects.filter(pk=run.scout_config_id).values_list("display_name", flat=True).first()
+                SignalScoutConfig.objects.filter(team_id=run.team_id, pk=run.scout_config_id)
+                .values_list("display_name", flat=True)
+                .first()
             )
         except Exception:
             logger.warning("signals_scout: failed to read the scout display name", extra=author.log_extra())
@@ -563,15 +565,19 @@ def _report_scout_names(author: ReportAuthor) -> tuple[str, ...]:
 
 
 def _repair_report_inputs(
-    kwargs: dict[str, Any], *, tool: str, scout_names: Sequence[str] = ()
+    kwargs: dict[str, Any], *, tool: str, author: ReportAuthor, scout_names: Sequence[str] = ()
 ) -> tuple[QualityHint, ...]:
     result = apply_report_quality_checks(title=kwargs.get("title"), summary=kwargs.get("summary"))
     kwargs["title"], kwargs["summary"] = result.title, result.summary
-    brief = repair_report_brief(kwargs.get("brief"), is_edit=tool == "edit_report", scout_names=scout_names)
-    kwargs["brief"] = brief.brief
+    brief_hints: tuple[QualityHint, ...] = ()
+    # Only a scout can send a brief, so a report a project member files is not asked for one.
+    if author.scout_run is not None:
+        brief = repair_report_brief(kwargs.get("brief"), is_edit=tool == "edit_report", scout_names=scout_names)
+        kwargs["brief"] = brief.brief
+        brief_hints = brief.hints
     prompts = repair_suggested_prompts(kwargs.get("suggested_prompts"))
     kwargs["suggested_prompts"] = prompts.prompts
-    return result.hints + brief.hints + prompts.hints
+    return result.hints + brief_hints + prompts.hints
 
 
 def _stale_brief_hints(kwargs: dict[str, Any], result: EmitReportResult | EditReportResult) -> tuple[QualityHint, ...]:
@@ -617,8 +623,9 @@ def _report_quality_checks(
         @wraps(function)
         def wrapped(*args: _Parameters.args, **kwargs: _Parameters.kwargs) -> _ReportResult:
             inputs = cast(dict[str, Any], kwargs)
-            scout_names = _report_scout_names(cast(ReportAuthor, kwargs["author"])) if inputs.get("brief") else ()
-            hints = _repair_report_inputs(inputs, tool=tool, scout_names=scout_names)
+            author = cast(ReportAuthor, kwargs["author"])
+            scout_names = _report_scout_names(author) if inputs.get("brief") else ()
+            hints = _repair_report_inputs(inputs, tool=tool, author=author, scout_names=scout_names)
             try:
                 result = function(*args, **kwargs)
             except InvalidScoutReportError as error:
@@ -645,14 +652,13 @@ def _report_quality_checks_async(
         @wraps(function)
         async def wrapped(*args: _Parameters.args, **kwargs: _Parameters.kwargs) -> _ReportResult:
             inputs = cast(dict[str, Any], kwargs)
+            author = cast(ReportAuthor, kwargs["author"])
             scout_names = (
-                await database_sync_to_async(_report_scout_names, thread_sensitive=False)(
-                    cast(ReportAuthor, kwargs["author"])
-                )
+                await database_sync_to_async(_report_scout_names, thread_sensitive=False)(author)
                 if inputs.get("brief")
                 else ()
             )
-            hints = _repair_report_inputs(inputs, tool=tool, scout_names=scout_names)
+            hints = _repair_report_inputs(inputs, tool=tool, author=author, scout_names=scout_names)
             try:
                 result = await function(*args, **kwargs)
             except InvalidScoutReportError as error:

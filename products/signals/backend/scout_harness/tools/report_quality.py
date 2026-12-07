@@ -210,7 +210,8 @@ _MISSING_BRIEF = QualityHint(
     field=ReportQualityHintField.BRIEF,
     message=(
         "The report has no brief. Add one or two plain sentences that say what you found and, when the "
-        "report needs a person, what you need from them. Set it with edit_report."
+        "report needs a person, what you need from them. Set it now if you can edit this report, and send "
+        "one with your next report."
     ),
 )
 _BRIEF_TOO_LONG = QualityHint(
@@ -223,12 +224,12 @@ _BRIEF_TOO_LONG = QualityHint(
     ),
 )
 _BRIEF_BOILERPLATE = QualityHint(
-    check_id="brief_names_scout_or_date",
+    check_id="brief_names_scout_or_opener",
     severity=ReportQualityHintSeverity.HINT,
     field=ReportQualityHintField.BRIEF,
     message=(
-        "The brief names the scout, gives a date, or starts with `Summary for`. The post already shows who "
-        "wrote the report and when, so leave those out and say what you found. Rewrite it with edit_report."
+        "The brief names the scout or starts with `Summary for`. The post already shows who wrote the "
+        "report, so leave that out and say what you found. Rewrite it if you can edit this report."
     ),
 )
 STALE_BRIEF_HINT = QualityHint(
@@ -241,17 +242,6 @@ STALE_BRIEF_HINT = QualityHint(
     ),
 )
 
-_MONTH = (
-    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?"
-    r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
-)
-_BRIEF_DATE = re.compile(
-    r"\b\d{4}-\d{1,2}-\d{1,2}\b"
-    r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
-    rf"|\b{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?\b"
-    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}(?=\W|$)",
-    re.IGNORECASE,
-)
 _SUMMARY_FOR_OPENER = re.compile(r"^\W*summary\s+for\b", re.IGNORECASE)
 
 
@@ -260,13 +250,13 @@ def _brief_names_scout(brief: str, scout_names: Sequence[str]) -> bool:
 
     A display name is usually the product area the scout watches ("Error tracking"), which a good brief
     can name for a different reason, so it counts only next to the word "scout" or when the name
-    already holds that word. A skill name is a slug no brief names by accident."""
+    already holds that word. A skill name is a slug with no spaces, which no brief names by accident."""
     lowered = brief.lower()
     for name in scout_names:
         name = name.strip().lower()
         if not name:
             continue
-        if "scout" in name.split() or "-" in name:
+        if "scout" in name.split() or ("-" in name and " " not in name):
             if name in lowered:
                 return True
         elif f"{name} scout" in lowered or f"scout {name}" in lowered:
@@ -290,9 +280,5 @@ def repair_report_brief(brief: str | None, *, is_edit: bool, scout_names: Sequen
         )
     if len(normalized) > MAX_REPORT_BRIEF_LENGTH:
         return ReportBriefRepair(brief=None, hints=(_BRIEF_TOO_LONG,))
-    boilerplate = (
-        _SUMMARY_FOR_OPENER.match(normalized) is not None
-        or _BRIEF_DATE.search(normalized) is not None
-        or _brief_names_scout(normalized, scout_names)
-    )
+    boilerplate = _SUMMARY_FOR_OPENER.match(normalized) is not None or _brief_names_scout(normalized, scout_names)
     return ReportBriefRepair(brief=normalized, hints=(_BRIEF_BOILERPLATE,) if boilerplate else ())
