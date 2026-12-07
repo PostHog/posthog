@@ -993,6 +993,9 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
             test_account_remaining = _strip_person_and_event_and_cohort_properties(self._test_account_filters)
             if test_account_remaining:
                 exprs.append(property_to_expr(test_account_remaining, team=self._team, scope="replay"))
+            required_session = [p for p in self._required_properties if is_session_property(p)]
+            if required_session:
+                exprs.append(property_to_expr(required_session, team=self._team, scope="replay"))
 
         # The in-session narrowing composes with the exposure join rather than replacing it: the
         # join still decides who counts as exposed and bounds sessions to first exposure, this
@@ -1125,6 +1128,10 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
                     scope="replay",
                 )
             )
+
+        required_recording = [p for p in self._required_properties if getattr(p, "type", None) == "recording"]
+        if required_recording:
+            exprs.append(property_to_expr(required_recording, team=self._team, scope="replay"))
 
         exprs.extend(self._extra_having_predicates)
 

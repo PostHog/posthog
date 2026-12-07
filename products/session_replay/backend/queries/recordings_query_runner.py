@@ -1,6 +1,8 @@
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from rest_framework.exceptions import PermissionDenied
+
 from posthog.schema import (
     CachedRecordingsQueryResponse,
     DashboardFilter,
@@ -10,14 +12,20 @@ from posthog.schema import (
     SnapshotSource,
 )
 
+from posthog.hogql import ast
+from posthog.hogql.constants import LimitContext
+from posthog.hogql.parser import parse_select
+from posthog.hogql.query import execute_hogql_query
+
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.workload import Workload
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
-from posthog.models.person.util import get_persons_mapped_by_distinct_id
-from posthog.personhog_client.caller_tag import personhog_caller_tag
 from posthog.taxonomy.property_access import restricted_property_names
 from posthog.types import AnyPropertyFilter
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization_api
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.event_definitions.backend.models import PropertyDefinition
 from products.session_replay.backend.logic import recordings
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
@@ -28,49 +36,63 @@ if TYPE_CHECKING:
 # The newest pinned recordings of a collection a list reads, which keeps the ClickHouse IN clause small.
 MAX_COLLECTION_SESSION_IDS = 1000
 
+# Two lookups on the sort keys; joining persons onto person_distinct_ids reads all of the team's persons.
+PERSON_IDS_QUERY = "SELECT distinct_id, person_id FROM person_distinct_ids WHERE distinct_id IN {distinct_ids}"
+PERSON_EMAILS_QUERY = "SELECT id, if(JSONType(properties, 'email') = 'String', properties.email, NULL) FROM persons WHERE id IN {person_ids}"
+
 
 class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
     query: RecordingsQuery
     cached_response: CachedRecordingsQueryResponse
+    _dashboard_properties: tuple[AnyPropertyFilter, ...] = ()
 
     def validate_query_runner_access(self, user: "User") -> bool:
         # The generic query endpoint serves cached responses without rebuilding the query, so
         # checks made while building it never run on a cache hit; this hook is what keeps a denied
         # viewer from reading a cached list. The list names people and pages, so it needs the same
         # replay access as the recordings list and the v1 replay widget.
-        UserAccessControl(user=user, team=self.team).assert_access_level_for_resource("session_recording", "viewer")
-        if self.query.experiment_exposure is None:
+        if not authorization_api.check(
+            resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=self.team.pk),
+            action=Action.VIEW,
+            subject=Subject(user_id=user.pk),
+        ):
+            raise PermissionDenied("You don't have access to session recordings.")
+        # A saved filter can bring its own exposure filter, so check the query it resolves to.
+        experiment_exposure = self._scoped[0].experiment_exposure
+        if experiment_exposure is None:
             return True
         # Deferred: the experiments facade package imports posthog.api on init, which circles
         # back into this module's imports through the replay-deletion temporal activities.
         from products.experiments.backend.facade.replay import validate_experiment_exposure_access  # noqa: PLC0415
 
-        return validate_experiment_exposure_access(self.team, user, self.query.experiment_exposure.experiment_id)
+        return validate_experiment_exposure_access(self.team, user, experiment_exposure.experiment_id)
 
     @cached_property
     def _scoped(self) -> tuple[RecordingsQuery, list[AnyPropertyFilter]]:
         """The query the scope resolves to, and the property filters that must match on top of it."""
         scope = self.query.scope
+        required: list[AnyPropertyFilter] = list(self._dashboard_properties)
         if scope is None:
-            return self.query, []
+            return self.query, required
         query = self.query
-        required: list[AnyPropertyFilter] = []
         if scope.saved_filter:
             saved = recordings.saved_filter_recordings_query(self.team, scope.saved_filter, self.user)
             if saved is None:
                 # A saved filter the user can't view, or that is gone, matches nothing rather than every recording.
-                return query.model_copy(update={"session_ids": []}), []
+                return query.model_copy(update={"session_ids": []}), required
             # The saved filter supplies the criteria and its own date range, as in v1; this query keeps its order,
             # limit and the like.
             own = {
                 field: getattr(query, field)
                 for field in query.model_fields_set
                 - {"kind", "scope", "properties", "response", "date_from", "date_to"}
+                # A serialized query carries its defaults, so a default value is no override.
                 if getattr(query, field) is not None
+                and getattr(query, field) != RecordingsQuery.model_fields[field].default
             }
             query = saved.model_copy(update=own)
             # Kept out of the saved list so they narrow it even when it matches any of its filters.
-            required = list(self.query.properties or [])
+            required += list(self.query.properties or [])
         if scope.collection:
             session_ids = recordings.collection_session_ids(
                 self.team, scope.collection, self.user, limit=MAX_COLLECTION_SESSION_IDS
@@ -80,6 +102,10 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
 
     def get_cache_payload(self) -> dict:
         payload = super().get_cache_payload()
+        if self._dashboard_properties:
+            payload["dashboard_properties"] = [
+                prop.model_dump(mode="json", exclude_none=True) for prop in self._dashboard_properties
+            ]
         if self.query.scope is not None:
             # The scope resolves per user and changes when the playlist does, and a cache hit never rebuilds the
             # query, so what it resolved to is part of the key.
@@ -126,19 +152,36 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
         if dashboard_filter.date_to:
             self.query.date_to = dashboard_filter.date_to
         if dashboard_filter.properties:
-            self.query.properties = (self.query.properties or []) + dashboard_filter.properties
+            self._dashboard_properties = tuple(dashboard_filter.properties)
+        self.__dict__.pop("_scoped", None)
 
     def _add_emails(self, results: list[SessionRecordingType]) -> None:
         # Only the email, so a list can name who it shows without caching every person property with the result.
         distinct_ids = sorted({recording.distinct_id for recording in results if recording.distinct_id})
         if not distinct_ids or self._email_restricted:
             return
-        with personhog_caller_tag("replay/recordings-query-emails"):
-            persons = get_persons_mapped_by_distinct_id(self.team.pk, distinct_ids)
+        person_ids = dict(self._hogql_rows(PERSON_IDS_QUERY, distinct_ids=distinct_ids))
+        if not person_ids:
+            return
+        emails = {
+            str(person_id): email
+            for person_id, email in self._hogql_rows(
+                PERSON_EMAILS_QUERY, person_ids=sorted({str(i) for i in person_ids.values()})
+            )
+        }
         for i, recording in enumerate(results):
-            person = persons.get(recording.distinct_id) if recording.distinct_id else None
-            email = person.properties.get("email") if person and person.properties else None
-            results[i] = recording.model_copy(update={"email": email if isinstance(email, str) else None})
+            person_id = person_ids.get(recording.distinct_id) if recording.distinct_id else None
+            email = emails.get(str(person_id)) if person_id else None
+            results[i] = recording.model_copy(update={"email": email if isinstance(email, str) and email else None})
+
+    def _hogql_rows(self, query: str, **placeholders: list[str]) -> list[Any]:
+        return execute_hogql_query(
+            parse_select(query),
+            self.team,
+            placeholders={key: ast.Constant(value=value) for key, value in placeholders.items()},
+            limit_context=LimitContext.QUERY,
+            workload=Workload.ONLINE,
+        ).results
 
     def to_query(self):
         return self._listing().get_query()

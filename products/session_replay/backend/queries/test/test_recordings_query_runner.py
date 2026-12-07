@@ -10,6 +10,7 @@ from posthog.test.base import (
 from unittest.mock import patch
 
 from parameterized import parameterized
+from rest_framework.exceptions import PermissionDenied
 
 from posthog.schema import (
     DashboardFilter,
@@ -26,7 +27,6 @@ from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, User
 
 from products.access_control.backend.facade.testing import create_access_control
-from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
@@ -88,7 +88,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         assert [recording.id for recording in runner.calculate().results] == ["recent"]
 
         runner.apply_dashboard_filters(DashboardFilter(properties=[email_filter]))
-        assert runner.query.properties == [email_filter]
+        assert runner.calculate().results == []
 
     def test_a_dashboard_end_alone_keeps_the_query_start(self):
         runner = RecordingsQueryRunner(query=RecordingsQuery(date_from="-3d"), team=self.team)
@@ -102,6 +102,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         self._produce_replay("no-person", distinct_id="user3")
         _create_person(team_id=self.team.pk, distinct_ids=["user1"], properties={"email": "ada@example.com"})
         _create_person(team_id=self.team.pk, distinct_ids=["user2"], properties={"email": 42})
+        flush_persons_and_events()
 
         response = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team).calculate()
 
@@ -234,7 +235,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         create_access_control(team_id=self.team.pk, resource="session_recording", access_level="none")
         runner = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team)
 
-        with self.assertRaises(UserAccessControlError):
+        with self.assertRaises(PermissionDenied):
             runner.validate_query_runner_access(member)
         admin = User.objects.create_and_join(self.organization, "admin@posthog.com", "password")
         OrganizationMembership.objects.filter(user=admin).update(level=OrganizationMembership.Level.ADMIN)
