@@ -44,15 +44,17 @@ def _no_wait() -> float:
 class TransientRetries:
     """Retries for a failure that a later attempt can fix.
 
-    ``retry_read_timeouts`` is False for a billed vendor: a read timeout can come after the vendor
-    ran the call. A connect timeout always counts as transient, because the request never left.
+    A read timeout is not retried unless ``retry_read_timeouts`` is True, because it can come after
+    the vendor ran the call, and a retry then repeats a write or spends a paid call twice. Set it
+    for a caller whose calls are reads. A connect timeout always counts as transient, because the
+    request never left.
     """
 
     max_retries: int = 3
     backoff_base_seconds: float = 1.0
     backoff_cap_seconds: float = 30.0
     statuses: frozenset[int] = SERVER_ERROR_STATUSES
-    retry_read_timeouts: bool = True
+    retry_read_timeouts: bool = False
 
 
 @frozen

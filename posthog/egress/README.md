@@ -176,7 +176,8 @@ When a 429 or a 5xx asks for a wait over the policy's cap, the call fails at onc
 `read_retry_after` in `transport/retry_after.py` reads that wait from `Retry-After`, as seconds or an HTTP-date.
 A domain whose vendor sends its own reset header passes its own reader as `RateLimitWaits.read_wait_seconds`.
 A `PatiencePolicy` sets every count and cap, and the caller passes the `sleep` it may use, so a caller with a deadline passes a `sleep` that stops at it.
-A redirect and any other 4xx go back to the caller at once, and so does a read timeout when the policy says the vendor may have run the call.
+A redirect and any other 4xx go back to the caller at once.
+A read timeout is not retried either, because the vendor may have run the call, and a retry could repeat a write or spend a paid call twice. A policy for a caller whose calls are all reads sets `retry_read_timeouts`.
 An error that leaves the loop names only the error type and the HTTP status, never the URL, a header or the body.
 `PatientCaller.admit` runs only the budget waits, for a caller that wraps a typed client such as Firecrawl's `scrape`.
 `read_capped_body` reads a streamed body up to a byte cap.

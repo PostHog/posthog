@@ -46,16 +46,23 @@ class TestPatientCaller(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("server_error", {"status": 503}),
-            ("connection_error", {"body": requests.ConnectionError(_URL)}),
-            ("connect_timeout_on_a_billed_vendor", {"body": requests.ConnectTimeout(_URL)}),
+            ("server_error", {"status": 503}, TransientRetries()),
+            ("connection_error", {"body": requests.ConnectionError(_URL)}, TransientRetries()),
+            ("connect_timeout", {"body": requests.ConnectTimeout(_URL)}, TransientRetries()),
+            (
+                "read_timeout_when_opted_in",
+                {"body": requests.ReadTimeout(_URL)},
+                TransientRetries(retry_read_timeouts=True),
+            ),
         ]
     )
     @responses.activate
-    def test_transient_failure_is_retried_after_a_backoff(self, _name: str, failure: dict[str, object]) -> None:
+    def test_transient_failure_is_retried_after_a_backoff(
+        self, _name: str, failure: dict[str, object], transient: TransientRetries
+    ) -> None:
         responses.add(responses.GET, _URL, **failure)  # type: ignore[arg-type]
         responses.add(responses.GET, _URL, json={"ok": True})
-        caller = self._caller(PatiencePolicy(transient=TransientRetries(retry_read_timeouts=False)))
+        caller = self._caller(PatiencePolicy(transient=transient))
 
         response = caller.send(_get)
 
@@ -204,7 +211,7 @@ class TestPatientCaller(SimpleTestCase):
     @parameterized.expand(
         [
             ("refused_redirect", {"body": EgressRedirectRefused("example answered with a redirect")}, None),
-            ("read_timeout_on_a_billed_vendor", {"body": requests.ReadTimeout(_URL)}, None),
+            ("read_timeout_by_default", {"body": requests.ReadTimeout(_URL)}, None),
             ("not_found", {"status": 404}, 404),
             ("bad_request", {"status": 400}, 400),
         ]
@@ -212,7 +219,7 @@ class TestPatientCaller(SimpleTestCase):
     @responses.activate
     def test_is_sent_once(self, _name: str, answer: dict[str, object], returned_status: int | None) -> None:
         responses.add(responses.GET, _URL, **answer)  # type: ignore[arg-type]
-        caller = self._caller(PatiencePolicy(transient=TransientRetries(retry_read_timeouts=False)))
+        caller = self._caller(PatiencePolicy())
 
         if returned_status is None:
             with self.assertRaises(PatientCallFailed):

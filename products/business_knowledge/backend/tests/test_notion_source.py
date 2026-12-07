@@ -8,6 +8,7 @@ from unittest.mock import patch
 from django.core.cache import cache
 from django.test import SimpleTestCase
 
+import requests
 import responses
 from parameterized import parameterized
 
@@ -144,6 +145,15 @@ class TestNotionClient(SimpleTestCase):
             assert self.notion_client.page_markdown("page-1") == "Hello"
         assert self.sleeps.count(notion.NOTION_BUDGET_WAIT_SECONDS) == sheds
         assert len(responses.calls) == 1
+
+    @responses.activate
+    def test_read_timeout_is_sent_again(self) -> None:
+        url = f"{NOTION_API_URL}/v1/blocks/page-1/children"
+        responses.add(responses.GET, url, body=requests.ReadTimeout())
+        responses.add(responses.GET, url, json={"results": [_block("paragraph", "Hello")], "has_more": False})
+
+        assert self.notion_client.page_markdown("page-1") == "Hello"
+        assert len(responses.calls) == 2
 
     @parameterized.expand(
         [
