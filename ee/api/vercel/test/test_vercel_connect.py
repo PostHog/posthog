@@ -40,8 +40,10 @@ from ee.api.vercel.vercel_connect import (
     _sign_connect_session,
     _validate_next_url,
 )
-from ee.vercel.client import VERCEL_OAUTH_TOKEN_URL, OAuthTokenResponse, OperationResult, get_installation_access_token
+from ee.vercel.client import OAuthTokenResponse, OperationResult, get_installation_access_token
 from ee.vercel.integration import _safe_vercel_sync
+
+VERCEL_OAUTH_TOKEN_URL = "https://api.vercel.com/v2/oauth/access_token"
 
 # Hardcoded independently of ee.vercel.integration.CLIENT_ENV_PREFIXES so a dropped prefix fails these tests.
 EXPECTED_ENV_PREFIXES = ["NEXT_PUBLIC_", "VITE_", "NUXT_PUBLIC_", "PUBLIC_"]

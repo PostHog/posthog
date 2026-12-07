@@ -101,7 +101,7 @@ async def test_request_gates_before_sending_and_records_the_response() -> None:
         response = await harmonic_request(
             session,
             "POST",
-            "https://api.harmonic.ai/graphql",
+            "/graphql",
             source="test",
             priority=Priority.CRITICAL,
             endpoint="/graphql",
@@ -132,7 +132,7 @@ async def test_request_duration_records_transport_timeout() -> None:
         await harmonic_request(
             session,
             "POST",
-            "https://api.harmonic.ai/graphql",
+            "/graphql",
             source="test",
             priority=Priority.BATCH,
             endpoint="/graphql",
@@ -152,7 +152,7 @@ async def test_request_keeps_transport_error_when_duration_recording_fails() -> 
         await harmonic_request(
             session,
             "POST",
-            "https://api.harmonic.ai/graphql",
+            "/graphql",
             source="test",
             priority=Priority.BATCH,
             endpoint="/graphql",
@@ -163,9 +163,7 @@ async def test_request_raises_for_a_sheddable_call_when_the_budget_is_denied() -
     session = _fake_session()
     with patch("posthog.egress.harmonic.transport.acquire_harmonic", AsyncMock(return_value=False)):
         try:
-            await harmonic_request(
-                session, "GET", "https://api.harmonic.ai/companies/1", source="test", priority=Priority.BATCH
-            )
+            await harmonic_request(session, "GET", "/companies/1", source="test", priority=Priority.BATCH)
             raised = False
         except HarmonicEgressBudgetExhausted:
             raised = True
@@ -178,7 +176,5 @@ async def test_request_never_raises_for_critical_even_when_denied() -> None:
     # backstop, matching every other egress domain's denial semantics.
     session = _fake_session()
     with patch("posthog.egress.harmonic.transport.acquire_harmonic", AsyncMock(return_value=False)):
-        await harmonic_request(
-            session, "GET", "https://api.harmonic.ai/companies/1", source="test", priority=Priority.CRITICAL
-        )
+        await harmonic_request(session, "GET", "/companies/1", source="test", priority=Priority.CRITICAL)
     session.request.assert_awaited_once()

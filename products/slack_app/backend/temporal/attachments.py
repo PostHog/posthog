@@ -9,7 +9,7 @@ from django.conf import settings
 
 import structlog
 
-from posthog.egress.slack.transport import slack_request
+from posthog.egress.slack.transport import slack_file_request
 
 from products.slack_app.backend.services.slack_messages import SlackFileRef, SlackThreadMessage
 from products.slack_app.backend.services.slack_scopes import has_scopes
@@ -180,7 +180,7 @@ def _download_slack_file(
             logger.warning("slack_attachment_download_rejected_host", host=parsed.hostname)
             return None
 
-        response = slack_request(
+        response = slack_file_request(
             "GET",
             next_url,
             source="slack_app_attachments",

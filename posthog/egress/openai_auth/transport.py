@@ -10,10 +10,9 @@ from typing import Any
 import requests
 
 from posthog.egress.openai_auth.observability import openai_auth_egress
-from posthog.egress.transport.transport import RecordedEgressClient
+from posthog.egress.transport.transport import RecordedEgressClient, api_url
 
-OPENAI_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
-OPENAI_OAUTH_REVOKE_URL = "https://auth.openai.com/oauth/revoke"
+_API_URL = "https://auth.openai.com/oauth"
 
 
 class OpenAIAuthClient(RecordedEgressClient):
@@ -29,7 +28,7 @@ _openai_auth_client = OpenAIAuthClient()
 
 def openai_auth_request(
     method: str,
-    url: str,
+    path: str,
     *,
     source: str,
     endpoint: str,
@@ -37,10 +36,11 @@ def openai_auth_request(
     session: requests.Session | None = None,
     **kwargs: Any,
 ) -> requests.Response:
+    """Send one recorded request to ``https://auth.openai.com/oauth`` + ``path``, for example ``/token``."""
     # Every call goes out under the one Codex OAuth client id, so the identity is constant.
     return _openai_auth_client.request(
         method,
-        url,
+        api_url(_API_URL, path),
         source=source,
         scope="codex-client",
         endpoint=endpoint,

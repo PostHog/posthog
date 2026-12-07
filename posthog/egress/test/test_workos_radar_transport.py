@@ -40,7 +40,7 @@ class TestWorkosRadarTransport(SimpleTestCase):
 
         with patch("requests.request", return_value=response) as request:
             workos_radar_report(
-                f"https://api.workos.com/radar/attempts/{_ATTEMPT_ID}",
+                f"/attempts/{_ATTEMPT_ID}",
                 api_key=_API_KEY,
                 timeout=1.0,
                 json={"attempt_status": "success"},

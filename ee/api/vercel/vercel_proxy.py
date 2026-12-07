@@ -10,7 +10,6 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.egress.vercel import vercel_request
-from posthog.egress.vercel.transport import VERCEL_API_URL
 from posthog.exceptions_capture import capture_exception
 from posthog.models.organization_integration import OrganizationIntegration
 
@@ -71,8 +70,6 @@ def proxy_endpoint_label(path: str) -> str:
 
 
 def forward_to_vercel(config_id: str, access_token: str, path: str, method: str, body: dict) -> requests.Response:
-    url = f"{VERCEL_API_URL}/v1/installations/{config_id}{path}"
-
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
@@ -80,7 +77,7 @@ def forward_to_vercel(config_id: str, access_token: str, path: str, method: str,
 
     return vercel_request(
         method,
-        url,
+        f"/v1/installations/{config_id}{path}",
         source="billing_proxy",
         installation_id=config_id,
         endpoint=proxy_endpoint_label(path),

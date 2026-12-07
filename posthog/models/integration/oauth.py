@@ -725,7 +725,7 @@ class OauthIntegration:
         if kind == "slack":
             return OauthConfig(
                 authorize_url="https://slack.com/oauth/v2/authorize",
-                # nosemgrep: vendor-api-hosts-go-through-egress -- the OAuth exchange runs before any workspace budget exists
+                # nosemgrep: vendor-api-hosts-go-through-egress -- OauthConfig requires a token URL, and the Slack code exchange sends its path through slack_request instead
                 token_url="https://slack.com/api/oauth.v2.access",
                 scope=posthog_slack_scope(),
                 id_path="team.id",
@@ -1267,7 +1267,7 @@ class OauthIntegration:
             if kind == "slack":
                 res = slack_request(
                     "POST",
-                    oauth_config.token_url,
+                    "/oauth.v2.access",
                     source="oauth",
                     endpoint="oauth.v2.access",
                     app_id="posthog",

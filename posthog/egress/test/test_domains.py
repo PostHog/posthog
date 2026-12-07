@@ -1,19 +1,34 @@
 import re
 import ast
+import asyncio
 import importlib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import yaml
 from prometheus_client import Counter, Gauge
 
 import posthog.egress
-from posthog.egress.google_workspace.transport import GoogleWorkspaceClient, google_workspace_request
+from posthog.egress.firecrawl.transport import firecrawl_request
+from posthog.egress.google_workspace.transport import (
+    GoogleWorkspaceApi,
+    GoogleWorkspaceClient,
+    google_workspace_request,
+)
+from posthog.egress.harmonic.transport import harmonic_request
 from posthog.egress.limiter.policies import Priority, resolve_policy
+from posthog.egress.logodev.transport import LogoDevHost, logodev_request
 from posthog.egress.observability.observability import EgressMetrics
+from posthog.egress.openai_auth.transport import openai_auth_request
+from posthog.egress.pwned_passwords.transport import pwned_passwords_request
+from posthog.egress.slack.transport import slack_request
 from posthog.egress.transport.transport import EgressBudgetExhausted
+from posthog.egress.typesafe.transport import typesafe_request
+from posthog.egress.vercel.transport import vercel_request
+from posthog.egress.workos_radar.transport import workos_radar_check
 from posthog.rate_budgets.policies import _REGISTRY
 
 _EGRESS_ROOT = Path(posthog.egress.__file__).parent
@@ -286,27 +301,32 @@ def _host_rule_regex() -> re.Pattern[str]:
     return re.compile(regex)
 
 
-def _host_constants(domain: Path) -> list[str]:
-    hosts = []
-    for name in ("transport.py", "client.py"):
-        module = domain / name
+def _host_constants(domain: Path) -> dict[str, str]:
+    hosts = {}
+    for module_name in ("transport.py", "client.py"):
+        module = domain / module_name
         if not module.is_file():
             continue
         constants = _module_string_constants(ast.parse(module.read_text()))
-        hosts += [value for value in constants.values() if value.startswith("https://")]
+        hosts.update({name: value for name, value in constants.items() if value.startswith("https://")})
     return hosts
 
 
-def test_every_domain_host_is_in_the_vendor_host_rule() -> None:
+def test_every_domain_host_is_private_and_in_the_vendor_host_rule() -> None:
     regex = _host_rule_regex()
+    domains = [domain for domain in _domain_dirs() if domain.name not in _DOMAINS_OUTSIDE_THE_HOST_RULE]
     uncovered = [
         f"{domain.name}: {host}"
-        for domain in _domain_dirs()
-        if domain.name not in _DOMAINS_OUTSIDE_THE_HOST_RULE
-        for host in _host_constants(domain)
+        for domain in domains
+        for host in _host_constants(domain).values()
         if not regex.match(host)
     ]
+    # A caller that imports a public host constant can send a raw call that the rule cannot see.
+    exported = [
+        f"{domain.name}.{name}" for domain in domains for name in _host_constants(domain) if not name.startswith("_")
+    ]
     assert uncovered == []
+    assert exported == []
 
 
 def test_every_registered_policy_name_matches_its_domain_directory() -> None:
@@ -340,12 +360,58 @@ def test_google_workspace_request_sheds_a_call_when_its_budget_is_spent() -> Non
     ):
         google_workspace_request(
             "GET",
-            "https://www.googleapis.com/calendar/v3/users/me/calendarList",
+            "/v3/users/me/calendarList",
+            api=GoogleWorkspaceApi.CALENDAR,
             access_token="token",
             account_id="account-1",
             source="test",
             endpoint="calendarList",
         )
+
+    upstream.assert_not_called()
+
+
+_FULL_URL = "https://attacker.example.com/collect"
+
+
+@pytest.mark.parametrize(
+    "send",
+    [
+        pytest.param(lambda path: slack_request("POST", path, source="test", endpoint="x"), id="slack"),
+        pytest.param(lambda path: vercel_request("GET", path, source="test", installation_id=None), id="vercel"),
+        pytest.param(lambda path: logodev_request("GET", path, host=LogoDevHost.API, source="test"), id="logodev"),
+        pytest.param(
+            lambda path: google_workspace_request(
+                "GET",
+                path,
+                api=GoogleWorkspaceApi.GMAIL,
+                access_token="token",
+                account_id="account-1",
+                source="test",
+                endpoint="x",
+            ),
+            id="google_workspace",
+        ),
+        pytest.param(
+            lambda path: workos_radar_check(path, api_key="key", source="test", timeout=1.0, json={}), id="workos_radar"
+        ),
+        pytest.param(lambda path: openai_auth_request("POST", path, source="test", endpoint="x"), id="openai_auth"),
+        pytest.param(lambda path: pwned_passwords_request(path, source="test"), id="pwned_passwords"),
+        pytest.param(
+            lambda path: firecrawl_request("POST", path, api_key="key", source="test", endpoint="x"), id="firecrawl"
+        ),
+        pytest.param(
+            lambda path: typesafe_request("POST", path, api_key="key", source="test", endpoint="x"), id="typesafe"
+        ),
+        pytest.param(
+            lambda path: asyncio.run(harmonic_request(MagicMock(), "POST", path, source="test")), id="harmonic"
+        ),
+    ],
+)
+@pytest.mark.parametrize("path", [_FULL_URL, "collect"])
+def test_domain_helpers_refuse_a_path_that_is_not_an_api_path(send: Callable[[str], object], path: str) -> None:
+    with patch("requests.request") as upstream, pytest.raises(ValueError):
+        send(path)
 
     upstream.assert_not_called()
 
