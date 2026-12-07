@@ -477,7 +477,7 @@ def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Scalar | list[
     with no options can't be sent, because the options come from a query the backend doesn't run."""
     if not picked:
         return None
-    options = [_typed_value(name, str(value), picked.get("type")) for value in picked["values"]]
+    options = [_typed_value(name, str(value), picked.get("valueType")) for value in picked["values"]]
     if picked.get("all") and not options:
         raise InvalidTarget(
             f"All isn't supported for the SQL variable {name}, because its options come from a query. Pick values instead."
@@ -492,7 +492,7 @@ def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Scalar | list[
 def _metrics_variables(named: dict[str, Any]) -> dict[str, Any]:
     # `multi` and `type` only tell SQL how to bind a pick; a metrics query rejects keys it doesn't know.
     return {
-        name: {key: value for key, value in picked.items() if key not in ("multi", "type")}
+        name: {key: value for key, value in picked.items() if key not in ("multi", "valueType")}
         for name, picked in named.items()
     }
 

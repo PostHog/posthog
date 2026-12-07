@@ -597,7 +597,10 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
     def test_a_sql_tile_binds_a_typed_variable_as_a_number_or_a_boolean(self) -> None:
         query = {
             "target": {"refId": "sql", "language": "hogql", "query": "select {variables.n} + 1, {variables.b} + 1"},
-            "variables": {"n": {"values": ["10"], "type": "number"}, "b": {"values": ["True"], "type": "boolean"}},
+            "variables": {
+                "n": {"values": ["10"], "valueType": "number"},
+                "b": {"values": ["True"], "valueType": "boolean"},
+            },
         }
 
         [line] = self._lines([query])
@@ -608,9 +611,9 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
         [
             ("all_with_no_options", {"values": [], "all": True}, "All isn't supported for the SQL variable service"),
             ("too_many_values", {"values": [str(i) for i in range(21)]}, "has more than 20 values"),
-            ("not_a_number", {"values": ["ten"], "type": "number"}, "needs a number"),
-            ("leading_zero", {"values": ["007"], "type": "number"}, "needs a number"),
-            ("not_a_boolean", {"values": ["yes"], "type": "boolean"}, "needs true or false"),
+            ("not_a_number", {"values": ["ten"], "valueType": "number"}, "needs a number"),
+            ("leading_zero", {"values": ["007"], "valueType": "number"}, "needs a number"),
+            ("not_a_boolean", {"values": ["yes"], "valueType": "boolean"}, "needs true or false"),
         ]
     )
     def test_an_unusable_sql_variable_fails_the_tile_with_a_reason(self, _name, picked, reason) -> None:
@@ -1552,7 +1555,7 @@ class TestResolveQuery(SimpleTestCase):
         picked = {
             "service": {"values": ["api"]},
             "region": {"values": ["eu", "us"], "all": True},
-            "count": {"values": [" 2.5"], "type": "number"},
+            "count": {"values": [" 2.5"], "valueType": "number"},
         }
         promql = QueryBatchTarget(ref_id="a", language=QueryBatchLanguage.PROMQL, query='up{service="$service"}')
         declared = {

@@ -42,6 +42,7 @@ export function refersTo(queryText: string, name: string): boolean {
 
 /** How SQL binds a pick. A pick is text, so without one `10` reaches a SQL variable as a string. */
 export const VARIABLE_VALUE_TYPES = ['number', 'boolean'] as const
+export type VariableValueType = (typeof VARIABLE_VALUE_TYPES)[number]
 
 /** The picked values, or All. All stands for every option, and the runner decides how a query matches it. */
 export type VariableFilterValue = { values: string[]; all?: boolean }
@@ -102,7 +103,7 @@ export function variableFilterSpec(): FilterSpec<VariableFilterConfig> {
 export type AppliedVariable = VariableFilterValue & {
     multi?: true
     allValue?: string
-    type?: (typeof VARIABLE_VALUE_TYPES)[number]
+    valueType?: VariableValueType
 }
 
 /** The picked variables by name, the shape a runner sends with each query. */
@@ -126,7 +127,7 @@ export function appliedVariables(
     }: AppliedFilter<VariableFilterConfig, VariableFilterValue>): AppliedVariable => ({
         ...(value.all && config.options?.length ? { values: config.options, all: true } : value),
         ...(config.multi ? { multi: true } : {}),
-        ...(config.valueType ? { type: config.valueType } : {}),
+        ...(config.valueType ? { valueType: config.valueType } : {}),
         ...(value.all && config.allValue !== undefined ? { allValue: config.allValue } : {}),
     })
     return picked.length > 0

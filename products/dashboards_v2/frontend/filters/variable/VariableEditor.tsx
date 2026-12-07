@@ -19,13 +19,25 @@ import {
 } from '@posthog/quill'
 
 import type { FilterEditorProps } from '../filterDefinition'
-import { type VariableFilterConfig, type VariableSource, variableNameProblem } from './variableFilterSpec'
+import {
+    type VariableFilterConfig,
+    type VariableSource,
+    type VariableValueType,
+    variableNameProblem,
+} from './variableFilterSpec'
 
 const SOURCE_LABELS: Record<VariableSource, string> = {
     custom: 'List of values',
     textbox: 'Text box',
     interval: 'Interval',
     query: 'Query',
+}
+
+const TEXT = 'text'
+const VALUE_TYPE_LABELS: Record<VariableValueType | typeof TEXT, string> = {
+    text: 'Text',
+    number: 'Number',
+    boolean: 'True or false',
 }
 
 const DEFAULT_INTERVALS = ['1m', '5m', '15m', '1h', '1d']
@@ -61,6 +73,7 @@ export function VariableEditor({
     const [query, setQuery] = useState(config.query ?? '')
     const [multi, setMulti] = useState(!!config.multi)
     const [includeAll, setIncludeAll] = useState(!!config.includeAll)
+    const [valueType, setValueType] = useState<VariableValueType | typeof TEXT>(config.valueType ?? TEXT)
 
     const hasOptions = source === 'custom' || source === 'interval'
     const choosable = source !== 'textbox'
@@ -84,7 +97,7 @@ export function VariableEditor({
             ...(choosable && multi ? { multi: true } : {}),
             ...(choosable && includeAll ? { includeAll: true } : {}),
             ...(config.default ? { default: config.default } : {}),
-            ...(config.valueType ? { valueType: config.valueType } : {}),
+            ...(valueType !== TEXT ? { valueType } : {}),
         }
         onSave({ label: label.trim() || name, config: next })
     }
@@ -174,6 +187,25 @@ export function VariableEditor({
                             {queryHint && <FieldDescription>{queryHint}</FieldDescription>}
                         </>
                     )}
+                </Field>
+                <Field>
+                    <FieldLabel>Type in SQL</FieldLabel>
+                    <Select
+                        items={Object.entries(VALUE_TYPE_LABELS).map(([value, label]) => ({ value, label }))}
+                        value={valueType}
+                        onValueChange={(next) => setValueType(next as VariableValueType | typeof TEXT)}
+                    >
+                        <SelectTrigger size="sm" data-attr="dashboard-v2-variable-value-type">
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            {Object.entries(VALUE_TYPE_LABELS).map(([value, label]) => (
+                                <SelectItem key={value} value={value}>
+                                    {label}
+                                </SelectItem>
+                            ))}
+                        </SelectContent>
+                    </Select>
                 </Field>
                 {choosable && (
                     <div className="VariableFilter__checks">

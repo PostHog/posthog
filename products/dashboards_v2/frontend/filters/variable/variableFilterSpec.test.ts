@@ -46,7 +46,7 @@ describe('appliedVariables', () => {
             value: { values: ['10'] },
         }
         expect(appliedVariables([count], 'select {variables.count}')).toEqual({
-            count: { values: ['10'], type: 'number' },
+            count: { values: ['10'], valueType: 'number' },
         })
     })
 
