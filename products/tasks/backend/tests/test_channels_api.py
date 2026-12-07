@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import TestCase
 from django.test.utils import override_settings
 from django.utils import timezone as django_timezone
@@ -993,6 +994,41 @@ class ThreadMessagesAPITestCase(ChannelTaskAPITestCase):
 
         again = self.author_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")
         self.assertEqual(again.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_send_to_agent_signals_warm_run_after_releasing_locks(self):
+        run = TaskRun.objects.create(
+            task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS, state={"await_user_message": True}
+        )
+        message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
+        depths: list[int] = []
+        outside = len(connection.atomic_blocks)
+
+        with patch(
+            "products.tasks.backend.temporal.client.signal_task_followup_message",
+            side_effect=lambda *args, **kwargs: depths.append(len(connection.atomic_blocks)),
+        ):
+            response = self.author_client.post(f"{self._thread_url()}{message_id}/send_to_agent/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        self.assertIsNotNone(response.json()["forwarded_to_agent_at"])
+        run.refresh_from_db()
+        self.assertTrue(run.state["warm_activation_started"])
+        self.assertEqual(depths, [outside])
+
+    def test_send_to_agent_can_retry_after_signal_failure(self):
+        TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        message_id = self.peer_client.post(self._thread_url(), {"content": "try X"}).json()["id"]
+        url = f"{self._thread_url()}{message_id}/send_to_agent/"
+
+        with patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=False):
+            failed = self.author_client.post(url)
+        self.assertEqual(failed.status_code, status.HTTP_502_BAD_GATEWAY)
+        self.assertIsNone(TaskThreadMessage.objects.unscoped().get(id=message_id).forwarded_to_agent_at)
+
+        with patch("products.tasks.backend.facade.api.signal_task_run_user_message", return_value=True):
+            retried = self.author_client.post(url)
+        self.assertEqual(retried.status_code, status.HTTP_200_OK, retried.content)
+        self.assertIsNotNone(retried.json()["forwarded_to_agent_at"])
 
     def test_send_to_agent_records_last_client(self):
         TaskRun.objects.create(task=self.task, team=self.team, status=TaskRun.Status.IN_PROGRESS)
