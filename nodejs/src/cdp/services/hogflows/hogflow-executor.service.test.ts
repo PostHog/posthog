@@ -3960,6 +3960,88 @@ describe('Hogflow Executor', () => {
             expect(ses.delivered.map((email) => email.subject)).toEqual(['Test Email'])
         })
 
+        it('keeps the pending push request when the opt-out lookup fails on a push retry, and sends it once the lookup works', async () => {
+            const pushIntegrationId = uniqueTestId()
+            await insertIntegration(hub.postgres, team.id, {
+                id: pushIntegrationId,
+                kind: 'firebase',
+                config: { project_id: 'test-project' },
+                sensitive_config: { access_token: 'test-access-token' },
+            })
+            await insertHogFunctionTemplate(hub.postgres, {
+                id: 'template-push-optout-retry-test',
+                name: 'Push Opt-out Retry Test',
+                code: `let res := sendPushNotification({'integrationIds': [inputs.integrationId], 'distinctId': 'distinct-id', 'payload': {'title': 'Hi', 'body': 'Hello'}})
+if (not res.success) { throw Error(res.error) }`,
+                inputs_schema: [
+                    { type: 'string', key: 'integrationId', label: 'Channel', secret: false, required: true },
+                ],
+            })
+            const fcmResponse = (status: number): Awaited<ReturnType<TrackedPushFetch>> => ({
+                fetchError: null,
+                fetchResponse: {
+                    status,
+                    headers: {},
+                    json: () => Promise.resolve({}),
+                    text: () => Promise.resolve('{}'),
+                    dump: () => Promise.resolve(),
+                },
+                fetchDuration: 10,
+            })
+            mockPushProviderFetch.mockResolvedValueOnce(fcmResponse(503)).mockResolvedValueOnce(fcmResponse(200))
+            const { executor: runner } = createExecutor(createEmailService({ ses: await startSes() }))
+            const hogFlow = new FixtureHogFlowBuilder()
+                .withTeamId(team.id)
+                .withExitCondition('exit_only_at_end')
+                .withWorkflow({
+                    actions: {
+                        trigger: {
+                            type: 'trigger',
+                            config: { type: 'event', filters: HOG_FILTERS_EXAMPLES.no_filters.filters ?? {} },
+                        },
+                        push_1: {
+                            type: 'function_push',
+                            config: {
+                                template_id: 'template-push-optout-retry-test',
+                                inputs: { integrationId: { value: pushIntegrationId } },
+                            },
+                        },
+                        exit: { type: 'exit', config: {} },
+                    },
+                    edges: [
+                        { from: 'trigger', to: 'push_1', type: 'continue' },
+                        { from: 'push_1', to: 'exit', type: 'continue' },
+                    ],
+                })
+                .build()
+            const invocation = createExampleHogFlowInvocation(hogFlow, undefined, {
+                properties: {
+                    '$device_push_subscription_test-project': hub.encryptedFields.encrypt('device-token'),
+                },
+            })
+
+            const retrying = await runner.execute(invocation)
+            expect(retrying.invocation.queueParameters?.type).toBe('sendPushNotification')
+
+            jest.spyOn(recipientPreferencesService, 'shouldSkipAction').mockRejectedValueOnce(
+                new OptOutLookupError(new Error('connection terminated'))
+            )
+            const waiting = await runner.execute(retrying.invocation)
+            expect(waiting.finished).toBe(false)
+            expect(mockPushProviderFetch).toHaveBeenCalledTimes(1)
+
+            const results = []
+            let result = await runner.execute(waiting.invocation)
+            results.push(result)
+            while (!result.finished) {
+                result = await runner.execute(result.invocation)
+                results.push(result)
+            }
+            expect(result.error).toBeUndefined()
+            expect(mockPushProviderFetch).toHaveBeenCalledTimes(2)
+            expect(results.flatMap((r) => r.metrics).map((m) => m.metric_name)).toContain('push_sent')
+        })
+
         it('returns consecutive emails and push retries to their origin queue and priority: hogflow → email queue → messages sent → workflow continues', async () => {
             await insertEmailSetup('ses')
             const pushIntegrationId = uniqueTestId()

@@ -819,8 +819,12 @@ function retryOrFailOptOutLookup(
             message: `${actionIdForLogging(action)} Could not read the recipient opt-out preferences, so the message is waiting. Retrying in ${delaySeconds}s.`,
         })
         // A step that is partway through (on the email queue, or waiting on a fetch retry) holds its pending
-        // send in the queue parameters. The result starts without them, so without this the retry drops the send.
-        result.invocation.queueParameters = invocation.queueParameters
+        // send in the queue parameters, and that send's budget claims and hold times in the queue metadata.
+        // The result starts without them, so without this the retry drops the send.
+        if (currentAction.hogFunctionState) {
+            result.invocation.queueParameters = invocation.queueParameters
+            result.invocation.queueMetadata = invocation.queueMetadata
+        }
         return { scheduledAt: DateTime.now().plus({ seconds: delaySeconds }) }
     }
 
