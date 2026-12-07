@@ -499,6 +499,63 @@ describe('hog error-tracking upload', () => {
         }
     )
 
+    // The smallest 64-bit ELF executable that hog-worker reads as a program `bun build --compile` wrote:
+    // a null section, a `.bun` section that ends with Bun's marker, and the section names.
+    function compiledBunProgram(): Buffer {
+        const HEADER_SIZE = 64
+        const SHT_PROGBITS = 1
+        const SHT_STRTAB = 3
+        const bun = Buffer.from('module graph\n---- Bun! ----\n')
+        const names = Buffer.from('\0.bun\0.shstrtab\0')
+        const header = Buffer.alloc(HEADER_SIZE)
+        header.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]) // ELF magic, 64-bit, little-endian, version 1
+        header.writeUInt16LE(2, 16) // e_type: ET_EXEC
+        header.writeUInt16LE(0x3e, 18) // e_machine: x86-64
+        header.writeUInt32LE(1, 20) // e_version
+        header.writeBigUInt64LE(BigInt(HEADER_SIZE + bun.length + names.length), 40) // e_shoff
+        header.writeUInt16LE(HEADER_SIZE, 52) // e_ehsize
+        header.writeUInt16LE(HEADER_SIZE, 58) // e_shentsize
+        header.writeUInt16LE(3, 60) // e_shnum
+        header.writeUInt16LE(2, 62) // e_shstrndx
+        const section = (name: string, type: number, offset: number, size: number): Buffer => {
+            const entry = Buffer.alloc(HEADER_SIZE)
+            entry.writeUInt32LE(names.indexOf(name), 0)
+            entry.writeUInt32LE(type, 4)
+            entry.writeBigUInt64LE(BigInt(offset), 24)
+            entry.writeBigUInt64LE(BigInt(size), 32)
+            return entry
+        }
+        return Buffer.concat([
+            header,
+            bun,
+            names,
+            section('', 0, 0, 0),
+            section('.bun', SHT_PROGBITS, HEADER_SIZE, bun.length),
+            section('.shstrtab', SHT_STRTAB, HEADER_SIZE + bun.length, names.length),
+        ])
+    }
+
+    test('upload says how to build a compiled Bun program that has no sourcemap beside it', async () => {
+        const folder = project({})
+        mkdirSync(join(folder, 'compiled'))
+        writeFileSync(join(folder, 'compiled/app'), compiledBunProgram())
+
+        const result = await runHog(['et', 'upload', 'compiled', '--dry-run'], {
+            env: { CLAUDECODE: '1' },
+            cwd: folder,
+            useDisk: true,
+        })
+
+        expect(result.exitCode).toBe(EXIT_FAILURE)
+        expect(result.error()).toMatchObject({
+            code: 'no_debug_symbols',
+            message: expect.stringContaining(
+                'compiled/app: it is a compiled Bun program with no sourcemap next to it.'
+            ),
+            hint: 'Build with `bun build --compile --sourcemap`, then upload again.',
+        })
+    })
+
     // `bun build --target=bun --format=cjs --minify --sourcemap=external` output from Bun 1.4.2.
     const BUN_CJS_BUNDLE =
         '// @bun @bun-cjs\n(function(exports, require, module, __filename, __dirname) {function o(r){if(r<=0)throw Error("Quantity must be positive");return r*2}try{o(0)}catch(r){console.log(r.stack?.split(`\n`)[1])}})\n\n//# debugId=F7440A4A8409B52E64756E2164756E21\n'

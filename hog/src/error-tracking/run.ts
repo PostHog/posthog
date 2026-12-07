@@ -19,7 +19,7 @@ import {
 } from './discover'
 import { GitError, gitInfo, type GitInfo } from './git'
 import { bundleSources, readBundle, writeMeta } from './jvm'
-import { packageNative } from './native'
+import { noDebugSymbolsHint, packageNative } from './native'
 import {
     injectPairs,
     isBundle,
@@ -494,14 +494,12 @@ async function uploadFrom(
             warnings
         )
         if (native.length === 0 && planned.length === 0) {
-            const details = skipped
-                .slice(before)
-                .map((skip) => `\n  ${skip.path}: ${skip.reason}`)
-                .join('')
+            const nativeSkips = skipped.slice(before)
+            const details = nativeSkips.map((skip) => `\n  ${skip.path}: ${skip.reason}`).join('')
             throw new HogError(
                 'no_debug_symbols',
                 `None of the native files or dSYM bundles could be uploaded:${details}`,
-                'Build with debug info and a build ID, and upload before stripping.'
+                noDebugSymbolsHint(nativeSkips)
             )
         }
         // Like `symbol-sets upload`, the release comes from the flags, then git around the first

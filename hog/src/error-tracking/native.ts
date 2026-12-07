@@ -21,6 +21,12 @@ const NATIVE_PROBLEMS: Record<NativeProblem, string> = {
     unparseable_slice: "one of its architectures can't be parsed, so hog skips that architecture.",
 }
 
+export function noDebugSymbolsHint(skipped: Skip[]): string {
+    return skipped.length > 0 && skipped.every(({ reason }) => reason === NATIVE_PROBLEMS.bun_executable)
+        ? 'Build with `bun build --compile --sourcemap`, then upload again.'
+        : 'Build with debug info and a build ID, and upload before stripping.'
+}
+
 const DSYM_BINARIES = join('Contents', 'Resources', 'DWARF')
 
 // Kernel-backed files hold no source code, but some hold secrets, like /proc/self/environ. Their
