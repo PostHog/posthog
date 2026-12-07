@@ -353,7 +353,7 @@ export function RulesV2DefaultStep({
                 </span>
                 <span className="text-xs text-secondary">
                     {catchAllRule !== null
-                        ? `Rule ${catchAllRule + 1} decides the value for every ${subjects.singular}, so nobody reaches this step. Holdouts, paused experiments and rollouts that send the rest to the default still serve this value.`
+                        ? `Rule ${catchAllRule + 1} decides the value for every ${subjects.singular} who reaches it, so nobody gets to this step. Holdouts, paused experiments and rollouts that send the rest to the default still serve this value.`
                         : hasRules
                           ? `${capitalizeFirstLetter(subjects.plural)} that no rule serves get the default value.`
                           : `With no rules, all ${subjects.plural} get the default value.`}

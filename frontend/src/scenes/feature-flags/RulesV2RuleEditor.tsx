@@ -302,7 +302,11 @@ export const RulesV2RuleEditor = memo(function RulesV2RuleEditor({
                     aside={<RulesV2MatchCountText count={count} subjects={subjects} />}
                 >
                     <div className="flex flex-wrap items-center gap-2">
-                        {properties.length === 0 && <span className="leading-7">All {subjects.plural}</span>}
+                        {properties.length === 0 && (
+                            <span className="leading-7">
+                                {index === 0 ? `All ${subjects.plural}` : `All remaining ${subjects.plural}`}
+                            </span>
+                        )}
                         <PropertyFilters
                             pageKey={`rules-v2-${id}-${ruleKey}`}
                             propertyFilters={properties}

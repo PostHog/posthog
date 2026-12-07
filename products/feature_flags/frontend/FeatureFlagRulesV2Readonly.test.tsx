@@ -153,7 +153,7 @@ describe('FeatureFlagRulesV2Readonly', () => {
         await waitFor(() => expect(rule).toHaveTextContent('≈ 200 users'))
         expect(rule).toHaveTextContent('≈ 100 users')
         expect(container.querySelector('[data-attr="rules-v2-default-step"]')).toHaveTextContent(
-            'Rule 1 decides the value for every user'
+            'Rule 1 decides the value for every user who reaches it'
         )
         expect(container.querySelector('[data-attr="rules-v2-default-step"]')).toHaveTextContent('false')
     })

@@ -188,6 +188,11 @@ describe('FeatureFlagRulesV2Editor', () => {
             expect(screen.getByLabelText('Rule 2 description')).toHaveValue('Beta users')
         })
 
+        it('says a later rule without conditions applies to the remaining users only', () => {
+            expect(within(screen.getByLabelText('Rule 1')).getByText('All users')).toBeInTheDocument()
+            expect(within(screen.getByLabelText('Rule 2')).getByText('All remaining users')).toBeInTheDocument()
+        })
+
         it('offers only true and false as the default value', () => {
             const defaultValue = within(screen.getByLabelText('Default value'))
             expect(defaultValue.getAllByRole('button').map((button) => button.textContent)).toEqual(['true', 'false'])
