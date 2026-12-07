@@ -22,6 +22,7 @@ from posthog.hogql.database.models import LazyJoin, LazyJoinToAdd
 from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.database.schema.events_with_flag_calls import EventsWithFlagCallsTable
 from posthog.hogql.database.schema.sessions_v3 import (
+    SESSIONS_V3_NO_EVENT_MIN_TIMESTAMP,
     get_lazy_session_table_properties_v3,
     get_lazy_session_table_values_v3,
 )
@@ -29,6 +30,7 @@ from posthog.hogql.database.schema.util.where_clause_extractor import WhereClaus
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
+from posthog.clickhouse.client import sync_execute
 from posthog.uuidt import uuid7
 
 from products.event_definitions.backend.models.property_definition import PropertyType
@@ -310,6 +312,42 @@ class TestSessionsV3(ClickhouseTestMixin, APIBaseTest):
             self.assertEqual((duration, pageview_count, is_bounce), (5, 1, True))
         else:
             self.assertEqual((duration, pageview_count, is_bounce), (0, 0, None))
+
+    def test_session_id_without_events_is_not_a_session(self):
+        session_id_without_events = str(uuid7("2024-03-08T00:00:00+00:00"))
+        sync_execute(
+            """
+            INSERT INTO writable_raw_sessions_v3 (team_id, session_id_v7, min_timestamp, max_timestamp, has_replay_events)
+            SELECT
+                %(team_id)s,
+                toUInt128(toUUID(%(session_id)s)),
+                toDateTime64(%(no_event_min_timestamp)s, 6, 'UTC'),
+                toDateTime64('1900-01-01 00:00:00', 6, 'UTC'),
+                true
+            """,
+            {
+                "team_id": self.team.pk,
+                "session_id": session_id_without_events,
+                "no_event_min_timestamp": SESSIONS_V3_NO_EVENT_MIN_TIMESTAMP,
+            },
+        )
+        session_id_with_events = str(uuid7("2024-03-08T00:00:01+00:00"))
+        _create_event(
+            event="$pageview",
+            team=self.team,
+            distinct_id="d1",
+            properties={"$session_id": session_id_with_events, "$current_url": "https://example.com/"},
+            timestamp="2024-03-08T00:00:01",
+        )
+
+        response = self.__execute(
+            parse_select(
+                "select session_id from sessions where session_id in {session_ids}",
+                placeholders={"session_ids": ast.Constant(value=[session_id_without_events, session_id_with_events])},
+            ),
+        )
+
+        self.assertEqual(response.results, [(session_id_with_events,)])
 
     def test_session_dot_channel_type(self):
         session_id = str(uuid7())

@@ -14,9 +14,11 @@
       WHERE
           and(equals(raw_sessions_v3.team_id, <TEAM_ID>), greaterOrEquals(raw_sessions_v3.session_timestamp, minus(%(hogql_val_0)s, toIntervalDay(3))))
       GROUP BY
-          raw_sessions_v3.session_id_v7) AS sessions ON equals(events.`$session_id`, sessions.session_id)
+          raw_sessions_v3.session_id_v7
+      HAVING
+          less(min(toTimeZone(raw_sessions_v3.min_timestamp, %(hogql_val_1)s)), toDateTime64(%(hogql_val_2)s, 6, %(hogql_val_3)s))) AS sessions ON equals(events.`$session_id`, sessions.session_id)
   WHERE
-      and(equals(events.team_id, <TEAM_ID>), greater(events.timestamp, toDateTime64(%(hogql_val_1)s, 6, %(hogql_val_2)s)))
+      and(equals(events.team_id, <TEAM_ID>), greater(events.timestamp, toDateTime64(%(hogql_val_4)s, 6, %(hogql_val_5)s)))
   GROUP BY
       sessions.session_id
   LIMIT 50000
@@ -35,9 +37,11 @@
       WHERE
           and(equals(raw_sessions_v3.team_id, <TEAM_ID>), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull(%(hogql_val_0)s, %(hogql_val_1)s)), 80)))))
       GROUP BY
-          raw_sessions_v3.session_id_v7) AS sessions
+          raw_sessions_v3.session_id_v7
+      HAVING
+          less(min(toTimeZone(raw_sessions_v3.min_timestamp, %(hogql_val_2)s)), toDateTime64(%(hogql_val_3)s, 6, %(hogql_val_4)s))) AS sessions
   WHERE
-      equals(sessions.session_id, %(hogql_val_2)s)
+      equals(sessions.session_id, %(hogql_val_5)s)
   LIMIT 50000
   '''
 # ---
@@ -59,11 +63,13 @@
           WHERE
               and(equals(raw_sessions_v3.team_id, <TEAM_ID>), greaterOrEquals(raw_sessions_v3.session_timestamp, minus(%(hogql_val_1)s, toIntervalDay(3))))
           GROUP BY
-              raw_sessions_v3.session_id_v7) AS sessions
+              raw_sessions_v3.session_id_v7
+          HAVING
+              less(min(toTimeZone(raw_sessions_v3.min_timestamp, %(hogql_val_2)s)), toDateTime64(%(hogql_val_3)s, 6, %(hogql_val_4)s))) AS sessions
       WHERE
-          greaterOrEquals(sessions.`$start_timestamp`, %(hogql_val_2)s)) AS subquery
+          greaterOrEquals(sessions.`$start_timestamp`, %(hogql_val_5)s)) AS subquery
   WHERE
-      equals(subquery.session_id, %(hogql_val_3)s)
+      equals(subquery.session_id, %(hogql_val_6)s)
   LIMIT 50000
   '''
 # ---
@@ -81,9 +87,11 @@
       WHERE
           and(equals(raw_sessions_v3.team_id, <TEAM_ID>), greaterOrEquals(raw_sessions_v3.session_timestamp, minus(%(hogql_val_1)s, toIntervalDay(3))))
       GROUP BY
-          raw_sessions_v3.session_id_v7) AS sessions
+          raw_sessions_v3.session_id_v7
+      HAVING
+          less(min(toTimeZone(raw_sessions_v3.min_timestamp, %(hogql_val_2)s)), toDateTime64(%(hogql_val_3)s, 6, %(hogql_val_4)s))) AS sessions
   WHERE
-      greater(sessions.`$start_timestamp`, %(hogql_val_2)s)
+      greater(sessions.`$start_timestamp`, %(hogql_val_5)s)
   LIMIT 50000
   '''
 # ---
@@ -91,8 +99,8 @@
   '''
   SELECT
       count(DISTINCT e.`$session_id`) AS total,
-      toStartOfDay(toTimeZone(e.timestamp, %(hogql_val_7)s)) AS day_start,
-      multiIf(and(greaterOrEquals(e__session.`$session_duration`, 2.0), less(e__session.`$session_duration`, 4.5)), %(hogql_val_8)s, and(greaterOrEquals(e__session.`$session_duration`, 4.5), less(e__session.`$session_duration`, 27.0)), %(hogql_val_9)s, and(greaterOrEquals(e__session.`$session_duration`, 27.0), less(e__session.`$session_duration`, 44.0)), %(hogql_val_10)s, and(greaterOrEquals(e__session.`$session_duration`, 44.0), less(e__session.`$session_duration`, 48.0)), %(hogql_val_11)s, and(greaterOrEquals(e__session.`$session_duration`, 48.0), less(e__session.`$session_duration`, 57.5)), %(hogql_val_12)s, and(greaterOrEquals(e__session.`$session_duration`, 57.5), less(e__session.`$session_duration`, 61.0)), %(hogql_val_13)s, and(greaterOrEquals(e__session.`$session_duration`, 61.0), less(e__session.`$session_duration`, 74.0)), %(hogql_val_14)s, and(greaterOrEquals(e__session.`$session_duration`, 74.0), less(e__session.`$session_duration`, 90.0)), %(hogql_val_15)s, and(greaterOrEquals(e__session.`$session_duration`, 90.0), less(e__session.`$session_duration`, 98.5)), %(hogql_val_16)s, and(greaterOrEquals(e__session.`$session_duration`, 98.5), less(e__session.`$session_duration`, 167.01)), %(hogql_val_17)s, %(hogql_val_18)s) AS breakdown_value
+      toStartOfDay(toTimeZone(e.timestamp, %(hogql_val_10)s)) AS day_start,
+      multiIf(and(greaterOrEquals(e__session.`$session_duration`, 2.0), less(e__session.`$session_duration`, 4.5)), %(hogql_val_11)s, and(greaterOrEquals(e__session.`$session_duration`, 4.5), less(e__session.`$session_duration`, 27.0)), %(hogql_val_12)s, and(greaterOrEquals(e__session.`$session_duration`, 27.0), less(e__session.`$session_duration`, 44.0)), %(hogql_val_13)s, and(greaterOrEquals(e__session.`$session_duration`, 44.0), less(e__session.`$session_duration`, 48.0)), %(hogql_val_14)s, and(greaterOrEquals(e__session.`$session_duration`, 48.0), less(e__session.`$session_duration`, 57.5)), %(hogql_val_15)s, and(greaterOrEquals(e__session.`$session_duration`, 57.5), less(e__session.`$session_duration`, 61.0)), %(hogql_val_16)s, and(greaterOrEquals(e__session.`$session_duration`, 61.0), less(e__session.`$session_duration`, 74.0)), %(hogql_val_17)s, and(greaterOrEquals(e__session.`$session_duration`, 74.0), less(e__session.`$session_duration`, 90.0)), %(hogql_val_18)s, and(greaterOrEquals(e__session.`$session_duration`, 90.0), less(e__session.`$session_duration`, 98.5)), %(hogql_val_19)s, and(greaterOrEquals(e__session.`$session_duration`, 98.5), less(e__session.`$session_duration`, 167.01)), %(hogql_val_20)s, %(hogql_val_21)s) AS breakdown_value
   FROM
       events AS e
       LEFT OUTER JOIN (SELECT
@@ -115,9 +123,11 @@
       WHERE
           and(equals(raw_sessions_v3.team_id, <TEAM_ID>), greaterOrEquals(raw_sessions_v3.session_timestamp, minus(toStartOfDay(assumeNotNull(toDateTime(%(hogql_val_3)s, %(hogql_val_4)s))), toIntervalDay(3))), lessOrEquals(raw_sessions_v3.session_timestamp, plus(assumeNotNull(toDateTime(%(hogql_val_5)s, %(hogql_val_6)s)), toIntervalDay(3))))
       GROUP BY
-          raw_sessions_v3.session_id_v7) AS e__session ON equals(e.`$session_id_uuid`, e__session.session_id_v7)
+          raw_sessions_v3.session_id_v7
+      HAVING
+          less(min(toTimeZone(raw_sessions_v3.min_timestamp, %(hogql_val_7)s)), toDateTime64(%(hogql_val_8)s, 6, %(hogql_val_9)s))) AS e__session ON equals(e.`$session_id_uuid`, e__session.session_id_v7)
   WHERE
-      and(equals(e.team_id, <TEAM_ID>), and(greaterOrEquals(toTimeZone(e.timestamp, %(hogql_val_19)s), toStartOfDay(assumeNotNull(toDateTime(%(hogql_val_20)s, %(hogql_val_21)s)))), lessOrEquals(toTimeZone(e.timestamp, %(hogql_val_22)s), assumeNotNull(toDateTime(%(hogql_val_23)s, %(hogql_val_24)s))), equals(e.event, %(hogql_val_25)s), in(if(not(empty(e__override.distinct_id)), e__override.person_id, e.person_id), (SELECT
+      and(equals(e.team_id, <TEAM_ID>), and(greaterOrEquals(toTimeZone(e.timestamp, %(hogql_val_22)s), toStartOfDay(assumeNotNull(toDateTime(%(hogql_val_23)s, %(hogql_val_24)s)))), lessOrEquals(toTimeZone(e.timestamp, %(hogql_val_25)s), assumeNotNull(toDateTime(%(hogql_val_26)s, %(hogql_val_27)s))), equals(e.event, %(hogql_val_28)s), in(if(not(empty(e__override.distinct_id)), e__override.person_id, e.person_id), (SELECT
                       cohortpeople.person_id AS person_id
                   FROM
                       cohortpeople
@@ -133,7 +143,7 @@
   '''
   SELECT
       s.session_id AS session_id,
-      min(toTimeZone(s.min_first_timestamp, %(hogql_val_3)s)) AS start_time
+      min(toTimeZone(s.min_first_timestamp, %(hogql_val_6)s)) AS start_time
   FROM
       session_replay_events AS s
       LEFT JOIN (SELECT
@@ -144,9 +154,11 @@
       WHERE
           and(equals(raw_sessions_v3.team_id, <TEAM_ID>), greaterOrEquals(raw_sessions_v3.session_timestamp, minus(%(hogql_val_0)s, toIntervalDay(3))), lessOrEquals(raw_sessions_v3.session_timestamp, plus(now64(6, %(hogql_val_1)s), toIntervalDay(3))))
       GROUP BY
-          raw_sessions_v3.session_id_v7) AS s__session ON equals(toUInt128(accurateCastOrNull(s.session_id, %(hogql_val_2)s)), s__session.session_id_v7)
+          raw_sessions_v3.session_id_v7
+      HAVING
+          less(min(toTimeZone(raw_sessions_v3.min_timestamp, %(hogql_val_2)s)), toDateTime64(%(hogql_val_3)s, 6, %(hogql_val_4)s))) AS s__session ON equals(toUInt128(accurateCastOrNull(s.session_id, %(hogql_val_5)s)), s__session.session_id_v7)
   WHERE
-      and(equals(s.team_id, <TEAM_ID>), equals(s__session.`$entry_pathname`, %(hogql_val_4)s), greaterOrEquals(s.min_first_timestamp, toDateTime64(%(hogql_val_5)s, 6, %(hogql_val_6)s)), less(s.min_first_timestamp, toDateTime64(now64(6, %(hogql_val_7)s), 6, %(hogql_val_8)s)))
+      and(equals(s.team_id, <TEAM_ID>), equals(s__session.`$entry_pathname`, %(hogql_val_7)s), greaterOrEquals(s.min_first_timestamp, toDateTime64(%(hogql_val_8)s, 6, %(hogql_val_9)s)), less(s.min_first_timestamp, toDateTime64(now64(6, %(hogql_val_10)s), 6, %(hogql_val_11)s)))
   GROUP BY
       s.session_id
   LIMIT 50000
@@ -169,9 +181,11 @@
       WHERE
           and(equals(raw_sessions_v3.team_id, <TEAM_ID>), greaterOrEquals(raw_sessions_v3.session_timestamp, minus(UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_2)s, %(hogql_val_3)s)), toIntervalDay(3))), lessOrEquals(raw_sessions_v3.session_timestamp, plus(plus(UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_4)s, %(hogql_val_5)s)), toIntervalHour(1)), toIntervalDay(3))), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull(%(hogql_val_6)s, %(hogql_val_7)s)), 80)))))
       GROUP BY
-          raw_sessions_v3.session_id_v7) AS sessions
+          raw_sessions_v3.session_id_v7
+      HAVING
+          less(min(toTimeZone(raw_sessions_v3.min_timestamp, %(hogql_val_8)s)), toDateTime64(%(hogql_val_9)s, 6, %(hogql_val_10)s))) AS sessions
   WHERE
-      and(ifNull(greaterOrEquals(sessions.`$start_timestamp`, UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_8)s, %(hogql_val_9)s))), 0), ifNull(lessOrEquals(sessions.`$start_timestamp`, plus(UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_10)s, %(hogql_val_11)s)), toIntervalHour(1))), 0), equals(sessions.session_id, %(hogql_val_12)s))
+      and(ifNull(greaterOrEquals(sessions.`$start_timestamp`, UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_11)s, %(hogql_val_12)s))), 0), ifNull(lessOrEquals(sessions.`$start_timestamp`, plus(UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_13)s, %(hogql_val_14)s)), toIntervalHour(1))), 0), equals(sessions.session_id, %(hogql_val_15)s))
   LIMIT 1
   '''
 # ---
@@ -189,9 +203,11 @@
       WHERE
           and(equals(raw_sessions_v3.team_id, <TEAM_ID>), greaterOrEquals(raw_sessions_v3.session_timestamp, minus(UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_1)s, %(hogql_val_2)s)), toIntervalDay(3))), lessOrEquals(raw_sessions_v3.session_timestamp, plus(plus(UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_3)s, %(hogql_val_4)s)), toIntervalDay(2)), toIntervalDay(3))), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull(%(hogql_val_5)s, %(hogql_val_6)s)), 80)))))
       GROUP BY
-          raw_sessions_v3.session_id_v7) AS sessions
+          raw_sessions_v3.session_id_v7
+      HAVING
+          less(min(toTimeZone(raw_sessions_v3.min_timestamp, %(hogql_val_7)s)), toDateTime64(%(hogql_val_8)s, 6, %(hogql_val_9)s))) AS sessions
   WHERE
-      and(ifNull(greaterOrEquals(sessions.`$start_timestamp`, UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_7)s, %(hogql_val_8)s))), 0), ifNull(lessOrEquals(sessions.`$start_timestamp`, plus(UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_9)s, %(hogql_val_10)s)), toIntervalDay(2))), 0), equals(sessions.session_id, %(hogql_val_11)s))
+      and(ifNull(greaterOrEquals(sessions.`$start_timestamp`, UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_10)s, %(hogql_val_11)s))), 0), ifNull(lessOrEquals(sessions.`$start_timestamp`, plus(UUIDv7ToDateTime(accurateCastOrNull(%(hogql_val_12)s, %(hogql_val_13)s)), toIntervalDay(2))), 0), equals(sessions.session_id, %(hogql_val_14)s))
   LIMIT 50000
   '''
 # ---
@@ -219,7 +235,9 @@
       WHERE
           and(equals(raw_sessions_v3.team_id, <TEAM_ID>), lessOrEquals(raw_sessions_v3.session_timestamp, plus(today(), toIntervalDay(3))))
       GROUP BY
-          raw_sessions_v3.session_id_v7) AS events__session ON equals(events.`$session_id_uuid`, events__session.session_id_v7)
+          raw_sessions_v3.session_id_v7
+      HAVING
+          less(min(toTimeZone(raw_sessions_v3.min_timestamp, %(hogql_val_4)s)), toDateTime64(%(hogql_val_5)s, 6, %(hogql_val_6)s))) AS events__session ON equals(events.`$session_id_uuid`, events__session.session_id_v7)
   LIMIT 50000
   '''
 # ---
@@ -240,9 +258,11 @@
       WHERE
           and(equals(raw_sessions_v3.team_id, <TEAM_ID>), greaterOrEquals(raw_sessions_v3.session_timestamp, minus(minus(now64(6, %(hogql_val_1)s), toIntervalDay(7)), toIntervalDay(3))))
       GROUP BY
-          raw_sessions_v3.session_id_v7) AS sessions
+          raw_sessions_v3.session_id_v7
+      HAVING
+          less(min(toTimeZone(raw_sessions_v3.min_timestamp, %(hogql_val_2)s)), toDateTime64(%(hogql_val_3)s, 6, %(hogql_val_4)s))) AS sessions
   WHERE
-      greaterOrEquals(sessions.`$start_timestamp`, minus(now64(6, %(hogql_val_2)s), toIntervalDay(7)))
+      greaterOrEquals(sessions.`$start_timestamp`, minus(now64(6, %(hogql_val_5)s), toIntervalDay(7)))
   LIMIT 50000
   '''
 # ---

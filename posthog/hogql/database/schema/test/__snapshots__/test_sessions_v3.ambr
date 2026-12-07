@@ -9,7 +9,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE equals(raw_sessions_v3.team_id, 99999)
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   ORDER BY sessions.session_id ASC
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -44,7 +45,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -69,7 +71,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -94,7 +97,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -119,7 +123,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -144,7 +149,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -169,7 +175,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -194,7 +201,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -219,7 +227,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -244,7 +253,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -269,7 +279,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -294,7 +305,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -323,7 +335,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -349,7 +362,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE equals(raw_sessions_v3.team_id, 99999)
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   ORDER BY sessions.session_id ASC
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -375,7 +389,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE equals(raw_sessions_v3.team_id, 99999)
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   ORDER BY sessions.session_id ASC
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -401,7 +416,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE equals(raw_sessions_v3.team_id, 99999)
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   ORDER BY sessions.session_id ASC
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -430,7 +446,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -456,7 +473,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -482,7 +500,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -508,7 +527,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -537,7 +557,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -566,7 +587,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -595,7 +617,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -624,7 +647,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -653,7 +677,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -678,7 +703,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE equals(raw_sessions_v3.team_id, 99999)
-     GROUP BY raw_sessions_v3.session_id_v7) AS events__session ON equals(events.`$session_id_uuid`, events__session.session_id_v7)
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS events__session ON equals(events.`$session_id_uuid`, events__session.session_id_v7)
   WHERE and(equals(events.team_id, 99999), equals(events__session.`$entry_pathname`, '/pathname'))
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -703,7 +729,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))), greaterOrEquals(raw_sessions_v3.session_timestamp, minus('1970-01-01', toIntervalDay(3))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS events__session ON equals(events.`$session_id_uuid`, events__session.session_id_v7)
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS events__session ON equals(events.`$session_id_uuid`, events__session.session_id_v7)
   WHERE and(equals(events.team_id, 99999), equals(session_id, '00000000-0000-0000-0000-000000000000'), greaterOrEquals(events.timestamp, toDateTime64('1970-01-01', 6, 'UTC')))
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -732,7 +759,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -757,7 +785,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -784,7 +813,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE equals(raw_sessions_v3.team_id, 99999)
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   ORDER BY sessions.session_id ASC
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -810,7 +840,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), or(equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80))))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS events__session ON equals(events.`$session_id_uuid`, events__session.session_id_v7)
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS events__session ON equals(events.`$session_id_uuid`, events__session.session_id_v7)
   LEFT OUTER JOIN
     (SELECT argMax(person_distinct_id_overrides.person_id, person_distinct_id_overrides.version) AS person_id,
             person_distinct_id_overrides.distinct_id AS distinct_id
@@ -851,7 +882,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -884,7 +916,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS sessions
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -909,7 +942,8 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE equals(raw_sessions_v3.team_id, 99999)
-     GROUP BY raw_sessions_v3.session_id_v7) AS raw_session_replay_events__session ON equals(toUInt128(accurateCastOrNull(session_replay_events.session_id, 'UUID')), raw_session_replay_events__session.session_id_v7)
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS raw_session_replay_events__session ON equals(toUInt128(accurateCastOrNull(session_replay_events.session_id, 'UUID')), raw_session_replay_events__session.session_id_v7)
   WHERE equals(session_replay_events.team_id, 99999)
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -1160,7 +1194,8 @@
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
      GROUP BY raw_sessions_v3.session_timestamp,
-              raw_sessions_v3.session_id_v7) AS sessions
+              raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
   WHERE equals(sessions.session_id, '00000000-0000-0000-0000-000000000000')
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
@@ -1189,7 +1224,34 @@
             raw_sessions_v3.session_id_v7 AS session_id_v7
      FROM raw_sessions_v3
      WHERE and(equals(raw_sessions_v3.team_id, 99999), equals(raw_sessions_v3.session_timestamp, fromUnixTimestamp64Milli(toUInt64(bitShiftRight(toUInt128(accurateCastOrNull('00000000-0000-0000-0000-000000000000', 'UUID')), 80)))))
-     GROUP BY raw_sessions_v3.session_id_v7) AS events__session ON equals(events.`$session_id_uuid`, events__session.session_id_v7)
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS events__session ON equals(events.`$session_id_uuid`, events__session.session_id_v7)
+  LIMIT 100 SETTINGS readonly=2,
+                     max_execution_time=60,
+                     allow_experimental_object_type=1,
+                     max_ast_elements=4000000,
+                     max_expanded_ast_elements=4000000,
+                     max_bytes_before_external_group_by=0,
+                     transform_null_in=1,
+                     optimize_min_equality_disjunction_chain_length=4294967295,
+                     optimize_rewrite_aggregate_function_with_if=0,
+                     optimize_min_inequality_conjunction_chain_length=4294967295,
+                     allow_experimental_join_condition=1,
+                     use_hive_partitioning=0
+  '''
+# ---
+# name: TestSessionsV3.test_session_id_without_events_is_not_a_session
+  '''
+  SELECT sessions.session_id AS session_id
+  FROM
+    (SELECT toString(reinterpretAsUUID(bitOr(bitShiftLeft(raw_sessions_v3.session_id_v7, 64), bitShiftRight(raw_sessions_v3.session_id_v7, 64)))) AS session_id,
+            raw_sessions_v3.session_id_v7 AS session_id_v7
+     FROM raw_sessions_v3
+     WHERE equals(raw_sessions_v3.team_id, 99999)
+     GROUP BY raw_sessions_v3.session_id_v7
+     HAVING less(min(toTimeZone(raw_sessions_v3.min_timestamp, 'UTC')), toDateTime64('2299-12-31 23:59:59', 6, 'UTC'))) AS sessions
+  WHERE in(sessions.session_id,
+           ['00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000'])
   LIMIT 100 SETTINGS readonly=2,
                      max_execution_time=60,
                      allow_experimental_object_type=1,
