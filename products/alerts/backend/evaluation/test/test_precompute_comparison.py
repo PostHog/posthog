@@ -724,6 +724,7 @@ class TestPrecomputeComparisonForAlerts(ClickhouseTestMixin, APIBaseTest):
 _EARLIER, _LATER = datetime(2024, 1, 13), datetime(2024, 1, 14)
 _STORED = {_EARLIER: 8.0, _LATER: 20.0}
 _RISE_OVER_15 = {"type": "absolute", "bounds": {"upper": 15}}
+_BETWEEN_20_AND_25 = {"type": "absolute", "bounds": {"lower": 20, "upper": 25}}
 
 
 def _stored(as_served: PrecomputeAsServed | None, values: dict[datetime, float] | None = None) -> PrecomputedValues:
@@ -782,6 +783,26 @@ class TestAsServedDecision(BaseTest):
                     {_EARLIER: 8.0, _LATER: 23.0},
                 ),
                 (True, None, 2),
+            ),
+            (
+                "stored_values_breach_the_other_bound",
+                _stored(
+                    PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER, _LATER})),
+                    {_EARLIER: 18.0, _LATER: 10.0},
+                ),
+                (True, None, 2),
+                _BETWEEN_20_AND_25,
+                "absolute_value",
+            ),
+            (
+                "partly_stored_bucket_could_fall_on_either_side_of_the_bounds",
+                _stored(
+                    PrecomputeAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
+                    {_EARLIER: 18.0, _LATER: 10.0},
+                ),
+                (None, "split_bucket_ambiguous", 2),
+                _BETWEEN_20_AND_25,
+                "absolute_value",
             ),
             (
                 "compared_bucket_read_partly_from_stored_values_without_a_stored_value",
