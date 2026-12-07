@@ -1959,7 +1959,9 @@ _DOCUMENT_EMAIL_ACTION_TYPES = ("function_email", SANDBOX_EMAIL_ACTION_TYPE)
 
 
 def _document_email_value(action: dict) -> dict | None:
-    if action.get("type") not in _DOCUMENT_EMAIL_ACTION_TYPES:
+    config = action.get("config")
+    config = config if isinstance(config, dict) else {}
+    if action.get("type") not in _DOCUMENT_EMAIL_ACTION_TYPES and config.get("template_id") != "template-email":
         return None
     email = ((action.get("config") or {}).get("inputs") or {}).get("email")
     value = email.get("value") if isinstance(email, dict) else None
@@ -1989,11 +1991,17 @@ def _prerender_key(value: dict, previous: dict | None) -> str:
     return json.dumps([value, previous], sort_keys=True, default=str)
 
 
+def _refuse_too_many_document_renders(count: int) -> None:
+    if count > MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE:
+        raise serializers.ValidationError(
+            {"actions": f"One save can render at most {MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE} email documents."}
+        )
+
+
 def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft: bool) -> dict[str, Any]:
     """Each document-only email in `actions`, rendered against `workflow`, keyed by what it was rendered from. A
     locked write uses these instead of starting node processes while it holds the workflow's row."""
-    prerendered: dict[str, Any] = {}
-    attempts = 0
+    pending: dict[str, tuple[dict, dict | None]] = {}
     for step in actions:
         value = _document_email_value(step) if isinstance(step, dict) else None
         if value is None or not _needs_document_render(value):
@@ -2002,14 +2010,10 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
         if depth_problem:
             raise serializers.ValidationError({"actions": depth_problem})
         previous = _stored_action_email_value(workflow, step.get("id"), from_draft=from_draft)
-        key = _prerender_key(value, previous)
-        if key in prerendered:
-            continue
-        attempts += 1
-        if attempts > MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE:
-            raise serializers.ValidationError(
-                {"actions": f"One save can render at most {MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE} email documents."}
-            )
+        pending.setdefault(_prerender_key(value, previous), (value, previous))
+    _refuse_too_many_document_renders(len(pending))
+    prerendered: dict[str, Any] = {}
+    for key, (value, previous) in pending.items():
         rendered = deepcopy(value)
         try:
             render_document_email(rendered, previous, error_key="inputs")
@@ -2017,6 +2021,16 @@ def _prerender_email_documents(workflow: Any, actions: list[dict], *, from_draft
         except serializers.ValidationError as error:
             prerendered[key] = error
     return prerendered
+
+
+def _document_render_count(actions: Any) -> int:
+    """How many distinct document-only emails a save's submitted steps would render."""
+    documents = set()
+    for step in actions if isinstance(actions, list) else []:
+        value = _document_email_value(step) if isinstance(step, dict) else None
+        if value is not None and _needs_document_render(value):
+            documents.add(json.dumps(value, sort_keys=True, default=str))
+    return len(documents)
 
 
 class HogFlowActionSerializer(serializers.Serializer):
@@ -2615,16 +2629,30 @@ class HogFlowActionSerializer(serializers.Serializer):
                 email.clear()
                 email.update(deepcopy(rendered))
             else:
-                if _needs_document_render(email):
-                    self.context["_email_document_renders"] = self.context.get("_email_document_renders", 0) + 1
-                    if self.context["_email_document_renders"] > MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE:
-                        raise serializers.ValidationError(
-                            {
-                                "inputs": f"One save can render at most {MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE} email "
-                                "documents."
-                            }
+                if not _needs_document_render(email):
+                    render_document_email(email, previous_email, error_key="inputs")
+                else:
+                    rendered_documents = self.context.setdefault("_rendered_documents", {})
+                    if not rendered_documents:
+                        initial = getattr(self.root, "initial_data", None)
+                        _refuse_too_many_document_renders(
+                            _document_render_count(initial.get("actions") if isinstance(initial, dict) else initial)
                         )
-                render_document_email(email, previous_email, error_key="inputs")
+                    key = _prerender_key(email, previous_email)
+                    if key not in rendered_documents:
+                        _refuse_too_many_document_renders(len(rendered_documents) + 1)
+                        try:
+                            render_document_email(email, previous_email, error_key="inputs")
+                            rendered_documents[key] = deepcopy(email)
+                        except serializers.ValidationError as error:
+                            rendered_documents[key] = error
+                            raise
+                    else:
+                        cached = rendered_documents[key]
+                        if isinstance(cached, serializers.ValidationError):
+                            raise serializers.ValidationError(cached.detail)
+                        email.clear()
+                        email.update(deepcopy(cached))
 
         if data.get("type") == SANDBOX_EMAIL_ACTION_TYPE:
             return self._validate_sandbox_email(data, strict=strict)

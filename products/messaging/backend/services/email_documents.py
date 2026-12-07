@@ -59,7 +59,11 @@ def render_document_email(email: dict[str, Any], previous_email: dict[str, Any] 
     edited old-editor design is an edit to that design, so it's left to the old editor's save path."""
     doc = document_of(email.get("design"))
     # The editor's saves skip rendering, but a document too deep to copy would break every later edit of the email.
-    depth_problem = document_size_problem(doc, check_size=False) if doc is not None else None
+    raw_document = (
+        (email.get("design") or {}).get(EMAIL_DOCUMENT_DESIGN_KEY) if isinstance(email.get("design"), dict) else None
+    )
+    raw_doc = raw_document.get("doc") if isinstance(raw_document, dict) else None
+    depth_problem = document_size_problem(raw_doc, check_size=False) if isinstance(raw_doc, dict | list) else None
     if depth_problem:
         raise serializers.ValidationError({error_key: depth_problem})
     if doc is None or "html" in email:

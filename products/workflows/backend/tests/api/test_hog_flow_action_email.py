@@ -334,16 +334,16 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         assert response.status_code == status, response.json()
         assert steps == ["render", "lock"]
 
+    @parameterized.expand([("distinct", True, 400, 0), ("identical", False, 201, 1)])
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
-    def test_one_save_renders_a_bounded_number_of_documents(self, _renderer):
-        actions = []
-        for index in range(MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE + 1):
-            action = _email_action()
-            action["id"] = f"email_{index}"
-            value = action["config"]["inputs"]["email"]["value"]
-            del value["html"], value["text"]
-            value["design"] = {"emailDocument": {"doc": AGENT_DOC}}
-            actions.append(action)
+    def test_one_save_renders_a_bounded_number_of_documents(self, _name, distinct, status, renders, _renderer):
+        actions = [
+            _document_step(
+                f"email_{index}",
+                {**AGENT_DOC, "content": AGENT_DOC["content"][:1] * (index + 1)} if distinct else AGENT_DOC,
+            )
+            for index in range(MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE + 1)
+        ]
         edges = [{"from": "trigger_node", "to": "email_0", "type": "continue"}]
         edges += [{"from": f"email_{i}", "to": f"email_{i + 1}", "type": "continue"} for i in range(len(actions) - 1)]
 
@@ -352,8 +352,8 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
             {"name": "Many documents", "status": "draft", "actions": [_trigger_action(), *actions], "edges": edges},
         )
 
-        assert response.status_code == 400, response.json()
-        assert _renderer.call_count == MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE
+        assert response.status_code == status, response.json()
+        assert _renderer.call_count == renders
 
     @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
     def test_plain_text_email_saved_by_the_editor_stays_plain_text(self, _renderer):
@@ -806,6 +806,13 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
         assert len(_prerender_email_documents(None, steps, from_draft=False)) == 1
         assert renderer.call_count == 1
 
+    def test_a_function_step_running_the_email_template_is_rendered(self, renderer) -> None:
+        step = _document_step("email_1", AGENT_DOC)
+        step["type"] = "function"
+
+        (rendered,) = _prerender_email_documents(None, [step], from_draft=False).values()
+        assert rendered["html"] == fake_render_email_document(AGENT_DOC).html
+
     def test_too_many_documents_are_refused_before_rendering_past_the_cap(self, renderer) -> None:
         steps = [
             _document_step(f"email_{i}", {**AGENT_DOC, "content": AGENT_DOC["content"][:1] * (i + 1)})
@@ -814,7 +821,7 @@ class TestPrerenderEmailDocuments(SimpleTestCase):
 
         with self.assertRaises(serializers.ValidationError):
             _prerender_email_documents(None, steps, from_draft=False)
-        assert renderer.call_count == MAX_EMAIL_DOCUMENT_RENDERS_PER_SAVE
+        renderer.assert_not_called()
 
     def test_a_document_too_deep_to_copy_is_refused_before_rendering(self, renderer) -> None:
         node: dict = {"type": "text", "text": "deep"}
