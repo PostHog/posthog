@@ -92,14 +92,20 @@ describe('trainingBudgetLogic', () => {
         })
 
         it('closes the form and shows the saved budget', async () => {
-            const saved = { ...LIMITS, ...PROJECT_BUDGET }
-            mockUpdate.mockResolvedValue(saved)
+            mockUpdate.mockImplementation(async (_projectId, body) => ({
+                ...LIMITS,
+                max_training_spend_usd_per_month: body.max_training_spend_usd_per_month,
+                max_training_spend_usd_per_month_source: 'project_setting',
+            }))
             logic.actions.setBudgetDraft(40)
             logic.actions.saveBudget(40)
             await expectLogic(logic).toFinishAllListeners()
 
-            expect(mockUpdate).toHaveBeenCalledWith(expect.any(String), { max_training_spend_usd_per_month: 40 })
-            expect(logic.values).toMatchObject({ projectLimits: saved, editingBudget: false, savingBudget: false })
+            expect(logic.values).toMatchObject({
+                projectLimits: { max_training_spend_usd_per_month: 40 },
+                editingBudget: false,
+                savingBudget: false,
+            })
         })
 
         it('keeps the form open when the server refuses the budget', async () => {
