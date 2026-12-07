@@ -30,7 +30,7 @@ export function domainSends(volume: DomainVolumeState | null, domain: string): n
     }
     const row = volume.byDomain[domain.toLowerCase()]
     if (row) {
-        return row.sent + row.failed
+        return row.sent
     }
     return volume.capped ? null : 0
 }

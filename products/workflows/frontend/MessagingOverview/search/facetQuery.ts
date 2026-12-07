@@ -32,7 +32,7 @@ export type FacetSuggestion =
     | { kind: 'value'; key: string; value: string; label: string; negated: boolean }
 
 export const MAX_FACET_FILTERS = 20
-const MAX_VALUE_LENGTH = 255
+export const MAX_FILTER_VALUE_LENGTH = 255
 const MAX_SUGGESTIONS = 8
 
 interface Token {
@@ -42,10 +42,10 @@ interface Token {
     value: string
 }
 
-/** Splits on spaces outside double quotes, so `tag:"big launch"` stays one token. */
+/** Splits on spaces outside double quotes, so `tag:"big launch"` stays one token. A quoted value escapes `"` and `\` with a backslash. */
 function tokenize(input: string): Token[] {
     const tokens: Token[] = []
-    const pattern = /(-?)(?:([A-Za-z_]+):)?(?:"([^"]*)"?|(\S*))/g
+    const pattern = /(-?)(?:([A-Za-z_]+):)?(?:"((?:[^"\\]|\\.)*)"?|(\S*))/g
     let match: RegExpExecArray | null
     while ((match = pattern.exec(input)) !== null) {
         if (match[0] === '') {
@@ -53,7 +53,8 @@ function tokenize(input: string): Token[] {
             continue
         }
         const [raw, dash, key, quoted, plain] = match
-        tokens.push({ raw, negated: dash === '-', key: key ?? null, value: quoted ?? plain ?? '' })
+        const value = quoted === undefined ? (plain ?? '') : quoted.replace(/\\(.)/g, '$1')
+        tokens.push({ raw, negated: dash === '-', key: key ?? null, value })
     }
     return tokens
 }
@@ -64,8 +65,8 @@ function findFacet(facets: readonly FacetDefinition[], key: string): FacetDefini
 }
 
 function resolveValue(facet: FacetDefinition, value: string): string | null {
-    const trimmed = value.trim().slice(0, MAX_VALUE_LENGTH)
-    if (!trimmed) {
+    const trimmed = value.trim()
+    if (!trimmed || trimmed.length > MAX_FILTER_VALUE_LENGTH) {
         return null
     }
     const option = facet.values?.find(
@@ -118,8 +119,7 @@ export function parseFacetQuery(input: string, facets: readonly FacetDefinition[
 }
 
 function quote(value: string): string {
-    const clean = value.replace(/"/g, '')
-    return /\s/.test(clean) || clean === '' ? `"${clean}"` : clean
+    return /[\s"\\]/.test(value) || value === '' ? `"${value.replace(/["\\]/g, '\\$&')}"` : value
 }
 
 export function serializeFacetFilter(filter: FacetFilter): string {
@@ -192,12 +192,15 @@ export function buildFacetSuggestions(
         .map((option) => ({ kind: 'value', key: facet.key, value: option.value, label: option.label, negated }))
 }
 
-/** Whether the input is a complete `key:value` for a known facet, ready to become a chip. */
-export function completedFacetFilter(input: string, facets: readonly FacetDefinition[]): FacetFilter | null {
-    const tokens = tokenize(input.trim())
-    if (tokens.length !== 1 || !tokens[0].key) {
-        return null
-    }
-    const parsed = parseFacetQuery(input, facets)
-    return parsed.filters.length === 1 && !parsed.text ? parsed.filters[0] : null
+export function hasOversizedFacetValue(input: string, facets: readonly FacetDefinition[]): boolean {
+    return tokenize(input).some(
+        (token) =>
+            token.key !== null &&
+            findFacet(facets, token.key) !== undefined &&
+            token.value.trim().length > MAX_FILTER_VALUE_LENGTH
+    )
+}
+
+export function endsInsideQuote(input: string): boolean {
+    return (input.replace(/\\./g, '').match(/"/g)?.length ?? 0) % 2 === 1
 }

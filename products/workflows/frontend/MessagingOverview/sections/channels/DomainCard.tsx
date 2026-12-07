@@ -60,7 +60,7 @@ export function DomainCard({
                     ) : status === undefined ? (
                         <span className="text-xs text-tertiary">Not checked yet.</span>
                     ) : (
-                        <DnsTags status={status} />
+                        <DnsTags domain={domain} status={status} />
                     )}
                 </div>
                 <Tooltip title="Transactional email sent from this domain in the last 30 days. Workflow and broadcast email isn't counted here.">

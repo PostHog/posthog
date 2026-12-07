@@ -72,7 +72,7 @@ export function MessagingChannels(): JSX.Element {
                                 {domainStatusesLoading && status === undefined ? (
                                     <LemonSkeleton className="h-5 w-48" />
                                 ) : (
-                                    <DnsTags status={status} />
+                                    <DnsTags domain={domain} status={status} />
                                 )}
                             </li>
                         )

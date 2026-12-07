@@ -1,3 +1,4 @@
+import { FEATURE_FLAGS } from 'lib/constants'
 import { urls } from 'scenes/urls'
 
 import { ProductItemCategory, ProductKey } from '~/queries/schema/schema-general'
@@ -174,6 +175,16 @@ export const manifest: ProductManifest = {
         },
     },
     treeItemsProducts: [
+        {
+            path: 'Messaging',
+            intents: [ProductKey.WORKFLOWS],
+            href: urls.messaging(),
+            flag: FEATURE_FLAGS.EMAIL_MESSAGING_HOME,
+            category: ProductItemCategory.MESSAGING,
+            iconType: 'broadcasts',
+            iconColor: ['var(--color-product-broadcasts-light)', 'var(--color-product-broadcasts-dark)'],
+            sceneKey: 'MessagingOverview',
+        },
         {
             path: 'Workflows',
             intents: [ProductKey.WORKFLOWS],

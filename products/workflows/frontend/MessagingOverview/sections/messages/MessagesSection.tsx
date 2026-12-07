@@ -3,20 +3,20 @@ import { useActions, useValues } from 'kea'
 import { useMemo } from 'react'
 
 import { IconChevronRight } from '@posthog/icons'
-import { LemonTable, LemonTableColumns } from '@posthog/lemon-ui'
+import { LemonSkeleton, LemonTable, LemonTableColumns } from '@posthog/lemon-ui'
 
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
-import type { MessagingMessageApi, MessagingOverviewApi } from 'products/workflows/frontend/generated/api.schemas'
+import type { MessagingMessageApi } from 'products/workflows/frontend/generated/api.schemas'
 
 import { WorkflowTagsCell } from '../../../Workflows/WorkflowTagsCell'
 import { peekForMessage } from '../../drawer/messagingDrawerLogic'
 import { PeekLink } from '../../drawer/PeekLink'
 import { clickRowLink } from '../../drawer/rowLink'
-import { MESSAGES_PAGE_SIZE, canPageForward } from '../../hubUrl'
+import { MAX_OFFSET, MESSAGES_PAGE_SIZE, canPageForward } from '../../hubUrl'
 import { MessagingDelta } from '../../MessagingDelta'
 import { MessagingKindIcon } from '../../MessagingKindIcon'
 import {
@@ -31,6 +31,7 @@ import {
     sentCount,
 } from '../../messagingMetrics'
 import { messagingOverviewLogic } from '../../messagingOverviewLogic'
+import { OverviewLoadError } from '../../OverviewLoadError'
 import { addFacetFilter, serializeFacetQuery } from '../../search/facetQuery'
 import { MESSAGE_FACETS, messageFacetsWithValues } from '../../search/facets'
 import { FacetSearchBar } from '../../search/FacetSearchBar'
@@ -93,17 +94,19 @@ function MessageCell({ message }: { message: MessagingMessageApi }): JSX.Element
     )
 }
 
-export function MessagesSection({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
-    const { hub, messagesQuery, overviewLoading } = useValues(messagingOverviewLogic)
+export function MessagesSection(): JSX.Element {
+    const { hub, messagesQuery, overview, overviewLoading, overviewLoadFailed } = useValues(messagingOverviewLogic)
     const { setMessagesQuery, setMessagesView, setMessagesStart, updateMessageTags } =
         useActions(messagingOverviewLogic)
 
     const facets = useMemo(
-        () => messageFacetsWithValues(overview.available_tags, overview.available_owners),
-        [overview.available_tags, overview.available_owners]
+        () => messageFacetsWithValues(overview?.available_tags ?? [], overview?.available_owners ?? []),
+        [overview?.available_tags, overview?.available_owners]
     )
     const editDisabled = getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor)
-    const builtIns: BuiltInView[] = BUILT_IN_VIEWS.map((view) => ({ ...view, count: overview.tab_counts[view.id] }))
+    const builtIns: BuiltInView[] = BUILT_IN_VIEWS.map((view) => ({ ...view, count: overview?.tab_counts[view.id] }))
+    const hasMore = !!overview && hub.messagesStart + MESSAGES_PAGE_SIZE < overview.count
+    const pagingCapped = hasMore && !canPageForward(hub.messagesStart, MESSAGES_PAGE_SIZE)
 
     const addTagFilter = (tag: string): void =>
         setMessagesQuery(
@@ -235,42 +238,52 @@ export function MessagesSection({ overview }: { overview: MessagingOverviewApi }
                         : setMessagesView(viewId === 'all' ? null : viewId, query)
                 }
             />
-            <LemonTable<MessagingMessageApi>
-                data-attr="messaging-hub-messages-table"
-                dataSource={overview.messages}
-                columns={columns}
-                rowKey="workflow_id"
-                loading={overviewLoading}
-                rowClassName={(message) => {
-                    const tone = messageTone(message)
-                    return clsx(
-                        'group cursor-pointer',
-                        tone === 'danger' && 'bg-[color-mix(in_oklab,var(--danger)_5%,transparent)]',
-                        tone === 'warning' && 'bg-[color-mix(in_oklab,var(--warning)_5%,transparent)]'
-                    )
-                }}
-                onRow={() => ({ onClick: clickRowLink, onAuxClick: clickRowLink })}
-                pagination={{
-                    controlled: true,
-                    pageSize: MESSAGES_PAGE_SIZE,
-                    currentPage: Math.floor(hub.messagesStart / MESSAGES_PAGE_SIZE) + 1,
-                    entryCount: overview.count,
-                    onBackward:
-                        hub.messagesStart > 0
-                            ? () => setMessagesStart(hub.messagesStart - MESSAGES_PAGE_SIZE)
-                            : undefined,
-                    onForward:
-                        hub.messagesStart + MESSAGES_PAGE_SIZE < overview.count &&
-                        canPageForward(hub.messagesStart, MESSAGES_PAGE_SIZE)
-                            ? () => setMessagesStart(hub.messagesStart + MESSAGES_PAGE_SIZE)
-                            : undefined,
-                }}
-                emptyState={
-                    messagesQuery.filters.length || messagesQuery.text
-                        ? 'No messages match these filters.'
-                        : 'No messages in this view.'
-                }
-            />
+            {overviewLoadFailed ? (
+                <OverviewLoadError />
+            ) : !overview ? (
+                <LemonSkeleton className="h-64 w-full" />
+            ) : (
+                <LemonTable<MessagingMessageApi>
+                    data-attr="messaging-hub-messages-table"
+                    dataSource={overview.messages}
+                    columns={columns}
+                    rowKey="workflow_id"
+                    loading={overviewLoading}
+                    rowClassName={(message) => {
+                        const tone = messageTone(message)
+                        return clsx(
+                            'group cursor-pointer',
+                            tone === 'danger' && 'bg-[color-mix(in_oklab,var(--danger)_5%,transparent)]',
+                            tone === 'warning' && 'bg-[color-mix(in_oklab,var(--warning)_5%,transparent)]'
+                        )
+                    }}
+                    onRow={() => ({ onClick: clickRowLink, onAuxClick: clickRowLink })}
+                    pagination={{
+                        controlled: true,
+                        pageSize: MESSAGES_PAGE_SIZE,
+                        currentPage: Math.floor(hub.messagesStart / MESSAGES_PAGE_SIZE) + 1,
+                        entryCount: overview.count,
+                        onBackward:
+                            hub.messagesStart > 0
+                                ? () => setMessagesStart(hub.messagesStart - MESSAGES_PAGE_SIZE)
+                                : undefined,
+                        onForward:
+                            hasMore && !pagingCapped
+                                ? () => setMessagesStart(hub.messagesStart + MESSAGES_PAGE_SIZE)
+                                : undefined,
+                    }}
+                    emptyState={
+                        messagesQuery.filters.length || messagesQuery.text
+                            ? 'No messages match these filters.'
+                            : 'No messages in this view.'
+                    }
+                />
+            )}
+            {pagingCapped && (
+                <span className="text-xs text-secondary" data-attr="messaging-hub-messages-paging-cap">
+                    {`Paging stops at ${humanFriendlyNumber(MAX_OFFSET)} messages. Narrow the filters or the range to see the rest.`}
+                </span>
+            )}
         </section>
     )
 }

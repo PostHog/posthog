@@ -14,6 +14,7 @@ import type {
 import { workflowsReputationLogic } from '../../../Workflows/Reputation/workflowsReputationLogic'
 import { messagingDrawerLogic } from '../../drawer/messagingDrawerLogic'
 import { messagingOverviewLogic } from '../../messagingOverviewLogic'
+import { healthReputationLogic } from './healthReputationLogic'
 
 const SEVERITY: Record<ReputationSeverity, { label: string; tag: 'danger' | 'warning' | 'muted'; icon: JSX.Element }> =
     {
@@ -91,8 +92,8 @@ function ActionRow({ action, onCta }: { action: ReputationAction; onCta: (cta: R
 
 /** What to fix for sending health, most urgent first. */
 export function ReputationActionInbox(): JSX.Element {
-    const { reputationActions, reputationResponse, reputationResponseLoading, reputationFailed, reputationContext } =
-        useValues(workflowsReputationLogic)
+    const { reputationResponse, reputationResponseLoading, reputationFailed } = useValues(workflowsReputationLogic)
+    const { reputationActions, reputationContext } = useValues(healthReputationLogic)
     const { loadReputation } = useActions(workflowsReputationLogic)
     const runCta = useRunCta()
 

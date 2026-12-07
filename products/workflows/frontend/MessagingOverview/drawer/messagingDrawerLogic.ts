@@ -7,7 +7,7 @@ import { urls } from 'scenes/urls'
 
 import type { MessagingMessageApi } from 'products/workflows/frontend/generated/api.schemas'
 
-import { pickHubParams } from '../hubUrl'
+import { hubSearchParams, hubStateFromSearchParams } from '../hubUrl'
 
 export const PEEK_KINDS = ['broadcast', 'workflow', 'code', 'template', 'send', 'replay'] as const
 export type PeekKind = (typeof PEEK_KINDS)[number]
@@ -75,8 +75,7 @@ export function peekUrl(target: PeekTarget): string {
 }
 
 function hubSnapshot(): HubSnapshot {
-    const { peek: _, ...rest } = pickHubParams(router.values.searchParams)
-    return rest
+    return hubSearchParams(hubStateFromSearchParams(router.values.searchParams))
 }
 
 export interface DrawerState {

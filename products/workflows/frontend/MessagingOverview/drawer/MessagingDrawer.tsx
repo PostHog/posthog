@@ -110,7 +110,7 @@ export function MessagingDrawer(): JSX.Element {
             onClose={closePeek}
             width="75vw"
             simple
-            aria-label={heading}
+            aria-label={peek ? KIND_TITLES[peek.kind] : 'Details'}
             hideCloseButton
             className="max-w-[100vw] min-w-[min(40rem,100vw)]"
             data-attr="messaging-hub-drawer"

@@ -1,6 +1,6 @@
 import type { MessagingOverviewCreatorApi } from 'products/workflows/frontend/generated/api.schemas'
 
-import type { FacetDefinition, FacetValueOption } from './facetQuery'
+import { FacetDefinition, FacetValueOption, parseFacetQuery, serializeFacetQuery } from './facetQuery'
 
 export type SavedViewTable = 'messages' | 'activity'
 
@@ -80,6 +80,27 @@ export const FACETS_BY_TABLE: Record<SavedViewTable, readonly FacetDefinition[]>
 
 export function ownerName(owner: Pick<MessagingOverviewCreatorApi, 'first_name' | 'last_name' | 'email'>): string {
     return [owner.first_name, owner.last_name].filter(Boolean).join(' ').trim() || owner.email
+}
+
+/** Swaps an owner typed as an email or full name for the id of the one owner it names, so the search can go in a link. */
+export function withResolvedOwners(query: string, owners: readonly MessagingOverviewCreatorApi[]): string {
+    const parsed = parseFacetQuery(query, MESSAGE_FACETS)
+    let changed = false
+    const filters = parsed.filters.map((filter) => {
+        if (filter.key !== 'owner') {
+            return filter
+        }
+        const typed = filter.value.toLowerCase()
+        const matches = owners.filter(
+            (owner) => owner.email.toLowerCase() === typed || ownerName(owner).toLowerCase() === typed
+        )
+        if (matches.length !== 1 || matches[0].uuid === filter.value) {
+            return filter
+        }
+        changed = true
+        return { ...filter, value: matches[0].uuid }
+    })
+    return changed ? serializeFacetQuery({ filters, text: parsed.text }) : query
 }
 
 /** The message facets with the tags and owners the overview reports, so the bar suggests real values. */

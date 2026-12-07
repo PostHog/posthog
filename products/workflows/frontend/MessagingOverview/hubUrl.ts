@@ -1,8 +1,8 @@
 import { dayjs } from 'lib/dayjs'
 import { isUUIDLike } from 'lib/utils/guards'
 
-import { parseFacetQuery, serializeFacetQuery } from './search/facetQuery'
-import { ACTIVITY_FACETS } from './search/facets'
+import { FacetFilter, parseFacetQuery, serializeFacetQuery } from './search/facetQuery'
+import { FACETS_BY_TABLE, MESSAGE_FACETS, SavedViewTable } from './search/facets'
 
 export const HUB_SECTIONS = [
     'overview',
@@ -23,7 +23,7 @@ export type HubRange = (typeof HUB_RANGES)[number]
 export const AUDIENCE_SUBS = ['recipients', 'engagement', 'topics', 'suppression'] as const
 export type AudienceSub = (typeof AUDIENCE_SUBS)[number]
 
-/** Every search param the hub owns. Scenes embedded in the drawer write their own params, such as `tab` or `step`, so the hub never reuses those names. */
+/** Scenes embedded in the drawer write their own params, such as `tab` or `step`, so the hub never reuses those names. */
 export const HUB_URL_KEYS = ['section', 'sub', 'range', 'mq', 'ms', 'mview', 'aq', 'as', 'aview', 'peek'] as const
 type HubUrlKey = (typeof HUB_URL_KEYS)[number]
 
@@ -61,8 +61,57 @@ function oneOf<T extends string>(values: readonly T[], value: unknown): T | null
     return values.find((candidate) => candidate === value) ?? null
 }
 
-function text(value: unknown): string {
-    return typeof value === 'string' ? value.slice(0, MAX_QUERY_LENGTH) : ''
+function linkableQuery(query: unknown, table: SavedViewTable, maxLength: number = MAX_QUERY_LENGTH): string {
+    if (typeof query !== 'string') {
+        return ''
+    }
+    const kept: FacetFilter[] = []
+    const { filters } = parseFacetQuery(query, FACETS_BY_TABLE[table])
+    for (const filter of filters.filter(PERSISTABLE_FILTER[table])) {
+        if (serializeFacetQuery({ filters: [...kept, filter], text: '' }).length > maxLength) {
+            break
+        }
+        kept.push(filter)
+    }
+    return serializeFacetQuery({ filters: kept, text: '' })
+}
+
+function isPersistableMessageFilter(filter: FacetFilter): boolean {
+    if (filter.key === 'owner') {
+        return isUUIDLike(filter.value)
+    }
+    return MESSAGE_FACETS.some((facet) => facet.key === filter.key && facet.strict)
+}
+
+function isPersistableActivityFilter(filter: FacetFilter): boolean {
+    return filter.key !== 'message' || isUUIDLike(filter.value)
+}
+
+const PERSISTABLE_FILTER: Record<SavedViewTable, (filter: FacetFilter) => boolean> = {
+    messages: isPersistableMessageFilter,
+    activity: isPersistableActivityFilter,
+}
+
+/**
+ * The part of a Messages search that may leave the page: its type, channel and status filters, and owners resolved to
+ * an id. Tags, typed owners and typed words can name customers or people, so they stay in memory and never reach the
+ * URL, which analytics and replays record.
+ */
+export function persistableMessagesQuery(query: unknown): string {
+    return linkableQuery(query, 'messages')
+}
+
+/**
+ * The part of an Activity search that may leave the page: its status, clicked and message filters, with a message id
+ * that is a real id. Typed words search recipient addresses, so they stay in memory and never reach the URL or a
+ * saved view, which analytics and replays record.
+ */
+export function persistableActivityQuery(query: unknown): string {
+    return linkableQuery(query, 'activity')
+}
+
+export function linkDropsFilters(query: string, table: SavedViewTable): boolean {
+    return linkableQuery(query, table) !== linkableQuery(query, table, Infinity)
 }
 
 export function pageStart(value: unknown, pageSize: number): number {
@@ -87,10 +136,10 @@ export function hubStateFromSearchParams(searchParams: Record<string, unknown>):
         section,
         sub: section === 'audience' ? oneOf(AUDIENCE_SUBS, searchParams.sub) : null,
         range: oneOf(HUB_RANGES, searchParams.range) ?? DEFAULT_RANGE,
-        messagesQuery: text(searchParams.mq),
+        messagesQuery: persistableMessagesQuery(searchParams.mq),
         messagesStart: pageStart(searchParams.ms, MESSAGES_PAGE_SIZE),
         messagesView: viewId(searchParams.mview),
-        activityQuery: persistableActivityQuery(text(searchParams.aq)),
+        activityQuery: persistableActivityQuery(searchParams.aq),
         activityStart: pageStart(searchParams.as, ACTIVITY_PAGE_SIZE),
         activityView: viewId(searchParams.aview),
     }
@@ -108,8 +157,9 @@ export function hubSearchParams(state: HubUrlState): Partial<Record<HubUrlKey, s
     if (state.range !== DEFAULT_RANGE) {
         params.range = state.range
     }
-    if (state.messagesQuery) {
-        params.mq = state.messagesQuery
+    const messagesQuery = persistableMessagesQuery(state.messagesQuery)
+    if (messagesQuery) {
+        params.mq = messagesQuery
     }
     if (state.messagesStart > 0) {
         params.ms = state.messagesStart
@@ -130,33 +180,33 @@ export function hubSearchParams(state: HubUrlState): Partial<Record<HubUrlKey, s
     return params
 }
 
-/**
- * The part of an Activity search that may leave the page: its status, clicked and message filters, with a message id
- * that is a real id. Typed words search recipient addresses, so they stay in memory and never reach the URL or a
- * saved view, which analytics and replays record.
- */
-export function persistableActivityQuery(query: string): string {
-    const { filters } = parseFacetQuery(query, ACTIVITY_FACETS)
-    return serializeFacetQuery({
-        filters: filters.filter((filter) => filter.key !== 'message' || isUUIDLike(filter.value)),
-        text: '',
-    })
-}
-
 /** Reads the URL against the current state, keeping the search words the URL leaves out on purpose. */
 export function mergeHubStateFromUrl(fromUrl: HubUrlState, current: HubUrlState): HubUrlState {
-    const hiddenActivity =
-        current.activityQuery !== persistableActivityQuery(current.activityQuery) &&
-        fromUrl.activityQuery === persistableActivityQuery(current.activityQuery)
-    return hiddenActivity ? { ...fromUrl, activityQuery: current.activityQuery } : fromUrl
+    return {
+        ...fromUrl,
+        messagesQuery:
+            fromUrl.messagesQuery === persistableMessagesQuery(current.messagesQuery)
+                ? current.messagesQuery
+                : fromUrl.messagesQuery,
+        activityQuery:
+            fromUrl.activityQuery === persistableActivityQuery(current.activityQuery)
+                ? current.activityQuery
+                : fromUrl.activityQuery,
+    }
 }
 
 export function isHubUrlKey(key: string): key is HubUrlKey {
     return (HUB_URL_KEYS as readonly string[]).includes(key)
 }
 
-export function pickHubParams(searchParams: Record<string, unknown>): Record<string, unknown> {
-    return Object.fromEntries(Object.entries(searchParams).filter(([key]) => isHubUrlKey(key)))
+/** The params of a link whose searches hold more than a link may keep, with those searches cut down, or null when it is safe. */
+export function canonicalSearchParams(searchParams: Record<string, unknown>): Record<string, unknown> | null {
+    const mq = persistableMessagesQuery(searchParams.mq)
+    const aq = persistableActivityQuery(searchParams.aq)
+    if ((searchParams.mq ?? '') === mq && (searchParams.aq ?? '') === aq) {
+        return null
+    }
+    return { ...searchParams, mq: mq || undefined, aq: aq || undefined }
 }
 
 const RANGE_DURATION: Record<HubRange, [number, 'hour' | 'day']> = {

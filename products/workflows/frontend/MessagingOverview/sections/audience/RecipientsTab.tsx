@@ -39,7 +39,7 @@ function RecipientStatusTags({ recipient }: { recipient: Recipient }): JSX.Eleme
     if (status.suppressed === null || status.optedOutOfAll === null) {
         return <span className="text-xs text-tertiary">Status unavailable</span>
     }
-    return <LemonTag type="success">Not opted out or suppressed</LemonTag>
+    return <LemonTag type="success">Not globally opted out or suppressed</LemonTag>
 }
 
 const COLUMNS: LemonTableColumns<Recipient> = [

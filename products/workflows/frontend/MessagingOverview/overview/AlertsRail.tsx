@@ -135,7 +135,7 @@ function messageAlert(message: MessagingAttentionRowApi, onOpen: () => void): Al
 /** What needs someone now: project limits from the overview, domains whose checks already ran, and the flagged messages. */
 export function AlertsRail({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
     const { domainStatuses } = useValues(messagingChannelsLogic)
-    const { setSection } = useActions(messagingOverviewLogic)
+    const { setSection, openNeedsAttention } = useActions(messagingOverviewLogic)
     const { openPeek } = useActions(messagingDrawerLogic)
 
     const unverified = Object.entries(domainStatuses)
@@ -170,7 +170,7 @@ export function AlertsRail({ overview }: { overview: MessagingOverviewApi }): JS
                         type="tertiary"
                         sideIcon={<IconArrowRight />}
                         className="ml-auto"
-                        onClick={() => setSection('messages', null, 'needs_attention')}
+                        onClick={openNeedsAttention}
                         data-attr="messaging-hub-alerts-see-all"
                     >
                         All in Messages

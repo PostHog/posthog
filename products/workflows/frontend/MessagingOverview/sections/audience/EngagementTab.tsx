@@ -5,11 +5,11 @@ import { LemonSkeleton, LemonTable, LemonTableColumns, Tooltip } from '@posthog/
 import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
 
 import type { TransactionalEmailStatsRowApi } from 'products/messaging/frontend/generated/api.schemas'
-import type { MessagingOverviewApi } from 'products/workflows/frontend/generated/api.schemas'
 
 import { RANGE_LABELS } from '../../hubUrl'
 import { bounceRate, clickRate, openRate, ratio } from '../../messagingMetrics'
 import { messagingOverviewLogic } from '../../messagingOverviewLogic'
+import { OverviewLoadError } from '../../OverviewLoadError'
 import { Counter, engagementLogic } from './engagementLogic'
 
 function StatTile({
@@ -52,11 +52,14 @@ const STATS_COLUMNS: LemonTableColumns<TransactionalEmailStatsRowApi> = [
     {
         title: 'Email',
         key: 'label',
-        render: (_, row) => (
-            <span className="ph-no-capture block max-w-[20rem] truncate font-semibold" title={row.label}>
-                {row.label}
-            </span>
-        ),
+        render: (_, row) =>
+            row.label.trim() ? (
+                <span className="ph-no-capture block max-w-[20rem] truncate font-semibold" title={row.label}>
+                    {row.label}
+                </span>
+            ) : (
+                <span className="text-tertiary">Deleted email</span>
+            ),
     },
     { title: 'Sent', key: 'sent', align: 'right', render: (_, row) => humanFriendlyNumber(row.sent) },
     {
@@ -76,42 +79,55 @@ const STATS_COLUMNS: LemonTableColumns<TransactionalEmailStatsRowApi> = [
     },
 ]
 
-export function EngagementTab({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
+function EngagementTiles(): JSX.Element {
+    const { overview, overviewLoadFailed } = useValues(messagingOverviewLogic)
+    if (overviewLoadFailed) {
+        return <OverviewLoadError />
+    }
+    if (!overview) {
+        return <LemonSkeleton className="h-16 w-full" />
+    }
+    const totals = overview.totals
+    return (
+        <div className="grid grid-cols-2 gap-2 @min-[48rem]/main-content:grid-cols-4">
+            <StatTile
+                label="Emails sent"
+                value={humanFriendlyNumber(totals.email_sent)}
+                help="Emails sent from every message in this range."
+                data-attr="messaging-hub-engagement-sent"
+            />
+            <StatTile
+                label="Open rate"
+                value={rateText(openRate(totals))}
+                help="Opens per email sent with tracking on, plus push opens per push sent."
+                data-attr="messaging-hub-engagement-open"
+            />
+            <StatTile
+                label="Click rate"
+                value={rateText(clickRate(totals))}
+                help="Link clicks per email sent with tracking on."
+                data-attr="messaging-hub-engagement-click"
+            />
+            <StatTile
+                label="Bounce rate"
+                value={rateText(bounceRate(totals))}
+                help="Emails that bounced, per email sent."
+                data-attr="messaging-hub-engagement-bounce"
+            />
+        </div>
+    )
+}
+
+export function EngagementTab(): JSX.Element {
     useMountedLogic(engagementLogic)
     const { counters, countersLoading, templateStats, templateStatsLoading } = useValues(engagementLogic)
     const { hub } = useValues(messagingOverviewLogic)
-    const totals = overview.totals
 
     return (
         <div className="flex flex-col gap-4" data-attr="messaging-hub-engagement">
             <div className="flex flex-col gap-2">
                 <h3 className="m-0 text-sm font-semibold">{`Engagement, ${RANGE_LABELS[hub.range].toLowerCase()}`}</h3>
-                <div className="grid grid-cols-2 gap-2 @min-[48rem]/main-content:grid-cols-4">
-                    <StatTile
-                        label="Emails sent"
-                        value={humanFriendlyNumber(totals.email_sent)}
-                        help="Emails sent from every message in this range."
-                        data-attr="messaging-hub-engagement-sent"
-                    />
-                    <StatTile
-                        label="Open rate"
-                        value={rateText(openRate(totals))}
-                        help="Opens per email sent with tracking on, plus push opens per push sent."
-                        data-attr="messaging-hub-engagement-open"
-                    />
-                    <StatTile
-                        label="Click rate"
-                        value={rateText(clickRate(totals))}
-                        help="Link clicks per email sent with tracking on."
-                        data-attr="messaging-hub-engagement-click"
-                    />
-                    <StatTile
-                        label="Bounce rate"
-                        value={rateText(bounceRate(totals))}
-                        help="Emails that bounced, per email sent."
-                        data-attr="messaging-hub-engagement-bounce"
-                    />
-                </div>
+                <EngagementTiles />
             </div>
             <div className="flex flex-col gap-2">
                 <h3 className="m-0 text-sm font-semibold">Audience</h3>
@@ -132,7 +148,7 @@ export function EngagementTab({ overview }: { overview: MessagingOverviewApi }):
             </div>
             <div className="flex flex-col gap-2">
                 <h3 className="m-0 text-sm font-semibold">Transactional emails</h3>
-                {templateStats?.status === 'ready' && templateStats.clamped && (
+                {hub.range === '90d' && templateStats?.status === 'ready' && (
                     <span className="text-xs text-secondary">
                         The send log keeps 30 days, so this shows the last 30 days.
                     </span>

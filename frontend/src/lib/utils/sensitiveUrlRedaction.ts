@@ -16,6 +16,17 @@ const PROVISIONING_LOGIN_QUERY = new RegExp(
     `(${SEPARATOR}(?:agentic|api${SEPARATOR}+partners${SEPARATOR}+stripe)${SEPARATOR}+login${SEPARATOR}*)(?:\\?|%3F)[^\\s"<>]*`,
     'gi'
 )
+// The searches of the messaging hub can hold tags, names and addresses. A search in a plain query ends at the next `&`.
+// Inside an encoded URL the value's own `&` is encoded one level deeper, so everything after the search goes.
+const ENCODED = (code: string): string => `%(?:25)*${code}`
+const MESSAGING_QUERY = new RegExp(
+    `(?:/|${ENCODED('2F')})messaging(?:(?:/|${ENCODED('2F')})[\\w-]+)?(?:/|${ENCODED('2F')})?(?:\\?|${ENCODED('3F')})[^#\\s"'<>]*`,
+    'gi'
+)
+const PLAIN_HUB_SEARCH = /([?&](?:mq|aq)=)[^&#\s"'<>]*/gi
+const ENCODED_HUB_SEARCH = new RegExp(`((?:\\?|&|${ENCODED('3F')}|${ENCODED('26')})(?:mq|aq)${ENCODED('3D')}).*$`, 'i')
+const redactHubSearches = (query: string): string =>
+    query.replace(PLAIN_HUB_SEARCH, '$1:query').replace(ENCODED_HUB_SEARCH, '$1:query')
 // Password reset, two-factor reset and email verification links carry a token after the user id.
 // The id of an invite link is itself the secret: anyone who has it can accept the invite.
 const SENSITIVE_SEGMENTS: [RegExp, string | ((match: string) => string)][] = [
@@ -28,8 +39,9 @@ const SENSITIVE_SEGMENTS: [RegExp, string | ((match: string) => string)][] = [
     [new RegExp(`(${SEPARATOR}signup${SEPARATOR})${UUID}(?![0-9a-f])`, 'gi'), '$1:id'],
     // Invite signup passes the invite id to social login in the query.
     [new RegExp(`((?:\\?|&|%3F|%26)invite_id(?:=|%3D))${UUID}(?![0-9a-f])`, 'gi'), '$1:id'],
+    [MESSAGING_QUERY, redactHubSearches],
 ]
-const MAY_HOLD_SECRET = /reset|verify_email|signup|invite_id|login/i
+const MAY_HOLD_SECRET = /reset|verify_email|signup|invite_id|login|[ma]q(?:=|%(?:25)*3D)/i
 const NETWORK_PLUGIN = 'rrweb/network@1'
 // The bodies of these requests hold invite ids without a URL around them.
 const INVITE_REQUEST = new RegExp(`/api/(?:signup/${UUID}|organizations/[^/?#]+/invites)(?:[/?#]|$)`, 'i')

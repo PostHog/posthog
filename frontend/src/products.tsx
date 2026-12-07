@@ -2642,6 +2642,7 @@ export type ProductTreePath =
     | 'Marketing analytics'
     | 'MCP analytics'
     | 'MCP servers'
+    | 'Messaging'
     | 'Metrics'
     | 'Notebooks'
     | 'Platform alerts'
@@ -3302,6 +3303,28 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         flag: FEATURE_FLAGS.WEB_ANALYTICS_MARKETING,
         sceneKey: 'MarketingAnalytics',
         sceneKeys: ['MarketingAnalytics'],
+    },
+    {
+        path: 'Messaging',
+        intents: [ProductKey.WORKFLOWS],
+        href: urls.messaging(),
+        flag: FEATURE_FLAGS.EMAIL_MESSAGING_HOME,
+        category: ProductItemCategory.MESSAGING,
+        iconType: 'broadcasts',
+        iconColor: ['var(--color-product-broadcasts-light)', 'var(--color-product-broadcasts-dark)'],
+        sceneKey: 'MessagingOverview',
+        sceneKeys: [
+            'MessagingOverview',
+            'Workflows',
+            'Workflow',
+            'WorkflowsLibraryTemplate',
+            'Broadcasts',
+            'Broadcast',
+            'Transactional',
+            'TransactionalEmailLogEntry',
+            'TransactionalCodeEmail',
+            'WorkflowsEmailDomain',
+        ],
     },
     {
         path: 'Metrics',

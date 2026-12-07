@@ -30,7 +30,7 @@ export interface AudienceCounters {
 export type TemplateStatsState =
     | { status: 'forbidden' }
     | { status: 'error' }
-    | { status: 'ready'; rows: TransactionalEmailStatsRowApi[]; clamped: boolean }
+    | { status: 'ready'; rows: TransactionalEmailStatsRowApi[] }
 
 const RANGE_DAYS: Record<HubRange, number> = { '24h': 1, '7d': 7, '30d': 30, '90d': 90 }
 
@@ -159,14 +159,13 @@ export const engagementLogic = kea<engagementLogicType>([
                     if (!values.currentTeamId) {
                         return null
                     }
-                    const clamped = RANGE_DAYS[values.hub.range] > SEND_LOG_DAYS
                     try {
                         const response = await transactionalEmailLogStatsRetrieve(String(values.currentTeamId), {
                             date_from: dayjs().subtract(statsDays(values.hub.range), 'day').toISOString(),
                             group_by: 'template',
                         })
                         breakpoint()
-                        return { status: 'ready', rows: response.results, clamped }
+                        return { status: 'ready', rows: response.results }
                     } catch (error) {
                         breakpoint()
                         return apiErrorStatus(error) === 403 ? { status: 'forbidden' } : { status: 'error' }

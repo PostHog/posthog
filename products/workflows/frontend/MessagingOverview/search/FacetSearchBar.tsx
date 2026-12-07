@@ -1,21 +1,23 @@
 import clsx from 'clsx'
 import posthog from 'posthog-js'
-import { KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { ClipboardEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { useDebouncedCallback } from 'use-debounce'
 
 import { IconSearch } from '@posthog/icons'
-import { LemonSnack, Popover } from '@posthog/lemon-ui'
+import { LemonSnack, Popover, lemonToast } from '@posthog/lemon-ui'
 
 import {
     FacetDefinition,
     FacetFilter,
     FacetQuery,
     FacetSuggestion,
+    MAX_FILTER_VALUE_LENGTH,
     addFacetFilter,
     buildFacetSuggestions,
-    completedFacetFilter,
+    endsInsideQuote,
     facetLabel,
     facetValueLabel,
+    hasOversizedFacetValue,
     parseFacetQuery,
 } from './facetQuery'
 
@@ -26,13 +28,12 @@ export interface FacetSearchBarProps {
     query: FacetQuery
     onChange: (query: FacetQuery) => void
     placeholder: string
-    /** Names the table in the capture event, such as `messages`. */
     table: string
     'data-attr': string
 }
 
 function lastFragment(input: string): string {
-    return /\s$/.test(input) ? '' : (input.match(/(?:-?[A-Za-z_]+:"[^"]*"?|\S+)$/)?.[0] ?? '')
+    return /\s$/.test(input) ? '' : (input.match(/(?:-?[A-Za-z_]+:"(?:[^"\\]|\\.)*"?|\S+)$/)?.[0] ?? '')
 }
 
 export function FacetSearchBar({
@@ -79,12 +80,23 @@ export function FacetSearchBar({
 
     const withoutFragment = (): string => input.slice(0, input.length - fragment.length).trimEnd()
 
-    const addChip = (filter: FacetFilter, remainingInput: string): void => {
+    const commitInput = (raw: string, picked: FacetFilter[] = []): void => {
         commitTextLater.cancel()
-        const text = parseFacetQuery(remainingInput, facets).text
-        setInput(remainingInput ? `${remainingInput} ` : '')
+        if (hasOversizedFacetValue(raw, facets)) {
+            setInput(raw)
+            lemonToast.warning(`A filter value can be up to ${MAX_FILTER_VALUE_LENGTH} characters long.`)
+            return
+        }
+        const parsed = parseFacetQuery(raw, facets)
+        const filters = [...parsed.filters, ...picked].reduce(
+            (merged, filter) => addFacetFilter(merged, filter, facets),
+            query.filters
+        )
+        if (parsed.filters.length > 0 || picked.length > 0) {
+            setInput(parsed.text ? `${parsed.text} ` : '')
+        }
         setHighlightedIndex(-1)
-        commit(addFacetFilter(query.filters, filter, facets), text)
+        commit(filters, parsed.text)
     }
 
     const removeChip = (index: number): void => {
@@ -102,7 +114,9 @@ export function FacetSearchBar({
             setHighlightedIndex(-1)
             setOpen(true)
         } else {
-            addChip({ key: suggestion.key, value: suggestion.value, negated: suggestion.negated }, withoutFragment())
+            commitInput(withoutFragment(), [
+                { key: suggestion.key, value: suggestion.value, negated: suggestion.negated },
+            ])
         }
         inputRef.current?.focus()
     }
@@ -111,14 +125,23 @@ export function FacetSearchBar({
         setInput(next)
         setOpen(true)
         setHighlightedIndex(-1)
-        if (/\s$/.test(next)) {
-            const completed = completedFacetFilter(lastFragment(next.trimEnd()), facets)
-            if (completed) {
-                addChip(completed, next.trimEnd().slice(0, -lastFragment(next.trimEnd()).length).trimEnd())
-                return
-            }
+        const completesFilters =
+            parseFacetQuery(next, facets).filters.length > 0 || hasOversizedFacetValue(next, facets)
+        if (/\s$/.test(next) && !endsInsideQuote(next) && completesFilters) {
+            commitInput(next)
+            return
         }
         commitTextLater(parseFacetQuery(next, facets).text)
+    }
+
+    const onPaste = (event: ClipboardEvent<HTMLInputElement>): void => {
+        const { selectionStart, selectionEnd } = event.currentTarget
+        const next = `${input.slice(0, selectionStart ?? input.length)}${event.clipboardData.getData('text')}${input.slice(selectionEnd ?? input.length)}`
+        if (parseFacetQuery(next, facets).filters.length > 0 || hasOversizedFacetValue(next, facets)) {
+            event.preventDefault()
+            setOpen(false)
+            commitInput(next)
+        }
     }
 
     const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -140,12 +163,8 @@ export function FacetSearchBar({
                 applySuggestion(highlighted)
                 return
             }
-            const completed = fragment ? completedFacetFilter(fragment, facets) : null
-            if (completed) {
-                addChip(completed, withoutFragment())
-            } else if (input.trim() || query.text) {
-                commitTextLater.cancel()
-                commit(query.filters, parseFacetQuery(input, facets).text)
+            if (input.trim() || query.text) {
+                commitInput(input)
             }
             setOpen(false)
         } else if (event.key === 'Escape') {
@@ -236,6 +255,7 @@ export function FacetSearchBar({
                     onChange={(event) => onInputChange(event.target.value)}
                     onFocus={() => setOpen(true)}
                     onKeyDown={onKeyDown}
+                    onPaste={onPaste}
                     data-attr={`${dataAttr}-input`}
                 />
             </div>

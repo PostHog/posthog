@@ -1,6 +1,6 @@
-import { useActions, useValues } from 'kea'
+import { useActions, useMountedLogic, useValues } from 'kea'
 
-import { LemonBanner, LemonSegmentedButton, LemonSkeleton, LemonTabs } from '@posthog/lemon-ui'
+import { LemonSegmentedButton, LemonSkeleton, LemonTabs } from '@posthog/lemon-ui'
 
 import { SetupTaskId } from 'lib/components/ProductSetup'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
@@ -11,8 +11,6 @@ import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
 
-import type { MessagingOverviewApi } from 'products/workflows/frontend/generated/api.schemas'
-
 import { ChannelSetupModal } from '../Channels/ChannelSetupModal'
 import { PushTokenImportModal } from '../Channels/PushTokenImport/PushTokenImportModal'
 import { SendCalendar } from '../SendCalendar/SendCalendar'
@@ -20,10 +18,12 @@ import { MessageTemplatesTable } from '../TemplateLibrary/MessageTemplatesTable'
 import { useMessagingSurfaceArrival } from '../useMessagingSurfaceArrival'
 import { MessagingDrawer } from './drawer/MessagingDrawer'
 import { HUB_RANGES, HUB_SECTIONS, HubRange, HubSection, RANGE_LABELS } from './hubUrl'
+import { messagingChannelsLogic } from './messagingChannelsLogic'
 import { MessagingNewMenu } from './MessagingNewMenu'
 import { MessagingOnboarding } from './MessagingOnboarding'
 import { messagingOverviewLogic } from './messagingOverviewLogic'
 import { OverviewSection } from './overview/OverviewSection'
+import { OverviewLoadError } from './OverviewLoadError'
 import { ActivitySection } from './sections/activity/ActivitySection'
 import { AudienceSection } from './sections/audience/AudienceSection'
 import { ChannelsSection } from './sections/channels/ChannelsSection'
@@ -49,44 +49,14 @@ const SECTION_LABELS: Record<HubSection, string> = {
     settings: 'Settings',
 }
 
-/** Sections that read the overview response. The rest load their own data. */
-const NEEDS_OVERVIEW: ReadonlySet<HubSection> = new Set(['overview', 'messages', 'audience'])
 /** Sections whose numbers follow the range picker. */
 const USES_RANGE: ReadonlySet<HubSection> = new Set(['overview', 'messages', 'audience'])
 
-function SectionContent({ section, overview }: { section: HubSection; overview: MessagingOverviewApi }): JSX.Element {
-    switch (section) {
-        case 'overview':
-            return <OverviewSection overview={overview} />
-        case 'messages':
-            return <MessagesSection overview={overview} />
-        case 'audience':
-            return <AudienceSection overview={overview} />
-        default:
-            return <></>
-    }
-}
+function OverviewGate(): JSX.Element {
+    const { overview, overviewLoadFailed, hasNoMessages } = useValues(messagingOverviewLogic)
 
-function OverviewGate({ section }: { section: HubSection }): JSX.Element {
-    const { overview, overviewLoading, overviewFailed, overviewStale, hasNoMessages } =
-        useValues(messagingOverviewLogic)
-    const { refreshOverview } = useActions(messagingOverviewLogic)
-
-    if (overviewFailed && !overviewLoading && (!overview || overviewStale)) {
-        return (
-            <div data-attr="messaging-hub-load-error">
-                <LemonBanner
-                    type="error"
-                    action={{
-                        children: 'Try again',
-                        onClick: refreshOverview,
-                        'data-attr': 'messaging-hub-load-retry',
-                    }}
-                >
-                    Couldn't load your messages.
-                </LemonBanner>
-            </div>
-        )
+    if (overviewLoadFailed) {
+        return <OverviewLoadError />
     }
     if (!overview) {
         return (
@@ -96,10 +66,7 @@ function OverviewGate({ section }: { section: HubSection }): JSX.Element {
             </div>
         )
     }
-    if (hasNoMessages && section === 'overview') {
-        return <MessagingOnboarding />
-    }
-    return <SectionContent section={section} overview={overview} />
+    return hasNoMessages ? <MessagingOnboarding /> : <OverviewSection overview={overview} />
 }
 
 function HubRootModals(): JSX.Element {
@@ -124,12 +91,20 @@ function HubRootModals(): JSX.Element {
 }
 
 function MessagingHub(): JSX.Element {
-    useMessagingSurfaceArrival(Scene.MessagingOverview, 'overview', true)
+    useMessagingSurfaceArrival(Scene.MessagingOverview, 'overview')
+    // Health, Channels and the overview card share the domain checks, so switching between them never checks a domain twice.
+    useMountedLogic(messagingChannelsLogic)
     const { hub, overview } = useValues(messagingOverviewLogic)
     const { setSection, setRange } = useActions(messagingOverviewLogic)
 
     const tabContent = (section: HubSection): JSX.Element => {
         switch (section) {
+            case 'overview':
+                return <OverviewGate />
+            case 'messages':
+                return <MessagesSection />
+            case 'audience':
+                return <AudienceSection />
             case 'activity':
                 return <ActivitySection overview={overview} />
             case 'calendar':
@@ -142,8 +117,6 @@ function MessagingHub(): JSX.Element {
                 return <ChannelsSection />
             case 'settings':
                 return <SettingsSection />
-            default:
-                return NEEDS_OVERVIEW.has(section) ? <OverviewGate section={section} /> : <></>
         }
     }
 

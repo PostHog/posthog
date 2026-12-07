@@ -13,9 +13,8 @@ const API_KEY_PREFIX = 'phx_'
 const MAY_HOLD_SECRET = /webhook[_-]?url|routing[_-]?key|"inputs"|"value":\s*"phx_/i
 // Person and messaging endpoints return addresses, names and message content, and their queries carry what was searched.
 const PERSONAL_DATA_PATH =
-    /\/api\/(?:projects|environments)\/\d+\/(?:persons|transactional_email_log|workflow_email_log|messaging_preferences|messaging_suppressions|hog_flows\/messaging_overview)(?:[/?#]|$)/
+    /\/api\/(?:projects|environments)\/\d+\/(?:persons|transactional_email_log|workflow_email_log|messaging_preferences|messaging_suppressions|hog_flows\/(?:messaging_overview|send_calendar|reputation|[0-9a-f-]+))(?:[/?#]|$)/
 const PERSONAL_DATA_REDACTED_BODY = '[SessionRecording] body redacted as it holds personal data'
-const PERSONAL_DATA_QUERY_PARAMS = ['search', 'email', 'distinct_id', 'identifiers', 'filter']
 
 function redactArray(value: unknown[]): unknown[] {
     const redacted = value.map(redactSecretFields)
@@ -71,27 +70,38 @@ export function redactDestinationSecrets(body: unknown): unknown {
 function redactPersonalDataName(name: string): string {
     try {
         const url = new URL(name, 'http://relative.invalid')
-        const scrubbed = PERSONAL_DATA_QUERY_PARAMS.filter((param) => url.searchParams.has(param))
-        if (scrubbed.length === 0) {
-            return name
-        }
-        scrubbed.forEach((param) => url.searchParams.set(param, REDACTED))
-        return url.origin === 'http://relative.invalid' ? `${url.pathname}${url.search}${url.hash}` : url.toString()
+        url.search = ''
+        url.hash = ''
+        const stripped = url.origin === 'http://relative.invalid' ? url.pathname : url.toString()
+        return stripped === name ? name : stripped
     } catch {
-        return name.split('?')[0]
+        return name.split(/[?#]/)[0]
     }
+}
+
+// A Link header carries pagination URLs, and their query strings repeat what was searched.
+function withoutLinkHeader(headers: unknown): unknown {
+    if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
+        return headers
+    }
+    const entries = Object.entries(headers)
+    const kept = entries.filter(([key]) => key.toLowerCase() !== 'link')
+    return kept.length === entries.length ? headers : Object.fromEntries(kept)
 }
 
 function redactPersonalDataRequest(request: Record<string, unknown>): Record<string, unknown> {
     const redactBody = (body: unknown): unknown =>
         body === undefined || body === null || body === '' ? body : PERSONAL_DATA_REDACTED_BODY
-    const { name, requestBody, responseBody } = request
-    const redacted = {
+    const { name, requestBody, responseBody, responseHeaders } = request
+    const redacted: Record<string, unknown> = {
         name: typeof name === 'string' ? redactPersonalDataName(name) : name,
         requestBody: redactBody(requestBody),
         responseBody: redactBody(responseBody),
     }
-    return redacted.name === name && redacted.requestBody === requestBody && redacted.responseBody === responseBody
+    if (responseHeaders !== undefined) {
+        redacted.responseHeaders = withoutLinkHeader(responseHeaders)
+    }
+    return Object.entries(redacted).every(([key, value]) => value === request[key])
         ? request
         : { ...request, ...redacted }
 }

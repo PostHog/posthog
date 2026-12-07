@@ -5,12 +5,13 @@ import { IconCursorClick, IconEye, IconLock } from '@posthog/icons'
 import { LemonButton, LemonTable, LemonTableColumns, LemonTag } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { humanFriendlyNumber } from 'lib/utils/numbers'
 
 import type { TransactionalEmailLogEntryApi } from 'products/messaging/frontend/generated/api.schemas'
 import type { MessagingOverviewApi } from 'products/workflows/frontend/generated/api.schemas'
 
 import { clickRowLink } from '../../drawer/rowLink'
-import { ACTIVITY_PAGE_SIZE, canPageForward } from '../../hubUrl'
+import { ACTIVITY_PAGE_SIZE, MAX_OFFSET, canPageForward } from '../../hubUrl'
 import { messagingOverviewLogic } from '../../messagingOverviewLogic'
 import { serializeFacetQuery } from '../../search/facetQuery'
 import { activityFacetsWithMessages } from '../../search/facets'
@@ -76,6 +77,8 @@ export function ActivitySection({ overview }: { overview: MessagingOverviewApi |
         [overview?.filter_options]
     )
     const filtered = activityQuery.filters.length > 0 || !!activityQuery.text
+    const pagingCapped =
+        activity?.status === 'ready' && activity.hasMore && !canPageForward(hub.activityStart, ACTIVITY_PAGE_SIZE)
 
     return (
         <section className="flex min-w-0 flex-col gap-2" data-attr="messaging-hub-activity">
@@ -149,9 +152,7 @@ export function ActivitySection({ overview }: { overview: MessagingOverviewApi |
                                 ? () => setActivityStart(hub.activityStart - ACTIVITY_PAGE_SIZE)
                                 : undefined,
                         onForward:
-                            activity?.status === 'ready' &&
-                            activity.hasMore &&
-                            canPageForward(hub.activityStart, ACTIVITY_PAGE_SIZE)
+                            activity?.status === 'ready' && activity.hasMore && !pagingCapped
                                 ? () => setActivityStart(hub.activityStart + ACTIVITY_PAGE_SIZE)
                                 : undefined,
                     }}
@@ -159,6 +160,11 @@ export function ActivitySection({ overview }: { overview: MessagingOverviewApi |
                         filtered ? 'No sends match these filters.' : 'No transactional email sends in the last 30 days.'
                     }
                 />
+            )}
+            {pagingCapped && (
+                <span className="text-xs text-secondary" data-attr="messaging-hub-activity-paging-cap">
+                    {`Paging stops at ${humanFriendlyNumber(MAX_OFFSET)} sends. Narrow the filters to see the rest.`}
+                </span>
             )}
         </section>
     )

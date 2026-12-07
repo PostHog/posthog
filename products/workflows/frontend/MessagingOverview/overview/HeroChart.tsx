@@ -140,7 +140,9 @@ function Callouts({ overview }: { overview: MessagingOverviewApi }): JSX.Element
     const attentionCount = overview.tab_counts.needs_attention ?? overview.attention.length
     const top = topPerformer(overview)
     const openHighlight = (highlight: MessagingHighlightApi): void => {
-        const message = overview.messages.find((candidate) => candidate.workflow_id === highlight.workflow_id)
+        const message = [...overview.messages, ...overview.attention].find(
+            (candidate) => candidate.workflow_id === highlight.workflow_id
+        )
         openPeek(
             peekForMessage(
                 message ?? {

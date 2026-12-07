@@ -3,6 +3,7 @@ import posthog from 'posthog-js'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
+import { isUUIDLike } from 'lib/utils/guards'
 import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
@@ -10,7 +11,7 @@ import type { TeamPublicType, UserType } from '~/types'
 
 import { persistableActivityQuery } from '../hubUrl'
 import { parseFacetQuery, serializeFacetQuery } from './facetQuery'
-import { FACETS_BY_TABLE, SavedViewTable } from './facets'
+import { FACETS_BY_TABLE, MESSAGE_FACETS, SavedViewTable } from './facets'
 
 export interface SavedView {
     id: string
@@ -31,14 +32,31 @@ export const SAVED_VIEW_NAME_MAX_LENGTH = 60
 export const SAVED_VIEWS_MAX = 20
 const STORAGE_VERSION = 1
 
-export function savedViewsStorageKey(userUuid: string, teamId: number, table: SavedViewTable): string {
+function savedViewsStorageKey(userUuid: string, teamId: number, table: SavedViewTable): string {
     return `posthog:messaging:saved-views:v${STORAGE_VERSION}:${userUuid}:${teamId}:${table}`
 }
 
+/** Views stay in this browser, so tags and typed words may stay too, but email addresses and owners typed by name never do. */
+function savableMessagesQuery(query: string): string {
+    const parsed = parseFacetQuery(query, MESSAGE_FACETS)
+    return serializeFacetQuery({
+        filters: parsed.filters.filter(
+            (filter) => !filter.value.includes('@') && (filter.key !== 'owner' || isUUIDLike(filter.value))
+        ),
+        text: parsed.text
+            .split(/\s+/)
+            .filter((word) => !word.includes('@'))
+            .join(' '),
+    })
+}
+
 export function savableQuery(table: SavedViewTable, query: string): string {
-    return table === 'activity'
-        ? persistableActivityQuery(query)
-        : serializeFacetQuery(parseFacetQuery(query, FACETS_BY_TABLE[table]))
+    return table === 'activity' ? persistableActivityQuery(query) : savableMessagesQuery(query)
+}
+
+const OMITTED_ON_SAVE: Record<SavedViewTable, string> = {
+    messages: "Saved the view. Email addresses and owners that don't match a teammate aren't saved.",
+    activity: "Saved the filters. Search words aren't saved, so this view doesn't keep them.",
 }
 
 function cleanView(value: unknown, table: SavedViewTable): SavedView | null {
@@ -59,7 +77,7 @@ function cleanView(value: unknown, table: SavedViewTable): SavedView | null {
 }
 
 /** Reads stored views and drops anything this version would not have written. */
-export function readSavedViews(storageKey: string, table: SavedViewTable): SavedView[] {
+function readSavedViews(storageKey: string, table: SavedViewTable): SavedView[] {
     try {
         const raw = window.localStorage.getItem(storageKey)
         if (!raw) {
@@ -209,11 +227,31 @@ export const savedViewsLogic = kea<savedViewsLogicType>([
         canAddView: [(s) => [s.views], (views: SavedView[]): boolean => views.length < SAVED_VIEWS_MAX],
     }),
     listeners(({ actions, values, props }) => {
-        const persist = (views: SavedView[], action: string): void => {
+        // Another tab can change the views at any time, so every change starts from what storage holds now.
+        const change = (
+            action: string,
+            update: (views: SavedView[]) => SavedView[] | null,
+            onSaved?: () => void
+        ): void => {
             const { storageKey } = values
-            if (storageKey && writeSavedViews(storageKey, views)) {
-                actions.setStored({ storageKey, views })
+            if (!storageKey) {
+                return
+            }
+            const apply = (): void => {
+                const views = update(readSavedViews(storageKey, props.table))
+                if (!views || !writeSavedViews(storageKey, views)) {
+                    return
+                }
+                if (values.storageKey === storageKey) {
+                    actions.setStored({ storageKey, views })
+                }
                 posthog.capture('messaging saved view changed', { table: props.table, action, count: views.length })
+                onSaved?.()
+            }
+            if (navigator.locks) {
+                void navigator.locks.request(storageKey, apply)
+            } else {
+                apply()
             }
         }
         return {
@@ -226,32 +264,50 @@ export const savedViewsLogic = kea<savedViewsLogicType>([
             saveView: ({ name, query }) => {
                 const trimmed = name.trim().slice(0, SAVED_VIEW_NAME_MAX_LENGTH)
                 const clean = savableQuery(props.table, query)
-                if (!trimmed || !clean || !values.canAddView) {
+                if (!trimmed || !clean) {
                     return
                 }
-                persist([...values.views, { id: newViewId(), name: trimmed, query: clean }], 'saved')
-                if (clean !== serializeFacetQuery(parseFacetQuery(query, FACETS_BY_TABLE[props.table]))) {
-                    lemonToast.info("Saved the filters. Search words aren't saved, so this view doesn't keep them.")
-                }
+                const omitted = clean !== serializeFacetQuery(parseFacetQuery(query, FACETS_BY_TABLE[props.table]))
+                change(
+                    'saved',
+                    (views) =>
+                        views.length < SAVED_VIEWS_MAX
+                            ? [...views, { id: newViewId(), name: trimmed, query: clean }]
+                            : null,
+                    () => {
+                        if (omitted) {
+                            lemonToast.info(OMITTED_ON_SAVE[props.table])
+                        }
+                    }
+                )
             },
             renameView: ({ id, name }) => {
                 const trimmed = name.trim().slice(0, SAVED_VIEW_NAME_MAX_LENGTH)
                 if (trimmed) {
-                    persist(
-                        values.views.map((view) => (view.id === id ? { ...view, name: trimmed } : view)),
-                        'renamed'
+                    change('renamed', (views) =>
+                        views.map((view) => (view.id === id ? { ...view, name: trimmed } : view))
                     )
                 }
             },
             deleteView: ({ id }) => {
-                persist(
-                    values.views.filter((view) => view.id !== id),
-                    'deleted'
-                )
+                change('deleted', (views) => views.filter((view) => view.id !== id))
             },
         }
     }),
-    afterMount(({ actions }) => {
+    afterMount(({ actions, values, cache }) => {
         actions.loadViews()
+        cache.disposables.add(
+            () => {
+                const onStorage = (event: StorageEvent): void => {
+                    if (event.key === null || event.key === values.storageKey) {
+                        actions.loadViews()
+                    }
+                }
+                window.addEventListener('storage', onStorage)
+                return () => window.removeEventListener('storage', onStorage)
+            },
+            'storageListener',
+            { pauseOnPageHidden: false }
+        )
     }),
 ])

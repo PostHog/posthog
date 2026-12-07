@@ -1,6 +1,10 @@
-import { LemonTag } from '@posthog/lemon-ui'
+import { useActions, useValues } from 'kea'
+
+import { LemonButton, LemonTag } from '@posthog/lemon-ui'
 
 import type { EmailDomainStatusApi } from 'products/integrations/frontend/generated/api.schemas'
+
+import { messagingChannelsLogic } from './messagingChannelsLogic'
 
 const DNS_RECORDS = [
     { label: 'SPF', kinds: ['spf', 'mail_from_spf'] },
@@ -8,9 +12,32 @@ const DNS_RECORDS = [
     { label: 'DMARC', kinds: ['dmarc'] },
 ]
 
-export function DnsTags({ status }: { status: EmailDomainStatusApi | null | undefined }): JSX.Element {
+export function DnsTags({
+    domain,
+    status,
+}: {
+    domain: string
+    status: EmailDomainStatusApi | null | undefined
+}): JSX.Element {
+    const { domainsChecking } = useValues(messagingChannelsLogic)
+    const { retryDomainStatus } = useActions(messagingChannelsLogic)
     if (!status) {
-        return <span className="text-xs text-tertiary">Couldn't check the DNS records.</span>
+        return (
+            <div className="flex items-center gap-2">
+                <span className="text-xs text-tertiary">Couldn't check the DNS records.</span>
+                {status === null && (
+                    <LemonButton
+                        size="xsmall"
+                        type="tertiary"
+                        loading={domain in domainsChecking}
+                        onClick={() => retryDomainStatus(domain)}
+                        data-attr="messaging-hub-domain-check-retry"
+                    >
+                        Retry
+                    </LemonButton>
+                )}
+            </div>
+        )
     }
     return (
         <div className="flex flex-wrap gap-1">
