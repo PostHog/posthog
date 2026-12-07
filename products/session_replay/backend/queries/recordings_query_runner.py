@@ -118,7 +118,12 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
 
     @cached_property
     def _email_restricted(self) -> bool:
-        return "email" in restricted_property_names(self.team, self.user, PropertyDefinition.Type.PERSON)
+        # A run with no signed-in user, such as a shared notebook, can't be checked against that user's access.
+        return (
+            self.user is None
+            or self.user.is_anonymous
+            or "email" in restricted_property_names(self.team, self.user, PropertyDefinition.Type.PERSON)
+        )
 
     def _listing(self) -> SessionRecordingListFromQuery:
         return SessionRecordingListFromQuery(

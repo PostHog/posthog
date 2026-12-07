@@ -104,7 +104,7 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         _create_person(team_id=self.team.pk, distinct_ids=["user2"], properties={"email": 42})
         flush_persons_and_events()
 
-        response = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team).calculate()
+        response = RecordingsQueryRunner(query=RecordingsQuery(), team=self.team, user=self.user).calculate()
 
         assert {recording.id: recording.email for recording in response.results} == {
             "with-email": "ada@example.com",

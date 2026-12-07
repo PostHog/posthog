@@ -283,12 +283,16 @@ def required_scopes_for_query_payload(query: object) -> list[str] | None:
         kind = current_query.get("kind")
         # The experiment_exposure recordings filter reads experiment data, so it needs
         # experiment:read on top of query:read — keyed on query content, not kind alone.
-        # A saved filter can bring its own exposure filter, which is only known once the filter is resolved.
-        scope = current_query.get("scope")
-        if kind == "RecordingsQuery" and (
-            current_query.get("experiment_exposure") or (isinstance(scope, dict) and scope.get("saved_filter"))
-        ):
-            return ["query:read", "experiment:read"]
+        if kind == "RecordingsQuery":
+            raw_scope = current_query.get("scope")
+            scope: dict = raw_scope if isinstance(raw_scope, dict) else {}
+            scopes = ["query:read"]
+            # A scope reads a playlist, and a saved filter can bring an exposure filter known only once it resolves.
+            if scope.get("collection") or scope.get("saved_filter"):
+                scopes.append("session_recording_playlist:read")
+            if current_query.get("experiment_exposure") or scope.get("saved_filter"):
+                scopes.append("experiment:read")
+            return scopes if len(scopes) > 1 else _QUERY_KIND_SCOPES.get(kind)
         if kind == "MetricsQuery":
             return [*_QUERY_KIND_SCOPES[kind], *_derived_metric_source_scopes(current_query)]
         if isinstance(kind, str) and kind in _QUERY_KIND_SCOPES:
