@@ -39,8 +39,8 @@ export function QuillScheduleOverrunNotice({ id }: { id: string }): JSX.Element 
             <ItemContent className="min-w-0">
                 <ItemDescription className="line-clamp-none">
                     A scheduled run {dayjs(overrun.at).fromNow()} took {runLength(overrun.duration_seconds)}, but this
-                    model refreshes {everyCadence(overrun.interval_seconds)}, so the next refresh was skipped. Set slow
-                    models to refresh less often to keep this one on time.
+                    model refreshes {everyCadence(overrun.interval_seconds)}, so the next refresh was skipped. Make the
+                    slowest queries faster, or set them and the models that read them to refresh less often.
                 </ItemDescription>
             </ItemContent>
             <ItemActions>
