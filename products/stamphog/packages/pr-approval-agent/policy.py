@@ -150,6 +150,10 @@ class FamiliarityStrong:
     min_blame_overlap_pct: float
 
 
+# Below this many modified lines, blame overlap is too thin to count as assurance for the change.
+FAMILIARITY_MIN_MODIFIED_LINES = 10
+
+
 @dataclass(frozen=True)
 class FamiliarityModerate:
     # MODERATE = both satisfied.

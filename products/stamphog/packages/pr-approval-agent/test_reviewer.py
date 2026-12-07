@@ -13,6 +13,7 @@ sys.modules.setdefault("claude_agent_sdk", MagicMock())
 sys.modules.setdefault("claude_agent_sdk.types", MagicMock())
 
 import policy  # noqa: E402
+from familiarity import AuthorFamiliarity  # noqa: E402
 from github import PRData  # noqa: E402
 from reviewer import (  # noqa: E402
     Reviewer,
@@ -253,6 +254,23 @@ _RISKY_FACTS = {**_CLEAN_FACTS, "risky_areas": ["posthog/models/team.py: adds a 
 _ON_OWNING_TEAM = {"ownership": {"teams": ["@PostHog/team-core"]}, "author_on_owning_team": True}
 
 
+def _strong_familiarity(modified_lines: int, added: int, deleted: int) -> dict:
+    familiarity = AuthorFamiliarity(
+        band="STRONG",
+        blame_overlap_pct=100.0,
+        modified_lines_owned=modified_lines,
+        modified_lines_total=modified_lines,
+        prior_prs_in_paths=3,
+        days_since_last_touch=10,
+        files_prev_count=1,
+        files_total=1,
+        capped=False,
+        blame_incomplete_files=0,
+        top_prior_authors=(),
+    )
+    return {"familiarity": familiarity, "diff_lines": {"added": added, "deleted": deleted}}
+
+
 @pytest.mark.parametrize(
     "output, classification, head_reviewed, verdict",
     [
@@ -314,6 +332,27 @@ _ON_OWNING_TEAM = {"ownership": {"teams": ["@PostHog/team-core"]}, "author_on_ow
         ),
         pytest.param(
             _RISKY_FACTS, {"assurance": {"every_file_proven": True}}, False, "APPROVE", id="pinned-proof-assures"
+        ),
+        pytest.param(
+            {**_RISKY_FACTS, "strong_familiarity": True},
+            _strong_familiarity(modified_lines=40, added=45, deleted=40),
+            False,
+            "APPROVE",
+            id="strong-familiarity-assures-a-modification",
+        ),
+        pytest.param(
+            {**_RISKY_FACTS, "strong_familiarity": True},
+            _strong_familiarity(modified_lines=1, added=400, deleted=1),
+            False,
+            "ESCALATE",
+            id="strong-familiarity-does-not-cover-new-code",
+        ),
+        pytest.param(
+            {**_RISKY_FACTS, "strong_familiarity": True},
+            _strong_familiarity(modified_lines=40, added=300, deleted=40),
+            False,
+            "ESCALATE",
+            id="strong-familiarity-outweighed-by-added-lines",
         ),
     ],
 )

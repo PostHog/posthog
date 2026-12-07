@@ -30,8 +30,11 @@ It reports facts in a fixed schema: the risky territory the diff enters, the rev
 `verdict_rule.py` derives `APPROVE`, `REFUSE` or `ESCALATE` from those facts, and the pipeline maps that onto the names above:
 
 - any refusal ground or unresolved concern: `REFUSE`
-- risky territory with no current-head review, no owning-team author and no STRONG familiarity: `ESCALATE`
+- risky territory with no current-head review, no owning-team author and no STRONG familiarity that covers the change: `ESCALATE`
 - everything else: `APPROVE`
+
+STRONG familiarity covers the change only when the PR modifies at least `FAMILIARITY_MIN_MODIFIED_LINES` existing lines (in `policy.py`) and its net added lines do not outnumber them.
+Blame measures the lines a PR modifies, so familiarity says nothing about code the PR only adds.
 
 Asked for a verdict directly, the model sees the same facts but does not apply this rule reliably, so the rule lives in code.
 

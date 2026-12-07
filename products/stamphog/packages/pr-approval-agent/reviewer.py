@@ -17,10 +17,11 @@ from typing import Any
 
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 from claude_agent_sdk.types import AssistantMessage, ToolUseBlock
+from familiarity import AuthorFamiliarity
 from gates import manifest_basenames
 from gateway import CLAUDE_REVIEWER_MODEL, analytics_extra_properties, gateway_env, resolve_gateway_config
 from github import PRData, describe_review_evidence, drop_abandoned_bot_eyes, new_diff_file, write_pr_diff
-from policy import _sanitize_untrusted, review_guidance_path, steering_path
+from policy import FAMILIARITY_MIN_MODIFIED_LINES, _sanitize_untrusted, review_guidance_path, steering_path
 from verdict_rule import FACT_FIELDS, FACTS_SCHEMA, InvalidFactsError, ReviewFacts, derive_verdict
 from version import STAMPHOG_VERSION
 
@@ -151,12 +152,30 @@ def has_current_head_review(pr: PRData) -> bool:
 _EVERY_FILE_PROVEN = "every changed file is covered by a pinned proof"
 
 
+def _familiarity_covers_change(familiarity: AuthorFamiliarity, classification: dict) -> bool:
+    """True when STRONG familiarity stands for the change, not only for the lines it modified.
+
+    Blame overlap measures the base-side lines the PR modifies. Lines the PR only adds have no
+    history, so the author's familiarity says nothing about them. Familiarity covers the change
+    only when it modifies at least FAMILIARITY_MIN_MODIFIED_LINES lines and its net added lines do
+    not outnumber them. The diff stats cover the whole PR, because the risky areas are free text
+    and name no files. Missing stats count as not covered.
+    """
+    diff_lines = classification.get("diff_lines")
+    if not isinstance(diff_lines, dict):
+        return False
+    modified = familiarity.modified_lines_total
+    net_added = diff_lines.get("added", 0) - diff_lines.get("deleted", 0)
+    return modified >= FAMILIARITY_MIN_MODIFIED_LINES and net_added <= modified
+
+
 def _cap_assurance_facts(facts: ReviewFacts, classification: dict, head_reviewed: bool) -> ReviewFacts:
     """Keep an assurance fact only when the pipeline's own data backs it, read the way the prompt renders it.
 
     The pipeline knows whether the author is on any owning team and whether any review sits on
     the current head. The model judges whether that team owns the risky part and whether that
-    review covers it, so both must hold. An injected claim or a misread can then narrow
+    review covers it, so both must hold. STRONG familiarity counts only when it covers the
+    change (see _familiarity_covers_change). An injected claim or a misread can then narrow
     assurance for a risky change but never create it.
 
     The pipeline adds two assurances by itself. A completed external review of the current head
@@ -168,7 +187,11 @@ def _cap_assurance_facts(facts: ReviewFacts, classification: dict, head_reviewed
         classification.get("author_on_owning_team", True)
     )
     familiarity = classification.get("familiarity")
-    strong = familiarity is not None and familiarity.band == "STRONG"
+    strong = (
+        familiarity is not None
+        and familiarity.band == "STRONG"
+        and _familiarity_covers_change(familiarity, classification)
+    )
     reviews_on_current_head = facts.reviews_on_current_head if head_reviewed else ()
     for completed_review in (classification.get("assurance") or {}).get("head_review_evidence") or []:
         if completed_review.get("skipped_paths"):

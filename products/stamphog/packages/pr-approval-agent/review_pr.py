@@ -739,6 +739,7 @@ class Pipeline:
             "ownership_from_merge_base": ownership_from_merge_base,
             "ownership_unreadable": ownership_unreadable,
             "folder_policy_prose": self.effective_policy.folder_prose,
+            "diff_lines": {"added": pr.lines_added, "deleted": pr.lines_deleted},
             "assurance": {
                 **self._summarize_assurance(),
                 # A bot has no reviewer and no owning team, so the proof of every file is the
