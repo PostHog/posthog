@@ -34,9 +34,11 @@ import { AutomationEmptyState } from '../setupGuide/AutomationEmptyState'
 import { AutomationSuggestionBanner } from '../setupGuide/AutomationSuggestionBanner'
 import { MessagingSetupReminderBanner } from '../setupGuide/MessagingSetupReminderBanner'
 import { confirmWorkflowStatusChange } from './confirmWorkflowStatusChange'
+import { listedABTestExperimentId } from './hogflows/steps/abTestSummary'
 import { getHogFlowStep } from './hogflows/steps/HogFlowSteps'
 import { HogFlow } from './hogflows/types'
 import { workflowSuggestionsAvailabilityLogic } from './suggestions/workflowSuggestionsAvailabilityLogic'
+import { WorkflowABTestTag } from './WorkflowABTestTag'
 import { workflowLogic } from './workflowLogic'
 import { findMatchingWorkflowSteps } from './workflowSearchMatches'
 import {
@@ -207,6 +209,7 @@ export function WorkflowsTable(): JSX.Element {
             sorter: (a, b) => (a.name || '').localeCompare(b.name || ''),
             render: (_, item) => {
                 const stepMatches = findMatchingWorkflowSteps(item, filters.search)
+                const abTestExperimentId = listedABTestExperimentId(item)
                 return (
                     <div className="min-w-48">
                         {item.status === 'archived' ? (
@@ -222,6 +225,9 @@ export function WorkflowsTable(): JSX.Element {
                                 title={
                                     <span className="flex items-center gap-2 flex-wrap">
                                         {item.name}
+                                        {abTestExperimentId !== null && (
+                                            <WorkflowABTestTag experimentId={abTestExperimentId} />
+                                        )}
                                         {suggestionsAvailable &&
                                             item.status === 'active' &&
                                             item.suggestions_enabled && (

@@ -1494,15 +1494,20 @@ def get_rows(
                             yield py_table
                     break
                 except stripe_lib.InvalidRequestError as e:
-                    # A cursor saved by a previous run (or the auto-paging cursor mid-run) can
-                    # outlive the object it names, e.g. the invoice_payment it pointed at was
-                    # voided between runs. Stripe can't resume pagination from a cursor it no
-                    # longer has, so every retry of this job would 404 identically forever. Drop
-                    # the cursor and restart the listing once instead of getting stuck.
-                    if cursor_restarted or not (resume_params and _is_stripe_resource_missing_error(e)):
+                    # A cursor saved by a previous run, or the SDK's own `auto_paging_iter()`
+                    # cursor mid-run (it resumes with `starting_after=<last listed item's id>`),
+                    # can outlive the object it names, e.g. the invoice_payment it pointed at was
+                    # deleted between the page that listed it and the next-page request. Stripe
+                    # can't resume pagination from a cursor it no longer has, so every retry of
+                    # this job would 404 identically forever. Drop the cursor and restart the
+                    # listing once instead of getting stuck. Matching on the param (rather than
+                    # requiring our own saved `resume_params`) covers both cursor sources.
+                    if cursor_restarted or not (
+                        _is_stripe_resource_missing_error(e) and getattr(e, "param", None) == "starting_after"
+                    ):
                         raise
                     logger.debug(
-                        f"Stripe: resume cursor {resume_params['starting_after']} no longer exists, restarting {endpoint} from the beginning"
+                        f"Stripe: pagination cursor for {endpoint} no longer exists, restarting from the beginning"
                     )
                     resume_params = {}
                     cursor_restarted = True

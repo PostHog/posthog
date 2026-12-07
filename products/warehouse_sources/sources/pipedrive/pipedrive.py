@@ -220,9 +220,16 @@ def _webhook_error_result(action: str, error: Exception, status_code: Optional[i
             "Pipedrive rejected the API token while managing the webhook. The token's user needs "
             "permission to manage webhooks."
         )
+    if status_code == 429:
+        return "Pipedrive is rate limiting requests from your account. Wait a few minutes, then try again."
+    if status_code is not None and status_code >= 500:
+        return f"Pipedrive could not {action} the webhook because of a problem on its side. Try again in a few minutes."
     if status_code is not None:
-        return f"Pipedrive API error ({status_code})."
-    return f"Could not reach Pipedrive: {error}"
+        return (
+            f"Pipedrive refused the request to {action} the webhook. "
+            "Manage the webhook in Pipedrive under Tools and apps > Webhooks."
+        )
+    return f"PostHog couldn't reach Pipedrive to {action} the webhook. Try again in a few minutes."
 
 
 def _webhooks_url(company_domain: str, webhook_id: Optional[int] = None) -> str:

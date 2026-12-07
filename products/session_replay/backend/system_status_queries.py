@@ -1,14 +1,7 @@
-import dataclasses
-
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 
-
-@dataclasses.dataclass(frozen=True)
-class RecordingsSystemStatus:
-    count: int
-    events: str
-    size: int
+from products.session_replay.backend.facade.contracts import RecordingsSystemStatus
 
 
 def get_recording_status_month_to_date() -> RecordingsSystemStatus:

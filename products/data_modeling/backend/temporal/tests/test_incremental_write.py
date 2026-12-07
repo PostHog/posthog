@@ -129,6 +129,47 @@ def test_float_keys_compare_alike_in_memory_and_on_disk(value: float, other: flo
     tracker.close()
 
 
+# 20 bytes holds the first window's two keys in memory, and the second window's keys move the tracker to disk.
+_window_modes = pytest.mark.parametrize(
+    "max_bytes", [1, 20, MAX_UNIQUE_KEY_CHECK_BYTES], ids=["disk", "spills_in_the_window", "memory"]
+)
+
+
+@_window_modes
+def test_a_rolled_back_window_takes_only_its_own_keys_out(max_bytes: int) -> None:
+    tracker = UniqueKeyTracker(("id",), max_bytes=max_bytes)
+    tracker.begin_window()
+    tracker.check(_batch([1, 2], ["a", "b"]))
+    tracker.commit_window()
+
+    tracker.begin_window()
+    tracker.check(_batch([3, 4], ["c", "d"]))
+    tracker.rollback_window()
+
+    # The retry of the window reads rows 3 and 4 again, and they are not repeats of the rolled back ones.
+    tracker.begin_window()
+    tracker.check(_batch([3, 4, 5], ["c", "d", "e"]))
+    tracker.commit_window()
+
+    for repeated in (1, 4):
+        with pytest.raises(IncrementalWriteError, match="appears 2 times"):
+            tracker.check(_batch([repeated], ["f"]))
+    tracker.close()
+
+
+@_window_modes
+def test_a_key_repeated_inside_a_window_still_fails_it(max_bytes: int) -> None:
+    tracker = UniqueKeyTracker(("id",), max_bytes=max_bytes)
+    tracker.begin_window()
+    tracker.check(_batch([1], ["a"]))
+    tracker.commit_window()
+
+    tracker.begin_window()
+    with pytest.raises(IncrementalWriteError, match="appears 2 times"):
+        tracker.check(_batch([2, 1], ["b", "c"]))
+    tracker.close()
+
+
 def test_a_missing_key_column_names_the_column() -> None:
     tracker = UniqueKeyTracker(("missing",))
 

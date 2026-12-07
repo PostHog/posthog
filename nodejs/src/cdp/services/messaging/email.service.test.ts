@@ -5,6 +5,8 @@ import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 import { DateTime } from 'luxon'
 import { KafkaConsumer, Message, Metadata, TopicPartitionOffset } from 'node-rdkafka'
 import { randomUUID } from 'node:crypto'
+import { createServer, request as httpRequest } from 'node:http'
+import { AddressInfo } from 'node:net'
 import { register } from 'prom-client'
 import supertest from 'supertest'
 import { v5 as uuidv5 } from 'uuid'
@@ -63,6 +65,7 @@ import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
 
 import { Hub, Team } from '../../../types'
+import { SesBucket } from '../job-queue/job-queue-rate-limited-postgres-v2'
 import { RecipientsManagerService } from '../managers/recipients-manager.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { HogFunctionMonitoringService } from '../monitoring/hog-function-monitoring.service'
@@ -89,7 +92,7 @@ import { MessageAssetsService } from './message-assets.service'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './message-estimate'
 import { RecipientTokensService } from './recipient-tokens.service'
 
-async function metricValue(name: string, labels: Record<string, string>, metricName = name): Promise<number> {
+async function metricValue(name: string, labels: Record<string, string | number>, metricName = name): Promise<number> {
     const metric = await register.getSingleMetric(name)!.get()
     const values: { labels: Partial<Record<string, string | number>>; value: number; metricName?: string }[] =
         metric.values
@@ -253,7 +256,11 @@ describe('EmailService', () => {
     let ses: FakeSes
     const createService = (
         config: Partial<EmailServiceConfig> = {},
-        limiters: { workflowEmailRateLimiter?: RateLimiterService; teamEmailRateLimiter?: RateLimiterService } = {},
+        limiters: {
+            workflowEmailRateLimiter?: RateLimiterService
+            teamEmailRateLimiter?: RateLimiterService
+            sesCopyBucket?: SesBucket
+        } = {},
         collaborators: {
             attachmentStore?: AttachmentStore
             teamConfigDb?: PostgresRouter
@@ -283,7 +290,8 @@ describe('EmailService', () => {
             undefined,
             limiters.workflowEmailRateLimiter ?? null,
             limiters.teamEmailRateLimiter ?? null,
-            collaborators.attachmentStore ?? null
+            collaborators.attachmentStore ?? null,
+            limiters.sesCopyBucket ?? null
         )
     // The limiter's script reads the time from Redis, which a test cannot freeze. This client answers
     // TIME from Date.now instead, so a test that freezes Date.now also stops the bucket's refill.
@@ -309,9 +317,8 @@ describe('EmailService', () => {
                 )
             ),
     })
-    let limiterRedis: RedisV2 | undefined
-    const createRateLimiter = (name: string): RateLimiterService => {
-        limiterRedis ??= createRedisV2PoolFromConfig({
+    const limiterValkeyPool = (poolMaxSize: number): RedisV2 =>
+        createRedisV2PoolFromConfig({
             connection: hub.CDP_REDIS_HOST
                 ? {
                       url: hub.CDP_REDIS_HOST,
@@ -319,8 +326,11 @@ describe('EmailService', () => {
                   }
                 : { url: hub.REDIS_URL },
             poolMinSize: hub.REDIS_POOL_MIN_SIZE,
-            poolMaxSize: hub.REDIS_POOL_MAX_SIZE,
+            poolMaxSize,
         })
+    let limiterRedis: RedisV2 | undefined
+    const createRateLimiter = (name: string): RateLimiterService => {
+        limiterRedis ??= limiterValkeyPool(hub.REDIS_POOL_MAX_SIZE)
         return new RateLimiterService(onTestClock(limiterRedis), { name })
     }
     const unreachableValkey: RedisV2 = {
@@ -983,6 +993,188 @@ describe('EmailService', () => {
             )
         })
 
+        describe('accept-to-SES latency', () => {
+            const name = 'cdp_email_accept_to_ses_ms'
+
+            const startClockAdvancingSes = async (
+                upstreamEndpoint: string,
+                onAccepted: () => void
+            ): Promise<{ endpoint: string; close: () => Promise<void> }> => {
+                const upstream = new URL(upstreamEndpoint)
+                const server = createServer((req, res) => {
+                    const proxyReq = httpRequest(
+                        {
+                            hostname: upstream.hostname,
+                            port: upstream.port,
+                            method: req.method,
+                            path: req.url,
+                            headers: { ...req.headers, host: upstream.host },
+                        },
+                        (proxyRes) => {
+                            if (proxyRes.statusCode === 200) {
+                                onAccepted()
+                            }
+                            res.writeHead(proxyRes.statusCode ?? 500, proxyRes.headers)
+                            proxyRes.pipe(res)
+                        }
+                    )
+                    req.pipe(proxyReq)
+                })
+                await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+                const { port } = server.address() as AddressInfo
+                return {
+                    endpoint: `http://127.0.0.1:${port}`,
+                    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+                }
+            }
+
+            it.each([
+                [
+                    'transactional_api',
+                    'fast',
+                    'pooled',
+                    '',
+                    10,
+                    20,
+                    20,
+                    35,
+                    (nowMs: number): void => {
+                        invocation.state.globals.event.event = '$transactional_email'
+                        invocation.hogFunction.metadata = { message_category_type: 'transactional' }
+                        invocation.state.acceptedAt = DateTime.fromMillis(nowMs - 10, { zone: 'utc' }).toISO()!
+                    },
+                ],
+                [
+                    'transactional_api',
+                    'fast',
+                    'one_attempt',
+                    'match_team',
+                    15,
+                    30,
+                    35,
+                    50,
+                    (nowMs: number): void => {
+                        invocation.state.globals.event.event = '$transactional_email'
+                        invocation.hogFunction.metadata = { message_category_type: 'transactional' }
+                        invocation.state.acceptedAt = DateTime.fromMillis(nowMs - 15, { zone: 'utc' }).toISO()!
+                    },
+                ],
+                [
+                    'workflow',
+                    'bulk',
+                    'pooled',
+                    '',
+                    5,
+                    10,
+                    10,
+                    20,
+                    (nowMs: number): void => {
+                        invocation.queueDueAt = DateTime.fromMillis(nowMs - 5, { zone: 'utc' })
+                    },
+                ],
+            ] as const)(
+                'observes sub-100ms %s %s (%s) accept-to-SES latency in the right bucket',
+                async (
+                    source,
+                    priorityClass,
+                    mode,
+                    oneAttemptTeams,
+                    queueMs,
+                    sesMs,
+                    lowerBucket,
+                    matchingBucket,
+                    setUp
+                ) => {
+                    const nowMs = Date.parse('2026-12-04T12:00:00.000Z')
+                    pinDate(nowMs)
+                    const timedSes = await startClockAdvancingSes(ses.endpoint, () => jest.setSystemTime(nowMs + sesMs))
+                    try {
+                        invocation.queue = 'email'
+                        invocation.queueCreatedAt = DateTime.fromMillis(nowMs - 1_000, { zone: 'utc' })
+                        invocation.queueDueAt = DateTime.fromMillis(nowMs - 1_000, { zone: 'utc' })
+                        setUp(nowMs)
+
+                        const labels = {
+                            source,
+                            priority_class: priorityClass,
+                            with_files: 'false',
+                            mode,
+                        }
+                        const countBefore = await metricValue(name, labels, `${name}_count`)
+                        const sumBefore = await metricValue(name, labels, `${name}_sum`)
+                        const lowerBefore = await metricValue(name, { ...labels, le: lowerBucket }, `${name}_bucket`)
+                        const matchBefore = await metricValue(name, { ...labels, le: matchingBucket }, `${name}_bucket`)
+
+                        const activeService = createService({
+                            sesEndpoint: timedSes.endpoint,
+                            sesOneAttemptTeams: oneAttemptTeams === 'match_team' ? `${invocation.teamId}` : '',
+                        })
+                        const result = await activeService.executeSendEmail(invocation)
+
+                        expect(result.error).toBeUndefined()
+                        expect(await metricValue(name, labels, `${name}_count`)).toBe(countBefore + 1)
+                        expect(await metricValue(name, labels, `${name}_sum`)).toBe(sumBefore + queueMs + sesMs)
+                        expect(await metricValue(name, { ...labels, le: lowerBucket }, `${name}_bucket`)).toBe(
+                            lowerBefore
+                        )
+                        expect(await metricValue(name, { ...labels, le: matchingBucket }, `${name}_bucket`)).toBe(
+                            matchBefore + 1
+                        )
+                    } finally {
+                        await timedSes.close()
+                        jest.useRealTimers()
+                    }
+                }
+            )
+
+            it.each([
+                [
+                    'SES refuses the send',
+                    false,
+                    { status: 400, type: 'MessageRejected', message: 'Rejected' } as FakeSesFault,
+                    1,
+                ],
+                [
+                    'SES throttles the send',
+                    false,
+                    { status: 429, type: 'ThrottlingException', message: 'Rate exceeded' } as FakeSesFault,
+                    1,
+                ],
+                ['the send is a test send', true, null, 0],
+            ])(
+                'does not observe cdp_email_accept_to_ses_ms when %s',
+                async (_desc, isTest, fault, expectedQueueToSendDelta) => {
+                    invocation.queue = 'email'
+                    invocation.state.globals.event.event = '$transactional_email'
+                    invocation.hogFunction.metadata = { message_category_type: 'transactional' }
+                    invocation.state.acceptedAt = DateTime.utc().minus({ milliseconds: 40 }).toISO()!
+                    if (fault) {
+                        ses.failWith(fault)
+                    }
+
+                    const queueLabels = {
+                        source: 'transactional_api',
+                        priority_class: 'fast',
+                        team_capped: 'false',
+                        with_files: 'false',
+                    }
+                    const acceptBefore = await metricTotal(name, {}, `${name}_count`)
+                    const queueBefore = await metricValue(
+                        'cdp_email_queue_to_send_ms',
+                        queueLabels,
+                        'cdp_email_queue_to_send_ms_count'
+                    )
+
+                    await service.executeSendEmail(invocation, isTest)
+
+                    expect(await metricTotal(name, {}, `${name}_count`)).toBe(acceptBefore)
+                    expect(
+                        await metricValue('cdp_email_queue_to_send_ms', queueLabels, 'cdp_email_queue_to_send_ms_count')
+                    ).toBe(queueBefore + expectedQueueToSendDelta)
+                }
+            )
+        })
+
         describe('workflow sending rate limit', () => {
             let limitedService: EmailService
 
@@ -1565,6 +1757,174 @@ describe('EmailService', () => {
                 expect(transactional.logs.map((log) => log.message).join(' ')).not.toContain(
                     'reached its email sending limit'
                 )
+            })
+        })
+
+        describe('global SES bucket', () => {
+            let bucket: SesBucket
+            let chargesBeforeReadsValkey: RedisV2 | undefined
+
+            const bucketOn = (valkey: RedisV2): SesBucket => ({
+                limiter: new RateLimiterService(valkey, { name: 'ses-copies-test' }),
+                key: `@posthog-test/ses/global/${randomUUID()}`,
+                capacity: 10,
+                refillPerSecond: 0,
+            })
+
+            const tokensLeft = (capacity = 10): Promise<number> =>
+                bucket.limiter.claimUpTo({ ...bucket, capacity, requested: capacity })
+
+            beforeEach(() => {
+                chargesBeforeReadsValkey ??= limiterValkeyPool(1)
+                bucket = bucketOn(chargesBeforeReadsValkey)
+            })
+
+            it.each([
+                {
+                    name: 'charges each cc and bcc copy',
+                    cc: 'a@example.com, b@example.com',
+                    bcc: 'c@example.com',
+                    isTest: false,
+                    delivered: { cc: ['a@example.com', 'b@example.com'], bcc: ['c@example.com'] },
+                    left: 7,
+                },
+                {
+                    name: 'charges nothing for a send to one recipient',
+                    cc: undefined,
+                    bcc: undefined,
+                    isTest: false,
+                    delivered: { cc: undefined, bcc: undefined },
+                    left: 10,
+                },
+                {
+                    name: 'charges no copy that the suppression list removed',
+                    cc: 'bounced@example.com, a@example.com',
+                    bcc: undefined,
+                    isTest: false,
+                    delivered: { cc: ['a@example.com'], bcc: undefined },
+                    left: 9,
+                },
+                {
+                    name: 'charges nothing for a test send',
+                    cc: 'a@example.com',
+                    bcc: 'b@example.com',
+                    isTest: true,
+                    delivered: { cc: ['a@example.com'], bcc: ['b@example.com'] },
+                    left: 10,
+                },
+            ])('$name', async ({ cc, bcc, isTest, delivered, left }) => {
+                await new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()).recordHardBounces(
+                    team.id,
+                    ['bounced@example.com']
+                )
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc, bcc })
+                const chargedBefore = await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'charged' })
+
+                const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation, isTest)
+
+                expect(result.error).toBeUndefined()
+                expect(ses.sent.map((message) => ({ cc: message.cc, bcc: message.bcc }))).toEqual([delivered])
+                expect(await tokensLeft()).toBe(left)
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'charged' })).toBe(
+                    chargedBefore + 10 - left
+                )
+            })
+
+            const copies = (count: number): string =>
+                Array.from({ length: count }, (_, copy) => `copy-${copy}@example.com`).join(', ')
+
+            const sesAnswers = (fault: FakeSesFault) => (): void => ses.failWith(fault)
+
+            it.each<[string, (sender: EmailService) => void, string, number]>([
+                [
+                    'SES refuses the send',
+                    sesAnswers({ status: 400, type: 'MessageRejected', message: 'Rejected' }),
+                    copies(2),
+                    60,
+                ],
+                [
+                    'SES throttles the send',
+                    sesAnswers({ status: 429, type: 'ThrottlingException', message: 'Rate exceeded' }),
+                    copies(2),
+                    60,
+                ],
+                [
+                    'the request never leaves the worker',
+                    (sender) =>
+                        (sender.sesTransport = sesTransportFor({ endpoint: ENDPOINT_THAT_REFUSES_CONNECTIONS })),
+                    copies(2),
+                    60,
+                ],
+                [
+                    'the connection drops after SES accepted the send',
+                    sesAnswers('accept-then-drop-connection'),
+                    copies(2),
+                    58,
+                ],
+                [
+                    'the connection drops on a send to as many recipients as SES takes',
+                    sesAnswers('drop-connection'),
+                    copies(49),
+                    11,
+                ],
+                [
+                    'the connection drops on a send to more recipients than SES takes',
+                    sesAnswers('drop-connection'),
+                    copies(50),
+                    60,
+                ],
+            ])('charges the copies only when SES may have sent them: %s', async (_name, arrange, cc, leftOfSixty) => {
+                const sender = createService({}, { sesCopyBucket: bucket })
+                arrange(sender)
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc })
+
+                await sender.executeSendEmail(invocation)
+
+                expect(await tokensLeft(60)).toBe(leftOfSixty)
+            })
+
+            it('sends at once from an empty bucket and leaves the copies as debt that a capacity raise only repays', async () => {
+                await tokensLeft()
+                invocation.queueParameters = createEmailParams({
+                    from: { integrationId: 1 },
+                    cc: 'a@example.com',
+                    bcc: 'b@example.com',
+                })
+
+                const result = await createService({}, { sesCopyBucket: bucket }).executeSendEmail(invocation)
+
+                expect(result.finished).toBe(true)
+                expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
+                expect(await tokensLeft(12)).toBe(0)
+            })
+
+            it('counts the copies without charging them when no bucket is configured', async () => {
+                const before = await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'shadow' })
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: 'a@example.com' })
+
+                await createService().executeSendEmail(invocation)
+
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'shadow' })).toBe(before + 1)
+            })
+
+            it('finishes the send while the charge waits on Valkey, and counts an error when Valkey fails', async () => {
+                const before = await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })
+                let failValkey: (error: Error) => void = () => {}
+                const heldValkey: RedisV2 = {
+                    useClient: () => new Promise((_, reject) => (failValkey = reject)),
+                    usePipeline: () => new Promise((_, reject) => (failValkey = reject)),
+                }
+                const sender = createService({}, { sesCopyBucket: bucketOn(heldValkey) })
+                invocation.queueParameters = createEmailParams({ from: { integrationId: 1 }, cc: 'a@example.com' })
+
+                const result = await sender.executeSendEmail(invocation)
+
+                expect(result.error).toBeUndefined()
+                expect(deliveredTo(ses, 'test@example.com')).toHaveLength(1)
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before)
+                failValkey(new Error('connection lost'))
+                await new Promise((resolve) => setImmediate(resolve))
+                expect(await metricValue('cdp_email_ses_copy_tokens_total', { outcome: 'error' })).toBe(before + 1)
             })
         })
 
@@ -2825,9 +3185,19 @@ describe('EmailService', () => {
                         await metricTotal('cdp_ses_send_duration_ms', {}, 'cdp_ses_send_duration_ms_count'),
                         await metricTotal('cdp_email_queue_to_send_ms', {}, 'cdp_email_queue_to_send_ms_count'),
                     ]
+                    const acceptCount = (withFiles: string): Promise<number> =>
+                        metricTotal(
+                            'cdp_email_accept_to_ses_ms',
+                            withFiles === 'true'
+                                ? { with_files: withFiles, mode: 'one_attempt' }
+                                : { with_files: withFiles },
+                            'cdp_email_accept_to_ses_ms_count'
+                        )
                     const countedBefore = await latencyCounts(counted)
                     const untouchedBefore = await latencyCounts(untouched)
                     const allSeriesBefore = await allSeries()
+                    const acceptCountedBefore = await acceptCount(counted)
+                    const acceptUntouchedBefore = await acceptCount(untouched)
 
                     const result = await sender().executeSendEmail(invocation)
 
@@ -2837,6 +3207,8 @@ describe('EmailService', () => {
                     expect(await latencyCounts(counted)).toEqual(countedBefore.map((count) => count + 1))
                     expect(await latencyCounts(untouched)).toEqual(untouchedBefore)
                     expect(await allSeries()).toEqual(allSeriesBefore.map((count) => count + 1))
+                    expect(await acceptCount(counted)).toBe(acceptCountedBefore + (sesResult === 'success' ? 1 : 0))
+                    expect(await acceptCount(untouched)).toBe(acceptUntouchedBefore)
                 }
             )
 
@@ -4381,6 +4753,20 @@ describe('EmailService', () => {
             expect(result.error).toBeUndefined()
             const [sent] = ses.sent
             expect(sent).toMatchObject(expectedParts)
+        })
+
+        it.each([
+            ['this team', () => String(team.id), 'width: 100%;max-width: 560px;'],
+            ['another team', () => String(team.id + 1), 'max-width: 320px;min-width: 560px;'],
+        ])('sends Unlayer columns that fit the screen only to listed teams: %s', async (_name, teams, columnStyle) => {
+            invocation.queueParameters = createEmailParams({
+                from: { integrationId: 1 },
+                html: '<div class="u-col u-col-100" style="max-width: 320px;min-width: 560px;display: table-cell;">Hi</div>',
+            })
+            const result = await createService({ fluidColumnsTeams: teams() }).executeSendEmail(invocation)
+            expect(result.error).toBeUndefined()
+            const [sent] = ses.sent
+            expect(sent.html).toContain(`style="${columnStyle}display: table-cell;"`)
         })
 
         it('should not include preheader span if not in params', async () => {

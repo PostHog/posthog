@@ -260,4 +260,18 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "privacyPolicyUrl": "A Privacy Policy URL for the Pack.",
         },
     },
+    "pack_reviews": {
+        "description": "A review submission of a Coda Pack, with its status. Only Packs the token can manage return reviews.",
+        "docs_url": "https://coda.io/developers/apis/v1#tag/Packs/operation/listPackReviews",
+        "columns": {
+            "packReviewId": "ID of the review.",
+            "packId": "ID of the Pack being reviewed.",
+            "packVersion": "Pack version being reviewed (for code reviews).",
+            "includesListingReview": "Whether listing info was included in the review scope.",
+            "packReviewStatus": "The status of the review: pending, approved, denied, canceled or superseded.",
+            "submittedByUserId": "User ID of the person who submitted the review.",
+            "submissionTimestamp": "When the review was submitted.",
+            "additionalInformation": "Additional information about the review, such as the privacy answers given with it.",
+        },
+    },
 }

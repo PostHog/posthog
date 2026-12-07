@@ -16,7 +16,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import IO, Any
+from typing import IO, Any, cast
 
 from django.conf import settings
 
@@ -174,7 +174,7 @@ class PandaDocClient:
                 # Transparently handle gzip/deflate on the wire so consumers
                 # see the decoded body.
                 response.raw.decode_content = True
-                yield response.raw
+                yield cast(IO[bytes], response.raw)
         except requests.RequestException as exc:
             raise PandaDocError(f"Network error calling PandaDoc {path}: {exc}") from exc
 

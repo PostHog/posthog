@@ -202,7 +202,7 @@ class TestRadarBudget(SimpleTestCase):
                 "posthog.egress.workos_radar.limiter.workos_radar_key", return_value=f"workos_radar:api_key:{uuid4()}"
             ),
             patch(
-                "posthog.egress.limiter.backends.LimitsBackend._redis_limiter",
+                "posthog.rate_budgets.backends.LimitsBackend._redis_limiter",
                 side_effect=redis.exceptions.ConnectionError("redis down"),
             ),
             patch("requests.request", return_value=_allow_response()) as sent,
