@@ -313,12 +313,7 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
         organizationBased: false,
         allowUnauthenticated: true,
     },
-    [Scene.OAuthSetupTab]: {
-        name: 'Set up PostHog',
-        layout: 'plain',
-        projectBased: false,
-        organizationBased: false,
-    },
+    [Scene.OAuthSetupTab]: { name: 'Set up PostHog', layout: 'plain' },
     [Scene.Onboarding]: { projectBased: true, name: 'Onboarding', layout: 'plain' },
     [Scene.OnboardingCoupon]: { projectBased: true, name: 'Claim coupon', layout: 'plain' },
     [Scene.OnboardingWelcome]: { projectBased: true, name: 'Welcome', hideProjectNotice: true },

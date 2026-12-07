@@ -16,16 +16,20 @@ import { oauthAuthorizeLogic } from './oauthAuthorizeLogic'
 
 // A fragment, so following the redirect does not navigate the test page away.
 const REDIRECT_TO = '#oauth-callback'
+const ERROR_REDIRECT_TO = 'https://app.example.com/callback?error=server_error&state=example-state'
 const IPAD_USER_AGENT =
     'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
+const ANDROID_TABLET_USER_AGENT =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 
 describe('oauthAuthorizeLogic setup tab for a new connector signup', () => {
     let logic: ReturnType<typeof oauthAuthorizeLogic.build>
     let grantRequests: Record<string, any>[]
     let grantReleased: Promise<void>
-    let setupTab: { opener: Window | null; location: { href: string }; close: jest.Mock }
+    let setupTab: { opener: Window | null; location: { href: string }; closed: boolean; close: () => void }
+    let openedTabs: [string | URL | undefined, string | undefined][]
     let windowOpen: jest.SpyInstance
-    let capture: jest.SpyInstance
+    let captured: unknown[][]
 
     const recordGrant: MockSignature = async ({ request }) => {
         await grantReleased
@@ -53,8 +57,15 @@ describe('oauthAuthorizeLogic setup tab for a new connector signup', () => {
         await expectLogic(logic, () => logic.actions.loadOAuthApplication()).toFinishAllListeners()
     }
 
-    const notOpenedEvents = (): unknown[][] =>
-        capture.mock.calls.filter(([event]) => event === 'oauth_setup_tab_not_opened')
+    const signedInUntil = (expiresAt: string | null): void =>
+        userLogic.actions.loadUserSuccess({ ...MOCK_DEFAULT_USER, sensitive_session_expires_at: expiresAt })
+
+    const onTouchDevice = (userAgent: string): void => {
+        jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent)
+        Object.defineProperty(navigator, 'maxTouchPoints', { value: 5, configurable: true })
+    }
+
+    const notOpenedEvents = (): unknown[][] => captured.filter(([event]) => event === 'oauth_setup_tab_not_opened')
 
     beforeEach(() => {
         grantRequests = []
@@ -66,9 +77,24 @@ describe('oauthAuthorizeLogic setup tab for a new connector signup', () => {
         initKeaTests()
         userLogic.mount()
         userLogic.actions.loadUserSuccess(MOCK_DEFAULT_USER)
-        setupTab = { opener: window, location: { href: '' }, close: jest.fn() }
-        windowOpen = jest.spyOn(window, 'open').mockReturnValue(setupTab as unknown as Window)
-        capture = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
+        openedTabs = []
+        setupTab = {
+            opener: window,
+            location: { href: '' },
+            closed: false,
+            close: () => {
+                setupTab.closed = true
+            },
+        }
+        windowOpen = jest.spyOn(window, 'open').mockImplementation((url?: string | URL, target?: string) => {
+            openedTabs.push([url, target])
+            return setupTab as unknown as Window
+        })
+        captured = []
+        jest.spyOn(posthog, 'capture').mockImplementation((...args) => {
+            captured.push(args)
+            return undefined
+        })
     })
 
     afterEach(() => {
@@ -87,17 +113,16 @@ describe('oauthAuthorizeLogic setup tab for a new connector signup', () => {
         })
 
         logic.actions.submitOauthAuthorization()
-        expect(windowOpen).toHaveBeenCalledWith('', '_blank')
-        expect(setupTab.location.href).toBe('')
+        expect(openedTabs).toEqual([['', '_blank']])
+        expect(setupTab).toMatchObject({ opener: null, location: { href: '' } })
 
         releaseGrant()
         await expectLogic(logic).toFinishAllListeners()
 
         expect(setupTab).toMatchObject({
-            opener: null,
+            closed: false,
             location: { href: `/oauth/setup?client_id=example-client&project_id=${MOCK_TEAM_ID}` },
         })
-        expect(setupTab.close).not.toHaveBeenCalled()
         expect(logic.values.redirectUrl).toBe(REDIRECT_TO)
     })
 
@@ -108,56 +133,92 @@ describe('oauthAuthorizeLogic setup tab for a new connector signup', () => {
 
             await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
 
-            expect(windowOpen).not.toHaveBeenCalled()
+            expect(openedTabs).toEqual([])
             expect(notOpenedEvents()).toEqual([])
             expect(grantRequests).toHaveLength(1)
             expect(logic.values.redirectUrl).toBe(REDIRECT_TO)
         }
     )
 
-    it('closes the tab when the grant fails', async () => {
+    it.each([
+        { outcome: 'the grant fails', status: 400, body: { error: 'invalid_scope' }, redirectUrl: '' },
+        {
+            outcome: 'the app gets an error in place of a code',
+            status: 200,
+            body: { redirect_to: ERROR_REDIRECT_TO },
+            redirectUrl: ERROR_REDIRECT_TO,
+        },
+        {
+            outcome: 'the setup page cannot load in it',
+            status: 200,
+            body: { redirect_to: REDIRECT_TO },
+            redirectUrl: REDIRECT_TO,
+            navigationFails: true,
+        },
+    ])('closes the tab when $outcome', async ({ status, body, redirectUrl, navigationFails }) => {
         jest.spyOn(lemonToast, 'error').mockImplementation(jest.fn())
-        useMocks({ post: { '/oauth/authorize/': () => [400, { error: 'invalid_scope' }] } })
+        useMocks({ post: { '/oauth/authorize/': () => [status, body] } })
         await mountWithSetupTab('new_tab')
+        if (navigationFails) {
+            setupTab.location = {
+                get href() {
+                    return ''
+                },
+                set href(_url: string) {
+                    throw new DOMException('The navigation was blocked.', 'SecurityError')
+                },
+            }
+        }
 
         await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
 
-        expect(setupTab.close).toHaveBeenCalledTimes(1)
-        expect(setupTab.location.href).toBe('')
-        expect(logic.values.isRedirecting).toBe(false)
+        expect(setupTab).toMatchObject({ closed: true, location: { href: '' } })
+        expect(logic.values.redirectUrl).toBe(redirectUrl)
     })
 
     it.each([
-        { reason: 'blocked', prepare: (): void => void windowOpen.mockReturnValue(null) },
         {
+            situation: 'the browser blocks it',
+            reason: 'blocked',
+            prepare: (): void => void windowOpen.mockReturnValue(null),
+        },
+        {
+            situation: 'the sign-in is about to expire',
             reason: 'reauthentication',
-            prepare: (): void =>
-                userLogic.actions.loadUserSuccess({
-                    ...MOCK_DEFAULT_USER,
-                    sensitive_session_expires_at: dayjs().toISOString(),
-                }),
+            prepare: (): void => signedInUntil(dayjs().toISOString()),
         },
         {
-            reason: 'touch_device',
-            prepare: (): void => {
-                jest.spyOn(navigator, 'userAgent', 'get').mockReturnValue(IPAD_USER_AGENT)
-                Object.defineProperty(navigator, 'maxTouchPoints', { value: 5, configurable: true })
-            },
+            situation: 'a step-up sign-in is pending',
+            reason: 'reauthentication',
+            prepare: (): void => signedInUntil(null),
         },
-    ])('without a tab ($reason), reports why and still sends the person to the app', async ({ reason, prepare }) => {
-        await mountWithSetupTab('new_tab')
-        prepare()
+        {
+            situation: 'an iPad asks for desktop sites',
+            reason: 'touch_device',
+            prepare: (): void => onTouchDevice(IPAD_USER_AGENT),
+        },
+        {
+            situation: 'an Android tablet asks for desktop sites',
+            reason: 'touch_device',
+            prepare: (): void => onTouchDevice(ANDROID_TABLET_USER_AGENT),
+        },
+    ])(
+        'without a tab when $situation, reports $reason and still sends the person to the app',
+        async ({ reason, prepare }) => {
+            await mountWithSetupTab('new_tab')
+            prepare()
 
-        await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
+            await expectLogic(logic, () => logic.actions.submitOauthAuthorization()).toFinishAllListeners()
 
-        expect(notOpenedEvents()).toEqual([
-            [
-                'oauth_setup_tab_not_opened',
-                expect.objectContaining({ oauth_client_id: 'example-client', reason }),
-                { transport: 'sendBeacon' },
-            ],
-        ])
-        expect(grantRequests).toHaveLength(1)
-        expect(logic.values.redirectUrl).toBe(REDIRECT_TO)
-    })
+            expect(notOpenedEvents()).toEqual([
+                [
+                    'oauth_setup_tab_not_opened',
+                    expect.objectContaining({ oauth_client_id: 'example-client', reason }),
+                    { transport: 'sendBeacon' },
+                ],
+            ])
+            expect(grantRequests).toHaveLength(1)
+            expect(logic.values.redirectUrl).toBe(REDIRECT_TO)
+        }
+    )
 })

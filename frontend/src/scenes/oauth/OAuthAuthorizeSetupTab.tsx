@@ -7,10 +7,16 @@ import { oauthAuthorizeLogic } from './oauthAuthorizeLogic'
 import { LazyOAuthSetupTab } from './setupTab/LazyOAuthSetupTab'
 
 export function OAuthAuthorizeSetupTab({ fallback }: { fallback: JSX.Element }): JSX.Element {
-    const { connectSetupTabPlacement, appName, setupProject, oauthClientEventProperties, redirectUrl } =
-        useValues(oauthAuthorizeLogic)
+    const {
+        connectSetupTabPlacement,
+        authorizationGranted,
+        appName,
+        setupProject,
+        oauthClientEventProperties,
+        redirectUrl,
+    } = useValues(oauthAuthorizeLogic)
 
-    if (connectSetupTabPlacement !== 'same_tab') {
+    if (connectSetupTabPlacement !== 'same_tab' || !authorizationGranted) {
         return fallback
     }
     return (

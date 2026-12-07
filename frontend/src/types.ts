@@ -437,7 +437,7 @@ export interface UserType extends UserBaseType {
     is_impersonated_until?: string
     is_impersonated_read_only?: boolean
     is_impersonated_reason?: string | null
-    sensitive_session_expires_at: string
+    sensitive_session_expires_at: string | null
     organization: OrganizationType | null
     team: TeamBasicType | null
     organizations: OrganizationBasicType[]
@@ -7876,11 +7876,7 @@ export type OAuthScopeResolution = {
 // pinned: the server's `SetupTabPlacement` values in posthog/api/oauth/connect_setup_step.py
 export type OAuthSetupTabPlacement = 'new_tab' | 'same_tab'
 
-export type OAuthSetupTabApplication = {
-    name: string
-    client_id: string
-    logo_uri: string | null
-}
+export type OAuthSetupTabApplication = Pick<OAuthApplicationPublicMetadata, 'name' | 'client_id' | 'logo_uri'>
 
 export type OAuthSetupTabProject = {
     id: number

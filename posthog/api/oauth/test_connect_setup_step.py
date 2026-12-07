@@ -90,6 +90,12 @@ class TestSetupStepCandidate(SimpleTestCase):
                 SetupTabPlacement.SAME_TAB,
             ),
             (
+                "editor_page_that_passes_the_code_to_the_editor_scheme",
+                "https://vscode.dev/redirect",
+                ["https://vscode.dev/redirect", "http://127.0.0.1:33418"],
+                SetupTabPlacement.SAME_TAB,
+            ),
+            (
                 "proxied_app_with_web_and_loopback_callbacks",
                 f"{PROXY_CALLBACK}app_a/",
                 [PROXY_CALLBACK, "https://app.example.com/oauth/callback", "http://localhost:33418/callback"],

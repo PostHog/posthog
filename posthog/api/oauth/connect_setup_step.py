@@ -23,6 +23,8 @@ NEW_SIGNUP_WINDOW = timedelta(hours=24)
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _WEB_SCHEMES = frozenset({"http", "https"})
+# These pages pass the authorization code on to the editor's own URL scheme.
+_APP_SCHEME_FORWARDERS = frozenset({"https://vscode.dev/redirect", "https://insiders.vscode.dev/redirect"})
 
 
 # pinned: the consent page reads these values from `oauth_connect_setup_tab`
@@ -80,7 +82,7 @@ def setup_tab_placement(redirect_uri: str, registered_redirect_uris: Sequence[st
     # A browser shows its "Open <app>?" prompt only while that tab is in front, so a flow that can end on an app's own
     # URL scheme keeps the setup options in its tab. The region proxy can send the browser to any URI the app registered.
     destinations = registered_redirect_uris if proxy_callbacks_on_host_of(redirect_uri) else [redirect_uri]
-    if any(urlparse(uri).scheme not in _WEB_SCHEMES for uri in destinations):
+    if redirect_uri in _APP_SCHEME_FORWARDERS or any(urlparse(uri).scheme not in _WEB_SCHEMES for uri in destinations):
         return SetupTabPlacement.SAME_TAB
     return SetupTabPlacement.NEW_TAB
 

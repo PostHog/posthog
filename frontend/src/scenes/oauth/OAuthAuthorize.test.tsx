@@ -41,9 +41,22 @@ describe('OAuthAuthorize once access is granted', () => {
             complete: true,
             shows: 'Authorization successful',
         },
-    ] as { placement?: OAuthSetupTabPlacement; moment: string; complete: boolean; shows: string }[])(
+        {
+            placement: 'same_tab',
+            moment: 'while redirecting with an error in place of a code',
+            redirectTo: 'https://oauth-proxy.example.com/oauth/callback/?error=server_error',
+            complete: false,
+            shows: 'Redirecting to Example app…',
+        },
+    ] as {
+        placement?: OAuthSetupTabPlacement
+        moment: string
+        redirectTo?: string
+        complete: boolean
+        shows: string
+    }[])(
         'with the placement set to $placement, $moment, shows "$shows"',
-        async ({ placement, complete, shows }) => {
+        async ({ placement, redirectTo = 'exampleapp://oauth/callback?code=example-code', complete, shows }) => {
             window.POSTHOG_APP_CONTEXT = {
                 ...window.POSTHOG_APP_CONTEXT,
                 oauth_connect_setup_tab: placement,
@@ -59,7 +72,7 @@ describe('OAuthAuthorize once access is granted', () => {
             await expectLogic(oauthAuthorizeLogic, () =>
                 oauthAuthorizeLogic.actions.loadOAuthApplication()
             ).toFinishAllListeners()
-            oauthAuthorizeLogic.actions.setRedirecting('exampleapp://oauth/callback?code=example-code')
+            oauthAuthorizeLogic.actions.setRedirecting(redirectTo)
             if (complete) {
                 oauthAuthorizeLogic.actions.setAuthorizationComplete(true)
             }

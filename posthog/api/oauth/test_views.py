@@ -650,7 +650,13 @@ class TestOAuthAPI(APIBaseTest):
         mock_get_feature_flag: MagicMock,
     ) -> None:
         variants = {"oauth-connect-setup-step": setup_step_variant, "oauth-connect-setup-tab": setup_tab_variant}
-        mock_get_feature_flag.side_effect = lambda key, *args, **kwargs: variants.get(key)
+        evaluated_flags: list[str] = []
+
+        def evaluate_flag(key: str, *args: Any, **kwargs: Any) -> str | bool | None:
+            evaluated_flags.append(key)
+            return variants.get(key)
+
+        mock_get_feature_flag.side_effect = evaluate_flag
         url = self._new_connector_signup_consent_url(overrides)
         self.confidential_application.redirect_uris = (
             f"https://example.com/callback {OAUTH_PROXY_CALLBACK} exampleapp://oauth/callback"
@@ -663,7 +669,6 @@ class TestOAuthAPI(APIBaseTest):
         app_context = response.context["posthog_app_context"]
         self.assertEqual(app_context.get("oauth_connect_setup_tab"), expected_placement)
         self.assertNotIn("oauth_connect_setup_step", app_context)
-        evaluated_flags = [call.args[0] for call in mock_get_feature_flag.call_args_list]
         self.assertEqual(evaluated_flags.count("oauth-connect-setup-step"), 1)
         self.assertEqual(evaluated_flags.count("oauth-connect-setup-tab"), expected_setup_tab_evaluations)
 

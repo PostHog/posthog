@@ -1,4 +1,5 @@
 from datetime import timedelta
+from urllib.parse import quote
 
 from posthog.test.base import APIBaseTest
 
@@ -30,25 +31,33 @@ class TestOAuthSetupTabPage(APIBaseTest):
         )
 
     def _connect(self, user: User, record: str) -> None:
-        if record == "grant":
+        now = timezone.now()
+        if record in ("grant", "expired_grant"):
             OAuthGrant.objects.create(
                 application=self.application,
                 user=user,
                 code=f"setup-tab-code-{user.pk}",
                 code_challenge="E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
                 code_challenge_method="S256",
-                expires=timezone.now() + timedelta(minutes=5),
+                expires=now + timedelta(minutes=-5 if record == "expired_grant" else 5),
                 redirect_uri="https://example.com/callback",
                 scope="openid",
             )
         else:
-            OAuthRefreshToken.objects.create(user=user, application=self.application, token=f"refresh-{user.pk}")
+            OAuthRefreshToken.objects.create(
+                user=user,
+                application=self.application,
+                token=f"refresh-{user.pk}",
+                revoked=now if record == "revoked_refresh_token" else None,
+            )
 
     @parameterized.expand(
         [
             ("grant_waiting_for_the_code_exchange", "self", "grant", True),
             ("connection_after_the_code_exchange", "self", "refresh_token", True),
             ("another_persons_connection", "other", "grant", False),
+            ("grant_that_expired_unused", "self", "expired_grant", False),
+            ("connection_the_person_revoked", "self", "revoked_refresh_token", False),
         ]
     )
     def test_setup_tab_names_only_an_app_the_person_connected(
@@ -88,6 +97,12 @@ class TestOAuthSetupTabPage(APIBaseTest):
             if expect_project
             else None,
         )
+
+    def test_setup_tab_ignores_a_project_id_that_is_not_an_integer(self) -> None:
+        response = self.client.get(f"{SETUP_TAB_URL}&project_id={quote('²')}")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIsNone(response.context["posthog_app_context"].get("oauth_setup_tab_project"))
 
     def test_setup_tab_requires_a_signed_in_person(self) -> None:
         response = Client().get(SETUP_TAB_URL)

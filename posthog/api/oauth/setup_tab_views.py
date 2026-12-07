@@ -1,11 +1,12 @@
 from typing import cast
 
 from django.http import HttpRequest, HttpResponse
+from django.utils import timezone
 
-from posthog.models.oauth import OAuthApplication, OAuthGrant, OAuthRefreshToken
+from posthog.models.oauth import OAuthApplication, OAuthGrant, live_oauth_refresh_tokens
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.utils import render_template
+from posthog.utils import render_template, safe_int
 
 
 def application_connected_by(user: User, client_id: str) -> OAuthApplication | None:
@@ -14,17 +15,17 @@ def application_connected_by(user: User, client_id: str) -> OAuthApplication | N
         return None
     # The setup tab opens before the app exchanges its code, so the grant is the only record of the connection until then.
     if (
-        OAuthGrant.objects.filter(user=user, application=application).exists()
-        or OAuthRefreshToken.objects.filter(user=user, application=application).exists()
+        OAuthGrant.objects.filter(user=user, application=application, expires__gt=timezone.now()).exists()
+        or live_oauth_refresh_tokens(user).filter(application=application).exists()
     ):
         return application
     return None
 
 
-def project_visible_to(user: User, project_id: str) -> Team | None:
-    if not project_id.isdigit():
+def project_visible_to(user: User, project_id: int | None) -> Team | None:
+    if project_id is None:
         return None
-    return user.teams.filter(id=int(project_id)).select_related("organization").first()
+    return user.teams.filter(id=project_id).select_related("organization").first()
 
 
 def oauth_setup_tab(request: HttpRequest) -> HttpResponse:
@@ -33,7 +34,7 @@ def oauth_setup_tab(request: HttpRequest) -> HttpResponse:
     # The page names only an app this person connected and a project they can open, so a link cannot make the page
     # vouch for any other app or start setup work in a project the person cannot see.
     application = application_connected_by(user, client_id) if client_id else None
-    project = project_visible_to(user, request.GET.get("project_id", ""))
+    project = project_visible_to(user, safe_int(request.GET.get("project_id")))
     context: dict[str, object] = {}
     if application:
         context["oauth_setup_tab_application"] = {
