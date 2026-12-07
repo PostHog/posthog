@@ -197,7 +197,14 @@ impl FetchedMapping {
 
     pub fn remap_class(&self, class: &str) -> Result<Option<String>, ProguardError> {
         match self.get_cache()? {
-            Some(cache) => Ok(cache.remap_class(class).map(ToString::to_string)),
+            // A set with sources holds a whole JVM build, so a class its mapping does not name,
+            // such as a JDK exception, kept its name. A set with only a mapping keeps answering
+            // None, so a mapping that does not match its Android build still counts as a missing
+            // class.
+            Some(cache) => Ok(cache
+                .remap_class(class)
+                .or(self.has_sources().then_some(class))
+                .map(ToString::to_string)),
             // Without a mapping the build was not obfuscated, so every class keeps its name.
             None => Ok(Some(class.to_string())),
         }
@@ -262,11 +269,34 @@ mod tests {
         let (mapping, byte_count): (ProguardMapping, usize) =
             read_symbol_data_with_byte_count(&source).unwrap();
         let fetched = FetchedMapping::new(mapping, byte_count).unwrap();
+        let bundle = write_symbol_data(JvmBundle {
+            mapping: Some(PROGUARD_MAP.to_string()),
+            sources: [(
+                "com/posthog/android/sample/MainActivity.java".to_string(),
+                "class MainActivity {}\n".to_string(),
+            )]
+            .into(),
+        })
+        .unwrap();
+        let (bundle, _) = read_symbol_data_with_byte_count::<IndexedJvmBundle>(&bundle).unwrap();
+        let bundled = FetchedMapping::from_bundle(bundle, usize::MAX).unwrap();
 
-        assert_eq!(
-            fetched.remap_class("a1.c").unwrap(),
-            Some("com.posthog.android.sample.MyCustomException3".to_string())
-        );
+        for (set, jdk_class) in [
+            (&fetched, None),
+            (
+                &bundled,
+                Some("java.lang.IllegalStateException".to_string()),
+            ),
+        ] {
+            assert_eq!(
+                set.remap_class("a1.c").unwrap(),
+                Some("com.posthog.android.sample.MyCustomException3".to_string())
+            );
+            assert_eq!(
+                set.remap_class("java.lang.IllegalStateException").unwrap(),
+                jdk_class
+            );
+        }
 
         let cache = fetched.get_cache().unwrap().unwrap();
         let frame = proguard::StackFrame::with_file("a1.d", "onClick", 14, "SourceFile");
