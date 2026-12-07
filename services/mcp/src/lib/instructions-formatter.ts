@@ -33,6 +33,8 @@ import ENV_CONTEXT from '@/templates/sections/env-context.md'
 import EXEC_LEARN from '@/templates/sections/exec-learn.md'
 import EXEC_TOOL_BLURB_COMPACT from '@/templates/sections/exec-tool-blurb-compact.md'
 import EXEC_TOOL_BLURB from '@/templates/sections/exec-tool-blurb.md'
+import FEATURE_AVAILABILITY_COMPACT from '@/templates/sections/feature-availability-compact.md'
+import FEATURE_AVAILABILITY from '@/templates/sections/feature-availability.md'
 import INBOX_FIRST from '@/templates/sections/inbox-first.md'
 import NOTEBOOK_PYTHON from '@/templates/sections/notebook-python.md'
 import NOTEBOOK_RUN from '@/templates/sections/notebook-run.md'
@@ -49,6 +51,8 @@ import METRIC_DISCOVERY_COMPACT from 'products/data_catalog/mcp/instructions/met
 import METRIC_DISCOVERY_EMPTY_LEARN from 'products/data_catalog/mcp/instructions/metric-discovery-empty-learn.md'
 import METRIC_DISCOVERY_EMPTY from 'products/data_catalog/mcp/instructions/metric-discovery-empty.md'
 import METRIC_DISCOVERY from 'products/data_catalog/mcp/instructions/metric-discovery.md'
+import PRIVACY_QUESTIONS_COMPACT from 'products/ph_support/mcp/instructions/privacy-questions-compact.md'
+import PRIVACY_QUESTIONS from 'products/ph_support/mcp/instructions/privacy-questions.md'
 import EXAMPLES from 'products/product_analytics/mcp/instructions/examples.md'
 import EXPLAIN_CHART from 'products/product_analytics/mcp/instructions/explain-chart.md'
 import QUERY_TOOL_ROUTING from 'products/product_analytics/mcp/instructions/query-tool-routing.md'
@@ -400,6 +404,8 @@ export class InstructionsFormatter {
                 ...(ctx.learnToolEnabled ? [this.skillsFirstSection(false)] : []),
                 BASIC_FUNCTIONALITY,
                 ...this.knowledgeFirstSections(ctx),
+                FEATURE_AVAILABILITY,
+                this.privacyQuestionsSection(ctx.learnToolEnabled ? 'call the `learn` tool with' : undefined),
                 ...this.inboxFirstSections(ctx, false),
                 ...this.inboxNudgeSections(ctx, false),
                 TOOL_SEARCH,
@@ -419,11 +425,20 @@ export class InstructionsFormatter {
         )
     }
 
+    private privacyQuestionsSection(learnCall: string | undefined): string {
+        return formatPrompt(PRIVACY_QUESTIONS, {
+            privacy_route: learnCall
+                ? `${learnCall} \`learn posthog:answering-privacy-questions\` first, and follow it.`
+                : 'use the answering-privacy-questions skill if you have it, else answer from posthog.com docs pages and link them.',
+        })
+    }
+
     /** Build the compact `instructions` payload for single-exec clients. Everything
      *  but the tool-domain index lives on the exec tool's
      *  `command` parameter description (`buildExecCommandReference`), because this
      *  payload is hard-capped at {@link MCP_INSTRUCTIONS_CHAR_BUDGET} by Claude Code
      *  and the command description is not.
+     *  Two one-line rules are repeated here because Claude Code defers `exec`'s schema.
      *
      *  Rendered optimistically, then re-rendered against the measured overflow if it
      *  doesn't fit — the index is the only part that can shrink. Measuring the overflow
@@ -433,7 +448,15 @@ export class InstructionsFormatter {
      *  overshoots, because `formatPrompt` trims the trailing separator the real payload
      *  keeps.) Enforced by the budget test in `instructions-formatter-snapshot.test.ts`. */
     buildExecInstructions(ctx: InstructionsContext): string {
-        const sections = [COMPACT_INSTRUCTIONS]
+        const sections = [
+            COMPACT_INSTRUCTIONS,
+            formatPrompt(PRIVACY_QUESTIONS_COMPACT, {
+                privacy_route: ctx.learnToolEnabled
+                    ? 'run `learn posthog:answering-privacy-questions` first.'
+                    : 'use the answering-privacy-questions skill if you have it.',
+            }),
+            FEATURE_AVAILABILITY_COMPACT,
+        ]
         const rendered = this.compose(sections, ctx, { compact: true })
         const overflow = rendered.length - MCP_INSTRUCTIONS_CHAR_BUDGET
         if (overflow <= 0) {
@@ -458,6 +481,7 @@ export class InstructionsFormatter {
             businessKnowledgeSearchEnabled?: boolean | undefined
             businessKnowledgeRepoSearchEnabled?: boolean | undefined
             businessKnowledgeContent?: BusinessKnowledgeContent | undefined
+            claudeChat?: boolean | undefined
         } = {}
     ): string {
         const knowledgeSections = this.knowledgeFirstSectionsForCapabilities({ ...opts, execSyntax: true })
@@ -467,6 +491,9 @@ export class InstructionsFormatter {
             ...(opts.skillsEnabled ? [this.skillsFirstSection(true)] : []),
             ...knowledgeSections,
             hasMandate ? EXEC_TOOL_BLURB_COMPACT : EXEC_TOOL_BLURB,
+            ...(opts.claudeChat
+                ? [FEATURE_AVAILABILITY, this.privacyQuestionsSection(opts.skillsEnabled ? 'run' : undefined)]
+                : []),
         ]
             .map((section) => section.trim())
             .join('\n\n')
@@ -631,6 +658,10 @@ export class InstructionsFormatter {
                 formatPrompt(CLI_EXAMPLES_LEARN, learnExampleVars(ctx.renderUiEnabled, skillsEnabled && !claudeChat)),
                 CLI_ERROR_HANDLING,
                 BASIC_FUNCTIONALITY,
+                // Claude web/desktop's schema cap has no room, so `buildExecToolDescription` carries these instead.
+                ...(claudeChat
+                    ? []
+                    : [FEATURE_AVAILABILITY, this.privacyQuestionsSection(skillsEnabled ? 'run' : undefined)]),
                 TOOL_SEARCH,
                 ...envContextSections(ctx),
                 // URL patterns and activity history normally load through `learn urls`
@@ -661,6 +692,8 @@ export class InstructionsFormatter {
             CLI_ERROR_HANDLING,
             ...(ctx.renderUiEnabled ? [CLI_RENDERING] : []),
             BASIC_FUNCTIONALITY,
+            FEATURE_AVAILABILITY,
+            this.privacyQuestionsSection(undefined),
             TOOL_SEARCH,
             RETRIEVING_DATA,
             SCHEMA_WORKFLOW,

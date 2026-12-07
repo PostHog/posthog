@@ -99,6 +99,20 @@ describe('InstructionsFormatter prompt snapshots', () => {
         await expect(rendered).toMatchFileSnapshot(path.join(SNAPSHOT_DIR, 'exec-tool-description.txt'))
     })
 
+    it('matches the exec tool description for Claude web/desktop with skills enabled', async () => {
+        const state = {
+            allTools: [{ name: 'docs-search' }],
+            clientProfile: new MCPClientProfile({ vendorClient: 'ClaudeAI', userAgent: 'Claude-User' }),
+            toolFeatureFlags: { [MCP_EXEC_SKILLS_FEATURE_FLAG]: true },
+            requestContext: { mcpConsumer: undefined },
+            sessionContext: null,
+        } as unknown as ResolvedState
+        const rendered = new InstructionsBuilder('').buildExecToolDescription(state)
+        await expect(rendered).toMatchFileSnapshot(
+            path.join(SNAPSHOT_DIR, 'exec-tool-description-claude-chat-skills.txt')
+        )
+    })
+
     it('matches the exec command reference (Codex wiring, every placeholder filled)', async () => {
         const formatter = new InstructionsFormatter()
         const rendered = formatter.buildExecCommandReference(STATIC_CTX)
@@ -299,6 +313,26 @@ describe('InstructionsFormatter prompt snapshots', () => {
             expect(new InstructionsBuilder(STATIC_CTX.guidelines).buildContext(state)).toMatchObject(expected)
         }
     )
+
+    const LEARN_ROUTE = 'run `learn posthog:answering-privacy-questions` first.'
+    const BUNDLED_ROUTE = 'use the answering-privacy-questions skill if you have it.'
+    it.each([
+        ['skills flag on', undefined, LEARN_ROUTE, BUNDLED_ROUTE],
+        ['plugin, skills flag on', 'plugin', BUNDLED_ROUTE, LEARN_ROUTE],
+    ])('routes privacy questions in the single-exec instructions: %s', (_label, consumer, route, otherRoute) => {
+        const state = {
+            allTools: [],
+            useSingleExec: true,
+            clientProfile: new MCPClientProfile({ vendorClient: 'ClaudeCode' }),
+            toolFeatureFlags: { [MCP_EXEC_SKILLS_FEATURE_FLAG]: true },
+            requestContext: { mcpConsumer: consumer },
+            sessionContext: null,
+        } as unknown as ResolvedState
+        const rendered = new InstructionsBuilder('').build(state)
+
+        expect(rendered).toContain(route)
+        expect(rendered).not.toContain(otherRoute)
+    })
 
     // ------------------------------------------------------------------------------------------------
     // DO NOT modify, weaken, raise, skip, or delete this test or its 16,384 budget —

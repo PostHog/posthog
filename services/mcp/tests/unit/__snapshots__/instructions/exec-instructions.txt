@@ -8,3 +8,7 @@ exec – run any PostHog command; its `command` description has the syntax.
 render-ui – show a tool result as an interactive app.
 
 Prioritize skills over tools.
+
+PostHog privacy, security, data retention, DPA or BAA questions: use the answering-privacy-questions skill if you have it.
+
+Offer PostHog features only if posthog.com/docs, not /docs/api, documents them; code and API schemas also list staff-only ones.
