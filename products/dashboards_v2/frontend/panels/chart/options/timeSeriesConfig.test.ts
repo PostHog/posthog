@@ -1,3 +1,5 @@
+import type { Series } from '@posthog/quill-charts'
+
 import { styledSeries, timeSeriesConfig } from './timeSeriesConfig'
 
 describe('timeSeriesConfig', () => {
@@ -43,5 +45,12 @@ describe('timeSeriesConfig', () => {
             { pattern: [4, 4], width: 1 },
         ])
         expect(styledSeries(series, {})).toBe(series)
+    })
+
+    it('draws point markers only on a chart small enough to mark', () => {
+        const small: Series[] = [{ key: 'a', label: 'A', data: [1, 2] }]
+        const huge: Series[] = [{ key: 'a', label: 'A', data: Array.from({ length: 20_001 }, () => 1) }]
+        expect(styledSeries(small, { points: { radius: 3 } })[0].points).toEqual({ radius: 3 })
+        expect(styledSeries(huge, { points: { radius: 3 } })).toBe(huge)
     })
 })

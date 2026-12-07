@@ -2,8 +2,8 @@ import type { Series, TimeSeriesLineChartConfig, TooltipConfig, XAxisConfig, YAx
 
 import type { SeriesStyleOptions, TimeSeriesOptions } from './timeSeriesOptions'
 
-// The chart makes a label for every point before it drops the ones that overlap, so a huge chart would stall the tab.
-const MOST_LABELLED_POINTS = 20_000
+// A label or a marker is drawn for every point, so a huge chart skips both rather than stall the tab.
+const MOST_DECORATED_POINTS = 20_000
 
 export type TimeSeriesConfig = Pick<
     TimeSeriesLineChartConfig,
@@ -43,18 +43,20 @@ export function timeSeriesConfig(
         showAxisLines: options.showAxisLines,
         showTickMarks: options.showTickMarks,
         showCrosshair: options.showCrosshair,
-        valueLabels: options.valueLabels && base.points <= MOST_LABELLED_POINTS,
+        valueLabels: options.valueLabels && base.points <= MOST_DECORATED_POINTS,
     }
 }
 
 export function styledSeries<T extends Series>(series: T[], { stroke, points, fill }: SeriesStyleOptions): T[] {
-    if (stroke?.width === undefined && points?.radius === undefined && !fill) {
+    const drawn = series.reduce((count, one) => count + one.data.length, 0)
+    const radius = points?.radius && drawn > MOST_DECORATED_POINTS ? undefined : points?.radius
+    if (stroke?.width === undefined && radius === undefined && !fill) {
         return series
     }
     return series.map((one) => ({
         ...one,
         ...(stroke?.width !== undefined ? { stroke: { ...one.stroke, width: stroke.width } } : {}),
-        ...(points?.radius !== undefined ? { points: { radius: points.radius } } : {}),
+        ...(radius !== undefined ? { points: { radius } } : {}),
         ...(fill ? { fill: { ...one.fill, ...fill } } : {}),
     }))
 }
