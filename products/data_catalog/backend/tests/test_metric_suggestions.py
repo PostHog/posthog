@@ -790,7 +790,7 @@ class TestMetricSuggestionAPI(APIBaseTest):
         self, _name: str, resource: str | None
     ) -> None:
         environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
-        headers = {}
+        headers: dict[str, Any] = {}
         if resource is None:
             raw_key = generate_random_token_personal()
             PersonalAPIKey.objects.create(
