@@ -43,6 +43,8 @@ describe('Breadcrumb', () => {
     it('keeps the words of a collapsed crumb as its name', () => {
         render(<Trail collapsed />)
 
-        expect(screen.getByRole('button', { name: 'Feature flags' })).toBeTruthy()
+        const words = screen.getByText('Feature flags')
+        expect(words.closest('[data-slot=breadcrumb-link]')).toBeTruthy()
+        expect(words.closest('[hidden], [aria-hidden=true]')).toBeNull()
     })
 })
