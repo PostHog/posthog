@@ -1763,31 +1763,39 @@ describe('CDP API', () => {
             await sandboxApi.stop()
         })
 
-        type UnsavedTest = { stepConfig?: object; body?: object; configuration?: object }
-        const testUnsavedSandboxEmail = (member: string, { stepConfig, body, configuration }: UnsavedTest = {}) =>
+        const eventTrigger: HogFlow['trigger'] = { type: 'event', filters: {} }
+        const supportTrigger: HogFlow['trigger'] = {
+            type: 'internal-event',
+            filters: { source: 'internal-events', events: [{ id: '$conversation_message_sent', type: 'events' }] },
+        }
+        type SandboxTest = {
+            flowId?: string
+            trigger?: HogFlow['trigger']
+            category?: 'transactional'
+            verifiedStepId?: string
+        }
+        const testSandboxEmail = (
+            member: string,
+            { flowId = 'new', trigger = eventTrigger, category, verifiedStepId }: SandboxTest = {}
+        ) =>
             supertest(sandboxApp)
-                .post(`/api/projects/${world.team.id}/hog_flows/new/invocations`)
+                .post(`/api/projects/${world.team.id}/hog_flows/${flowId}/invocations`)
                 .send({
-                    ...body,
                     globals,
                     mock_async_functions: false,
                     current_action_id: 'email_node',
+                    ...(verifiedStepId && { verified_transactional_step_id: verifiedStepId }),
                     configuration: {
-                        ...configuration,
-                        name: 'Unsaved flow with a test sender email',
+                        name: 'Flow with a test sender email',
+                        trigger,
                         actions: [
-                            {
-                                id: 'trigger_node',
-                                name: 'Trigger',
-                                type: 'trigger',
-                                config: { type: 'event', filters: {} },
-                            },
+                            { id: 'trigger_node', name: 'Trigger', type: 'trigger', config: trigger },
                             {
                                 id: 'email_node',
                                 name: 'Email',
                                 type: 'email_sandbox',
                                 config: {
-                                    ...stepConfig,
+                                    ...(category && { message_category_type: category }),
                                     inputs: {
                                         email: {
                                             templating: 'liquid',
@@ -1809,48 +1817,50 @@ describe('CDP API', () => {
             const member = `member-${world.team.id}@example.com`
             await world.addMember(member)
 
-            const res = await testUnsavedSandboxEmail(member)
+            const res = await testSandboxEmail(member)
 
             expect(res.body).toMatchObject({ status: 'success', errors: [] })
             expect(world.ses.delivered.map((email) => email.tags.ph_sbx_flow)).toEqual(['new'])
         })
 
-        it.each([
+        const savedSupportFlow = async (): Promise<SandboxTest> => {
+            const stored = await _insertHogFlow(
+                world.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(world.team.id)
+                    .withWorkflow({ actions: { trigger: { type: 'trigger', config: supportTrigger } }, edges: [] })
+                    .build()
+            )
+            return { flowId: stored.id }
+        }
+
+        it.each<[string, () => Promise<SandboxTest>, object, number]>([
             [
-                'a step that claims transactional on a submitted support trigger as marketing',
-                {
-                    configuration: {
-                        trigger: {
-                            type: 'internal-event',
-                            filters: {
-                                source: 'internal-events',
-                                events: [{ id: '$conversation_message_sent', type: 'events' }],
-                            },
-                        },
-                    },
-                },
+                'an unsaved flow on a support trigger, as marketing',
+                () => Promise.resolve({ trigger: supportTrigger }),
                 { status: 'skipped', reason: 'opted_out' },
                 0,
             ],
+            ['a saved support flow, by its stored trigger', savedSupportFlow, { status: 'accepted' }, 1],
             [
-                'a step whose transactional category Django verified from a saved template',
-                { body: { verified_transactional_step_id: 'email_node' } },
+                'a step whose transactional category Django verified',
+                () => Promise.resolve({ verifiedStepId: 'email_node' }),
                 { status: 'accepted' },
                 1,
             ],
-        ])('tests %s for a member who opted out', async (_name, test, execResult, deliveries) => {
-            const member = `member-${world.team.id}@example.com`
-            await world.addMember(member)
-            await new RecipientsManagerService(world.postgres).optOut(world.team.id, [member])
+        ])(
+            'tests a transactional claim in %s for a member who opted out',
+            async (_name, setUp, execResult, deliveries) => {
+                const member = `member-${world.team.id}@example.com`
+                await world.addMember(member)
+                await new RecipientsManagerService(world.postgres).optOut(world.team.id, [member])
 
-            const res = await testUnsavedSandboxEmail(member, {
-                ...test,
-                stepConfig: { message_category_type: 'transactional' },
-            })
+                const res = await testSandboxEmail(member, { ...(await setUp()), category: 'transactional' })
 
-            expect(res.body.execResult).toMatchObject(execResult)
-            expect(world.ses.delivered).toHaveLength(deliveries)
-        })
+                expect(res.body.execResult).toMatchObject(execResult)
+                expect(world.ses.delivered).toHaveLength(deliveries)
+            }
+        )
     })
 
     describe('batch hogflow invocations', () => {

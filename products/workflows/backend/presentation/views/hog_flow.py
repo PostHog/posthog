@@ -1313,6 +1313,26 @@ def _saved_template_test_step(payload: dict[str, Any]) -> dict[str, Any]:
     return step
 
 
+def _verify_test_to_self(payload: dict[str, Any], user_email: str) -> None:
+    """A test sender step the caller sends to their own address keeps its transactional claim: it can only skip the
+    caller's own marketing preferences."""
+    step_id = payload.get("current_action_id")
+    actions = (payload.get("configuration") or {}).get("actions") or []
+    step = next((a for a in actions if isinstance(a, dict) and a.get("id") == step_id), None)
+    if step is None or step.get("type") != SANDBOX_EMAIL_ACTION_TYPE:
+        return
+    config = step.get("config") or {}
+    to = (((config.get("inputs") or {}).get("email") or {}).get("value") or {}).get("to")
+    recipient = to.get("email") if isinstance(to, dict) else None
+    if (
+        config.get("message_category_type") == "transactional"
+        and isinstance(recipient, str)
+        and user_email
+        and recipient.strip().lower() == user_email.strip().lower()
+    ):
+        payload["verified_transactional_step_id"] = step_id
+
+
 def _can_set_up_sandbox_sender(team: Team, user: User) -> bool:
     return authorization.check(
         resource=Resource(type=ResourceType.HOG_FLOW, project_id=team.id),
@@ -8051,6 +8071,7 @@ class HogFlowViewSet(
                 draft["actions"] = rehydrate_flow_secrets(draft["actions"], draft_secrets)
             payload["configuration"] = draft
 
+        _verify_test_to_self(payload, cast(User, request.user).email)
         configuration = payload.get("configuration") or {}
         # The worker runs `{...stored, ...configuration}`, so a field the request omits runs as stored.
         actions = configuration["actions"] if "actions" in configuration else (hog_flow.actions if hog_flow else [])

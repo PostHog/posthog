@@ -824,8 +824,6 @@ describe('HogFlowManager', () => {
                 [flow.id, JSON.stringify(actions)],
                 'testKey'
             )
-            manager['onHogFlowsReloaded'](teamId1, [flow.id])
-
             const loaded = await manager.getHogFlows([flow.id, hogFlows[0].id])
 
             expect([loaded[flow.id]?.id, loaded[hogFlows[0].id]?.id]).toEqual([flow.id, hogFlows[0].id])

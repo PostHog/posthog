@@ -1570,15 +1570,22 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             SANDBOX_STEP_ID if expected_type == "transactional" else None,
         )
 
-    def test_a_test_without_a_saved_template_keeps_its_own_category_and_cannot_verify_it(self) -> None:
+    @parameterized.expand([("to_me", True), ("to_a_person_property", False)])
+    def test_a_test_without_a_saved_template_keeps_its_category_and_verifies_only_a_test_to_me(
+        self, _name: str, to_me: bool
+    ) -> None:
         claimed_category = str(self._category("transactional", key="claimed"))
-        step = self._sandbox_step_to_me()
+        step = self._sandbox_step_to_me() if to_me else _sandbox_step()
         step["config"].update(message_category_id=claimed_category, message_category_type="transactional")
 
         response, forwarded = self._test(None, step, extra={"verified_transactional_step_id": SANDBOX_STEP_ID})
 
         assert response.status_code == 200, response.json()
-        assert self._sent_category(forwarded) == (claimed_category, "transactional", None)
+        assert self._sent_category(forwarded) == (
+            claimed_category,
+            "transactional",
+            SANDBOX_STEP_ID if to_me else None,
+        )
 
     def test_a_category_of_another_team_does_not_classify_the_test(self) -> None:
         other_team = Team.objects.create(organization=self.organization, name="Other")

@@ -29,7 +29,7 @@ const counterTransactionalClaimsDenied = new Counter({
     help: 'Transactional claims of email steps sent as marketing, counted once per full flow read or test run on each pod',
 })
 
-export type EmailSendProvenance = Partial<Pick<HogFlow, 'origin_product' | 'created_at' | 'trigger'>>
+type EmailSendProvenance = Partial<Pick<HogFlow, 'origin_product' | 'created_at' | 'trigger'>>
 
 type EmailStepConfig = { template_id?: string; message_category_type?: string } | null | undefined
 
@@ -63,16 +63,15 @@ function keepsTransactionalClaim(provenance: EmailSendProvenance, stepId: string
 }
 
 // Returns a copy rather than changing the input, because callers can pass a cached flow.
-export function withServerEmailSendClass<T extends HogFlow>(
-    hogFlow: T,
+export function withServerEmailSendClass(
+    hogFlow: HogFlow,
     provenance: EmailSendProvenance = hogFlow,
     verifiedTransactionalStepId?: string
-): T {
+): HogFlow {
     // Postgres can hand back an empty `actions` array as an empty object, so a row may hold no array.
     if (!Array.isArray(hogFlow.actions)) {
         return hogFlow
     }
-    let changed = false
     const actions = hogFlow.actions.map((action) => {
         const config = action?.config as EmailStepConfig
         const sendsEmail = action?.type === 'email_sandbox' || config?.template_id === 'template-email'
@@ -84,11 +83,10 @@ export function withServerEmailSendClass<T extends HogFlow>(
         ) {
             return action
         }
-        changed = true
         counterTransactionalClaimsDenied.inc()
         return { ...action, config: { ...config, message_category_type: 'marketing' as const } } as HogFlowAction
     })
-    return changed ? { ...hogFlow, actions } : hogFlow
+    return { ...hogFlow, actions }
 }
 
 export const RESERVED_TRANSACTIONAL_STEP_ERROR = `Only the transactional email API can run a step with the id '${TRANSACTIONAL_EMAIL_ACTION_ID}', so this step did not run.`

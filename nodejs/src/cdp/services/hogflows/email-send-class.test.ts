@@ -196,7 +196,7 @@ describe('withServerEmailSendClass', () => {
     })
 
     it('keeps the claim of the step whose category Django verified against a saved template', () => {
-        const unsaved = flowClaimingTransactional({ trigger: 'event' })
+        const unsaved = flowClaimingTransactional({ trigger: 'event', stepType: 'email_sandbox' })
 
         expect(categoryOfStep(withServerEmailSendClass(unsaved, {}, 'email'), 'email')).toBe('transactional')
     })
