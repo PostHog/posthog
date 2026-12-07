@@ -1,7 +1,10 @@
+from unittest.mock import patch
+
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from products.messaging.backend.provider_imports import brevo_templates
 from products.messaging.backend.provider_imports.brevo_templates import convert_email, convert_text
 
 
@@ -42,11 +45,13 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
                 "{% if variables.COUPON == nil or variables.COUPON == false or variables.COUPON == empty or "
                 "variables.COUPON == 0 %}none{% endif %}",
             ),
-            # Each stays as written, with its openings printed as text so Liquid still parses the rest.
+            # Each shows as text, with its openings printed as text so Liquid still parses the rest.
             ("loop", "{% for x in params.items %}{{ x.name }}{% endfor %}", None),
             ("mirror_link", "{{ mirror }}", None),
             ("unknown_filter", "{{ contact.FIRSTNAME | title }}", None),
             ("stray_endif", "a {% endif %} b", None),
+            # A delimiter inside a quoted argument belongs to the tag, so the inner value never prints.
+            ("delimiters_in_a_quote", '{{ params.E | default:"{{ params.RESET }}" }}', None),
             ("stray_opening", "price {{ 5", None),
         ]
     )
@@ -62,6 +67,28 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
             assert converted.unsupported
             assert "{{" not in converted.text.replace('{{ "{{" }}', "").replace('{{ "{%" }}', "")
             assert "{%" not in converted.text.replace('{{ "{%" }}', "")
+
+    @parameterized.expand(
+        [
+            ("encryption_key", '{{ params.X | aes_256:"invented-key" }}', '{{ "{{" }} params.X | aes_256 }}'),
+            ("comment", "a{% comment %}internal {{ params.T }}{% endcomment %}b", "ab"),
+            ("verbatim", "{% verbatim %}{{ params.T }}{% endverbatim %}", '{{ "{{" }} params.T }}'),
+        ]
+    )
+    def test_a_tag_shows_without_its_arguments_and_blocks_keep_their_rules(
+        self, _name: str, source: str, expected: str
+    ) -> None:
+        converted = convert_text(source)
+
+        assert converted.text == expected
+        assert converted.params == ()
+
+    def test_a_template_with_too_many_tags_converts_none_of_them(self) -> None:
+        with patch.object(brevo_templates, "MAX_TAGS", 3):
+            converted = convert_email("Subject", "{{ params.A }} {{ params.B }} {{ params.C }} {{ params.D }}")
+
+        assert "variables." not in converted.html
+        assert converted.notes[0].startswith("This email has more than 3 Brevo tags")
 
     @parameterized.expand(
         [
@@ -103,6 +130,17 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
             ("event_handler", '<a onclick="{{ params.X }}">a</a>', '<a onclick="{{ "{{" }} params.X }}">a</a>'),
             ("safe_param_in_attribute", '<a href="{{ params.U | safe }}">a</a>', '<a href="{{ variables.U }}">a</a>'),
             ("safe_param_in_text", "<p>{{ params.B | safe }}</p>", "<p>{{ variables.B | raw }}</p>"),
+            # Unescaped HTML can leave an attribute open, so a value after it can't be placed.
+            (
+                "value_after_raw_html",
+                '<p>{{ params.B | safe }}</p><a title="{{ contact.X }}">a</a>',
+                '<p>{{ variables.B | raw }}</p><a title="{{ "{{" }} contact.X }}">a</a>',
+            ),
+            (
+                "markup_in_an_argument",
+                '<p>{{ params.T | default:"<img src=https://example.com/p?x=1&y=2>" }}</p>',
+                '<p>{{ "{{" }} params.T | default }}</p>',
+            ),
             # A hidden section prints neither quote, so the value after it would sit in an unquoted attribute.
             (
                 "quote_inside_a_hidden_condition",
@@ -137,7 +175,7 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         )
 
         assert converted.notes == (
-            "PostHog can't convert {{ mirror }}, so it stays as written. Replace it with Liquid or remove it.",
+            "PostHog can't convert {{ mirror }}, so it shows as text. Replace it with Liquid or remove it.",
             "PostHog can't convert the condition {% if params.N == 1 %}, so it hid that section. Rewrite the "
             "condition in Liquid to show the section again.",
             "PostHog converted the if conditions to Liquid. Send yourself a test to check each one.",

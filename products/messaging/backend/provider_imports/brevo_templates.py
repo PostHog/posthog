@@ -5,13 +5,15 @@ value the app sends with a transactional email, `{{ x | default:"there" }}` adds
 `{% elif %}`, `{% else %}` and `{% endif %}` choose what a recipient sees. `{{ unsubscribe }}` and
 `{{ update_profile }}` print Brevo's links.
 
-Each tag converts on its own. A tag PostHog can't convert stays exactly as written and is named in a note, so a person
-decides what it becomes. A condition shows its section only to some recipients, so when one can't convert, its whole
-section stays hidden until a person adds the condition back in Liquid.
+Each tag converts on its own. A tag PostHog can't convert shows as text, without its filter arguments, and is named in
+a note, so a person decides what it becomes. A condition shows its section only to some recipients, so when one can't
+convert, its whole section stays hidden until a person adds the condition back in Liquid. A `{% comment %}` block
+prints nothing, and a `{% verbatim %}` block prints its content as it is.
 """
 
 import re
-from collections.abc import Iterable
+import html
+from collections.abc import Iterable, Iterator
 from dataclasses import field
 
 from posthog.dataclasses import frozen
@@ -19,9 +21,11 @@ from posthog.dataclasses import frozen
 from products.messaging.backend.provider_imports.html_context import HtmlContext, Place
 
 _MAX_NOTED_TAGS = 5
-# Tag bodies are capped, and stop at the next opening, so an unclosed tag can't swallow a real one after it. The last
-# alternative catches that unclosed opening, which Liquid would otherwise refuse to parse.
-_TAG = re.compile(r"\{\{((?:(?!\{[{%]).){0,500}?)\}\}|\{%((?:(?!\{[{%]).){0,500}?)%\}|\{\{|\{%", re.DOTALL)
+# Tag bodies are capped, and stop at the next opening outside quotes, so an unclosed tag can't swallow a real one after
+# it. The cap also bounds how far each opening is read.
+_MAX_TAG_BODY = 500
+# Each tag is kept until the text is written out, so a template with more tags than this isn't converted at all.
+MAX_TAGS = 5000
 _OPENING = re.compile(r"\{[{%]")
 # Liquid reads `size`, `first` and `last` as properties of any list or object, where Brevo finds nothing.
 _SEGMENT = r"(?!(?:size|first|last)\b)[A-Za-z_][\w-]{0,99}"
@@ -56,6 +60,7 @@ class ConvertedText:
     has_conditions: bool = False
     hidden_conditions: tuple[str, ...] = ()
     preferences_link: bool = False
+    too_many_tags: bool = False
 
 
 @frozen
@@ -67,8 +72,25 @@ class ConvertedEmail:
 
 
 @frozen
+class _Tag:
+    start: int
+    end: int
+    source: str
+    # The body of a `{{ }}` tag, or of a `{% %}` tag. Both are None for an opening that never closes.
+    output: str | None = None
+    statement: str | None = None
+    # "comment" or "verbatim" for a whole block, from its opening tag to its closing one.
+    block: str = ""
+    block_body: str = ""
+
+    @property
+    def keyword(self) -> str:
+        return (self.statement or "").strip().partition(" ")[0]
+
+
+@frozen
 class _ConditionTag:
-    # None prints the tag as written, inside a section that never shows.
+    # None shows the tag as text, inside a section that never shows.
     liquid: str | None
     branch: str
     # The block became `{% if false %}`, so none of its branches print.
@@ -104,11 +126,16 @@ def convert_email(subject: str | None, html: str | None) -> ConvertedEmail:
     parts = (convert_text(subject), convert_text(html, is_html=True))
     notes: list[str] = []
     send_notes: list[str] = []
+    if any(part.too_many_tags for part in parts):
+        notes.append(
+            f"This email has more than {MAX_TAGS} Brevo tags, so PostHog didn't convert any of them. Replace them with "
+            "Liquid."
+        )
     if unsupported := list(dict.fromkeys(tag for part in parts for tag in part.unsupported)):
         notes.append(
-            f"PostHog can't convert {_shown(unsupported)}, so it stays as written. Replace it with Liquid or remove it."
+            f"PostHog can't convert {_shown(unsupported)}, so it shows as text. Replace it with Liquid or remove it."
             if len(unsupported) == 1
-            else f"PostHog can't convert {_shown(unsupported)}, so they stay as written. Replace them with Liquid or "
+            else f"PostHog can't convert {_shown(unsupported)}, so they show as text. Replace them with Liquid or "
             "remove them."
         )
     if hidden := list(dict.fromkeys(tag for part in parts for tag in part.hidden_conditions)):
@@ -162,34 +189,43 @@ class _Converter:
         self.preferences_link = False
 
     def convert(self) -> ConvertedText:
-        matches = list(_TAG.finditer(self.text))
-        conditions, unclosed = self._conditions(matches)
+        tags = _tags(self.text)
+        if tags is None:
+            return ConvertedText(text=_literal(self.text), too_many_tags=True)
+        conditions, unclosed = self._conditions(tags)
         out: list[str] = []
         cursor = 0
         # For each open condition: where it started, where each branch ended, and whether it has an else.
         open_branches: list[tuple[Place, list[Place], list[bool]]] = []
-        for match in matches:
-            self._feed(match.start())
-            condition = conditions.get(match.start())
-            if condition is not None:
+        for tag in tags:
+            self._feed(tag.start)
+            condition = conditions.get(tag.start)
+            if tag.block == "comment":
+                liquid = ""
+                self._fed = tag.end
+            elif tag.block == "verbatim":
+                liquid = _literal(tag.block_body)
+                self._feed_printed(tag.block_body, tag.end)
+            elif condition is not None:
                 self._follow_branch(condition, open_branches)
-                self._fed = match.end()
-                if condition.liquid is None:
-                    continue
-                liquid = condition.liquid
+                self._fed = tag.end
+                liquid = condition.liquid if condition.liquid is not None else _literal(self._as_text(tag.source))
             else:
-                output = self._output(match.group(1)) if match.group(1) is not None else None
+                output = self._output(tag.output) if tag.output is not None else None
                 if output is None:
-                    self.unsupported.append(match.group(0))
-                    self._feed(match.end())
-                    continue
-                if self.html is not None:
-                    self.html.feed("x")
-                self._fed = match.end()
-                liquid = output
-            _append(out, _literal(self.text[cursor : match.start()]))
+                    self.unsupported.append(_without_arguments(tag.source))
+                    printed = self._as_text(tag.source)
+                    liquid = _literal(printed)
+                    self._feed_printed(printed, tag.end)
+                else:
+                    self._feed_printed("x", tag.end)
+                    if self.html is not None and output.endswith(" | raw }}"):
+                        # Unescaped HTML can leave a tag or attribute open, so nothing after it is known.
+                        self.html.untrusted = True
+                    liquid = output
+            _append(out, _literal(self.text[cursor : tag.start]))
             _append(out, liquid)
-            cursor = match.end()
+            cursor = tag.end
         _append(out, _literal(self.text[cursor:]))
         _append(out, "{% endif %}" * unclosed)
         return ConvertedText(
@@ -235,9 +271,20 @@ class _Converter:
             self.html.feed(self.text[self._fed : end])
         self._fed = end
 
+    def _feed_printed(self, printed: str, end: int) -> None:
+        """Follows what a tag prints in place of its source, then continues after the tag."""
+        if self.html is not None:
+            self.html.feed(printed)
+        self._fed = end
+
+    def _as_text(self, source: str) -> str:
+        # An argument can hold a secret, such as the key of an encryption filter, or markup that would become live HTML.
+        shown = _without_arguments(source)
+        return html.escape(shown) if self.html is not None else shown
+
     def _output(self, body: str) -> str | None:
         # In HTML, a value goes only where Liquid's escaping keeps it inside: page text, or a quoted attribute that
-        # isn't a script, style or URL list. Anywhere else, such as an unquoted attribute, the tag stays as written.
+        # isn't a script, style or URL list. Anywhere else, such as an unquoted attribute, the tag shows as text.
         where = None if self.html is None else self.html.where()
         if self.html is not None and (
             self.html.untrusted
@@ -276,46 +323,46 @@ class _Converter:
         if value.param:
             self.params.append(value.param)
 
-    def _conditions(self, matches: Iterable[re.Match[str]]) -> tuple[dict[int, _ConditionTag], int]:
+    def _conditions(self, tags: Iterable[_Tag]) -> tuple[dict[int, _ConditionTag], int]:
         """Each condition tag that belongs to an `{% if %}` block, by its position, and how many blocks never close.
 
         A block whose conditions all convert becomes the same Liquid block. Any other block becomes `{% if false %}`,
-        so its sections never show, and its other tags stay as written inside it. A tag outside any block stays as
-        written and is named in a note."""
-        tags: dict[int, _ConditionTag] = {}
+        so its sections never show, and its other tags show as text inside it. A tag outside any block shows as text
+        and is named in a note."""
+        converted: dict[int, _ConditionTag] = {}
         blocks: list[_Block] = []
-        for match in matches:
-            statement = match.group(2)
-            if statement is None:
+        for tag in tags:
+            if tag.statement is None or tag.block:
                 continue
-            keyword, _, argument = statement.strip().partition(" ")
+            keyword, _, argument = tag.statement.strip().partition(" ")
             argument = argument.strip()
             if keyword not in ("if", "elif", "else", "endif"):
                 continue
+            shown = _without_arguments(tag.source)
             if keyword == "if":
-                blocks.append(_Block(opening=match.group(0)))
+                blocks.append(_Block(opening=shown))
             elif not blocks:
                 continue
             block = blocks[-1]
-            block.tags.append((match.start(), keyword, match.group(0)))
+            block.tags.append((tag.start, keyword, tag.source))
             if keyword in ("if", "elif"):
                 test = None if block.has_else else self._test(argument, block.recorded)
                 if test is None:
-                    block.unconvertible = block.unconvertible or match.group(0)
+                    block.unconvertible = block.unconvertible or shown
                 else:
-                    block.tags[-1] = (match.start(), keyword, f"{{% {'if' if keyword == 'if' else 'elsif'} {test} %}}")
+                    block.tags[-1] = (tag.start, keyword, f"{{% {'if' if keyword == 'if' else 'elsif'} {test} %}}")
             elif keyword == "else":
                 if argument or block.has_else:
-                    block.unconvertible = block.unconvertible or match.group(0)
+                    block.unconvertible = block.unconvertible or shown
                 block.has_else = True
             else:
                 if argument:
-                    block.unconvertible = block.unconvertible or match.group(0)
-                self._close(blocks.pop(), tags)
+                    block.unconvertible = block.unconvertible or shown
+                self._close(blocks.pop(), converted)
         for block in blocks:
             block.unconvertible = block.unconvertible or block.opening
-            self._close(block, tags)
-        return tags, len(blocks)
+            self._close(block, converted)
+        return converted, len(blocks)
 
     def _close(self, block: _Block, tags: dict[int, _ConditionTag]) -> None:
         if block.unconvertible is None:
@@ -351,7 +398,7 @@ class _Converter:
             return " and ".join([value.liquid, *(f"{value.liquid} != {x}" for x in falsy if x != "false")])
         string = _STRING.fullmatch(comparison.literal or "")
         if string is None:
-            # A number compares differently once the contacts step stores it as text, so it stays as written.
+            # A number compares differently once the contacts step stores it as text, so its section is hidden.
             return None
         quoted = string.group(1) if string.group(1) is not None else string.group(2)
         operator = comparison.operator
@@ -418,6 +465,88 @@ def _filters(filters: list[str], *, allows_raw: bool) -> str | None:
         else:
             return None
     return out
+
+
+def _tags(text: str) -> list[_Tag] | None:
+    """Every tag in the text, with comment and verbatim blocks as one tag each, or None past MAX_TAGS."""
+    tags: list[_Tag] = []
+    for tag in _scan(text):
+        if len(tags) >= MAX_TAGS:
+            return None
+        tags.append(tag)
+    blocks: list[_Tag] = []
+    index = 0
+    while index < len(tags):
+        tag = tags[index]
+        if tag.keyword in ("comment", "verbatim"):
+            closing = next(
+                (later for later in range(index + 1, len(tags)) if tags[later].keyword == f"end{tag.keyword}"), None
+            )
+            if closing is not None:
+                end = tags[closing]
+                blocks.append(
+                    _Tag(
+                        start=tag.start,
+                        end=end.end,
+                        source=tag.source,
+                        statement=tag.statement,
+                        block=tag.keyword,
+                        block_body=text[tag.end : end.start],
+                    )
+                )
+                index = closing + 1
+                continue
+        blocks.append(tag)
+        index += 1
+    return blocks
+
+
+def _scan(text: str) -> Iterator[_Tag]:
+    position = 0
+    while (opening := _OPENING.search(text, position)) is not None:
+        closer = "}}" if opening.group(0) == "{{" else "%}"
+        end = _tag_end(text, opening.end(), closer)
+        if end is None:
+            yield _Tag(start=opening.start(), end=opening.end(), source=opening.group(0))
+            position = opening.end()
+            continue
+        body = text[opening.end() : end - 2]
+        yield _Tag(
+            start=opening.start(),
+            end=end,
+            source=text[opening.start() : end],
+            output=body if closer == "}}" else None,
+            statement=body if closer == "%}" else None,
+        )
+        position = end
+
+
+def _tag_end(text: str, start: int, closer: str) -> int | None:
+    """Where the tag that opens before `start` ends. A delimiter inside a quoted argument belongs to the argument."""
+    quote = ""
+    limit = min(len(text), start + _MAX_TAG_BODY + len(closer))
+    for index in range(start, limit):
+        character = text[index]
+        if quote:
+            if character == quote:
+                quote = ""
+        elif character in "\"'":
+            quote = character
+        elif text.startswith(closer, index):
+            return index + len(closer)
+        elif character == "{" and text[index + 1 : index + 2] in ("{", "%"):
+            return None
+    return None
+
+
+def _without_arguments(source: str) -> str:
+    """The tag with each filter's argument left out, for showing it in an email or a note."""
+    for opening, closing in (("{{", "}}"), ("{%", "%}")):
+        if source.startswith(opening) and source.endswith(closing) and len(source) >= 4:
+            head, *filters = _split_filters(source[2:-2])
+            names = "".join(f" | {name.partition(':')[0].strip()}" for name in filters)
+            return f"{opening} {head.strip()}{names} {closing}"
+    return source
 
 
 def _append(out: list[str], chunk: str) -> None:
