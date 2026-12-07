@@ -57,7 +57,7 @@ After **any** patch, re-test the path you changed (step 3). A patch that validat
 
 Email content follows the same rule.
 The email inside a `function_email` step is edited with **`workflows-patch-action-email`**: the same document ops as the template patch, plus an `email_patch` merge for subject/preheader/recipients, with html and text rendered server-side so they always match the design.
-Prefer it over `workflows-patch-graph` `update_action` for email content - an `update_action` that changes `design` leaves the stored `html` stale.
+Prefer it over `workflows-patch-graph` `update_action` for email content: it sends only the edit, and an `update_action` that sets a new document replaces the whole document.
 Library templates are edited with **`workflows-patch-email-template`**, not `workflows-update-email-template` (which resends the entire document).
 Compose and edit email designs with the **`designing-email-templates`** skill.
 

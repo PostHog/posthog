@@ -118,7 +118,7 @@ To move an email from another platform, rebuild it from native blocks instead of
 `content` is replaced as a whole on update, never merged — and humans may have edited the design in PostHog's visual editor since you last saw it:
 
 1. `workflows-get-email-template` — always fetch fresh; the returned `design.emailDocument.doc` is the current source of truth.
-2. Modify the document. Send back `design` as only `{"emailDocument": {"doc": ...}}`, with subject alongside it and no `html`.
+2. Modify the document. Keep every other field of `content.email` as fetched, set `design` to only `{"emailDocument": {"doc": ...}}`, and drop `html`.
 3. `workflows-update-email-template` — send the complete `content` back. The server renders the sent email from the edited document.
 4. `workflows-show-email-template` — render the updated template so the user sees the change; its response carries the final rendered html, so read it before describing the result.
 

@@ -19,6 +19,8 @@ def test_documented_operations_apply_to_the_example_document() -> None:
 
     edited = apply_document_operations(doc, operations)
 
+    assert edited["content"][0]["content"][0]["text"] == "Welcome aboard, "
+    assert edited["content"][0]["attrs"]["level"] == 1
     assert edited["content"][1]["content"][0]["text"] == "Your first week, in three steps."
     assert edited["content"][3]["attrs"]["href"] == "https://example.com/welcome"
     assert edited["content"][4]["type"] == "emailSpacer"

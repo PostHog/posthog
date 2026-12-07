@@ -73,7 +73,7 @@ Inline content is `text` nodes (`{"type": "text", "text": "Hi", "marks": [...]}`
 A `variable` renders Liquid output: `{"type": "variable", "attrs": {"expression": "person.properties.first_name", "fallback": "there"}}` renders `{{ person.properties.first_name | default: 'there' }}`.
 Liquid typed straight into text, such as `{{ unsubscribe_url }}` in a link's `href`, works too.
 
-Marks on text: `bold`, `italic`, `underline`, `strike`, `code`, `link` (`attrs`: `href`, `color`, `underline: false` to drop the underline), and `textStyle` (`attrs`: `color`, `fontSize`, `fontFamily`, `fontWeight`, `letterSpacing`).
+Marks on text: `bold`, `italic`, `underline`, `strike`, `code`, `link` (`attrs`: `href`, `color`, `underline: false` to drop the underline), and `textStyle` (`attrs`: `color`, `fontSize` in px, `fontFamily`, `fontWeight`, `letterSpacing` as a CSS length such as `"1px"`).
 
 ### Block style
 
@@ -178,6 +178,13 @@ Operations apply in order, and each path is read after the operations before it.
 }
 ```
 
+`replace_node` swaps the whole node, its attrs included, so copy any attrs you keep from the fetched document.
+To change only a block's words, replace its text node, which keeps the block's attrs:
+
+```json
+{ "op": "replace_node", "path": [0, 0], "node": { "type": "text", "text": "Welcome aboard, " } }
+```
+
 ```json
 {
   "op": "update_node_attrs",
@@ -194,4 +201,4 @@ Operations apply in order, and each path is read after the operations before it.
 { "op": "update_page", "patch": { "bodyBackgroundColor": "#fafafa" } }
 ```
 
-`remove_node` takes only a `path`. In `update_node_attrs` and `update_page` a patch merges into what's there, and a `null` value removes a key.
+`remove_node` takes only a `path`. In `update_node_attrs` and `update_page` a patch merges into what's there, and a `null` value removes a key. A list, such as `icons` or `items`, is replaced whole, so send the full list.
