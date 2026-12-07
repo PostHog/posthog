@@ -350,11 +350,10 @@ class TestRetryRestoresArchivedBroadcast(APIBaseTest):
             )
         return response, enqueue
 
-    @parameterized.expand([("rerun",), ("batch_jobs",)])
-    def test_a_retry_makes_a_broadcast_archived_after_its_send_active_again(self, endpoint: str) -> None:
+    def test_a_retry_makes_a_broadcast_archived_after_its_send_active_again(self) -> None:
         flow, job = self._archived_broadcast(archived_as_sent=True)
 
-        response, enqueue = self._retry(flow, endpoint)
+        response, enqueue = self._retry(flow, "rerun")
 
         assert response.status_code == 200, response.json()
         flow.refresh_from_db()
@@ -364,13 +363,11 @@ class TestRetryRestoresArchivedBroadcast(APIBaseTest):
         )
         entry = ActivityLog.objects.filter(scope="HogFlow", item_id=str(flow.id), activity="updated").get()
         assert entry.user == self.user
-        if endpoint == "rerun":
-            self.rerun_mock.assert_called_once()
-        else:
-            assert HogFlowBatchJob.objects.filter(hog_flow=flow).count() == 2
+        self.rerun_mock.assert_called_once()
 
     @parameterized.expand(
         [
+            ("archived after its send, send again", "batch_jobs", 400, True, None),
             ("archived by hand, rerun", "rerun", 200, False, None),
             ("archived by hand, send", "batch_jobs", 400, False, None),
             ("graph no longer a plain broadcast, rerun", "rerun", 200, True, [TRIGGER, DELAY, EMAIL, EXIT]),

@@ -8944,7 +8944,9 @@ class HogFlowViewSet(
             # A batch run sends real messages, so only fire for an enabled workflow. The scheduler applies the
             # same gate (see internal_process_due_schedules) and the UI disables the manual trigger for non-active
             # workflows; enforce it here too so API/MCP callers can't start a run the consumer would only drop.
-            if hog_flow.status != HogFlowState.ACTIVE and not hog_flow.archived_as_sent:
+            if hog_flow.archived_as_sent:
+                raise SentBroadcastLockedError()
+            if hog_flow.status != HogFlowState.ACTIVE:
                 raise exceptions.ValidationError("Workflow must be active to run a batch. Enable it first.")
 
             # A batch run is an irreversible mass send: interactive agent surfaces must prove they
@@ -8966,10 +8968,6 @@ class HogFlowViewSet(
                 raise exceptions.ValidationError(realtime_cohort_cant_finish_error(audience_cohort))
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
 
-            if hog_flow.archived_as_sent:
-                # Committed before the job is saved, because saving it dispatches the run to the workers, and
-                # they cancel a run of a workflow that is not active.
-                restore_broadcast_archived_as_sent(actor=self._activity_actor(), hog_flow_id=hog_flow.id)
             batch_job_id = UUIDT()
 
             def log_start() -> None:
