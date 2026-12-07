@@ -23,7 +23,7 @@ from products.authorization.backend.facade.contracts import Subject
 from products.data_catalog.backend.facade.enums import JoinCandidateOrigin, JoinCandidateStatus, JoinCandidateTargetKind
 from products.data_catalog.backend.logic.join_candidates import JoinCandidateSpec, refusals
 from products.data_catalog.backend.models import JoinCandidate
-from products.data_catalog.backend.presentation.views import JoinCandidatesSourceThrottle
+from products.data_catalog.backend.presentation.views import CATALOG_HINTS_FLAG, JoinCandidatesSourceThrottle
 from products.warehouse_sources.backend.facade.catalog_hints import SourceTable, listed_source_tables
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
@@ -141,6 +141,9 @@ def _columns(*names: str) -> dict[str, Any]:
 class TestJoinCandidatesEndpoint(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
+        flag = patch("posthoganalytics.feature_enabled", side_effect=lambda key, *a, **k: key == CATALOG_HINTS_FLAG)
+        flag.start()
+        self.addCleanup(flag.stop)
         self.app = _source(self.team, "Postgres")
         ExternalDataSchema.objects.create(
             name="public.users",
@@ -312,6 +315,13 @@ class TestJoinCandidatesEndpoint(APIBaseTest):
         )
 
         assert response.status_code == expected, response.content
+
+    def test_the_endpoint_is_off_without_the_flag(self) -> None:
+        with patch("posthoganalytics.feature_enabled", return_value=False):
+            result = self._post([self._orm()])
+
+        assert result["status"] == status.HTTP_404_NOT_FOUND
+        assert not JoinCandidate.objects.for_team(self.team.id).exists()
 
     def _limit_member(self, resource: str, resource_id: str | None) -> None:
         self.organization.available_product_features = [
