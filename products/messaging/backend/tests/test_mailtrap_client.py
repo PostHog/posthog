@@ -45,7 +45,7 @@ class TestMailtrapClient(SimpleTestCase):
                 responses.GET,
                 f"{_HOST}/api/domains",
                 status=status,
-                body=io.BufferedReader(body),  # type: ignore[arg-type]
+                body=io.BufferedReader(body),
             )
 
             try:
