@@ -633,16 +633,13 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             "current_from": ast.Constant(value=current_from),
             "current_to": ast.Constant(value=current_to),
         }
-        synced_days = self._select(
-            """
-            SELECT count(DISTINCT toDate(segments_date)) FROM {table}
-            WHERE toDate(segments_date) >= toDate({previous_from}) AND toDate(segments_date) < toDate({current_from})
-            """,
+        # A source that started syncing during the previous period would read as a rise in spend. Google Ads leaves out
+        # days without metrics, so the check needs data from before that period instead of a row on every day.
+        if not self._select(
+            "SELECT 1 FROM {table} WHERE toDate(segments_date) <= toDate({previous_from}) LIMIT 1",
             table,
             **placeholders,
-        )
-        # A source that started syncing during the previous period would read as a rise in spend.
-        if not synced_days or synced_days[0][0] < days:
+        ):
             return {}
         return {
             row[0]: SpendChange(
