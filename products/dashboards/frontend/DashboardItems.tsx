@@ -63,6 +63,8 @@ const CONTAINER_PADDING: [number, number] = [0, 0]
 
 interface DashboardItemsProps {
     showCreateAnomalyAlertButton?: boolean
+    /** Offset in pixels to pin the tile group tab bar at, directly below the dashboard's sticky filter bar. */
+    stickyTabsTop?: number
 }
 
 type DashboardWidgetItemProps = React.ComponentProps<typeof DashboardWidgetItem>
@@ -116,7 +118,7 @@ function sidewaysBoundedStrategy(gridWidth: number): PositionStrategy {
     }
 }
 
-export function DashboardItems({ showCreateAnomalyAlertButton }: DashboardItemsProps = {}): JSX.Element {
+export function DashboardItems({ showCreateAnomalyAlertButton, stickyTabsTop }: DashboardItemsProps = {}): JSX.Element {
     const {
         dashboard,
         tiles,
@@ -1029,6 +1031,7 @@ export function DashboardItems({ showCreateAnomalyAlertButton }: DashboardItemsP
                         getAddTileOptions={getAddTileOptions}
                         getEmptyGroupAddAction={getTabEmptyAddAction}
                         onAddGroup={onAddTileGroup}
+                        stickyTop={stickyTabsTop}
                     >
                         {renderSectionGrid(tileGroupSections[activeTabIndex], activeTabIndex)}
                     </DashboardTileGroupTabs>

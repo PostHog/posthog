@@ -3,6 +3,7 @@ import { Button, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger } from '@pos
 
 import type { DashboardWidgetPlacementDestination } from 'lib/components/Cards/InsightCard/DashboardWidgetPlacementMenu'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
+import { cn } from 'lib/utils/css-classes'
 
 import type { TileGroupDisplay } from '~/types'
 
@@ -32,6 +33,11 @@ interface DashboardTileGroupTabsProps {
     getEmptyGroupAddAction?: (groupKey: string) => React.ReactNode
     onAddGroup?: () => void
     loading?: boolean
+    /**
+     * Offset in pixels to pin the tab bar at while the tiles scroll, usually the bottom of the scene's sticky bar.
+     * Left unset, the tab bar scrolls away with the tiles.
+     */
+    stickyTop?: number
     children: React.ReactNode
 }
 
@@ -52,6 +58,7 @@ export function DashboardTileGroupTabs({
     getAddTileOptions,
     onAddGroup,
     loading = false,
+    stickyTop,
     children,
 }: DashboardTileGroupTabsProps): JSX.Element {
     const activeSection = sections.find((section) => section.key === activeSectionKey)
@@ -92,7 +99,18 @@ export function DashboardTileGroupTabs({
             {loading ? (
                 <Skeleton className="h-9 w-64" aria-label="Loading dashboard tabs" />
             ) : (
-                <div className="group/tile-group-tabs flex items-center gap-1 border-b">
+                <div
+                    className={cn(
+                        'group/tile-group-tabs flex items-center gap-1 border-b',
+                        // Pin from the same breakpoint as `SceneStickyBar`, so narrow scenes keep their height for tiles.
+                        // The background hides tiles scrolling underneath; z-10 keeps it below the filter bar's z-20.
+                        stickyTop !== undefined && '@2xl/main-content:sticky z-10 bg-primary'
+                    )}
+                    // The offset is measured at runtime, so it can't be a utility class.
+                    // eslint-disable-next-line react/forbid-dom-props
+                    style={stickyTop !== undefined ? { top: stickyTop } : undefined}
+                    data-attr="dashboard-tile-group-tabs-bar"
+                >
                     <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
                         <TabsList variant="line">
                             {sections.map((section) =>
