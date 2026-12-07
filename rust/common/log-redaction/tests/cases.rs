@@ -1,7 +1,8 @@
-use common_log_redaction::{scrub_log_text, scrub_value};
+use common_log_redaction::{is_credential_name, scrub_log_text, scrub_value};
 use serde_json::Value;
 
 const CASES: &str = include_str!("../../../../common/log-scrubbing/cases.json");
+const CREDENTIALS: &str = include_str!("../../../../common/log-scrubbing/credentials.txt");
 
 fn cases(kind: &str) -> Vec<(Value, Value)> {
     let cases: Value = serde_json::from_str(CASES).expect("the shared cases are valid JSON");
@@ -11,6 +12,48 @@ fn cases(kind: &str) -> Vec<(Value, Value)> {
         .iter()
         .map(|case| (case[0].clone(), case[1].clone()))
         .collect()
+}
+
+// The crate keeps its own copy of the shared lists, because a service image holds only `rust/`.
+// Each listed name, suffix and prefix must have the same effect here as in Node and Python.
+#[test]
+fn applies_each_shared_credential_entry() {
+    for line in CREDENTIALS.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        match fields.as_slice() {
+            ["name", name] => {
+                assert!(is_credential_name(name), "name {name}");
+                assert!(is_credential_name(&name.to_uppercase()), "name {name}");
+            }
+            ["suffix", suffix] => {
+                assert!(
+                    is_credential_name(&format!("db_{suffix}")),
+                    "suffix {suffix}"
+                )
+            }
+            ["param", param] => assert_eq!(
+                scrub_log_text(&format!("GET /cb?{param}=fake0value done")),
+                format!("GET /cb?{param}=[REDACTED] done"),
+                "param {param}"
+            ),
+            ["prefix", prefix, length] => {
+                let length: usize = length.parse().expect("a prefix length is a number");
+                let long = format!("key {prefix}{} done", "a".repeat(length));
+                assert_eq!(
+                    scrub_log_text(&long),
+                    "key [REDACTED] done",
+                    "prefix {prefix}"
+                );
+                if length > 1 {
+                    let short = format!("key {prefix}{} done", "a".repeat(length - 1));
+                    assert_eq!(scrub_log_text(&short), short, "prefix {prefix}");
+                }
+            }
+            [] => {}
+            [comment, ..] if comment.starts_with('#') => {}
+            other => panic!("unknown credentials.txt line {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -68,6 +111,27 @@ fn ends_each_value_where_the_scan_stops() {
             "GET /cb?integration%2Faccess_token=[REDACTED] done",
         ),
         ("x a%2Ctoken=fake", "x a%2Ctoken=fake"),
+        (
+            "GET /a?x=1&cookie%3Dfake;b=c done",
+            "GET /a?x=1&cookie%3D[REDACTED];b=c done",
+        ),
+        (
+            "Cookie: sid=\"fake-1\"; next=fake-2 done",
+            "Cookie: [REDACTED] done",
+        ),
+        ("x.cookie=fake-1;b=fake-2 done", "x.cookie=[REDACTED] done"),
+        (
+            "Cookie: sid=fake-1; HttpOnly; next=fake-2 done",
+            "Cookie: [REDACTED]; HttpOnly; next=fake-2 done",
+        ),
+        (
+            "replay (sessionid=0190f00d-0000-7000-8000-000000000001) done",
+            "replay (sessionid=0190f00d-0000-7000-8000-000000000001) done",
+        ),
+        (
+            "key sk-short and AKIA rejected",
+            "key sk-short and AKIA rejected",
+        ),
     ];
     for (input, expected) in cases {
         assert_eq!(scrub_log_text(input), expected, "{input}");
