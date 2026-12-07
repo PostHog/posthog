@@ -82,8 +82,10 @@ mark-changed = "all"
 # CI harness inputs that the rust test/build jobs depend on — a change here
 # should run all rust CI to catch regressions.
 # Only the settings modules that shape the test databases, ClickHouse and Kafka are
-# listed. The rest (celery, temporal, web, ...) cannot change what the Rust tests
-# see, and the `rust` paths filter in ci-rust.yml already ignores every settings file.
+# listed. web.py stays because its INSTALLED_APPS decides which migrations
+# setup_test_environment runs for the Rust test database. The rest (celery,
+# temporal, ...) cannot change what the Rust tests see, and the `rust` paths
+# filter in ci-rust.yml already ignores every settings file.
 [[path-rule]]
 globs = [
     "../manage.py",
@@ -93,6 +95,7 @@ globs = [
     "../posthog/settings/data_stores.py",
     "../posthog/settings/kafka.py",
     "../posthog/settings/utils.py",
+    "../posthog/settings/web.py",
     "../bin/download-mmdb",
     "../.github/workflows/ci-rust.yml",
     "../.github/actions/setup-protoc/**",

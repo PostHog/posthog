@@ -343,6 +343,7 @@ fn multi_binary_crate_produces_all_images() {
     true,
     &[],
 )]
+#[case::installed_apps_settings_trigger_rebuild_all("posthog/settings/web.py", true, &[])]
 #[case::other_settings_fall_to_catch_all("posthog/settings/celery.py", false, &[])]
 fn path_rule_ordering(
     #[case] file: &str,
