@@ -119,7 +119,8 @@ export function withHogVariables(doc: JSONContent): JSONContent {
     return { ...doc, content }
 }
 
-const URL_STARTING_WITH_TEMPLATE = /\b(href|src|background)="(\s*\{[^"]*)"/g
+// Html blocks keep their markup as written, so a url can sit in double quotes, single quotes or no quotes at all.
+const URL_STARTING_WITH_TEMPLATE = /\b(href|src|background)\s*=\s*(?:"(\s*\{[^"]*)"|'(\s*\{[^']*)'|(\{[^\s>]*))/gi
 const HOG_EXPRESSION = /(\{[^{}]*\})/
 const CHECKED_URL = "{if(match(lower(trim(f'"
 
@@ -128,16 +129,24 @@ const CHECKED_URL = "{if(match(lower(trim(f'"
  * the editor checks a typed url, and leaves the attribute empty when the scheme isn't allowed.
  */
 export function withCheckedHogUrls(html: string): string {
-    return html.replace(URL_STARTING_WITH_TEMPLATE, (match, attribute: string, url: string) => {
-        if (url.trim().startsWith(CHECKED_URL)) {
-            return match
+    return html.replace(
+        URL_STARTING_WITH_TEMPLATE,
+        (match, name: string, doubleQuoted?: string, singleQuoted?: string, unquoted?: string) => {
+            const url = (doubleQuoted ?? singleQuoted ?? unquoted ?? '').trim()
+            const attribute = name.toLowerCase()
+            if (url.startsWith(CHECKED_URL)) {
+                return match
+            }
+            // The check is written in double quotes, which a double quote inside the url would end early.
+            if (url.includes('"')) {
+                return `${attribute}=""`
+            }
+            const template = url
+                .split(HOG_EXPRESSION)
+                .map((part, index) => (index % 2 === 1 ? part : part.replace(/\\/g, '\\\\').replace(/'/g, "\\'")))
+                .join('')
+            const allowed = attribute === 'href' ? '^(https?:|mailto:|tel:|#|/)' : '^(https?:|/)'
+            return `${attribute}="${CHECKED_URL}${template}')), '${allowed}'), f'${template}', '')}"`
         }
-        const template = url
-            .trim()
-            .split(HOG_EXPRESSION)
-            .map((part, index) => (index % 2 === 1 ? part : part.replace(/\\/g, '\\\\').replace(/'/g, "\\'")))
-            .join('')
-        const allowed = attribute === 'href' ? '^(https?:|mailto:|tel:|#|/)' : '^(https?:|/)'
-        return `${attribute}="${CHECKED_URL}${template}')), '${allowed}'), f'${template}', '')}"`
-    })
+    )
 }

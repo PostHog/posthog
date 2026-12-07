@@ -496,6 +496,12 @@ describe('emailTemplaterLogic', () => {
                             },
                         ],
                     },
+                    {
+                        type: 'emailHtml',
+                        attrs: {
+                            html: '<a href=\'{person.properties.url}\'>Profile</a><img src={person.properties.avatar} alt="">',
+                        },
+                    },
                 ],
             })
             await logic.asyncActions.flushPendingDesignEdit()
@@ -506,6 +512,12 @@ describe('emailTemplaterLogic', () => {
                 `href="{if(match(lower(trim(f'{person.properties.url}')), '^(https?:|mailto:|tel:|#|/)'), f'{person.properties.url}', '')}"`
             )
             expect(saved.html).toContain('href="https://example.com"')
+            expect(saved.html).toContain(
+                `<a href="{if(match(lower(trim(f'{person.properties.url}')), '^(https?:|mailto:|tel:|#|/)'), f'{person.properties.url}', '')}">Profile</a>`
+            )
+            expect(saved.html).toContain(
+                `<img src="{if(match(lower(trim(f'{person.properties.avatar}')), '^(https?:|/)'), f'{person.properties.avatar}', '')}"`
+            )
             expect(withCheckedHogUrls(saved.html)).toEqual(saved.html)
             expect(saved.html).not.toContain('{{')
             expect(saved.text).toContain("Plan: {person.properties.plan ?? 'it\\'s free'}")
