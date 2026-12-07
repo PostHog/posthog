@@ -7891,7 +7891,7 @@ def get_conversation_task_dtos(
 
 
 def task_analysis_enabled(team: Team, user: User) -> bool:
-    """Rollout gate for the PostHog-funded analysis endpoint, fail-closed like the Pi gates."""
+    """Rollout gate for the PostHog-funded analysis endpoint; fail-closed when evaluation fails."""
     distinct_id = user.distinct_id or f"user_{user.id}"
     organization_id = str(team.organization_id)
     try:

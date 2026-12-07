@@ -1004,7 +1004,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     "Agent-started runs are limited to the internal project. A task sandbox can start a run only "
                     "for the person who created its task (code `no_actor`), and a run that a sandbox started "
                     "cannot start more runs (code `nested`). "
-                    "Immediate runs also require PostHog Desktop access and an enabled Pi cloud runtime."
+                    "Immediate runs also require PostHog Desktop access."
                 ),
             ),
             429: OpenApiResponse(
@@ -1783,7 +1783,7 @@ class TaskViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
                 description=(
-                    "PostHog Desktop access is required, Pi cloud runtime is disabled, or agent-started runs are "
+                    "PostHog Desktop access is required, or agent-started runs are "
                     "not enabled for this project. A task sandbox can start a run only for the person who created "
                     "its task (code `no_actor`), and a run that a sandbox started cannot start more runs "
                     "(code `nested`)."
@@ -2615,7 +2615,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             400: OpenApiResponse(response=TaskRunErrorResponseSerializer, description="Invalid task run payload"),
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
-                description="PostHog Desktop access is required, or Pi cloud runtime is disabled",
+                description="PostHog Desktop access is required",
             ),
             409: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
@@ -2661,7 +2661,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             400: OpenApiResponse(response=TaskRunErrorResponseSerializer, description="Invalid start payload"),
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
-                description="PostHog Desktop access is required, or Pi cloud runtime is disabled",
+                description="PostHog Desktop access is required",
             ),
             404: OpenApiResponse(description="Task run not found"),
             409: OpenApiResponse(response=TaskRunErrorResponseSerializer, description="The task is done"),
@@ -4622,7 +4622,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ),
             403: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
-                description="PostHog Desktop access is required, or Pi cloud runtime is disabled",
+                description="PostHog Desktop access is required",
             ),
             409: OpenApiResponse(
                 response=TaskRunErrorResponseSerializer,
