@@ -61,6 +61,7 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_SEALED_STATE_KEYS: string
     // Keys for email tracking and preferences links only, kept apart from ENCRYPTION_SALT_KEYS because links in sent
     // emails outlive a salt key rotation. Comma-separated, newest first. Empty signs with ENCRYPTION_SALT_KEYS.
+    // Every pod verifies links any pod signed, so add a new key last, deploy, and only then move it first.
     CDP_LINK_SIGNING_KEYS: string
 
     CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: string
@@ -427,7 +428,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: 'kafka',
         CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
         CDP_SEALED_STATE_KEYS: isDevEnv() || isTestEnv() ? '00feed0000feed0000feed0000feed00' : '',
-        CDP_LINK_SIGNING_KEYS: isDevEnv() || isTestEnv() ? '00face0000face0000face0000face00' : '',
+        CDP_LINK_SIGNING_KEYS: '',
 
         CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: 'clickhouse-plugin-server-async-onevent',
         CDP_LEGACY_EVENT_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
