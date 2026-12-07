@@ -10,7 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from django.db.models import F, Func, IntegerField, QuerySet, Sum, Window
+from django.db.models import F, Func, IntegerField, Q, QuerySet, Sum, Window
 
 import structlog
 
@@ -29,6 +29,11 @@ _CONFIG_FIELDS = frozenset(
     {"active", "filters", "key", "deleted", "bucketing_identifier", "ensure_experience_continuity"}
 )
 _BOOLEAN_FIELDS = frozenset({"active", "deleted"})
+# The entries that can change the config: the ones that change one of its fields, and the ones whose activity `_undo`
+# reads without a change. Any other entry, such as a description edit, leaves the config as it is.
+_CONFIG_ENTRIES = Q(activity__in=["created", "deleted", "restored"]) | Q.create(
+    [("detail__contains", {"changes": [{"field": name}]}) for name in sorted(_CONFIG_FIELDS)], connector=Q.OR
+)
 # Edits of a flag less than this apart are one edit. A script that saves a flag thousands of times in a row, or a
 # person who fixes an edit right after saving it, then opens one window instead of one window per save.
 EDIT_QUIET_PERIOD = timedelta(minutes=5)
@@ -66,7 +71,7 @@ def flag_histories(team_id: int, since: datetime, *, max_detail_bytes: int | Non
     """The history from `since` of each flag of the team that has an activity log entry since then, deleted flags
     included. With `max_detail_bytes`, the read keeps only the newest entries whose details fit in that many stored
     bytes, so a history can start after `since`."""
-    in_range = ActivityLog.objects.filter(team_id=team_id, scope="FeatureFlag", created_at__gte=since)
+    in_range = ActivityLog.objects.filter(_CONFIG_ENTRIES, team_id=team_id, scope="FeatureFlag", created_at__gte=since)
     # Bulk writes log several entries with the same time, so the id orders them as the flag's history page does.
     newest_first = (F("created_at").desc(), F("id").desc())
     if max_detail_bytes is not None:

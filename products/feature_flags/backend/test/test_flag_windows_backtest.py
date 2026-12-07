@@ -589,7 +589,7 @@ class TestFlagHistories(BaseTest):
         ]
         assert [version.rollback_reason for version in history.versions] == [None, None, None, RollbackReason.PLANNED]
 
-    def test_a_byte_budget_leaves_out_the_oldest_entries(self) -> None:
+    def test_a_byte_budget_leaves_out_the_oldest_entries_that_change_the_config(self) -> None:
         filters_at: dict[int, dict[str, Any]] = {
             rollout: {"groups": [{"properties": [], "rollout_percentage": rollout}]} for rollout in (10, 25, 50)
         }
@@ -611,6 +611,13 @@ class TestFlagHistories(BaseTest):
             "updated",
             EDITED_AT + HOUR,
             {"changes": [{"field": "filters", "before": filters_at[25], "after": filters_at[50]}]},
+        )
+        # An entry that changes no field of the config stays out of the read, and so out of the budget.
+        self._log(
+            flag,
+            "updated",
+            EDITED_AT + 2 * HOUR,
+            {"changes": [{"field": "name", "before": "", "after": secrets.token_hex(32_000)}]},
         )
 
         [history] = flag_histories(self.team.pk, EDITED_AT - HOUR, max_detail_bytes=10_000)
