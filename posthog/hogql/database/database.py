@@ -824,10 +824,11 @@ RESTRICTED_PROPERTY_QUERY_STATUS_LABEL_PREFIX = "restricted-property:"
 RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL = "restricted-properties-recorded"
 
 
-def restricted_property_query_status_label(restriction: RestrictedProperty) -> str:
+def restricted_property_query_status_label(restriction: RestrictedProperty, *, team_id: int) -> str:
     # Every reader of a query status sees its labels, so the label must not show which property it stands for.
+    # The project is part of it, or a member who sets rules in one project could match labels from another.
     group_type_index = "" if restriction.group_type_index is None else restriction.group_type_index
-    marked = f"{restriction.property_type}:{group_type_index}:{restriction.name}"
+    marked = f"{team_id}:{restriction.property_type}:{group_type_index}:{restriction.name}"
     return f"{RESTRICTED_PROPERTY_QUERY_STATUS_LABEL_PREFIX}{salted_hmac('query-status-restricted-property', marked).hexdigest()}"
 
 

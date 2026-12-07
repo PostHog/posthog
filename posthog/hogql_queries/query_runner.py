@@ -2361,7 +2361,10 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             restricted = get_restricted_properties_with_group_type_index_for_team(
                 user=user if isinstance(user, User | SyntheticUser) else None, team=self.team
             )
-            labels.extend(restricted_property_query_status_label(r) for r in sort_restricted_properties(restricted))
+            labels.extend(
+                restricted_property_query_status_label(r, team_id=self.team.pk)
+                for r in sort_restricted_properties(restricted)
+            )
             labels.append(RESTRICTED_PROPERTIES_RECORDED_QUERY_STATUS_LABEL)
         return labels or None
 
