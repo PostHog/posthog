@@ -316,3 +316,15 @@ class TestTransactionalPushLog(ClickhouseTestMixin, APIBaseTest):
 
         assert [entry.run_id for entry in entries] == [run_id]
         assert hosts and set(hosts) == {None}
+
+    def test_a_send_that_just_finished_without_an_outcome_is_still_sending(self, _flag):
+        run_id = self._run(0, "alice", "succeeded")
+        log = f"/api/projects/{self.team.id}/transactional_push_log/"
+
+        listed = self.client.get(log).json()["results"]
+        not_sent = self.client.get(log, {"status": "not_sent"}).json()["results"]
+        sending = self.client.get(log, {"status": "sending"}).json()["results"]
+
+        assert [(row["run_id"], row["status"]) for row in listed] == [(run_id, "sending")]
+        assert not_sent == []
+        assert [row["run_id"] for row in sending] == [run_id]

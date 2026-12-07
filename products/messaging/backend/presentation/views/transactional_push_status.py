@@ -51,7 +51,8 @@ class PushStatusSerializer(serializers.Serializer):
     )
     created_at = serializers.DateTimeField(help_text="When PostHog accepted the send.")
     reason = serializers.ChoiceField(
-        choices=PushStatusReason.choices,
+        # A send key can't read people, so the reason never says whether a person exists.
+        choices=[choice for choice in PushStatusReason.choices if choice[0] != PushStatusReason.NO_PERSON],
         allow_null=True,
         help_text="Why a push notification was not sent or failed. A not sent push has `no_device` when no device "
         "registered by its verified owner for the template's channels belongs to the `distinct_id`, including when no "

@@ -445,7 +445,6 @@ export const PushSendStatusEnumApi = {
 } as const
 
 /**
- * * `no_person` - No person
  * * `no_device` - No device
  * * `integration_error` - Integration error
  * * `provider_error` - Provider error
@@ -456,7 +455,6 @@ export const PushSendStatusEnumApi = {
 export type PushStatusReasonEnumApi = (typeof PushStatusReasonEnumApi)[keyof typeof PushStatusReasonEnumApi]
 
 export const PushStatusReasonEnumApi = {
-    NoPerson: 'no_person',
     NoDevice: 'no_device',
     IntegrationError: 'integration_error',
     ProviderError: 'provider_error',
@@ -479,7 +477,6 @@ export interface PushStatusApi {
     created_at: string
     /** Why a push notification was not sent or failed. A not sent push has `no_device` when no device registered by its verified owner for the template's channels belongs to the `distinct_id`, including when no person has it, or every device token expired, or `unknown`. A failed push has `integration_error` when the Firebase or APNs integration is missing or needs reconnecting, `provider_error` when Apple or Google refused it, `canceled`, or `error`. Null while it is sending and once it was sent.
      *
-     * * `no_person` - No person
      * * `no_device` - No device
      * * `integration_error` - Integration error
      * * `provider_error` - Provider error

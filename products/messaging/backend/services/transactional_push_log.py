@@ -355,6 +355,7 @@ def list_transactional_pushes(
         "accepted_line": _ACCEPTED_LINE,
         "limit": limit + 1,
         "offset": offset,
+        "settled_before": _ch_time(datetime.now(UTC) - _OUTCOME_LAG),
     }
     search_condition = ""
     asset_condition = ""
@@ -377,9 +378,17 @@ def list_transactional_pushes(
         f"""
         SELECT invocation_id, queued_at, send_status, run_error, run_distinct_id, run_person_id, run_workflow_id
         FROM (
-            SELECT *, {_SEND_STATUS.format(search=asset_condition)} AS send_status
-            FROM ({_RUNS.format(search=search_condition)})
-            WHERE run_is_deleted = 0
+            SELECT *,
+                if(
+                    recorded_status = 'not_sent' AND run_finished_at > toDateTime64(%(settled_before)s, 6),
+                    'sending',
+                    recorded_status
+                ) AS send_status
+            FROM (
+                SELECT *, {_SEND_STATUS.format(search=asset_condition)} AS recorded_status
+                FROM ({_RUNS.format(search=search_condition)})
+                WHERE run_is_deleted = 0
+            )
         )
         {status_condition}
         ORDER BY queued_at DESC, invocation_id DESC
