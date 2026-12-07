@@ -109,13 +109,17 @@ def _panel_products(panel: dict[str, Any]) -> set[tuple[str, int | None]]:
     resource = resource_for_panel_type(panel.get("type"))
     if resource:
         products.add((resource, panel_project))
+    # Only where the chart reads a project: `config.project`, or a target's own `project`.
+    targets = config.get("targets") if isinstance(config, dict) else None
+    target_ids = {id(target) for target in targets if isinstance(target, dict)} if isinstance(targets, list) else set()
     stack: list[tuple[Any, int | None]] = [(panel, panel_project)]
     while stack:
         node, project = stack.pop()
         if isinstance(node, list):
             stack.extend((item, project) for item in node)
         elif isinstance(node, dict):
-            project = _project(node.get("project")) or project
+            if id(node) in target_ids:
+                project = _project(node.get("project")) or panel_project
             for resource in (resource_for_query_kind(node.get("kind")), _resource_for_language(node.get("language"))):
                 if resource:
                     products.add((resource, project))
