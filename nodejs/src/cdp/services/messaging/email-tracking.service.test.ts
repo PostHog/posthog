@@ -2843,9 +2843,10 @@ describe('EmailTrackingService', () => {
                 )
             ).rows[0].state
 
-        const noticesCounted = async (outcome?: string): Promise<number> =>
+        const noticesCounted = async (outcome?: string, eventType?: string): Promise<number> =>
             (await register.getSingleMetric('cdp_email_delivery_reconcile_total')!.get()).values
                 .filter(({ labels }) => outcome === undefined || labels.outcome === outcome)
+                .filter(({ labels }) => eventType === undefined || labels.event_type === eventType)
                 .reduce((sum, { value }) => sum + value, 0)
 
         const DETAILS: Record<string, Record<string, unknown>> = {
@@ -2877,6 +2878,7 @@ describe('EmailTrackingService', () => {
             timestamp?: string
             sesMessageId?: string
             code?: 'signed' | 'unsigned'
+            isTest?: boolean
         }
 
         const record = (
@@ -2887,6 +2889,7 @@ describe('EmailTrackingService', () => {
                 timestamp = new Date().toISOString(),
                 sesMessageId = 'ses-message-1',
                 code = 'signed',
+                isTest = false,
             }: Notification
         ): Promise<unknown> => {
             const invocation = { functionId: new UUIDT().toString(), id: new UUIDT().toString(), teamId: team.id }
@@ -2903,7 +2906,7 @@ describe('EmailTrackingService', () => {
                         destination: ['user@example.com'],
                         headers:
                             code === 'signed'
-                                ? [{ name: TRACKING_CODE_HEADER_NAME, value: signer.generate(invocation) }]
+                                ? [{ name: TRACKING_CODE_HEADER_NAME, value: signer.generate(invocation, isTest) }]
                                 : [],
                         tags: code === 'signed' ? tags : { ...tags, ph_id: [signer.generateShort(invocation)] },
                     },
@@ -2922,15 +2925,23 @@ describe('EmailTrackingService', () => {
             ph_tok: [attemptToken],
         })
 
-        it.each(['Send', 'Delivery', 'Bounce'])('marks the attempt a trusted %s names as sent', async (eventType) => {
+        it.each([
+            ['Send', false],
+            ['Delivery', false],
+            ['Bounce', false],
+            ['Send', true],
+        ])('marks the attempt a trusted %s names as sent, test send %s', async (eventType, isTest) => {
             const { messageId, attemptToken } = await unknownDelivery()
+            const reconciled = await noticesCounted('reconciled', eventType)
 
             await record(trackingWith(deliveryOn(SCHEMA)).tracking, {
                 eventType,
                 tags: tagged({ messageId, attemptToken }),
+                isTest,
             })
 
             expect(await stateOf(messageId)).toBe('sent')
+            expect(await noticesCounted('reconciled', eventType)).toBe(reconciled + 1)
         })
 
         it.each<[string, (ids: Ids) => Notification, string]>([
@@ -2985,7 +2996,7 @@ describe('EmailTrackingService', () => {
                 TOPIC,
             ],
             ['a Send when no SNS topic is trusted', (ids) => ({ eventType: 'Send', tags: tagged(ids) }), ''],
-        ])('leaves the delivery alone and the database unasked for %s', async (_, notification, topics) => {
+        ])('leaves the delivery unknown and reconciles nothing for %s', async (_, notification, topics) => {
             const ids = await unknownDelivery()
             const counted = await noticesCounted()
 
@@ -2997,7 +3008,7 @@ describe('EmailTrackingService', () => {
 
         it('still records a hard bounce when the delivery database fails', async () => {
             const { tracking, suppression } = trackingWith(deliveryOn(`missing_${SCHEMA}`))
-            const failures = await noticesCounted('error')
+            const failures = await noticesCounted('error', 'Bounce')
 
             const recording = await record(tracking, {
                 eventType: 'Bounce',
@@ -3005,7 +3016,7 @@ describe('EmailTrackingService', () => {
             })
 
             expect(recording).toMatchObject({ outcome: 'recorded' })
-            expect(await noticesCounted('error')).toBe(failures + 1)
+            expect(await noticesCounted('error', 'Bounce')).toBe(failures + 1)
             expect(await suppression.isSuppressed(team.id, 'user@example.com')).toBe(true)
         })
     })
