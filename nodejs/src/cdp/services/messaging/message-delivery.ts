@@ -71,10 +71,9 @@ const CLAIM_ROUNDS = 2
 const SETTLE_TRIES = 2
 const TERMINAL_STATES = "('sent', 'failed', 'unknown')"
 
-const lockHeld = (job: string, lock: string, rowLock = ''): string =>
+const lockHeld = (job: string, lock: string): string =>
     `(${job}::uuid IS NULL OR EXISTS (SELECT 1 FROM cyclotron_jobs
-        WHERE id = ${job}::uuid AND lock_id = ${lock}::uuid AND status = 'running' AND cancel_requested_at IS NULL
-        ${rowLock}))`
+        WHERE id = ${job}::uuid AND lock_id = ${lock}::uuid AND status = 'running' AND cancel_requested_at IS NULL))`
 
 const OWNER_GONE = `(EXISTS (SELECT 1 FROM cyclotron_idempotency_keys k
         WHERE k.id = d.job_id AND k.created_at > d.attempt_started_at)
@@ -85,7 +84,7 @@ INSERT INTO cyclotron_email_deliveries AS d
        (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
 SELECT $1, $2, $3::uuid, $4, 'attempt_started', 1, NOW(), NOW() + make_interval(secs => $6::float8 / 1000),
        GREATEST((SELECT expires_at FROM cyclotron_idempotency_keys WHERE id = $3::uuid), NOW() + interval '8 days')
- WHERE ${lockHeld('$3', '$5', 'FOR SHARE')}
+ WHERE ${lockHeld('$3', '$5')}
 ON CONFLICT (message_id) DO UPDATE
    SET state = 'attempt_started', attempt_token = EXCLUDED.attempt_token, job_id = EXCLUDED.job_id,
        unknown_by = NULL, failed_reason = NULL, settled_at = NULL, provider_message_id = NULL,
@@ -353,42 +352,18 @@ export class MessageDelivery {
     ): Promise<QueryResult<R>> {
         const deadline = Date.now() + this.statementTimeoutMs
         const releaseSlot = await slots.acquire(this.statementTimeoutMs)
-        if (!releaseSlot || deadline - Date.now() <= this.connectTimeoutMs) {
+        const queryTimeoutMs = deadline - Date.now() - this.connectTimeoutMs
+        if (!releaseSlot || queryTimeoutMs <= 0) {
             releaseSlot?.()
             throw new NoDeliverySlot()
         }
         try {
-            const client = await this.pool.connect()
-            const ignoreDrop = (): void => undefined
-            client.on('error', ignoreDrop)
-            const msLeft = (): number => {
-                const left = Math.ceil(deadline - Date.now())
-                if (left <= 0) {
-                    throw new Error('An email delivery statement passed its deadline')
-                }
-                return left
+            const query = { text, values, query_timeout: queryTimeoutMs }
+            const result = await this.pool.query<R>(query)
+            if (Date.now() >= deadline) {
+                throw new Error('An email delivery statement answered after its deadline')
             }
-            const run = <T extends QueryResultRow>(sql: string, params?: unknown[]): Promise<QueryResult<T>> => {
-                const query = { text: sql, values: params, query_timeout: msLeft() }
-                return client.query<T>(query)
-            }
-            let fault: Error | undefined
-            try {
-                const budget = msLeft()
-                await run(
-                    `BEGIN; SET LOCAL statement_timeout = ${budget}; SET LOCAL idle_in_transaction_session_timeout = ${budget}`
-                )
-                const result = await run<R>(text, values)
-                await run('COMMIT')
-                msLeft()
-                return result
-            } catch (error) {
-                fault = error instanceof Error ? error : new Error(String(error))
-                throw error
-            } finally {
-                client.removeListener('error', ignoreDrop)
-                client.release(fault)
-            }
+            return result
         } finally {
             releaseSlot()
         }

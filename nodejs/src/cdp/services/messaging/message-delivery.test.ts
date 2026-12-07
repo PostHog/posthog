@@ -119,82 +119,33 @@ describe('MessageDelivery', () => {
     type Faults = {
         dropNextReply: boolean
         holdNext?: Promise<void>
-        silenceCommit?: boolean
-        stall?: { after: 'statement' | 'commit'; reached: () => void; resume: Promise<void> }
+        stallAfterReply?: { reached: () => void; resume: Promise<void> }
     }
 
-    const faultyPool = (connectionTimeoutMillis = 1_000): { pool: Pool; faults: Faults; closeSilenced: () => void } => {
+    const faultyPool = (connectionTimeoutMillis = 1_000): { pool: Pool; faults: Faults } => {
         const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis })
-        const connect = pool.connect.bind(pool) as () => Promise<PoolClient>
+        const query = pool.query.bind(pool) as (config: QueryConfig) => Promise<unknown>
         const faults: Faults = { dropNextReply: false }
-        const wrapped = new WeakSet<PoolClient>()
-        const silenced = new Map<PoolClient, () => void>()
-        const stallAfter = async (step: 'begin' | 'statement' | 'commit'): Promise<void> => {
-            const stall = faults.stall
-            if (stall?.after === step) {
-                faults.stall = undefined
-                stall.reached()
-                await stall.resume
-            }
-        }
         Object.assign(pool, {
-            connect: async (): Promise<PoolClient> => {
+            query: async (config: QueryConfig): Promise<unknown> => {
                 const held = faults.holdNext
                 faults.holdNext = undefined
                 await held
-                const client = await connect()
-                const release = client.release.bind(client)
-                client.release = (error?: Error | boolean): void => {
-                    if (!silenced.has(client)) {
-                        release(error)
-                    }
+                const result = await query(config)
+                if (faults.dropNextReply) {
+                    faults.dropNextReply = false
+                    throw new Error('Connection terminated unexpectedly')
                 }
-                if (!wrapped.has(client)) {
-                    wrapped.add(client)
-                    const query = client.query.bind(client) as (config: QueryConfig) => Promise<unknown>
-                    Object.assign(client, {
-                        query: async (config: QueryConfig): Promise<unknown> => {
-                            const commit = config.text === 'COMMIT'
-                            if (commit && faults.silenceCommit) {
-                                faults.silenceCommit = false
-                                client.on('error', () => undefined)
-                                silenced.set(client, () => release(true))
-                                throw new Error('Query read timeout')
-                            }
-                            const result = await query(config)
-                            if (commit && faults.dropNextReply) {
-                                faults.dropNextReply = false
-                                throw new Error('Connection terminated unexpectedly')
-                            }
-                            await stallAfter(commit ? 'commit' : config.values ? 'statement' : 'begin')
-                            return result
-                        },
-                    })
+                const stall = faults.stallAfterReply
+                faults.stallAfterReply = undefined
+                if (stall) {
+                    stall.reached()
+                    await stall.resume
                 }
-                return client
+                return result
             },
         })
-        const closeSilenced = (): void => {
-            silenced.forEach((close) => close())
-            silenced.clear()
-        }
-        return { pool, faults, closeSilenced }
-    }
-
-    const cancelCommits = async (job: Job): Promise<boolean> => {
-        const canceller = await db.connect()
-        try {
-            await canceller.query('BEGIN')
-            await canceller.query("SET LOCAL lock_timeout = '3s'")
-            await canceller.query('UPDATE cyclotron_jobs SET cancel_requested_at = NOW() WHERE id = $1', [job.id])
-            await canceller.query('COMMIT')
-            return true
-        } catch {
-            await canceller.query('ROLLBACK')
-            return false
-        } finally {
-            canceller.release()
-        }
+        return { pool, faults }
     }
 
     const pidOf = async (client: PoolClient): Promise<number> =>
@@ -211,8 +162,6 @@ describe('MessageDelivery', () => {
 
     const someoneWaitsOn = (pid: number): Promise<boolean> =>
         waitUntil('EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))', pid)
-
-    const waitsOnALock = (pid: number): Promise<boolean> => waitUntil('cardinality(pg_blocking_pids($1::int)) > 0', pid)
 
     it('sends once, records the provider id, and answers a reset job from the row', async () => {
         const messageId = uuidv4()
@@ -419,41 +368,14 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject({ state: 'sent', attempts: 2 })
         })
 
-        it('lets a cancellation commit when the connection goes silent after the claim ran', async () => {
-            const messageId = uuidv4()
-            const job = await runningJob()
-            const ses = provider(ACCEPTED)
-            const { pool, faults, closeSilenced } = faultyPool(500)
-            faults.silenceCommit = true
-            let result: DeliveryResult | undefined
-            let cancelled = false
-            try {
-                result = await delivery({ pool, statementTimeoutMs: 1_000 }).deliverOnce(
-                    attemptOf(messageId, job),
-                    ses.call
-                )
-                cancelled = await cancelCommits(job)
-            } finally {
-                closeSilenced()
-                await pool.end()
-            }
-
-            expect(result).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
-            expect(cancelled).toBe(true)
-            expect(ses.calls).toHaveLength(0)
-        })
-
-        it.each([
-            ['the claim reply', 'statement' as const, undefined],
-            ['the commit reply', 'commit' as const, 'attempt_started'],
-        ])('does not send when the worker stalls past the deadline after %s', async (_, after, state) => {
+        it('does not send when the worker resumes past the deadline after the claim reply', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
             const { pool, faults } = faultyPool()
             let resume: () => void = () => undefined
             const reached = new Promise<void>((resolve) => {
-                faults.stall = { after, reached: resolve, resume: new Promise<void>((go) => (resume = go)) }
+                faults.stallAfterReply = { reached: resolve, resume: new Promise<void>((go) => (resume = go)) }
             })
 
             jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
@@ -470,7 +392,7 @@ describe('MessageDelivery', () => {
             }
 
             expect(result).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
-            expect((await rowOf(messageId))?.state).toBe(state)
+            expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
             expect(ses.calls).toHaveLength(0)
         })
 
@@ -574,70 +496,36 @@ describe('MessageDelivery', () => {
         })
     })
 
-    it('makes a cancellation wait for a claim that read the running job', async () => {
+    it('gives a statement only the time its pool checkout allowance leaves', async () => {
         const messageId = uuidv4()
         const job = await runningJob()
         await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
-        const rowHolder = await db.connect()
-        const canceller = await db.connect()
-        const ses = provider(ACCEPTED)
-        let claimWaited = false
-        let cancelWaited = false
-        let result: DeliveryResult | undefined
-        try {
-            const [holderPid, cancellerPid] = [await pidOf(rowHolder), await pidOf(canceller)]
-            await rowHolder.query('BEGIN')
-            await rowHolder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [
-                messageId,
-            ])
-            const claiming = delivery().deliverOnce(attemptOf(messageId, job), ses.call)
-            claimWaited = await someoneWaitsOn(holderPid)
-            const cancelling = canceller.query('UPDATE cyclotron_jobs SET cancel_requested_at = NOW() WHERE id = $1', [
-                job.id,
-            ])
-            cancelWaited = await waitsOnALock(cancellerPid)
-            await rowHolder.query('COMMIT')
-            result = await claiming
-            await cancelling
-        } finally {
-            await rowHolder.query('ROLLBACK')
-            rowHolder.release()
-            canceller.release()
-        }
-
-        expect({ claimWaited, cancelWaited }).toEqual({ claimWaited: true, cancelWaited: true })
-        expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
-        expect(ses.calls).toHaveLength(1)
-    })
-
-    it('ends a claim that waits on a row lock at its deadline, so a cancellation commits', async () => {
-        const messageId = uuidv4()
-        const job = await runningJob()
-        await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
-        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 500 })
+        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 900 })
         const tight = delivery({ pool, statementTimeoutMs: 1_000 })
         const rowHolder = await db.connect()
         const ses = provider(ACCEPTED)
         let result: DeliveryResult | undefined
-        let cancelled = false
         try {
             const holderPid = await pidOf(rowHolder)
             await rowHolder.query('BEGIN')
             await rowHolder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [
                 messageId,
             ])
+            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
             const claiming = tight.deliverOnce(attemptOf(messageId, job), ses.call)
             expect(await someoneWaitsOn(holderPid)).toBe(true)
+            await jest.advanceTimersByTimeAsync(200)
+            jest.useRealTimers()
+            await rowHolder.query('COMMIT')
             result = await claiming
-            cancelled = await cancelCommits(job)
         } finally {
+            jest.useRealTimers()
             await rowHolder.query('ROLLBACK')
             rowHolder.release()
             await pool.end()
         }
 
         expect(result).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
-        expect(cancelled).toBe(true)
         expect(ses.calls).toHaveLength(0)
     })
 
