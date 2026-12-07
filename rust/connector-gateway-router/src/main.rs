@@ -93,8 +93,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         worker_service = %config.worker_service_name,
         worker_port = config.worker_port,
         probe = ?config.health_probe_mode,
+        team_concurrency_cap = config.team_concurrency_cap,
+        router_replicas = config.router_replicas,
+        team_cap_overrides = config.team_concurrency_overrides.0.len(),
+        checks_callers = security.checks_callers,
         "starting connector-gateway-router"
     );
+    if !security.checks_callers {
+        tracing::warn!("insecure development mode: the router admits every call without a token");
+    }
 
     let mut manager = Manager::builder("connector-gateway-router")
         .with_global_shutdown_timeout(config.global_shutdown_timeout())

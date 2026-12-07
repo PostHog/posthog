@@ -23,6 +23,7 @@ futures = { workspace = true }
 # Only to read the reason of an HTTP/2 error under a tonic transport error.
 h2 = "0.4"
 http = { workspace = true }
+jsonwebtoken = "8.3"
 kube = { version = "0.98", features = ["client", "runtime"] }
 lifecycle = { path = "../common/lifecycle" }
 metrics = { workspace = true }
@@ -34,6 +35,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # Direct dependency only to install a process-wide rustls CryptoProvider at
 # startup: kube's HTTPS client uses rustls 0.23, which cannot pick one itself.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true }
 # The TLS acceptor of the Flight listener, so a handshake has a timeout.
 tokio-stream = { version = "0.1", features = ["net"] }
@@ -55,7 +58,6 @@ tonic-build = { workspace = true }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
-serde_json = { workspace = true }
 
 # The generated Flight code uses prost-types for `google.protobuf.Timestamp`.
 [package.metadata.cargo-shear]

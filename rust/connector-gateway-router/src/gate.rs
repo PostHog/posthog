@@ -17,6 +17,7 @@ use tonic::Status;
 use tracing::warn;
 
 use crate::auth::{bearer_token, body_sha256, AuthFailure, RequestClaims, TokenVerifier};
+use crate::contract::LIST_ACTIONS_SCOPE;
 use crate::headers::{ACTION, AUTHORIZATION, REQUEST_ID};
 use crate::limits::TeamLimits;
 use crate::metrics::{AUTH_FAILURES_TOTAL, CAP_REJECTIONS_TOTAL};
@@ -50,9 +51,14 @@ pub struct CallContext<'a> {
 
 /// Held for the whole call. Whatever the gate puts in it is dropped when the
 /// call ends, for example a permit of a per-team limit.
+///
+/// It also carries the action the gate verified, if any. Only a verified
+/// action can make a call idempotent, so a gate that checks nothing makes
+/// every call non-idempotent.
 #[derive(Default)]
 pub struct Admission {
     _held: Option<Box<dyn Any + Send + Sync>>,
+    verified_action: Option<String>,
 }
 
 impl Admission {
@@ -65,7 +71,19 @@ impl Admission {
     pub fn holding(value: impl Any + Send + Sync) -> Self {
         Self {
             _held: Some(Box::new(value)),
+            verified_action: None,
         }
+    }
+
+    /// The same admission, for a call whose action the gate verified.
+    pub fn for_verified_action(mut self, action: String) -> Self {
+        self.verified_action = Some(action);
+        self
+    }
+
+    /// The action the gate verified, for example from a signed token.
+    pub fn verified_action(&self) -> Option<&str> {
+        self.verified_action.as_deref()
     }
 }
 
@@ -108,7 +126,11 @@ impl TokenGate {
         let token = bearer_token(header(AUTHORIZATION))?;
         let claims = self.verifier.verify(token)?;
         if call.method == FlightMethod::ListActions {
-            // `ListActions` has no action, request id or body to pin.
+            // `ListActions` has no request id or body to pin, so it needs a
+            // token minted for listing, not one minted for an action.
+            if claims.action != LIST_ACTIONS_SCOPE {
+                return Err(AuthFailure::ActionMismatch);
+            }
             return Ok(claims);
         }
         // The router routes on the header and the worker runs the action type,
@@ -150,6 +172,6 @@ impl CallGate for TokenGate {
                 .insert(ATTEMPT_HEADER, MetadataValue::from_static("bounced"));
             return Err(status);
         };
-        Ok(Admission::holding(permit))
+        Ok(Admission::holding(permit).for_verified_action(claims.action))
     }
 }

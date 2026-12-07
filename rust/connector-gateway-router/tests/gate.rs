@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use connector_gateway_router::auth::{body_sha256, unix_now, SigningKeys, TokenVerifier};
+use connector_gateway_router::contract::LIST_ACTIONS_SCOPE;
 use connector_gateway_router::gate::{CallGate, TokenGate};
 use connector_gateway_router::limits::{TeamCapOverrides, TeamLimits};
 use connector_gateway_router::proto::{Action, Empty};
@@ -195,20 +196,34 @@ async fn test_refused_tokens_never_reach_a_worker() {
 }
 
 #[tokio::test]
-async fn test_list_actions_needs_a_valid_token() {
+async fn test_list_actions_needs_a_token_minted_for_listing() {
     let a = FakeWorker::start("a").await;
     let router = harness(&[&a], no_caps()).await;
     let mut client = router.client.clone();
+    let list = |token: Option<String>| {
+        let mut request = Request::new(Empty {});
+        if let Some(token) = token {
+            request
+                .metadata_mut()
+                .insert("authorization", format!("Bearer {token}").parse().unwrap());
+        }
+        request
+    };
 
-    let status = client.list_actions(Empty {}).await.err().unwrap();
-    assert_eq!(status.code(), Code::Unauthenticated);
+    // No token, and a token minted for an action.
+    for token in [None, Some(sign(&claims(7), KEY))] {
+        let status = client.list_actions(list(token)).await.err().unwrap();
+        assert_eq!(status.code(), Code::Unauthenticated);
+    }
+    assert_eq!(a.call_count(), 0);
 
-    let mut request = Request::new(Empty {});
-    request.metadata_mut().insert(
-        "authorization",
-        format!("Bearer {}", sign(&claims(7), KEY)).parse().unwrap(),
-    );
-    let mut actions = client.list_actions(request).await.unwrap().into_inner();
+    let mut listing = claims(7);
+    listing["action"] = json!(LIST_ACTIONS_SCOPE);
+    let mut actions = client
+        .list_actions(list(Some(sign(&listing, KEY))))
+        .await
+        .unwrap()
+        .into_inner();
     assert_eq!(actions.message().await.unwrap().unwrap().description, "a");
 }
 
@@ -303,28 +318,79 @@ async fn test_team_over_cap_is_resource_exhausted_until_a_call_ends() {
 }
 
 #[tokio::test]
-async fn test_cap_permit_is_released_when_the_caller_stops_reading() {
+async fn test_cap_permit_is_held_until_the_worker_finishes_after_the_caller_leaves() {
     let a = FakeWorker::start("a").await;
     let limits = Arc::new(TeamLimits::new(1, &TeamCapOverrides::default(), 1));
     let router = harness(&[&a], Arc::clone(&limits)).await;
-    a.set(Behavior::FirstThenHang);
+    a.set(Behavior::FirstThenHold);
 
     let mut client = router.client.clone();
     let mut stream = client.do_action(signed(7)).await.unwrap().into_inner();
     stream.message().await.unwrap().unwrap();
+    drop(stream);
+
+    // The worker may still run the call, so the team keeps its slot.
+    tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(limits.in_flight(7), 1);
     assert_eq!(
         router.call(signed(7)).await.unwrap_err().code(),
         Code::ResourceExhausted
     );
 
-    drop(stream);
+    a.release(1);
     assert!(
         eventually(ONE_SECOND, || limits.in_flight(7) == 0).await,
-        "dropping the response stream frees the team's slot"
+        "the slot is free once the worker's stream ends"
     );
     a.set(Behavior::Echo);
     assert!(router.call(signed(7)).await.is_ok());
+}
+
+#[tokio::test]
+async fn test_cap_permit_is_held_when_the_caller_leaves_before_the_first_result() {
+    let a = FakeWorker::start("a").await;
+    let limits = Arc::new(TeamLimits::new(1, &TeamCapOverrides::default(), 1));
+    let router = harness(&[&a], Arc::clone(&limits)).await;
+    a.set(Behavior::Hold);
+
+    let mut client = router.client.clone();
+    let pending = tokio::spawn(async move { client.do_action(signed(7)).await.map(|_| ()) });
+    assert!(eventually(ONE_SECOND, || a.call_count() == 1).await);
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(limits.in_flight(7), 1, "the worker still holds the call");
+
+    a.release(1);
+    assert!(eventually(ONE_SECOND, || limits.in_flight(7) == 0).await);
+}
+
+#[tokio::test]
+async fn test_cap_permit_is_held_until_the_caller_reads_every_result() {
+    let a = FakeWorker::start("a").await;
+    let limits = Arc::new(TeamLimits::new(1, &TeamCapOverrides::default(), 1));
+    let router = harness(&[&a], Arc::clone(&limits)).await;
+    // More than the HTTP/2 window, so results stay queued in the router
+    // until the caller reads them.
+    a.set(Behavior::Big {
+        count: 64,
+        size: 64 * 1024,
+    });
+
+    let mut client = router.client.clone();
+    let mut stream = client.do_action(signed(7)).await.unwrap().into_inner();
+    // The worker has finished, but the caller has not read its results.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(limits.in_flight(7), 1);
+
+    let mut items = 0;
+    while stream.message().await.unwrap().is_some() {
+        items += 1;
+    }
+    assert_eq!(items, 64);
+    drop(stream);
+    assert!(eventually(ONE_SECOND, || limits.in_flight(7) == 0).await);
 }
 
 #[tokio::test]

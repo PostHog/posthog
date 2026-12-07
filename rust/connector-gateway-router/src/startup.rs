@@ -8,13 +8,17 @@ use std::sync::Arc;
 use tokio_rustls::rustls::ServerConfig;
 use tonic::transport::{Certificate, ClientTlsConfig};
 
+use crate::auth::TokenVerifier;
 use crate::config::Config;
-use crate::gate::{CallGate, OpenGate};
+use crate::gate::{CallGate, OpenGate, TokenGate};
 use crate::pool::tls_uri;
 
 /// The caller checks and the TLS settings the router serves with.
 pub struct Security {
     pub gate: Arc<dyn CallGate>,
+    /// Whether `gate` verifies the token of every call. `false` only in
+    /// insecure development mode without token keys.
+    pub checks_callers: bool,
     /// `None` serves plaintext; only allowed in insecure development mode.
     pub server_tls: Option<Arc<ServerConfig>>,
     /// `None` dials workers in plaintext; only allowed in insecure development mode.
@@ -24,8 +28,10 @@ pub struct Security {
 impl Security {
     pub fn from_config(config: &Config) -> Result<Self, String> {
         let insecure_dev = config.connector_gateway_insecure_dev.0;
+        let (gate, checks_callers) = call_gate(config, insecure_dev)?;
         Ok(Self {
-            gate: call_gate(insecure_dev)?,
+            gate,
+            checks_callers,
             server_tls: server_tls(config, insecure_dev)?,
             worker_tls: worker_tls(config, insecure_dev)?,
         })
@@ -34,14 +40,20 @@ impl Security {
 
 const INSECURE_HINT: &str = "set CONNECTOR_GATEWAY_INSECURE_DEV=1 only for local development";
 
-/// The gate that checks every call. The router has no gate that verifies
-/// callers yet, so it starts only in insecure development mode.
-fn call_gate(insecure_dev: bool) -> Result<Arc<dyn CallGate>, String> {
+/// The gate that checks every call: the token check and the per-team cap.
+/// Without token keys the router starts only in insecure development mode,
+/// with a gate that admits every call.
+fn call_gate(config: &Config, insecure_dev: bool) -> Result<(Arc<dyn CallGate>, bool), String> {
+    let keys = &config.connector_gateway_jwt_secrets;
+    if !keys.is_empty() {
+        let gate = TokenGate::new(TokenVerifier::new(keys), Arc::new(config.team_limits()));
+        return Ok((Arc::new(gate), true));
+    }
     if insecure_dev {
-        return Ok(Arc::new(OpenGate));
+        return Ok((Arc::new(OpenGate), false));
     }
     Err(format!(
-        "no call gate that verifies callers is configured; {INSECURE_HINT}"
+        "CONNECTOR_GATEWAY_JWT_SECRETS is required to verify callers; {INSECURE_HINT}"
     ))
 }
 
@@ -122,8 +134,11 @@ mod tests {
     fn test_refuses_to_start_without_insecure_dev() {
         // (environment, part of the error)
         let cases: [(&[(&str, &str)], &str); 6] = [
-            (&[], "no call gate"),
-            (&[("CONNECTOR_GATEWAY_INSECURE_DEV", "0")], "no call gate"),
+            (&[], "CONNECTOR_GATEWAY_JWT_SECRETS is required"),
+            (
+                &[("CONNECTOR_GATEWAY_INSECURE_DEV", "0")],
+                "CONNECTOR_GATEWAY_JWT_SECRETS is required",
+            ),
             (
                 &[
                     ("CONNECTOR_GATEWAY_INSECURE_DEV", "1"),
@@ -219,7 +234,7 @@ mod tests {
         assert!(security.server_tls.is_some());
         assert!(security.worker_tls.is_some());
 
-        // TLS alone does not start the router: no gate checks callers yet.
+        // TLS alone does not start the router: it also needs token keys.
         let config = Config {
             connector_gateway_insecure_dev: crate::config::Flag(false),
             ..config
@@ -227,7 +242,16 @@ mod tests {
         assert!(Security::from_config(&config)
             .err()
             .unwrap()
-            .contains("no call gate"));
+            .contains("CONNECTOR_GATEWAY_JWT_SECRETS is required"));
+
+        // With token keys and TLS, the router starts with the token gate.
+        let config = Config {
+            connector_gateway_jwt_secrets: "key".parse().unwrap(),
+            ..config
+        };
+        let security = Security::from_config(&config).unwrap();
+        assert!(security.checks_callers);
+        assert!(security.server_tls.is_some());
     }
 
     #[test]
@@ -238,6 +262,17 @@ mod tests {
                     .unwrap();
             assert!(security.server_tls.is_none(), "{value}");
             assert!(security.worker_tls.is_none(), "{value}");
+            assert!(!security.checks_callers, "{value}");
         }
+    }
+
+    #[test]
+    fn test_token_keys_select_the_token_gate_also_in_insecure_dev() {
+        let security = Security::from_config(&config(&[
+            ("CONNECTOR_GATEWAY_INSECURE_DEV", "1"),
+            ("CONNECTOR_GATEWAY_JWT_SECRETS", "key"),
+        ]))
+        .unwrap();
+        assert!(security.checks_callers);
     }
 }
