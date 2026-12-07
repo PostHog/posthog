@@ -81,14 +81,29 @@ for port in 80 443; do
     fi
 done
 
-# send log of this install for continued support!
-curl -o /dev/null -L --header "Content-Type: application/json" -d "{
-    \"api_key\": \"sTMFPsFhdP1Ssg\",
-    \"distinct_id\": \"${DOMAIN}\",
-    \"properties\": {\"domain\": \"${DOMAIN}\"},
-    \"type\": \"capture\",
-    \"event\": \"magic_curl_install_start\"
-}" https://us.i.posthog.com/batch/ &> /dev/null
+# Install and upgrade events tell us which commit hobby installs run. Keep the event names and
+# properties in step with bin/upgrade-hobby and bin/hobby-installer/core/telemetry.go.
+send_event() {
+    curl -o /dev/null -L --header "Content-Type: application/json" -d "{
+        \"api_key\": \"sTMFPsFhdP1Ssg\",
+        \"distinct_id\": \"${DOMAIN}\",
+        \"properties\": {\"domain\": \"${DOMAIN}\", \"installer\": \"deploy-hobby\", \"version\": \"${POSTHOG_APP_TAG}\"${2:-}},
+        \"type\": \"capture\",
+        \"event\": \"$1\"
+    }" https://us.i.posthog.com/batch/ &> /dev/null || true
+}
+
+hex_only() {
+    tr -cd '0-9a-f'
+}
+
+# The app image records the commit it was built from. A tag such as latest can point at a newer
+# image than the checkout, so the image commit is the code that runs.
+image_commit() {
+    sudo docker run --rm --pull never --entrypoint cat "$REGISTRY_URL:$POSTHOG_APP_TAG" /code/commit.txt 2>/dev/null | hex_only
+}
+
+send_event magic_curl_install_start
 
 # update apt cache
 echo "Grabbing latest apt caches"
@@ -400,14 +415,7 @@ if [ -z "$SKIP_HEALTH_CHECK" ]; then
         echo "⌛️ PostHog looks up! (after ${HEALTH_DURATION} seconds)"
         echo ""
         echo "🎉🎉🎉  Done! 🎉🎉🎉"
-        # send log of this install for continued support!
-        curl -o /dev/null -L --header "Content-Type: application/json" -d "{
-            \"api_key\": \"sTMFPsFhdP1Ssg\",
-            \"distinct_id\": \"${DOMAIN}\",
-            \"properties\": {\"domain\": \"${DOMAIN}\"},
-            \"type\": \"capture\",
-            \"event\": \"magic_curl_install_complete\"
-        }" https://us.i.posthog.com/batch/ &> /dev/null
+        send_event magic_curl_install_complete ", \"commit\": \"$(image_commit)\", \"repo_commit\": \"$(git -C posthog rev-parse HEAD 2>/dev/null | hex_only)\""
     else
         HEALTH_EXIT=$?
         echo ""
