@@ -1,5 +1,4 @@
 import {
-  classifyGatewayLimitError,
   getErrorMessage,
   isUpstreamRequestRejected,
 } from "@posthog/agent-contracts";
@@ -118,10 +117,7 @@ export function classifyAgentError(
   if (SUBSCRIPTION_USAGE_LIMIT_PATTERN.test(text)) {
     return "subscription_usage_limit";
   }
-  if (
-    GATEWAY_PAYMENT_REQUIRED_PATTERN.test(text) ||
-    classifyGatewayLimitError(text) === "org_limit"
-  ) {
+  if (GATEWAY_PAYMENT_REQUIRED_PATTERN.test(text)) {
     return "gateway_usage_limit";
   }
   if (isUpstreamRequestRejected(text)) {

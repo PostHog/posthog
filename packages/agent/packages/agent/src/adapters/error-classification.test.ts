@@ -81,7 +81,14 @@ describe("classifyAgentError", () => {
       "unexpected status 402 Payment Required: attribution budget exceeded: example-scope",
       "gateway_usage_limit",
     ],
-    ['{"code":"insufficient_credits","message":"x"}', "gateway_usage_limit"],
+    [
+      'API Error: 402 {"error":{"code":"credit_bucket_exhausted","message":"Example org reached its usage limit"}}',
+      "subscription_usage_limit",
+    ],
+    [
+      "API Error: 402 Rate limit exceeded: example cap",
+      "upstream_rate_limited",
+    ],
     ["API Error: 4020 unrelated", "agent_error"],
     ["API Error: 400 invalid request", "upstream_request_rejected"],
     [
