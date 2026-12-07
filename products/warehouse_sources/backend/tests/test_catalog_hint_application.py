@@ -18,6 +18,7 @@ from products.warehouse_sources.backend.models.credential import DataWarehouseCr
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
 from products.warehouse_sources.backend.types import WarehouseColumnAnnotationDescriptionSource as Source
 
 
@@ -245,3 +246,34 @@ class TestApplyHints(BaseTest):
             ("orders", "status", "applied"),
             ("payroll", "status", "pending"),
         ]
+
+    def test_a_column_name_longer_than_an_annotation_allows_is_dropped(self) -> None:
+        source_name = "aB" * 134  # Snake case turns this 268-character name into a 401-character one.
+        synced_name = NamingConvention.normalize_identifier(source_name)
+        assert len(synced_name) > 400
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="Postgres",
+        )
+        credential = DataWarehouseCredential.objects.create(access_key="k", access_secret="s", team=self.team)
+        table = DataWarehouseTable.objects.create(
+            name="postgres_wide",
+            format="Parquet",
+            team=self.team,
+            credential=credential,
+            url_pattern="https://bucket.s3/data/*",
+            external_data_source=source,
+            columns={synced_name: {"clickhouse": "Nullable(String)"}},
+        )
+        schema = ExternalDataSchema.objects.create(name="wide", team_id=self.team.pk, source=source, table=table)
+        hint = WarehouseCatalogHint.objects.for_team(self.team.pk).create(
+            team=self.team, source=source, table_name="wide", column_name=source_name, description="From code."
+        )
+
+        apply_hints(self.team.pk, schema.id)
+
+        hint.refresh_from_db()
+        assert (hint.status, hint.drop_reason) == ("dropped", "column_not_synced")
