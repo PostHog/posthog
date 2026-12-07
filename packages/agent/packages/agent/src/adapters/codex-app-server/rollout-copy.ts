@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 
@@ -9,6 +9,7 @@ const MAX_HISTORY_DEPTH = 32;
 const THREAD_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
 
 interface CopyContext {
+  signal: AbortSignal;
   sessionsDir?: string;
   bytes: number;
   seen: Set<string>;
@@ -24,6 +25,7 @@ export async function writeRolloutWithoutReasoning(
   signal: AbortSignal,
 ): Promise<void> {
   const context: CopyContext = {
+    signal,
     sessionsDir: sessionsRoot(source),
     bytes: 0,
     seen: new Set(),
@@ -47,10 +49,13 @@ async function* sanitizedRollout(
     throw new Error("Rollout history is too deep to copy");
   }
   context.seen.add(ownerId);
-  const input = createReadStream(
-    file,
-    endByteOffset === undefined ? {} : { end: endByteOffset - 1 },
-  );
+  if (!(await stat(file)).isFile()) {
+    throw new Error("Rollout is not a regular file");
+  }
+  const input = createReadStream(file, {
+    signal: context.signal,
+    ...(endByteOffset === undefined ? {} : { end: endByteOffset - 1 }),
+  });
   let owned = false;
   for await (const line of rolloutRecords(input, context)) {
     if (!line.trim()) continue;

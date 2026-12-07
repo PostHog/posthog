@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -26,7 +27,7 @@ const reasoning = (id: string) =>
     encrypted_content: "opaque",
   });
 
-function writeChain(withAncestor: boolean) {
+function writeChain(ancestor: "file" | "fifo" | "missing") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
   const day = path.join(dir, "sessions", "2026", "01", "01");
   fs.mkdirSync(day, { recursive: true });
@@ -35,12 +36,17 @@ function writeChain(withAncestor: boolean) {
     message("user", "ancestor question") +
     reasoning("rs_ancestor") +
     message("assistant", "ancestor answer");
-  if (withAncestor) {
+  const ancestorPath = path.join(
+    day,
+    `rollout-2026-01-01T00-00-00-${ANCESTOR_ID}.jsonl`,
+  );
+  if (ancestor === "file") {
     fs.writeFileSync(
-      path.join(day, `rollout-2026-01-01T00-00-00-${ANCESTOR_ID}.jsonl`),
+      ancestorPath,
       `${inherited}${message("user", "after the fork point")}`,
     );
   }
+  if (ancestor === "fifo") execFileSync("mkfifo", [ancestorPath]);
   const parent = path.join(
     day,
     `rollout-2026-01-01T00-00-01-${PARENT_ID}.jsonl`,
@@ -66,7 +72,7 @@ function writeChain(withAncestor: boolean) {
 
 describe("writeRolloutWithoutReasoning", () => {
   it("inlines inherited history up to the fork point without reasoning", async () => {
-    const { parent, copy } = writeChain(true);
+    const { parent, copy } = writeChain("file");
 
     await writeRolloutWithoutReasoning(
       parent,
@@ -92,17 +98,23 @@ describe("writeRolloutWithoutReasoning", () => {
     ).toEqual(["ancestor question", "ancestor answer", "parent question"]);
   });
 
-  it("refuses a copy whose inherited rollout is missing", async () => {
-    const { parent, copy } = writeChain(false);
+  it.each([
+    ["missing", "Inherited rollout is missing"],
+    ["fifo", "Rollout is not a regular file"],
+  ] as const)(
+    "refuses an inherited rollout that is %s",
+    async (ancestor, error) => {
+      const { parent, copy } = writeChain(ancestor);
 
-    await expect(
-      writeRolloutWithoutReasoning(
-        parent,
-        copy,
-        PARENT_ID,
-        COPY_ID,
-        new AbortController().signal,
-      ),
-    ).rejects.toThrow("Inherited rollout is missing");
-  });
+      await expect(
+        writeRolloutWithoutReasoning(
+          parent,
+          copy,
+          PARENT_ID,
+          COPY_ID,
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow(error);
+    },
+  );
 });
