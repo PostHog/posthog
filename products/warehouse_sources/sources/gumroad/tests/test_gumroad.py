@@ -221,6 +221,22 @@ class TestGumroadTransport:
 
     @parameterized.expand(
         [
+            ("non_ascii", "gumroad-tokenπ"),
+            ("latin1_but_not_ascii", "gumroad-tokené"),
+            ("carriage_return", "gumroad\r-token"),
+            ("newline", "gumroad-token\n"),
+        ]
+    )
+    def test_validate_credentials_rejects_tokens_that_cannot_be_sent_as_a_header(self, _name, token) -> None:
+        with scripted_network(always(ScriptedResponse(status=200))) as network:
+            is_valid, message = validate_credentials(token)
+
+        assert is_valid is False
+        assert message is not None and "characters a token can't have" in message
+        assert network.requests_log == []
+
+    @parameterized.expand(
+        [
             (200, True),
             (403, False),
             # A 401 means the whole token is bad, and a 500 is transient — neither is a scope
