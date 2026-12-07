@@ -14,6 +14,7 @@ import {
     PersonsResponseSchema,
 } from '~/common/generated/personhog/personhog/types/v1/person_pb'
 import { PersonHogClient } from '~/common/personhog/client'
+import { TRANSPORT_MAX_RETRIES } from '~/common/personhog/grpc-retry'
 import { PersonHogPersonReadRepository } from '~/common/personhog/personhog-person-read-repository'
 import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
 
@@ -563,8 +564,9 @@ describe('PersonsManagerService', () => {
         ] as const)(
             'returns the person by %s when personhog recovers after the transport retries run out',
             async (kind, id) => {
-                // Three refusals use up the first attempt and both transport retries.
-                const flakyRepo = createTestPersonHogPersonReadRepository(TEST_PERSONS, { shedCalls: 3 })
+                const flakyRepo = createTestPersonHogPersonReadRepository(TEST_PERSONS, {
+                    shedCalls: TRANSPORT_MAX_RETRIES + 1,
+                })
                 const flakyManager = new PersonsManagerService(mockTeamManager, flakyRepo, 'http://localhost:8000')
 
                 const lookup = flakyManager.getCyclotronPerson(TEAM_1, id, kind)
