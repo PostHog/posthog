@@ -65,8 +65,14 @@ export function sceneLoaderHelpers(source, registry) {
     })
 }
 
-function dynamicImports(source) {
-    return [...source.matchAll(new RegExp(DYNAMIC_IMPORT, 'g'))].map((match) => match.groups.specifier)
+/** Every `import('…')` specifier in a source. An import this cannot read throws, like an unread scene loader. */
+export function dynamicImports(source, file) {
+    const specifiers = [...source.matchAll(new RegExp(DYNAMIC_IMPORT, 'g'))].map((match) => match.groups.specifier)
+    const importCount = source.match(/import\(/g)?.length ?? 0
+    if (specifiers.length !== importCount) {
+        throw new Error(`stable chunks: read ${specifiers.length} of ${importCount} dynamic imports in ${file}`)
+    }
+    return specifiers
 }
 
 /** A module path relative to the frontend directory, without its extension or a trailing `/index`. */
@@ -118,7 +124,7 @@ export function sceneModules(frontendDir) {
         for (const [scene, specifier] of sceneLoaderHelpers(source, registry)) {
             const helperFile = resolveModuleFile(frontendDir, resolveLoader(registry, specifier))
             const helperSource = fs.readFileSync(path.resolve(frontendDir, helperFile), 'utf8')
-            const imported = dynamicImports(helperSource).map((dynamicSpecifier) =>
+            const imported = dynamicImports(helperSource, helperFile).map((dynamicSpecifier) =>
                 frontendModuleKey(frontendDir, resolveLoader(helperFile, dynamicSpecifier))
             )
             if (imported.length === 0) {

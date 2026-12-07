@@ -4,7 +4,13 @@ import { appScenes } from 'scenes/appScenes'
 import { preloadedScenes, sceneConfigurations } from 'scenes/scenes'
 import { Scene } from 'scenes/sceneTypes'
 
-import { LOGGED_OUT_SCENES, sceneLoaderHelpers, sceneLoaders, sceneModules } from './loggedOutScenes.mjs'
+import {
+    LOGGED_OUT_SCENES,
+    dynamicImports,
+    sceneLoaderHelpers,
+    sceneLoaders,
+    sceneModules,
+} from './loggedOutScenes.mjs'
 
 describe('LOGGED_OUT_SCENES', () => {
     // A logged-out scene missing from the list has no import map entries for its chunks on the stable
@@ -50,9 +56,18 @@ describe('LOGGED_OUT_SCENES', () => {
         expect(sceneLoaderHelpers(source, 'registry.ts')).toEqual([['Home', 'scenes/home/importHome']])
     })
 
-    it('fails on a loader it cannot read', () => {
-        expect(() => sceneLoaders('{ Heatmaps: () => import(`./HeatmapsScene`) }', 'registry.ts')).toThrow(
-            'registry.ts'
-        )
+    it.each([
+        [
+            'a scene loader',
+            'registry.ts',
+            (file: string) => sceneLoaders('{ Heatmaps: () => import(`./HeatmapsScene`) }', file),
+        ],
+        [
+            'a helper import',
+            'importHome.ts',
+            (file: string) => dynamicImports("import('./AiFirstHome')\nimport(`./TodayHome`)", file),
+        ],
+    ])('fails on %s it cannot read', (_name, file, read) => {
+        expect(() => read(file)).toThrow(file)
     })
 })
