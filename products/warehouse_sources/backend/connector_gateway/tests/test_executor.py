@@ -6,13 +6,14 @@ from unittest.mock import patch
 from parameterized import parameterized
 
 from products.warehouse_sources.backend.connector_gateway.executor import LocalExecutor, get_executor
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.config import Config
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 SOURCE_TYPE = ExternalDataSourceType.STRIPE
 TEAM_ID = 7
-CONFIG = object()
+CONFIG = Config()
 SCHEMA = SourceSchema(name="orders", supports_incremental=True, supports_append=False)
 
 
