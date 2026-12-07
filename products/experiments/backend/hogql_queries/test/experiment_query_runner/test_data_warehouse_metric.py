@@ -1,7 +1,9 @@
-from datetime import datetime
+from datetime import UTC, datetime
+from typing import cast
 
 import time_machine
 from posthog.test.base import _create_event, _create_person, flush_persons_and_events, snapshot_clickhouse_queries
+from unittest.mock import patch
 
 from django.test import override_settings
 
@@ -10,10 +12,13 @@ from rest_framework.exceptions import ValidationError
 
 from posthog.schema import (
     ExperimentDataWarehouseNode,
+    ExperimentFunnelMetric,
     ExperimentMeanMetric,
     ExperimentMetricMathType,
     ExperimentQuery,
+    ExperimentQueryResponse,
     ExperimentRatioMetric,
+    PersonsOnEventsMode,
 )
 
 from posthog.hogql_queries.legacy_compatibility.clean_properties import clean_entity_properties
@@ -1025,6 +1030,120 @@ class TestExperimentQueryRunner(ExperimentQueryRunnerBaseTest):
 
     @parameterized.expand(
         [
+            # name, metric_factory, persons_on_events_mode, resolve_precomputed_persons, expected (samples, sum)
+            (
+                "mean_poe_disabled",
+                lambda source: ExperimentMeanMetric(source=source),
+                PersonsOnEventsMode.DISABLED,
+                False,
+                {"control": (4, 35), "test": (5, 120)},
+            ),
+            (
+                "mean_poe_with_overrides",
+                lambda source: ExperimentMeanMetric(source=source),
+                PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
+                False,
+                {"control": (4, 35), "test": (5, 120)},
+            ),
+            (
+                "mean_resolving_precomputed_persons",
+                lambda source: ExperimentMeanMetric(source=source),
+                PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
+                True,
+                {"control": (4, 35), "test": (5, 120)},
+            ),
+            (
+                "funnel_poe_disabled",
+                lambda source: ExperimentFunnelMetric(series=[source]),
+                PersonsOnEventsMode.DISABLED,
+                False,
+                {"control": (4, 2), "test": (5, 3)},
+            ),
+            (
+                "funnel_poe_with_overrides",
+                lambda source: ExperimentFunnelMetric(series=[source]),
+                PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
+                False,
+                {"control": (4, 2), "test": (5, 3)},
+            ),
+        ]
+    )
+    def test_metric_joined_on_person_id_reads_precomputed_exposures(
+        self, _name, metric_factory, mode, resolve_precomputed_persons, expected
+    ):
+        self.team.modifiers = {"personsOnEventsMode": mode}
+        self.team.save()
+        self.enterContext(
+            patch(
+                "products.experiments.backend.hogql_queries.experiment_query_builder.precompute_person_resolution_enabled",
+                return_value=resolve_precomputed_persons,
+            )
+        )
+        table_name = self.create_data_warehouse_table_with_person_usage()
+
+        feature_flag = self.create_feature_flag()
+        experiment = self.create_experiment(
+            feature_flag=feature_flag, start_date=datetime(2023, 1, 1), end_date=datetime(2023, 1, 10)
+        )
+        metric = metric_factory(
+            ExperimentDataWarehouseNode(
+                table_name=table_name,
+                events_join_key="person_id",
+                data_warehouse_join_key="posthog_person_id",
+                timestamp_field="ds",
+                math=ExperimentMetricMathType.SUM,
+                math_property="usage",
+            )
+        )
+        experiment.exposure_criteria = {"filterTestAccounts": False}
+        experiment.metrics = [metric.model_dump(mode="json")]
+        experiment.save()
+
+        def expose(distinct_id: str, variant: str, day: int) -> None:
+            _create_event(
+                team=self.team,
+                event="$feature_flag_called",
+                distinct_id=distinct_id,
+                properties={
+                    "$feature_flag_response": variant,
+                    f"$feature/{feature_flag.key}": variant,
+                    "$feature_flag": feature_flag.key,
+                },
+                timestamp=datetime(2023, 1, day, 12, 0, tzinfo=UTC),
+            )
+
+        # The UUIDs match the posthog_person_id column of person_usage.csv.
+        for variant, prefix, count in (("control", "1", 4), ("test", "2", 5)):
+            for i in range(count):
+                _create_person(
+                    team_id=self.team.pk,
+                    uuid=f"00000000-0000-4000-8000-0000000000{prefix}{i}",
+                    distinct_ids=[f"{variant}_{i}", f"{variant}_{i}_anonymous"],
+                )
+                expose(f"{variant}_{i}", variant, day=2)
+        # A second distinct id of the same person, exposed later, must not add an entity.
+        expose("test_0_anonymous", "test", day=3)
+        _create_person(team_id=self.team.pk, uuid="00000000-0000-4000-8000-000000000030", distinct_ids=["unexposed"])
+        flush_persons_and_events()
+
+        def variant_stats(use_precomputation: bool) -> dict[str, tuple[int, float]]:
+            if use_precomputation:
+                self._enable_precomputation()
+            else:
+                self._disable_precomputation()
+            query = ExperimentQuery(experiment_id=experiment.id, kind="ExperimentQuery", metric=metric)
+            result = cast(ExperimentQueryResponse, ExperimentQueryRunner(query=query, team=self.team).calculate())
+            assert result.is_precomputed is use_precomputation
+            assert result.baseline is not None and result.variant_results is not None
+            return {
+                variant.key: (variant.number_of_samples, variant.sum)
+                for variant in (result.baseline, *result.variant_results)
+            }
+
+        assert variant_stats(use_precomputation=False) == variant_stats(use_precomputation=True) == expected
+
+    @parameterized.expand(
+        [
             [
                 "mean_metric",
                 lambda usage_table, subscriptions_table: ExperimentMeanMetric(
@@ -1074,7 +1193,7 @@ class TestExperimentQueryRunner(ExperimentQueryRunnerBaseTest):
     )
     @snapshot_clickhouse_queries
     def test_data_warehouse_metric_skips_precomputation(self, name, metric_factory, end_date, expected):
-        """Test that data warehouse metrics skip precomputation even when enabled"""
+        """A data warehouse metric that doesn't join on person_id skips precomputation even when enabled"""
         usage_table = self.create_data_warehouse_table_with_usage()
         subscriptions_table = self.create_data_warehouse_table_with_subscriptions()
 

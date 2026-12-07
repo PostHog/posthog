@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from posthog.schema import ActionsNode, EventsNode, ExperimentDataWarehouseNode, ExperimentMeanMetric
 
@@ -194,18 +194,10 @@ class MeanQueryBuilder:
         exposure_query = self._exposure.select_query()
         if source_info.kind == "datawarehouse":
             assert isinstance(self._b.metric.source, ExperimentDataWarehouseNode)
-            events_join_key_parts = cast(list[str | int], self._b.metric.source.events_join_key.split("."))
-
-            # argMin takes the join key from the first exposure, so each entity_id gets one
-            # exposure_identifier. Do not add the join key to GROUP BY: a user with exposures
-            # that carry different join key values would then fan out into several rows.
             exposure_query.select.append(
                 ast.Alias(
                     alias="exposure_identifier",
-                    expr=ast.Call(
-                        name="argMin",
-                        args=[ast.Field(chain=events_join_key_parts), ast.Field(chain=["timestamp"])],
-                    ),
+                    expr=self._exposure.exposure_identifier_expr(self._b.metric.source.events_join_key),
                 )
             )
 

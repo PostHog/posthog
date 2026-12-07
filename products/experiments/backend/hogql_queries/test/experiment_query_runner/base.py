@@ -21,6 +21,7 @@ from posthog.models.team.extensions import get_or_create_team_extension
 
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.data_tools.backend.models.join import DataWarehouseJoin
+from products.experiments.backend.hogql_queries.exposures_precompute import ExposuresPrecompute
 from products.experiments.backend.hogql_queries.metric_events_precompute import MetricEventsPrecompute
 from products.experiments.backend.hogql_queries.precompute_policy import MIN_PRECOMPUTATION_DURATION_SECONDS
 from products.experiments.backend.models.experiment import Experiment
@@ -91,13 +92,17 @@ class ExperimentQueryRunnerBaseTest(ClickhouseTestMixin, APIBaseTest):
         config = get_or_create_team_extension(self.team, TeamExperimentsConfig)
         config.experiment_precomputation_enabled = True
         config.save()
-        # Ratio and CUPED metric-events precomputation and the in-order dedup read each have a
-        # default-off kill-switch flag; force them on so tests exercise the path production runs after rollout.
+        # Ratio and CUPED metric-events precomputation, data warehouse metrics on precomputed exposures and the
+        # in-order dedup read each have a default-off kill-switch flag; force them on so tests exercise the path
+        # production runs after rollout.
         if not getattr(self, "_metric_events_precompute_flags_patched", False):
             for flag_method in ("ratio_flag_enabled", "cuped_flag_enabled"):
                 patcher = patch.object(MetricEventsPrecompute, flag_method, return_value=True)
                 patcher.start()
                 self.addCleanup(patcher.stop)
+            patcher = patch.object(ExposuresPrecompute, "data_warehouse_flag_enabled", return_value=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
             patcher = patch(
                 "products.experiments.backend.hogql_queries.experiment_query_builder.metric_events_in_order_dedup_enabled",
                 return_value=True,
@@ -199,6 +204,17 @@ class ExperimentQueryRunnerBaseTest(ClickhouseTestMixin, APIBaseTest):
             team=self.team,
         )
 
+        return table.name
+
+    def create_data_warehouse_table_with_person_usage(self) -> str:
+        table, _, _, _, clean_up = create_data_warehouse_table_from_csv(
+            csv_path=Path(__file__).parent / "data" / "person_usage.csv",
+            table_name="person_usage",
+            table_columns={"id": "String", "ds": "Date", "posthog_person_id": "String", "usage": "Float64"},
+            test_bucket=TEST_BUCKET,
+            team=self.team,
+        )
+        self.addCleanup(clean_up)
         return table.name
 
     def create_data_warehouse_table_with_subscriptions(self):

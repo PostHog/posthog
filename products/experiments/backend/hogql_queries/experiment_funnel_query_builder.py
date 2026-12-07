@@ -212,17 +212,10 @@ class FunnelQueryBuilder:
         if has_dw_steps:
             # FunnelDWValidator guarantees that all DW steps use the same events_join_key
             first_dw_step = next(s for s in self._b.metric.series if isinstance(s, ExperimentDataWarehouseNode))
-            events_join_key_parts = cast(list[str | int], first_dw_step.events_join_key.split("."))
-
-            # argMin takes the join key value from the first exposure. This prevents fan-out
-            # when the exposures of one entity have different join key values.
             exposure_query.select.append(
                 ast.Alias(
                     alias="exposure_identifier",
-                    expr=ast.Call(
-                        name="argMin",
-                        args=[ast.Field(chain=events_join_key_parts), ast.Field(chain=["timestamp"])],
-                    ),
+                    expr=self._exposure.exposure_identifier_expr(first_dw_step.events_join_key),
                 )
             )
 

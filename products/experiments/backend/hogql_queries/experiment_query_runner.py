@@ -66,7 +66,10 @@ from products.experiments.backend.hogql_queries.exposure_query_logic import (
     get_multiple_variant_handling_from_experiment,
     normalize_to_exposure_criteria,
 )
-from products.experiments.backend.hogql_queries.exposures_precompute import ExposuresPrecompute
+from products.experiments.backend.hogql_queries.exposures_precompute import (
+    ExposuresPrecompute,
+    data_warehouse_joins_on_person_id,
+)
 from products.experiments.backend.hogql_queries.metric_events_precompute import (
     MetricEventsPrecompute,
     RatioPrecomputeResults,
@@ -267,6 +270,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             is_data_warehouse_query=self.is_data_warehouse_query,
             group_type_index=self.group_type_index,
             is_rule_linked=self.feature_flag_rule_id is not None,
+            data_warehouse_joins_on_person_id=data_warehouse_joins_on_person_id(self.metric),
         )
 
     def _ensure_exposures_precomputed(self, builder: ExperimentQueryBuilder) -> LazyComputationResult:

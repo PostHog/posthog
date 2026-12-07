@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import date
 from enum import StrEnum
+from typing import cast
 
 from posthog.schema import Breakdown, ExperimentEventExposureConfig, MultipleBreakdownType, MultipleVariantHandling
 
@@ -17,6 +18,7 @@ from products.experiments.backend.hogql_queries.experiment_query_context import 
 from products.experiments.backend.hogql_queries.exposure_query_logic import (
     DEFAULT_EXPOSURE_EVENT,
     EXPERIMENT_EXPOSURE_EVENT,
+    PERSON_ENTITY_KEY,
     RULE_ID_PROPERTY,
     RULE_VARIANT_KEY_PROPERTY,
     exposure_event_name_filter,
@@ -538,6 +540,27 @@ class ExposureQueryBuilder:
             return self.precomputed_select_query(self.preaggregation_job_ids)
 
         return self._build_exposure_select_query()
+
+    def exposure_identifier_expr(self, events_join_key: str) -> ast.Expr:
+        """
+        The value of `events_join_key` for each entity, as a column of select_query(), for a join to a data
+        warehouse table.
+
+        argMin takes the join key from the first exposure, so each entity_id gets one identifier. Do not add the
+        join key to GROUP BY: a user with exposures that carry different join key values would then fan out into
+        several rows.
+
+        The precomputed table stores no join key. A person_id join key needs none, because the scan groups by that
+        same person_id, so the first exposure's person_id is always the entity_id.
+        """
+        if self.reads_precomputed():
+            if events_join_key != PERSON_ENTITY_KEY or self.context.entity_key != PERSON_ENTITY_KEY:
+                raise ValueError(f"Precomputed exposures cannot supply the '{events_join_key}' join key")
+            return ast.Field(chain=["entity_id"])
+        return ast.Call(
+            name="argMin",
+            args=[ast.Field(chain=cast(list[str | int], events_join_key.split("."))), ast.Field(chain=["timestamp"])],
+        )
 
     def _build_flag_exposures_subquery(self) -> ast.SelectQuery:
         """

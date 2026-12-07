@@ -7,7 +7,15 @@ from django.test import override_settings
 
 from parameterized import parameterized
 
-from posthog.schema import EventsNode, ExperimentMeanMetric, ExperimentQuery, PrecomputationMode
+from posthog.schema import (
+    EventsNode,
+    ExperimentDataWarehouseNode,
+    ExperimentFunnelMetric,
+    ExperimentMeanMetric,
+    ExperimentQuery,
+    ExperimentRatioMetric,
+    PrecomputationMode,
+)
 
 from posthog.clickhouse.preaggregation.experiment_exposures_sql import SHARDED_EXPERIMENT_EXPOSURES_TABLE
 from posthog.clickhouse.preaggregation.experiment_metric_events_sql import SHARDED_EXPERIMENT_METRIC_EVENTS_TABLE
@@ -18,7 +26,10 @@ from posthog.models.team.team import Team
 from products.cohorts.backend.models.cohort import Cohort
 from products.experiments.backend.facade.enums import PrecomputeSkipReason
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
-from products.experiments.backend.hogql_queries.exposures_precompute import ExposuresPrecompute
+from products.experiments.backend.hogql_queries.exposures_precompute import (
+    ExposuresPrecompute,
+    data_warehouse_joins_on_person_id,
+)
 from products.experiments.backend.hogql_queries.precompute_policy import (
     MIN_PRECOMPUTATION_DURATION_SECONDS,
     experiment_has_min_runtime_for_precomputation,
@@ -26,6 +37,7 @@ from products.experiments.backend.hogql_queries.precompute_policy import (
     precompute_person_resolution_enabled,
 )
 from products.experiments.backend.hogql_queries.test.experiment_query_runner.base import ExperimentQueryRunnerBaseTest
+from products.experiments.backend.metric_resolution import ExperimentMetric
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
 
 _POLICY_MODULE = "products.experiments.backend.hogql_queries.precompute_policy"
@@ -84,6 +96,44 @@ class TestPersonResolutionGate:
             patch(f"{_POLICY_MODULE}.posthoganalytics.feature_enabled", return_value=flag_on),
         ):
             assert precompute_person_resolution_enabled(Team(id=1)) is expected
+
+
+def _warehouse_node(events_join_key: str) -> ExperimentDataWarehouseNode:
+    return ExperimentDataWarehouseNode(
+        table_name="usage",
+        events_join_key=events_join_key,
+        data_warehouse_join_key="posthog_person_id",
+        timestamp_field="ds",
+    )
+
+
+class TestDataWarehouseJoinsOnPersonId:
+    @parameterized.expand(
+        [
+            ("mean_on_person_id", ExperimentMeanMetric(source=_warehouse_node("person_id")), True),
+            # Through the persons table in some persons-on-events modes, so it can differ from the entity.
+            ("mean_on_person_dot_id", ExperimentMeanMetric(source=_warehouse_node("person.id")), False),
+            ("mean_on_distinct_id", ExperimentMeanMetric(source=_warehouse_node("distinct_id")), False),
+            (
+                "funnel_on_person_id",
+                ExperimentFunnelMetric(series=[EventsNode(event="purchase"), _warehouse_node("person_id")]),
+                True,
+            ),
+            (
+                "funnel_on_a_property",
+                ExperimentFunnelMetric(series=[EventsNode(event="purchase"), _warehouse_node("properties.$user_id")]),
+                False,
+            ),
+            (
+                "ratio_on_person_id",
+                ExperimentRatioMetric(numerator=_warehouse_node("person_id"), denominator=_warehouse_node("person_id")),
+                False,
+            ),
+            ("events_only", ExperimentMeanMetric(source=EventsNode(event="purchase")), False),
+        ]
+    )
+    def test_metric(self, _name: str, metric: ExperimentMetric, expected: bool) -> None:
+        assert data_warehouse_joins_on_person_id(metric) is expected
 
 
 def _cohort_exposure_criteria(cohort_id: int) -> dict:
@@ -172,15 +222,15 @@ TOO_YOUNG = datetime(2026, 4, 30, 6, 0, 0)
 class TestExposuresPrecompute(ExperimentQueryRunnerBaseTest):
     @parameterized.expand(
         [
-            # name, start_date, team_enabled, criteria, mode, is_data_warehouse_query, group_type_index, reason, applicable
-            ("eligible", OLD_ENOUGH, True, "none", None, False, None, None, True),
+            # name, start_date, team_enabled, criteria, mode, data_warehouse, group_type_index, reason, applicable
+            ("eligible", OLD_ENOUGH, True, "none", None, "none", None, None, True),
             (
                 "precomputed_mode_skips_gates",
                 TOO_YOUNG,
                 False,
                 "none",
                 PrecomputationMode.PRECOMPUTED,
-                False,
+                "none",
                 None,
                 None,
                 True,
@@ -191,20 +241,20 @@ class TestExposuresPrecompute(ExperimentQueryRunnerBaseTest):
                 True,
                 "none",
                 PrecomputationMode.DIRECT,
-                False,
+                "none",
                 None,
                 PrecomputeSkipReason.OVERRIDE_DIRECT,
                 False,
             ),
-            ("team_disabled", OLD_ENOUGH, False, "none", None, False, None, PrecomputeSkipReason.TEAM_DISABLED, False),
-            ("below_min_runtime", TOO_YOUNG, True, "none", None, False, None, PrecomputeSkipReason.MIN_RUNTIME, False),
+            ("team_disabled", OLD_ENOUGH, False, "none", None, "none", None, PrecomputeSkipReason.TEAM_DISABLED, False),
+            ("below_min_runtime", TOO_YOUNG, True, "none", None, "none", None, PrecomputeSkipReason.MIN_RUNTIME, False),
             (
                 "activation_exposures",
                 OLD_ENOUGH,
                 True,
                 "activation",
                 None,
-                False,
+                "none",
                 None,
                 PrecomputeSkipReason.ACTIVATION_CONFIG,
                 False,
@@ -215,19 +265,51 @@ class TestExposuresPrecompute(ExperimentQueryRunnerBaseTest):
                 True,
                 "uncalculated_cohort",
                 None,
-                False,
+                "none",
                 None,
                 PrecomputeSkipReason.COHORT_NOT_CALCULATED,
                 False,
             ),
-            ("data_warehouse", OLD_ENOUGH, True, "none", None, True, None, PrecomputeSkipReason.DATA_WAREHOUSE, False),
+            (
+                "data_warehouse_joined_on_other_key",
+                OLD_ENOUGH,
+                True,
+                "none",
+                None,
+                "joined_on_other_key",
+                None,
+                PrecomputeSkipReason.DATA_WAREHOUSE,
+                False,
+            ),
+            (
+                "data_warehouse_joined_on_person_id",
+                OLD_ENOUGH,
+                True,
+                "none",
+                None,
+                "joined_on_person_id",
+                None,
+                None,
+                True,
+            ),
+            (
+                "data_warehouse_joined_on_person_id_flag_off",
+                OLD_ENOUGH,
+                True,
+                "none",
+                None,
+                "joined_on_person_id_flag_off",
+                None,
+                PrecomputeSkipReason.DATA_WAREHOUSE,
+                False,
+            ),
             (
                 "group_aggregation",
                 OLD_ENOUGH,
                 True,
                 "none",
                 None,
-                False,
+                "none",
                 0,
                 PrecomputeSkipReason.GROUP_AGGREGATION,
                 False,
@@ -238,7 +320,18 @@ class TestExposuresPrecompute(ExperimentQueryRunnerBaseTest):
                 True,
                 "none",
                 PrecomputationMode.PRECOMPUTED,
+                "joined_on_other_key",
+                None,
+                None,
+                False,
+            ),
+            (
+                "precomputed_mode_keeps_the_data_warehouse_kill_switch",
+                OLD_ENOUGH,
                 True,
+                "none",
+                PrecomputationMode.PRECOMPUTED,
+                "joined_on_person_id_flag_off",
                 None,
                 None,
                 False,
@@ -249,7 +342,7 @@ class TestExposuresPrecompute(ExperimentQueryRunnerBaseTest):
                 True,
                 "none",
                 PrecomputationMode.PRECOMPUTED,
-                False,
+                "none",
                 0,
                 None,
                 False,
@@ -263,7 +356,7 @@ class TestExposuresPrecompute(ExperimentQueryRunnerBaseTest):
         team_enabled: bool,
         criteria: str,
         mode: PrecomputationMode | None,
-        is_data_warehouse_query: bool,
+        data_warehouse: str,
         group_type_index: int | None,
         expected_reason: PrecomputeSkipReason | None,
         expected_applicable: bool,
@@ -288,12 +381,16 @@ class TestExposuresPrecompute(ExperimentQueryRunnerBaseTest):
             exposure_criteria=experiment.exposure_criteria,
             cohort_filter_sources=(),
             precomputation_mode=mode,
-            is_data_warehouse_query=is_data_warehouse_query,
+            is_data_warehouse_query=data_warehouse != "none",
             group_type_index=group_type_index,
+            data_warehouse_joins_on_person_id=data_warehouse.startswith("joined_on_person_id"),
         )
 
-        assert precompute.ineligibility_reason() == expected_reason
-        assert precompute.applicable is expected_applicable
+        with patch.object(
+            ExposuresPrecompute, "data_warehouse_flag_enabled", return_value=not data_warehouse.endswith("flag_off")
+        ):
+            assert precompute.ineligibility_reason() == expected_reason
+            assert precompute.applicable is expected_applicable
 
     @parameterized.expand(
         [
