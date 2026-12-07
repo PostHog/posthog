@@ -160,11 +160,12 @@ export function servesGetStarted(state: Pick<ResolvedState, 'getStarted'>): bool
     return state.getStarted?.variant === 'text' || state.getStarted?.variant === 'card'
 }
 
-function showsCard(state: Pick<ResolvedState, 'getStarted'>): boolean {
-    return state.getStarted?.variant === 'card'
+// The card's labels name Claude, so a coding agent in the card arm gets the text arm's steps instead.
+function showsCard(state: Pick<ResolvedState, 'getStarted' | 'clientProfile'>): boolean {
+    return state.getStarted?.variant === 'card' && state.clientProfile.isAnthropicConnector()
 }
 
-export function buildGetStartedToolEntry(state: Pick<ResolvedState, 'getStarted'>): McpTool {
+export function buildGetStartedToolEntry(state: Pick<ResolvedState, 'getStarted' | 'clientProfile'>): McpTool {
     return {
         name: GET_STARTED_TOOL_NAME,
         title: GET_STARTED_TOOL_TITLE,

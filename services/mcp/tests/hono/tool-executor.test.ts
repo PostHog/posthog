@@ -1144,6 +1144,7 @@ describe('ToolExecutor', () => {
                     },
                 } as any,
             })
+            vi.mocked(state.clientProfile.isAnthropicConnector).mockReturnValue(options.vendorClient !== undefined)
             if (options.rendersApps) {
                 state.renderUiEnabled = true
                 vi.mocked(state.clientProfile.prefersFormattedText).mockReturnValue(true)
