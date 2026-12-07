@@ -200,10 +200,16 @@ describe('importPostHog', () => {
             },
         ],
         [
-            'a list whose options come from a query',
+            'a multiselect list whose options come from a query',
             { variables: set('eu'), tiles: [] },
-            definition({ type: 'List', values_query: 'select region from regions' }),
-            { name: 'v', source: 'query', query: 'select region from regions', default: { values: ['eu'] } },
+            definition({ type: 'List', values_query: 'select region from regions', is_multi: true }),
+            {
+                name: 'v',
+                source: 'query',
+                query: 'select region from regions',
+                multi: true,
+                default: { values: ['eu'] },
+            },
         ],
         [
             'a list whose options query runs on a warehouse connection, with its fixed options',
@@ -276,6 +282,18 @@ describe('importPostHog', () => {
             definition({ id: 'recreated', type: 'Boolean' }),
         ])
         expect(board.filters?.[1].config).toMatchObject({ source: 'custom', options: ['true', 'false'] })
+    })
+
+    it('keeps a SQL variable the project no longer has as a text filter at its saved value', () => {
+        const { dashboard: board } = convert({ variables: set(10), tiles: [] })
+        expect(board.filters?.slice(1)).toEqual([
+            {
+                id: 'variable-v',
+                type: 'variable',
+                label: 'v',
+                config: { name: 'v', source: 'textbox', default: { values: ['10'] } },
+            },
+        ])
     })
 
     it('makes one filter for two SQL variables that share a code name, and says so', () => {

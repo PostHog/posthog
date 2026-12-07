@@ -601,39 +601,41 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
         self.assertEqual(line["result"]["result"]["results"], [["api'; drop table events --", 1, 1]])
 
-    @parameterized.expand(
-        [
-            ("number", "Number", "select {variables.typed} + 1", {"typed": {"values": ["10"]}}, 11),
-            ("boolean", "Boolean", "select {variables.typed} + 1", {"typed": {"values": ["true"]}}, 2),
-            ("several_numbers", "Number", "select arraySum({variables.typed})", {"typed": {"values": ["1", "2"]}}, 3),
-            (
-                "string_stays_text",
-                "String",
-                "select concat({variables.typed}, '!')",
-                {"typed": {"values": ["10"]}},
-                "10!",
-            ),
-            ("override_keyed_by_id_stays_text", "Number", "select concat({variables.typed}, '!')", None, "10!"),
+    def _declaring(self, sql: str, variable_id: str, code_name: str) -> dict:
+        declared = {variable_id: {"variableId": variable_id, "code_name": code_name}}
+        return {
+            "refId": "a",
+            "language": "query",
+            "query": json.dumps({"kind": "HogQLQuery", "query": sql, "variables": declared}),
+        }
+
+    def test_each_tile_binds_its_sql_variable_pick_as_that_variable_type(self) -> None:
+        number = create_insight_variable(team_id=self.team.pk, name="Count", type="Number", code_name="count")
+        flag = create_insight_variable(team_id=self.team.pk, name="Flag", type="Boolean", code_name="flag")
+        picks = {"count": {"values": ["10"]}, "flag": {"values": ["true"]}}
+        queries = [
+            {"target": self._declaring("select {variables.count} + 1", str(number.id), "count"), "variables": picks},
+            {"target": self._declaring("select {variables.flag} + 1", str(flag.id), "flag"), "variables": picks},
+            # A query node can declare a key that is not a UUID. That tile fails on its own, not the whole batch.
+            {"target": self._declaring("select {variables.count}", "count", "count"), "variables": picks},
         ]
-    )
-    def test_a_pick_for_a_number_or_boolean_sql_variable_is_bound_as_its_type(
-        self, _name: str, variable_type: str, sql: str, picked: dict | None, expected: object
-    ) -> None:
-        variable = create_insight_variable(team_id=self.team.pk, name="Typed", type=variable_type, code_name="typed")
-        variable_id = str(variable.id)
-        declared = {variable_id: {"variableId": variable_id, "code_name": "typed"}}
+
+        lines = self._lines(queries)
+
+        self.assertEqual([line["result"]["result"]["results"] for line in lines[:2]], [[[11]], [[2]]])
+        self.assertIn("error", lines[2])
+
+    def test_an_override_sent_by_sql_variable_id_keeps_its_text(self) -> None:
+        number = create_insight_variable(team_id=self.team.pk, name="Count", type="Number", code_name="count")
+        variable_id = str(number.id)
         query = {
-            "target": {
-                "refId": "a",
-                "language": "query",
-                "query": json.dumps({"kind": "HogQLQuery", "query": sql, "variables": declared}),
-            },
-            "variables": picked or {variable_id: {**declared[variable_id], "value": "10"}},
+            "target": self._declaring("select toTypeName({variables.count})", variable_id, "count"),
+            "variables": {variable_id: {"variableId": variable_id, "code_name": "count", "value": "10"}},
         }
 
         [line] = self._lines([query])
 
-        self.assertEqual(line["result"]["result"]["results"], [[expected]])
+        self.assertEqual(line["result"]["result"]["results"], [["String"]])
 
     @parameterized.expand(
         [
@@ -1517,10 +1519,12 @@ class TestResolveQuery(SimpleTestCase):
             ("false_capitalised", "Boolean", "False", False),
             ("other_boolean_text", "Boolean", "yes", "yes"),
             ("no_stored_variable", None, "10", "10"),
+            ("string_variable", "String", "10", "10"),
+            ("several_numbers", "Number", ["1", "2.5"], [1, 2.5]),
         ]
     )
     def test_a_text_pick_becomes_its_variable_type_only_when_it_reads_as_one(
-        self, _name: str, variable_type: str | None, text: str, expected: object
+        self, _name: str, variable_type: str | None, text: str | list[str], expected: object
     ) -> None:
         typed = _typed_pick(text, variable_type)
 
