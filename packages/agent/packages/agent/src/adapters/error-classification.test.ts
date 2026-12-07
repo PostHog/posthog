@@ -120,6 +120,14 @@ describe("classifyAgentError", () => {
       "API Error: 429 echoed text was flagged for potentially high-risk cyber activity",
       "upstream_rate_limited",
     ],
+    [
+      "Stream error: a prompt saying rate limit exceeded was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
+    [
+      "Stream error: a prompt quoting API Error: 529 was flagged for potentially high-risk cyber activity.",
+      "upstream_request_rejected",
+    ],
     // 413 is a hard client rejection, never a transient upstream failure.
     ["API Error: 413 Payload Too Large", "agent_error"],
     [
