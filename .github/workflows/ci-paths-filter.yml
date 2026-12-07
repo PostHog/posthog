@@ -20,7 +20,7 @@ permissions:
 jobs:
     verify:
         name: Test and verify committed bundle (${{ matrix.action }})
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         strategy:
             matrix:
@@ -30,14 +30,14 @@ jobs:
                 working-directory: .github/actions/${{ matrix.action }}
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: |
                       .github
                       .nvmrc
                   sparse-checkout-cone-mode: false
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/setup-node@v6.2.0
+            - uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ github.token }}

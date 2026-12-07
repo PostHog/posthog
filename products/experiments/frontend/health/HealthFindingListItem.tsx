@@ -41,7 +41,7 @@ export function HealthFindingListItem({
                 aria-current={isSelected ? 'true' : undefined}
                 data-attr="experiment-health-finding"
             >
-                <span className="font-semibold">{finding.title}</span>
+                <span className="font-normal">{finding.title}</span>
             </LemonButton>
         </li>
     )

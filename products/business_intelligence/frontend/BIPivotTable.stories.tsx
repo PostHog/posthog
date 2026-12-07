@@ -1,4 +1,5 @@
 import { Meta, StoryObj } from '@storybook/react'
+import { waitFor, within } from '@testing-library/dom'
 import { useValues } from 'kea'
 
 import { execHog } from 'lib/hog'
@@ -7,6 +8,8 @@ import { themeLogic } from '~/layout/navigation-3000/themeLogic'
 import { conditionalFormattingColor } from '~/queries/nodes/DataVisualization/conditionalFormatting'
 import { BIConfig, BIField } from '~/queries/schema/schema-business-intelligence'
 import { ChartDisplayType } from '~/types'
+
+import { expect } from 'storybook/test'
 
 import { DEFAULT_BI_CONFIG } from './biEditorTypes'
 import { BIPivotTable } from './BIPivotTable'
@@ -92,6 +95,65 @@ const meta: Meta<typeof BIPivotTable> = {
 }
 export default meta
 export const MultipleMeasuresAndHierarchies: StoryObj<typeof BIPivotTable> = {}
+
+export const Scrolling: StoryObj<typeof BIPivotTable> = {
+    args: {
+        embedded: true,
+        config: {
+            ...config,
+            columns: [],
+            values: Array.from({ length: 8 }, (_, index) => ({
+                field: field(`value_${index}`),
+                aggregation: 'sum',
+                shelf: 'columns',
+                display: { label: `Measure ${index + 1}` },
+            })),
+        },
+        columns: [
+            'bi_rows',
+            ...Array.from({ length: 8 }, (_, index) => `sum_value_${index}${index ? `_${index + 1}` : ''}`),
+        ],
+        results: Array.from({ length: 120 }, (_, index) => [
+            JSON.stringify([
+                index < 60 ? 'A group with a long label' : 'B',
+                index < 60 ? `A longer detail label ${index}` : `B${index}`,
+            ]),
+            ...Array.from({ length: 8 }, (_, measure) => index * (measure + 1)),
+        ]),
+    },
+    decorators: [
+        (Story) => (
+            <div className="h-80 w-full max-w-3xl">
+                <Story />
+            </div>
+        ),
+    ],
+    play: async ({ canvasElement }) => {
+        const table = await within(canvasElement).findByRole('table')
+        const scroll = canvasElement.querySelector('.ScrollableShadows__inner')!
+        const widths = (): number[] =>
+            Array.from(table.querySelectorAll('col')).map((col) => col.getBoundingClientRect().width)
+        await waitFor(() => expect(table.textContent).toContain('A longer detail label 0'))
+        const initialWidths = widths()
+        scroll.scrollTop = scroll.scrollHeight
+        await waitFor(() => expect(table.textContent).toContain('B119'))
+        expect(widths()).toEqual(initialWidths)
+        scroll.scrollTop = 0
+        await waitFor(() => expect(table.textContent).toContain('A longer detail label 0'))
+    },
+}
+
+export const ScrollingMeasuresOnRows: StoryObj<typeof BIPivotTable> = {
+    ...Scrolling,
+    args: {
+        ...Scrolling.args,
+        config: {
+            ...Scrolling.args!.config!,
+            values: Scrolling.args!.config!.values.map((measure) => ({ ...measure, shelf: 'rows' })),
+        },
+    },
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+}
 
 export const ConditionalFormatting: StoryObj<typeof BIPivotTable> = {
     render: function Render(args) {

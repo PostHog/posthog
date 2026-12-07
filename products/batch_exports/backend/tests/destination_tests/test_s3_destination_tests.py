@@ -15,6 +15,8 @@ import dns.exception
 from botocore.exceptions import EndpointConnectionError, HTTPClientError
 from yarl import URL
 
+from posthog.storage.customer_s3 import AWSCredentials, InvalidS3EndpointError, s3_client
+
 from products.batch_exports.backend.destination_tests import get_destination_test
 from products.batch_exports.backend.destination_tests.s3 import (
     AwsS3DestinationTest,
@@ -23,8 +25,6 @@ from products.batch_exports.backend.destination_tests.s3 import (
     S3EnsureBucketTestStep,
     Status,
 )
-from products.batch_exports.backend.service import AWSCredentials
-from products.batch_exports.backend.temporal.destinations.s3_batch_export import InvalidS3EndpointError, s3_client
 from products.batch_exports.backend.tests.temporal.utils.s3 import create_test_client, delete_all_from_s3
 
 if TYPE_CHECKING:

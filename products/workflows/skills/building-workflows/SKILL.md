@@ -22,6 +22,7 @@ A **broadcast** is one email or push notification to an audience, sent once or o
 - **Leave the launch to the user.** Do not enable it, start a run or attach a schedule. Give the user the broadcast link: they pick the timing, review the audience and launch it from the broadcast wizard.
 
 Build a workflow instead only when the message needs what a broadcast can't hold: more than one message, delays, branches, an event trigger, or SMS (a broadcast sends one email or one push, never SMS). Say so to the user before you build it, because it shows under workflows, not broadcasts.
+A broadcast can't take those steps later either: adding, removing or rejoining steps on a broadcast fails with a validation error unless the result is again one trigger, one message and an exit.
 
 When the user has an existing workflow that is only a batch trigger, one email and an exit, and wants it under broadcasts, offer `workflows-convert-to-broadcast`. It can't be undone, so ask first.
 

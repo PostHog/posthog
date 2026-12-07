@@ -8,10 +8,13 @@ from requests import Response
 from products.warehouse_sources.sources.confluence.settings import CONFLUENCE_ENDPOINTS, ConfluenceEndpointConfig
 from products.warehouse_sources.sources.sdk import (
     ClientConfig,
+    Endpoint,
     JSONResponsePaginator,
+    OffsetPaginator,
     Resource,
     RESTAPIConfig,
     ResumableSourceManager,
+    SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
     make_tracked_session,
@@ -36,7 +39,9 @@ def _site_origin(subdomain: str) -> str:
     return f"https://{subdomain}.atlassian.net"
 
 
-def _base_url(subdomain: str) -> str:
+def _base_url(subdomain: str, api: str = "v2") -> str:
+    if api == "v1":
+        return f"{_site_origin(subdomain)}/wiki/rest/api"
     return f"{_site_origin(subdomain)}/wiki/api/v2"
 
 
@@ -78,15 +83,32 @@ class ConfluenceLinkPaginator(JSONResponsePaginator):
             self._next_url = f"{self._site_origin}{self._next_url}"
 
 
-def _client_config(subdomain: str, email: str, api_token: str) -> ClientConfig:
+def _client_config(subdomain: str, email: str, api_token: str, api: str = "v2") -> ClientConfig:
     return {
-        "base_url": _base_url(subdomain),
+        "base_url": _base_url(subdomain, api),
         # Auth (HTTP Basic) is supplied via the framework auth config so the token is
         # redacted from logs; only the non-secret Accept header is set here.
         "headers": {"Accept": "application/json"},
         "auth": {"type": "http_basic", "username": email, "password": api_token},
         "paginator": ConfluenceLinkPaginator(_site_origin(subdomain)),
     }
+
+
+def _endpoint_extra(config: ConfluenceEndpointConfig, subdomain: str, client_api: str) -> Endpoint:
+    extra: Endpoint = {}
+    if config.api != client_api:
+        # A fan-out whose child is on the other API version than its parent's client base.
+        extra["path"] = f"{_base_url(subdomain, config.api)}{config.path}"
+    if config.pagination == "none":
+        extra["paginator"] = SinglePagePaginator()
+        return extra
+    if config.pagination == "offset":
+        # v1 list responses carry no total unless asked, so a short page marks the end.
+        extra["paginator"] = OffsetPaginator(
+            limit=config.limit, offset_param="start", limit_param="limit", total_path=None
+        )
+    extra["data_selector"] = "results"
+    return extra
 
 
 def _lift_principal(row: dict[str, Any]) -> dict[str, Any]:
@@ -120,6 +142,7 @@ def _fanout_source(
     job_id: str,
 ) -> SourceResponse:
     assert config.fanout is not None
+    parent_config = CONFLUENCE_ENDPOINTS[config.fanout.parent_name]
 
     # The helper types its return loosely, but it is the framework Resource it built.
     resource = cast(
@@ -128,20 +151,46 @@ def _fanout_source(
             endpoint_configs=CONFLUENCE_ENDPOINTS,
             child_endpoint=config.name,
             fanout=config.fanout,
-            client_config=_client_config(subdomain, email, api_token),
+            client_config=_client_config(subdomain, email, api_token, parent_config.api),
             path_format_values={},
             team_id=team_id,
             job_id=job_id,
-            # Permission endpoints have no server-side time filter, so the fan-out is always full refresh.
+            # Child endpoints have no server-side time filter, so the fan-out is always full refresh.
             db_incremental_field_last_value=None,
-            parent_endpoint_extra={"data_selector": "results"},
-            child_endpoint_extra={"data_selector": "results"},
+            parent_endpoint_extra=_endpoint_extra(parent_config, subdomain, parent_config.api),
+            child_endpoint_extra=_endpoint_extra(config, subdomain, parent_config.api),
+            # A child that takes no page size gets none; its parent sets its own in the fan-out params.
+            page_size_param=None if config.pagination == "none" else "limit",
             # No resume: the framework checkpoints the full list of completed parents after each
             # parent, which grows with every page or blog post on the site.
         ),
     )
 
-    return _source_response(config, resource.add_map(_lift_principal))
+    if "principalId" in config.primary_keys:
+        resource = resource.add_map(_lift_principal)
+    return _source_response(config, resource)
+
+
+def _offset_source(
+    config: ConfluenceEndpointConfig,
+    subdomain: str,
+    email: str,
+    api_token: str,
+    team_id: int,
+    job_id: str,
+) -> SourceResponse:
+    # No resume: the v1 lists synced here (groups) are small, and the resume state holds a v2 next URL.
+    rest_config: RESTAPIConfig = {
+        "client": _client_config(subdomain, email, api_token, config.api),
+        "resources": [
+            {
+                "name": config.name,
+                "endpoint": {"path": config.path, **_endpoint_extra(config, subdomain, config.api)},
+            }
+        ],
+    }
+    resource = rest_api_resource(rest_config, team_id, job_id, None)
+    return _source_response(config, resource)
 
 
 def confluence_source(
@@ -159,6 +208,9 @@ def confluence_source(
 
     if config.fanout is not None:
         return _fanout_source(config, subdomain, email, api_token, team_id, job_id)
+
+    if config.pagination == "offset":
+        return _offset_source(config, subdomain, email, api_token, team_id, job_id)
 
     rest_config: RESTAPIConfig = {
         "client": _client_config(subdomain, email, api_token),

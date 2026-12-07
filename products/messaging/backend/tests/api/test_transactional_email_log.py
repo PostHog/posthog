@@ -1,5 +1,6 @@
-from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
+from datetime import UTC, datetime, time, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
@@ -7,21 +8,27 @@ import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.db import OperationalError, connection
+from django.test import SimpleTestCase, override_settings
 
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.test import APIClient
 
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.execute import sync_execute
-from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
+from posthog.clickhouse.client.limit import DEFAULT_APP_ORG_CONCURRENT_QUERIES, app_org_concurrency_slot
 from posthog.constants import AvailableFeature
 from posthog.errors import wrap_clickhouse_query_error
-from posthog.models import Element, OrganizationMembership, Team
+from posthog.kafka_client.client import KafkaProducerForTests
+from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
+from posthog.models import Element, Organization, OrganizationMembership, ProjectSecretAPIKey, Team
+from posthog.models.instance_setting import override_instance_config
+from posthog.models.integration import Integration
 from posthog.models.personal_api_key import PersonalAPIKey
-from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.models.utils import generate_random_token_personal, generate_random_token_secret, hash_key_value
 from posthog.settings import CLICKHOUSE_PER_TEAM_QUERY_SETTINGS
 from posthog.test.persons import create_person
 from posthog.uuidt import UUIDT
@@ -32,10 +39,16 @@ from products.access_control.backend.facade.testing import (
     set_member_property_access,
 )
 from products.messaging.backend.facade.contracts import EmailStatsInterval
-from products.messaging.backend.models.email_status_sql import EMAIL_STATUS_DATA_TABLE, EMAIL_STATUS_EVENTS_DATA_TABLE
+from products.messaging.backend.models.email_status_sql import (
+    EMAIL_STATUS_DATA_TABLE,
+    EMAIL_STATUS_EVENTS_DATA_TABLE,
+    EMAIL_STATUS_EVENTS_KAFKA_COLUMNS,
+)
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 from products.messaging.backend.services.transactional_email_log import MAX_RESULTS_RECIPIENTS, _bucket_starts
+from products.workflows.backend.facade.api import set_default_email_sender_if_unset
+from products.workflows.backend.facade.models import HogFlow
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
 from products.workflows.backend.facade.testing import create_workflow_for_test
 from products.workflows.backend.facade.transactional_emails import create_code_email_workflow
@@ -54,7 +67,8 @@ RANK = {
     "opened": 8,
     "clicked": 9,
 }
-NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
+# ClickHouse evaluates retention against its own clock, even while the test freezes Python time.
+NOW = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
 THIS_SEND = "this send"
 ANOTHER_SEND = "another send"
 SLOW_SEND_MINUTES_AGO = 12 * 24 * 60
@@ -78,20 +92,29 @@ SMALL_MAX_QUERY_SIZE = 16 * 1024
 TIED_SENDS = 30
 SENDS_PAST_THE_CAP = 10_001
 QUERY_SIZE_FOR_EVERY_CAPPED_SEND = 4 * 1024 * 1024
+SENDS_PAST_ONE_QUERY = 120
+EXPIRED_MINUTES_AGO = 30 * 24 * 60 + 60
 
 
-@time_machine.travel(NOW, tick=False)
-@patch(
-    "products.messaging.backend.presentation.views.message_templates.posthoganalytics.feature_enabled",
-    return_value=True,
-)
-class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
-    def setUp(self):
-        super().setUp()
-        self.workflow_id = create_workflow_for_test(team_id=self.team.id, name="Password reset").id
-        self.template = MessageTemplate.objects.create(
-            team=self.team, name="Password reset", transactional_hog_flow_id=self.workflow_id
-        )
+def _wire_timestamp(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _upcoming_new_york_fall_back() -> datetime:
+    year = NOW.year if NOW.month < 11 else NOW.year + 1
+    first_of_november = datetime(year, 11, 1, 6, tzinfo=UTC)
+    return first_of_november + timedelta(days=(6 - first_of_november.weekday()) % 7)
+
+
+def _action_of(name: str) -> str:
+    return "email-step" if name.startswith("workflow email") else "transactional_email"
+
+
+class TransactionalEmailLogHelpers:
+    team: Team
+    organization: Organization
+    organization_membership: OrganizationMembership
+    workflow_id: str
 
     def _send(
         self,
@@ -104,6 +127,7 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         domain: str = "mail.example.com",
         keyed: bool = False,
         status_consumer_behind: bool = False,
+        events_consumer_behind: bool = False,
         first: str = "queued",
         message_id: str | None = None,
         at: datetime | None = None,
@@ -137,6 +161,8 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
                     }
                 ],
             )
+        if events_consumer_behind:
+            return message_id
         sync_execute(
             f"""
             INSERT INTO {EMAIL_STATUS_EVENTS_DATA_TABLE}
@@ -198,7 +224,17 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
             ],
         )
 
-    def _record_distinct_id(self, message_id: str, distinct_id: str, recipient: str, sent_at: datetime) -> None:
+    def _record_distinct_id(
+        self,
+        message_id: str,
+        distinct_id: str,
+        recipient: str,
+        sent_at: datetime,
+        *,
+        person_id: str = "",
+        action_id: str = "transactional_email",
+        workflow_id: str | None = None,
+    ) -> None:
         sync_execute(
             """
             INSERT INTO message_assets_data
@@ -210,13 +246,13 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
                 {
                     "team_id": self.team.id,
                     "function_kind": "hog_flow",
-                    "function_id": self.workflow_id,
+                    "function_id": workflow_id or self.workflow_id,
                     "parent_run_id": "",
                     "invocation_id": message_id,
-                    "action_id": "transactional_email",
+                    "action_id": action_id,
                     "kind": "email",
                     "distinct_id": distinct_id,
-                    "person_id": "",
+                    "person_id": person_id,
                     "recipient": recipient,
                     "subject": "Reset",
                     "status": "sent",
@@ -230,6 +266,58 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
 
     def _url(self, suffix: str = "") -> str:
         return f"/api/projects/{self.team.id}/transactional_email_log/{suffix}"
+
+    def _record_person_emails(self, sends: Mapping[str, tuple[int, str, str | None]]) -> str:
+        person = create_person(team=self.team, distinct_ids=["jane"])
+        for name, (minutes_ago, message_id, workflow_id) in sends.items():
+            self._record_distinct_id(
+                message_id,
+                "jane",
+                "jane@example.com",
+                NOW - timedelta(minutes=minutes_ago, seconds=-1),
+                person_id=str(person.uuid),
+                action_id=_action_of(name),
+                workflow_id=workflow_id,
+            )
+        return f"/api/projects/{self.team.id}/persons/{person.uuid}/emails/"
+
+    def _deny_member(self, resource: str, resource_id: str | None = None) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        create_access_control(
+            team_id=self.team.id,
+            resource=resource,
+            resource_id=resource_id,
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+
+    @contextmanager
+    def _org_query_slots_full(self) -> Iterator[None]:
+        # Tests run with the limiter off, so it is switched on to hold the organization's real slots.
+        with patch("posthog.clickhouse.client.limit.TEST", False), ExitStack() as slots:
+            for _ in range(DEFAULT_APP_ORG_CONCURRENT_QUERIES):
+                slots.enter_context(app_org_concurrency_slot(self.team))
+            yield
+
+
+@time_machine.travel(NOW, tick=False)
+@patch(
+    "products.messaging.backend.presentation.views.message_templates.posthoganalytics.feature_enabled",
+    return_value=True,
+)
+class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixin, APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        self.workflow_id = create_workflow_for_test(team_id=self.team.id, name="Password reset").id
+        self.template = MessageTemplate.objects.create(
+            team=self.team, name="Password reset", transactional_hog_flow_id=self.workflow_id
+        )
 
     def test_lists_sends_newest_first_and_an_open_never_hides_a_bounce(self, _flag):
         oldest = self._send(30, "a@example.com", [("sent", 1, ""), ("delivered", 2, ""), ("opened", 60, "")])
@@ -248,6 +336,70 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         ]
         assert results[0]["template_name"] == "Password reset"
         assert results[0]["sending_domain"] == "mail.example.com"
+
+    @parameterized.expand([("transactional_email_paused", "template"), ("sender_not_verified", "code")])
+    def test_lists_a_send_the_api_refused(self, _flag, reason, route):
+        MessageTemplate.objects.filter(id=self.template.id).update(
+            key="password-reset", content={"email": {"subject": "Reset your password", "html": "<p>Reset</p>"}}
+        )
+        if route == "template":
+            client = self.client
+            url = f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/send/"
+            body = {"to": "refused@example.com", "identifiers": {"distinct_id": "refused"}}
+        else:
+            HogFlow.objects.filter(team=self.team, id=self.workflow_id).update(status="active")
+            sender = Integration.objects.create(
+                team=self.team, kind="email", integration_id="hello@example.com", config={"verified": True}
+            )
+            set_default_email_sender_if_unset(self.team.id, sender.id)
+            client = self._secret_key_client()
+            url = f"/api/projects/{self.team.id}/messaging/send/email/"
+            body = {
+                "to": "refused@example.com",
+                "distinct_id": "refused",
+                "template_key": "password-reset",
+                "subject": "Reset your password",
+                "html": "<p>Reset</p>",
+                "from": "security@example.org",
+            }
+        produced: list[str] = []
+        with patch.object(
+            KafkaProducerForTests,
+            "produce",
+            lambda _producer, topic, value, **_kwargs: (
+                produced.append(value.decode()) if topic == KAFKA_EMAIL_STATUS else None
+            ),
+        ):
+            refused = client.post(url, body, format="json")
+        assert (refused.status_code, refused.json()["code"]) == (status.HTTP_400_BAD_REQUEST, reason)
+        sync_execute(
+            f"""
+            INSERT INTO {EMAIL_STATUS_EVENTS_DATA_TABLE}
+            SELECT *, now64(6), 0, 0 FROM format(JSONEachRow, %(structure)s, %(rows)s)
+            """,
+            {"structure": EMAIL_STATUS_EVENTS_KAFKA_COLUMNS, "rows": "\n".join(produced)},
+        )
+
+        filtered = self.client.get(self._url(), {"status": "failed", "reason": reason})
+        unfiltered = self.client.get(self._url())
+
+        assert [
+            [(r["recipient"], r["status"], r["reason"], r["template_name"]) for r in response.json()["results"]]
+            for response in (filtered, unfiltered)
+        ] == [[("refused@example.com", "failed", reason, "Password reset")]] * 2
+
+    def _secret_key_client(self) -> APIClient:
+        raw_token = generate_random_token_secret()
+        ProjectSecretAPIKey.objects.create(
+            team=self.team,
+            label="transactional email",
+            secure_value=hash_key_value(raw_token),
+            scopes=["hog_flow:write"],
+            mask_value=f"{raw_token[:4]}...{raw_token[-4:]}",
+        )
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw_token}")
+        return client
 
     @parameterized.expand([("restricted", 403), ("granted", 200), ("admin", 200)])
     def test_send_list_follows_property_access(self, _flag, access: PropertyAccess, expected: int) -> None:
@@ -296,6 +448,17 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         assert [r["recipient"] for r in response.json()["results"]] == ["bob@example.com"]
 
     @parameterized.expand(
+        [("transactional_email_paused",), ("sandbox_recipient_not_member",), ("sender_not_verified",)]
+    )
+    def test_finds_a_refused_send_by_its_reason_and_leaves_out_other_failures(self, _flag, reason):
+        self._send(20, "bob@example.com", [("failed", 1, "provider_error")])
+        self._send(10, "refused@example.com", [("failed", 0, reason)])
+
+        response = self.client.get(self._url(), {"status": "failed", "reason": reason})
+
+        assert [(r["recipient"], r["reason"]) for r in response.json()["results"]] == [("refused@example.com", reason)]
+
+    @parameterized.expand(
         [("uuidt", False, False), ("keyed", True, False), ("keyed_status_consumer_behind", True, True)]
     )
     def test_finds_a_send_by_message_id_only_inside_the_date_range(self, _flag, _name, keyed, status_consumer_behind):
@@ -323,10 +486,7 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         ]
     )
     def test_a_full_query_slot_answers_429(self, _flag, _name, path):
-        with patch(
-            "products.messaging.backend.presentation.query_concurrency.app_org_concurrency_slot",
-            side_effect=ConcurrencyLimitExceeded("Exceeded maximum concurrency limit"),
-        ):
+        with self._org_query_slots_full():
             response = self.client.get(self._url(path.format(workflow_id=self.workflow_id)))
 
         assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS, response.json()
@@ -353,6 +513,181 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
             ("queued", None),
             ("failed", "provider_error"),
         ]
+
+    @override_settings(CLICKHOUSE_EVENTS_ONLINE_HOST="events-cluster.invalid")
+    def test_a_persons_emails_say_which_sends_their_send_page_opens(self, _flag):
+        restricted = create_workflow_for_test(team_id=self.team.id, name="Payroll").id
+        sent = [("sent", 1, "")]
+        send_delay_minutes = 24 * 60
+        expired_send_asset_minutes_ago = EXPIRED_MINUTES_AGO - send_delay_minutes
+        delayed_sent = [("sent", send_delay_minutes * 60 + 1, "")]
+        three_hours_ago = self._send(180, "jane@example.com", sent)
+        sends: dict[str, tuple[int, str, str | None]] = {
+            "keyed a week ago": (7 * 24 * 60, self._send(7 * 24 * 60, "jane@example.com", sent, keyed=True), None),
+            "keyed, not in email_status yet": (
+                10,
+                self._send(10, "jane@example.com", sent, keyed=True, status_consumer_behind=True),
+                None,
+            ),
+            "keyed, not in the log yet": (
+                30,
+                self._send(30, "jane@example.com", sent, keyed=True, events_consumer_behind=True),
+                None,
+            ),
+            "sent three hours ago": (180, three_hours_ago, None),
+            "workflow email of that run": (180, three_hours_ago, None),
+            "of a denied workflow": (20, self._send(20, "jane@example.com", sent, workflow_id=restricted), restricted),
+            "only opened, no delivery status": (40, self._send(40, "jane@example.com", [], first="opened"), None),
+            "past the log's 30 days, still stored": (
+                expired_send_asset_minutes_ago,
+                self._send(EXPIRED_MINUTES_AGO, "jane@example.com", delayed_sent),
+                None,
+            ),
+            "keyed, past the log's 30 days, still stored": (
+                expired_send_asset_minutes_ago,
+                self._send(EXPIRED_MINUTES_AGO, "jane@example.com", delayed_sent, keyed=True),
+                None,
+            ),
+            "workflow email": (
+                3 * 24 * 60,
+                str(UUIDT(unix_time_ms=int((NOW - timedelta(days=3)).timestamp() * 1000))),
+                None,
+            ),
+        }
+        url = self._record_person_emails(sends)
+        self._deny_member("hog_flow", resource_id=restricted)
+
+        with override_instance_config("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", str(self.team.pk)):
+            response = self.client.get(f"{url}?after=-60d")
+            details = {
+                name: self.client.get(self._url(f"{message_id}/")).status_code
+                for name, (_, message_id, _) in sends.items()
+                if _action_of(name) == "transactional_email"
+            }
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        listed = {
+            (row["invocation_id"], row["action_id"]): row["in_transactional_email_log"] for row in response.json()
+        }
+        assert {name: listed[(message_id, _action_of(name))] for name, (_, message_id, _) in sends.items()} == {
+            "keyed a week ago": True,
+            "keyed, not in email_status yet": True,
+            "keyed, not in the log yet": False,
+            "sent three hours ago": True,
+            "workflow email of that run": None,
+            "of a denied workflow": False,
+            "only opened, no delivery status": False,
+            "past the log's 30 days, still stored": False,
+            "keyed, past the log's 30 days, still stored": False,
+            "workflow email": None,
+        }
+        assert details == {
+            name: status.HTTP_200_OK if listed[(message_id, "transactional_email")] else status.HTTP_404_NOT_FOUND
+            for name, (_, message_id, _) in sends.items()
+            if name in details
+        }
+
+    def test_a_persons_emails_say_what_the_log_keeps_for_a_page_past_one_query(self, _flag):
+        sends = {
+            f"send {minutes_ago}": (minutes_ago, self._send(minutes_ago, "jane@example.com", [("sent", 1, "")]), None)
+            for minutes_ago in range(10, 10 + SENDS_PAST_ONE_QUERY)
+        }
+        url = self._record_person_emails(sends)
+
+        with patch.dict(
+            CLICKHOUSE_PER_TEAM_QUERY_SETTINGS, {str(self.team.id): {"max_query_size": SMALL_MAX_QUERY_SIZE}}
+        ):
+            response = self.client.get(f"{url}?limit={SENDS_PAST_ONE_QUERY}")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["in_transactional_email_log"] for row in response.json()] == [True] * SENDS_PAST_ONE_QUERY
+
+    @parameterized.expand(
+        [
+            ("a_token_without_workflow_access", ["person:read"], None, None),
+            ("a_token_with_it", ["person:read", "hog_flow:read"], None, True),
+            ("a_member_denied_workflows_who_made_this_one", ["person:read", "hog_flow:read"], "none", None),
+            ("a_member_denied_workflows_but_granted_this_one", ["person:read", "hog_flow:read"], "viewer", True),
+        ]
+    )
+    def test_a_persons_emails_say_what_the_log_keeps_only_to_a_reader_of_the_log(
+        self, _flag, _name, scopes, access_to_this_workflow, expected
+    ):
+        own_workflow = create_workflow_for_test(team_id=self.team.id, name="Mine", created_by_id=self.user.id).id
+        message_id = self._send(10, "jane@example.com", [("sent", 1, "")], workflow_id=own_workflow)
+        url = self._record_person_emails({"a send": (10, message_id, own_workflow)})
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="scoped", user=self.user, secure_value=hash_key_value(key), scopes=scopes)
+        if access_to_this_workflow is not None:
+            self._deny_member("hog_flow")
+        if access_to_this_workflow == "viewer":
+            create_access_control(
+                team_id=self.team.id,
+                resource="hog_flow",
+                resource_id=own_workflow,
+                access_level="viewer",
+                organization_member_id=self.organization_membership.id,
+            )
+        # The log's pages no longer sit behind a flag, so the list must say true with every flag off.
+        _flag.return_value = False
+
+        response = self.client.get(url, headers={"authorization": f"Bearer {key}"})
+        detail = self.client.get(self._url(f"{message_id}/"), headers={"authorization": f"Bearer {key}"})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["in_transactional_email_log"] for row in response.json()] == [expected]
+        assert (detail.status_code == status.HTTP_200_OK) == (expected is True), detail.json()
+
+    def test_a_persons_emails_load_without_the_field_while_the_logs_query_slots_are_full(self, _flag):
+        message_id = self._send(10, "jane@example.com", [("sent", 1, "")])
+        url = self._record_person_emails({"a send": (10, message_id, self.workflow_id)})
+
+        with self._org_query_slots_full():
+            response = self.client.get(url)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["in_transactional_email_log"] for row in response.json()] == [None]
+
+    def test_a_persons_emails_load_without_the_field_when_the_workflow_lookup_fails(self, _flag):
+        message_id = self._send(10, "jane@example.com", [("sent", 1, "")])
+        url = self._record_person_emails({"a send": (10, message_id, self.workflow_id)})
+
+        def fail_the_workflow_reads_but_the_names(execute, sql, params, many, context):
+            # The rows show the workflows' names whether or not the field loads, so only the other reads fail.
+            if '"posthog_hogflow"' in sql and '"posthog_hogflow"."name"' not in sql:
+                raise OperationalError("server closed the connection unexpectedly")
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(fail_the_workflow_reads_but_the_names):
+            response = self.client.get(url)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["in_transactional_email_log"] for row in response.json()] == [None]
+
+    def test_a_persons_emails_load_without_the_field_when_the_log_read_fails(self, _flag):
+        message_id = self._send(10, "jane@example.com", [("sent", 1, "")])
+        url = self._record_person_emails({"a send": (10, message_id, self.workflow_id)})
+        timeout = wrap_clickhouse_query_error(ServerException("Timeout exceeded", code=159))
+
+        def time_out_the_email_status_reads(query, *args, **kwargs):
+            if "email_status" in query:
+                raise timeout
+            return sync_execute(query, *args, **kwargs)
+
+        with (
+            patch(
+                "products.messaging.backend.services.transactional_email_log.sync_execute",
+                side_effect=time_out_the_email_status_reads,
+            ),
+            patch(
+                "products.messaging.backend.services.transactional_email_status.sync_execute",
+                side_effect=time_out_the_email_status_reads,
+            ),
+        ):
+            response = self.client.get(url)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["in_transactional_email_log"] for row in response.json()] == [None]
 
     def test_shows_the_latest_attempt_of_a_key_refused_the_day_before(self, _flag):
         message_id = self._send(60 * 24, "jane@example.com", [("failed", 1, "recipient_suppressed")], keyed=True)
@@ -656,7 +991,7 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
                 "a click in the repeated hour of a fall-back night",
                 "America/New_York",
                 "jane",
-                datetime(2026, 11, 1, 6, 0, tzinfo=UTC),
+                _upcoming_new_york_fall_back(),
                 [1800],
                 [(THIS_SEND, "jane", 1800, "https://example.com/billing")],
                 [(1800, "https://example.com/billing")],
@@ -728,10 +1063,20 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         ]
 
     def test_counts_sends_over_time_in_the_project_timezone_with_the_period_before(self, _flag):
-        self.team.timezone = "Europe/Prague"
+        project_timezone = ZoneInfo("Europe/Prague")
+        self.team.timezone = project_timezone.key
         self.team.save()
-        # 22:30 UTC on June 12 is already June 13 in Prague.
-        self._send(60 * 61 + 30, "late@example.com", [("sent", 1, ""), ("delivered", 2, "")])
+        project_today = NOW.astimezone(project_timezone).date()
+
+        def project_midnight(days_ago: int) -> datetime:
+            return datetime.combine(project_today - timedelta(days=days_ago), time.min, tzinfo=project_timezone)
+
+        self._send(
+            0,
+            "late@example.com",
+            [("sent", 1, ""), ("delivered", 2, "")],
+            at=project_midnight(2).astimezone(UTC) + timedelta(minutes=30),
+        )
         self._send(60 * 26, "a@example.com", [("sent", 1, ""), ("bounced", 2, "hard")])
         self._send(60 * 26, "b@example.com", [("failed", 1, "provider_error")])
         self._send(60 * 24 * 5, "before@example.com", [("sent", 1, ""), ("delivered", 2, "")])
@@ -747,11 +1092,11 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
             for bucket in body["buckets"]
         }
         assert by_day == {
-            "2026-06-10T22:00:00Z": (0, 0, 0),
-            "2026-06-11T22:00:00Z": (0, 0, 0),
-            "2026-06-12T22:00:00Z": (1, 0, 0),
-            "2026-06-13T22:00:00Z": (1, 1, 1),
-            "2026-06-14T22:00:00Z": (0, 0, 0),
+            _wire_timestamp(project_midnight(4)): (0, 0, 0),
+            _wire_timestamp(project_midnight(3)): (0, 0, 0),
+            _wire_timestamp(project_midnight(2)): (1, 0, 0),
+            _wire_timestamp(project_midnight(1)): (1, 1, 1),
+            _wire_timestamp(project_midnight(0)): (0, 0, 0),
         }
         assert body["previous"]["sent"] == 1
 
@@ -1077,14 +1422,26 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         listed = self._impact_sessions(date_from=(NOW - timedelta(days=1)).isoformat())
 
         first_pageviews = {
-            "a-session": {"session_id": "a-session", "message_id": a, "first_pageview_at": "2026-06-15T11:10:00Z"},
-            "b-session": {"session_id": "b-session", "message_id": b, "first_pageview_at": "2026-06-15T11:40:00Z"},
+            "a-session": {
+                "session_id": "a-session",
+                "message_id": a,
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=50)),
+            },
+            "b-session": {
+                "session_id": "b-session",
+                "message_id": b,
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
+            },
             "b-tied-session": {
                 "session_id": "b-tied-session",
                 "message_id": b,
-                "first_pageview_at": "2026-06-15T11:40:00Z",
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
             },
-            "old-session": {"session_id": "old-session", "message_id": b, "first_pageview_at": "2026-06-15T10:20:00Z"},
+            "old-session": {
+                "session_id": "old-session",
+                "message_id": b,
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
+            },
         }
         assert listed == {"sessions": [first_pageviews[session] for session in expected], "has_more": False}
 
@@ -1104,7 +1461,7 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         assert listed["sessions"][0] == {
             "session_id": "tied-sends-session",
             "message_id": sends[0],
-            "first_pageview_at": "2026-06-15T11:50:00Z",
+            "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=10)),
         }
         assert [session["session_id"] for session in listed["sessions"][1:]] == sorted(tied_sessions, reverse=True)[
             :199
@@ -1125,7 +1482,11 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
 
         assert listed == {
             "sessions": [
-                {"session_id": "earlier-session", "message_id": message_id, "first_pageview_at": "2026-06-15T10:20:00Z"}
+                {
+                    "session_id": "earlier-session",
+                    "message_id": message_id,
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
+                }
             ],
             "has_more": False,
         }
@@ -1191,7 +1552,11 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
 
         assert listed == {
             "sessions": [
-                {"session_id": "older-session", "message_id": older_send, "first_pageview_at": "2026-06-15T10:20:00Z"}
+                {
+                    "session_id": "older-session",
+                    "message_id": older_send,
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
+                }
             ],
             "has_more": False,
         }
@@ -1217,7 +1582,7 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
                 {
                     "session_id": "newest-send-session",
                     "message_id": newest_send,
-                    "first_pageview_at": "2026-06-15T11:30:00Z",
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=30)),
                 }
             ],
             "has_more": True,
@@ -1268,7 +1633,7 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
                 {
                     "session_id": "last-send-read-session",
                     "message_id": last_send_read,
-                    "first_pageview_at": "2026-06-15T11:40:00Z",
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
                 }
             ],
             "has_more": True,
@@ -1419,6 +1784,16 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
             organization_member_id=self.organization_membership.id,
         )
 
+        owned = create_workflow_for_test(team_id=self.team.id, name="Owned", created_by_id=self.user.id).id
+        owned_id = self._send(3, "owned@example.com", [("sent", 1, "")], workflow_id=owned)
+        create_access_control(
+            team_id=self.team.id,
+            resource="hog_flow",
+            resource_id=owned,
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+
         denied_then_deleted = create_workflow_for_test(team_id=self.team.id, name="Secret").id
         denied_then_deleted_id = self._send(
             2, "secret@example.com", [("sent", 1, "")], workflow_id=denied_then_deleted, domain="secret.example.com"
@@ -1442,8 +1817,8 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         stats = self.client.get(self._url("stats/"), {"group_by": "sending_domain"}).json()["results"]
         over_time = self.client.get(self._url("stats_over_time/")).json()["buckets"]
 
-        assert [r["message_id"] for r in listed] == [deleted_id, visible_id]
-        assert sum(bucket["counts"]["sent"] for bucket in over_time) == 2
+        assert [r["message_id"] for r in listed] == [owned_id, deleted_id, visible_id]
+        assert sum(bucket["counts"]["sent"] for bucket in over_time) == 3
         assert detail.status_code == status.HTTP_404_NOT_FOUND
         assert activity.status_code == status.HTTP_404_NOT_FOUND
         assert results.status_code == status.HTTP_404_NOT_FOUND
@@ -1452,21 +1827,6 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         assert {row["label"] for row in stats} == {"mail.example.com", "old.example.com"}
         assert self.client.get(self._url(f"{deleted_id}/")).json()["recipient"] == "old@example.com"
         assert self.client.get(self._url(f"{denied_then_deleted_id}/")).status_code == status.HTTP_404_NOT_FOUND
-
-    def _deny_member(self, resource: str) -> None:
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
-        ]
-        self.organization.save()
-        self.organization_membership.level = OrganizationMembership.Level.MEMBER
-        self.organization_membership.save()
-        create_access_control(
-            team_id=self.team.id,
-            resource=resource,
-            access_level="none",
-            organization_member_id=self.organization_membership.id,
-        )
 
     @parameterized.expand([("person",), ("query",)])
     def test_activity_needs_access_to_persons_and_queries(self, _flag, resource):

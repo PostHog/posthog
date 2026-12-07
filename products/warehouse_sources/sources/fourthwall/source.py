@@ -53,7 +53,8 @@ class FourthwallSource(
     codebase_detection = detect(env=("^FOURTHWALL_",))
 
     lists_tables_without_credentials = True  # static endpoint catalog — safe for public docs
-    # Every Open API path is served under `/open-api/v1.0`, which is what this source calls.
+    # The platform API is served under `/open-api/v1.0`. Membership posts and tags exist only
+    # under v1.1, so those endpoints pin it in settings.py.
     supported_versions = ("v1.0",)
     default_version = "v1.0"
     api_docs_url = "https://docs.fourthwall.com/"
@@ -192,7 +193,8 @@ class FourthwallSource(
             label="Fourthwall",
             caption=(
                 "Sync your Fourthwall shop's orders, products, product templates, collections, "
-                "donations, members, membership tiers, promotions and mailing list into PostHog.\n\n"
+                "donations, thank-you contributions, giveaway packages, members, membership tiers, "
+                "membership posts and post tags, promotions and mailing list into PostHog.\n\n"
                 f"{DEVELOPER_SETTINGS_HELP}"
             ),
             keywords=["merch", "memberships", "creator commerce"],

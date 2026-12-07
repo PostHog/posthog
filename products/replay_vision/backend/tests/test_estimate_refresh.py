@@ -23,7 +23,6 @@ from posthog.hogql.printer import prepare_and_print_ast
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.models import User
-from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
@@ -59,6 +58,7 @@ from products.replay_vision.backend.temporal.estimates_types import (
     RefreshScannerEstimatesResult,
 )
 from products.replay_vision.backend.tests.helpers import make_scanner
+from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
 _STALE_HOURS = int(ESTIMATE_STALE_AFTER.total_seconds() // 3600) + 1
 _DISABLED_STALE_HOURS = int(DISABLED_ESTIMATE_STALE_AFTER.total_seconds() // 3600) + 1

@@ -9,7 +9,11 @@ from products.warehouse_sources.sources.axiom._config import AxiomSourceConfig
 from products.warehouse_sources.sources.axiom.settings import (
     AUTH_ERRORS,
     BASE_URL,
+    DATASET_FIELDS,
+    DATASET_FIELDS_PRIMARY_KEYS,
+    ENDPOINT_PRIMARY_KEYS,
     ENDPOINTS,
+    METRICS_DATASET_KIND,
     MONITOR_HISTORY,
     MONITOR_HISTORY_DEFAULT_LOOKBACK,
     MONITOR_HISTORY_PRIMARY_KEYS,
@@ -36,11 +40,19 @@ class AxiomResumeConfig:
     offset: int
 
 
+def _headers(config: AxiomSourceConfig) -> dict[str, str]:
+    # The labels endpoint can also answer in markdown, so ask for JSON explicitly.
+    headers = {"Accept": "application/json"}
+    if config.org_id:
+        headers["x-axiom-org-id"] = config.org_id
+    return headers
+
+
 def validate_credentials(config: AxiomSourceConfig, schema_name: str | None = None) -> tuple[bool, str | None]:
     client = RESTClient(
         base_url=BASE_URL,
         auth=BearerTokenAuth(token=config.api_token),
-        headers={"x-axiom-org-id": config.org_id} if config.org_id else {},
+        headers=_headers(config),
         paginator=SinglePagePaginator(),
         max_retry_attempts=1,
         allowed_hosts=[],
@@ -50,6 +62,9 @@ def validate_credentials(config: AxiomSourceConfig, schema_name: str | None = No
     if schema_name == MONITOR_HISTORY:
         # History needs a monitor ID, and the same `monitors|read` permission covers the list.
         schema_name = "monitors"
+    elif schema_name == DATASET_FIELDS:
+        # Fields are read per dataset, under the same `datasets|read` permission as the list.
+        schema_name = "datasets"
     endpoints = [schema_for_resource(ENDPOINTS, schema_name)] if schema_name else list(ENDPOINTS.values())
     for endpoint in endpoints:
         path = endpoint.get("path")
@@ -75,7 +90,7 @@ def _client(config: AxiomSourceConfig) -> RESTClient:
     return RESTClient(
         base_url=BASE_URL,
         auth=BearerTokenAuth(token=config.api_token),
-        headers={"x-axiom-org-id": config.org_id} if config.org_id else {},
+        headers=_headers(config),
         paginator=SinglePagePaginator(),
         allowed_hosts=[],
         allow_redirects=False,
@@ -168,6 +183,40 @@ def axiom_monitor_history_source(
     )
 
 
+def axiom_dataset_fields_source(
+    config: AxiomSourceConfig, manager: ResumableSourceManager[AxiomResumeConfig]
+) -> SourceResponse:
+    def items() -> Iterator[list[dict[str, Any]]]:
+        client = _client(config)
+        datasets = [dataset for page in client.paginate("datasets", data_selector_required=True) for dataset in page]
+        manager.safe_point()
+        for dataset in datasets:
+            if dataset.get("kind") == METRICS_DATASET_KIND:
+                continue
+            try:
+                pages = list(client.paginate(f"datasets/{dataset['id']}/fields", data_selector_required=True))
+            except HTTPError as error:
+                # 404: the dataset was deleted after the list was read. 403: a dataset shared into the
+                # organization can be listed without access to its schema.
+                if error.response is not None and error.response.status_code in (403, 404):
+                    manager.safe_point()
+                    continue
+                raise
+            rows = [{**field, "datasetId": dataset["id"]} for page in pages for field in page]
+            if rows:
+                yield rows
+            else:
+                manager.safe_point()
+
+    return SourceResponse(
+        name=DATASET_FIELDS,
+        items=items,
+        primary_keys=DATASET_FIELDS_PRIMARY_KEYS,
+        sort_mode=None,
+        supports_resume=False,
+    )
+
+
 def axiom_source(
     config: AxiomSourceConfig,
     inputs: SourceInputs,
@@ -175,7 +224,10 @@ def axiom_source(
 ) -> SourceResponse:
     if inputs.schema_name == MONITOR_HISTORY:
         return axiom_monitor_history_source(config, inputs, manager)
+    if inputs.schema_name == DATASET_FIELDS:
+        return axiom_dataset_fields_source(config, manager)
     endpoint = schema_for_resource(ENDPOINTS, inputs.schema_name)
+    primary_keys = ENDPOINT_PRIMARY_KEYS.get(inputs.schema_name, PRIMARY_KEYS)
     paginated = endpoint["paginator"] != "single_page"
     initial_state: dict[str, Any] | None = None
     if paginated and manager.can_resume():
@@ -191,7 +243,7 @@ def axiom_source(
         "client": {
             "base_url": BASE_URL,
             "auth": {"type": "bearer", "token": config.api_token},
-            "headers": {"x-axiom-org-id": config.org_id} if config.org_id else {},
+            "headers": _headers(config),
             "allowed_hosts": [],
             "allow_redirects": False,
             "request_timeout": 30,
@@ -199,7 +251,7 @@ def axiom_source(
         "resources": [
             {
                 "name": inputs.schema_name,
-                "primary_key": PRIMARY_KEYS,
+                "primary_key": primary_keys,
                 "write_disposition": "replace",
                 "endpoint": {**endpoint, "data_selector": "", "data_selector_required": True},
             }
@@ -217,7 +269,7 @@ def axiom_source(
         name=inputs.schema_name,
         items=lambda: resource,
         on_complete=manager.clear_state if paginated else None,
-        primary_keys=PRIMARY_KEYS,
+        primary_keys=primary_keys,
         sort_mode=None,
         supports_resume=paginated,
     )

@@ -383,11 +383,11 @@ export const cohortsSceneLogic = kea<cohortsSceneLogicType>([
             try {
                 await cohortsRealtimeCreate(String(values.currentProjectId), cohortId, { enabled: true })
                 lemonToast.success(
-                    `Realtime is on for '${cohortName || 'Untitled'}'. PostHog is preparing it, so feature flags can't target it yet.`
+                    `Real-time is on for '${cohortName || 'Untitled'}'. PostHog is preparing it, so feature flags can't target it yet.`
                 )
             } catch (error: any) {
                 const genericMessage =
-                    "Realtime couldn't be turned on for this cohort. Try again, and if it keeps happening contact support."
+                    "Real-time couldn't be turned on for this cohort. Try again, and if it keeps happening contact support."
                 lemonToast.error(error.detail || genericMessage, { capturedMessage: genericMessage })
             }
             actions.turnOnRealtimeFinished(cohortId)

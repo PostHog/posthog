@@ -108,6 +108,7 @@
             "config": {
                 "inputs": {
                     "email": {
+                        "templating": "liquid",
                         "value": {
                             "to": {
                                 "name": "",
@@ -310,6 +311,7 @@
             "config": {
                 "inputs": {
                     "email": {
+                        "templating": "liquid",
                         "value": {
                             "to": {
                                 "name": "",

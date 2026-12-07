@@ -24,8 +24,6 @@ import { dropWebMCPToolErrors } from 'products/webmcp/frontend/webmcpToolError'
 
 import { startDetachedElementTracking } from './detachedElementTracker'
 
-export const SDK_DEFAULTS_DATE = '2026-05-30'
-
 const suppressPassiveTelemetryLastSeen: BeforeSendFn = (event) => {
     if (
         event &&
@@ -294,8 +292,10 @@ export function loadPostHogJS(): void {
             __preview_disable_xhr_credentials: true,
             __preview_replay_sync_fetch: true,
             capture_performance: {
-                //disabling to investigate if this is associated with memory leak in the posthog app
-                web_vitals_attribution: false,
+                // LCP attribution names the LCP element and splits LCP into time to first byte, resource
+                // load and render delay. INP attribution stays off because it runs on every interaction
+                // for as long as the page is open, and app pages stay open for hours.
+                web_vitals_attribution: ['LCP'],
             },
             identity_distinct_id: window.JS_POSTHOG_IDENTITY_DISTINCT_ID,
             identity_hash: window.JS_POSTHOG_IDENTITY_HASH,

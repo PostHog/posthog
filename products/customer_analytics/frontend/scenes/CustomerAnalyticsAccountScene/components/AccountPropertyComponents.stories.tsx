@@ -37,6 +37,7 @@ function customDefinition(
     return {
         id,
         name,
+        key: null,
         description: null,
         display_type: displayType,
         target_type: 'account',

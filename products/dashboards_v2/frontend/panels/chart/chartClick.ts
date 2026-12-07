@@ -1,3 +1,5 @@
+import type { Series } from '@posthog/quill-charts'
+
 import type { FilterControls } from '../../filters/filtersContext'
 import { propertyClickAction } from '../../filters/property/propertyClickActions'
 import type { MenuAction } from '../../menu/menuAction'
@@ -9,6 +11,11 @@ export type ChartClick = {
     value?: number
     /** The clicked series' frame labels, such as `breakdown` and `breakdown_value`. */
     labels?: Record<string, string>
+}
+
+/** A click on a series that stands for one category, whose frame labels ride on its `meta`. */
+export function clickFromSeries(series: Series, value: number = series.data[0]): ChartClick {
+    return { label: series.label, value, labels: series.meta as Record<string, string> | undefined }
 }
 
 export type ChartClickContext = { panel: ContentPanel<ChartConfig>; controls: FilterControls }

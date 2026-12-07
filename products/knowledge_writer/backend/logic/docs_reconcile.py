@@ -21,7 +21,7 @@ from ...merge_check.judge import JUDGE_AI_PRODUCT, JUDGE_MODEL, Declined, parse_
 from ..facade.contracts import AdapterVerdict, DocsRequest
 from ..facade.enums import DocsChangeKind, DocsRequestSource
 from ..settings import WriterSettings, docs_source_for, reconcile_reviewer_login, writer_settings
-from .caps import OPEN_PULL_REQUEST_CAP, in_flight_writer_run_count
+from .caps import OPEN_PULL_REQUEST_CAP, in_flight_task_ids
 from .docs_pages import docs_folder_page_key, is_quoted, normalized
 from .facts_github import load_remote_product_scopes, materialize_product_workspace
 from .grounding import MAX_GROUNDING_SOURCE_CHARACTERS, joined_files, read_files
@@ -117,7 +117,7 @@ def has_reconcile_budget(writer: WriterSettings) -> bool:
     open_pull_requests = open_writer_pull_requests(writer)
     if open_pull_requests is None:
         return False
-    return len(open_pull_requests) + in_flight_writer_run_count(writer) < OPEN_PULL_REQUEST_CAP // 2
+    return len(open_pull_requests) + len(in_flight_task_ids(writer)) < OPEN_PULL_REQUEST_CAP // 2
 
 
 def start_reconcile_runs(writer: WriterSettings, reviewer_login: str, *, limit: int) -> int:

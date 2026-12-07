@@ -68,8 +68,9 @@ from posthog.hogql.query_stats import get_active, notify_query_started, record
 
 from posthog.api.services.query import _run_query_runner
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
+from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
-from posthog.clickhouse.query_tagging import reset_query_tags, tag_queries, tags_context
+from posthog.clickhouse.query_tagging import Product, reset_query_tags, tag_queries, tags_context
 from posthog.constants import AvailableFeature
 from posthog.errors import ExposedCHQueryError, wrap_clickhouse_query_error
 from posthog.event_usage import EventSource
@@ -255,6 +256,41 @@ class TestQueryRunner(BaseTest):
 
         assert routes == [HogQLQueryModifiers(useNewEventsSchema=events_json)]
         assert get_events_route() is None
+
+    @parameterized.expand(
+        [
+            ("product_key", {"productKey": "billing"}, {}, ClickHouseUser.DEFAULT),
+            ("scene", {"scene": "RealTimeUsage"}, {}, ClickHouseUser.DEFAULT),
+            (
+                "server_product_kept",
+                {"productKey": "endpoints"},
+                {"product": Product.ENDPOINTS},
+                ClickHouseUser.ENDPOINTS,
+            ),
+        ]
+    )
+    def test_client_query_tags_do_not_pick_the_clickhouse_user(
+        self, _name: str, query_tags: dict, server_tags: dict, expected_ch_user: ClickHouseUser
+    ) -> None:
+        TestQueryRunner = self.setup_test_query_runner_class()
+        ch_users: list[ClickHouseUser] = []
+
+        with (
+            tags_context(**server_tags),
+            mock.patch("posthog.clickhouse.client.execute.get_client_from_pool") as client_from_pool,
+        ):
+            client_from_pool.return_value.__enter__.return_value.execute.return_value = [(1,)]
+
+            def calculate(_runner: QueryRunner) -> TheTestBasicQueryResponse:
+                sync_execute("SELECT 1", flush=False)
+                ch_users.append(client_from_pool.call_args[0][3])
+                return TheTestBasicQueryResponse(results=[])
+
+            runner = TestQueryRunner(query={"some_attr": "bla", "tags": query_tags}, team=self.team)
+            with mock.patch.object(TestQueryRunner, "_calculate", autospec=True, side_effect=calculate):
+                runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+
+        assert ch_users == [expected_ch_user]
 
     def test_sync_warning_attach_preserves_other_warning_kinds(self):
         # The accumulator attach replaces the response's warnings with the collected sync warnings.
@@ -1853,6 +1889,32 @@ class TestQueryRunner(BaseTest):
             if call.kwargs["data"]["app_source"] == "property_usage"
         ]
         self.assertEqual(len(property_payloads), expected_payloads)
+
+    @mock.patch("posthog.hogql_queries.utils.event_usage.get_producer")
+    def test_usage_rows_carry_the_source_of_each_run(self, mock_get_producer: mock.MagicMock) -> None:
+        TestQueryRunner = self.setup_test_query_runner_class()
+        query = {
+            "some_attr": "bla",
+            "other_attr": [{"key": "plan", "type": "person", "value": "pro", "operator": "exact"}],
+        }
+
+        with mock.patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, *args, **kwargs: key == PROPERTY_USAGE_TRACKING_FLAG,
+        ):
+            TestQueryRunner(query=query, team=self.team).run(
+                execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS, analytics_props={"source": EventSource.ALERT}
+            )
+            with tags_context(source="mcp"):
+                response = TestQueryRunner(query=query, team=self.team).run(
+                    execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+                )
+        assert isinstance(response, TheTestCachedBasicQueryResponse)
+        assert response.is_cached
+
+        # The fresh run logs first, and the cache hit logs the same definitions again for its own reader.
+        payloads = [call.kwargs["data"] for call in mock_get_producer.return_value.produce.call_args_list]
+        assert [payload["metric_kind"] for payload in payloads] == ["alert", "mcp"]
 
 
 class TestSeriesCustomNameCaching(BaseTest):

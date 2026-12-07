@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Literal
 from urllib.parse import urlparse
 from uuid import UUID
@@ -24,6 +25,7 @@ from products.tasks.backend.facade import api as tasks_facade
 
 from ...facts_cli.schema import SettleSkip, StagedException
 from ..facade.contracts import DocsRequest
+from ..facade.enums import DocsRequestSource
 from ..feature_flags import open_pull_requests_author_flag_state
 from ..settings import WriterSettings, docs_source_for
 from . import facts_limits
@@ -49,12 +51,14 @@ from .records import (
     SourceChange,
     WriterPullRequest,
     draft_content_json,
+    source_urls_of,
 )
 from .routing import SOURCE_REPOSITORY
 from .server_commit import COMMIT_TIMEOUT_SECONDS, DIRECTORY_MODE, BaseEntry, BaseTree
 from .writer_change import WriterChange, WriterChangeRefused, docs_folders_of
 
 logger = structlog.get_logger(__name__)
+
 
 GITHUB_READ_ERRORS = (
     requests.RequestException,
@@ -63,28 +67,64 @@ GITHUB_READ_ERRORS = (
     GitHubEgressBudgetExhausted,
 )
 
+
 LINK_BACK_START = "<!-- knowledge-writer-sources -->"
+
+
 LINK_BACK_END = "<!-- /knowledge-writer-sources -->"
+
+
 COMPANION_PR_START = "<!-- knowledge-writer-companion -->"
+
+
 COMPANION_PR_END = "<!-- /knowledge-writer-companion -->"
+
+
 _COMPANION_BLOCK_RE = re.compile(
     rf"{re.escape(COMPANION_PR_START)}.*?{re.escape(COMPANION_PR_END)}",
     re.DOTALL,
 )
 
+
 DRAFT_FILE_PATCH_CHARACTERS = 4_000
+
+
 DRAFT_PATCH_BUDGET_CHARACTERS = 60_000
+
+
 MAX_DRAFTED_FILES = 200
+
+
 MAX_DRAFTED_ENFORCERS = 50
+
+
 OPEN_PULL_REQUESTS_OFF = "open_pull_requests_off"
+
+
 AUTHOR_NOT_OPTED_IN = "author_not_opted_in"
+
+
 AUTHOR_FLAG_UNREADABLE = "author_flag_unreadable"
+
+
 NO_HUMAN_AUTHOR = "no_human_author"
+
+
 REVIEW_REQUEST_FAILED = "review_request_failed"
+
+
 REVIEW_REQUEST_REJECTED = "review_request_rejected"
-DraftOutcome = Literal["refused", "logged", "opened", "failed"]
+
+
+DraftOutcome = Literal["refused", "logged", "opened", "joined", "failed", "left"]
+
+
 MAX_LISTED_UNSUPPORTED_LINES = 50
+
+
 MAX_LISTED_LINE_CHARACTERS = 300
+
+
 MAX_LISTED_COMPANION_FLAGS = 50
 
 
@@ -131,7 +171,7 @@ class DraftFlags:
 
 @dataclass(frozen=True)
 class DraftAttempt:
-    request: DocsRequest
+    requests: tuple[DocsRequest, ...]
     task_id: UUID
     task_run_id: UUID
     team_id: int
@@ -204,39 +244,28 @@ def skipped_operations_sections(skipped: Sequence[SettleSkip]) -> list[str]:
     return sections
 
 
-def _unsupported_lines_sections(unsupported_lines: tuple[str, ...]) -> list[str]:
-    if not unsupported_lines:
-        return []
-    listed = tuple(listed_line(line) for line in unsupported_lines[:MAX_LISTED_UNSUPPORTED_LINES])
-    unlisted_count = len(unsupported_lines) - len(listed)
-    sections = ["These added lines have no supporting quote in the source change:", fenced_block(listed)]
-    if unlisted_count:
-        sections.append(f"{unlisted_count} more unsupported lines are not listed.")
-    return sections
-
-
-def _companion_flags_sections(flags: DraftFlags) -> list[str]:
-    if not flags.rules_flags and not flags.companion_flags:
-        return []
-    listed = tuple(listed_line(flag) for flag in listed_companion_flags(flags))
-    unlisted_count = len(flags.rules_flags) + len(flags.companion_flags) - len(listed)
-    sections = ["Check these edits outside the docs pages:", fenced_block(listed)]
-    if unlisted_count:
-        sections.append(f"{unlisted_count} more edits outside the docs pages are not listed.")
-    return sections
-
-
-def flag_sections(flags: DraftFlags) -> list[str]:
-    if flags.is_ready_for_review:
-        return []
-    sections = ["This is a draft. Check what is listed below before you mark it ready for review."]
+def flag_details(flags: DraftFlags) -> list[str]:
+    sections: list[str] = []
     if not flags.grounding.ran:
         sections.append("Grounding did not run, so no added line was checked against the source change.")
-    sections.extend(_unsupported_lines_sections(flags.grounding.unsupported_lines))
+    unsupported_lines = flags.grounding.unsupported_lines
+    if unsupported_lines:
+        listed_lines = tuple(listed_line(line) for line in unsupported_lines[:MAX_LISTED_UNSUPPORTED_LINES])
+        unlisted_count = len(unsupported_lines) - len(listed_lines)
+        sections.append("These added lines have no supporting quote in the source change:")
+        sections.append(fenced_block(listed_lines))
+        if unlisted_count:
+            sections.append(f"{unlisted_count} more unsupported lines are not listed.")
     if flags.extra_pages:
         sections.append("These existing pages changed but were not routed to this request:")
         sections.append("\n".join(f"- {page_path}" for page_path in flags.extra_pages))
-    sections.extend(_companion_flags_sections(flags))
+    if flags.rules_flags or flags.companion_flags:
+        listed_flags = tuple(listed_line(flag) for flag in listed_companion_flags(flags))
+        unlisted_count = len(flags.rules_flags) + len(flags.companion_flags) - len(listed_flags)
+        sections.append("Check these edits outside the docs pages:")
+        sections.append(fenced_block(listed_flags))
+        if unlisted_count:
+            sections.append(f"{unlisted_count} more edits outside the docs pages are not listed.")
     if flags.unrun_enforcers:
         sections.append(
             "The repository's own checks could not run in the writer's sandbox. "
@@ -246,15 +275,40 @@ def flag_sections(flags: DraftFlags) -> list[str]:
     return sections
 
 
-def pull_request_body(request: DocsRequest, flags: DraftFlags, *, extra_sections: Sequence[str] = ()) -> str:
-    requester = f" for {request.requested_by}" if request.requested_by else ""
+def flag_sections(flags: DraftFlags) -> list[str]:
+    if flags.is_ready_for_review:
+        return []
+    return ["This is a draft. Check what is listed below before you mark it ready for review.", *flag_details(flags)]
+
+
+def has_docs_feedback(requests: Sequence[DocsRequest]) -> bool:
+    return any(request.source == DocsRequestSource.DOCS_FEEDBACK for request in requests)
+
+
+def introduction(requests: Sequence[DocsRequest]) -> list[str]:
+    requesters = dict.fromkeys(request.requested_by for request in requests if request.requested_by)
+    requester = f" for {', '.join(requesters)}" if requesters else ""
+    is_from_reader_feedback = has_docs_feedback(requests)
+    hero = [] if is_from_reader_feedback else [f'<img src="{HERO_IMAGE_URL}" alt="Your code shipped" width="600">']
+    origin = (
+        "Readers reported a problem with the docs page linked below. Knowledge Writer checked the report"
+        if is_from_reader_feedback
+        else "Knowledge Writer read the merged code linked below"
+    )
+    return [
+        *hero,
+        "## 🦔 Don't forget about me!",
+        f"{origin} and drafted this docs update{requester}. Your mission, should you choose to accept it:",
+        "1. Check that the docs match what the code does.\n2. Fix anything it got wrong.\n3. Approve and merge.",
+        "Knowledge Writer never merges its own pull requests, so nothing ships until someone merges this one, "
+        f"and it closes itself after {STALE_AFTER.days} days without an approval.",
+        "*Docs don't ship themselves. Well... actually.* ✨",
+    ]
+
+
+def pull_request_body(requests: Sequence[DocsRequest], flags: DraftFlags, *, extra_sections: Sequence[str] = ()) -> str:
     return "\n\n".join(
-        [
-            f"The knowledge writer opened this{requester}.",
-            *flag_sections(flags),
-            *extra_sections,
-            link_back_block([request.source_url]),
-        ]
+        [*introduction(requests), *flag_sections(flags), *extra_sections, link_back_block(source_urls_of(requests))]
     )
 
 
@@ -556,3 +610,9 @@ def reported_step_failure(step_failed: GitHubStepFailed, team_id: int, task_run_
         },
     )
     return failure
+
+
+STALE_AFTER = timedelta(days=7)
+
+
+HERO_IMAGE_URL = "https://raw.githubusercontent.com/PostHog/pr-assets/00b66e36022a4466c051b5736984156d9d765998/2026/12/97642af0-0125-4c19-b749-2be3298ff0c4.png"

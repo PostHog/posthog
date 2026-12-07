@@ -20,7 +20,7 @@ export function QueryPlaceholdersMenu(): JSX.Element | null {
             <span className="flex flex-col gap-0.5 py-0.5">
                 <code className="text-xs">{`{${placeholder.name}}`}</code>
                 <span className="text-xs text-secondary">{placeholder.description}</span>
-                <span className="text-xxs text-muted-alt">Preview value: {placeholder.previewValue}</span>
+                <span className="text-xxs text-muted-alt">Preview value: {String(placeholder.previewValue)}</span>
             </span>
         ),
         onClick: () => insertTextAtCursor(`{${placeholder.name}}`),

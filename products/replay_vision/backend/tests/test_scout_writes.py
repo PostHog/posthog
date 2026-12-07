@@ -169,6 +169,28 @@ class TestScoutScannerCreditLimit(SimpleTestCase):
                 True,
             ),
             (
+                "arming_an_uncapped_scope_scanner_to_start_on_launch",
+                {"credit_limit": None, "enabled": False},
+                {"scope": {"kind": "experiment", "experiment_id": 1, "start_on_launch": True}},
+                False,
+            ),
+            (
+                "arming_a_capped_scope_scanner_to_start_on_launch",
+                {"credit_limit": 500, "enabled": False},
+                {"scope": {"kind": "experiment", "experiment_id": 1, "start_on_launch": True}},
+                True,
+            ),
+            (
+                "editing_an_uncapped_scope_scanner_someone_else_armed",
+                {
+                    "credit_limit": None,
+                    "enabled": False,
+                    "scope": {"kind": "experiment", "experiment_id": 1, "start_on_launch": True},
+                },
+                {"scope": {"kind": "experiment", "experiment_id": 1, "start_on_launch": True}},
+                True,
+            ),
+            (
                 "re_sending_enabled_on_an_uncapped_scanner",
                 {"credit_limit": None, "enabled": True},
                 {"enabled": True},

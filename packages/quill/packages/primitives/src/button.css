@@ -4,7 +4,7 @@
        ========================================================================= */
 
     /* The ring on a highlighted row of any menu. It is set on the row so that `--ring` resolves in the row's theme. */
-    :is(.quill-button, .quill-select__item) {
+    :is(.quill-button, .quill-select__item, .quill-item--variant-menu) {
         --quill-row-ring-color: color-mix(in oklab, var(--ring) 30%, transparent);
         --quill-row-ring: 0 0 0 1px var(--card), 0 0 0 3px var(--quill-row-ring-color);
     }
@@ -17,7 +17,7 @@
         user-select: none;
         background-clip: padding-box;
         border: 1px solid transparent;
-        border-radius: var(--radius-sm);
+        border-radius: var(--quill-button-radius, var(--radius-sm));
         outline: none;
     }
 
@@ -122,6 +122,12 @@
 
     .quill-button--variant-default:not(:hover, [data-highlighted])[aria-selected='true'],
     .quill-button--variant-default:not(:hover, [data-highlighted])[aria-checked='true'] {
+        background-color: var(--fill-selected);
+    }
+
+    /* A pressed formatting button (bold, a list) keeps the selected fill while hovered, so its state never hides. */
+    .quill-button--variant-default[aria-pressed='true'] {
+        color: var(--foreground);
         background-color: var(--fill-selected);
     }
 
@@ -404,7 +410,7 @@
         height: 1.25rem;
         padding-inline: 0.5rem;
         font-size: 0.625rem;
-        border-radius: var(--radius-sm);
+        border-radius: var(--quill-button-radius, var(--radius-sm));
     }
 
     .quill-button--size-xs:has([data-icon='inline-end']) {
@@ -491,7 +497,7 @@
     .quill-button--size-icon-xs {
         width: 1.25rem;
         height: 1.25rem;
-        border-radius: var(--radius-sm);
+        border-radius: var(--quill-button-radius, var(--radius-sm));
     }
 
     .quill-button--size-icon-xs svg:not([class*='size-']) {

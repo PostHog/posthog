@@ -1,3 +1,5 @@
+import './DashboardUnavailable.css'
+
 import clsx from 'clsx'
 import { type ReactNode, useState } from 'react'
 
@@ -59,7 +61,7 @@ function ProblemDetails({ problems }: { problems: LocatedProblem[] }): JSX.Eleme
     const [open, setOpen] = useState(false)
     const count = problems.length === 1 ? '1 problem' : `${problems.length} problems`
     return (
-        <div className="flex w-full max-w-xl flex-col items-center gap-2">
+        <div className="DashboardUnavailable__details">
             <Button
                 variant="link"
                 size="sm"
@@ -70,16 +72,18 @@ function ProblemDetails({ problems }: { problems: LocatedProblem[] }): JSX.Eleme
                 {open ? `Hide details (${count})` : `Show details (${count})`}
             </Button>
             {open && (
-                <div className="flex w-full flex-col gap-3 rounded-md border bg-surface-primary p-3 text-left">
-                    <ul className="flex flex-col gap-2 text-sm">
+                <div className="DashboardUnavailable__panel">
+                    <ul className="DashboardUnavailable__problems">
                         {problems.map((problem, index) => (
-                            <li key={index} className="flex flex-col">
+                            <li key={index} className="DashboardUnavailable__problem">
                                 <span>{problem.message}</span>
                                 {(problem.location || problem.path) && (
-                                    <span className="text-xs text-muted-foreground">
+                                    <span className="DashboardUnavailable__location">
                                         {problem.location}
                                         {problem.location && problem.path && ' · '}
-                                        {problem.path && <code className="font-mono">{problem.path}</code>}
+                                        {problem.path && (
+                                            <code className="DashboardUnavailable__path">{problem.path}</code>
+                                        )}
                                     </span>
                                 )}
                             </li>
@@ -88,7 +92,7 @@ function ProblemDetails({ problems }: { problems: LocatedProblem[] }): JSX.Eleme
                     <Button
                         variant="outline"
                         size="sm"
-                        className="self-start"
+                        className="DashboardUnavailable__copy"
                         onClick={() => void copyToClipboard(JSON.stringify(problems, null, 2), 'problems')}
                         data-attr="dashboard-v2-unavailable-copy-problems"
                     >
@@ -115,9 +119,9 @@ export function DashboardUnavailable({
 }: DashboardUnavailableProps): JSX.Element {
     const defaults = DEFAULT_VIEWS[problem]
     return (
-        <Empty className={clsx('h-full', className)} data-attr={`dashboard-v2-unavailable-${problem}`}>
+        <Empty className={clsx('DashboardUnavailable', className)} data-attr={`dashboard-v2-unavailable-${problem}`}>
             <EmptyHeader>
-                <EmptyMedia className="[&_img]:size-32">{illustration ?? defaults.illustration}</EmptyMedia>
+                <EmptyMedia className="DashboardUnavailable__media">{illustration ?? defaults.illustration}</EmptyMedia>
                 <EmptyTitle>{title ?? defaults.title}</EmptyTitle>
                 <EmptyDescription>{description ?? defaults.description}</EmptyDescription>
             </EmptyHeader>

@@ -7,9 +7,12 @@ import { LemonButton, LemonInput, LemonInputSelect, LemonModal, LemonSelect, Lem
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
+import { SlackScoutGoalEnumApi } from 'products/signals/frontend/generated/api.schemas'
+
 import { scoutFleetLogic } from '../../logics/scoutFleetLogic'
 import {
     MAX_SLACK_SCOUT_CHANNELS,
+    SLACK_SCOUT_GOAL_OPTIONS,
     SLACK_SCOUT_SCHEDULE_OPTIONS,
     slackChannelScoutLogic,
 } from '../../logics/slackChannelScoutLogic'
@@ -24,6 +27,7 @@ export function SlackChannelScoutModal(): JSX.Element {
         channelOptions,
         unsyncedChannelCount,
         slackScout,
+        selectedGoalOption,
     } = useValues(slackChannelScoutLogic)
     const { closeSlackScoutModal, pickSlackScoutSource, buildSlackScoutWithAgent } = useActions(slackChannelScoutLogic)
     const { runningChatType, scoutChatDisabledReason } = useValues(scoutFleetLogic)
@@ -48,7 +52,7 @@ export function SlackChannelScoutModal(): JSX.Element {
             isOpen={isSlackScoutModalOpen}
             onClose={handleClose}
             title="New Slack channel scout"
-            description="The scout reads new messages in the channels you pick and files a report when people raise a problem or request worth acting on. It skips a run when the channels have no new messages."
+            description="The scout reads new messages in the channels you pick and files a report when it finds what its goal asks for. It skips a run when the channels have no new messages."
             width={560}
             hasUnsavedInput={slackScoutChanged}
             footer={
@@ -129,16 +133,27 @@ export function SlackChannelScoutModal(): JSX.Element {
                             />
                         )}
                     </LemonField>
+                    <LemonField name="goal" label="Goal">
+                        {({ value, onChange }) => (
+                            <LemonSelect
+                                value={value}
+                                onChange={onChange}
+                                options={SLACK_SCOUT_GOAL_OPTIONS.map(({ value, label }) => ({ value, label }))}
+                                fullWidth
+                                data-attr="signal-slack-scout-goal"
+                            />
+                        )}
+                    </LemonField>
                     <LemonField
                         name="steer"
                         label="What to look for"
-                        help="Leave it empty to look for bug reports, repeated requests, and complaints."
-                        showOptional
+                        help={selectedGoalOption.steerHelp}
+                        showOptional={selectedGoalOption.value !== SlackScoutGoalEnumApi.Custom}
                     >
                         <LemonTextArea
                             minRows={3}
                             maxRows={8}
-                            placeholder="Questions about billing and pricing that come up more than once."
+                            placeholder={selectedGoalOption.steerPlaceholder}
                             data-attr="signal-slack-scout-steer"
                         />
                     </LemonField>

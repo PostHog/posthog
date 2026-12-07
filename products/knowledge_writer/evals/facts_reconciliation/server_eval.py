@@ -151,7 +151,7 @@ def build_case_launch(ws: MaterializedCaseWorkspace) -> PreparedCaseLaunch:
         )
     )
     if scenario.mode == "facts_and_docs":
-        return docs_writer_launch(request, routing, derived, docs_base_sha=ws.docs_base_sha)
+        return docs_writer_launch(request, routing, derived)
     description = _build_facts_only_prompt(ws)
     return PreparedCaseLaunch(
         request=request, routing=routing, derived=derived, description=description, first_message=description
@@ -162,10 +162,8 @@ def docs_writer_launch(
     request: DocsRequest,
     routing: PageRouting,
     derived: facts_launch.DerivedLaunchArtifacts,
-    *,
-    docs_base_sha: str,
 ) -> PreparedCaseLaunch:
-    writer_prompt = launch.build_writer_prompt(request, routing, base_sha=docs_base_sha)
+    writer_prompt = launch.build_writer_prompt((request,), routing)
     description = f"{writer_prompt}\n\n{derived.prompt_section}" if derived.prompt_section else writer_prompt
     dummy_diff = TaskRunInputFile(
         id="source-diff",

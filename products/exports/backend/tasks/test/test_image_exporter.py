@@ -1246,6 +1246,64 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
 
         assert image_exporter._read_site_style(page, failed_stylesheets) == expected
 
+    def test_render_stops_checking_new_origins_once_dns_budget_is_spent(self) -> None:
+        clock = iter(range(0, 1000, 6))
+        with (
+            patch(
+                "products.exports.backend.tasks.image_exporter.is_render_request_allowed", return_value=True
+            ) as check,
+            patch("products.exports.backend.tasks.image_exporter.time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            is_allowed = image_exporter._render_request_checker()
+            results = [is_allowed(f"https://{i}.slow.example.com/") for i in range(4)]
+
+        assert results == [True, True, False, False]
+        assert check.call_count == 2
+        assert is_allowed("https://0.slow.example.com/again")
+
+    @parameterized.expand(
+        [
+            ("internal_address", "http://169.254.169.254/latest/meta-data/", "goto", True),
+            ("internal_address_during_screenshot", "http://169.254.169.254/latest/meta-data/", "screenshot", True),
+            ("public_address", "https://1.1.1.1/landing", "goto", False),
+        ]
+    )
+    def test_redirect_target_decides_whether_the_render_is_kept(
+        self, _name: str, redirect_target: str, redirect_during: str, expect_rejected: bool
+    ) -> None:
+        page = MagicMock()
+        context = MagicMock()
+        context.new_page.return_value = page
+        browser = MagicMock()
+        browser.new_context.return_value = context
+        playwright_obj = MagicMock()
+        playwright_obj.chromium.connect_over_cdp.return_value = browser
+        sync_playwright_cm = MagicMock()
+        sync_playwright_cm.__enter__.return_value = playwright_obj
+
+        def load_page_that_redirects(*_args: Any, **_kwargs: Any) -> None:
+            on_request = next(call.args[1] for call in context.on.call_args_list if call.args[0] == "request")
+            on_request(MagicMock(url=redirect_target, redirected_from=MagicMock()))
+
+        getattr(page, redirect_during).side_effect = load_page_that_redirects
+        page.evaluate.return_value = 600
+
+        with (
+            patch(
+                "products.exports.backend.tasks.image_exporter.sync_playwright",
+                return_value=sync_playwright_cm,
+            ),
+            patch.object(settings, "BROWSERLESS_CDP_URL", "wss://chrome.browserless.io"),
+        ):
+            if expect_rejected:
+                with self.assertRaises(InvalidExportContext):
+                    image_exporter._screenshot_asset_browserless("p", "u", 800, ".heatmap-exporter")
+            else:
+                image_exporter._screenshot_asset_browserless("p", "u", 800, ".heatmap-exporter")
+
+        if redirect_during == "goto":
+            assert page.screenshot.called is not expect_rejected
+
     @parameterized.expand([("automatic", {}, 2), ("custom_size", {"device_scale_factor": 1}, 1)])
     def test_replay_export_finds_the_player_inside_its_frame_document(
         self, _name: str, render_options: dict, expected_scale: int

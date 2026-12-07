@@ -34,6 +34,7 @@ let segmenter: Intl.Segmenter | null | undefined
  */
 function graphemeSegmenter(): Intl.Segmenter | null {
     if (segmenter === undefined) {
+        // oxlint-disable-next-line react-doctor/js-hoist-intl
         segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('und', { granularity: 'grapheme' }) : null
     }
     return segmenter

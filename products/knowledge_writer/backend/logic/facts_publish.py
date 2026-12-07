@@ -112,7 +112,7 @@ class CaptureDraftFn(Protocol):
         refusal: str | None = None,
         failure: str | None = None,
         pull_request_url: str | None = None,
-        review: AuthorReview | None = None,
+        reviews: Sequence[AuthorReview] = (),
     ) -> None: ...
 
 
@@ -166,9 +166,9 @@ def _noop_capture_draft(
     refusal: str | None = None,
     failure: str | None = None,
     pull_request_url: str | None = None,
-    review: AuthorReview | None = None,
+    reviews: Sequence[AuthorReview] = (),
 ) -> None:
-    del draft, outcome, refusal, failure, pull_request_url, review
+    del draft, outcome, refusal, failure, pull_request_url, reviews
 
 
 def _set_task_state(task_id: UUID, team_id: int, key: str, value: object) -> None:
@@ -356,8 +356,7 @@ def _check_docs_change(
     if pub_check.refusal is not None:
         raise WriterChangeRefused(pub_check.refusal)
     grounding = ground_draft(
-        source_github(team_id, source_change, writer.docs_repository),
-        source_change,
+        {source_change: source_github(team_id, source_change, writer.docs_repository)},
         changed_docs,
     )
     flags = DraftFlags(
@@ -538,7 +537,7 @@ def _publish_companion_docs_pr(
         refuse_publication(ctx.run.task_id, ctx.team_id, ctx.run.id, "branch_moved")
         return TwoRepoPublishResult(stage="partial_failed", facts_pull_request=facts_pr, refusal="branch_moved")
 
-    docs_body = pull_request_body(ctx.request, docs_flags, extra_sections=exceptions_sections(verify_out.exceptions))
+    docs_body = pull_request_body((ctx.request,), docs_flags, extra_sections=exceptions_sections(verify_out.exceptions))
     if facts_pr is not None:
         docs_body = f"{docs_body}\n\n{companion_block('Companion derived-knowledge PR', facts_pr.url)}"
     opened_docs = open_or_adopt_repo_pr(
@@ -566,7 +565,9 @@ def _publish_companion_docs_pr(
     )
     _set_publish_stage(ctx.run.task_id, ctx.team_id, "cross_linking")
     docs_review = _cross_link_and_request_reviews(ctx, docs_pr, facts_pr)
-    ctx.capture_draft_fn(draft, outcome="opened", pull_request_url=docs_pr.url, review=docs_review)
+    ctx.capture_draft_fn(
+        draft, outcome="opened", pull_request_url=docs_pr.url, reviews=(docs_review,) if docs_review is not None else ()
+    )
     _set_task_state(ctx.run.task_id, ctx.team_id, PULL_REQUEST_FAILURE_STATE_KEY, None)
     _set_publish_stage(ctx.run.task_id, ctx.team_id, "published")
     return TwoRepoPublishResult(stage="published", facts_pull_request=facts_pr, docs_pull_request=docs_pr)
@@ -676,7 +677,7 @@ def _publish_facts_only_pr(
     review = request_author_review(
         ctx.facts_github, ctx.facts_repository, facts_result.number, ctx.source_change.author_login
     )
-    ctx.capture_draft_fn(draft, outcome="opened", pull_request_url=facts_result.url, review=review)
+    ctx.capture_draft_fn(draft, outcome="opened", pull_request_url=facts_result.url, reviews=(review,))
     _set_task_state(ctx.run.task_id, ctx.team_id, PULL_REQUEST_FAILURE_STATE_KEY, None)
     _set_publish_stage(ctx.run.task_id, ctx.team_id, "published")
     return TwoRepoPublishResult(stage="published", facts_pull_request=facts_result)
@@ -694,7 +695,7 @@ def publish_two_repo_change(
     task_id = run.task_id
     request = stored_request(tasks_facade.read_task_state_entry(task_id, team_id, REQUEST_STATE_KEY))
     source_change = stored_source_change(tasks_facade.read_task_state_entry(task_id, team_id, SOURCE_CHANGE_STATE_KEY))
-    draft = DraftAttempt(request=request, task_id=task_id, task_run_id=run.id, team_id=team_id)
+    draft = DraftAttempt(requests=(request,), task_id=task_id, task_run_id=run.id, team_id=team_id)
 
     branches = _read_publish_branches(task_id, team_id, writer)
     if branches is None:

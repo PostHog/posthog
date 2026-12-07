@@ -180,6 +180,7 @@ describe('replayObservationLogic', () => {
             verdict: 'yes',
             sort: 'score',
             page: 2,
+            highlight_group: 'group-1',
         })
         const logic = replayObservationLogic({ id: 'obs-1' })
         logic.mount()
@@ -187,7 +188,7 @@ describe('replayObservationLogic', () => {
             await expectLogic(logic).toDispatchActions(['loadObservationSuccess'])
             const { breadcrumbs } = sceneLogic.values
             expect(breadcrumbs[breadcrumbs.length - 2].path).toBe(
-                '/replay-vision/scanner-9?tab=observations&page=2&sort=score&verdict=yes'
+                '/replay-vision/scanner-9?tab=observations&page=2&sort=score&verdict=yes&highlight_group=group-1'
             )
         } finally {
             logic.unmount()
@@ -251,7 +252,7 @@ describe('replayObservationLogic', () => {
         }
     })
 
-    // Retry deletes the row and mints a pending replacement with no verdict, so the redirect must
+    // A retry puts the row back to pending with no verdict, so the redirect must
     // drop the reader's filters and page — a filtered list would hide the row it promises "shortly".
     it('retry lands on the unfiltered scanner page, not the reader saved list view', async () => {
         router.actions.push(urls.replayVisionObservation('obs-1'), { tab: 'observations', verdict: 'yes', page: 2 })
