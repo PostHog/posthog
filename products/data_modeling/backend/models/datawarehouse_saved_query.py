@@ -426,7 +426,8 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
                 saved_query_id=str(self.id),
             )
 
-    def revert_materialization(self, *, delete_joins: bool = True):
+    def revert_materialization(self, *, delete_joins: bool = True) -> None:
+        from products.data_modeling.backend.logic.connection_models import drop_connection_model_table
         from products.data_modeling.backend.logic.node_suspension import unsuspend_saved_query
         from products.data_modeling.backend.logic.schedule_reconcile import apply_saved_query_frequency_target
 
@@ -445,6 +446,7 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
             )
             # delete the materialized table reference
             if self.table is not None:
+                transaction.on_commit(partial(drop_connection_model_table, self.table))
                 self.table.soft_delete(delete_joins=delete_joins)
                 self.table_id = None
 

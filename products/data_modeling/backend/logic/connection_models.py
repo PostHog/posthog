@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 import psycopg
+import structlog
 from psycopg import sql
 
 from posthog.hogql import ast
@@ -13,6 +14,7 @@ from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.parser import parse_select
 
 from posthog.dataclasses import frozen
+from posthog.exceptions_capture import capture_exception
 
 from products.data_modeling.backend.facade.contracts import IncrementalConfig, WritePlan
 from products.data_modeling.backend.facade.enums import DataModelingJobRunMode
@@ -20,7 +22,8 @@ from products.data_modeling.backend.logic.incremental import record_incremental_
 from products.data_modeling.backend.logic.incremental_filter import apply_incremental_filter
 from products.data_modeling.backend.logic.incremental_plan import resolve_write_plan
 from products.data_modeling.backend.logic.saved_query_dag_sync import link_table_if_materializing
-from products.data_warehouse.backend.facade.api import upsert_direct_postgres_table
+from products.data_warehouse.backend.facade.api import DIRECT_POSTGRES_URL_PATTERN, upsert_direct_postgres_table
+from products.data_warehouse.backend.facade.sources import DIRECT_POSTGRES_SCHEMA_OPTION, DIRECT_POSTGRES_TABLE_OPTION
 from products.warehouse_sources.backend.facade.models import postgres_columns_to_dwh_columns
 
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceAccessMethod
@@ -31,12 +34,15 @@ if TYPE_CHECKING:
 
     from products.data_modeling.backend.models.data_modeling_job import DataModelingJob
     from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
-    from products.warehouse_sources.backend.facade.models import ExternalDataSource
+    from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
+
+logger = structlog.get_logger(__name__)
 
 MODELS_SCHEMA = "posthog_models"
 INCREMENT_STAGE_TABLE = "posthog_increment"
 POSTGRES_IDENTIFIER_MAX_BYTES = 63
 BUILD_STATEMENT_TIMEOUT_MS = 15 * 60 * 1000
+DROP_STATEMENT_TIMEOUT_MS = 30 * 1000
 TABLE_MISSING_REASON = "table missing"
 ONLY_POSTGRES_ERROR = "Views can only be saved on a direct Postgres connection for now."
 NOT_BUILDABLE_ERROR = "This view cannot be built on its connection."
@@ -107,6 +113,33 @@ def materialize_on_connection(
             saved_query, watermark=_storable_watermark(watermark), fingerprint=plan.fingerprint, mode=_run_mode(plan)
         )
     return ConnectionMaterialization(row_count=written, table_name=hogql_name, incremental=plan.incremental)
+
+
+def drop_connection_model_table(table: "DataWarehouseTable") -> None:
+    built_table_name = _built_table_name(table)
+    if built_table_name is None or table.external_data_source_id is None:
+        return
+    try:
+        source = _postgres_connection(table.team, str(table.external_data_source_id))
+        with (
+            PostgresAdapter().open_connection(
+                source, table.team, read_only=False, statement_timeout_ms=DROP_STATEMENT_TIMEOUT_MS
+            ) as connection,
+            connection.transaction(),
+        ):
+            connection.execute(
+                sql.SQL("DROP TABLE IF EXISTS {}").format(sql.Identifier(MODELS_SCHEMA, built_table_name))
+            )
+    except Exception as error:
+        capture_exception(error, {"table_id": str(table.id), "team_id": table.team_id})
+        logger.exception("failed_to_drop_connection_model_table", table_id=str(table.id), team_id=table.team_id)
+
+
+def _built_table_name(table: "DataWarehouseTable") -> str | None:
+    options = table.options if isinstance(table.options, dict) else {}
+    if table.url_pattern != DIRECT_POSTGRES_URL_PATTERN or options.get(DIRECT_POSTGRES_SCHEMA_OPTION) != MODELS_SCHEMA:
+        return None
+    return options.get(DIRECT_POSTGRES_TABLE_OPTION)
 
 
 def _postgres_connection(team: "Team", connection_id: str, *, user: "User | None" = None) -> "ExternalDataSource":

@@ -16,6 +16,7 @@ from posthog.sync import database_sync_to_async
 from products.data_modeling.backend.facade.flags import CONNECTION_MODELS_FEATURE_FLAG
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.logic.connection_models import ConnectionModelError
+from products.data_modeling.backend.logic.saved_query_deletion import delete_saved_query
 from products.data_modeling.backend.temporal.activities import MaterializeViewInputs, materialize_view_activity
 from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
 from products.data_warehouse.backend.facade.api import upsert_direct_postgres_table
@@ -165,6 +166,29 @@ async def test_builds_the_view_inside_its_connection_and_rebuilds_it_on_the_next
     )
     assert view.table is not None
     assert view.table.name == f"posthog_models.{node.name}"
+
+
+async def test_deleting_the_view_drops_its_built_table_from_the_connection(
+    activity_environment, ateam, adag, ajob, shop_schema, django_capture_on_commit_callbacks
+):
+    settings_dict = django_connection.settings_dict
+    node, _ = await _connection_view(ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"])
+    await _materialize(activity_environment, ateam, adag, ajob, node)
+
+    def delete() -> None:
+        with django_capture_on_commit_callbacks(execute=True):
+            delete_saved_query(DataWarehouseSavedQuery.objects.select_related("table").get(pk=node.saved_query_id))
+
+    await database_sync_to_async(delete)()
+
+    assert (
+        _run_in_warehouse(
+            sql.SQL("SELECT 1 FROM pg_tables WHERE schemaname = {} AND tablename = {}").format(
+                sql.Literal("posthog_models"), sql.Literal(node.name)
+            )
+        )
+        == []
+    )
 
 
 @pytest.mark.parametrize("incremental_key", ["id", "position"])
