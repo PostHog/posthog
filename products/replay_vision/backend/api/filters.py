@@ -56,6 +56,8 @@ class DateBoundField(serializers.CharField):
     context carries. Documented as a plain string, since relative dates like `-7d` are not ISO 8601."""
 
     def __init__(self, *, end_of_range: bool, **kwargs: Any) -> None:
+        # The relative-date regex is slow on long non-matching text, so refuse that before parsing.
+        kwargs.setdefault("max_length", 64)
         super().__init__(**kwargs)
         self._end_of_range = end_of_range
 

@@ -3915,11 +3915,13 @@ export type VisionGroupsListParams = {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string
     /**
@@ -3975,11 +3977,13 @@ export type VisionGroupsRetrieveParams = {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string
     /**
@@ -4123,11 +4127,13 @@ export type VisionObservationsSearchRetrieveParams = {
     /**
      * Only observations analyzed at or after this time. Accepts ISO 8601, a relative date like `-7d`, or `now`; values without an explicit offset are interpreted in the project's timezone.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string
     /**
      * Only observations analyzed at or before this time. Accepts ISO 8601, a relative date like `-1d`, or `now` for the current time; omit it to query through the current time. Date-only values include the whole day, interpreted in the project's timezone.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string
     /**
@@ -4715,11 +4721,13 @@ export type VisionThemesListParams = {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string
     /**
@@ -4762,11 +4770,13 @@ export type VisionThemesRetrieveParams = {
     /**
      * Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.
      * @minLength 1
+     * @maxLength 64
      */
     date_from?: string
     /**
      * Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.
      * @minLength 1
+     * @maxLength 64
      */
     date_to?: string
     /**

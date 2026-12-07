@@ -422,6 +422,9 @@ export const VisionGroupsListParams = () => zod.object({
 })
 
 export const visionGroupsListQueryByVariantDefault = false
+export const visionGroupsListQueryDateFromMax = 64
+
+export const visionGroupsListQueryDateToMax = 64
 
 export const visionGroupsListQueryIncludeRoutineDefault = false
 export const visionGroupsListQueryLimitDefault = 20
@@ -442,6 +445,7 @@ export const VisionGroupsListQueryParams = () => zod.object({
     date_from: zod
         .string()
         .min(1)
+        .max(visionGroupsListQueryDateFromMax)
         .optional()
         .describe(
             'Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.'
@@ -449,6 +453,7 @@ export const VisionGroupsListQueryParams = () => zod.object({
     date_to: zod
         .string()
         .min(1)
+        .max(visionGroupsListQueryDateToMax)
         .optional()
         .describe('Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.'),
     include_routine: zod
@@ -500,6 +505,9 @@ export const VisionGroupsRetrieveParams = () => zod.object({
 })
 
 export const visionGroupsRetrieveQueryByVariantDefault = false
+export const visionGroupsRetrieveQueryDateFromMax = 64
+
+export const visionGroupsRetrieveQueryDateToMax = 64
 
 export const visionGroupsRetrieveQueryIncludeRoutineDefault = false
 
@@ -513,6 +521,7 @@ export const VisionGroupsRetrieveQueryParams = () => zod.object({
     date_from: zod
         .string()
         .min(1)
+        .max(visionGroupsRetrieveQueryDateFromMax)
         .optional()
         .describe(
             'Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.'
@@ -520,6 +529,7 @@ export const VisionGroupsRetrieveQueryParams = () => zod.object({
     date_to: zod
         .string()
         .min(1)
+        .max(visionGroupsRetrieveQueryDateToMax)
         .optional()
         .describe('Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.'),
     include_routine: zod
@@ -766,6 +776,10 @@ export const VisionObservationsSearchRetrieveParams = () => zod.object({
         ),
 })
 
+export const visionObservationsSearchRetrieveQueryDateFromMax = 64
+
+export const visionObservationsSearchRetrieveQueryDateToMax = 64
+
 export const visionObservationsSearchRetrieveQueryLimitDefault = 20
 export const visionObservationsSearchRetrieveQueryLimitMax = 50
 
@@ -775,6 +789,7 @@ export const VisionObservationsSearchRetrieveQueryParams = () => zod.object({
     date_from: zod
         .string()
         .min(1)
+        .max(visionObservationsSearchRetrieveQueryDateFromMax)
         .optional()
         .describe(
             "Only observations analyzed at or after this time. Accepts ISO 8601, a relative date like `-7d`, or `now`; values without an explicit offset are interpreted in the project's timezone."
@@ -782,6 +797,7 @@ export const VisionObservationsSearchRetrieveQueryParams = () => zod.object({
     date_to: zod
         .string()
         .min(1)
+        .max(visionObservationsSearchRetrieveQueryDateToMax)
         .optional()
         .describe(
             "Only observations analyzed at or before this time. Accepts ISO 8601, a relative date like `-1d`, or `now` for the current time; omit it to query through the current time. Date-only values include the whole day, interpreted in the project's timezone."
@@ -3040,6 +3056,10 @@ export const VisionThemesListParams = () => zod.object({
         ),
 })
 
+export const visionThemesListQueryDateFromMax = 64
+
+export const visionThemesListQueryDateToMax = 64
+
 export const visionThemesListQueryLimitDefault = 20
 export const visionThemesListQueryLimitMax = 100
 
@@ -3052,6 +3072,7 @@ export const VisionThemesListQueryParams = () => zod.object({
     date_from: zod
         .string()
         .min(1)
+        .max(visionThemesListQueryDateFromMax)
         .optional()
         .describe(
             'Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.'
@@ -3059,6 +3080,7 @@ export const VisionThemesListQueryParams = () => zod.object({
     date_to: zod
         .string()
         .min(1)
+        .max(visionThemesListQueryDateToMax)
         .optional()
         .describe('Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.'),
     limit: zod
@@ -3096,10 +3118,15 @@ export const VisionThemesRetrieveParams = () => zod.object({
         ),
 })
 
+export const visionThemesRetrieveQueryDateFromMax = 64
+
+export const visionThemesRetrieveQueryDateToMax = 64
+
 export const VisionThemesRetrieveQueryParams = () => zod.object({
     date_from: zod
         .string()
         .min(1)
+        .max(visionThemesRetrieveQueryDateFromMax)
         .optional()
         .describe(
             'Count members from this time: ISO 8601 or relative like `-7d`. Defaults to `-30d`. The window spans at most 90 days with `scanner_id`, and at most 30 days without it.'
@@ -3107,6 +3134,7 @@ export const VisionThemesRetrieveQueryParams = () => zod.object({
     date_to: zod
         .string()
         .min(1)
+        .max(visionThemesRetrieveQueryDateToMax)
         .optional()
         .describe('Count members up to this time: ISO 8601, relative, or `now`. Defaults to now.'),
     scanner_id: zod
