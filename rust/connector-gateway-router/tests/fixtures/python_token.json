@@ -1,0 +1,11 @@
+{
+  "about": "Minted by products/warehouse_sources/backend/connector_gateway/minting.py mint_request_token (PR #149329) with CONNECTOR_GATEWAY_JWT_SECRETS set to signing_key, for the body below. The key is a test value.",
+  "signing_key": "router-fixture-key-not-a-secret",
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0ZWFtX2lkIjo0MjQyLCJhY3Rpb24iOiJzb3VyY2UuZ2V0X3NjaGVtYXMiLCJyZXF1ZXN0X2lkIjoicmVxLWZpeHR1cmUtMSIsImJvZHlfc2hhMjU2IjoiNGJkOGIwNjE0OTJjM2JmNzlhY2JjYzhhZjRkMTE0YzEzZWRlNmIxYTIwNDg1YzI4NTRiYTdlOTJjMGJlMGY2NyIsImV4cCI6MTc5NjY2ODg2MCwiYXVkIjoicG9zdGhvZzpjb25uZWN0b3JfZ2F0ZXdheSJ9.aOCUqSEl4V-tFv8V1vpSDee9IKFM_GDFBmg8jbHgii8",
+  "body": "{\"contract_version\":1,\"request_id\":\"req-fixture-1\",\"action\":\"source.get_schemas\",\"team\":{\"team_id\":4242,\"organization_id\":\"org-fixture\",\"region\":\"us\",\"managed_warehouse_target\":null},\"config\":{\"source_type\":\"Stripe\",\"job_inputs\":{},\"integrations\":[],\"api_version\":null},\"args\":{},\"deadline_seconds\":10}",
+  "body_sha256": "4bd8b061492c3bf79acbcc8af4d114c13ede6b1a20485c2854ba7e92c0be0f67",
+  "team_id": 4242,
+  "action": "source.get_schemas",
+  "request_id": "req-fixture-1",
+  "exp": 1796668860
+}

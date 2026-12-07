@@ -221,7 +221,14 @@ impl WorkerPool {
     /// Pick a worker for one call by weighted power-of-two-choices on in-flight
     /// calls per slot. `None` when no worker is routable.
     pub fn pick(&self) -> Option<Lease> {
-        let healthy = self.registry.healthy_workers();
+        self.pick_excluding(&[])
+    }
+
+    /// [`WorkerPool::pick`], but never one of `tried`, so a retry goes to
+    /// another worker. `None` when no other worker is routable.
+    pub fn pick_excluding(&self, tried: &[WorkerId]) -> Option<Lease> {
+        let mut healthy = self.registry.healthy_workers();
+        healthy.retain(|w| !tried.contains(w));
         if healthy.is_empty() {
             return None;
         }

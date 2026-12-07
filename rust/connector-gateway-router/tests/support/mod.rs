@@ -49,6 +49,8 @@ pub enum Behavior {
     FirstThenHang,
     /// Send `count` results of `size` bytes each.
     Big { count: usize, size: usize },
+    /// Wait, then answer with this status.
+    SlowFail(Duration, Code),
 }
 
 pub struct FakeState {
@@ -111,6 +113,10 @@ impl FlightService for FakeService {
             Behavior::Big { count, size } => Box::pin(futures::stream::iter(
                 (0..count).map(move |_| Ok(result(vec![b'x'; size]))),
             )),
+            Behavior::SlowFail(wait, code) => {
+                tokio::time::sleep(wait).await;
+                return Err(Status::new(code, format!("{name} failed")));
+            }
         };
         Ok(Response::new(stream))
     }
@@ -230,6 +236,63 @@ impl FakeWorker {
 impl Drop for FakeWorker {
     fn drop(&mut self) {
         self.shutdown.cancel();
+    }
+}
+
+/// A fake worker behind a TCP proxy. [`CrashableWorker::crash`] cuts every
+/// connection and stops listening, as when the worker process dies with a
+/// call in flight.
+pub struct CrashableWorker {
+    pub worker: FakeWorker,
+    /// The proxy's URL, the one the router dials.
+    pub url: String,
+    crashed: CancellationToken,
+}
+
+impl CrashableWorker {
+    pub async fn start(name: &str) -> Self {
+        let worker = FakeWorker::start(name).await;
+        let upstream = worker.url.trim_start_matches("http://").to_string();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let crashed = CancellationToken::new();
+        let token = crashed.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut inbound, _) = tokio::select! {
+                    accepted = listener.accept() => accepted.unwrap(),
+                    () = token.cancelled() => return,
+                };
+                let upstream = upstream.clone();
+                let token = token.clone();
+                tokio::spawn(async move {
+                    let mut outbound = tokio::net::TcpStream::connect(upstream).await.unwrap();
+                    tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound) => {}
+                        () = token.cancelled() => {}
+                    }
+                });
+            }
+        });
+        Self {
+            worker,
+            url,
+            crashed,
+        }
+    }
+
+    pub fn id(&self) -> WorkerId {
+        WorkerId::from(self.url.as_str())
+    }
+
+    pub fn crash(&self) {
+        self.crashed.cancel();
+    }
+}
+
+impl Drop for CrashableWorker {
+    fn drop(&mut self) {
+        self.crashed.cancel();
     }
 }
 
@@ -360,6 +423,15 @@ impl Harness {
     /// Reconcile membership the way EndpointSlice discovery does.
     pub fn set_members(&self, workers: &[&FakeWorker]) {
         let desired: HashSet<WorkerId> = workers.iter().map(|w| w.id()).collect();
+        reconcile_membership(&self.registry, &desired);
+    }
+
+    pub fn set_members_and_urls(&self, workers: &[&FakeWorker], urls: &[&str]) {
+        let desired: HashSet<WorkerId> = workers
+            .iter()
+            .map(|w| w.id())
+            .chain(urls.iter().map(|u| WorkerId::from(*u)))
+            .collect();
         reconcile_membership(&self.registry, &desired);
     }
 

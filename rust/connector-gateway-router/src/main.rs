@@ -8,7 +8,9 @@ use common_worker_routing::{
     DiscoveryMode, EndpointSliceDiscovery, HealthProbe, RegistrySettings, StaticDiscovery,
     WorkerDiscovery, WorkerRegistry,
 };
+use connector_gateway_router::auth::TokenVerifier;
 use connector_gateway_router::config::{Config, ProbeMode};
+use connector_gateway_router::gate::TokenGate;
 use connector_gateway_router::metrics::{METRIC_PREFIX, REQUEST_DURATION_SECONDS, RESPONSE_BYTES};
 use connector_gateway_router::pool::{Backends, WorkerPool};
 use connector_gateway_router::probe::{FlightHealthProbe, HttpHealthProbe};
@@ -82,6 +84,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         worker_service = %config.worker_service_name,
         worker_port = config.worker_port,
         probe = ?config.health_probe_mode,
+        team_concurrency_cap = config.team_concurrency_cap,
+        router_replicas = config.router_replicas,
+        team_cap_overrides = config.team_concurrency_overrides.0.len(),
         "starting connector-gateway-router"
     );
 
@@ -203,7 +208,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let router = ConnectorRouter::new(Arc::clone(&pool), config.router_settings());
+    let gate = TokenGate::new(
+        TokenVerifier::new(&config.connector_gateway_jwt_secrets),
+        Arc::new(config.team_limits()),
+    );
+    let router =
+        ConnectorRouter::new(Arc::clone(&pool), config.router_settings()).with_gate(Arc::new(gate));
     let grpc_address = config.grpc_address;
     let mut server = Server::builder()
         .http2_keepalive_interval(config.grpc_keepalive_interval())

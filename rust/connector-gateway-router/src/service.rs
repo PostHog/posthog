@@ -1,15 +1,15 @@
 //! The Flight service: `DoAction` and `ListActions` pass through to a worker,
 //! every other method answers `UNIMPLEMENTED`.
 //!
-//! Per call: size check, [`CallGate`], deadline, one [`attempt`], then the
-//! worker's stream is relayed with the deadline and the response size limit
-//! applied to each item.
+//! Per call: size check, [`CallGate`], deadline, up to [`MAX_ATTEMPTS`]
+//! [`attempt`]s, then the worker's stream is relayed with the deadline and the
+//! response size limit applied to each item.
 
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common_worker_routing::WorkerRegistry;
+use common_worker_routing::{WorkerId, WorkerRegistry};
 use futures::Stream;
 use metrics::{counter, histogram};
 use prost::Message;
@@ -23,8 +23,10 @@ use tonic::{Code, Request, Response, Status};
 use crate::attempt::{attempt, classify_stream_error, AttemptOutcome, BounceReason, Upstream};
 use crate::deadline::DeadlinePolicy;
 use crate::gate::{Admission, CallContext, CallGate, FlightMethod, OpenGate};
-use crate::headers::{outgoing_metadata, ACTION};
-use crate::metrics::{action_label, REQUESTS_TOTAL, REQUEST_DURATION_SECONDS, RESPONSE_BYTES};
+use crate::headers::{outgoing_metadata, ACTION, IDEMPOTENT};
+use crate::metrics::{
+    action_label, REQUESTS_TOTAL, REQUEST_DURATION_SECONDS, RESPONSE_BYTES, RETRIES_TOTAL,
+};
 use crate::pool::{Lease, WorkerPool};
 use crate::proto::flight_service_client::FlightServiceClient;
 use crate::proto::flight_service_server::{FlightService, FlightServiceServer};
@@ -37,6 +39,18 @@ use crate::proto::{
 /// a worker: `bounced` (no worker started it) or `possibly_applied` (it was
 /// sent, and a worker may have run it).
 pub const ATTEMPT_HEADER: &str = "x-connector-attempt";
+
+/// Attempts per call, the first one included.
+pub const MAX_ATTEMPTS: usize = 3;
+
+/// Whether the caller marked the call as safe to run twice
+/// (`x-connector-idempotent: true`).
+fn is_idempotent(metadata: &MetadataMap) -> bool {
+    metadata
+        .get(IDEMPOTENT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+}
 
 /// Limits the router applies to every call.
 #[derive(Clone, Copy, Debug)]
@@ -93,17 +107,47 @@ impl ConnectorRouter {
             .max_encoding_message_size(s.max_response_bytes + 64 * 1024)
     }
 
-    /// The forward of one call. The router makes a single attempt.
-    async fn forward<T, F, Fut>(&self, deadline: Instant, send: F) -> AttemptOutcome<T>
+    /// The forward of one call, with its retries. This is the only place that
+    /// may send a call twice.
+    ///
+    /// - `Delivered` and `Refused` end the call: the worker answered, and an
+    ///   application error is never sent again.
+    /// - `Bounced` goes to another worker: no worker started the call.
+    /// - `PossiblyApplied` goes to another worker only when `idempotent`.
+    ///
+    /// Every attempt goes to a worker not tried before, with the time left
+    /// before `deadline`, and at most [`MAX_ATTEMPTS`] are made. When no other
+    /// worker is left, the caller gets the last worker's outcome.
+    async fn forward<T, F, Fut>(
+        &self,
+        deadline: Instant,
+        idempotent: bool,
+        send: F,
+    ) -> AttemptOutcome<T>
     where
         F: Fn(FlightServiceClient<Channel>, Duration) -> Fut,
         Fut: std::future::Future<Output = Result<Response<Streaming<T>>, Status>>,
     {
-        // R2: retry here. Send a `Bounced` call whose reason is retryable to
-        // another worker, and a `PossiblyApplied` one only when the call is
-        // idempotent, while the deadline allows. This is the only place that
-        // may send a call twice.
-        attempt(&self.pool, deadline, &send).await
+        let mut tried: Vec<WorkerId> = Vec::with_capacity(MAX_ATTEMPTS);
+        let mut outcome = attempt(&self.pool, deadline, &mut tried, &send).await;
+        while tried.len() < MAX_ATTEMPTS && may_retry(&outcome, idempotent) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let next = attempt(&self.pool, deadline, &mut tried, &send).await;
+            if matches!(
+                next,
+                AttemptOutcome::Bounced {
+                    reason: BounceReason::NoWorker,
+                    ..
+                }
+            ) {
+                break;
+            }
+            counter!(RETRIES_TOTAL, "reason" => outcome.label()).increment(1);
+            outcome = next;
+        }
+        outcome
     }
 
     /// Turn the outcome of the forward into the caller's response.
@@ -153,6 +197,21 @@ impl ConnectorRouter {
                 );
                 Err(out)
             }
+        }
+    }
+}
+
+/// Whether the call may go to another worker after `outcome`.
+fn may_retry<T>(outcome: &AttemptOutcome<T>, idempotent: bool) -> bool {
+    match outcome {
+        AttemptOutcome::Delivered(_) | AttemptOutcome::Refused { .. } => false,
+        // With no routable worker there is nothing else to try.
+        AttemptOutcome::Bounced { reason, .. } => {
+            reason.retryable() && *reason != BounceReason::NoWorker
+        }
+        // A timed-out attempt has used up the deadline.
+        AttemptOutcome::PossiblyApplied { status, .. } => {
+            idempotent && status.code() != Code::DeadlineExceeded
         }
     }
 }
@@ -426,6 +485,7 @@ impl FlightService for ConnectorRouter {
             method: FlightMethod::DoAction,
             metadata: &metadata,
             action_type: Some(&action.r#type),
+            body: Some(&action.body),
         };
         let admission = match self.gate.admit(&context).await {
             Ok(admission) => admission,
@@ -436,8 +496,9 @@ impl FlightService for ConnectorRouter {
         };
 
         let deadline = self.settings.deadline.deadline(start, &metadata);
+        let idempotent = is_idempotent(&metadata);
         let outcome = self
-            .forward(deadline, |mut client, remaining| {
+            .forward(deadline, idempotent, |mut client, remaining| {
                 let mut request = Request::new(action.clone());
                 *request.metadata_mut() = outgoing_metadata(&metadata, remaining);
                 request.set_timeout(remaining);
@@ -459,6 +520,7 @@ impl FlightService for ConnectorRouter {
             method: FlightMethod::ListActions,
             metadata: &metadata,
             action_type: None,
+            body: None,
         };
         let admission = match self.gate.admit(&context).await {
             Ok(admission) => admission,
@@ -469,8 +531,9 @@ impl FlightService for ConnectorRouter {
         };
 
         let deadline = self.settings.deadline.deadline(start, &metadata);
+        // Listing the actions changes nothing on the worker.
         let outcome = self
-            .forward(deadline, |mut client, remaining| {
+            .forward(deadline, true, |mut client, remaining| {
                 let mut request = Request::new(Empty {});
                 *request.metadata_mut() = outgoing_metadata(&metadata, remaining);
                 request.set_timeout(remaining);

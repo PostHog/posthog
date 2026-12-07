@@ -193,17 +193,23 @@ fn is_worker_error(class: &ErrorClass, status: &Status) -> bool {
     }
 }
 
-/// Make one attempt.
+/// Make one attempt on a worker that is not in `tried`, and add that worker
+/// to `tried`.
 ///
 /// `send` receives the worker's client and the time left before `deadline`,
 /// and makes the call. The registry learns the outcome here, except for a
 /// delivered stream, whose outcome the relay reports when the stream ends.
-pub async fn attempt<T, F, Fut>(pool: &WorkerPool, deadline: Instant, send: F) -> AttemptOutcome<T>
+pub async fn attempt<T, F, Fut>(
+    pool: &WorkerPool,
+    deadline: Instant,
+    tried: &mut Vec<WorkerId>,
+    send: F,
+) -> AttemptOutcome<T>
 where
     F: FnOnce(FlightServiceClient<Channel>, Duration) -> Fut,
     Fut: Future<Output = Result<Response<Streaming<T>>, Status>>,
 {
-    let Some(lease) = pool.pick() else {
+    let Some(lease) = pool.pick_excluding(tried) else {
         return AttemptOutcome::Bounced {
             reason: BounceReason::NoWorker,
             status: Status::unavailable("no connector worker is available"),
@@ -218,6 +224,7 @@ where
     }
 
     let worker = lease.worker().clone();
+    tried.push(worker.clone());
     let registry = pool.registry();
     let timed_out = || {
         registry.record_outcome(&worker, false);
