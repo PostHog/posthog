@@ -2040,6 +2040,16 @@ function clientBuildHeader(url: string): Record<string, string> {
     return { 'X-PostHog-Client-Build': clientBuild }
 }
 
+// After another tab switches accounts, the server answers 409 to this header and the page reloads, so a
+// stale tab never acts as the other account. Same-origin only, for the same reason as the client build header.
+function expectedUserHeader(url: string): Record<string, string> {
+    const userUuid = window.POSTHOG_APP_CONTEXT?.current_user?.uuid
+    if (!userUuid || isOAuthMode() || new URL(url, window.location.origin).origin !== window.location.origin) {
+        return {}
+    }
+    return { 'X-PostHog-Expected-User': userUuid }
+}
+
 // pinned: a URL parameter in shared links, and the cookie name that NewEventsSchemaCookieMiddleware reads
 export const NEW_EVENTS_SCHEMA = 'ph_new_events_schema'
 
@@ -6812,6 +6822,7 @@ const api = {
                     ...objectClean(options?.headers ?? {}),
                     ...tracingHeaders({ includeDistinctId: true }),
                     ...clientBuildHeader(url),
+                    ...expectedUserHeader(url),
                     ...newEventsTableHeader(url),
                     ...oauthAuthHeaders(url),
                     ...authHeaders,
@@ -6841,6 +6852,7 @@ const api = {
                     'X-CSRFToken': getCookie(CSRF_COOKIE_NAME) || '',
                     ...tracingHeaders(),
                     ...clientBuildHeader(url),
+                    ...expectedUserHeader(url),
                     ...newEventsTableHeader(url),
                     ...oauthAuthHeaders(url),
                 },
@@ -6887,6 +6899,7 @@ const api = {
                     'X-CSRFToken': getCookie(CSRF_COOKIE_NAME) || '',
                     ...tracingHeaders(),
                     ...clientBuildHeader(url),
+                    ...expectedUserHeader(url),
                     ...newEventsTableHeader(url),
                     ...oauthAuthHeaders(url),
                 },
@@ -6925,6 +6938,7 @@ const api = {
                     'X-CSRFToken': getCookie(CSRF_COOKIE_NAME) || '',
                     ...tracingHeaders(),
                     ...clientBuildHeader(url),
+                    ...expectedUserHeader(url),
                     ...newEventsTableHeader(url),
                     ...oauthAuthHeaders(url),
                 },
@@ -6984,6 +6998,7 @@ const api = {
                 'X-CSRFToken': getCookie('posthog_csrftoken') || '',
                 ...tracingHeaders(),
                 ...clientBuildHeader(url),
+                ...expectedUserHeader(url),
                 ...newEventsTableHeader(url),
                 ...objectClean(headers ?? {}),
             },
@@ -7262,6 +7277,7 @@ function xhrPost(url: string, data: FormData, options?: ApiUploadOptions): Promi
             'X-CSRFToken': getCookie(CSRF_COOKIE_NAME) || '',
             ...tracingHeaders(),
             ...clientBuildHeader(url),
+            ...expectedUserHeader(url),
             ...newEventsTableHeader(url),
             ...oauthAuthHeaders(url),
         }

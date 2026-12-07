@@ -5072,6 +5072,8 @@ export interface AppContext {
     has_screen: boolean
     /** Absent until the app context's full stage arrives. */
     has_person_email?: boolean
+    /** The browser holds accounts that are signed in but not the current one. */
+    has_parked_accounts?: boolean
     /**
      * Flags the server bootstraps as enabled (a list of keys). Storybook may instead pass a
      * record to pin specific multivariate variants (e.g. an experiment arm) for a story.

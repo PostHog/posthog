@@ -1,6 +1,6 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 
-import { IconExternal, IconGear, IconLeave } from '@posthog/icons'
+import { IconExternal, IconGear, IconLeave, IconPlus } from '@posthog/icons'
 import {
     Button,
     DropdownMenu,
@@ -13,6 +13,8 @@ import {
 } from '@posthog/quill'
 
 import { newAccountMenuLogic } from 'lib/components/Account/newAccountMenuLogic'
+import { signedInAccountsLogic } from 'lib/components/Account/signedInAccountsLogic'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture/ProfilePicture'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
@@ -36,6 +38,9 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
     useMountedLogic(todayHelpMenuRedirectLogic)
     const { user } = useValues(userLogic)
     const { logout } = useActions(userLogic)
+    const accountSwitchingEnabled = useFeatureFlag('ACCOUNT_SWITCHING')
+    const { otherAccounts, accountLimitReason } = useValues(signedInAccountsLogic)
+    const { switchAccount, addAccount } = useActions(signedInAccountsLogic)
     const { isAccountMenuOpen } = useValues(newAccountMenuLogic)
     const { setAccountMenuOpen } = useActions(newAccountMenuLogic)
     const { newEventsTableAvailable, newEventsTableEnabled } = useValues(newEventsTableLogic)
@@ -66,12 +71,43 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
             <DropdownMenuContent side={placement === 'phone-footer' ? 'top' : 'right'} align="end" className="w-64">
                 <DropdownMenuItem
                     render={todayMenuLinkItem(urls.settings(user?.organization?.id ? 'user' : 'user-danger-zone'))}
-                    description={user?.email}
+                    className="h-auto py-1.5"
                     data-attr="today-rail-user-settings"
                 >
                     <ProfilePicture user={user} size="xs" />
-                    <span className="truncate font-semibold">{user?.first_name}</span>
+                    <span className="flex flex-col items-start min-w-0 text-left">
+                        <span className="truncate font-semibold">{user?.first_name}</span>
+                        <span className="truncate text-xs text-secondary">{user?.email}</span>
+                    </span>
                 </DropdownMenuItem>
+                {otherAccounts.map((account) => (
+                    <DropdownMenuItem
+                        key={account.id}
+                        onClick={() => switchAccount(account, urls.default())}
+                        className="h-auto py-1.5"
+                        data-attr="today-rail-switch-to-account"
+                    >
+                        <ProfilePicture user={account} size="xs" />
+                        <span className="flex flex-col items-start min-w-0 text-left">
+                            <span className="truncate">{account.first_name || account.email}</span>
+                            {account.first_name && (
+                                <span className="truncate text-xs text-secondary">{account.email}</span>
+                            )}
+                        </span>
+                    </DropdownMenuItem>
+                ))}
+                {accountSwitchingEnabled && (
+                    <DropdownMenuItem
+                        onClick={() => addAccount()}
+                        disabled={!!accountLimitReason}
+                        description={accountLimitReason ? 'Log out of an account to add another' : undefined}
+                        data-attr="new-account-menu-add-account-button"
+                    >
+                        <IconPlus />
+                        Add another account
+                    </DropdownMenuItem>
+                )}
+                <DropdownMenuSeparator />
                 <DropdownMenuItem
                     render={todayMenuLinkItem(urls.settings('project'))}
                     onClick={(event) => {

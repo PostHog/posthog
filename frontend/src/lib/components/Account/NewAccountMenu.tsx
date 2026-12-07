@@ -7,6 +7,7 @@ import {
     IconGear,
     IconLeave,
     IconPeople,
+    IconPlus,
     IconPlusSmall,
     IconReceipt,
     IconServer,
@@ -15,6 +16,7 @@ import {
 } from '@posthog/icons'
 
 import { navSwitchLogic } from 'lib/components/NavSwitch/navSwitchLogic'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { IconBurst } from 'lib/lemon-ui/icons'
 import { Link } from 'lib/lemon-ui/Link/Link'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture/ProfilePicture'
@@ -51,6 +53,7 @@ import { ProjectLogo } from './ProjectLogo'
 import { PendingInviteDot } from './ProjectMenu'
 import { ProjectModal } from './ProjectModal'
 import { ProjectSwitcher } from './ProjectSwitcher'
+import { signedInAccountsLogic } from './signedInAccountsLogic'
 
 interface AccountMenuProps {
     isLayoutNavCollapsed?: boolean
@@ -72,6 +75,9 @@ export function NewAccountMenu({
     const { showInviteModal } = useActions(inviteLogic)
     const { reportInviteMembersButtonClicked } = useActions(eventUsageLogic)
     const { logout } = useActions(userLogic)
+    const accountSwitchingEnabled = useFeatureFlag('ACCOUNT_SWITCHING')
+    const { otherAccounts, accountLimitReason } = useValues(signedInAccountsLogic)
+    const { switchAccount, addAccount } = useActions(signedInAccountsLogic)
     const { currentTeam } = useValues(teamLogic)
     const { currentProject } = useValues(projectLogic)
     const { isAccountMenuOpen } = useValues(newAccountMenuLogic)
@@ -504,6 +510,52 @@ export function NewAccountMenu({
                                         </Link>
                                     )}
                                 />
+
+                                {otherAccounts.map((account) => (
+                                    <Menu.Item
+                                        key={account.id}
+                                        onClick={() => switchAccount(account, urls.default())}
+                                        render={
+                                            <ButtonPrimitive
+                                                menuItem
+                                                className="flex items-center gap-2 h-fit"
+                                                data-attr="new-account-menu-switch-to-account"
+                                            >
+                                                <ProfilePicture user={account} size="xs" />
+                                                <span className="flex flex-col truncate">
+                                                    <span className="truncate">
+                                                        {account.first_name || account.email}
+                                                    </span>
+                                                    {account.first_name && (
+                                                        <span className="text-tertiary text-xs truncate">
+                                                            {account.email}
+                                                        </span>
+                                                    )}
+                                                </span>
+                                            </ButtonPrimitive>
+                                        }
+                                    />
+                                ))}
+
+                                {accountSwitchingEnabled && (
+                                    <Menu.Item
+                                        onClick={() => addAccount()}
+                                        disabled={!!accountLimitReason}
+                                        render={
+                                            <ButtonPrimitive
+                                                menuItem
+                                                disabledReasons={
+                                                    accountLimitReason ? { [accountLimitReason]: true } : undefined
+                                                }
+                                                tooltipPlacement="right"
+                                                data-attr="new-account-menu-add-account-button"
+                                            >
+                                                <IconPlus />
+                                                Add another account
+                                            </ButtonPrimitive>
+                                        }
+                                    />
+                                )}
 
                                 <Menu.Item
                                     onClick={() => logout()}

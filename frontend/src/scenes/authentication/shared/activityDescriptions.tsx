@@ -34,6 +34,18 @@ export function userActivityDescriber(logItem: ActivityLogItem, asNotification?:
         }
     }
 
+    if (logItem.activity === 'switched_account') {
+        return {
+            summary: activityLogSummary(logItem, 'Switched to this account', 'Account'),
+            description: (
+                <>
+                    <ActivityLogUserName logItem={logItem} /> switched to this account from another account signed in on
+                    the same browser
+                </>
+            ),
+        }
+    }
+
     if (logItem.activity === 'logged_out') {
         return {
             summary: activityLogSummary(logItem, 'Logged out', 'Account'),

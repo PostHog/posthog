@@ -613,6 +613,23 @@ describe('API helper', () => {
         })
     })
 
+    describe('expected user header', () => {
+        const existingAppContext = window.POSTHOG_APP_CONTEXT
+
+        afterEach(() => {
+            window.POSTHOG_APP_CONTEXT = existingAppContext
+        })
+
+        it('sends the user the page was loaded for, so a tab from before an account switch is refused', async () => {
+            window.POSTHOG_APP_CONTEXT = { ...existingAppContext, current_user: { uuid: 'page-user-uuid' } } as any
+
+            await api.create('/api/projects/2/insights/', { name: 'Example' })
+
+            const [, options] = fakeFetch.mock.calls[0]
+            expect(options.headers['X-PostHog-Expected-User']).toEqual('page-user-uuid')
+        })
+    })
+
     describe('events table header', () => {
         type PageModules = { pageApi: typeof api; pageFetchEventSource: typeof fetchEventSourceModule }
 

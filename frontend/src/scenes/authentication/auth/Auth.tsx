@@ -1,7 +1,11 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { useEffect } from 'react'
 
+import { signedInAccountsLogic } from 'lib/components/Account/signedInAccountsLogic'
+import { Link } from 'lib/lemon-ui/Link'
+import { Spinner } from 'lib/lemon-ui/Spinner'
 import { preflightLogic } from 'lib/logic/preflightLogic'
+import { SignedInAccounts } from 'scenes/authentication/accounts/SignedInAccounts'
 import { AUTH_NOTES, type AuthNotes } from 'scenes/authentication/shared/authScene/authNotes'
 import { AuthScene } from 'scenes/authentication/shared/authScene/AuthScene'
 import { AuthEntry } from 'scenes/authentication/shared/authStepViewed'
@@ -62,6 +66,9 @@ export function Auth(): JSX.Element | null {
     const { step, entry } = useValues(authLogic)
     const { user } = useValues(userLogic)
     const { preflight } = useValues(preflightLogic)
+    const { waitingForAccounts, showAccountChooser, addingAccount, hasCurrentAccount } =
+        useValues(signedInAccountsLogic)
+    const { setAddingAccount } = useActions(signedInAccountsLogic)
     const { startConditionalPasskeyLogin } = useActions(passkeyLogic)
     const isReturning = useLastLoginMethod() !== null
 
@@ -73,7 +80,26 @@ export function Auth(): JSX.Element | null {
 
     const StepComponent = STEP_COMPONENTS[step]
 
-    // A finished signup navigates away with a full page load, so nothing should render in between
+    const accountChooser = entry === 'login' && showAccountChooser
+
+    if (entry === 'login' && waitingForAccounts) {
+        return (
+            <AuthScene notes={authNotes(step, entry, isReturning)}>
+                <Spinner className="text-2xl" />
+            </AuthScene>
+        )
+    }
+
+    if (accountChooser) {
+        return (
+            <AuthScene notes={authNotes(step, entry, isReturning)}>
+                <SignedInAccounts />
+            </AuthScene>
+        )
+    }
+
+    // A finished signup navigates away with a full page load, so nothing should render in between.
+    // A signed-in person sees this scene only when they ask for the account list.
     if (user) {
         return null
     }
@@ -83,6 +109,13 @@ export function Auth(): JSX.Element | null {
             {/* Signup never had this redirect, and a pending OAuth connection belongs to this region */}
             {preflight?.cloud && entry === 'login' && !pendingConnection && <RedirectIfLoggedInOtherInstance />}
             <StepComponent />
+            {addingAccount && !hasCurrentAccount && (
+                <p className="mt-5 mb-0 text-sm text-secondary text-center">
+                    <Link onClick={() => setAddingAccount(false)} data-attr="back-to-signed-in-accounts">
+                        Back to your accounts
+                    </Link>
+                </p>
+            )}
         </AuthScene>
     )
 }

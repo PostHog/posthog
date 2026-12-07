@@ -3,7 +3,7 @@ import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
-import { ACCESS_BLOCKED_ERROR_CODE, isAccessDeniedError } from 'lib/api-error'
+import { ACCESS_BLOCKED_ERROR_CODE, ACCOUNT_SWITCHED_ERROR_CODE, isAccessDeniedError } from 'lib/api-error'
 import { timeSensitiveAuthenticationLogic } from 'lib/components/TimeSensitiveAuthentication/timeSensitiveAuthenticationLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { isOAuthMode } from 'lib/utils/oauthClient'
@@ -214,6 +214,14 @@ export const apiStatusLogic = kea<apiStatusLogicType>([
             }
 
             try {
+                if (response?.status === 409) {
+                    const responseData = await response.clone().json()
+                    // Checked after the read, because concurrent 409s all wait on their bodies before any one reloads.
+                    if (responseData.code === ACCOUNT_SWITCHED_ERROR_CODE && !cache.accountSwitchReloadStarted) {
+                        cache.accountSwitchReloadStarted = true
+                        window.location.reload()
+                    }
+                }
                 if (response?.status === 403) {
                     const responseData = await response?.json()
                     // The check request can itself return this 403, so run one check at a time.
