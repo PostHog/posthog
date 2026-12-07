@@ -13,6 +13,7 @@ import requests
 
 from posthog.dataclasses import frozen
 from posthog.egress.google_workspace import google_workspace_request
+from posthog.egress.google_workspace.transport import GMAIL_API_URL
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED, OauthIntegration
 from posthog.models.organization import OrganizationMembership
@@ -34,7 +35,7 @@ GMAIL_HISTORY_START_ID_CONFIG_KEY = "gmail_history_start_id"
 GMAIL_HISTORY_PAGE_TOKEN_CONFIG_KEY = "gmail_history_page_token"
 GMAIL_HISTORY_TARGET_ID_CONFIG_KEY = "gmail_history_target_id"
 GMAIL_PENDING_MESSAGE_IDS_CONFIG_KEY = "gmail_pending_message_ids"
-GMAIL_API_BASE_URL = "https://gmail.googleapis.com/gmail/v1/users/me"
+GMAIL_API_BASE_URL = f"{GMAIL_API_URL}/v1/users/me"
 INITIAL_IMPORT_QUERY = "{in:inbox in:sent} newer_than:30d"
 INITIAL_IMPORT_LIMIT = 100
 BACKFILL_PAGE_SIZE = 5

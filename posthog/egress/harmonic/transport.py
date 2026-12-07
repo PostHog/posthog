@@ -14,6 +14,8 @@ from posthog.egress.harmonic.observability import harmonic_egress, record_harmon
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.transport.transport import AsyncEgressClient, EgressBudgetExhausted
 
+HARMONIC_API_URL = "https://api.harmonic.ai"
+
 
 class HarmonicEgressBudgetExhausted(EgressBudgetExhausted):
     """A sheddable (BATCH/NORMAL) Harmonic call was shed by our egress limiter before it was ever

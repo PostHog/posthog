@@ -1,0 +1,33 @@
+rules:
+    - id: vendor-api-hosts-go-through-egress
+      message: |
+          This string names the API host of a vendor that has an egress domain. Calls to that host
+          must go through the domain, so that every call draws from the shared budget and lands in
+          the egress metrics.
+
+          Use the domain's `<domain>_request` helper or client, and its host constant, from
+          `posthog/egress/<domain>/`. The domain's `README.md` and `posthog/egress/README.md`
+          explain how.
+
+          Suppress a string that sends no request, or a call that cannot go through the domain, with
+          `# nosemgrep: vendor-api-hosts-go-through-egress -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      patterns:
+          - pattern-either:
+                - pattern: '"$TEXT"'
+                - pattern: 'f"$TEXT"'
+          # One host, or host and path prefix, per egress domain. posthog/egress/test/test_domains.py
+          # fails when a domain's host constant does not match this regex.
+          - metavariable-regex:
+                metavariable: $TEXT
+                regex: >-
+                    (?is).*https?://(api\.notion\.com|slack\.com/api|api\.firecrawl\.dev|api\.typesafe\.ai|api\.harmonic\.ai|api\.logo\.dev|img\.logo\.dev|api\.vercel\.com|api\.workos\.com/radar|api\.pwnedpasswords\.com|auth\.openai\.com/oauth|gmail\.googleapis\.com/gmail|www\.googleapis\.com/calendar)
+      paths:
+          exclude:
+              - posthog/egress/**
+              # Warehouse sources run on the customer's own credentials and keep their own clients.
+              - products/warehouse_sources/**
+              - '**/test/**'
+              - '**/tests/**'
+              - '**/test_*.py'

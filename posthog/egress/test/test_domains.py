@@ -1,3 +1,4 @@
+import re
 import ast
 import importlib
 from pathlib import Path
@@ -5,6 +6,7 @@ from pathlib import Path
 import pytest
 from unittest.mock import patch
 
+import yaml
 from prometheus_client import Counter, Gauge
 
 import posthog.egress
@@ -269,6 +271,42 @@ def _registered_policy_names(domain: Path) -> list[str]:
             else:
                 names.append(ast.unparse(name))
     return names
+
+
+_HOST_RULE = _EGRESS_ROOT.parents[1] / ".semgrep/rules/devex/vendor-api-hosts-go-through-egress.yaml"
+
+# GitHub joins the host rule once github_request takes a path, because its callers still write full
+# URLs. GitLab and Browserless call a host that the customer or the operator configures.
+_DOMAINS_OUTSIDE_THE_HOST_RULE = {"github", "gitlab", "browserless"}
+
+
+def _host_rule_regex() -> re.Pattern[str]:
+    rule = yaml.safe_load(_HOST_RULE.read_text())["rules"][0]
+    regex = next(item["metavariable-regex"]["regex"] for item in rule["patterns"] if "metavariable-regex" in item)
+    return re.compile(regex)
+
+
+def _host_constants(domain: Path) -> list[str]:
+    hosts = []
+    for name in ("transport.py", "client.py"):
+        module = domain / name
+        if not module.is_file():
+            continue
+        constants = _module_string_constants(ast.parse(module.read_text()))
+        hosts += [value for value in constants.values() if value.startswith("https://")]
+    return hosts
+
+
+def test_every_domain_host_is_in_the_vendor_host_rule() -> None:
+    regex = _host_rule_regex()
+    uncovered = [
+        f"{domain.name}: {host}"
+        for domain in _domain_dirs()
+        if domain.name not in _DOMAINS_OUTSIDE_THE_HOST_RULE
+        for host in _host_constants(domain)
+        if not regex.match(host)
+    ]
+    assert uncovered == []
 
 
 def test_every_registered_policy_name_matches_its_domain_directory() -> None:
