@@ -1,5 +1,4 @@
 import json
-import time
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -232,9 +231,11 @@ def test_result_that_cannot_be_encoded_returns_internal(result: Any) -> None:
 
 
 def test_handler_that_runs_past_its_deadline_returns_timeout() -> None:
+    never_set = threading.Event()
+
     def handler(request: ActionRequest, deadline: Deadline) -> str:
         while not deadline.expired():
-            time.sleep(0.001)
+            never_set.wait(timeout=deadline.remaining_seconds() + 0.001)
         return "late"
 
     gateway = start_gateway({ACTION: handler})
