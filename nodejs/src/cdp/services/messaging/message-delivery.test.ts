@@ -185,6 +185,23 @@ describe('MessageDelivery', () => {
     const pidOf = async (client: PoolClient): Promise<number> =>
         (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
 
+    const endWaitersOn = async (pid: number): Promise<void> => {
+        await db.query(
+            'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))',
+            [pid]
+        )
+        for (let tries = 0; tries < 2_000; tries++) {
+            const { rows } = await db.query<{ met: boolean }>(
+                'SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))) AS met',
+                [pid]
+            )
+            if (!rows[0].met) {
+                return
+            }
+        }
+        throw new Error('a statement still waits on the lock holder')
+    }
+
     const someoneWaitsOn = async (pid: number): Promise<boolean> => {
         for (let tries = 0; tries < 2_000; tries++) {
             const { rows } = await db.query<{ met: boolean }>(
@@ -796,8 +813,8 @@ describe('MessageDelivery', () => {
         const canceller = await db.connect()
         let claiming: Promise<DeliveryResult> | undefined
         let cancelled: QueryResult | undefined
+        const holderPid = await pidOf(rowHolder)
         try {
-            const holderPid = await pidOf(rowHolder)
             await rowHolder.query('BEGIN')
             await rowHolder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [
                 messageId,
@@ -829,8 +846,8 @@ describe('MessageDelivery', () => {
         const rowHolder = await db.connect()
         const ses = provider(ACCEPTED)
         let result: DeliveryResult | undefined
+        const holderPid = await pidOf(rowHolder)
         try {
-            const holderPid = await pidOf(rowHolder)
             await rowHolder.query('BEGIN')
             await rowHolder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [
                 messageId,
@@ -843,6 +860,7 @@ describe('MessageDelivery', () => {
             result = await claiming
         } finally {
             jest.useRealTimers()
+            await endWaitersOn(holderPid)
             await rowHolder.query('ROLLBACK')
             rowHolder.release()
         }
@@ -941,8 +959,8 @@ describe('MessageDelivery', () => {
         tappedPools.push(pool)
         const tight = delivery({ pool, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
         const locker = await db.connect()
+        const lockerPid = await pidOf(locker)
         try {
-            const lockerPid = await pidOf(locker)
             await locker.query('BEGIN')
             await locker.query('LOCK TABLE cyclotron_email_deliveries IN ACCESS EXCLUSIVE MODE')
             jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
@@ -953,6 +971,7 @@ describe('MessageDelivery', () => {
             await sweeping
         } finally {
             jest.useRealTimers()
+            await endWaitersOn(lockerPid)
             await locker.query('ROLLBACK')
             locker.release()
         }
