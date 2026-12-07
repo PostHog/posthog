@@ -34,13 +34,13 @@ DAY_SECONDS = 24 * 60 * 60
 REFRESH_INTERVAL_SECONDS = 20 * 60
 FETCH_TIMEOUT_SECONDS = 5 * 60
 TELEMETRY_WAIT_SECONDS = 5.0
-SHELLS = frozenset({"sh", "bash", "zsh", "fish"})
-AGENTS = frozenset({"claude", "codex"})
 # The dev stack's process runners, and the web server and Celery when run by hand, as in watch.py,
 # plus Django's own development server.
 # `phrocs mcp` is the MCP server an agent starts, not the dev stack.
 STACK_RUNNERS = frozenset({"phrocs", "mprocs"})
 STACK_COMMAND_PARTS = ("granian", "run_autoreload_celery", "manage.py runserver")
+# `hogli devbox:sync` can mirror the main checkout to a devbox, where the watcher sees no processes.
+SYNC_DAEMONS = frozenset({"mutagen"})
 
 
 class Outcome(StrEnum):
@@ -237,36 +237,6 @@ def _is_dev_stack(process: Process) -> bool:
     return any(part in process.command for part in STACK_COMMAND_PARTS)
 
 
-def _runs_a_script(shell: Process) -> bool:
-    """Whether the shell reads a script file, which a fast-forward can change while it runs.
-
-    An interactive shell has no argument besides its options. A shell with `-c`, also inside
-    combined options such as `-lic`, runs a command line, and its child processes do the work.
-    """
-    for arg in shell.command.split()[1:]:
-        if arg.startswith("-") and not arg.startswith("--"):
-            if "c" in arg:
-                return False
-            continue
-        if not arg.startswith("-"):
-            return True
-    return False
-
-
-def _started_by_an_agent(chain: list[Process]) -> bool:
-    """Whether an agent started the process without a shell in between.
-
-    An agent starts its MCP servers directly. A command that an agent runs, such as a test run or
-    `manage.py runserver`, goes through a shell, so it counts as work in the checkout.
-    """
-    for member in chain:
-        if _program(member) in AGENTS:
-            return True
-        if _program(member) in SHELLS:
-            return False
-    return False
-
-
 def _with_ancestors(process: Process, by_pid: dict[int, Process]) -> list[Process]:
     """The process and its parents, as far as the process list reaches."""
     chain = [process]
@@ -282,21 +252,20 @@ def _with_ancestors(process: Process, by_pid: dict[int, Process]) -> list[Proces
 def blocks_refresh(process: Process, by_pid: dict[int, Process]) -> bool:
     """Whether the refresh must wait for this process.
 
-    A fast-forward changes files under an agent session, its MCP servers or an idle shell, the
-    same as a `git pull` there. The dev stack reloads on changed code without running new
-    migrations, so it always blocks, also when an agent started it. Any other process blocks,
-    because nothing says what it does with the files.
+    The dev stack reloads on changed code without running new migrations, so it blocks, also a
+    worker it started and a stack an agent started. The devbox sync can carry the change to a
+    running devbox stack, so it blocks too. Any other process, such as an agent session, a shell,
+    an editor or a test run, sees its files change the same way as after a `git pull` there. The
+    refresh never overwrites local changes and stops before a lockfile change, so the worst case
+    is a run that sees files from two commits.
     """
-    chain = _with_ancestors(process, by_pid)
-    if any(_is_dev_stack(member) for member in chain):
+    if _program(process) in SYNC_DAEMONS:
         return True
-    if _program(process) in SHELLS:
-        return _runs_a_script(process)
-    return not _started_by_an_agent(chain)
+    return any(_is_dev_stack(member) for member in _with_ancestors(process, by_pid))
 
 
 def is_in_use(root: Path, processes: list[Process] | None) -> bool:
-    """Whether a process that blocks the refresh works in the main checkout itself.
+    """Whether the dev stack or the devbox sync works in the main checkout itself.
 
     A process in a worktree that lives under the main checkout, such as `.claude/worktrees/`, does
     not count. The parents of a process count, also when they work elsewhere, so the process list

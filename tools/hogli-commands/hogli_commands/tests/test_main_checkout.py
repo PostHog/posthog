@@ -150,11 +150,11 @@ def test_refresh_waits_for_a_process_in_the_checkout_but_not_for_one_in_a_nested
     nested = main / ".claude" / "worktrees" / "agent"
     _git(main, "worktree", "add", "-q", "--detach", str(nested))
 
-    def editor_in(cwd: Path) -> list[Process]:
-        return [Process(pid=10, parent_pid=1, command="vim app.py", cwd=cwd)]
+    def dev_stack_in(cwd: Path) -> list[Process]:
+        return [Process(pid=10, parent_pid=1, command="phrocs", cwd=cwd)]
 
-    _, busy = refresh(main, processes=lambda: editor_in(main / "frontend"))
-    _, free = refresh(main, processes=lambda: editor_in(nested / "frontend"))
+    _, busy = refresh(main, processes=lambda: dev_stack_in(main / "frontend"))
+    _, free = refresh(main, processes=lambda: dev_stack_in(nested / "frontend"))
 
     assert (busy, free) == (Outcome.IN_USE, Outcome.REFRESHED)
 
@@ -185,57 +185,39 @@ AGENT = (21, 20, "claude", True)
 @pytest.mark.parametrize(
     "table, expected",
     [
-        ([SESSION], False),
-        ([(20, 1, '/bin/zsh -lic "$@"; exec "$0" -li /bin/zsh claude', True), (21, 20, "claude", True)], False),
-        ([SESSION, (22, 20, "bash bin/start", True)], True),
-        ([SESSION, AGENT], False),
         ([SESSION, AGENT, (22, 21, "node /opt/mcp/server.js", True)], False),
         ([SESSION, AGENT, (22, 21, "/repo/tools/phrocs/dist/phrocs mcp", True)], False),
-        ([SESSION, AGENT, (22, 21, "/repo/tools/phrocs/dist/phrocs --config mcp", True)], True),
-        ([(30, 1, "mutagen daemon run", True)], True),
-        (
-            [
-                SESSION,
-                AGENT,
-                (22, 21, "/bin/zsh -c source snapshot.sh && python manage.py runserver", True),
-                (23, 22, "python manage.py runserver", True),
-            ],
-            True,
-        ),
+        ([SESSION, AGENT, (22, 21, "python -m pytest posthog/test", True)], False),
+        ([SESSION, (22, 20, "bash bin/download-mmdb", True)], False),
         ([SESSION, AGENT, (22, 21, "/repo/tools/phrocs/dist/phrocs", True)], True),
+        ([SESSION, AGENT, (22, 21, "/repo/tools/phrocs/dist/phrocs --config mcp", True)], True),
         (
             [
                 SESSION,
                 AGENT,
                 (22, 21, "phrocs --config bin/phrocs.yaml", False),
-                (23, 22, "python manage.py runserver", True),
+                (23, 22, "node frontend/node_modules/.bin/vite", True),
             ],
             True,
         ),
         ([SESSION, (22, 20, "granian --interface asgi posthog.asgi:application", True)], True),
-        ([SESSION, (22, 20, "vim app.py", True)], True),
-        ([(30, 1, "/usr/local/bin/some-daemon", True)], True),
         ([SESSION, AGENT, (22, 21, "python manage.py runserver", True)], True),
+        ([(30, 1, "mutagen daemon run", True)], True),
     ],
     ids=[
-        "idle_shell",
-        "shell_wrapper_of_an_agent",
-        "script_in_a_shell",
-        "agent_session",
         "mcp_server_of_an_agent",
         "phrocs_mcp_server_of_an_agent",
-        "phrocs_with_a_config_named_mcp",
-        "devbox_sync_daemon",
-        "command_run_by_an_agent",
+        "test_run_by_an_agent",
+        "script_in_a_shell",
         "dev_stack_started_by_an_agent",
+        "phrocs_with_a_config_named_mcp",
         "dev_stack_worker_of_an_agent",
         "web_server_started_by_hand",
-        "editor_in_a_shell",
-        "unknown_process",
-        "runserver_started_directly_by_an_agent",
+        "runserver_started_by_an_agent",
+        "devbox_sync_daemon",
     ],
 )
-def test_only_the_dev_stack_and_unknown_processes_hold_the_checkout(
+def test_only_the_dev_stack_and_the_devbox_sync_hold_the_checkout(
     checkouts: tuple[Path, Path], tmp_path: Path, table: list[tuple[int, int, str, bool]], expected: bool
 ) -> None:
     main, _ = checkouts
