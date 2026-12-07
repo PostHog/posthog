@@ -27,7 +27,7 @@ const reasoning = (id: string) =>
     encrypted_content: "opaque",
   });
 
-function writeChain(ancestor: "file" | "fifo" | "missing") {
+function writeChain(ancestor: "file" | "fifo" | "missing" | "symlink") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
   const day = path.join(dir, "sessions", "2026", "01", "01");
   fs.mkdirSync(day, { recursive: true });
@@ -47,6 +47,11 @@ function writeChain(ancestor: "file" | "fifo" | "missing") {
     );
   }
   if (ancestor === "fifo") execFileSync("mkfifo", [ancestorPath]);
+  if (ancestor === "symlink") {
+    const outside = path.join(dir, "outside.jsonl");
+    fs.writeFileSync(outside, inherited);
+    fs.symlinkSync(outside, ancestorPath);
+  }
   const parent = path.join(
     day,
     `rollout-2026-01-01T00-00-01-${PARENT_ID}.jsonl`,
@@ -100,7 +105,8 @@ describe("writeRolloutWithoutReasoning", () => {
 
   it.each([
     ["missing", "Inherited rollout is missing"],
-    ["fifo", "Rollout is not a regular file"],
+    ["fifo", "Inherited rollout is missing"],
+    ["symlink", "Inherited rollout is missing"],
   ] as const)(
     "refuses an inherited rollout that is %s",
     async (ancestor, error) => {
@@ -117,4 +123,20 @@ describe("writeRolloutWithoutReasoning", () => {
       ).rejects.toThrow(error);
     },
   );
+
+  it("refuses a source rollout that is not a regular file", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-home-"));
+    const source = path.join(dir, `rollout-${PARENT_ID}.jsonl`);
+    execFileSync("mkfifo", [source]);
+
+    await expect(
+      writeRolloutWithoutReasoning(
+        source,
+        path.join(dir, `rollout-${COPY_ID}.jsonl`),
+        PARENT_ID,
+        COPY_ID,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("Rollout is not a regular file");
+  });
 });

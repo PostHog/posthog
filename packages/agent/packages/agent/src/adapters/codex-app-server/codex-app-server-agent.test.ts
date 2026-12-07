@@ -2842,6 +2842,22 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["end_turn"],
     },
     {
+      scenario: "finishes the continuation when the goal lookup hangs",
+      fork: "goal lookup hangs",
+      continuationRejected: false,
+      outcome: "end_turn",
+      turnStarts: 2,
+      turnCompletes: ["end_turn"],
+    },
+    {
+      scenario: "pauses the goal when a cancel lands during its lookup",
+      fork: "goal lookup cancelled",
+      continuationRejected: false,
+      outcome: "cancelled",
+      turnStarts: 2,
+      turnCompletes: ["cancelled"],
+    },
+    {
       scenario: "keeps an exhausted goal budget exhausted",
       fork: "goal exhausted",
       continuationRejected: false,
@@ -3029,9 +3045,13 @@ describe("CodexAppServerAgent", () => {
         "thread/resume": (params: { threadId: string }) => ({
           thread: { id: params.threadId },
         }),
-        "thread/goal/get": (params: { threadId: string }) => ({
-          goal: params.threadId === threadId ? parentGoal : null,
-        }),
+        "thread/goal/get": async (params: { threadId: string }) => {
+          if (fork === "goal lookup hangs") return new Promise(() => {});
+          if (fork === "goal lookup cancelled") {
+            await agent?.cancel({ sessionId: threadId });
+          }
+          return { goal: params.threadId === threadId ? parentGoal : null };
+        },
         "thread/goal/set": (params: { threadId: string }) => {
           if (params.threadId === threadId) {
             parentGoal = { ...parentGoal, ...params };
@@ -3114,9 +3134,13 @@ describe("CodexAppServerAgent", () => {
         await agent.cancel({ sessionId: threadId });
       }
       if (
-        ["succeeds", "goal paused", "goal cleared", "goal exhausted"].includes(
-          fork,
-        )
+        [
+          "succeeds",
+          "goal paused",
+          "goal cleared",
+          "goal exhausted",
+          "goal lookup hangs",
+        ].includes(fork)
       ) {
         await vi.waitFor(() => expect(turns).toBe(2));
         await new Promise((resolve) => setImmediate(resolve));
@@ -3179,8 +3203,23 @@ describe("CodexAppServerAgent", () => {
           expect.objectContaining({ status: "paused", tokenBudget: 600 }),
         ]);
       }
-      if (fork === "goal cleared") {
+      if (fork === "goal cleared" || fork === "goal lookup hangs") {
         expect(forkGoalSets).toEqual([]);
+      }
+      if (fork === "goal lookup cancelled") {
+        await vi.waitFor(() =>
+          expect(
+            stub.requests.filter(
+              (r) =>
+                r.method === "thread/goal/set" &&
+                (r.params as { threadId?: string }).threadId === forkId,
+            ),
+          ).toEqual([
+            expect.objectContaining({
+              params: expect.objectContaining({ status: "paused" }),
+            }),
+          ]),
+        );
       }
       if (fork === "goal exhausted") {
         expect(forkGoalSets).toEqual([

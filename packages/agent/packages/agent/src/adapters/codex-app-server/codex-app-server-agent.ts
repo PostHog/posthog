@@ -1338,16 +1338,27 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     parentId: string,
     goalRevision: number,
   ): Promise<void> {
+    const forkId = this.threadId;
     try {
       const { goal } = await this.rpc.request<{ goal?: ThreadGoal | null }>(
         APP_SERVER_METHODS.THREAD_GOAL_GET,
         { threadId: parentId },
       );
-      if (!goal || goalRevision !== this.goalRevision) return;
+      if (
+        !goal ||
+        goalRevision !== this.goalRevision ||
+        this.threadId !== forkId
+      ) {
+        return;
+      }
+      const allowance = forkGoalAllowance(goal);
       await this.rpc.request(APP_SERVER_METHODS.THREAD_GOAL_SET, {
-        threadId: this.threadId,
+        threadId: forkId,
         objective: goal.objective,
-        ...forkGoalAllowance(goal),
+        ...allowance,
+        ...(this.session.cancelled && allowance.status === "active"
+          ? { status: "paused" }
+          : {}),
       });
     } catch (error) {
       this.logger.warn("Restoring the goal on the fork failed", {
@@ -1560,7 +1571,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         if (!this.turns.activeTurnId && !this.nativeGoalTurnId) {
           this.turns.onStarted(startedId);
         }
-        await afterStart?.();
+        void afterStart?.();
       }
       return await completion;
     } finally {
