@@ -1,4 +1,5 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from requests.exceptions import HTTPError
@@ -23,6 +24,7 @@ from products.warehouse_sources.sources.sdk import (
     rest_api_resource,
     rest_api_resources,
     schema_for_resource,
+    to_epoch,
 )
 
 if TYPE_CHECKING:
@@ -90,9 +92,25 @@ def endpoint_config(config: "HarnessSourceConfig", name: str, size: int = 100) -
     return request
 
 
+def make_client(config: "HarnessSourceConfig") -> RESTClient:
+    return RESTClient(
+        base_url=base_url(config),
+        auth=APIKeyAuth(api_key=config.api_key, name="x-api-key"),
+        paginator=SinglePagePaginator(),
+        allowed_hosts=[],
+        allow_redirects=False,
+        request_timeout=60,
+    )
+
+
+def license_usage_params(license_type: str) -> dict[str, Any]:
+    # Harness reports the usage as of `timestamp`, in milliseconds since the Unix epoch.
+    return {"CDLicenseType": license_type, "timestamp": to_epoch(datetime.now(UTC), "ms")}
+
+
 def validate_credentials(config: "HarnessSourceConfig", schema_name: str | None = None) -> tuple[bool, str | None]:
     try:
-        url = base_url(config)
+        client = make_client(config)
     except ValueError as error:
         return False, str(error)
 
@@ -102,23 +120,20 @@ def validate_credentials(config: "HarnessSourceConfig", schema_name: str | None 
     if parent is not None:
         probe_name = parent.name
     endpoint = endpoint_config(config, probe_name, size=1)
-    page_param = schema_for_resource(ENDPOINTS, probe_name).page_param
-    client = RESTClient(
-        base_url=url,
-        auth=APIKeyAuth(api_key=config.api_key, name="x-api-key"),
-        paginator=SinglePagePaginator(),
-        allowed_hosts=[],
-        allow_redirects=False,
-        request_timeout=60,
-    )
+    probe = schema_for_resource(ENDPOINTS, probe_name)
+    params = {**(endpoint["params"] or {})}
+    if probe.paginated:
+        params[probe.page_param] = 0
+    if probe.license_types:
+        params.update(license_usage_params(probe.license_types[0]))
     try:
         next(
             client.paginate(
                 path=endpoint["path"] or "",
                 method=endpoint["method"] or "GET",
-                params={**(endpoint["params"] or {}), page_param: 0},
+                params=params,
                 json=endpoint.get("json"),
-                data_selector="data.content",
+                data_selector=probe.data_selector,
                 data_selector_required=True,
             ),
             None,
@@ -153,6 +168,21 @@ def row_normalizer(name: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
     return normalize_row
 
 
+def license_usage_rows(config: "HarnessSourceConfig", name: str) -> Iterator[list[dict[str, Any]]]:
+    endpoint = schema_for_resource(ENDPOINTS, name)
+    request = endpoint_config(config, name)
+    normalize_row = row_normalizer(name)
+    client = make_client(config)
+    for license_type in endpoint.license_types:
+        for page in client.paginate(
+            path=endpoint.path,
+            params={**(request["params"] or {}), **license_usage_params(license_type)},
+            data_selector=endpoint.data_selector,
+            data_selector_required=True,
+        ):
+            yield [normalize_row({**row, "cdLicenseType": license_type}) for row in page]
+
+
 def harness_source(
     config: "HarnessSourceConfig",
     name: str,
@@ -161,6 +191,15 @@ def harness_source(
     manager: "ResumableSourceManager[HarnessResumeConfig]",
 ) -> SourceResponse:
     endpoint = schema_for_resource(ENDPOINTS, name)
+    if endpoint.license_types:
+        # Two requests that each return one object, so a failed run starts again with nothing to resume.
+        return SourceResponse(
+            name=name,
+            items=lambda: license_usage_rows(config, name),
+            primary_keys=list(endpoint.primary_keys),
+            sort_mode=None,
+            on_complete=manager.clear_state,
+        )
     resource_config: EndpointResource = {
         "name": name,
         "endpoint": endpoint_config(config, name),

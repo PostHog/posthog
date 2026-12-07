@@ -41,6 +41,8 @@ class HarnessEndpoint:
     parent: HarnessParent | None = None
     # Drops rows whose field is empty, for endpoints that answer every parent with one object.
     require_field: str | None = None
+    # Harness answers one `CDLicenseType` per request, so the table makes one request for each value.
+    license_types: tuple[str, ...] = ()
 
 
 EXECUTION_PARENT = HarnessParent(name="executions", column="planExecutionId", field="planExecutionId")
@@ -95,6 +97,14 @@ ENDPOINTS = {
             field="planExecutionId",
             extra=(("pipelineIdentifier", "pipelineIdentifier"),),
         ),
+    ),
+    "license_usage": HarnessEndpoint(
+        path="/ng/api/usage/CD",
+        primary_keys=("module", "cdLicenseType"),
+        scope="account",
+        paginated=False,
+        data_selector="data",
+        license_types=("SERVICES", "SERVICE_INSTANCES"),
     ),
     "organizations": HarnessEndpoint(
         path="/ng/api/organizations",

@@ -100,8 +100,9 @@ class HarnessSource(ResumableSource[HarnessSourceConfig, HarnessResumeConfig]):
             caption=(
                 "In Harness, open **My Profile > My API Keys** to create an API key and token. "
                 "Paste the token below. Give it view permission for pipelines, executions, services, environments, and user groups in your project, "
-                "and for organizations and projects in your account. "
-                "The organizations and projects tables list your whole account. The other tables import the selected project. "
+                "and for organizations, projects, and license usage in your account. "
+                "The organizations, projects, and license usage tables read your whole account. The other tables import the selected project. "
+                "The license usage table shows the current Continuous Delivery license usage, with one row for each license type. "
                 "The approval instances, execution notes, and execution annotations tables make one request for each execution. "
                 "All tables use full refresh."
             ),
