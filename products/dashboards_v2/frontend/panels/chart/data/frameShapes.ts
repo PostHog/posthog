@@ -8,6 +8,8 @@ import type {
     Series,
 } from '@posthog/quill-charts'
 
+import { dayjs } from 'lib/dayjs'
+
 import type { DataFrame } from '../../../query/queryTypes'
 import { fieldValues, seriesNames, timeKey, timeOf, timeSeriesFromFrames } from './timeSeriesFrames'
 
@@ -110,6 +112,55 @@ export function heatmapFromFrames(frames: DataFrame[]): { xLabels: string[]; yLa
         xLabels: labels,
         yLabels: series.map((one) => one.label),
         cells: series.map((one) => one.data.map((value) => (Number.isFinite(value) ? value : 0))),
+    }
+}
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+/**
+ * Values summed by day of the week and hour, from times read in `timezone` or from `day` and `hour` number fields. A `day` is ClickHouse's
+ * `toDayOfWeek`, 1 (Monday) to 7 (Sunday). Rows run from the last day of the week up, since the heatmap draws row 0 at
+ * the bottom. Null when the frames have neither shape.
+ */
+export function calendarFromFrames(
+    frames: DataFrame[],
+    weekStart: 'sunday' | 'monday',
+    timezone = 'UTC'
+): { xLabels: string[]; yLabels: string[]; cells: number[][] } | null {
+    const byDay = WEEKDAYS.map(() => Array.from({ length: 24 }, () => 0))
+    let found = false
+    const add = (day: number, hour: number, value: unknown): void => {
+        if (Number.isInteger(day) && Number.isInteger(hour) && hour >= 0 && hour < 24) {
+            byDay[((day % 7) + 7) % 7][hour] += Number(value) || 0
+            found = true
+        }
+    }
+    for (const frame of frames) {
+        const days = frame.fields.find((field) => field.type === 'number' && field.name === 'day')
+        const hours = frame.fields.find((field) => field.type === 'number' && field.name === 'hour')
+        const values = frame.fields.find((field) => field.type === 'number' && field !== days && field !== hours)
+        const [times] = fieldsOf(frame, 'time')
+        if (days && hours && values) {
+            days.values.forEach((day, row) => add(Number(day), Number(hours.values[row]), values.values[row]))
+        } else if (times && values) {
+            times.values.forEach((time, row) => {
+                const ms = timeOf(String(time))
+                if (Number.isFinite(ms)) {
+                    const local = dayjs(ms).tz(timezone)
+                    add(local.day(), local.hour(), values.values[row])
+                }
+            })
+        }
+    }
+    if (!found) {
+        return null
+    }
+    const order = weekStart === 'monday' ? [1, 2, 3, 4, 5, 6, 0] : [0, 1, 2, 3, 4, 5, 6]
+    const bottomUp = [...order].reverse()
+    return {
+        xLabels: byDay[0].map((_, hour) => `${hour}:00`),
+        yLabels: bottomUp.map((day) => WEEKDAYS[day]),
+        cells: bottomUp.map((day) => byDay[day]),
     }
 }
 
