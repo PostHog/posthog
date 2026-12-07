@@ -1336,8 +1336,18 @@ h3.MarkdownNotebook__text-block--heading {
     background: transparent;
 }
 
+.MarkdownNotebook__table-block--editable .MarkdownNotebook__table-grid {
+    container-type: inline-size;
+}
+
 .MarkdownNotebook__table-block--editable table {
+    --table-row-control-space: 2.5rem;
+
     min-width: 0;
+}
+
+.MarkdownNotebook__table-block--editable th:last-child {
+    width: calc((100cqw - var(--table-row-control-space)) / var(--table-column-count) + var(--table-row-control-space));
 }
 
 // The block wrapper draws the outer border, so cells only draw internal dividers
@@ -1400,7 +1410,7 @@ h3.MarkdownNotebook__text-block--heading {
 }
 
 .MarkdownNotebook__table-block--editable td:last-child .MarkdownNotebook__table-cell-content {
-    padding-right: 3rem;
+    padding-right: calc(0.5rem + var(--table-row-control-space));
 }
 
 .MarkdownNotebook__table-cell-content:focus {

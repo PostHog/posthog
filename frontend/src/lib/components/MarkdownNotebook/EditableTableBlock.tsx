@@ -486,7 +486,7 @@ export function EditableTableBlock({
                     }
                     onMouseLeave={() => setHoverPosition(null)}
                 >
-                    <table ref={tableRef}>
+                    <table ref={tableRef} style={tableControlStyle({ '--table-column-count': String(columnCount) })}>
                         <thead>
                             <tr>
                                 {headers.map((cell, columnIndex) => (
