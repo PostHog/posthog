@@ -118,27 +118,32 @@ describe('MessageDelivery', () => {
 
     const faultyPool = (
         connectionTimeoutMillis = 1_000
-    ): { pool: Pool; faults: { down: boolean; dropNextReply: boolean; holdNext?: Promise<void> } } => {
+    ): { pool: Pool; faults: { dropNextReply: boolean; holdNext?: Promise<void> } } => {
         const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis })
-        const query = pool.query.bind(pool) as (config: QueryConfig) => Promise<unknown>
-        const faults: { down: boolean; dropNextReply: boolean; holdNext?: Promise<void> } = {
-            down: false,
-            dropNextReply: false,
-        }
+        const connect = pool.connect.bind(pool) as () => Promise<PoolClient>
+        const faults: { dropNextReply: boolean; holdNext?: Promise<void> } = { dropNextReply: false }
+        const wrapped = new WeakSet<PoolClient>()
         Object.assign(pool, {
-            query: async (config: QueryConfig): Promise<unknown> => {
+            connect: async (): Promise<PoolClient> => {
                 const held = faults.holdNext
                 faults.holdNext = undefined
                 await held
-                if (faults.down) {
-                    throw new Error('Connection terminated unexpectedly')
+                const client = await connect()
+                if (!wrapped.has(client)) {
+                    wrapped.add(client)
+                    const query = client.query.bind(client) as (config: QueryConfig) => Promise<unknown>
+                    Object.assign(client, {
+                        query: async (config: QueryConfig): Promise<unknown> => {
+                            const result = await query(config)
+                            if (config.text === 'COMMIT' && faults.dropNextReply) {
+                                faults.dropNextReply = false
+                                throw new Error('Connection terminated unexpectedly')
+                            }
+                            return result
+                        },
+                    })
                 }
-                const result = await query(config)
-                if (faults.dropNextReply) {
-                    faults.dropNextReply = false
-                    throw new Error('Connection terminated unexpectedly')
-                }
-                return result
+                return client
             },
         })
         return { pool, faults }
@@ -158,6 +163,9 @@ describe('MessageDelivery', () => {
 
     const someoneWaitsOn = (pid: number): Promise<boolean> =>
         waitUntil('EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))', pid)
+
+    const nobodyWaitsOn = (pid: number): Promise<boolean> =>
+        waitUntil('NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid)))', pid)
 
     const waitsOnALock = (pid: number): Promise<boolean> => waitUntil('cardinality(pg_blocking_pids($1::int)) > 0', pid)
 
@@ -443,7 +451,10 @@ describe('MessageDelivery', () => {
             expect(ses.calls).toHaveLength(0)
         })
 
-        it('refuses to wait for a statement slot past its deadline, and carries no token for it', async () => {
+        it.each([
+            ['stays held past the deadline', 1_000],
+            ['frees up too late for a pool checkout', 950],
+        ])('refuses a statement slot that %s, and carries no token for it', async (_, waitedMs) => {
             const messageId = uuidv4()
             const job = await runningJob()
             const holdingJob = await runningJob()
@@ -456,10 +467,10 @@ describe('MessageDelivery', () => {
             jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
             const holding = oneSlot.deliverOnce(attemptOf(uuidv4(), holdingJob), provider(ACCEPTED).call)
             const starving = oneSlot.deliverOnce(attemptOf(messageId, job), ses.call)
-            await jest.advanceTimersByTimeAsync(1_000)
+            await jest.advanceTimersByTimeAsync(waitedMs)
+            releaseFirst()
             const starved = await starving
             jest.useRealTimers()
-            releaseFirst()
             await holding
             await pool.end()
 
@@ -504,36 +515,34 @@ describe('MessageDelivery', () => {
         expect(ses.calls).toHaveLength(1)
     })
 
-    it('gives a statement only the time its pool checkout allowance leaves', async () => {
+    it('ends a claim that waits on a row lock at its deadline, inside Postgres too', async () => {
         const messageId = uuidv4()
         const job = await runningJob()
         await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
-        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 900 })
+        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 500 })
         const tight = delivery({ pool, statementTimeoutMs: 1_000 })
         const rowHolder = await db.connect()
         const ses = provider(ACCEPTED)
         let result: DeliveryResult | undefined
+        let released = false
         try {
             const holderPid = await pidOf(rowHolder)
             await rowHolder.query('BEGIN')
             await rowHolder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [
                 messageId,
             ])
-            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
             const claiming = tight.deliverOnce(attemptOf(messageId, job), ses.call)
             expect(await someoneWaitsOn(holderPid)).toBe(true)
-            await jest.advanceTimersByTimeAsync(200)
-            jest.useRealTimers()
-            await rowHolder.query('COMMIT')
             result = await claiming
+            released = await nobodyWaitsOn(holderPid)
         } finally {
-            jest.useRealTimers()
             await rowHolder.query('ROLLBACK')
             rowHolder.release()
             await pool.end()
         }
 
         expect(result).toMatchObject({ kind: 'not_attempted', reason: 'claim_failed' })
+        expect(released).toBe(true)
         expect(ses.calls).toHaveLength(0)
     })
 

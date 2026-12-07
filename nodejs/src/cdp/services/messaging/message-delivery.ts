@@ -353,14 +353,29 @@ export class MessageDelivery {
     ): Promise<QueryResult<R>> {
         const deadline = Date.now() + this.statementTimeoutMs
         const releaseSlot = await slots.acquire(this.statementTimeoutMs)
-        const queryTimeoutMs = deadline - Date.now() - this.connectTimeoutMs
-        if (!releaseSlot || queryTimeoutMs <= 0) {
+        if (!releaseSlot || deadline - Date.now() <= this.connectTimeoutMs) {
             releaseSlot?.()
             throw new NoDeliverySlot()
         }
         try {
-            const query = { text, values, query_timeout: queryTimeoutMs }
-            return await this.pool.query<R>(query)
+            const client = await this.pool.connect()
+            const msLeft = (): number => Math.max(1, Math.ceil(deadline - Date.now()))
+            const run = <T extends QueryResultRow>(sql: string, params?: unknown[]): Promise<QueryResult<T>> => {
+                const query = { text: sql, values: params, query_timeout: msLeft() }
+                return client.query<T>(query)
+            }
+            let fault: Error | undefined
+            try {
+                await run(`BEGIN; SET LOCAL statement_timeout = ${msLeft()}`)
+                const result = await run<R>(text, values)
+                await run('COMMIT')
+                return result
+            } catch (error) {
+                fault = error instanceof Error ? error : new Error(String(error))
+                throw error
+            } finally {
+                client.release(fault)
+            }
         } finally {
             releaseSlot()
         }
