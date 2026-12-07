@@ -461,14 +461,23 @@ class TestHogFlowBatchJob(TestCase):
 
 class TestBatchRunOutcome(ClickhouseTestMixin, BaseTest):
     def _completed_run(
-        self, step_failures: dict[str, int], *, started: int, finished: int, aborted: int, ab_test: bool = False
+        self, step_failures: dict[str, int], *, started: int, finished: int, aborted: int, ab_test: str | None = None
     ) -> HogFlowBatchJob:
+        emails = [{"id": "email", "type": "function_email"}, {"id": "email_b", "type": "function_email"}]
+        arms = [{"from": "ab_test", "to": "email", "type": "branch", "index": 0}]
+        arms.append(
+            {"from": "ab_test", "to": "email_b", "type": "branch", "index": 1}
+            if ab_test == "split"
+            else {"from": "email", "to": "email_b", "type": "continue"}
+        )
         hog_flow = HogFlow.objects.create(
             team=self.team,
             name="Broadcast",
             origin_product=HogFlow.OriginProduct.BROADCASTS,
-            actions=[{"id": "email", "type": "function_email"}, {"id": "webhook", "type": "function"}]
-            + ([{"id": "ab_test", "type": "ab_test"}, {"id": "email_b", "type": "function_email"}] if ab_test else []),
+            actions=[{"id": "ab_test", "type": "ab_test"}, *emails]
+            if ab_test
+            else [{"id": "email", "type": "function_email"}, {"id": "webhook", "type": "function"}],
+            edges=arms if ab_test else [],
         )
         with patch(
             "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
@@ -513,12 +522,14 @@ class TestBatchRunOutcome(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("both_arms_errored_for_everyone", {"email": 2, "email_b": 1}, "failed"),
-            ("one_arm_errored_for_some", {"email": 1}, "partially_failed"),
+            ("both_arms_errored_for_everyone", "split", {"email": 2, "email_b": 1}, "failed"),
+            ("one_arm_errored_for_some", "split", {"email": 1}, "partially_failed"),
+            # Arm 0 reaches both emails, so the same people fail at each and their failures overlap.
+            ("one_arm_sends_twice", "sequential", {"email": 2, "email_b": 2}, "partially_failed"),
         ]
     )
-    def test_ab_test_broadcast_adds_errored_sends_across_its_arms(self, _name, step_failures, expected_status):
-        job = self._completed_run(step_failures, started=3, finished=3, aborted=0, ab_test=True)
+    def test_ab_test_broadcast_adds_errored_sends_across_its_arms(self, _name, ab_test, step_failures, expected_status):
+        job = self._completed_run(step_failures, started=3, finished=3, aborted=0, ab_test=ab_test)
 
         assert settle_batch_job_outcome(team_id=self.team.id, batch_job_id=str(job.id), final_check=False)
         job.refresh_from_db()

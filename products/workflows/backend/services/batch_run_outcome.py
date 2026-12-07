@@ -22,6 +22,7 @@ from posthog.dataclasses import frozen
 from products.workflows.backend.facade.contracts import WorkflowBatchJobNotFound
 from products.workflows.backend.facade.enums import HogFlowBatchJobState
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.services.ab_tests import AB_TEST_ACTION_TYPE, AB_TEST_ARM_COUNT, _arm_actions
 from products.workflows.backend.services.batch_jobs import get_batch_job, set_batch_job_status
 
 logger = structlog.get_logger(__name__)
@@ -91,13 +92,22 @@ def send_step_ids(*, team_id: int, hog_flow_id: UUID) -> frozenset[str]:
     )
 
 
-def sends_split_by_arm(*, team_id: int, hog_flow_id: UUID) -> bool:
-    return HogFlow.objects.filter(
-        team_id=team_id,
-        id=hog_flow_id,
-        origin_product=HogFlow.OriginProduct.BROADCASTS,
-        actions__contains=[{"type": "ab_test"}],
-    ).exists()
+def sends_split_by_arm(*, team_id: int, hog_flow_id: UUID, send_step_ids: frozenset[str]) -> bool:
+    """Whether every person of an A/B broadcast reaches exactly one send, which differs by arm."""
+    flow = (
+        HogFlow.objects.filter(team_id=team_id, id=hog_flow_id, origin_product=HogFlow.OriginProduct.BROADCASTS)
+        .values_list("actions", "edges")
+        .first()
+    )
+    actions, edges = (flow[0] or [], flow[1] or []) if flow else ([], [])
+    step = next((action for action in actions if action.get("type") == AB_TEST_ACTION_TYPE), None)
+    if step is None:
+        return False
+    arm_sends = [
+        {action["id"] for action in _arm_actions(actions, edges, step, index) if action.get("id") in send_step_ids}
+        for index in range(AB_TEST_ARM_COUNT)
+    ]
+    return all(len(sends) == 1 for sends in arm_sends) and set().union(*arm_sends) == send_step_ids
 
 
 def fetch_batch_run_send_counts(
@@ -145,12 +155,13 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
         return True
     if job.status != HogFlowBatchJobState.COMPLETED:
         return True
+    sends = send_step_ids(team_id=team_id, hog_flow_id=job.hog_flow_id)
     counts = fetch_batch_run_send_counts(
         team_id=team_id,
         batch_job_id=job.id,
         run_created_at=job.created_at,
-        send_step_ids=send_step_ids(team_id=team_id, hog_flow_id=job.hog_flow_id),
-        sends_split_by_arm=sends_split_by_arm(team_id=team_id, hog_flow_id=job.hog_flow_id),
+        send_step_ids=sends,
+        sends_split_by_arm=sends_split_by_arm(team_id=team_id, hog_flow_id=job.hog_flow_id, send_step_ids=sends),
     )
     if not counts.settled and not final_check:
         return False
