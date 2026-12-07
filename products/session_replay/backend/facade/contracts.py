@@ -1,11 +1,17 @@
 import json
 from datetime import datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
 from urllib import parse
+from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, JsonValue, model_validator
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
+from posthog.enums import LabeledStrEnum
+
+if TYPE_CHECKING:
+    from posthog.schema import MatchedRecordingEvent, QueryTiming
 
 # Retry envelope for the Node rasterize activity (scheduled in workflow._run). Shared so the relayed
 # recording-api token's TTL (rasterize.py) is derived from the same numbers and can't silently drift.
@@ -343,3 +349,193 @@ class RecordingDeletedError(Exception):
         super().__init__(message)
         self.deleted_at = deleted_at
         self.deleted_by = deleted_by
+
+
+@frozen
+class ExternalReferenceIntegration:
+    id: int
+    kind: str
+    display_name: str
+
+
+@frozen
+class ExternalReference:
+    """An issue in an external tracker that links to a recording."""
+
+    id: UUID
+    # None when the integration was removed or is no longer one of the issue tracker kinds.
+    integration: ExternalReferenceIntegration | None
+    external_url: str
+    title: str
+    issue_id: str
+    metadata: dict[str, str]
+
+
+class ExternalReferenceRejectedError(Exception):
+    """The issue could not be created; the message is safe to show to the user."""
+
+
+class PlaylistType(LabeledStrEnum):
+    COLLECTION = "collection", "Collection"
+    FILTERS = "filters", "Filters"
+
+
+@frozen
+class PlaylistUser:
+    """The user fields a playlist response shows for its creator and last editor."""
+
+    id: int
+    uuid: UUID
+    distinct_id: str | None
+    type: UserType
+    first_name: str
+    last_name: str
+    email: str
+    is_email_verified: bool | None
+    hedgehog_config: dict[str, JsonValue] | None
+    role_at_organization: str | None
+
+
+@frozen
+class Playlist:
+    id: int
+    # None for a built-in collection, which belongs to no project.
+    team_id: int | None
+    short_id: str
+    name: str | None
+    derived_name: str | None
+    description: str
+    pinned: bool
+    deleted: bool
+    filters: JsonValue
+    type: PlaylistType | None
+    created_at: datetime | None
+    created_by_id: int | None
+    created_by: PlaylistUser | None
+    last_modified_at: datetime | None
+    last_modified_by: PlaylistUser | None
+    # Built-in collections have no row: their contents are derived per request, and they cannot be changed.
+    is_synthetic: bool
+
+
+@frozen
+class PlaylistWithCounts(Playlist):
+    # Keyed "collection" and "saved_filters"; a count that could not be read stays None.
+    recordings_counts: dict[str, dict[str, int | bool | None]]
+
+
+@frozen
+class PlaylistListFilters:
+    """The list's query params. Each narrows the rows and the built-in collections the way the API documents."""
+
+    order: str | None = None
+    # Only playlists the viewer created.
+    created_by_viewer: bool = False
+    created_by: int | None = None
+    type: str | None = None
+    # "synthetic" keeps only built-in collections, "custom" only saved rows.
+    collection_type: str | None = None
+    pinned: bool = False
+    date_from: str | None = None
+    date_to: str | None = None
+    search: str | None = None
+    session_recording_id: str | None = None
+
+
+@frozen
+class PlaylistWrite:
+    """A create or update. Only the fields in `fields_set` are written."""
+
+    fields_set: frozenset[str]
+    name: str | None = None
+    derived_name: str | None = None
+    description: str = ""
+    pinned: bool = False
+    deleted: bool = False
+    filters: JsonValue = None
+    type: PlaylistType | None = None
+    create_in_folder: str | None = None
+
+
+@frozen
+class PlaylistFileSystemEntry:
+    """The playlist's file system entry, which the recent views log keys on."""
+
+    base_folder: str
+    type: str
+    ref: str
+    name: str
+    href: str
+    meta: dict[str, JsonValue]
+    should_delete: bool
+    surface: str
+
+
+@frozen
+class PlaylistRecordingsPage:
+    # The recordings list response body, as the recordings API renders it.
+    payload: dict[str, JsonValue]
+    timings_header: str
+
+
+class PlaylistNotFoundError(LookupError):
+    """No playlist of the team has this short id."""
+
+
+class PlaylistWriteRejectedError(ValueError):
+    """The write breaks a playlist rule; the message is safe to show to the user."""
+
+
+class RateLimitedRequest(Protocol):
+    """The DRF request a recordings rate limit charges, opaque to the facade."""
+
+
+class RateLimitedView(Protocol):
+    """The DRF view serving that request; the rate limit reads the project from it."""
+
+
+@frozen
+class MatchedEvents:
+    # Quoted: the generated query schema is too heavy to import with the contracts.
+    events: "list[MatchedRecordingEvent]"
+    timings: "list[QueryTiming] | None"
+
+
+# Ingestion caps each console argument at 2999 characters, but a call with many arguments joins them all.
+MAX_CONSOLE_MESSAGE_LENGTH = 3000
+MAX_CONSOLE_LOGS_PAGE_SIZE = 500
+
+
+class ConsoleLogLevel(LabeledStrEnum):
+    INFO = "info", "Info"
+    WARN = "warn", "Warn"
+    ERROR = "error", "Error"
+
+
+@frozen
+class ConsoleLogEntry:
+    timestamp: datetime
+    level: str
+    message: str
+    truncated: bool
+
+
+@frozen
+class ConsoleLogsPage:
+    results: list[ConsoleLogEntry]
+    has_more: bool
+    logs_expired: bool
+
+
+@frozen
+class ReplayBlocksToken:
+    token: str
+    expires_at: datetime
+
+
+class RecordingBlockFetchError(Exception):
+    """At least one of the requested blocks could not be read from recording-api."""
+
+
+class RegexSuggestionError(Exception):
+    """No regex could be suggested; the message is safe to show to the user."""

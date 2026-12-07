@@ -1725,7 +1725,7 @@ class TestPromptBuilder(BaseTest):
         legacy = build_run_prompt(loaded, **kwargs)
 
         assert "No code evidence? Route to the most plausible owner." in strict
-        assert "Use one best match when exact ownership is unknown." in strict
+        assert "Use a best match when exact ownership is unknown." in strict
         assert f"`{BEST_MATCH_REASON_PREFIX}" in strict
         assert "Return an empty list only when no relevant signal exists at all" in strict
         assert "git log -S'<symbol-or-literal>'" in strict
