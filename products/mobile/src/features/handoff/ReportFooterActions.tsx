@@ -101,7 +101,7 @@ export function ReportFooterActions({
                     style={[styles.primary, showHandoff ? styles.neutral : styles.accent]}
                 >
                     <primary.Icon size={iconSizes.control} color={foreground} />
-                    <Text style={[styles.primaryLabel, { color: foreground }]}>
+                    <Text style={[styles.primaryLabel, { color: foreground }]} numberOfLines={2}>
                         {primary === resolve ? 'Resolve report' : primary.label}
                     </Text>
                 </Pressable44>
@@ -159,7 +159,9 @@ export function ReportFooterActions({
                                     }}
                                 >
                                     <Icon size={iconSizes.control} color={colors.ink} />
-                                    <Text style={styles.label}>{label}</Text>
+                                    <Text style={styles.label} numberOfLines={3}>
+                                        {label}
+                                    </Text>
                                 </Pressable44>
                             ))}
                         </View>
