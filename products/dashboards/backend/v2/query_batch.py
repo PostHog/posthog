@@ -458,7 +458,7 @@ Scalar = str | int | float | bool
 
 
 def _typed_value(name: str, text: str, value_type: Optional[str]) -> Scalar:
-    """A filter sends text, so a variable whose `type` says number or boolean is bound as that, not as a string."""
+    """A filter sends text, so a variable whose `valueType` says number or boolean is bound as that, not as a string."""
     if value_type in ("number", "boolean"):
         text = text.strip()
     if value_type == "number":
@@ -490,7 +490,7 @@ def _picked_value(name: str, picked: Optional[dict[str, Any]]) -> Scalar | list[
 
 
 def _metrics_variables(named: dict[str, Any]) -> dict[str, Any]:
-    # `multi` and `type` only tell SQL how to bind a pick; a metrics query rejects keys it doesn't know.
+    # `multi` and `valueType` only tell SQL how to bind a pick; a metrics query rejects keys it doesn't know.
     return {
         name: {key: value for key, value in picked.items() if key not in ("multi", "valueType")}
         for name, picked in named.items()
