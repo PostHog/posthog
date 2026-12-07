@@ -46,7 +46,8 @@ from products.alerts.backend.models.alert import AlertCheck, AlertConfiguration,
 from products.alerts.backend.platform_native_cleanup import NativeCleanupInputs, delete_native_alert, native_alert_ids
 from products.alerts.backend.platform_source_config_schema import INSIGHT_SOURCE_CONFIG
 from products.alerts.backend.presentation.views.alert import FORECAST_PREVIEW_UNAVAILABLE_MESSAGE, AlertSerializer
-from products.alerts.backend.test.insight_alerts import create_insight_alert, create_insight_owned_alert
+from products.alerts.backend.test.insight_alerts import create_insight_alert
+from products.alerts.backend.test.insight_owned_alerts import create_insight_owned_alert
 from products.alerts_platform.backend.facade import (
     api as platform_api,
     testing as platform_testing,
