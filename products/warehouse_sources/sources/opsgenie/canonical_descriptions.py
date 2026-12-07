@@ -269,7 +269,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "log": "Text of the log entry.",
             "type": "Type of the log entry, e.g. system or incidentRecipient.",
             "owner": "User or system that caused the log entry.",
-            "createdAt": "Time the log entry was recorded.",
+            "created_at": "Time the log entry was recorded.",
         },
     },
     "incident_notes": {
@@ -280,7 +280,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "offset": "Cursor of the note, unique within the incident and ordered by time.",
             "note": "Text of the note.",
             "owner": "User or system that added the note.",
-            "createdAt": "Time the note was added.",
+            "created_at": "Time the note was added.",
         },
     },
     "user_contacts": {
@@ -292,7 +292,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "method": "Contact method: email, sms, voice, or mobile.",
             "to": "Address of the contact, such as an email address or phone number.",
             "status": "Whether the contact is enabled and, if not, the reason it was disabled.",
-            "applyOrder": "Position of the contact in the order Opsgenie uses the user's contacts.",
+            "apply_order": "Position of the contact in the order Opsgenie uses the user's contacts.",
         },
     },
 }
