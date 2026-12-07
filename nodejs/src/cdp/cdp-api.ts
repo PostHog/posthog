@@ -45,11 +45,13 @@ import { counterBatchResolverParked } from './services/hogflows/batch-resolver-r
 import {
     BatchResolverState,
     HOGFLOW_BATCH_RESOLVE_QUEUE,
+    sealResolverVariables,
     serializeResolverState,
 } from './services/hogflows/batch-resolver.types'
 import { HogFlowExecutorService, createHogFlowInvocation } from './services/hogflows/hogflow-executor.service'
 import { HogFlowManagerService } from './services/hogflows/hogflow-manager.service'
 import { HOG_FLOW_QUOTA_LIMITED_MESSAGE } from './services/hogflows/hogflow-quota-limiting'
+import { hasSensitiveMessageStep } from './services/hogflows/hogflow-sensitivity'
 import { matchesWaitUntilCondition } from './services/hogflows/hogflow-utils'
 import {
     SCHEDULED_RUNS_PER_BATCH,
@@ -89,6 +91,7 @@ import {
 import { asyncHandler } from './utils/async-handler'
 import { recordRequestOrigins } from './utils/cdp-fetch'
 import { dualRead, dualWrite } from './utils/dual-store'
+import { EncryptedFields } from './utils/encryption-utils'
 import { convertToHogFunctionFilterGlobal } from './utils/hog-function-filtering'
 import { buildHogFunctionInvocations } from './utils/invocation-utils'
 import { PosthogJwtAudience } from './utils/jwt-utils'
@@ -1742,7 +1745,11 @@ export class CdpApi {
                 queueName: HOGFLOW_BATCH_RESOLVE_QUEUE,
                 parentRunId: parent_run_id,
                 functionId: hogFlow.id,
-                state: serializeResolverState(initialState),
+                state: serializeResolverState(
+                    this.config.CDP_SEALED_STATE_KEYS?.split(',').some(Boolean) && hasSensitiveMessageStep(hogFlow)
+                        ? sealResolverVariables(initialState, new EncryptedFields(this.config.CDP_SEALED_STATE_KEYS))
+                        : initialState
+                ),
                 // A cohort that is still calculating parks the job until Django resumes it.
                 ...(waitUntil ? { scheduled: new Date(waitUntil) } : {}),
             })

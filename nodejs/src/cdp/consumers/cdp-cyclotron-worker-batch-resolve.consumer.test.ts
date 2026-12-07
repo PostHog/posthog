@@ -12,6 +12,7 @@ import {
     BatchResolverState,
     MAX_RESOLVER_ATTEMPTS,
     deserializeResolverState,
+    sealResolverVariables,
     serializeResolverState,
 } from '../services/hogflows/batch-resolver.types'
 import { AudienceFetchTimeoutError } from '../services/hogflows/hogflow-batch-person-query.service'
@@ -21,6 +22,7 @@ import {
     HogInvocationResultsService,
 } from '../services/monitoring/hog-invocation-results.service'
 import { CyclotronJobInvocationHogFlow } from '../types'
+import { EncryptedFields } from '../utils/encryption-utils'
 import {
     CdpCyclotronWorkerBatchResolve,
     buildAccountHogFlowInvocation,
@@ -386,6 +388,32 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                 expect(jobState.sensitive).toBe(stamp)
                 expect(stored.sealed !== undefined).toBe(sensitive)
             }
+        })
+
+        describe('a batch whose variables are sealed', () => {
+            const KEY = '00feed0000feed0000feed0000feed00'
+            const sealed = (): BatchResolverState =>
+                sealResolverVariables({ ...state, variables: { code: 'fake-code-1234' } }, new EncryptedFields(KEY))
+            const processSealedPage = async (readerKey: string): Promise<void> => {
+                ;(consumer as any).config = { SITE_URL: 'https://us.posthog.com', CDP_SEALED_STATE_KEYS: readerKey }
+                await (consumer as any).processOnePage({ bulkCreateAndCheckIn, reschedule: jest.fn() }, sealed())
+            }
+
+            it('gives each run the variables its batch sealed', async () => {
+                await processSealedPage(KEY)
+
+                const { newJobs } = bulkCreateAndCheckIn.mock.calls[0][0]
+                for (const job of newJobs) {
+                    expect(parseJSON(job.state.toString()).state.variables).toEqual({ code: 'fake-code-1234' })
+                }
+            })
+
+            it('fails the page and queues no run when no key opens them', async () => {
+                await expect(processSealedPage('00dead0000dead0000dead0000dead00')).rejects.toThrow(
+                    'Could not open the sealed variables'
+                )
+                expect(bulkCreateAndCheckIn).not.toHaveBeenCalled()
+            })
         })
 
         it('leaves masked runs out of both the triggered count and the invocations list', async () => {

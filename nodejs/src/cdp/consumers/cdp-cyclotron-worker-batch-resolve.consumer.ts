@@ -15,6 +15,7 @@ import {
     BatchResolverState,
     MAX_RESOLVER_ATTEMPTS,
     deserializeResolverState,
+    openResolverVariables,
     serializeResolverState,
 } from '../services/hogflows/batch-resolver.types'
 import {
@@ -31,6 +32,7 @@ import {
     convertBatchHogFlowRequestToHogFunctionInvocationGlobals,
     logEntry,
 } from '../utils'
+import { EncryptedFields } from '../utils/encryption-utils'
 import { convertToHogFunctionFilterGlobal } from '../utils/hog-function-filtering'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
 import { counterBatchHogFlowTriggerFailed } from './metrics'
@@ -556,7 +558,10 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
         const eligibleIds = page.ids.slice(0, remainingBudget)
         const pageTruncated = eligibleIds.length < page.ids.length
 
-        const defaultVariables = mergeDefaultVariables(hogFlow.variables, state.variables)
+        const defaultVariables = mergeDefaultVariables(
+            hogFlow.variables,
+            openResolverVariables(state, new EncryptedFields(this.config.CDP_SEALED_STATE_KEYS ?? ''))
+        )
         const builtInvocations: CyclotronJobInvocationHogFlow[] = eligibleIds.map((id) =>
             isAccountAudience
                 ? buildAccountHogFlowInvocation({

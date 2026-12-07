@@ -84,6 +84,7 @@ import { posthogFilterOutPlugin } from './legacy-plugins/_transformations/postho
 import { CyclotronV2Manager, CyclotronV2Worker } from './services/cyclotron-v2'
 import { v2JobToInvocation } from './services/cyclotron-v2/job-codec'
 import { CyclotronV2IdempotentJobInit, CyclotronV2JobProducer } from './services/cyclotron-v2/types'
+import { deserializeResolverState, openResolverVariables } from './services/hogflows/batch-resolver.types'
 import { requestFingerprint } from './services/hogflows/idempotency-keys'
 import {
     ATTACHMENT_CONTENT_ID_MAX_LENGTH,
@@ -1939,6 +1940,40 @@ describe('CDP API', () => {
                 })
                 // No email action in the flow, so the audience must not be deduped by email
                 expect(state.dedupeKey).toBeUndefined()
+            } finally {
+                api['batchResolverProducer'] = null
+            }
+        })
+
+        it('stores the variables of a batch with a sensitive step sealed', async () => {
+            const createJobMock = jest.fn().mockResolvedValue('resolver-job-id')
+            api['batchResolverProducer'] = fakeJobProducer({ createJob: createJobMock })
+            const sensitiveFlow = await insertHogFlow({
+                ...batchHogFlow,
+                id: new UUIDT().toString(),
+                actions: [
+                    {
+                        id: 'email',
+                        type: 'function_email',
+                        config: { template_id: 'template-email', sensitive: true, inputs: {} },
+                    } as any,
+                ],
+            })
+
+            try {
+                const res = await supertest(app)
+                    .post(
+                        `/api/projects/${sensitiveFlow.team_id}/hog_flows/${sensitiveFlow.id}/batch_invocations/job-790`
+                    )
+                    .send({ variables: { code: 'fake-code-1234' } })
+
+                expect(res.status).toEqual(200)
+                const stored = (createJobMock.mock.calls[0][0].state as Buffer).toString('utf-8')
+                expect(stored).not.toContain('fake-code-1234')
+                const state = deserializeResolverState(Buffer.from(stored))
+                expect(openResolverVariables(state, new EncryptedFields(hub.CDP_SEALED_STATE_KEYS))).toEqual({
+                    code: 'fake-code-1234',
+                })
             } finally {
                 api['batchResolverProducer'] = null
             }

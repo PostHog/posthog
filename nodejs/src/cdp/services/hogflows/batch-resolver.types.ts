@@ -2,6 +2,8 @@ import { z } from 'zod'
 
 import { parseJSON } from '~/common/utils/json-parse'
 
+import type { StateOpener, StateSealer } from '../cyclotron-v2/job-codec'
+
 // Plain FIFO; resolver self-requeues per page so concurrent batches rotate naturally.
 export const HOGFLOW_BATCH_RESOLVE_QUEUE = 'hogflow_batch_resolve' as const
 
@@ -47,6 +49,9 @@ export const BatchResolverStateSchema = z.object({
         all_roles_unassigned: z.boolean().optional(),
     }),
     variables: z.record(z.string(), z.unknown()),
+    // The variables of a flow with a sensitive step, sealed once at creation. Every later write spreads the state,
+    // so the token carries through each reschedule.
+    sealedVariables: z.string().optional(),
     groupTypeIndex: z.number().int().optional(),
     // When set, the Django audience query collapses persons sharing the same
     // normalized email so an address receives the batch send only once. Decided
@@ -93,6 +98,23 @@ export type BatchResolverState = z.infer<typeof BatchResolverStateSchema>
 
 export function serializeResolverState(state: BatchResolverState): Buffer {
     return Buffer.from(JSON.stringify(state))
+}
+
+export function sealResolverVariables(state: BatchResolverState, sealer: StateSealer): BatchResolverState {
+    const content = { teamId: state.teamId, id: state.batchJobId, variables: state.variables }
+    return { ...state, variables: {}, sealedVariables: sealer.encrypt(JSON.stringify(content)) }
+}
+
+export function openResolverVariables(state: BatchResolverState, opener: StateOpener): Record<string, unknown> {
+    if (state.sealedVariables === undefined) {
+        return state.variables
+    }
+    const opened = opener.tryDecrypt(state.sealedVariables)
+    const content = opened.ok ? parseJSON(opened.value) : undefined
+    if (content?.teamId !== state.teamId || content.id !== state.batchJobId) {
+        throw new Error('Could not open the sealed variables of a batch resolver job')
+    }
+    return content.variables
 }
 
 export function deserializeResolverState(buf: Buffer | null): BatchResolverState {
