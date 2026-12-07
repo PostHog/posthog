@@ -415,7 +415,7 @@ export function FeatureFlagRulesV2Editor({ id }: FeatureFlagLogicProps): JSX.Ele
                         </div>
                     </div>
                     <div className="flex-[2] min-w-[30rem] flex flex-col" data-attr="rules-v2-rules">
-                        <RulesV2RulesHeading subjects={subjects} className="mb-2" />
+                        <RulesV2RulesHeading className="mb-2" />
                         <DndContext
                             accessibility={{ announcements: dragAnnouncements }}
                             sensors={sensors}
@@ -453,7 +453,7 @@ export function FeatureFlagRulesV2Editor({ id }: FeatureFlagLogicProps): JSX.Ele
                             buttonRef={addRuleRef}
                         />
                         <RulesV2Connector />
-                        <RulesV2DefaultStep subjects={subjects} rules={rules} branch>
+                        <RulesV2DefaultStep subjects={subjects} rules={rules}>
                             <div className="flex flex-col gap-1">
                                 <RulesV2ValueInput
                                     aria-label="Default value"

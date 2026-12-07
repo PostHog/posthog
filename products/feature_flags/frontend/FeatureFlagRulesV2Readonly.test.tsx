@@ -158,6 +158,32 @@ describe('FeatureFlagRulesV2Readonly', () => {
         expect(container.querySelector('[data-attr="rules-v2-default-step"]')).toHaveTextContent('false')
     })
 
+    it('reads the rules as one if, else if, else chain', () => {
+        const { container } = render(
+            <Provider>
+                <FeatureFlagRulesV2Readonly
+                    config={{
+                        ...CONFIG,
+                        rules: [
+                            CONFIG.rules[0],
+                            { id: 'rule-2', rule_type: 'targeted_release', targeting: { properties: [] }, value: true },
+                        ],
+                    }}
+                />
+            </Provider>
+        )
+
+        const [first, second] = Array.from(
+            container.querySelectorAll<HTMLElement>('[data-attr="rules-v2-rule-readonly"]')
+        )
+        expect(within(first).getByText('If')).toBeInTheDocument()
+        expect(within(first).getByText('All users')).toBeInTheDocument()
+        expect(within(second).getByText('Else if')).toBeInTheDocument()
+        expect(within(second).getByText('All remaining users')).toBeInTheDocument()
+        const defaultStep = container.querySelector<HTMLElement>('[data-attr="rules-v2-default-step"]')!
+        expect(within(defaultStep).getByText('Else')).toBeInTheDocument()
+    })
+
     it('warns about a rule that an earlier rule hides', () => {
         const { container } = render(
             <Provider>

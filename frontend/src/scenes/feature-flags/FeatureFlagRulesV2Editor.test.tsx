@@ -119,8 +119,7 @@ const NUMBER_FLAG = {
     },
 }
 
-const branchKeywords = (): (string | null)[] =>
-    Array.from(document.querySelectorAll('[data-attr="rules-v2-branch-keyword"]'), (keyword) => keyword.textContent)
+const defaultStep = (): HTMLElement => document.querySelector<HTMLElement>('[data-attr="rules-v2-default-step"]')!
 
 async function renderEditor(id: number): Promise<void> {
     const pageLogic = featureFlagLogic({ id })
@@ -177,7 +176,9 @@ describe('FeatureFlagRulesV2Editor', () => {
         })
 
         it('reads the rules as one if, else if, else chain, in their current order', async () => {
-            expect(branchKeywords()).toEqual(['If', 'Else if', 'Else'])
+            expect(within(screen.getByLabelText('Rule 1')).getByText('If')).toBeInTheDocument()
+            expect(within(screen.getByLabelText('Rule 2')).getByText('Else if')).toBeInTheDocument()
+            expect(within(defaultStep()).getByText('Else')).toBeInTheDocument()
 
             openRuleMenu(0)
             fireEvent.click(await screen.findByText('Move down'))
@@ -422,12 +423,12 @@ describe('FeatureFlagRulesV2Editor', () => {
         })
 
         it('drops the Else keyword once no rule is left', async () => {
-            expect(branchKeywords()).toEqual(['If', 'Else'])
+            expect(within(defaultStep()).getByText('Else')).toBeInTheDocument()
 
             fireEvent.click(screen.getByLabelText('Rule 1 actions'))
             fireEvent.click(await screen.findByText('Delete rule'))
 
-            await waitFor(() => expect(branchKeywords()).toEqual([]))
+            await waitFor(() => expect(within(defaultStep()).queryByText('Else')).toBeNull())
         })
 
         it('moves focus to the first rule type after deleting the last rule', async () => {

@@ -27,6 +27,8 @@ import {
     RulesV2RulesHeading,
     RulesV2ShadowedWarning,
     RulesV2Value,
+    rulesV2AllSubjectsText,
+    rulesV2BranchKeyword,
     rulesV2ExperimentSegments,
     rulesV2ReachedPercentage,
     rulesV2RolloutMissText,
@@ -138,7 +140,10 @@ function RuleCardReadonly({
             </div>
             <div className="px-3 py-2.5 flex flex-col gap-1.5">
                 <RulesV2ShadowedWarning shadowedBy={shadowedBy} subjects={subjects} />
-                <RulesV2RuleRow label="If" aside={<RulesV2MatchCountText count={count} subjects={subjects} />}>
+                <RulesV2RuleRow
+                    label={rulesV2BranchKeyword(index)}
+                    aside={<RulesV2MatchCountText count={count} subjects={subjects} />}
+                >
                     {properties.length > 0 ? (
                         <div className="PropertyFilters py-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1">
                             {properties.map((property, propertyIndex) => (
@@ -154,7 +159,7 @@ function RuleCardReadonly({
                             ))}
                         </div>
                     ) : (
-                        <span className="leading-7">All {subjects.plural}</span>
+                        <span className="leading-7">{rulesV2AllSubjectsText(index, subjects)}</span>
                     )}
                 </RulesV2RuleRow>
                 {paused && (
@@ -231,7 +236,7 @@ export function FeatureFlagRulesV2Readonly({
         <div className="flex flex-col gap-3" data-attr="feature-flag-rules-v2-readonly">
             {!editable && <FeatureFlagConfigReadonlyNotice filters={config} />}
             <div className="flex flex-wrap items-start justify-between gap-2">
-                <RulesV2RulesHeading subjects={subjects} />
+                <RulesV2RulesHeading />
                 <div className="flex items-center gap-2">
                     <LemonTag type="default" data-attr="rules-v2-return-type">
                         Returns {config.return_type}

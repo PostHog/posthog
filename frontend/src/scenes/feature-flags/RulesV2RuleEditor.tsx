@@ -27,6 +27,7 @@ import {
     RulesV2RuleNumber,
     RulesV2RuleRow,
     RulesV2ShadowedWarning,
+    rulesV2AllSubjectsText,
     rulesV2BranchKeyword,
     rulesV2ReachedPercentage,
     rulesV2RolloutMissText,
@@ -298,14 +299,11 @@ export const RulesV2RuleEditor = memo(function RulesV2RuleEditor({
                 <RulesV2ShadowedWarning shadowedBy={shadowedBy} subjects={subjects} />
                 <RulesV2RuleRow
                     label={rulesV2BranchKeyword(index)}
-                    branch
                     aside={<RulesV2MatchCountText count={count} subjects={subjects} />}
                 >
                     <div className="flex flex-wrap items-center gap-2">
                         {properties.length === 0 && (
-                            <span className="leading-7">
-                                {index === 0 ? `All ${subjects.plural}` : `All remaining ${subjects.plural}`}
-                            </span>
+                            <span className="leading-7">{rulesV2AllSubjectsText(index, subjects)}</span>
                         )}
                         <PropertyFilters
                             pageKey={`rules-v2-${id}-${ruleKey}`}
