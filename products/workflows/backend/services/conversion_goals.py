@@ -202,10 +202,13 @@ def sign_stored_conversion_goals(
         if not goal_is_signed(row.team_id, row.goal, current_signing_keys()):
             by_flow.setdefault(row.hog_flow_id, []).append(row)
     for flow_id, goal_rows in by_flow.items():
-        flow = HogFlow.objects.filter(id=flow_id).first()
+        team_of_rows = goal_rows[0].team_id
+        flow = HogFlow.objects.filter(id=flow_id, team_id=team_of_rows).first()
         if flow is None:
             continue
-        revisions = HogFlowRevision.objects.unscoped().filter(hog_flow_id=flow_id, content__conversion__isnull=False)
+        revisions = HogFlowRevision.objects.unscoped().filter(
+            hog_flow_id=flow_id, team_id=team_of_rows, content__conversion__isnull=False
+        )
         goals = signed_goals(flow.team_id, [flow.conversion, *revisions.values_list("content__conversion", flat=True)])
         for row in goal_rows:
             goal = goals.get(row.goal_hash)
