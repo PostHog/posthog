@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { type ReactNode, Suspense, lazy, useEffect, useMemo, useRef } from 'react'
+import { type ReactNode, Suspense, lazy, useMemo, useRef } from 'react'
 
 import { dayjs } from 'lib/dayjs'
 import { humanFriendlyDetailedTime } from 'lib/utils/datetime'
@@ -31,19 +31,13 @@ const SHOWN_SCOPES: Partial<Record<string, ChartAnnotation['scope']>> = {
  * the annotation modal. PostHog wiring for a host, like `createQueryBatchRunner`; no primitive imports it.
  */
 export function AnnotationsProvider({ timezone, children }: { timezone: string; children: ReactNode }): JSX.Element {
-    const { annotations: saved, next, annotationsLoading } = useValues(annotationsModel)
-    const { deleteAnnotation, loadAnnotationsNext } = useActions(annotationsModel)
+    const { annotations: saved } = useValues(annotationsModel)
+    const { deleteAnnotation } = useActions(annotationsModel)
     const { openModalToCreateAnnotation, openModalToEditAnnotation } = useActions(annotationModalLogic)
     const { isModalOpen } = useValues(annotationModalLogic)
     const { currentTeamId } = useValues(teamLogic)
     const modalOpened = useRef(false)
     modalOpened.current ||= isModalOpen
-    // The model loads one page; older markers are on the next ones.
-    useEffect(() => {
-        if (next && !annotationsLoading) {
-            loadAnnotationsNext()
-        }
-    }, [next, annotationsLoading, loadAnnotationsNext])
     const { user: currentUser } = useValues(userLogic)
     const byId = useMemo(() => new Map(saved.map((annotation) => [annotation.id, annotation])), [saved])
     const annotations = useMemo(
