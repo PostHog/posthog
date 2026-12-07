@@ -45,7 +45,7 @@ func DownloadGeoIP() error {
 
 	logger.WriteString("Downloading GeoIP database...\n")
 	logger.Debug("Downloading from %s", geoIPURL)
-	defer os.Remove(mmdbTmpFile)
+	defer func() { _ = os.Remove(mmdbTmpFile) }()
 	// --force lets brotli write over a temporary file that an interrupted earlier run left.
 	cmd := exec.Command("sh", "-c",
 		fmt.Sprintf("curl -L --fail '%s' --http1.1 | brotli --decompress --force --output=%s", geoIPURL, mmdbTmpFile))
@@ -108,7 +108,7 @@ func isCompleteMMDB(path string) bool {
 	if err != nil {
 		return false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return false
