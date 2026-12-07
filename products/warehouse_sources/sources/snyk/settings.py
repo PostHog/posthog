@@ -61,6 +61,9 @@ class SnykEndpointConfig:
     retention_days: Optional[int] = None
     # Audit log items have no id, so the transport hashes these fields into a synthetic ``id``.
     synthetic_id_fields: tuple[str, ...] = ()
+    # Statuses that skip one org in the multi-org fan-out instead of failing the whole table, for
+    # endpoints that Snyk turns on per org.
+    fanout_ignored_statuses: tuple[int, ...] = ()
 
     @property
     def supports_incremental(self) -> bool:
@@ -78,7 +81,7 @@ def _timestamp_incremental_field(field_name: str) -> IncrementalField:
 
 # Endpoint catalog. Coverage mirrors the canonical Snyk streams (org inventory, projects,
 # targets, and the high-value issues/findings table), plus memberships, collections, group
-# organizations, container images and audit logs.
+# organizations, container images, org policies and audit logs.
 #
 # Incremental vs full refresh: only the issues endpoint (``updated_after`` / ``created_after``)
 # and the audit log search (``from``) document genuine server-side timestamp filters, so only
@@ -156,6 +159,15 @@ SNYK_ENDPOINTS: dict[str, SnykEndpointConfig] = {
         primary_keys=["id", "image_id", "organization_id"],
         parent_endpoint="container_images",
         parent_id_column="image_id",
+    ),
+    # Org policies need Snyk Code Consistent Ignores on the org. An org without it is skipped.
+    "policies": SnykEndpointConfig(
+        name="policies",
+        scope=SnykScope.PER_ORG,
+        path="/orgs/{org_id}/policies",
+        primary_keys=["id", "organization_id"],
+        partition_key="created_at",
+        fanout_ignored_statuses=(403, 404),
     ),
     "org_audit_logs": SnykEndpointConfig(
         name="org_audit_logs",

@@ -1,12 +1,18 @@
 import pytest
 from unittest.mock import MagicMock
 
+import pytds
+
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql import Table
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mssql import MSSQLSourceConfig
+from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.connection import (
+    MSSQL_RESPONSE_TOO_LARGE_ERROR,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql import (
     MSSQLColumn,
     MSSQLImplementation,
+    _columns_read_as_stored,
     _filter_qualified_tables,
 )
 
@@ -77,17 +83,26 @@ class TestFilterQualifiedTables:
 
 class TestGetColumns:
     def test_single_schema_pushes_names_filter(self, impl):
-        rows = [("dbo", "users", "id", "int", "NO")]
+        rows = [("dbo", "users", "id", "int", 0)]
         conn, cursor = _conn_with_rows(rows)
         impl.get_columns(conn, _make_config(schema="dbo"), ["users"])
         sql, params = cursor.execute.call_args.args
-        assert "table_name IN %(names)s" in sql
-        assert params["names"] == ("users",)
+        assert "table_name IN (%(name_0)s)" in sql
+        assert params["name_0"] == "users"
+
+    def test_names_past_the_parameter_limit_of_one_request_go_in_several_queries(self, impl):
+        # SQL Server refuses a request with more than 2100 parameters, and each name is one.
+        names = [f"table_{index}" for index in range(2500)]
+        conn, cursor = _conn_with_rows([])
+        impl.get_columns(conn, _make_config(schema="dbo"), names)
+        sent = [name for call in cursor.execute.call_args_list for key, name in call.args[1].items() if key != "schema"]
+        assert sent == names
+        assert all(len(call.args[1]) < 2100 for call in cursor.execute.call_args_list)
 
     def test_multi_schema_filters_qualified_names_in_python(self, impl):
         rows = [
-            ("dbo", "users", "id", "int", "NO"),
-            ("sales", "users", "uid", "int", "NO"),
+            ("dbo", "users", "id", "int", 0),
+            ("sales", "users", "uid", "int", 0),
         ]
         conn, cursor = _conn_with_rows(rows)
         result = impl.get_columns(conn, _make_config(schema=""), ["sales.users"])
@@ -126,8 +141,8 @@ class TestGetPrimaryKeys:
         sql, params = cursor.execute.call_args.args
         assert "db[_]" in sql
         # Scan is bounded server-side by the unqualified table names.
-        assert "t.name IN %(names)s" in sql
-        assert params["names"] == ("users",)
+        assert "t.name IN (%(name_0)s)" in sql
+        assert params["name_0"] == "users"
 
     def test_single_schema_keys_by_bare_name(self, impl):
         rows = [("dbo", "users", "id"), ("dbo", "users", "email")]
@@ -140,7 +155,7 @@ class TestGetPrimaryKeys:
 
     @pytest.mark.parametrize("schema,tables", [("", ["dbo.users"]), ("dbo", ["users"])])
     def test_unexpected_row_shape_degrades_to_no_primary_keys(self, impl, schema, tables):
-        rows = [("dbo", "users", "id", "int", "NO")]
+        rows = [("dbo", "users", "id", "int", 0)]
         conn, _cursor = _conn_with_rows(rows)
         result = impl.get_primary_keys(conn, _make_config(schema=schema), tables)
         assert result == dict.fromkeys(tables)
@@ -164,7 +179,7 @@ class TestGetLeadingIndexColumns:
         result = impl.get_leading_index_columns(conn, _make_config(schema=schema), tables)
         assert result == expected
         sql, _params = cursor.execute.call_args.args
-        assert "t.name IN %(names)s" in sql
+        assert "t.name IN (%(name_0)s" in sql
 
 
 # ---------------------------------------------------------------------------
@@ -216,7 +231,7 @@ def routing_mocks(mocker):
     mock_connection.cursor.side_effect = cursor_factory
 
     mocker.patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.pymssql.connect",
+        "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql.open_connection",
         return_value=mock_connection,
     )
     return captured
@@ -229,3 +244,55 @@ class TestBuildPipelineRouting:
         inputs = _make_inputs(schema_name="messages")
         with pytest.raises(ValueError, match="Schema is missing"):
             MSSQLImplementation().build_pipeline(_make_config(schema=""), inputs)
+
+
+class TestColumnsReadAsStored:
+    def test_returns_the_masked_and_encrypted_columns(self):
+        _, cursor = _conn_with_rows([("email",), ("ssn",)])
+        assert _columns_read_as_stored(cursor, "dbo", "users", MagicMock()) == {"email", "ssn"}
+
+    @pytest.mark.parametrize("number, raises", [(207, False), (1222, True)], ids=["older_server", "lock_timeout"])
+    def test_only_a_server_without_these_catalog_columns_means_no_such_column(self, number, raises):
+        # Any other failure leaves the answer unknown. Read as "none", it would convert a masked or
+        # an encrypted column, which loses the mask or fails the read.
+        error = pytds.ProgrammingError("Invalid column name 'is_masked'.")
+        error.number = number
+        _, cursor = _conn_with_rows([])
+        cursor.execute.side_effect = error
+        if raises:
+            with pytest.raises(pytds.ProgrammingError):
+                _columns_read_as_stored(cursor, "dbo", "users", MagicMock())
+        else:
+            assert _columns_read_as_stored(cursor, "dbo", "users", MagicMock()) == frozenset()
+
+
+def _lock_timeout_error() -> pytds.OperationalError:
+    error = pytds.OperationalError("Lock request time out period exceeded.")
+    error.number = 1222
+    return error
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        lambda impl, conn, cursor: impl.get_primary_keys(conn, _make_config(schema="dbo"), ["users"]),
+        lambda impl, conn, cursor: impl.get_leading_index_columns(conn, _make_config(schema="dbo"), ["users"]),
+        lambda impl, conn, cursor: impl.get_unique_indexes_for_table(cursor, "dbo", "users", MagicMock()),
+    ],
+    ids=["primary_keys", "leading_index_columns", "unique_indexes"],
+)
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytds.OperationalError(f"{MSSQL_RESPONSE_TOO_LARGE_ERROR} (10 values)"),
+        pytds.ClosedConnectionError(),
+        TimeoutError("timed out"),
+        _lock_timeout_error(),
+    ],
+    ids=["size_limit", "dropped", "timed_out", "lock_timeout"],
+)
+def test_catalog_lookup_fails_on_a_connection_failure_instead_of_guessing(impl, lookup, error):
+    conn, cursor = _conn_with_rows([])
+    cursor.execute.side_effect = error
+    with pytest.raises(type(error)):
+        lookup(impl, conn, cursor)

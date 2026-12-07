@@ -1880,6 +1880,23 @@
             "examples": ["id", "experimentId", "filters, key, name"],
             "label": "MCP input keys"
         },
+        "$mcp_input_request_methods": {
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["elicitation/create", "sampling/createMessage"],
+            "label": "MCP input request methods"
+        },
+        "$mcp_input_requests": {
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "examples": [
+                "{\"confirm\": {\"method\": \"elicitation/create\", \"params\": {\"message\": \"Delete this flag?\"}}}"
+            ],
+            "label": "MCP input requests"
+        },
+        "$mcp_input_responses": {
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["{\"confirm\": {\"action\": \"accept\"}}"],
+            "label": "MCP input responses"
+        },
         "$mcp_intent": {
             "description": "Free-text description of why the agent is calling this tool, written by the agent itself. Comes from a context argument the client supplied at call time, or \u2014 if none was supplied \u2014 from an intentFallback the MCP server provides.",
             "examples": [
@@ -3661,6 +3678,10 @@
             "description": "Automatically captured web vitals data. One event only carries the metrics that were ready when it was sent, so LCP, FCP, INP, and CLS are spread over different events.",
             "label": "Web vitals"
         },
+        "$workflows_ab_test_assigned": {
+            "description": "Fires each time a person reaches an A/B test step in a workflow and takes the branch of their variant. `$feature/<flag key>` holds the variant, and `$workflow_action_id` names the step. It is the exposure event of the step's experiment.",
+            "label": "Workflow A/B test assigned"
+        },
         "$workflows_email_blocked": {
             "description": "Fires when a recipient reports a workflow email as spam. Despite the event name, this does not count blocked mail: it counts spam complaints that mailbox providers pass back through their feedback loops. Gmail does not send those reports, so a Gmail user marking an email as spam is not counted here. Workflow metrics show the same count as \"Marked as spam\".",
             "label": "Workflow email marked as spam"
@@ -3987,6 +4008,23 @@
             "description": "Top-level argument names the caller sent on a tool call, success or failure: every direct-mode call, `render-ui`, and an exec `call` (parsed from the command string). Exec discovery verbs (tools, search, info, schema) carry none, so rate against rows where it is set rather than every $mcp_tool_call. Recorded by the @posthog/mcp SDK helper: names the tool declares, including its aliases, capped at 20. Undeclared names become one `[redacted]` entry. Names only, never values. Group by it with $mcp_input_aliases_used to see how agents spell a parameter.",
             "examples": ["id", "experimentId", "filters, key, name"],
             "label": "MCP input keys"
+        },
+        "$mcp_input_request_methods": {
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["elicitation/create", "sampling/createMessage"],
+            "label": "MCP input request methods"
+        },
+        "$mcp_input_requests": {
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "examples": [
+                "{\"confirm\": {\"method\": \"elicitation/create\", \"params\": {\"message\": \"Delete this flag?\"}}}"
+            ],
+            "label": "MCP input requests"
+        },
+        "$mcp_input_responses": {
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["{\"confirm\": {\"action\": \"accept\"}}"],
+            "label": "MCP input responses"
         },
         "$mcp_intent": {
             "description": "Free-text description of why the agent is calling this tool, written by the agent itself. Comes from a context argument the client supplied at call time, or \u2014 if none was supplied \u2014 from an intentFallback the MCP server provides.",
@@ -6344,6 +6382,23 @@
             "description": "Top-level argument names the caller sent on a tool call, success or failure: every direct-mode call, `render-ui`, and an exec `call` (parsed from the command string). Exec discovery verbs (tools, search, info, schema) carry none, so rate against rows where it is set rather than every $mcp_tool_call. Recorded by the @posthog/mcp SDK helper: names the tool declares, including its aliases, capped at 20. Undeclared names become one `[redacted]` entry. Names only, never values. Group by it with $mcp_input_aliases_used to see how agents spell a parameter.",
             "examples": ["id", "experimentId", "filters, key, name"],
             "label": "MCP input keys"
+        },
+        "$mcp_input_request_methods": {
+            "description": "The method of each request in an `input_required` round, such as `elicitation/create` or `sampling/createMessage`. Set on $mcp_input_required. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["elicitation/create", "sampling/createMessage"],
+            "label": "MCP input request methods"
+        },
+        "$mcp_input_requests": {
+            "description": "What a tool asked the client for when it returned an `input_required` round, keyed by request name. Set on $mcp_input_required. Elicitations are kept with their form, minus any `default` values. Sampling, roots, and custom requests keep only their `method`. Recorded by the @posthog/mcp SDK helper.",
+            "examples": [
+                "{\"confirm\": {\"method\": \"elicitation/create\", \"params\": {\"message\": \"Delete this flag?\"}}}"
+            ],
+            "label": "MCP input requests"
+        },
+        "$mcp_input_responses": {
+            "description": "The user's choice for each answer a retry sent back after an `input_required` round: `accept`, `decline`, or `cancel`. Set on the $mcp_tool_call that completes the retry, or on the next $mcp_input_required when the tool asks again. Only the choice is recorded, never what the user typed. Recorded by the @posthog/mcp SDK helper.",
+            "examples": ["{\"confirm\": {\"action\": \"accept\"}}"],
+            "label": "MCP input responses"
         },
         "$mcp_intent": {
             "description": "Free-text description of why the agent is calling this tool, written by the agent itself. Comes from a context argument the client supplied at call time, or \u2014 if none was supplied \u2014 from an intentFallback the MCP server provides.",

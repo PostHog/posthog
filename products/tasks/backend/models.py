@@ -88,6 +88,7 @@ from products.tasks.backend.metrics import (
 from products.tasks.backend.pr_urls import read_pr_urls
 from products.tasks.backend.redis import dedicated_stream_configured, run_uses_dedicated_stream
 from products.tasks.backend.run_options import RunSettings, apply_run_options, run_options_record, validate_run_options
+from products.tasks.backend.state_accessors import OwnershipVersion
 from products.tasks.backend.storage import TaskRunLog, append_jsonl_object, read_run_log
 from products.tasks.backend.task_sources import apply_task_source, idempotency_key_startswith_q
 
@@ -147,7 +148,6 @@ MCP_BUILT_IN_AGENT_STATE_KEY = "mcp_builtin_agent_key"
 MCP_CREDENTIAL_OWNER_STATE_KEY = "mcp_credential_owner_id"
 MCP_GATEWAY_SERVER_ALLOWLIST_STATE_KEY = "mcp_gateway_server_ids"
 MCP_TOOL_ALLOWLIST_STATE_KEY = "mcp_tool_allowlist"
-TASK_OWNERSHIP_VERSION_STATE_KEY = "task_ownership_version"
 TASK_RUN_SUMMARY_STATE_KEY = "task_summary"
 PRIOR_RUN_SUMMARY_STATE_KEY = "prior_run_summary"
 TASK_RUN_TAGS_STATE_KEY = "task_tags"
@@ -172,11 +172,6 @@ def resolve_schema(schema: type[BaseModel] | dict) -> dict:
     if isinstance(schema, dict):
         return schema
     return schema.model_json_schema()
-
-
-def _task_ownership_version(state: dict | None) -> str | None:
-    value = (state or {}).get(TASK_OWNERSHIP_VERSION_STATE_KEY)
-    return value if isinstance(value, str) else None
 
 
 def _has_pending_user_input(state: dict[str, Any]) -> bool:
@@ -264,6 +259,11 @@ class TaskOwnershipChangedError(RuntimeError):
 
 class InvalidTaskOriginError(ValueError):
     pass
+
+
+class TaskGitHubApiResumeError(ValueError):
+    def __init__(self) -> None:
+        super().__init__("Scoped GitHub API runs cannot be resumed into a successor")
 
 
 class TaskRunAlreadyLiveError(ValueError):
@@ -1047,7 +1047,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
 
     @property
     def ownership_version(self) -> str | None:
-        return _task_ownership_version(self.state)
+        return OwnershipVersion.of(self)
 
     def _apply_ai_run_defaults(self, state: dict, acting_user_id: int | None) -> None:
         """Fill the run state's AI runtime selection from the acting user's / team's
@@ -1278,8 +1278,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 state[f"{model_access.adapter}_subscription_user_id"] = (
                     subscription_owner_id or acting_user_id or task.created_by_id
                 )
-            if task.ownership_version is not None:
-                state[TASK_OWNERSHIP_VERSION_STATE_KEY] = task.ownership_version
+            OwnershipVersion.copy_to_run(task, state)
 
             # Both conditions withhold the stamp, so a caller can only cost itself the mint.
             # `internal` marks a pipeline-created task, whose reruns and resumes carry no stage
@@ -1319,6 +1318,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 resume_source = TaskRun.objects.filter(id=resume_from_run_id, task_id=task.id).only("state").first()
                 if resume_source is None or not resume_source.matches_task_ownership(task):
                     raise TaskOwnershipChangedError("The resume source belongs to a previous task owner")
+                if not resume_source.supports_github_api_resume():
+                    raise TaskGitHubApiResumeError()
                 if "analytics_query_context" in (resume_source.state or {}):
                     state["analytics_query_context"] = resume_source.state["analytics_query_context"]
                 if resume_source.task_summary:
@@ -2828,6 +2829,7 @@ class TaskRun(models.Model):
         blank=True,
         help_text="Run state data for resuming or tracking execution state",
     )
+    github_api_read_access = models.JSONField(null=True, editable=False)
 
     # Local url-based MCP servers imported from the creating client (PostHog Desktop),
     # merged into the sandbox agent server's --mcpServers at spawn. Encrypted because
@@ -3038,17 +3040,17 @@ class TaskRun(models.Model):
             run = cls.objects.select_for_update().filter(id=run_id).only("id", "team_id").first()
             if run is None:
                 return 0
-            registrations = AgentEgressRegistration.objects.for_team(run.team_id).filter(
-                task_run_id=run.id, revoked=False
-            )
+            registrations = AgentEgressRegistration.objects.for_team(run.team_id).filter(task_run_id=run.id)
             if sandbox_id is not None:
                 registrations = registrations.filter(sandbox_id=sandbox_id)
-            return registrations.update(
+            registrations.filter(revoked=True).update(git_read_grant=None, github_api_read_grant=None)
+            return registrations.filter(revoked=False).update(
                 revoked=True,
                 revoked_at=django_timezone.now(),
                 revoked_by="tasks-worker",
                 revocation_reason=reason,
                 git_read_grant=None,
+                github_api_read_grant=None,
             )
 
     def prepare_for_cloud_resume(self) -> None:
@@ -3357,6 +3359,47 @@ class TaskRun(models.Model):
     def get_artifact_s3_prefix(self) -> str:
         """Base prefix for storing artifacts in S3."""
         return f"{team_task_artifacts_s3_prefix(self.team_id)}task_{self.task_id}/run_{self.id}"
+
+    def supports_github_api_resume(self) -> bool:
+        runs = TaskRun.objects.filter(task_id=self.task_id, team_id=self.team_id).annotate(
+            has_api_scope=models.Case(
+                models.When(github_api_read_access__isnull=False, then=True),
+                default=False,
+                output_field=models.BooleanField(),
+            )
+        )
+        lineage = {}
+        sessions: dict[uuid.UUID, set[uuid.UUID]] = {}
+        for run_id, parent_id, session_id, scoped in runs.values_list(
+            "id", "state__resume_from_run_id", "active_task_session_id", "has_api_scope"
+        ):
+            lineage[run_id] = (parent_id, session_id, scoped)
+            if session_id is not None:
+                sessions.setdefault(session_id, set()).add(run_id)
+        pending = [self.id]
+        seen: set[uuid.UUID] = set()
+        while pending:
+            current_id = pending.pop()
+            chain: set[uuid.UUID] = set()
+            while True:
+                if current_id in chain or current_id not in lineage:
+                    return False
+                if current_id in seen:
+                    break
+                parent_id, session_id, scoped = lineage[current_id]
+                if scoped:
+                    return False
+                chain.add(current_id)
+                seen.add(current_id)
+                if session_id is not None:
+                    pending.extend(sessions.pop(session_id, set()))
+                if not parent_id:
+                    break
+                try:
+                    current_id = uuid.UUID(str(parent_id))
+                except ValueError:
+                    return False
+        return True
 
     def get_resume_chain(self, max_depth: int = 10) -> list["TaskRun"]:
         """Walk `state.resume_from_run_id` from this run upward.
@@ -4092,7 +4135,7 @@ class TaskRun(models.Model):
 
     @property
     def ownership_version(self) -> str | None:
-        return _task_ownership_version(self.state)
+        return OwnershipVersion.of(self)
 
     def matches_task_ownership(self, task: Task | None = None) -> bool:
         current_task = task or self.task
@@ -4132,6 +4175,8 @@ class AgentEgressRegistration(models.Model):
     revocation_reason = models.CharField(max_length=64, null=True)
     git_read_grant = EncryptedJSONStringField(null=True)
     git_read_grant_version = models.UUIDField(null=True, editable=False)
+    github_api_read_grant = EncryptedJSONStringField(null=True)
+    github_api_read_grant_version = models.UUIDField(null=True, editable=False)
 
     objects = EnvironmentScopedManager()
 

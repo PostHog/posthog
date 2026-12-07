@@ -13,7 +13,11 @@ from posthog.redis import get_client
 from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
-from products.replay_vision.backend.scanner_draft import DraftError, ScannerDraft, UnrepresentableChosenScopeError
+from products.replay_vision.backend.scanner_draft.draft_result import (
+    DraftError,
+    ScannerDraft,
+    UnrepresentableChosenScopeError,
+)
 from products.replay_vision.backend.tests.helpers import _VisionAPITestCase, create_experiment, unsynced_allowance
 
 

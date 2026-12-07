@@ -96,8 +96,8 @@ class TestBrandMatcher(SimpleTestCase):
             ),
             ("trailing_punctuation_then_a_word", "Yahoo!", "yahoo!mail", []),
             ("leading_punctuation", ".NET", "asp.net vs .NET", [(".NET", MentionKind.NAME, 11)]),
-            ("first_whole_word_after_a_partial", "Acme", "acmes, then acme", [("acme", MentionKind.NAME, 12)]),
-            ("offsets_are_code_points", "Acme", "İİ acme", [("acme", MentionKind.NAME, 3)]),
+            ("first_whole_word_after_a_partial", "Acme", "Acmes, then Acme", [("Acme", MentionKind.NAME, 12)]),
+            ("offsets_are_code_points", "Acme", "İİ Acme", [("Acme", MentionKind.NAME, 3)]),
             ("one_character_is_never_searched_for", "X", "x marks the spot", []),
             ("punctuation_only_is_never_searched_for", "!!", "wow!! !!", []),
         ]
@@ -109,8 +109,40 @@ class TestBrandMatcher(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("ordinary_word", "Massive", "massive.com", "It handles massive amounts of data.", []),
+            ("ordinary_words", "Plain", "plain.com", "Write it in plain text or plain English.", []),
+            ("domain_label", "Context.dev", "context.dev", "Give the model more context.", []),
+            ("brand_mention", "Massive", "massive.com", "Try Massive for market data.", [("Massive", 4)]),
+            ("all_capitals", "Plain", "plain.com", "PLAIN vs Zendesk", [("PLAIN", 0)]),
+            ("capital_inside_the_name", "mParticle", "mparticle.com", "Send it to mParticle.", [("mParticle", 11)]),
+            ("brand_writes_it_lowercase", "fal", "fal.ai", "Run it on fal today.", [("fal", 10)]),
+            ("alias_written_lowercase", "Fal", "fal.ai", "Run it on fal today.", [("fal", 10)], ["fal"]),
+            ("domain_written_as_the_name", "fal.ai", "fal.ai", "Run it on fal today.", [("fal", 10)]),
+            ("more_than_one_word", "Plain Support", "plain.com", "plain support works", [("plain support", 0)]),
+            ("not_only_letters", "n8n", "n8n.io", "Self-host n8n.", [("n8n", 10)]),
+        ]
+    )
+    def test_a_one_word_name_matches_only_where_the_text_capitalizes_it(
+        self,
+        _name: str,
+        name: str,
+        domain: str,
+        text: str,
+        expected: list[tuple[str, int]],
+        aliases: list[str] | None = None,
+    ) -> None:
+        found = _mentions(_matcher(name, aliases=aliases, domain=domain), text)
+        assert [(surface, start) for surface, _, start in found] == expected
+
+    def test_writing_a_name_in_lowercase_gives_the_brand_a_new_key(self) -> None:
+        capitalized = brand_identity(BRAND, name="Fal", aliases=[], domain="fal.ai")
+        lowercase = brand_identity(BRAND, name="fal", aliases=[], domain="fal.ai")
+        assert capitalized.key != lowercase.key
+
+    @parameterized.expand(
+        [
             ("alias", "Our pick: ACM.", [("ACM", MentionKind.ALIAS, 10)]),
-            ("domain_label", "see acmecorp docs", [("acmecorp", MentionKind.DOMAIN_LABEL, 4)]),
+            ("domain_label", "see Acmecorp docs", [("Acmecorp", MentionKind.DOMAIN_LABEL, 4)]),
             # A domain mention wins over the label inside it.
             ("bare_domain", "visit acmecorp.com today", [("acmecorp.com", MentionKind.DOMAIN, 6)]),
             ("subdomain", "docs.acmecorp.com.", [("docs.acmecorp.com", MentionKind.DOMAIN, 0)]),
@@ -119,7 +151,7 @@ class TestBrandMatcher(SimpleTestCase):
                 "(https://www.acmecorp.com/pricing).",
                 [("https://www.acmecorp.com/pricing", MentionKind.URL, 1)],
             ),
-            ("email_is_not_a_domain_mention", "mail sales@acmecorp.com", [("acmecorp", MentionKind.DOMAIN_LABEL, 11)]),
+            ("email_is_not_a_domain_mention", "mail sales@Acmecorp.com", [("Acmecorp", MentionKind.DOMAIN_LABEL, 11)]),
             ("one_character_alias_is_never_searched_for", "a b c", []),
             ("citation_link_is_not_a_mention", "Fair pricing ([acmecorp.com](https://acmecorp.com/pricing)).", []),
             ("citation_link_to_a_subdomain", "Fair ([docs.acmecorp.com](https://docs.acmecorp.com/a)).", []),
@@ -148,15 +180,15 @@ class TestBrandMatcher(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("registrable_domain", "acmecorp.com", [("acmecorp", MentionKind.DOMAIN_LABEL, 0)]),
-            ("www_prefix", "www.acmecorp.com", [("acmecorp", MentionKind.DOMAIN_LABEL, 0)]),
+            ("registrable_domain", "acmecorp.com", [("Acmecorp", MentionKind.DOMAIN_LABEL, 0)]),
+            ("www_prefix", "www.acmecorp.com", [("Acmecorp", MentionKind.DOMAIN_LABEL, 0)]),
             ("site_on_a_subdomain", "news.acmecorp.com", []),
         ]
     )
     def test_only_a_registrable_domain_names_a_brand_by_its_label(
         self, _name: str, domain: str, expected: list[tuple[str, MentionKind, int]]
     ) -> None:
-        assert _mentions(_matcher("Daily Wire", domain=domain), "acmecorp news") == expected
+        assert _mentions(_matcher("Daily Wire", domain=domain), "Acmecorp news") == expected
 
     def test_brands_sharing_a_first_word_are_told_apart(self) -> None:
         matcher = BrandMatcher(
@@ -165,7 +197,7 @@ class TestBrandMatcher(SimpleTestCase):
                 brand_identity(OTHER, name="Google Analytics", aliases=[], domain="analytics.example"),
             ]
         )
-        found = matcher.text_mentions("Google Analytics beats google search")
+        found = matcher.text_mentions("Google Analytics beats Google search")
         assert [m.start for m in found[BRAND]] == [23]
         assert [m.start for m in found[OTHER]] == [0]
 
@@ -211,7 +243,7 @@ class TestBrandMatcher(SimpleTestCase):
                         assert found[0][2] == first.start(2)
 
     def test_a_name_on_every_line_keeps_only_the_first_mentions(self) -> None:
-        text = "the end. " * 5000
+        text = "The end. " * 5000
 
         found = _mentions(_matcher("The"), text)
 
@@ -486,7 +518,7 @@ class TestResolveCheckBrands(BaseTest):
 
     def test_a_common_word_brand_is_written_a_few_checks_at_a_time(self) -> None:
         self._brand("the.example", "The")
-        checks = [self._check(answer_text="the " * 1000) for _ in range(5)]
+        checks = [self._check(answer_text="The " * 1000) for _ in range(5)]
 
         with (
             patch.object(check_brands, "WRITE_CHUNK_CHECKS", 2),
