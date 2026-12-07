@@ -21,7 +21,7 @@ No lanes, because nothing is gated.
 - Direct HTTP calls, such as file downloads in `products/slack_app/backend/temporal/attachments.py` and OAuth code exchanges in `posthog/models/integration/oauth.py`, use `slack_request`.
 - MCP Store token exchanges and refreshes record their responses with `record_slack_api_response`, because they send through an SSRF-pinned `httpx` client that `slack_request` cannot carry.
 
-The `slack-api-calls-go-through-egress` semgrep rule fails CI on a bare `WebClient` or a raw `requests` call to `slack.com/api`.
+The `slack-api-calls-go-through-egress` semgrep rule fails CI on a bare `WebClient`, and `vendor-api-hosts-go-through-egress` fails any string outside `posthog/egress/` that names `slack.com/api`.
 
 Incoming webhooks and interactivity `response_url` calls are not Web API calls.
 Their secret URL is the budget identity, and persisting or labeling by it would expose credentials, so their error handling stays with the caller.
