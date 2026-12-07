@@ -17,7 +17,6 @@ from posthog.models.integration.github import _is_safe_github_repo_path
 from posthog.models.team import Team
 
 CENSUS_EVENT = "eng_analytics_test_census"
-_GITHUB_API = "https://api.github.com"
 # Ownership files are hand-written config, so a bigger file is not one.
 _MAX_OWNERSHIP_FILE_BYTES = 512 * 1024
 _OWNERSHIP_BASENAMES = {"owners.yaml", "product.yaml"}
@@ -29,14 +28,13 @@ def collect_repo_census(
     """Stream the repo tarball once, because it carries both the test paths and the ownership files."""
     if not _is_safe_github_repo_path(repository):
         raise ValueError(f"Unsafe GitHub repo path: {repository!r}")
-    url = f"{_GITHUB_API}/repos/{repository}/tarball"
     with tempfile.TemporaryDirectory(prefix="owners-census-") as tmp:
         root = Path(tmp)
         test_paths: list[str] = []
         with closing(
             github_request(
                 "GET",
-                url,
+                f"/repos/{repository}/tarball",
                 source="owners_census",
                 headers={"Authorization": f"Bearer {access_token}"},
                 installation_id=installation_id,
