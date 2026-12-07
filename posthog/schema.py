@@ -275,6 +275,7 @@ from posthog.schema_enums import (
     PersonsJoinMode as PersonsJoinMode,
     PersonsOnEventsMode as PersonsOnEventsMode,
     PinterestAdsDefaultSources as PinterestAdsDefaultSources,
+    PivotInitialState as PivotInitialState,
     PlanningStepStatus as PlanningStepStatus,
     Platform as Platform,
     Position as Position,
@@ -37252,6 +37253,10 @@ class BIConfig(BaseModel):
     panes: BIPaneSettings | None = Field(
         default=None,
         description=("Split the returned groups into charts using these ordered dimension IDs."),
+    )
+    pivotInitialState: PivotInitialState | None = Field(
+        default=None,
+        description=("Initial state of row and column groups, including on dashboard tiles. Unset means expanded."),
     )
     querySnapshot: HogQLQuery | None = Field(
         default=None,

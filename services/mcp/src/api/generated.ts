@@ -13699,6 +13699,14 @@ export namespace Schemas {
       referenceLines?: ReferenceLines | null;
     }
 
+    export type PivotInitialState = typeof PivotInitialState[keyof typeof PivotInitialState];
+
+
+    export const PivotInitialState = {
+      Expanded: 'expanded',
+      Collapsed: 'collapsed',
+    } as const;
+
     export type Operator1 = typeof Operator1[keyof typeof Operator1];
 
 
@@ -13848,6 +13856,8 @@ export namespace Schemas {
       missingDates?: MissingDates | null;
       /** Split the returned groups into charts using these ordered dimension IDs. */
       panes?: BIPaneSettings | null;
+      /** Initial state of row and column groups, including on dashboard tiles. Unset means expanded. */
+      pivotInitialState?: PivotInitialState | null;
       /** Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves. */
       querySnapshot?: HogQLQuery | null;
       resultFilterGroup?: BIConditionGroup | null;
