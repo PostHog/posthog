@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import psycopg
 
+from posthog.psycopg_helpers import BinaryResultRefusedError
 from posthog.test.test_psycopg_helpers import _FakeUserDatabaseServer
 
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
@@ -202,7 +203,7 @@ def test_the_deadline_cursor_refuses_a_binary_format_result(read) -> None:
             host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=deadline_cursor_factory(30)
         ) as connection:
             with connection.cursor() as cursor:
-                with pytest.raises(psycopg.errors.ProtocolViolation, match="binary-format result"):
+                with pytest.raises(BinaryResultRefusedError, match="binary-format result"):
                     read(cursor)
                 with pytest.raises(psycopg.ProgrammingError):
                     cursor.fetchall()

@@ -9,8 +9,10 @@ import psycopg
 from parameterized import parameterized
 
 from posthog.psycopg_helpers import (
+    BinaryResultRefusedError,
     UserServerAsyncCursor,
     UserServerCursor,
+    UserServerServerCursor,
     prefer_routable_addresses,
     resolve_psycopg_hostaddr_with_timeout,
 )
@@ -119,14 +121,17 @@ def _startup_ok() -> list[bytes]:
     return messages
 
 
+_CANCEL_REQUEST_CODE = 80877102
+
+
 class _FakeUserDatabaseServer:
-    """Serve exactly one connection on a loopback socket, then stop."""
+    """Answer every query on a loopback socket with one row in the given column format."""
 
     def __init__(self, binary_column_format: int) -> None:
         self._binary_column_format = binary_column_format
         self._socket = socket.socket()
         self._socket.bind(("127.0.0.1", 0))
-        self._socket.listen(1)
+        self._socket.listen()
         self.port = self._socket.getsockname()[1]
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
@@ -135,10 +140,14 @@ class _FakeUserDatabaseServer:
         self._socket.close()
 
     def _serve(self) -> None:
-        try:
-            connection, _ = self._socket.accept()
-        except OSError:
-            return
+        while True:
+            try:
+                connection, _ = self._socket.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve_connection, args=(connection,), daemon=True).start()
+
+    def _serve_connection(self, connection: socket.socket) -> None:
         with connection:
             try:
                 self._handle(connection)
@@ -148,40 +157,54 @@ class _FakeUserDatabaseServer:
     def _handle(self, connection: socket.socket) -> None:
         # The startup packet has no message tag: a length, then the payload.
         header = self._recv_exact(connection, 4)
-        self._recv_exact(connection, int.from_bytes(header, "big") - 4)
+        payload = self._recv_exact(connection, int.from_bytes(header, "big") - 4)
+        # psycopg cancels a failed `stream()` on a second connection and waits for the server to
+        # close it, so the close must come at once or each such test waits out the cancel timeout.
+        if int.from_bytes(payload[:4], "big") == _CANCEL_REQUEST_CODE:
+            return
         self._send_all(connection, _startup_ok())
+        declaring = False
         while True:
             header = self._recv_exact(connection, 5)
             tag = header[0:1]
             length = int.from_bytes(header[1:5], "big")
-            if length > 4:
-                self._recv_exact(connection, length - 4)
+            body = self._recv_exact(connection, length - 4) if length > 4 else b""
             if tag == b"Q":
                 self._answer_query(connection)
-            elif tag == b"P":  # Parse
+            elif tag == b"P":  # Parse: a statement name, then the query text
+                declaring = body.split(b"\x00")[1].lstrip().upper().startswith(b"DECLARE")
                 self._send_all(connection, _pg_message(b"1", b""))
             elif tag == b"B":  # Bind
                 self._send_all(connection, _pg_message(b"2", b""))
             elif tag == b"D":  # Describe
-                self._send_all(connection, _row_description(self._binary_column_format))
+                describes_cursor = body[1:] != b"\x00"
+                if declaring and not describes_cursor:
+                    self._send_all(connection, _pg_message(b"n", b""))  # NoData
+                else:
+                    self._send_all(connection, _row_description(self._binary_column_format))
             elif tag == b"E":  # Execute
-                self._answer_query(connection, command_complete_only=True)
+                if declaring:
+                    self._send_all(connection, _pg_message(b"C", b"DECLARE CURSOR\x00"))
+                else:
+                    self._send_all(connection, [_data_row(self._value()), _pg_message(b"C", b"SELECT 1\x00")])
             elif tag == b"S":  # Sync
                 self._send_all(connection, _pg_message(b"Z", b"I"))
             elif tag == b"X":  # Terminate
                 return
 
-    def _answer_query(self, connection: socket.socket, command_complete_only: bool = False) -> None:
-        if self._binary_column_format:
-            value = b"refused"
-        else:
-            value = b"hello"
-        messages = [_row_description(self._binary_column_format), _data_row(value)]
-        if command_complete_only:
-            messages = [_data_row(value)]
-        messages.append(_pg_message(b"C", b"SELECT 1\x00"))
-        messages.append(_pg_message(b"Z", b"I"))
-        self._send_all(connection, messages)
+    def _value(self) -> bytes:
+        return b"refused" if self._binary_column_format else b"hello"
+
+    def _answer_query(self, connection: socket.socket) -> None:
+        self._send_all(
+            connection,
+            [
+                _row_description(self._binary_column_format),
+                _data_row(self._value()),
+                _pg_message(b"C", b"SELECT 1\x00"),
+                _pg_message(b"Z", b"I"),
+            ],
+        )
 
     def _send_all(self, connection: socket.socket, messages: bytes | list[bytes]) -> None:
         connection.sendall(b"".join(messages if isinstance(messages, list) else [messages]))
@@ -197,17 +220,33 @@ class _FakeUserDatabaseServer:
 
 
 class TestRefuseBinaryResults:
-    def test_user_server_cursor_refuses_a_binary_format_result(self) -> None:
+    @parameterized.expand(
+        [
+            ("execute", lambda cursor: cursor.execute("SELECT a FROM example")),
+            ("stream", lambda cursor: list(cursor.stream("SELECT a FROM example"))),
+        ]
+    )
+    def test_user_server_cursor_refuses_a_binary_format_result(self, _name, read) -> None:
         server = _FakeUserDatabaseServer(binary_column_format=1)
         try:
             with psycopg.connect(
                 host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=UserServerCursor
             ) as connection:
                 with connection.cursor() as cursor:
-                    with pytest.raises(psycopg.errors.ProtocolViolation, match="binary-format result"):
-                        cursor.execute("SELECT a FROM example")
+                    with pytest.raises(BinaryResultRefusedError, match="binary-format result"):
+                        read(cursor)
                     with pytest.raises(psycopg.ProgrammingError):
                         cursor.fetchall()
+        finally:
+            server.close()
+
+    def test_user_server_server_cursor_refuses_a_binary_format_description(self) -> None:
+        server = _FakeUserDatabaseServer(binary_column_format=1)
+        try:
+            with psycopg.connect(host="127.0.0.1", port=server.port, sslmode="disable") as connection:
+                with UserServerServerCursor(connection, "example") as cursor:
+                    with pytest.raises(BinaryResultRefusedError, match="binary-format result"):
+                        cursor.execute("SELECT a FROM example")
         finally:
             server.close()
 
@@ -235,5 +274,5 @@ class TestRefuseBinaryResults:
             host="127.0.0.1", port=port, sslmode="disable", cursor_factory=UserServerAsyncCursor
         ) as connection:
             async with connection.cursor() as cursor:
-                with pytest.raises(psycopg.errors.ProtocolViolation, match="binary-format result"):
+                with pytest.raises(BinaryResultRefusedError, match="binary-format result"):
                     await cursor.execute("SELECT a FROM example")
