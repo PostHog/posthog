@@ -1,4 +1,5 @@
 import uuid
+from typing import Any
 
 from rest_framework import serializers, viewsets
 
@@ -24,18 +25,21 @@ class DataWarehouseSavedQueryDraftSerializer(serializers.ModelSerializer):
     def validate_saved_query_id(self, value: uuid.UUID | None) -> uuid.UUID | None:
         if value is None:
             return None
-        if not DataWarehouseSavedQuery.objects.filter(id=value, team_id=self.context["get_team"]().id).exists():
+        saved_query = DataWarehouseSavedQuery.objects.filter(id=value, team_id=self.context["get_team"]().id).first()
+        user_access_control = self.context["view"].user_access_control
+        if saved_query is None or not user_access_control.check_access_level_for_object(saved_query, "viewer"):
             raise serializers.ValidationError("Saved query not found.")
+        self._saved_query = saved_query
         return value
 
-    def create(self, validated_data):
+    def create(self, validated_data: dict[str, Any]) -> DataWarehouseSavedQueryDraft:
         validated_data["team_id"] = self.context["get_team"]().id
         validated_data["created_by"] = self.context["request"].user
         saved_query_id = validated_data.get("saved_query_id")
 
         name = "Untitled"
         if saved_query_id:
-            saved_query = DataWarehouseSavedQuery.objects.get(id=saved_query_id, team_id=validated_data["team_id"])
+            saved_query = self._saved_query
             count = DataWarehouseSavedQueryDraft.objects.filter(
                 saved_query_id=saved_query_id,
                 team_id=validated_data["team_id"],
