@@ -454,6 +454,29 @@ def _batch_lookup_pages(
             manager.safe_point()
 
 
+def _fan_out_child_pages(
+    client: EtsyClient, fan_out: EtsyFanOut, shop_id: str, parent_id: Any
+) -> Iterator[list[dict[str, Any]]]:
+    """Every page of one parent row's children. A page with no rows is still yielded, empty."""
+    path = fan_out.path.format(shop_id=shop_id, id=parent_id)
+    offset = 0
+    while True:
+        params = {"limit": PAGE_SIZE, "offset": offset} if fan_out.paginated else None
+        try:
+            body = client.request(path, params)
+        except HTTPError as error:
+            # A parent deleted after its page was read is gone, not a failed sync.
+            if error.response is None or error.response.status_code != 404:
+                raise
+            yield []
+            return
+        results = body.get("results") or []
+        yield [{**row, fan_out.id_field: parent_id} for row in results if isinstance(row, dict)]
+        offset += len(results)
+        if not fan_out.paginated or len(results) < PAGE_SIZE or offset >= int(body.get("count") or 0):
+            return
+
+
 def _fan_out_pages(
     client: EtsyClient,
     fan_out: EtsyFanOut,
@@ -461,24 +484,52 @@ def _fan_out_pages(
     parent_pages: Iterator[list[dict[str, Any]]],
     manager: ResumableSourceManager[EtsyResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
+    seen: set[Any] = set()
     for parent_rows in parent_pages:
+        requested = False
         for parent_row in parent_rows:
             parent_id = parent_row.get(fan_out.id_field)
             if parent_id is None:
                 continue
-            try:
-                body = client.request(f"/shops/{shop_id}{fan_out.path.format(id=parent_id)}")
-            except HTTPError as error:
-                # A listing deleted after the parent page was read is gone, not a failed sync.
-                if error.response is None or error.response.status_code != 404:
-                    raise
-                body = {}
-            rows = [{**row, fan_out.id_field: parent_id} for row in body.get("results") or [] if isinstance(row, dict)]
-            if rows:
-                yield rows
-            else:
-                # Many listings carry no properties, and each one still costs a request.
-                manager.safe_point()
+            if fan_out.unique_ids:
+                if parent_id in seen:
+                    continue
+                seen.add(parent_id)
+            requested = True
+            for rows in _fan_out_child_pages(client, fan_out, shop_id, parent_id):
+                if rows:
+                    yield rows
+                else:
+                    # Many parents have no children, and each one still costs a request.
+                    manager.safe_point()
+        if not requested:
+            manager.safe_point()
+
+
+def _fan_out_parent_pages(
+    client: EtsyClient,
+    shop_id: str,
+    parent: EtsyEndpointConfig,
+    manager: Optional[ResumableSourceManager[EtsyResumeConfig]],
+    resume: Optional[EtsyResumeConfig],
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    path = f"/shops/{shop_id}{parent.path}"
+    if not parent.paginated:
+        yield _rows_from_results(client.request(path).get("results") or [], parent)
+        return
+    yield from _paged_rows(
+        client,
+        shop_id,
+        path,
+        parent,
+        manager,
+        resume,
+        logger,
+        should_use_incremental_field=False,
+        db_incremental_field_last_value=None,
+        incremental_field=None,
+    )
 
 
 def _paged_rows(
@@ -544,18 +595,16 @@ def get_rows(
         if rows:
             yield rows
     elif config.fan_out is not None:
-        parent = ETSY_ENDPOINTS[config.fan_out.parent]
-        parent_pages = _paged_rows(
+        # The set of ids already requested does not survive to a resumed attempt, so a fan-out on
+        # unique ids saves no cursor, for the same reason as a deduplicated batch lookup below.
+        resumes = not config.fan_out.unique_ids
+        parent_pages = _fan_out_parent_pages(
             client,
             resolved_shop_id,
-            f"/shops/{resolved_shop_id}{parent.path}",
-            parent,
-            resumable_source_manager,
-            resume,
+            ETSY_ENDPOINTS[config.fan_out.parent],
+            resumable_source_manager if resumes else None,
+            resume if resumes else None,
             logger,
-            should_use_incremental_field=False,
-            db_incremental_field_last_value=None,
-            incremental_field=None,
         )
         yield from _fan_out_pages(client, config.fan_out, resolved_shop_id, parent_pages, resumable_source_manager)
     elif config.batch_lookup is not None:

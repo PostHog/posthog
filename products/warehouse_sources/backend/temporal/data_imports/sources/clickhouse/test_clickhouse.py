@@ -2,6 +2,7 @@ import os
 import uuid
 import array
 import socket
+import struct
 import threading
 from collections.abc import AsyncIterable, Callable, Iterator
 from contextlib import contextmanager
@@ -33,11 +34,13 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse
     YIELD_TARGET_ROWS,
     ClickHouseColumn,
     ClickHouseConnectionError,
+    ClickHouseInvalidArrowStreamError,
     _build_query,
     _get_client,
     _get_incremental_row_count,
     _get_partition_settings,
     _has_duplicate_primary_keys,
+    _is_retryable_connect_error,
     _parse_mv_target,
     _project_columns,
     _quote_identifier,
@@ -582,6 +585,34 @@ class TestGetClientTransientRetry:
 
     @parameterized.expand(
         [
+            (
+                "tunnel_500",
+                "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 500 Error'))",
+                True,
+            ),
+            (
+                "refused",
+                "ProxyError('Unable to connect to proxy', NewConnectionError(\"HTTPSConnection(host='p', port=3128): "
+                'Failed to establish a new connection: [Errno 111] Connection refused"))',
+                True,
+            ),
+            (
+                "reset",
+                "ProxyError('Unable to connect to proxy', ConnectionResetError(104, 'Connection reset by peer'))",
+                True,
+            ),
+            (
+                "proxy_auth",
+                "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))",
+                False,
+            ),
+        ]
+    )
+    def test_egress_proxy_blips_redial_and_proxy_auth_does_not(self, _name, message, retryable):
+        assert _is_retryable_connect_error(f"Error HTTPSConnectionPool(host='h', port=8443): {message}") is retryable
+
+    @parameterized.expand(
+        [
             # clickhouse-connect's construction-time probe unpacks the reply into two values;
             # a non-ClickHouse 2xx body raises a bare ValueError.
             ("value_error", ValueError("too many values to unpack (expected 2)")),
@@ -925,14 +956,22 @@ class TestHasDuplicatePrimaryKeys:
     @parameterized.expand(
         [
             (
-                "remote_disconnected",
-                "Caused by ProxyError('Cannot connect to proxy.', "
-                "RemoteDisconnected('Remote end closed connection without response'))",
+                "proxy_dropped_connect",
+                "Caused by ProxyError('Unable to connect to proxy', EgressProxyTunnelDropped(\"Proxy dropped the "
+                "CONNECT: RemoteDisconnected('Remote end closed connection without response')\"))",
             ),
-            ("timeout", "Caused by ProxyError('Cannot connect to proxy.', TimeoutError('timed out'))"),
+            (
+                "timeout",
+                "Caused by ProxyError('Unable to connect to proxy', ConnectTimeoutError(None, 'Connection to 10.0.0.1 timed out. (connect timeout=10)'))",
+            ),
             (
                 "new_connection_error",
-                "Caused by ProxyError('Cannot connect to proxy.', NewConnectionError('could not connect'))",
+                "Caused by ProxyError('Unable to connect to proxy', NewConnectionError('could not connect'))",
+            ),
+            (
+                "proxy_unresolvable",
+                "Caused by ProxyError('Unable to connect to proxy', NameResolutionError(\"<HTTPConnection("
+                "host='proxy.example.com', port=4750)>: Failed to resolve 'proxy.example.com'\"))",
             ),
         ]
     )
@@ -1343,6 +1382,65 @@ class TestGetRowsBatching:
 
         with pytest.raises(pa.ArrowInvalid, match="unsupported feature"):
             self._run_get_rows([], stream_client=stream_client)
+
+    def _decode_with_offsets(self, data_type, offsets):
+        values = pa.array([b"A" * 13, b"B" * 13], type=pa.binary()).view(data_type)
+        batch = pa.RecordBatch.from_arrays([values], names=["id"])
+        sink = pa.BufferOutputStream()
+        with pa.ipc.new_stream(sink, batch.schema) as writer:
+            writer.write_batch(batch)
+        stream = sink.getvalue().to_pybytes()
+        written = struct.pack("<3i", 0, 13, 26)
+        assert stream.count(written) == 1
+        return pa.ipc.open_stream(stream.replace(written, struct.pack("<3i", *offsets))).read_next_batch()
+
+    @parameterized.expand(
+        [
+            ("binary_last_offset_past_data", pa.binary(), (0, 4096, 8192)),
+            ("binary_inner_offset_past_data", pa.binary(), (0, 4096, 26)),
+            ("string_last_offset_past_data", pa.string(), (0, 4096, 8192)),
+            ("string_inner_offset_past_data", pa.string(), (0, 4096, 26)),
+        ]
+    )
+    def test_rejects_arrow_batches_whose_offsets_leave_the_data_buffer(self, _name, data_type, offsets):
+        with pytest.raises(ClickHouseInvalidArrowStreamError) as raised:
+            self._run_get_rows([self._decode_with_offsets(data_type, offsets)])
+
+        assert any(key in str(raised.value) for key in ClickHouseSource().get_non_retryable_errors())
+
+    def test_rejects_binary_view_that_points_past_its_buffer(self):
+        values = pa.array([b"A" * 20, b"B" * 20], type=pa.binary_view())
+        batch = pa.RecordBatch.from_arrays([values], names=["id"])
+        sink = pa.BufferOutputStream()
+        with pa.ipc.new_stream(sink, batch.schema) as writer:
+            writer.write_batch(batch)
+        stream = sink.getvalue().to_pybytes()
+        written = struct.pack("<i4sii", 20, b"BBBB", 0, 20)
+        assert stream.count(written) == 1
+        forged = pa.ipc.open_stream(stream.replace(written, struct.pack("<i4sii", 20, b"BBBB", 0, 4096)))
+
+        with pytest.raises(ClickHouseInvalidArrowStreamError):
+            self._run_get_rows([forged.read_next_batch()])
+
+    @parameterized.expand(
+        [
+            ("string", lambda strings: strings),
+            ("list_of_string", lambda strings: pa.ListArray.from_arrays(pa.array([0, 1, 2], pa.int32()), strings)),
+            ("tuple_with_string", lambda strings: pa.StructArray.from_arrays([strings], names=["s"])),
+            (
+                "map_of_string",
+                lambda strings: pa.MapArray.from_arrays(pa.array([0, 1, 2], pa.int64()), strings, strings),
+            ),
+        ]
+    )
+    def test_accepts_string_values_that_are_not_utf8(self, _name, wrap):
+        not_utf8 = pa.array([b"\xff\xfe", b"ok"], type=pa.binary()).view(pa.string())
+        label = wrap(not_utf8)
+        block = pa.RecordBatch.from_arrays([pa.array([1, 2]), label], names=["id", "label"])
+
+        yielded = self._run_get_rows([block])
+
+        assert yielded[0].column("label").combine_chunks().equals(label)
 
     def test_other_query_errors_do_not_fall_back_to_native(self):
         stream_client = MagicMock()

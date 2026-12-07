@@ -10,6 +10,7 @@ contacts step, matched by email.
 
 import re
 import json
+import time
 import hashlib
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -31,6 +32,7 @@ from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ImportProviderKey
 from products.messaging.backend.models.transactional_email_key import lock_team_keys
 from products.messaging.backend.provider_imports.base import (
+    DomainSetupCheck,
     ImportContext,
     ImportCredentials,
     ImportCredentialsInvalid,
@@ -55,6 +57,18 @@ from products.messaging.backend.provider_imports.contacts import (
     new_people_step,
     save_contact_lists,
 )
+from products.messaging.backend.provider_imports.domain_setup import (
+    DOMAIN_CHECK_BUDGET_SECONDS,
+    MAIL_FROM_DEFAULT,
+    ProviderDomain,
+    can_add,
+    domain_setup_step,
+    plan_domain_setup,
+    record_label,
+    save_domain_setup,
+    sender_url,
+    senders_by_domain,
+)
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
 from products.messaging.backend.provider_imports.imported_senders import apply_sender
 from products.messaging.backend.provider_imports.liquid_text import literal_liquid
@@ -68,6 +82,7 @@ from products.messaging.backend.services.imported_data import (
     import_suppressions,
 )
 from products.messaging.backend.services.mailgun_client import (
+    DOMAIN_PAGE_SIZE,
     SUPPRESSION_PAGE_SIZE,
     TEMPLATE_PAGE_SIZE,
     MailgunAPIError,
@@ -128,8 +143,7 @@ ALL_REGIONS = "both"
 ALL_VERSIONS = "all"
 ACTIVE_VERSION = "active"
 ALL_TAGS = "*"
-# The label PostHog uses for a sender's MAIL FROM subdomain unless the person picks another.
-MAIL_FROM_DEFAULT = "feedback"
+SANDBOX_NOTE = "This is a Mailgun sandbox domain. It can't send from PostHog."
 TEMPLATE_KEY_MAX_LENGTH = 400
 VERSIONED_TEMPLATE_PAGE_SIZE = 10
 _MAX_KEY_NAME_LENGTH = 150
@@ -184,8 +198,8 @@ class MailgunImportProvider(ImportProvider):
         "stay in Mailgun, so rebuild what you need."
     )
     next_steps = (
-        "Add each sending domain in PostHog and publish its DNS records. PostHog signs mail with its own keys, so "
-        "this needs new records. Leave your Mailgun records in place while you move.",
+        "Add each sending domain in PostHog, unless the import added it, and publish its DNS records. PostHog signs "
+        "mail with its own keys, so this needs new records. Leave your Mailgun records in place while you move.",
         "Open each template with notes and fix what they mention, then send yourself a test.",
         "Mailgun automatically adds an unsubscribe footer on some domains, and PostHog doesn't. Add an unsubscribe "
         "link to marketing templates if the domain list mentions this.",
@@ -329,6 +343,14 @@ class MailgunImportProvider(ImportProvider):
             counts_as_events=True,
         ),
         new_people_step("Mailgun"),
+        domain_setup_step(
+            "Mailgun",
+            "Templates from this import use it, and can send once PostHog verifies it.",
+            extra_counts=(
+                ("sandbox", "Mailgun sandbox domains, not for PostHog"),
+                ("missing_domains", "Domains Mailgun couldn't find, skipped"),
+            ),
+        ),
         ImportStepSpec(
             key="templates",
             label="Templates",
@@ -389,6 +411,39 @@ class MailgunImportProvider(ImportProvider):
             )
         return ImportCredentials(api_key=api_key)
 
+    def check_domain_setup(
+        self, team_id: int, organization_id: str, api_key: str | None, settings: Mapping[str, str]
+    ) -> DomainSetupCheck:
+        if not api_key:
+            raise ImportCredentialsMissing(MISSING_KEY_MESSAGE)
+        if not api_key.isascii():
+            raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE)
+        team_domains = set(senders_by_domain(team_id))
+        names: list[str] = []
+        deadline = time.monotonic() + DOMAIN_CHECK_BUDGET_SECONDS
+        for region in _regions(settings):
+            client = MailgunClient(api_key, region, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0)
+            skip = 0
+            while True:
+                if time.monotonic() > deadline:
+                    return plan_domain_setup(organization_id, names, checked_all=False)
+                with _translated_errors(INVALID_KEY_MESSAGE):
+                    body = client.get(
+                        "/v4/domains",
+                        {"limit": DOMAIN_PAGE_SIZE, "skip": skip, "sort": "name:asc", "include_subaccounts": "true"},
+                    )
+                items = [item for item in body.get("items") or [] if isinstance(item, dict)]
+                names.extend(
+                    name
+                    for domain in items
+                    if _is_active(domain)
+                    and can_add(name := str(domain.get("name") or "").strip().lower(), team_domains)
+                )
+                skip += len(items)
+                if not items or skip >= int(body.get("total_count") or 0):
+                    break
+        return plan_domain_setup(organization_id, names)
+
     def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:
         if not context.api_key:
             raise ImportCredentialsMissing(EXPIRED_KEY_MESSAGE)
@@ -412,7 +467,9 @@ class MailgunImportProvider(ImportProvider):
                 case "templates":
                     yield from _fetch_templates(clients, context, checkpoint)
                 case "domains":
-                    yield from _fetch_domains(clients, context, checkpoint)
+                    yield from _fetch_domains(clients, context, checkpoint, _save_domain)
+                case "domain_setup":
+                    yield from _fetch_domains(clients, context, checkpoint, _save_domain_setup)
                 case _:
                     raise UnknownImportStep(f"Mailgun has no import step named {step}.")
 
@@ -1298,7 +1355,10 @@ def _email_content(
 
 
 def _fetch_domains(
-    clients: Mapping[MailgunRegion, MailgunClient], context: ImportContext, checkpoint: StepCheckpoint | None
+    clients: Mapping[MailgunRegion, MailgunClient],
+    context: ImportContext,
+    checkpoint: StepCheckpoint | None,
+    save: Callable[[ImportContext, _Target, dict[str, Any], dict[str, Any]], SavedPage],
 ) -> Iterator[ImportPage]:
     empty_regions = []
     targets: list[_Target] = []
@@ -1339,7 +1399,7 @@ def _fetch_domains(
         tracking = _read_tracking(client, target)
         yield ImportPage(
             processed=1,
-            save=partial(_save_domain, context, target, detail, tracking),
+            save=partial(save, context, target, detail, tracking),
             checkpoint=_position(following) if following else None,
         )
 
@@ -1357,40 +1417,23 @@ def _save_domain(
     context: ImportContext, target: _Target, detail: dict[str, Any], tracking: dict[str, Any]
 ) -> SavedPage:
     domain = _as_dict(detail.get("domain")) or target.details
-    senders = [
-        sender
-        for sender in IntegrationManager.email.credentials.list(context.team_id)
-        if str(sender.config.get("domain", "")).lower() == target.name.lower()
-    ]
+    senders = senders_by_domain(context.team_id).get(target.name.lower(), [])
     ready = any(sender.config.get("verified") for sender in senders)
     is_sandbox = domain.get("type") == "sandbox"
-    notes: list[str] = [f"Mailgun region: {target.region.value.upper()}."]
+    notes: list[str] = []
     if is_sandbox:
-        notes.append("This is a Mailgun sandbox domain. It can't send from PostHog.")
+        notes.append(SANDBOX_NOTE)
     elif not ready:
         notes.append(
             "Waiting for DNS. Check the records on this domain's page."
             if senders
             else "Add this domain in PostHog to get its DNS records."
         )
-    if domain.get("is_disabled") or isinstance(domain.get("disabled"), dict):
-        notes.append("Mailgun has disabled this domain.")
-    if domain.get("state") and domain.get("state") != "active":
-        notes.append(f"Mailgun lists this domain as {_clean(domain.get('state'))}.")
-    if target.owner:
-        notes.append(f"It belongs to the Mailgun subaccount {target.owner}.")
-    records = [*(detail.get("sending_dns_records") or []), *(detail.get("receiving_dns_records") or [])]
+    records = _dns_records(detail)
     if _uses_mail_from_label(records, MAIL_FROM_DEFAULT):
         notes.append(
             f"Mailgun already uses the {MAIL_FROM_DEFAULT} subdomain here. Choose a different MAIL FROM subdomain in "
             "PostHog, or both tools will share one MX record and one of them will break."
-        )
-    if described := _describe_records(records):
-        notes.append(f"Mailgun DNS records to remove after you move: {described}.")
-    if _adds_unsubscribe_footer(tracking):
-        notes.append(
-            "Mailgun adds an unsubscribe footer to mail from this domain. PostHog doesn't, so add an unsubscribe link "
-            "to its marketing templates."
         )
     counts = {"sandbox" if is_sandbox else "ready" if ready else "needs_setup": 1}
     return SavedPage(
@@ -1400,11 +1443,74 @@ def _save_domain(
             ImportItem(
                 label=target.name,
                 status="listed",
-                url=f"/workflows/channels/email/{senders[0].id}" if senders else "/workflows/channels",
-                notes=tuple(notes),
+                url=sender_url(senders),
+                notes=(*notes, *_domain_notes(target, domain, records, tracking)),
             ),
         ),
     )
+
+
+def _save_domain_setup(
+    context: ImportContext, target: _Target, detail: dict[str, Any], tracking: dict[str, Any]
+) -> SavedPage:
+    domain = _as_dict(detail.get("domain")) or target.details
+    records = _dns_records(detail)
+    notes = _domain_notes(target, domain, records, tracking)
+    if domain.get("type") == "sandbox":
+        return SavedPage(
+            imported=0,
+            counts={"sandbox": 1},
+            items=(ImportItem(label=target.name, status="listed", notes=(SANDBOX_NOTE, *notes)),),
+        )
+    return save_domain_setup(
+        context,
+        [
+            ProviderDomain(
+                name=target.name,
+                verified=_is_active(domain),
+                left_out_note="Mailgun has disabled this domain, so it wasn't added." if _is_disabled(domain) else "",
+                record_labels=frozenset(
+                    record_label(str(record.get("name") or ""), target.name)
+                    for record in records
+                    if isinstance(record, dict)
+                ),
+                notes=notes,
+            )
+        ],
+        "Mailgun",
+    )
+
+
+def _is_active(domain: Mapping[str, Any]) -> bool:
+    return domain.get("state") == "active" and domain.get("type") != "sandbox" and not _is_disabled(domain)
+
+
+def _is_disabled(domain: Mapping[str, Any]) -> bool:
+    return bool(domain.get("is_disabled")) or isinstance(domain.get("disabled"), dict)
+
+
+def _dns_records(detail: dict[str, Any]) -> list[Any]:
+    return [*(detail.get("sending_dns_records") or []), *(detail.get("receiving_dns_records") or [])]
+
+
+def _domain_notes(
+    target: _Target, domain: Mapping[str, Any], records: list[Any], tracking: dict[str, Any]
+) -> tuple[str, ...]:
+    notes = [f"Mailgun region: {target.region.value.upper()}."]
+    if _is_disabled(domain):
+        notes.append("Mailgun has disabled this domain.")
+    if domain.get("state") and domain.get("state") != "active":
+        notes.append(f"Mailgun lists this domain as {_clean(domain.get('state'))}.")
+    if target.owner:
+        notes.append(f"It belongs to the Mailgun subaccount {target.owner}.")
+    if described := _describe_records(records):
+        notes.append(f"Mailgun DNS records to remove after you move: {described}.")
+    if _adds_unsubscribe_footer(tracking):
+        notes.append(
+            "Mailgun adds an unsubscribe footer to mail from this domain. PostHog doesn't, so add an unsubscribe link "
+            "to its marketing templates."
+        )
+    return tuple(notes)
 
 
 def _uses_mail_from_label(records: list[Any], label: str) -> bool:

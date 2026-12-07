@@ -8,7 +8,7 @@ straight to the DB cursor (`cursor.execute(sql, params)`).
 
 Supported parameter placeholder styles match the drivers used today:
 
-- `ParamStyle.PYFORMAT_NAMED` — `%(name)s` (psycopg, pymysql, pymssql).
+- `ParamStyle.PYFORMAT_NAMED` — `%(name)s` (psycopg, pymysql, python-tds).
 - `ParamStyle.QMARK` — `?` positional (pyodbc/ADO-style).
 - `ParamStyle.NUMERIC` — `:1`, `:2` … (snowflake-connector binding=numeric).
 - `ParamStyle.NAMED` — `:name` (snowflake `qmark`-style, BigQuery

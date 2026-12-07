@@ -603,6 +603,8 @@ const TRIPWIRE_RULES = [
     ['webpack.config.js', JAVASCRIPT],
     // Both ignore nodejs/, which has its own toolchain; a lane test guards that.
     ['.oxlintrc.json', FRONTEND_SUITE],
+    // Read only by the React Doctor oxlint call over frontend source files.
+    ['.oxlintrc.react-doctor.json', FRONTEND_SUITE],
     ['.oxfmtrc*', FRONTEND_SUITE],
     // Prettier still formats the nodejs tree (ci-nodejs runs its check), so
     // its ignore file is a JS toolchain setting like the two above.
@@ -832,7 +834,6 @@ const TRIPWIRE_RULES = [
     ['bin/rust-jumphost', DEV_ENV],
     ['bin/send-dev-metrics.sh', DEV_ENV],
     ['bin/setup-gateway-e2e', DEV_ENV],
-    ['bin/sync-storage', DEV_ENV],
     ['bin/warm-flags-cache', DEV_ENV],
     // Run by the worktree hooks of local agent apps, never by CI.
     ['bin/devbox-worktree-hook', DEV_ENV],

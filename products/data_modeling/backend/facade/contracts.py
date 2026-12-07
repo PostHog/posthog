@@ -12,7 +12,7 @@ surface is intentionally small and grows as consumers migrate to data reads.
 
 import dataclasses
 from datetime import date, datetime, timedelta
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Protocol
 from uuid import UUID
 
 from pydantic.dataclasses import dataclass
@@ -564,6 +564,25 @@ class IncrementalState:
     last_run_mode: Optional[str] = None
     has_incremental_history: bool = False
     table_uri: Optional[str] = None
+    # Set while a first build runs in windows, so a retry that finds the saved watermark knows it is
+    # finishing that build and not running an ordinary update.
+    first_build_in_progress: bool = False
+    # An integer key has no "now" to stop at, so an integer first build saves its end and span.
+    backfill_until: Optional[int] = None
+    backfill_span: Optional[int] = None
+    # The size of the window a timed-out window was halved to, in seconds for a temporal key and in key
+    # values for an integer key. A retry or the next job starts from it, so it does not repeat the
+    # windows that timed out.
+    window_span: Optional[int] = None
+    # The job that last moved the watermark forward. A failed job that did is partly done, not stuck.
+    progress_job_id: Optional[str] = None
+
+
+class IncrementalStateOwner(Protocol):
+    """What the incremental state functions take: a saved query, which keeps its state in a column."""
+
+    pk: UUID
+    incremental_state: dict[str, object] | None
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
