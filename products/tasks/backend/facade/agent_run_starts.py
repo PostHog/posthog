@@ -80,10 +80,10 @@ def resolve_sandbox_run_starter(
 def resolve_sandbox_bound_run(
     team_id: int, *, sandbox_task_id: UUID | None, token_id: int | None, user_id: int | None
 ) -> contracts.SandboxBoundRun | None:
-    """The run whose sandbox sent the request, or None when the credential does not tie it to one.
+    """The live run whose sandbox sent the request, or None when the credential does not tie it to one.
 
     None also covers a task the credential user did not create, so a caller that acts for the
-    task's creator never acts for someone else.
+    task's creator never acts for someone else, and a run that ended, because its token outlives it.
     """
     if sandbox_task_id is None or user_id is None or token_id is None:
         return None
@@ -96,6 +96,7 @@ def resolve_sandbox_bound_run(
             team_id=team_id,
             state__sandbox_oauth_token_ids__contains=[str(token_id)],
         )
+        .exclude(status__in=(TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED))
         .only("id", "state")
         .first()
     )

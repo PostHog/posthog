@@ -3759,11 +3759,15 @@ class SignalReportViewSet(
                 response=EmitReportResponseSerializer,
                 description="Nothing new was filed: a retry returned the first report (`idempotent_replay` true).",
             ),
-            400: OpenApiResponse(description="Invalid report shape (empty title, summary, or evidence)."),
+            400: OpenApiResponse(
+                description=(
+                    "Invalid report shape (empty title, summary, or evidence), or a task named `source_issues`."
+                )
+            ),
             403: OpenApiResponse(
                 description=(
-                    "The caller is not a person, is a task sandbox whose task a person did not start directly, "
-                    "or the organization has not approved AI data processing."
+                    "The caller is not a person, is a task sandbox whose task a person did not start directly "
+                    "or whose run ended, or the organization has not approved AI data processing."
                 )
             ),
             429: OpenApiResponse(description="The caller filed the daily maximum of reports for this project."),
@@ -3775,8 +3779,8 @@ class SignalReportViewSet(
             "starts an implementation run or opens a pull request on its own, now or after a later edit: "
             "start one from the report's actions. Safe to retry: a resend returns the first report with "
             "`idempotent_replay` true. Each person can file a limited number of reports per project per day. "
-            "A task a person started from PostHog Code, Slack, or PostHog AI can file a report as that person, "
-            "and the report counts toward that person's daily limit."
+            "A task a person started from PostHog Code or PostHog AI can file a report as that person, and the "
+            "report counts toward that person's daily limit. Such a task cannot name `source_issues`."
         ),
     )
     def create(self, request: ValidatedRequest, *args, **kwargs) -> Response:
@@ -3784,6 +3788,16 @@ class SignalReportViewSet(
         if not isinstance(user, User) or user.id is None:
             raise exceptions.PermissionDenied("Only a person can file an inbox report.")
         filed_from = self._report_filing_task_run(request, user) if is_sandbox_origin_request(request) else None
+        # Naming an issue posts a public comment on it, which the person did not approve.
+        if filed_from is not None and request.validated_data.get("source_issues"):
+            raise serializers.ValidationError(
+                {
+                    "source_issues": (
+                        "A task can't name source issues, because each one gets a public comment. "
+                        "Link the issues in the summary instead."
+                    )
+                }
+            )
         author = UserReportAuthor(
             user_id=user.id,
             user_distinct_id=str(user.distinct_id),

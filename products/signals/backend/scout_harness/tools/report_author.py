@@ -147,9 +147,10 @@ AI_PROCESSING_NOT_APPROVED_REASON = "ai_processing_not_approved"
 # Origins of tasks a person starts directly and waits on. A report such a task files is the person's own
 # act, so it counts as theirs. Every other origin is refused, including one added to tasks later, so
 # scouts keep their own report tool and a report cannot start a run that files more reports.
+# `slack` is not listed: the Slack app also starts a task on an untagged post nobody asked it to answer,
+# and neither the task nor its run records which kind it is.
 REPORT_FILING_TASK_ORIGINS = frozenset(
     {
-        tasks_facade.TaskOriginProduct.SLACK,
         tasks_facade.TaskOriginProduct.USER_CREATED,
         tasks_facade.TaskOriginProduct.POSTHOG_AI,
     }

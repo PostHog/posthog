@@ -3763,7 +3763,6 @@ class TestUserReportCreateAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("slack", Task.OriginProduct.SLACK),
             ("user_created", Task.OriginProduct.USER_CREATED),
             ("posthog_ai", Task.OriginProduct.POSTHOG_AI),
         ]
@@ -3800,7 +3799,7 @@ class TestUserReportCreateAPI(APIBaseTest):
                 for i in range(USER_REPORT_DAILY_LIMIT)
             ]
         )
-        task_run = self._person_started_task(Task.OriginProduct.SLACK)
+        task_run = self._person_started_task(Task.OriginProduct.USER_CREATED)
         _authenticate_as_scout(self, scopes="full", sandbox_task_id=task_run.task_id)
         with _safe_judge() as judge, patch(EMBED_PATH):
             response = self.client.post(self._url(), self._payload(), format="json")
@@ -3809,16 +3808,20 @@ class TestUserReportCreateAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("scout_run",),
-            ("report_started_task",),
-            ("task_with_a_source_report",),
-            ("run_started_by_another_sandbox",),
-            ("task_another_member_started",),
-            ("origin_not_on_the_allowlist",),
-            ("sandbox_header_without_a_task_token",),
+            ("scout_run", status.HTTP_403_FORBIDDEN),
+            ("report_started_task", status.HTTP_403_FORBIDDEN),
+            ("task_with_a_source_report", status.HTTP_403_FORBIDDEN),
+            ("run_started_by_another_sandbox", status.HTTP_403_FORBIDDEN),
+            ("task_another_member_started", status.HTTP_403_FORBIDDEN),
+            ("slack_task", status.HTTP_403_FORBIDDEN),
+            ("origin_not_on_the_allowlist", status.HTTP_403_FORBIDDEN),
+            ("ended_run", status.HTTP_403_FORBIDDEN),
+            ("sandbox_header_without_a_task_token", status.HTTP_403_FORBIDDEN),
+            ("task_names_a_source_issue", status.HTTP_400_BAD_REQUEST),
         ]
     )
-    def test_create_refuses_a_sandbox_that_no_person_started_directly(self, case: str) -> None:
+    def test_create_refuses_a_task_sandbox_request_it_cannot_accept(self, case: str, expected: int) -> None:
+        payload = self._payload()
         if case == "scout_run":
             scout_task_id = _make_run(self.team).task_run.task_id
             Task.objects.filter(id=scout_task_id).update(created_by=self.user)
@@ -3837,17 +3840,24 @@ class TestUserReportCreateAPI(APIBaseTest):
                     Task.OriginProduct.USER_CREATED, run_state={"agent_parent_task_id": str(uuid4())}
                 ),
                 "task_another_member_started": lambda: self._person_started_task(
-                    Task.OriginProduct.SLACK, created_by=other
+                    Task.OriginProduct.USER_CREATED, created_by=other
                 ),
+                "slack_task": lambda: self._person_started_task(Task.OriginProduct.SLACK),
                 "origin_not_on_the_allowlist": lambda: self._person_started_task(Task.OriginProduct.WORKFLOW),
+                "ended_run": lambda: self._person_started_task(Task.OriginProduct.USER_CREATED),
+                "task_names_a_source_issue": lambda: self._person_started_task(Task.OriginProduct.USER_CREATED),
             }[case]()
             _authenticate_as_scout(self, scopes="full", sandbox_task_id=task_run.task_id)
+            if case == "ended_run":
+                TaskRun.objects.filter(id=task_run.id).update(status=TaskRun.Status.COMPLETED)
+            if case == "task_names_a_source_issue":
+                payload = self._payload(source_issues=[{"url": "https://github.com/acme/widgets/issues/42"}])
         reports_before = SignalReport.objects.filter(team=self.team).count()
 
         with _safe_judge() as judge, patch(EMBED_PATH):
-            response = self.client.post(self._url(), self._payload(), format="json")
+            response = self.client.post(self._url(), payload, format="json")
 
-        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+        assert response.status_code == expected, response.content
         judge.assert_not_awaited()
         assert SignalReport.objects.filter(team=self.team).count() == reports_before
 
