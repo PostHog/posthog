@@ -174,7 +174,7 @@ The helper joins the two with `api_url` from `transport/transport.py`, which ref
 Tests and `products/warehouse_sources/sources/**` are excluded, because standalone warehouse sources run on the customer's credentials and keep their own clients.
 GitHub is the exception: warehouse sources call it on PostHog's App installations, so `github-api-hosts-in-warehouse-sources-go-through-egress` covers GitHub hosts there.
 `posthog/test/repo_invariants/test_egress_vendor_host_rule.py` fails a domain whose host constant the rule does not match.
-The rule leaves out `raw.githubusercontent.com`, because the Content Security Policy and public asset links name it; `test/test_domains.py` exempts that one constant.
+The rule leaves out `raw.githubusercontent.com`, because the Content Security Policy and public asset links name it; `posthog/test/repo_invariants/test_egress_vendor_host_rule.py` exempts that one constant.
 `slack-api-calls-go-through-egress` also fails a plain Slack SDK `WebClient`, because the SDK builds the URL itself.
 No rule covers another language.
 
