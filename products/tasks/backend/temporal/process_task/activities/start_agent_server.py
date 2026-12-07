@@ -858,12 +858,9 @@ SANDBOX_IMAGE_STARTUP_FAILURE_REASONS = frozenset(
 
 
 def _startup_failure_needs_user_action(ctx: TaskProcessingContext, failure: AgentStartupFailure) -> bool:
-    if failure.reason in SANDBOX_IMAGE_STARTUP_FAILURE_REASONS:
-        return False
-    if failure.reason != "credential_unavailable":
-        return True
-    model_access = ctx.codex_model_access if failure.provider == "codex" else ctx.claude_model_access
-    return model_access == "own-subscription"
+    if failure.reason == "credential_unavailable":
+        return failure.provider == "claude" and ctx.claude_model_access == "own-subscription"
+    return failure.reason not in SANDBOX_IMAGE_STARTUP_FAILURE_REASONS
 
 
 def _record_agent_startup_failure(ctx: TaskProcessingContext, sandbox_id: str, error: Exception) -> None:
