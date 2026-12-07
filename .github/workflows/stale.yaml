@@ -106,7 +106,7 @@ jobs:
                   persist-credentials: false
 
             # The script's docstring states which branches it deletes and why.
-            - name: Delete branches of closed pull requests
+            - name: Delete branches whose commits stay reachable
               env:
                   GH_TOKEN: ${{ steps.app-token.outputs.token }}
                   DRY_RUN: ${{ inputs.dry_run || 'false' }}

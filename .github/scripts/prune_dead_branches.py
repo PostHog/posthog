@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # ruff: noqa: T201 allow print statements
-"""Delete branches whose commits a closed pull request already keeps.
+"""Delete branches whose commits stay reachable without them.
 
-The script deletes a branch only when a pull request from it, opened in this repository,
-is merged or has been closed for at least MIN_CLOSED_DAYS,
-and refs/pull/<n>/head points at the branch's exact commit.
-GitHub keeps that ref after the branch is gone, so no commit becomes unreachable,
-and "Restore branch" on the pull request brings the branch back.
-The script keeps every other branch, whatever its age.
+The script deletes a branch in two cases only, and keeps every other branch whatever its age:
+
+1. A pull request from it, opened in this repository, is merged or has been closed for at least MIN_CLOSED_DAYS,
+   and refs/pull/<n>/head points at the branch's exact commit.
+   GitHub keeps that ref after the branch is gone, and "Restore branch" on the pull request brings the branch back.
+2. No pull request was ever opened from it, master contains every commit on it,
+   and nothing happened on it for MIN_IDLE_DAYS.
+
+So no commit becomes unreachable.
 
 It deletes with a git push and posts no comment, so it mentions nobody.
 
@@ -24,15 +27,20 @@ import base64
 import signal
 import tempfile
 import subprocess
+import http.client
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 OWNER, NAME = "PostHog", "posthog"
 URL = f"https://github.com/{OWNER}/{NAME}"
 MIN_CLOSED_DAYS = 30
+# Someone may still be about to push to a branch they created from master recently.
+MIN_IDLE_DAYS = 30
 # The default branch, Trunk's queue branches, and prefixes that rulesets or other tools manage.
 EXEMPT_BRANCHES = re.compile(r"^(main|master)$|^trunk-|^release|^graphite-base/|^security|^sec/|^fork-pr/|^gh-")
 # A selection over this limit points to a bug in the rules, so the run deletes nothing.
@@ -41,7 +49,9 @@ PUSH_BATCH_SIZE = 50
 # Sized so that MAX_DELETIONS_PER_RUN / PUSH_BATCH_SIZE pushes at this timeout fit inside the job's timeout-minutes.
 PUSH_TIMEOUT_SECONDS = 120
 PRS_PER_QUERY = 100
-GRAPHQL_ATTEMPTS = 3
+# Each alias compares a branch with master, which costs GitHub more than a plain lookup.
+BRANCHES_PER_QUERY = 50
+HTTP_ATTEMPTS = 3
 
 
 @dataclass(frozen=True)
@@ -55,10 +65,20 @@ class PullRequest:
 
 
 @dataclass(frozen=True)
+class BranchHistory:
+    name: str
+    sha: str
+    has_pull_request: bool
+    # None where the run skipped the lookup, because an earlier check already keeps the branch.
+    commits_not_in_master: int | None = None
+    last_activity: datetime | None = None
+
+
+@dataclass(frozen=True)
 class DeadBranch:
     name: str
     sha: str
-    pr: int
+    pr: int | None
 
 
 def select_dead_branches(
@@ -90,28 +110,48 @@ def _is_done(pr: PullRequest, now: datetime) -> bool:
     return pr.state == "CLOSED" and pr.closed_at is not None and now - pr.closed_at >= timedelta(days=MIN_CLOSED_DAYS)
 
 
+def select_merged_branches_without_pr(
+    histories: Iterable[BranchHistory], open_branches: set[str], now: datetime
+) -> list[DeadBranch]:
+    return [
+        DeadBranch(h.name, h.sha, None)
+        for h in sorted(histories, key=lambda h: h.name)
+        if not EXEMPT_BRANCHES.search(h.name)
+        and h.name not in open_branches
+        and not h.has_pull_request
+        and h.commits_not_in_master == 0
+        and h.last_activity is not None
+        and now - h.last_activity >= timedelta(days=MIN_IDLE_DAYS)
+    ]
+
+
 def ls_remote(*patterns: str) -> dict[str, str]:
     out = subprocess.run(["git", "ls-remote", URL, *patterns], capture_output=True, text=True, check=True).stdout
     return {ref: sha for sha, ref in (line.split("\t") for line in out.splitlines())}
 
 
-def graphql(token: str, body: str) -> dict:
-    query = f'query {{ repository(owner: "{OWNER}", name: "{NAME}") {{ {body} }} }}'
+def github_api(token: str, path: str, body: Mapping[str, str] | None = None) -> Any:
     request = urllib.request.Request(
-        "https://api.github.com/graphql",
-        data=json.dumps({"query": query}).encode(),
+        f"https://api.github.com/{path}",
+        data=json.dumps(body).encode() if body is not None else None,
         headers={"Authorization": f"bearer {token}", "Content-Type": "application/json"},
     )
-    for attempt in range(1, GRAPHQL_ATTEMPTS + 1):
+    for attempt in range(1, HTTP_ATTEMPTS + 1):
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
-                payload = json.load(response)
-            break
-        except urllib.error.URLError as error:
+                return json.load(response)
+        # OSError covers a reset connection, which GitHub sends when a heavy query runs long.
+        except (OSError, http.client.HTTPException) as error:
             client_error = isinstance(error, urllib.error.HTTPError) and error.code < 500
-            if client_error or attempt == GRAPHQL_ATTEMPTS:
+            if client_error or attempt == HTTP_ATTEMPTS:
                 raise
             time.sleep(10 * attempt)
+    raise AssertionError("unreachable")
+
+
+def graphql(token: str, body: str) -> dict:
+    query = f'query {{ repository(owner: "{OWNER}", name: "{NAME}") {{ {body} }} }}'
+    payload = github_api(token, "graphql", {"query": query})
     # A pull ref can outlive its pull request. GraphQL then returns a null alias and a NOT_FOUND error.
     errors = [e for e in payload.get("errors", []) if e.get("type") != "NOT_FOUND"]
     if errors:
@@ -157,6 +197,53 @@ def fetch_prs(token: str, numbers: Iterable[int]) -> dict[int, PullRequest]:
                     is_cross_repository=node["isCrossRepository"],
                 )
     return prs
+
+
+def fetch_branch_histories(token: str, branches: Mapping[str, str]) -> list[BranchHistory]:
+    """Each lookup runs only for the branches that the cheaper lookup before it did not already keep."""
+    names = sorted(branches)
+    histories: list[BranchHistory] = []
+    for i in range(0, len(names), PRS_PER_QUERY):
+        chunk = names[i : i + PRS_PER_QUERY]
+        body = " ".join(
+            f"p{j}: pullRequests(headRefName: {json.dumps(name)}, first: 1) {{ totalCount }}"
+            for j, name in enumerate(chunk)
+        )
+        repo = graphql(token, body)
+        histories += [
+            BranchHistory(name, branches[name], repo[f"p{j}"]["totalCount"] > 0) for j, name in enumerate(chunk)
+        ]
+
+    without_pr = [h for h in histories if not h.has_pull_request]
+    compared: dict[str, tuple[int, datetime]] = {}
+    for i in range(0, len(without_pr), BRANCHES_PER_QUERY):
+        batch = without_pr[i : i + BRANCHES_PER_QUERY]
+        # compare(headRef: master) on the branch counts in behindBy the commits that the branch has and master lacks.
+        body = " ".join(
+            f"r{j}: ref(qualifiedName: {json.dumps('refs/heads/' + h.name)}) "
+            '{ target { ... on Commit { committedDate } } compare(headRef: "master") { behindBy } }'
+            for j, h in enumerate(batch)
+        )
+        repo = graphql(token, body)
+        for j, h in enumerate(batch):
+            ref = repo.get(f"r{j}")
+            # No ref means the branch is gone. No comparison means it shares no history with master.
+            if ref and ref["compare"]:
+                compared[h.name] = (ref["compare"]["behindBy"], datetime.fromisoformat(ref["target"]["committedDate"]))
+
+    for i, h in enumerate(histories):
+        if h.name not in compared:
+            continue
+        commits_not_in_master, committed_at = compared[h.name]
+        last_activity = None
+        if commits_not_in_master == 0:
+            ref_name = urllib.parse.quote(f"refs/heads/{h.name}", safe="")
+            events = github_api(token, f"repos/{OWNER}/{NAME}/activity?ref={ref_name}&per_page=1")
+            # GitHub keeps activity for a limited time, so a branch with none is older than that.
+            last_event = datetime.fromisoformat(events[0]["timestamp"]) if events else committed_at
+            last_activity = max(last_event, committed_at)
+        histories[i] = replace(h, commits_not_in_master=commits_not_in_master, last_activity=last_activity)
+    return histories
 
 
 def push_deletions(token: str, scratch: str, batch: list[DeadBranch]) -> None:
@@ -213,7 +300,10 @@ def delete(token: str, dead: list[DeadBranch], outcome: Outcome) -> None:
             if not batch:
                 continue
             push_deletions(token, scratch, batch)
-            after = ls_remote(*[f"refs/heads/{b.name}" for b in batch], *[f"refs/pull/{b.pr}/head" for b in batch])
+            after = ls_remote(
+                *[f"refs/heads/{b.name}" for b in batch],
+                *[f"refs/pull/{b.pr}/head" for b in batch if b.pr is not None],
+            )
             for b in batch:
                 current = after.get(f"refs/heads/{b.name}")
                 if current == b.sha:
@@ -222,8 +312,14 @@ def delete(token: str, dead: list[DeadBranch], outcome: Outcome) -> None:
                     outcome.kept.append(f"{b.name}: moved to {current[:12]} during the run")
                 else:
                     outcome.deleted.append(b)
-                    if after.get(f"refs/pull/{b.pr}/head") != b.sha:
+                    if b.pr is not None and after.get(f"refs/pull/{b.pr}/head") != b.sha:
                         outcome.problems.append(f"{b.name}: refs/pull/{b.pr}/head no longer holds {b.sha}")
+
+
+def describe(b: DeadBranch) -> str:
+    if b.pr is None:
+        return f"`{b.name}` (no pull request, master has every commit)"
+    return f"`{b.name}` ([#{b.pr}]({URL}/pull/{b.pr}))"
 
 
 def write_summary(dry_run: bool, selected: list[DeadBranch], outcome: Outcome, note: str = "") -> None:
@@ -232,7 +328,7 @@ def write_summary(dry_run: bool, selected: list[DeadBranch], outcome: Outcome, n
         return
     listed = selected if dry_run else outcome.deleted
     lines = [
-        f"### Branches of closed pull requests{' (dry run)' if dry_run else ''}",
+        f"### Dead branches{' (dry run)' if dry_run else ''}",
         "",
         note
         or f"{len(selected)} selected, {len(outcome.deleted)} deleted, {len(outcome.kept)} kept, "
@@ -240,7 +336,7 @@ def write_summary(dry_run: bool, selected: list[DeadBranch], outcome: Outcome, n
         "",
         *[f"- problem: `{p}`" for p in outcome.problems],
         *[f"- kept: `{k}`" for k in outcome.kept],
-        *[f"- `{b.name}` ([#{b.pr}]({URL}/pull/{b.pr}))" for b in listed],
+        *[f"- {describe(b)}" for b in listed],
     ]
     with open(path, "a") as f:
         f.write("\n".join(lines) + "\n")
@@ -257,7 +353,16 @@ def main() -> int:
     open_branches = fetch_open_pr_branches(token)
     prs = fetch_prs(token, (n for n, sha in pull_heads.items() if sha in branch_shas))
 
-    selected = select_dead_branches(branches, pull_heads, prs, open_branches, datetime.now(UTC))
+    now = datetime.now(UTC)
+    selected = select_dead_branches(branches, pull_heads, prs, open_branches, now)
+    held_by_pr = {b.name for b in selected}
+    unchecked = {
+        name: sha
+        for name, sha in branches.items()
+        if name not in held_by_pr and name not in open_branches and not EXEMPT_BRANCHES.search(name)
+    }
+    histories = fetch_branch_histories(token, unchecked)
+    selected += select_merged_branches_without_pr(histories, open_branches, now)
     for b in selected:
         print(f"{'would delete' if dry_run else 'delete'} {b.name} (#{b.pr}, {b.sha[:12]})")
 

@@ -58,3 +58,33 @@ def test_selects_only_branches_a_closed_pull_request_keeps(branch, pull_head, pr
 
 def test_a_branch_without_any_pull_request_is_kept():
     assert prune.select_dead_branches({BRANCH: SHA}, {}, {}, set(), NOW) == []
+
+
+def idle_branch(**overrides):
+    fields = {
+        "name": BRANCH,
+        "sha": SHA,
+        "has_pull_request": False,
+        "commits_not_in_master": 0,
+        "last_activity": NOW - timedelta(days=prune.MIN_IDLE_DAYS),
+    }
+    return prune.BranchHistory(**{**fields, **overrides})
+
+
+@pytest.mark.parametrize(
+    "history,open_branches,deleted",
+    [
+        (idle_branch(), set(), True),
+        (idle_branch(commits_not_in_master=1), set(), False),
+        (idle_branch(commits_not_in_master=None), set(), False),
+        (idle_branch(has_pull_request=True), set(), False),
+        (idle_branch(last_activity=NOW - timedelta(days=prune.MIN_IDLE_DAYS - 1)), set(), False),
+        (idle_branch(last_activity=None), set(), False),
+        (idle_branch(), {BRANCH}, False),
+        (idle_branch(name="release-1.0"), set(), False),
+    ],
+)
+def test_deletes_a_branch_without_pull_request_only_when_master_has_every_commit(history, open_branches, deleted):
+    selected = prune.select_merged_branches_without_pr([history], open_branches, NOW)
+
+    assert selected == ([prune.DeadBranch(history.name, SHA, None)] if deleted else [])
