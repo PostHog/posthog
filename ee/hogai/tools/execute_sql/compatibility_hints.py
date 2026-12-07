@@ -1,10 +1,11 @@
 """Turn a known HogQL compatibility rejection into the rewrite that HogQL accepts.
 
 HogQL is close enough to ClickHouse SQL that callers write plain ClickHouse and get a rejection
-that states the rule but not the way out: ``LIKE`` takes no ``\\_`` escape, and ``CAST``
-knows a short list of type names. The error names the construct, so the caller
-knows which call failed, and then retries the same shape because nothing told it what HogQL accepts
-instead. Each rule below adds the one accepted rewrite for a failure we see repeatedly.
+that states the rule but not the way out: ``LIKE`` takes no ``\\_`` escape, ``CAST`` knows a
+short list of type names, and a reserved word cannot be a bare alias. The error names the
+construct, so the caller knows which call failed, and then retries the same shape because nothing
+told it what HogQL accepts instead. Each rule below adds the one accepted rewrite for a failure we
+see repeatedly.
 """
 
 import re
@@ -38,6 +39,7 @@ _CAST_WIDTH_RE = re.compile(r"^u?(.+?)\d*$")
 
 _BAD_ESCAPE_RE = re.compile(r"unrecognised escape '\\(.)'")
 _BAD_CAST_RE = re.compile(r"Unsupported type cast to '([^']{1,40})'")
+_KEYWORD_AFTER_EXPRESSION_RE = re.compile(r"trailing tokens after expression: '(\w{1,40})' \(Keyword\(")
 
 
 def _normalize_cast_type(type_name: str) -> str:
@@ -60,7 +62,7 @@ def suggest_cast_type(type_name: str) -> str | None:
 
 def build_compatibility_hint(error_message: str) -> str | None:
     """Build an additive hint naming the accepted rewrite, or None if no rule matches."""
-    for rule in (_escape_rewrite, _cast_rewrite):
+    for rule in (_escape_rewrite, _cast_rewrite, _reserved_alias_rewrite):
         rewrite = rule(error_message)
         if rewrite is not None:
             return f"<hogql_compatibility_hint>\n{rewrite}\n</hogql_compatibility_hint>"
@@ -95,3 +97,20 @@ def _cast_rewrite(error_message: str) -> str | None:
         )
     suggestion = suggest_cast_type(type_name)
     return f"{lead} Use `CAST(x AS {suggestion})` or `to{suggestion}(x)`." if suggestion else lead
+
+
+def _reserved_alias_rewrite(error_message: str) -> str | None:
+    match = _KEYWORD_AFTER_EXPRESSION_RE.search(error_message)
+    if match is None:
+        return None
+    word = match.group(1)
+    # The parser stops at `AS` when the word after it is one that even `AS` cannot turn into a name.
+    if word.upper() == "AS":
+        return (
+            "HogQL stopped at `AS`, which happens when the name after it is a reserved word that cannot "
+            "be an alias. Quote the alias with backticks, or choose another name."
+        )
+    return (
+        f"`{word}` is a reserved word in HogQL, so it cannot follow an expression as a bare alias. "
+        f"If it is meant as an alias, quote it with backticks: AS `{word}`."
+    )
