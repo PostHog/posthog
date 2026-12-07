@@ -151,10 +151,16 @@ const ATTRIBUTE_SAFE = '[^\\x22\\x3c\\x3e]*'
 const STYLE_SAFE = '[^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*'
 const VARIABLE = /\{[^{}]*\}/g
 
-function hogString(value: string): string {
+function hogString(value: string, encodeValues = false): string {
     return value
         .split(HOG_EXPRESSION)
-        .map((part, index) => (index % 2 === 1 ? part : part.replace(/\\(?!\{)/g, '\\\\').replace(/'/g, "\\'")))
+        .map((part, index) =>
+            index % 2 === 1
+                ? encodeValues
+                    ? `{encodeURLComponent(toString((${part.slice(1, -1)}) ?? ''))}`
+                    : part
+                : part.replace(/\\(?!\{)/g, '\\\\').replace(/'/g, "\\'")
+        )
         .join('')
 }
 
@@ -162,7 +168,8 @@ function hogString(value: string): string {
 function checkedAttribute(tagName: string, name: string, value: string): string {
     const key = name.toLowerCase()
     // A meta tag's content can refresh the email to another page, which no filled-in value should decide.
-    if (tagName === 'meta' && key === 'content') {
+    // srcdoc is parsed as a whole document, so a filled-in value could add its own tags.
+    if ((tagName === 'meta' && key === 'content') || key === 'srcdoc') {
         return `${name}=""`
     }
     const isUrl = URL_ATTRIBUTES.has(key)
@@ -171,7 +178,8 @@ function checkedAttribute(tagName: string, name: string, value: string): string 
     if (trimmed.includes('"')) {
         return `${name}=""`
     }
-    const template = hogString(trimmed)
+    // In a mailto link a filled-in `&bcc=` would add a recipient, so each value is sent encoded.
+    const template = hogString(trimmed, LINK_ATTRIBUTES.has(key) && /^mailto:/i.test(trimmed))
     if (!isUrl) {
         const safe = key === 'style' ? STYLE_SAFE : ATTRIBUTE_SAFE
         return `${name}="${CHECKED_VALUE}f'${template}', '^(${safe})$')}"`

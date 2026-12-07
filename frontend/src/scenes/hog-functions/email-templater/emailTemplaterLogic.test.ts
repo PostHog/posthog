@@ -506,6 +506,8 @@ describe('emailTemplaterLogic', () => {
                                 '<a title="Use href=" href="https://example.com/{person.properties.slug}">Help</a>' +
                                 '<p title="Hi {person.properties.name}">Hi</p>' +
                                 '<meta http-equiv="refresh" content="0;url={person.properties.url}">' +
+                                '<a href="mailto:help@example.com?subject={person.properties.order}">Mail</a>' +
+                                '<iframe srcdoc="{person.properties.order}"></iframe>' +
                                 '<p style="color:{person.properties.color}" {person.properties.attrs}>Styled</p>',
                         },
                     },
@@ -532,6 +534,10 @@ describe('emailTemplaterLogic', () => {
                 `<p title="{extractRegex(f'Hi {person.properties.name}', '^([^\\x22\\x3c\\x3e]*)$')}">Hi</p>`
             )
             expect(saved.html).toContain('<meta http-equiv="refresh" content="" />')
+            expect(saved.html).toContain(
+                `<a href="${checked("mailto:help@example.com?subject={encodeURLComponent(toString((person.properties.order) ?? ''))}")}">Mail</a>`
+            )
+            expect(saved.html).toContain('<iframe srcdoc=""></iframe>')
             expect(saved.html).toContain(
                 `<p style="{extractRegex(f'color:{person.properties.color}', '^([^\\x22\\x26\\x3c\\x3e\\x28\\x29\\x5c]*)$')}">Styled</p>`
             )
