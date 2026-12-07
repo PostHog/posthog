@@ -46,8 +46,8 @@ def data_warehouse_joins_on_person_id(metric: ExperimentMetric) -> bool:
     The precomputed table stores no events-side join key. These metrics read the join key of each entity through
     ExposureQueryBuilder.exposure_identifier_expr, which supplies a person_id join key from the entity_id of a
     precomputed row. The key must be exactly `person_id`: `person.id` joins the persons table in some
-    persons-on-events modes, so it can differ from the entity. A ratio metric adds its join keys itself, so it
-    stays on the events scan.
+    persons-on-events modes, so it can differ from the entity. The flag covers mean and funnel metrics only, so a
+    ratio metric stays on the events scan.
     """
     if not isinstance(metric, ExperimentMeanMetric | ExperimentFunnelMetric):
         return False
@@ -72,8 +72,6 @@ class ExposuresPrecompute:
     # A rule-linked experiment always scans events. The precomputed tables hold exposures that were built from
     # the legacy predicate, and no build or cache key tells the two predicates apart yet.
     is_rule_linked: bool = False
-    # See data_warehouse_joins_on_person_id. A group-aggregated experiment has no person entity, and the group
-    # gate refuses it.
     data_warehouse_joins_on_person_id: bool = False
 
     def ensure_precomputed(self, builder: ExperimentQueryBuilder) -> LazyComputationResult:
@@ -111,24 +109,28 @@ class ExposuresPrecompute:
 
     @property
     def applicable(self) -> bool:
-        # The PRECOMPUTED mode skips the policy gates, but no mode makes these builds work.
-        # A group-aggregated build INSERT references $group_N, which the INSERT ... SELECT
-        # analysis path can't resolve (MATERIALIZED on sharded_events), so every build fails
-        # with UNKNOWN_IDENTIFIER. The data warehouse check also holds the kill switch, so no
-        # mode turns that path on for a team with the flag off.
-        if self.group_type_index is not None or self.is_rule_linked:
-            return False
-        if self.is_data_warehouse_query and not self._data_warehouse_reads_precomputed:
+        if self._unsupported_reason is not None:
             return False
         return self.ineligibility_reason() not in BLOCKING_PRECOMPUTE_SKIP_REASONS
 
     @cached_property
-    def _data_warehouse_reads_precomputed(self) -> bool:
+    def _unsupported_reason(self) -> Optional[PrecomputeSkipReason]:
         """
-        Whether a data warehouse metric can read precomputed exposures: it joins on person_id, which each
-        precomputed row holds as its entity, and the team has the flag on.
+        A reason that holds in every precomputation mode. The PRECOMPUTED mode skips the policy gates, but no mode
+        makes these builds work, and no mode turns on data warehouse metrics for a team with the flag off.
         """
-        return self.data_warehouse_joins_on_person_id and self.data_warehouse_flag_enabled()
+        if self.is_data_warehouse_query and not (
+            self.data_warehouse_joins_on_person_id and self.data_warehouse_flag_enabled()
+        ):
+            return PrecomputeSkipReason.DATA_WAREHOUSE
+        # A group-aggregated build INSERT references $group_N, which
+        # the INSERT ... SELECT analysis path can't resolve (MATERIALIZED on sharded_events),
+        # so every build fails with UNKNOWN_IDENTIFIER.
+        if self.group_type_index is not None:
+            return PrecomputeSkipReason.GROUP_AGGREGATION
+        if self.is_rule_linked:
+            return PrecomputeSkipReason.FLAG_RULE
+        return None
 
     def data_warehouse_flag_enabled(self) -> bool:
         """
@@ -138,7 +140,10 @@ class ExposuresPrecompute:
         return project_flag_enabled(self.team, DATA_WAREHOUSE_EXPOSURES_FEATURE_FLAG)
 
     def ineligibility_reason(self) -> Optional[PrecomputeSkipReason]:
-        """Why precompute was not used, for the query-performance UI. None when it was attempted."""
+        """
+        Why precompute was not used, for the query-performance UI. None when it was attempted, so a direct read
+        with no reason means the build failed or was not ready.
+        """
         return self._ineligibility_reason
 
     @cached_property
@@ -158,11 +163,4 @@ class ExposuresPrecompute:
         )
         if blocked is not None:
             return blocked
-
-        if self.is_data_warehouse_query and not self._data_warehouse_reads_precomputed:
-            return PrecomputeSkipReason.DATA_WAREHOUSE
-        if self.group_type_index is not None:
-            return PrecomputeSkipReason.GROUP_AGGREGATION
-        if self.is_rule_linked:
-            return PrecomputeSkipReason.FLAG_RULE
-        return None  # precompute was attempted; a direct path means the build failed / wasn't ready
+        return self._unsupported_reason

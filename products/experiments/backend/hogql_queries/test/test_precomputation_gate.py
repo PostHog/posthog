@@ -111,7 +111,6 @@ class TestDataWarehouseJoinsOnPersonId:
     @parameterized.expand(
         [
             ("mean_on_person_id", ExperimentMeanMetric(source=_warehouse_node("person_id")), True),
-            # Through the persons table in some persons-on-events modes, so it can differ from the entity.
             ("mean_on_person_dot_id", ExperimentMeanMetric(source=_warehouse_node("person.id")), False),
             ("mean_on_distinct_id", ExperimentMeanMetric(source=_warehouse_node("distinct_id")), False),
             (

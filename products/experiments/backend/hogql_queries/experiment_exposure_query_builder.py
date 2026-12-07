@@ -473,7 +473,7 @@ class ExposureQueryBuilder:
         absorb a large share of the traffic under one variant. Funnels apply the same
         rule to aggregation_target when aggregating by group.
         """
-        if self.context.entity_key == "person_id":
+        if self.context.entity_key == PERSON_ENTITY_KEY:
             return ast.Constant(value=True)
         return ast.Call(name="notEmpty", args=[ast.Field(chain=[self.context.entity_key])])
 

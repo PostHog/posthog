@@ -272,37 +272,22 @@ class RatioQueryBuilder:
         denom_timestamp_field = denom_source_info.timestamp_field
 
         exposure_query = self._exposure.select_query()
-        if num_source_info.kind == "datawarehouse" or denom_source_info.kind == "datawarehouse":
-            # argMin takes each join key from the first exposure, so each entity_id gets one
-            # identifier per component. Do not add the join keys to GROUP BY: a user with
-            # exposures that carry different join key values would then fan out into several rows.
-            if num_source_info.kind == "datawarehouse":
-                num_source = cast(ExperimentDataWarehouseNode, self._b.metric.numerator)
-                num_join_key_parts = cast(list[str | int], num_source.events_join_key.split("."))
-
-                exposure_query.select.append(
-                    ast.Alias(
-                        alias="exposure_identifier_num",
-                        expr=ast.Call(
-                            name="argMin",
-                            args=[ast.Field(chain=num_join_key_parts), ast.Field(chain=["timestamp"])],
-                        ),
-                    )
+        if num_source_info.kind == "datawarehouse":
+            num_source = cast(ExperimentDataWarehouseNode, self._b.metric.numerator)
+            exposure_query.select.append(
+                ast.Alias(
+                    alias="exposure_identifier_num",
+                    expr=self._exposure.exposure_identifier_expr(num_source.events_join_key),
                 )
-
-            if denom_source_info.kind == "datawarehouse":
-                denom_source = cast(ExperimentDataWarehouseNode, self._b.metric.denominator)
-                denom_join_key_parts = cast(list[str | int], denom_source.events_join_key.split("."))
-
-                exposure_query.select.append(
-                    ast.Alias(
-                        alias="exposure_identifier_denom",
-                        expr=ast.Call(
-                            name="argMin",
-                            args=[ast.Field(chain=denom_join_key_parts), ast.Field(chain=["timestamp"])],
-                        ),
-                    )
+            )
+        if denom_source_info.kind == "datawarehouse":
+            denom_source = cast(ExperimentDataWarehouseNode, self._b.metric.denominator)
+            exposure_query.select.append(
+                ast.Alias(
+                    alias="exposure_identifier_denom",
+                    expr=self._exposure.exposure_identifier_expr(denom_source.events_join_key),
                 )
+            )
 
         if num_source_info.kind == "datawarehouse":
             num_preagg_join = "toString(exposures.exposure_identifier_num) = toString(numerator_events.entity_id)"

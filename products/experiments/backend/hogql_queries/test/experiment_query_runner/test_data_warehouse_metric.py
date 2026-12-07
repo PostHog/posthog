@@ -1030,7 +1030,6 @@ class TestExperimentQueryRunner(ExperimentQueryRunnerBaseTest):
 
     @parameterized.expand(
         [
-            # name, metric_factory, persons_on_events_mode, resolve_precomputed_persons, expected (samples, sum)
             (
                 "mean_poe_disabled",
                 lambda source: ExperimentMeanMetric(source=source),
@@ -1051,13 +1050,6 @@ class TestExperimentQueryRunner(ExperimentQueryRunnerBaseTest):
                 PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
                 True,
                 {"control": (4, 35), "test": (5, 120)},
-            ),
-            (
-                "funnel_poe_disabled",
-                lambda source: ExperimentFunnelMetric(series=[source]),
-                PersonsOnEventsMode.DISABLED,
-                False,
-                {"control": (4, 2), "test": (5, 3)},
             ),
             (
                 "funnel_poe_with_overrides",

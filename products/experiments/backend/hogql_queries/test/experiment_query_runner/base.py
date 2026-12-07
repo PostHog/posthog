@@ -92,9 +92,8 @@ class ExperimentQueryRunnerBaseTest(ClickhouseTestMixin, APIBaseTest):
         config = get_or_create_team_extension(self.team, TeamExperimentsConfig)
         config.experiment_precomputation_enabled = True
         config.save()
-        # Ratio and CUPED metric-events precomputation, data warehouse metrics on precomputed exposures and the
-        # in-order dedup read each have a default-off kill-switch flag; force them on so tests exercise the path
-        # production runs after rollout.
+        # Ratio and CUPED metric-events precomputation, data warehouse exposures and the in-order dedup read each have a
+        # default-off kill-switch flag; force them on so tests exercise the path production runs after rollout.
         if not getattr(self, "_metric_events_precompute_flags_patched", False):
             for flag_method in ("ratio_flag_enabled", "cuped_flag_enabled"):
                 patcher = patch.object(MetricEventsPrecompute, flag_method, return_value=True)

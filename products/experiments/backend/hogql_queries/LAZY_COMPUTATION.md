@@ -279,6 +279,6 @@ GROUP BY variant
     The events scan groups exposures by that same `person_id`, so the identifier of each entity is its `entity_id`, and the precomputed read emits `entity_id AS exposure_identifier` (`ExposureQueryBuilder.exposure_identifier_expr`).
     Such a metric reads precomputed exposures when the default-off `experiments-data-warehouse-exposures-preaggregation` flag is on for its team, and no precomputation mode overrides the flag.
     The key must be exactly `person_id`: `person.id` reads the persons table in some persons-on-events modes, so it can differ from the entity.
-    A ratio metric adds its own join keys and keeps the events scan.
+    The flag covers mean and funnel metrics only, so a ratio metric keeps the events scan.
     A data warehouse source never reads `$feature_flag_called`, so its exposure build query is the same as that of an event metric that doesn't read it either, and the two metrics share jobs.
     After a person merge, the precomputed entity differs from the events scan in the same way as for event metrics (note 9).
