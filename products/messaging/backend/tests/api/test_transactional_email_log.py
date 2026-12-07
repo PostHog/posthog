@@ -427,10 +427,13 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
             ("reason_no_send_stopped_for", {"status": "failed", "reason": "sending_paused"}, [], False),
             ("search_with_no_match_for_the_status", {"search": "jane", "status": "failed"}, [], False),
             ("status_past_its_last_send", {"status": "sent", "offset": 1}, [], False),
+            ("clicked", {"clicked": "true"}, ["jane@example.com"], False),
+            ("not_clicked", {"clicked": "false"}, ["bob@example.com"], False),
+            ("clicked_with_search", {"clicked": "true", "search": "bob"}, [], False),
         ]
     )
     def test_filters_the_list(self, _flag, _name, params, expected_recipients, expected_has_more):
-        self._send(20, "jane@example.com", [("sent", 1, "")])
+        self._send(20, "jane@example.com", [("sent", 1, ""), ("clicked", 5, "")])
         self._send(10, "bob@example.com", [("failed", 1, "provider_error")])
 
         response = self.client.get(self._url(), params)
@@ -1284,8 +1287,11 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         assert response.status_code == status.HTTP_200_OK, response.json()
         return response.json()
 
-    def _impact_sessions(self, **params: str) -> dict:
-        response = self.client.get(self._url("impact_sessions/"), {"workflow_id": self.workflow_id, **params})
+    def _impact_sessions(self, **params: str | None) -> dict:
+        query = {"workflow_id": self.workflow_id, **params}
+        response = self.client.get(
+            self._url("impact_sessions/"), {key: value for key, value in query.items() if value is not None}
+        )
         assert response.status_code == status.HTTP_200_OK, response.json()
         return response.json()
 
@@ -1396,11 +1402,21 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
 
     @parameterized.expand(
         [
-            ("every_session", True, ["b-tied-session", "b-session", "a-session", "old-session"]),
-            ("link_tagging_off", False, []),
+            ("every_session", {}, True, ["b-tied-session", "b-session", "a-session", "old-session"], False),
+            ("link_tagging_off", {}, False, [], False),
+            (
+                "every_workflow",
+                {"workflow_id": None},
+                True,
+                ["welcome-session", "b-tied-session", "b-session", "a-session", "old-session"],
+                False,
+            ),
+            ("limit", {"limit": "2"}, True, ["b-tied-session", "b-session"], True),
         ]
     )
-    def test_lists_the_sessions_from_this_emails_links_newest_first(self, _flag, _name, link_tagging_enabled, expected):
+    def test_lists_the_sessions_from_this_emails_links_newest_first(
+        self, _flag, _name, params, link_tagging_enabled, expected, expected_has_more
+    ):
         self.team.workflows_config.email_workflow_run_link_tag_enabled = link_tagging_enabled
         self.team.workflows_config.save()
         clicked = [("sent", 1, ""), ("delivered", 2, ""), ("clicked", 60, "")]
@@ -1419,31 +1435,45 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         self._land("b", "untagged-session", None)
         flush_persons_and_events()
 
-        listed = self._impact_sessions(date_from=(NOW - timedelta(days=1)).isoformat())
+        listed = self._impact_sessions(date_from=(NOW - timedelta(days=1)).isoformat(), **params)
 
         first_pageviews = {
+            "welcome-session": {
+                "session_id": "welcome-session",
+                "message_id": welcome,
+                "workflow_id": str(other_workflow),
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=5)),
+            },
             "a-session": {
                 "session_id": "a-session",
                 "message_id": a,
+                "workflow_id": str(self.workflow_id),
                 "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=50)),
             },
             "b-session": {
                 "session_id": "b-session",
                 "message_id": b,
+                "workflow_id": str(self.workflow_id),
                 "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
             },
             "b-tied-session": {
                 "session_id": "b-tied-session",
                 "message_id": b,
+                "workflow_id": str(self.workflow_id),
                 "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
             },
             "old-session": {
                 "session_id": "old-session",
                 "message_id": b,
+                "workflow_id": str(self.workflow_id),
                 "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
             },
         }
-        assert listed == {"sessions": [first_pageviews[session] for session in expected], "has_more": False}
+        assert listed == {
+            "sessions": [first_pageviews[session] for session in expected],
+            "has_more": expected_has_more,
+            "link_tagging_enabled": link_tagging_enabled,
+        }
 
     def test_breaks_ties_in_the_query_before_the_session_cap(self, _flag):
         clicked = [("sent", 1, ""), ("delivered", 2, ""), ("clicked", 60, "")]
@@ -1461,6 +1491,7 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         assert listed["sessions"][0] == {
             "session_id": "tied-sends-session",
             "message_id": sends[0],
+            "workflow_id": str(self.workflow_id),
             "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=10)),
         }
         assert [session["session_id"] for session in listed["sessions"][1:]] == sorted(tied_sessions, reverse=True)[
@@ -1485,10 +1516,12 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 {
                     "session_id": "earlier-session",
                     "message_id": message_id,
+                    "workflow_id": str(self.workflow_id),
                     "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
                 }
             ],
             "has_more": False,
+            "link_tagging_enabled": True,
         }
 
     @parameterized.expand(
@@ -1535,7 +1568,7 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 date_from=(NOW - timedelta(days=1)).isoformat(), landed_before="0001-01-01T00:00:00Z"
             )
 
-        assert listed == {"sessions": [], "has_more": False}
+        assert listed == {"sessions": [], "has_more": False, "link_tagging_enabled": True}
         assert queries == []
 
     def test_finds_an_older_landing_behind_a_full_cap_of_recent_sends(self, _flag):
@@ -1555,10 +1588,12 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 {
                     "session_id": "older-session",
                     "message_id": older_send,
+                    "workflow_id": str(self.workflow_id),
                     "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
                 }
             ],
             "has_more": False,
+            "link_tagging_enabled": True,
         }
 
     def test_lists_only_the_sessions_of_the_sends_in_the_first_query(self, _flag):
@@ -1582,10 +1617,12 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 {
                     "session_id": "newest-send-session",
                     "message_id": newest_send,
+                    "workflow_id": str(self.workflow_id),
                     "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=30)),
                 }
             ],
             "has_more": True,
+            "link_tagging_enabled": True,
         }
 
     def test_reads_the_newest_10000_clicked_sends(self, _flag):
@@ -1633,10 +1670,12 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 {
                     "session_id": "last-send-read-session",
                     "message_id": last_send_read,
+                    "workflow_id": str(self.workflow_id),
                     "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
                 }
             ],
             "has_more": True,
+            "link_tagging_enabled": True,
         }
 
     def test_has_no_session_count_or_cap_when_a_batch_fills_the_row_limit(self, _flag):
@@ -1762,8 +1801,11 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
 
     def test_hides_the_sends_of_a_workflow_the_user_cannot_view(self, _flag):
         restricted = create_workflow_for_test(team_id=self.team.id, name="Payroll").id
-        visible_id = self._send(20, "jane@example.com", [("sent", 1, "")])
-        hidden_id = self._send(10, "boss@example.com", [("sent", 1, "")], workflow_id=restricted)
+        visible_id = self._send(20, "jane@example.com", [("sent", 1, ""), ("clicked", 60, "")])
+        hidden_id = self._send(10, "boss@example.com", [("sent", 1, ""), ("clicked", 60, "")], workflow_id=restricted)
+        self._land("jane", "jane-session", visible_id)
+        self._land("boss", "boss-session", hidden_id)
+        flush_persons_and_events()
         deleted_workflow = create_workflow_for_test(team_id=self.team.id, name="Old").id
         deleted_id = self._send(
             5, "old@example.com", [("sent", 1, "")], workflow_id=deleted_workflow, domain="old.example.com"
@@ -1813,6 +1855,7 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         results = self.client.get(self._url("results/"), {"workflow_id": restricted, "event": "purchase"})
         impact = self.client.get(self._url("impact/"), {"workflow_id": restricted})
         impact_sessions = self.client.get(self._url("impact_sessions/"), {"workflow_id": restricted})
+        every_workflow_sessions = self._impact_sessions(workflow_id=None)["sessions"]
 
         stats = self.client.get(self._url("stats/"), {"group_by": "sending_domain"}).json()["results"]
         over_time = self.client.get(self._url("stats_over_time/")).json()["buckets"]
@@ -1824,24 +1867,34 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         assert results.status_code == status.HTTP_404_NOT_FOUND
         assert impact.status_code == status.HTTP_404_NOT_FOUND
         assert impact_sessions.status_code == status.HTTP_404_NOT_FOUND
+        assert [session["session_id"] for session in every_workflow_sessions] == ["jane-session"]
         assert {row["label"] for row in stats} == {"mail.example.com", "old.example.com"}
         assert self.client.get(self._url(f"{deleted_id}/")).json()["recipient"] == "old@example.com"
         assert self.client.get(self._url(f"{denied_then_deleted_id}/")).status_code == status.HTTP_404_NOT_FOUND
 
-    @parameterized.expand([("person",), ("query",)])
-    def test_activity_needs_access_to_persons_and_queries(self, _flag, resource):
+    @parameterized.expand([("person", ["", "{id}/", "{id}/activity/"]), ("query", ["{id}/activity/"])])
+    def test_recipients_need_access_to_persons_and_their_activity_to_queries(self, _flag, resource, denied):
         message_id = self._send(10, "jane@example.com", [("sent", 1, "")])
         self._deny_member(resource)
+        paths = ["", "{id}/", "{id}/activity/", "stats/"]
 
-        assert self.client.get(self._url(f"{message_id}/activity/")).status_code == status.HTTP_403_FORBIDDEN
+        responses = {path: self.client.get(self._url(path.format(id=message_id))).status_code for path in paths}
 
-    @parameterized.expand([("impact/",), ("impact_sessions/",)])
-    def test_impact_answers_only_teams_with_the_impact_flag(self, flag, path):
-        flag.side_effect = lambda key, *args, **kwargs: key != "workflows-email-impact"
+        assert responses == {path: 403 if path in denied else 200 for path in paths}
+
+    @parameterized.expand(
+        [
+            ("impact/", {"workflows-email-impact"}, 404),
+            ("impact_sessions/", {"workflows-email-impact", "email-messaging-home"}, 404),
+            ("impact_sessions/", {"workflows-email-impact"}, 200),
+        ]
+    )
+    def test_impact_answers_only_teams_with_its_flags(self, flag, path, flags_off, expected):
+        flag.side_effect = lambda key, *args, **kwargs: key not in flags_off
 
         response = self.client.get(self._url(path), {"workflow_id": self.workflow_id})
 
-        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.status_code == expected
 
     def test_counts_conversions_only_with_query_access(self, _flag):
         clicked_id = self._send(30, "jane@example.com", [("sent", 1, ""), ("delivered", 2, ""), ("clicked", 60, "")])

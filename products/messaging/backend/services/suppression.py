@@ -1,3 +1,5 @@
+from collections.abc import Collection
+
 from django.db import transaction
 from django.db.models import Case, F, Q, QuerySet, TextField, Value, When
 from django.db.models.functions import Coalesce, Greatest, Least, Now
@@ -13,10 +15,15 @@ from products.messaging.backend.models.email_hard_bounce import (
 from products.messaging.backend.models.message_suppression import MessageSuppression, SuppressionSource
 
 
-def active_suppressions(team_id: int, search: str | None) -> QuerySet[MessageSuppression]:
+def active_suppressions(
+    team_id: int, search: str | None, identifiers: Collection[str] | None = None
+) -> QuerySet[MessageSuppression]:
     suppressions = MessageSuppression.objects.for_team(team_id).filter(suppressed=True, deleted=False)
     if search:
         suppressions = suppressions.filter(identifier__icontains=search)
+    if identifiers is not None:
+        # Identifiers are stored lower-cased, so an exact match on the lowered input uses the unique index.
+        suppressions = suppressions.filter(identifier__in=[identifier.strip().lower() for identifier in identifiers])
     return suppressions.order_by("-updated_at")
 
 

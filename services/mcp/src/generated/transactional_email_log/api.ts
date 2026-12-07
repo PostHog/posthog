@@ -29,6 +29,10 @@ export const transactionalEmailLogListQueryOffsetMin = 0
 export const transactionalEmailLogListQueryReasonMax = 64
 
 export const TransactionalEmailLogListQueryParams = () => zod.object({
+    clicked: zod
+        .boolean()
+        .nullish()
+        .describe('When true, only sends with at least one link click; when false, only sends without clicks.'),
     date_from: zod.iso
         .datetime({ offset: true })
         .optional()

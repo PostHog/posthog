@@ -79964,6 +79964,20 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `workflow` - Workflow
+     * * `broadcast` - Broadcast
+     * * `transactional` - Transactional
+     */
+    export type MessagingOverviewKindEnum = typeof MessagingOverviewKindEnum[keyof typeof MessagingOverviewKindEnum];
+
+
+    export const MessagingOverviewKindEnum = {
+      Workflow: 'workflow',
+      Broadcast: 'broadcast',
+      Transactional: 'transactional',
+    } as const;
+
+    /**
      * * `draft` - Draft
      * * `scheduled` - Scheduled
      * * `sending` - Sending
@@ -79985,9 +79999,60 @@ export namespace Schemas {
       Archived: 'archived',
     } as const;
 
+    export interface MessagingAttentionRow {
+      /** ID of the workflow behind the message. */
+      workflow_id: string;
+      /** The message's name. */
+      name: string;
+      /** What kind of message it is.
+       *
+       * * `workflow` - Workflow
+       * * `broadcast` - Broadcast
+       * * `transactional` - Transactional */
+      kind: MessagingOverviewKindEnum;
+      /** Channels the message sends on. */
+      channels: MessageChannelEnum[];
+      /** The workflow's saved status.
+       *
+       * * `draft` - Draft
+       * * `active` - Active
+       * * `archived` - Archived */
+      status: HogFlowStateEnum;
+      /** The status the broadcasts page shows. Null when the message is not a broadcast.
+       *
+       * * `draft` - Draft
+       * * `scheduled` - Scheduled
+       * * `sending` - Sending
+       * * `sent` - Sent
+       * * `partially_sent` - Partially Sent
+       * * `failed` - Failed
+       * * `archived` - Archived */
+      broadcast_state: MessagingBroadcastStateEnum | null;
+      /** Whether code sends the email under a template key. */
+      is_code_send: boolean;
+      /**
+         * ID of the code email. Null for other messages.
+         * @nullable
+         */
+      code_email_id: string | null;
+      /**
+         * ID of the transactional email's template. Null for other messages.
+         * @nullable
+         */
+      template_id: string | null;
+      /** The problems found. */
+      attention_reasons: MessagingAttentionReasonEnum[];
+      /** Emails and push notifications sent. Event counts in the range, not unique recipients. */
+      readonly sent: number;
+      /** Emails sent. Event counts in the range, not unique recipients. */
+      readonly email_sent: number;
+    }
+
     export interface MessagingCounts {
       /** Emails sent. Event counts in the range, not unique recipients. */
       email_sent: number;
+      /** Emails sent with open and click tracking off, part of email_sent. These can record no open or click. A send with only click tracking off is not counted here. Event counts in the range, not unique recipients. */
+      email_untracked: number;
       /** Emails the recipient's mail server accepted. Event counts in the range, not unique recipients. */
       email_delivered: number;
       /** Email opens. Event counts in the range, not unique recipients. */
@@ -80018,20 +80083,6 @@ export namespace Schemas {
       /** Human-readable description of what went wrong. */
       error: string;
     }
-
-    /**
-     * * `workflow` - Workflow
-     * * `broadcast` - Broadcast
-     * * `transactional` - Transactional
-     */
-    export type MessagingOverviewKindEnum = typeof MessagingOverviewKindEnum[keyof typeof MessagingOverviewKindEnum];
-
-
-    export const MessagingOverviewKindEnum = {
-      Workflow: 'workflow',
-      Broadcast: 'broadcast',
-      Transactional: 'transactional',
-    } as const;
 
     export interface MessagingFilterOption {
       /** ID of the workflow behind the message. */
@@ -80068,7 +80119,7 @@ export namespace Schemas {
       /** The project's email sending tier. */
       tier: number;
       /**
-         * Emails the tier allows per day. Null when unlimited.
+         * Emails the tier allows per day. Null while sending tiers cap no sends, or when the project's tier could not be read.
          * @nullable
          */
       emails_per_day: number | null;
@@ -80134,12 +80185,48 @@ export namespace Schemas {
     export interface MessagingHighlights {
       /** The message with the most sends. */
       top_volume: MessagingHighlight | null;
-      /** The message with the best click rate, from 20 emails sent. */
+      /** The message with the best click rate, from 20 tracked emails sent. Untracked sends do not count. */
       top_click_rate: MessagingHighlight | null;
       /** The message with the most conversions. */
       top_conversions: MessagingHighlight | null;
       /** The message that needs attention with the worst bounce or failure rate. */
       watch_out: MessagingHighlight | null;
+    }
+
+    export interface MessagingOverviewHedgehog {
+      /**
+         * Whether the person shows their hedgehog as their profile picture.
+         * @nullable
+         */
+      use_as_profile: boolean | null;
+      /**
+         * The hedgehog's color.
+         * @nullable
+         */
+      color: string | null;
+      /**
+         * The accessories the hedgehog wears.
+         * @nullable
+         */
+      accessories: string[] | null;
+      /**
+         * The hedgehog's skin.
+         * @nullable
+         */
+      skin: string | null;
+    }
+
+    export interface MessagingOverviewCreator {
+      /** The person's user UUID. */
+      uuid: string;
+      /** The person's first name. */
+      first_name: string;
+      /** The person's last name. */
+      last_name: string;
+      /** The person's email address. */
+      email: string;
+      /** The person's hedgehog, for the profile picture. Null when they have none. */
+      hedgehog_config: MessagingOverviewHedgehog | null;
     }
 
     export interface MessagingMessage {
@@ -80200,6 +80287,10 @@ export namespace Schemas {
          * @nullable
          */
       sent_delta_pct: number | null;
+      /** Who created the workflow. Null when the person is gone or PostHog created it. */
+      created_by: MessagingOverviewCreator | null;
+      /** The workflow's tags, in alphabetical order. */
+      tags: string[];
       /**
          * Sends per bucket of the series labels.
          * @nullable
@@ -80285,8 +80376,14 @@ export namespace Schemas {
       count: number;
       /** One page of the messages, most sends first. */
       messages: MessagingMessage[];
+      /** Up to 10 selected messages that need attention, most sends first. The tab, search and filter do not apply. */
+      attention: MessagingAttentionRow[];
       /** Every message you can view, for a picker. */
       filter_options: MessagingFilterOption[];
+      /** Every tag on a message you can view, in alphabetical order. */
+      available_tags: string[];
+      /** Every person who created a message you can view, by name. */
+      available_owners: MessagingOverviewCreator[];
     }
 
     /**
@@ -137400,6 +137497,8 @@ export namespace Schemas {
       session_id: string;
       /** The send in the ph_workflow_run tag of the session's earliest pageview from the sends read. */
       message_id: string;
+      /** The workflow behind that send. */
+      workflow_id: string;
       /** The session's earliest pageview from a link in the sends read. */
       first_pageview_at: string;
     }
@@ -137407,8 +137506,10 @@ export namespace Schemas {
     export interface TransactionalEmailImpactSessions {
       /** Sessions with a pageview whose URL carries the ph_workflow_run tag of a clicked send read, up to 7 days after the period, newest first pageview first, 200 at most. Empty while link tagging is off, when `impact` returns no session count. */
       sessions: TransactionalEmailImpactSession[];
-      /** True when sessions may be left out: there are more than 200, or only the newest clicked sends were read, because they reach 10,000 or more than one query holds. */
+      /** True when sessions may be left out: there are more than `limit`, or only the newest clicked sends were read, because they reach 10,000 or more than one query holds. */
       has_more: boolean;
+      /** Whether the project tags email links with ph_workflow_run. When false, sessions is always empty. */
+      link_tagging_enabled: boolean;
     }
 
     export interface TransactionalEmailLogEvent {
@@ -156463,6 +156564,12 @@ export namespace Schemas {
      */
     date_to?: string;
     /**
+     * Filters for the `messages` list, repeated once per filter, such as `filter=type:broadcast&filter=-tag:test`. Each is `key:value`, or `-key:value` to exclude, and matches without regard to case. Keys: `type` (workflow, broadcast or transactional), `channel` (email or push), `status` (the workflow status draft or active, the broadcast state, or paused), `tag`, and `owner` (the creator's UUID, email or full name). Values of one key match any; different keys must all match. Totals, series, health, highlights, attention and tab counts ignore it.
+     * @maxItems 20
+     * @items.maxLength 255
+     */
+    filter?: string[];
+    /**
      * Page size.
      * @minimum 1
      * @maximum 100
@@ -159113,6 +159220,12 @@ export namespace Schemas {
      * Message category key to list opt-outs for. If omitted, lists recipients opted out of all marketing messages.
      */
     category_key?: string;
+    /**
+     * Only these recipients, at most 50, repeated once per identifier, such as `identifiers=a@example.com&identifiers=b@example.com`. Matched exactly, without regard to case.
+     * @maxItems 50
+     * @items.maxLength 512
+     */
+    identifiers?: string[];
     page?: number;
     page_size?: number;
     /**
@@ -159123,6 +159236,12 @@ export namespace Schemas {
     };
 
     export type MessagingSuppressionsSuppressionsRetrieveParams = {
+    /**
+     * Only these email addresses, at most 50, repeated once per address, such as `identifiers=a@example.com&identifiers=b@example.com`. Matched exactly, without regard to case.
+     * @maxItems 50
+     * @items.maxLength 512
+     */
+    identifiers?: string[];
     page?: number;
     page_size?: number;
     /**
@@ -163367,6 +163486,11 @@ export namespace Schemas {
 
     export type TransactionalEmailLogListParams = {
     /**
+     * When true, only sends with at least one link click; when false, only sends without clicks.
+     * @nullable
+     */
+    clicked?: boolean | null;
+    /**
      * Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.
      */
     date_from?: string;
@@ -163458,9 +163582,15 @@ export namespace Schemas {
      */
     landed_before?: string;
     /**
-     * The workflow behind the transactional email.
+     * How many sessions to return, at most 200.
+     * @minimum 1
+     * @maximum 200
      */
-    workflow_id: string;
+    limit?: number;
+    /**
+     * The workflow behind the transactional email. Omit it for sessions from every workflow you can view.
+     */
+    workflow_id?: string;
     };
 
     export type TransactionalEmailLogResultsRetrieveParams = {

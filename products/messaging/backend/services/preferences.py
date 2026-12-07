@@ -1,8 +1,9 @@
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from typing import Any
 
 from django.db import transaction
 from django.db.models import QuerySet
+from django.db.models.functions import Lower
 
 from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_preferences import (
@@ -32,7 +33,9 @@ def _live_category(team_id: int, category_key: str) -> MessageCategory:
     return category
 
 
-def opted_out(team_id: int, category_key: str | None, search: str | None) -> QuerySet[MessageRecipientPreference]:
+def opted_out(
+    team_id: int, category_key: str | None, search: str | None, identifiers: Collection[str] | None = None
+) -> QuerySet[MessageRecipientPreference]:
     # Find recipients who have opted out of this specific category, or use the derived $all category if no specific category is provided
     preference_key = str(_category(team_id, category_key).id) if category_key else ALL_MESSAGE_PREFERENCE_CATEGORY_ID
 
@@ -42,6 +45,11 @@ def opted_out(team_id: int, category_key: str | None, search: str | None) -> Que
     )
     if search:
         opt_outs = opt_outs.filter(identifier__icontains=search)
+    if identifiers is not None:
+        # Matches the (team, lower(identifier)) index.
+        opt_outs = opt_outs.alias(lower_identifier=Lower("identifier")).filter(
+            lower_identifier__in=[identifier.lower() for identifier in identifiers]
+        )
     return opt_outs.order_by("-updated_at")  # Order by most recently updated first
 
 

@@ -70,13 +70,16 @@ def _to_contract(row: MessageRecipientPreference) -> RecipientPreferences:
     )
 
 
-def list_opt_outs(team_id: int, category_key: str | None, search: str | None) -> Sequence[RecipientPreferences]:
+def list_opt_outs(
+    team_id: int, category_key: str | None, search: str | None, identifiers: Sequence[str] | None = None
+) -> Sequence[RecipientPreferences]:
     """Recipients opted out of the category, or of all marketing when no key is given. Most recent first.
+    `identifiers` keeps only these recipients, matched without regard to case.
 
     Sizing is a COUNT, and a slice reads one page. Raises MessageCategoryNotFound for an unknown key.
     """
     try:
-        rows = preferences_service.opted_out(team_id, category_key, search)
+        rows = preferences_service.opted_out(team_id, category_key, search, identifiers)
     except preferences_service.CategoryNotFound as e:
         raise MessageCategoryNotFound("Category not found") from e
     return LazyList(rows, _to_contract)

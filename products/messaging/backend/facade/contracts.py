@@ -573,6 +573,7 @@ class TransactionalEmailImpact:
 class TransactionalEmailImpactSession:
     session_id: str
     message_id: str
+    workflow_id: str
     first_pageview_at: datetime
 
 
@@ -580,6 +581,7 @@ class TransactionalEmailImpactSession:
 class TransactionalEmailImpactSessions:
     sessions: tuple[TransactionalEmailImpactSession, ...]
     has_more: bool
+    link_tagging_enabled: bool
 
 
 class CodeEmailSourceOrigin(LabeledStrEnum):

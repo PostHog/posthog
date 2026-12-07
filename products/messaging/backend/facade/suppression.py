@@ -59,9 +59,12 @@ def _to_contract(row: MessageSuppression) -> Suppression:
     )
 
 
-def list_active_suppressions(team_id: int, search: str | None) -> Sequence[Suppression]:
-    """Actively suppressed addresses, most recently updated first. Sizing is a COUNT, and a slice reads one page."""
-    return LazyList(suppression_service.active_suppressions(team_id, search), _to_contract)
+def list_active_suppressions(
+    team_id: int, search: str | None, identifiers: Sequence[str] | None = None
+) -> Sequence[Suppression]:
+    """Actively suppressed addresses, most recently updated first. `identifiers` keeps only these addresses, matched
+    without regard to case. Sizing is a COUNT, and a slice reads one page."""
+    return LazyList(suppression_service.active_suppressions(team_id, search, identifiers), _to_contract)
 
 
 def add_manual_suppression(team_id: int, identifier: str, created_by_id: int | None) -> AddedSuppression:

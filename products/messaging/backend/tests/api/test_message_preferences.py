@@ -887,7 +887,20 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
         self.assertEqual(len(data["results"]), 1)
         self.assertEqual(data["results"][0]["identifier"], "user1@example.com")
 
-    def test_opt_outs_search_filters_by_identifier(self):
+    @parameterized.expand(
+        [
+            ("search", {"search": "ALICE"}),
+            (
+                "identifiers",
+                {"identifiers": ["ALICE@example.com", "alice.smith@other.io", "alice", "alice@category-only.com"]},
+            ),
+            (
+                "identifiers_as_one_json_array",
+                {"identifiers": json.dumps(["ALICE@example.com", "alice.smith@other.io"])},
+            ),
+        ]
+    )
+    def test_opt_outs_search_filters_by_identifier(self, _name, params):
         for identifier in ["alice@example.com", "bob@example.com", "Alice.Smith@other.io"]:
             MessageRecipientPreference.objects.create(
                 team=self.team,
@@ -901,19 +914,21 @@ class TestMessagePreferencesAPIViewSet(APIBaseTest):
             preferences={str(self.category.id): PreferenceStatus.OPTED_OUT.value},
         )
 
-        response = self.client.get(
-            f"/api/environments/{self.team.id}/messaging_preferences/opt_outs/", {"search": "ALICE"}
-        )
+        response = self.client.get(f"/api/environments/{self.team.id}/messaging_preferences/opt_outs/", params)
         self.assertEqual(response.status_code, 200)
         data = response.json()
         self.assertEqual(data["count"], 2)
         identifiers = {item["identifier"] for item in data["results"]}
         self.assertEqual(identifiers, {"alice@example.com", "Alice.Smith@other.io"})
 
-    def test_opt_outs_search_term_too_long(self):
-        response = self.client.get(
-            f"/api/environments/{self.team.id}/messaging_preferences/opt_outs/", {"search": "a" * 513}
-        )
+    @parameterized.expand(
+        [
+            ("search_too_long", {"search": "a" * 513}),
+            ("too_many_identifiers", {"identifiers": [f"reader-{n}@example.com" for n in range(51)]}),
+        ]
+    )
+    def test_opt_outs_search_term_too_long(self, _name, params):
+        response = self.client.get(f"/api/environments/{self.team.id}/messaging_preferences/opt_outs/", params)
         self.assertEqual(response.status_code, 400)
 
     def test_add_opt_out_global(self):

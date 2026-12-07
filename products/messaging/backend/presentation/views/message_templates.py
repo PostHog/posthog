@@ -626,6 +626,7 @@ TRANSACTIONAL_PUSH_API_FLAG = "workflows-transactional-push-api"
 EMAIL_SCHEDULED_SENDS_FLAG = "workflows-email-scheduled-sends"
 SCHEDULED_SEND_MAX_LEAD = timedelta(days=7)
 EMAIL_IMPACT_FLAG = "workflows-email-impact"
+MESSAGING_HOME_FLAG = "email-messaging-home"
 EMAIL_BATCH_FLAG = "workflows-email-batch-sends"
 FIRST_CODE_SEND_EVENT = "email first code send"
 INTEGRATION_MARKER = re.compile(r"([a-z0-9-]{1,40})/[0-9A-Za-z.+-]{1,40}", re.ASCII)
@@ -1214,6 +1215,11 @@ def require_transactional_push_api(team: Any) -> None:
 
 def require_email_impact(team: Any) -> None:
     _require_flag(team, EMAIL_IMPACT_FLAG)
+
+
+def require_email_impact_or_messaging_home(team: Any) -> None:
+    if not (_flag_enabled(team, EMAIL_IMPACT_FLAG) or _flag_enabled(team, MESSAGING_HOME_FLAG)):
+        raise NotFound()
 
 
 def _require_flag(team: Any, flag: str) -> None:

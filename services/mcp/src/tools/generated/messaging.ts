@@ -172,6 +172,7 @@ const optOutsList = (): ToolBase<ReturnType<typeof OptOutsListSchema>, Schemas.P
             path: `/api/projects/${encodeURIComponent(String(projectId))}/messaging_preferences/opt_outs/`,
             query: {
                 category_key: params.category_key,
+                identifiers: params.identifiers,
                 page: params.page,
                 page_size: params.page_size,
                 search: params.search,
@@ -412,6 +413,7 @@ const suppressionsList = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/messaging_suppressions/suppressions/`,
             query: {
+                identifiers: params.identifiers,
                 page: params.page,
                 page_size: params.page_size,
                 search: params.search,

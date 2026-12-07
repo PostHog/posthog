@@ -1881,6 +1881,8 @@ export interface TransactionalEmailImpactSessionApi {
     session_id: string
     /** The send in the ph_workflow_run tag of the session's earliest pageview from the sends read. */
     message_id: string
+    /** The workflow behind that send. */
+    workflow_id: string
     /** The session's earliest pageview from a link in the sends read. */
     first_pageview_at: string
 }
@@ -1888,8 +1890,10 @@ export interface TransactionalEmailImpactSessionApi {
 export interface TransactionalEmailImpactSessionsApi {
     /** Sessions with a pageview whose URL carries the ph_workflow_run tag of a clicked send read, up to 7 days after the period, newest first pageview first, 200 at most. Empty while link tagging is off, when `impact` returns no session count. */
     sessions: TransactionalEmailImpactSessionApi[]
-    /** True when sessions may be left out: there are more than 200, or only the newest clicked sends were read, because they reach 10,000 or more than one query holds. */
+    /** True when sessions may be left out: there are more than `limit`, or only the newest clicked sends were read, because they reach 10,000 or more than one query holds. */
     has_more: boolean
+    /** Whether the project tags email links with ph_workflow_run. When false, sessions is always empty. */
+    link_tagging_enabled: boolean
 }
 
 export interface TransactionalEmailResultsApi {
@@ -2113,6 +2117,12 @@ export type MessagingPreferencesOptOutsRetrieveParams = {
      * Message category key to list opt-outs for. If omitted, lists recipients opted out of all marketing messages.
      */
     category_key?: string
+    /**
+     * Only these recipients, at most 50, repeated once per identifier, such as `identifiers=a@example.com&identifiers=b@example.com`. Matched exactly, without regard to case.
+     * @maxItems 50
+     * @items.maxLength 512
+     */
+    identifiers?: string[]
     page?: number
     page_size?: number
     /**
@@ -2123,6 +2133,12 @@ export type MessagingPreferencesOptOutsRetrieveParams = {
 }
 
 export type MessagingSuppressionsSuppressionsRetrieveParams = {
+    /**
+     * Only these email addresses, at most 50, repeated once per address, such as `identifiers=a@example.com&identifiers=b@example.com`. Matched exactly, without regard to case.
+     * @maxItems 50
+     * @items.maxLength 512
+     */
+    identifiers?: string[]
     page?: number
     page_size?: number
     /**
@@ -2168,6 +2184,11 @@ export type MessagingTemplatesListParams = {
 }
 
 export type TransactionalEmailLogListParams = {
+    /**
+     * When true, only sends with at least one link click; when false, only sends without clicks.
+     * @nullable
+     */
+    clicked?: boolean | null
     /**
      * Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.
      */
@@ -2260,9 +2281,15 @@ export type TransactionalEmailLogImpactSessionsRetrieveParams = {
      */
     landed_before?: string
     /**
-     * The workflow behind the transactional email.
+     * How many sessions to return, at most 200.
+     * @minimum 1
+     * @maximum 200
      */
-    workflow_id: string
+    limit?: number
+    /**
+     * The workflow behind the transactional email. Omit it for sessions from every workflow you can view.
+     */
+    workflow_id?: string
 }
 
 export type TransactionalEmailLogResultsRetrieveParams = {

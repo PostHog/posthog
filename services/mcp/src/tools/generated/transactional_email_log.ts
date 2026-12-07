@@ -159,6 +159,7 @@ const workflowsTransactionalEmailsList = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/transactional_email_log/`,
             query: {
+                clicked: params.clicked,
                 date_from: params.date_from,
                 date_to: params.date_to,
                 limit: params.limit,

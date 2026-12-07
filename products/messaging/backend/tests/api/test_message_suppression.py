@@ -1,3 +1,4 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
 from time import monotonic
@@ -78,7 +79,14 @@ class TestSuppressionListPersonalAPIKeyAccess(APIBaseTest):
 
 
 class TestSuppressionListSearch(APIBaseTest):
-    def test_search_filters_by_identifier_within_suppressed_rows(self) -> None:
+    @parameterized.expand(
+        [
+            ("search", {"search": "ALICE"}),
+            ("identifiers", {"identifiers": ["ALICE@example.com", "alice@not-suppressed.com", "alice"]}),
+            ("identifiers_as_one_json_array", {"identifiers": json.dumps(["ALICE@example.com", "alice"])}),
+        ]
+    )
+    def test_search_filters_by_identifier_within_suppressed_rows(self, _name, params) -> None:
         for identifier in ["alice@example.com", "bob@example.com"]:
             MessageSuppression.objects.for_team(self.team.id).create(
                 team_id=self.team.id,
@@ -95,19 +103,21 @@ class TestSuppressionListSearch(APIBaseTest):
             suppressed=False,
         )
 
-        response = self.client.get(
-            f"/api/projects/{self.team.id}/messaging_suppressions/suppressions/", {"search": "ALICE"}
-        )
+        response = self.client.get(f"/api/projects/{self.team.id}/messaging_suppressions/suppressions/", params)
 
         assert response.status_code == 200, response.json()
         data = response.json()
         assert data["count"] == 1
         assert data["results"][0]["identifier"] == "alice@example.com"
 
-    def test_search_term_too_long(self) -> None:
-        response = self.client.get(
-            f"/api/projects/{self.team.id}/messaging_suppressions/suppressions/", {"search": "a" * 513}
-        )
+    @parameterized.expand(
+        [
+            ("search_too_long", {"search": "a" * 513}),
+            ("too_many_identifiers", {"identifiers": [f"reader-{n}@example.com" for n in range(51)]}),
+        ]
+    )
+    def test_search_term_too_long(self, _name, params) -> None:
+        response = self.client.get(f"/api/projects/{self.team.id}/messaging_suppressions/suppressions/", params)
         assert response.status_code == 400
 
 

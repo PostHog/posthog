@@ -153,6 +153,10 @@ export const MessagingPreferencesOptOutsRetrieveParams = () => zod.object({
         ),
 })
 
+export const messagingPreferencesOptOutsRetrieveQueryIdentifiersItemMax = 512
+
+export const messagingPreferencesOptOutsRetrieveQueryIdentifiersMax = 50
+
 export const messagingPreferencesOptOutsRetrieveQuerySearchMax = 512
 
 export const MessagingPreferencesOptOutsRetrieveQueryParams = () => zod.object({
@@ -161,6 +165,13 @@ export const MessagingPreferencesOptOutsRetrieveQueryParams = () => zod.object({
         .optional()
         .describe(
             'Message category key to list opt-outs for. If omitted, lists recipients opted out of all marketing messages.'
+        ),
+    identifiers: zod
+        .array(zod.string().max(messagingPreferencesOptOutsRetrieveQueryIdentifiersItemMax))
+        .max(messagingPreferencesOptOutsRetrieveQueryIdentifiersMax)
+        .optional()
+        .describe(
+            'Only these recipients, at most 50, repeated once per identifier, such as `identifiers=a@example.com&identifiers=b@example.com`. Matched exactly, without regard to case.'
         ),
     page: zod.number().optional(),
     page_size: zod.number().optional(),
@@ -438,9 +449,20 @@ export const MessagingSuppressionsSuppressionsRetrieveParams = () => zod.object(
         ),
 })
 
+export const messagingSuppressionsSuppressionsRetrieveQueryIdentifiersItemMax = 512
+
+export const messagingSuppressionsSuppressionsRetrieveQueryIdentifiersMax = 50
+
 export const messagingSuppressionsSuppressionsRetrieveQuerySearchMax = 512
 
 export const MessagingSuppressionsSuppressionsRetrieveQueryParams = () => zod.object({
+    identifiers: zod
+        .array(zod.string().max(messagingSuppressionsSuppressionsRetrieveQueryIdentifiersItemMax))
+        .max(messagingSuppressionsSuppressionsRetrieveQueryIdentifiersMax)
+        .optional()
+        .describe(
+            'Only these email addresses, at most 50, repeated once per address, such as `identifiers=a@example.com&identifiers=b@example.com`. Matched exactly, without regard to case.'
+        ),
     page: zod.number().optional(),
     page_size: zod.number().optional(),
     search: zod

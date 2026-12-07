@@ -10,6 +10,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.documentation import _FallbackSerializer
+from posthog.api.fields import JSONTolerantListField
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import BoundedPageNumberPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -32,6 +33,26 @@ from products.messaging.backend.facade.preferences import (
 )
 
 MAX_BULK_OPT_OUT_ENTRIES = 1000
+MAX_LOOKUP_IDENTIFIERS = 50
+MAX_IDENTIFIER_LENGTH = 512
+IDENTIFIERS_HELP_TEXT = (
+    f"Only these recipients, at most {MAX_LOOKUP_IDENTIFIERS}, repeated once per identifier, such as "
+    "`identifiers=a@example.com&identifiers=b@example.com`. Matched exactly, without regard to case."
+)
+# Generated clients repeat an array's key only when the spec marks it exploded, and the query serializer's own
+# parameter carries no explode, so the view adds this one after it.
+IDENTIFIERS_PARAMETER = OpenApiParameter(
+    name="identifiers",
+    type={
+        "type": "array",
+        "items": {"type": "string", "maxLength": MAX_IDENTIFIER_LENGTH},
+        "maxItems": MAX_LOOKUP_IDENTIFIERS,
+    },
+    location=OpenApiParameter.QUERY,
+    required=False,
+    explode=True,
+    description=IDENTIFIERS_HELP_TEXT,
+)
 UNSAFE_FILENAME_CHARACTERS = re.compile(r"[^A-Za-z0-9_-]+")
 
 
@@ -108,6 +129,12 @@ class OptOutsListQuerySerializer(serializers.Serializer):
         allow_blank=True,
         max_length=512,
         help_text="Case-insensitive substring match on the recipient identifier.",
+    )
+    identifiers = JSONTolerantListField(
+        child=serializers.CharField(max_length=MAX_IDENTIFIER_LENGTH),
+        required=False,
+        max_length=MAX_LOOKUP_IDENTIFIERS,
+        help_text=IDENTIFIERS_HELP_TEXT,
     )
 
 
@@ -194,6 +221,7 @@ class MessagePreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         ):
             raise PermissionDenied(message)
 
+    @extend_schema(parameters=[IDENTIFIERS_PARAMETER])
     @validated_request(
         query_serializer=OptOutsListQuerySerializer,
         parameters=[
@@ -216,6 +244,7 @@ class MessagePreferencesViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 self.team_id,
                 request.validated_query_data.get("category_key"),
                 request.validated_query_data.get("search"),
+                request.validated_query_data.get("identifiers"),
             )
         except MessageCategoryNotFound:
             return Response({"error": "Category not found"}, status=404)

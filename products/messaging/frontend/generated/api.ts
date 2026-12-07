@@ -607,6 +607,15 @@ export const getMessagingPreferencesOptOutsRetrieveUrl = (
     const normalizedParams = new URLSearchParams()
 
     Object.entries(params || {}).forEach(([key, value]) => {
+        const explodeParameters = ['identifiers']
+
+        if (Array.isArray(value) && explodeParameters.includes(key)) {
+            value.forEach((v) => {
+                normalizedParams.append(key, v === null ? 'null' : String(v))
+            })
+            return
+        }
+
         if (value !== undefined) {
             normalizedParams.append(key, value === null ? 'null' : String(value))
         }
@@ -957,6 +966,15 @@ export const getMessagingSuppressionsSuppressionsRetrieveUrl = (
     const normalizedParams = new URLSearchParams()
 
     Object.entries(params || {}).forEach(([key, value]) => {
+        const explodeParameters = ['identifiers']
+
+        if (Array.isArray(value) && explodeParameters.includes(key)) {
+            value.forEach((v) => {
+                normalizedParams.append(key, v === null ? 'null' : String(v))
+            })
+            return
+        }
+
         if (value !== undefined) {
             normalizedParams.append(key, value === null ? 'null' : String(value))
         }
@@ -1347,7 +1365,7 @@ export const transactionalEmailLogImpactRetrieve = async (
 
 export const getTransactionalEmailLogImpactSessionsRetrieveUrl = (
     projectId: string,
-    params: TransactionalEmailLogImpactSessionsRetrieveParams
+    params?: TransactionalEmailLogImpactSessionsRetrieveParams
 ) => {
     const normalizedParams = new URLSearchParams()
 
@@ -1365,12 +1383,12 @@ export const getTransactionalEmailLogImpactSessionsRetrieveUrl = (
 }
 
 /**
- * List the newest sessions with a pageview from a link in one email, the sessions `impact` counts.
+ * List the newest sessions with a pageview from a link in one email, the sessions `impact` counts. Without `workflow_id`, list them across every workflow you can view.
  * @summary List the sessions with a pageview from a transactional email
  */
 export const transactionalEmailLogImpactSessionsRetrieve = async (
     projectId: string,
-    params: TransactionalEmailLogImpactSessionsRetrieveParams,
+    params?: TransactionalEmailLogImpactSessionsRetrieveParams,
     options?: RequestInit
 ): Promise<TransactionalEmailImpactSessionsApi> => {
     return apiMutator<TransactionalEmailImpactSessionsApi>(

@@ -239,6 +239,7 @@ def list_transactional_emails(
     status: EmailDeliveryStatus | None = None,
     reason: str | None = None,
     workflow_id: str | None = None,
+    clicked: bool | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     limit: int = 50,
@@ -277,6 +278,8 @@ def list_transactional_emails(
     if reason:
         having.append("delivery_reason = %(reason)s")
         params["reason"] = reason
+    if clicked is not None:
+        having.append("was_clicked" if clicked else "NOT was_clicked")
     if workflow_id:
         queued_filters.append("function_id = %(workflow_id)s")
         having.append("message_function_id = %(workflow_id)s")
@@ -289,8 +292,8 @@ def list_transactional_emails(
     candidates = f"SELECT DISTINCT created_at, message_id FROM {EMAIL_STATUS_EVENTS_TABLE} WHERE {queued}"
     if message_id:
         scope = "AND message_id = %(message_id)s"
-    elif status or reason:
-        # A delivery status comes from all of a message's rows, so this reads every message in the period.
+    elif status or reason or clicked is not None:
+        # A delivery status or a click comes from all of a message's rows, so this reads every message in the period.
         settings.update(_GROUP_AS_READ)
         scope = f"AND (created_at, message_id) IN ({candidates})" if search or workflow_id else ""
     else:
@@ -790,7 +793,7 @@ def _sessions_with_a_pageview_from_the_email(
 
 
 def _count_sessions(team: Team, user: User | None, workflow_id: str, period: _Period) -> _SessionCount:
-    clicked = _clicked_message_ids(team, workflow_id, period, limit=MAX_RESULTS_RECIPIENTS + 1)
+    clicked = list(_clicked_sends(team, workflow_id, period, limit=MAX_RESULTS_RECIPIENTS + 1))
     capped_at = MAX_RESULTS_RECIPIENTS if len(clicked) > MAX_RESULTS_RECIPIENTS else None
     sessions: set[str] = set()
     for batch in _batches_by_query_size(team.id, clicked[:MAX_RESULTS_RECIPIENTS], _escaped_literal_bytes):
@@ -802,26 +805,38 @@ def _count_sessions(team: Team, user: User | None, workflow_id: str, period: _Pe
     return _SessionCount(sessions=len(sessions), capped_at=capped_at)
 
 
-def _clicked_message_ids(team: Team, workflow_id: str, period: _Period, *, limit: int) -> list[str]:
+def _clicked_sends(
+    team: Team, workflow_id: str | None, period: _Period, *, limit: int, access: WorkflowViewAccess | None = None
+) -> dict[str, str]:
+    """The newest clicked sends, keyed by message id, with the workflow behind each. Without a workflow they come
+    from every workflow `access` lets the reader view."""
+    params: dict[str, Any] = {"start": period.start, "end": period.end, "limit": limit}
+    if workflow_id is not None:
+        params["workflow_id"] = workflow_id
+        workflow_condition = "message_function_id = %(workflow_id)s"
+    elif access is not None:
+        workflow_condition = _access_condition("message_function_id", access, params)
+    else:
+        workflow_condition = "message_function_id != ''"
     rows = _execute(
         team.id,
         f"""
-        SELECT toString(message_id)
+        SELECT toString(message_id), message_function_id
         FROM (
             SELECT {_MESSAGE_COLUMNS}
             FROM {EMAIL_STATUS_EVENTS_TABLE}
             WHERE team_id = %(team_id)s AND created_at >= %(start)s AND created_at < %(end)s
             GROUP BY created_at, message_id
         )
-        WHERE message_function_id = %(workflow_id)s AND delivery_status != '' AND was_clicked
+        WHERE {workflow_condition} AND delivery_status != '' AND was_clicked
         ORDER BY queued_at DESC, message_id DESC
         LIMIT %(limit)s
         """,
-        {"start": period.start, "end": period.end, "workflow_id": workflow_id, "limit": limit},
+        params,
         _GROUP_AS_READ,
         query_type="transactional_email_impact_clicked_sends",
     )
-    return [message_id for (message_id,) in rows]
+    return dict(rows)
 
 
 def _sessions_in_batch(team: Team, user: User | None, message_ids: list[str], period: _Period) -> set[str]:
@@ -857,28 +872,47 @@ def _sessions_in_batch(team: Team, user: User | None, message_ids: list[str], pe
 def transactional_email_impact_sessions(
     team: Team,
     user: User | None,
-    workflow_id: str,
+    workflow_id: str | None,
     *,
+    access: WorkflowViewAccess | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     landed_before: datetime | None = None,
+    limit: int = MAX_IMPACT_SESSIONS,
 ) -> TransactionalEmailImpactSessions:
-    if not is_email_workflow_run_link_tag_enabled(team_id=team.id):
-        return TransactionalEmailImpactSessions(sessions=(), has_more=False)
+    """The newest sessions with a pageview from a clicked send of one workflow, or, without a workflow, of every
+    workflow `access` lets the reader view."""
+    link_tagging_enabled = is_email_workflow_run_link_tag_enabled(team_id=team.id)
+    none_found = TransactionalEmailImpactSessions(
+        sessions=(), has_more=False, link_tagging_enabled=link_tagging_enabled
+    )
+    if not link_tagging_enabled or _sees_no_sends(access):
+        return none_found
     period = _window(date_from, date_to)
     if landed_before is not None and landed_before <= period.start:
-        return TransactionalEmailImpactSessions(sessions=(), has_more=False)
-    clicked = _clicked_message_ids(team, workflow_id, _sent_before(period, landed_before), limit=MAX_RESULTS_RECIPIENTS)
-    batches = list(_batches_by_query_size(team.id, clicked, _escaped_literal_bytes))
+        return none_found
+    clicked = _clicked_sends(
+        team, workflow_id, _sent_before(period, landed_before), limit=MAX_RESULTS_RECIPIENTS, access=access
+    )
+    batches = list(_batches_by_query_size(team.id, list(clicked), _escaped_literal_bytes))
     if not batches:
-        return TransactionalEmailImpactSessions(sessions=(), has_more=False)
+        return none_found
     newest_sends = batches[0]
     sends_left_out = len(batches) > 1 or len(clicked) >= MAX_RESULTS_RECIPIENTS
-    landings = _session_landings_in_batch(team, user, newest_sends, period, landed_before)
-    newest = sorted(landings, key=lambda session: (session.first_pageview_at, session.session_id), reverse=True)
+    landings = _session_landings_in_batch(team, user, newest_sends, period, landed_before, limit=limit)
+    newest = sorted(landings, key=lambda landing: (landing.first_pageview_at, landing.session_id), reverse=True)
     return TransactionalEmailImpactSessions(
-        sessions=tuple(newest[:MAX_IMPACT_SESSIONS]),
-        has_more=len(newest) > MAX_IMPACT_SESSIONS or sends_left_out,
+        sessions=tuple(
+            TransactionalEmailImpactSession(
+                session_id=landing.session_id,
+                message_id=landing.message_id,
+                workflow_id=clicked[landing.message_id],
+                first_pageview_at=landing.first_pageview_at,
+            )
+            for landing in newest[:limit]
+        ),
+        has_more=len(newest) > limit or sends_left_out,
+        link_tagging_enabled=link_tagging_enabled,
     )
 
 
@@ -891,9 +925,22 @@ def _sent_before(period: _Period, landed_before: datetime | None) -> _Period:
     return _Period(start=period.start, end=min(period.end, end))
 
 
+@frozen
+class _SessionLanding:
+    session_id: str
+    message_id: str
+    first_pageview_at: datetime
+
+
 def _session_landings_in_batch(
-    team: Team, user: User | None, message_ids: list[str], period: _Period, landed_before: datetime | None
-) -> list[TransactionalEmailImpactSession]:
+    team: Team,
+    user: User | None,
+    message_ids: list[str],
+    period: _Period,
+    landed_before: datetime | None,
+    *,
+    limit: int,
+) -> list[_SessionLanding]:
     end = period.end + timedelta(days=IMPACT_WINDOW_DAYS)
     response = execute_hogql_query(
         """
@@ -920,14 +967,14 @@ def _session_landings_in_batch(
             "start": ast.Constant(value=period.start),
             "end": ast.Constant(value=min(end, landed_before) if landed_before else end),
             "message_ids": ast.Constant(value=message_ids),
-            "limit": ast.Constant(value=MAX_IMPACT_SESSIONS + 1),
+            "limit": ast.Constant(value=limit + 1),
         },
         query_type="transactional_email_impact_session_list",
         workload=Workload.ONLINE,
         settings=HogQLGlobalSettings(timeout_overflow_mode="throw"),
     )
     return [
-        TransactionalEmailImpactSession(session_id=session_id, message_id=message_id, first_pageview_at=at)
+        _SessionLanding(session_id=session_id, message_id=message_id, first_pageview_at=at)
         for (session_id, message_id, at) in response.results or []
     ]
 
