@@ -128,6 +128,17 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert last_ids[-2:] == [None, self.state.account["suppressions"][999]["id"]]
         assert run.status == "completed"
 
+    def test_a_retried_suppressions_step_saves_addresses_before_its_checkpoint_too(self) -> None:
+        run = runs.start_run(self.team.id, "mailtrap", ["suppressions"], FULL_TOKEN, self.user.id)
+        # An earlier attempt saved up to here, and Mailtrap added addresses before it since.
+        run.progress["suppressions"] = {**runs._new_step_progress(), "checkpoint": {"after_address": "zzz@example.com"}}
+        run.save(update_fields=["progress"])
+
+        runs.run_step(self.team.id, run.id, "suppressions", attempt=2)
+
+        rows = MessageSuppression.objects.for_team(self.team.id).filter(deleted=False)
+        assert set(rows.values_list("identifier", flat=True)) >= {"bounced@example.com", "complainer@example.com"}
+
     def test_the_suppressions_memory_cap_counts_what_each_address_keeps(self) -> None:
         run = runs.start_run(self.team.id, "mailtrap", ["suppressions"], FULL_TOKEN, self.user.id)
 
@@ -217,6 +228,26 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert "Mailtrap category: Onboarding." in welcome.description
         assert MessageTemplate.objects.get(key="9b0e7c1d-3a4f-4e5d-8c6b-7a8f9e0d1c2b").name == "Mine"
         assert run.progress["templates"]["counts"] == {"needs_review": 1, "already_present": 1, "no_content": 1}
+
+    def test_a_template_with_a_condition_that_cant_convert_isnt_imported(self) -> None:
+        self.state.account["templates"].append(
+            {
+                "id": 90,
+                "uuid": "5d1c2b3a-0000-4000-8000-000000000090",
+                "name": "Invite",
+                "category": "Access",
+                "subject": "Your invite",
+                "body_html": "<p>{{#if access.first}}Code: SECRET{{else}}No invite yet{{/if}}</p>",
+                "body_text": "",
+            }
+        )
+
+        run = self._run(["templates"])
+
+        # Sent as written, it would show both branches, so the private one would reach everyone.
+        assert not MessageTemplate.objects.filter(team_id=self.team.id, name="Invite").exists()
+        item = next(item for item in run.progress["templates"]["items"] if item["label"] == "Invite")
+        assert item["status"] == "skipped" and "{{#if access.first}}" in " ".join(item["notes"])
 
     def test_templates_are_saved_batch_by_batch(self) -> None:
         convert = mailtrap.convert_template
@@ -430,6 +461,16 @@ class TestMailtrapTemplates(SimpleTestCase):
                 """<img src="https://tracker.example/p?data={{! " > }}<a title='>' href='__unsubscribe_url__'>">""",
             ),
             (
+                "text_merged_by_a_trimmed_comment",
+                "body_text",
+                "Visit https://t.example/{{~! hi ~}} __unsubscribe_url__ now",
+            ),
+            (
+                "text_after_a_condition",
+                "body_text",
+                "Visit https://t.example/{{#if x}}y{{/if~}} __unsubscribe_url__ now",
+            ),
+            (
                 "after_a_condition",
                 "body_html",
                 '<img src="https://tracker.example/?{{#if x}}"{{/if}}><a href="__unsubscribe_url__">x</a>',
@@ -479,6 +520,19 @@ class TestMailtrapTemplates(SimpleTestCase):
         assert whitespace.html.endswith("{{ unsubscribe_url }}>")
         assert repeated_tags.html.endswith("<a href={{ unsubscribe_url }}>x</a>")
         assert "unsubscribe_url" not in open_tags.html
+
+    def test_an_empty_map_fails_a_condition_as_in_mailtrap(self) -> None:
+        # Mailtrap's Handlebars treats an empty map as false, and Liquid's `empty` matches one.
+        converted = convert_template(
+            {"subject": "s", "body_html": "{{#if grants}}a{{/if}}{{#unless grants}}b{{/unless}}"}
+        )
+
+        assert converted.html == (
+            "{% if variables.grants != nil and variables.grants != false and variables.grants != 0 and "
+            "variables.grants != empty %}a{% endif %}"
+            "{% if variables.grants == nil or variables.grants == false or variables.grants == 0 or "
+            "variables.grants == empty %}b{% endif %}"
+        )
 
     def test_triple_braces_print_html_unescaped(self) -> None:
         converted = convert_template({"subject": "s", "body_html": "<div>{{{footer_html}}}</div>"})

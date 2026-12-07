@@ -706,6 +706,10 @@ class HandlebarsToLiquid:
         if path.startswith("forloop."):
             return path
         zero = "" if include_zero else f" and {path} != 0"
+        if self._dialect == "mailtrap":
+            # Mailtrap's Handlebars also treats an empty map as false, which `empty` matches too:
+            # https://docs.mailtrap.io/general/email-templates/handlebars.
+            return f"{path} != nil and {path} != false{zero} and {path} != empty"
         return f"{path} != nil and {path} != false{zero} and {path}.length != 0 or {path} != empty"
 
     def _falsy(self, param: object, frames: tuple[_Frame, ...], setup: list[str], *, include_zero: bool) -> str:
@@ -717,6 +721,8 @@ class HandlebarsToLiquid:
         if path.startswith("forloop."):
             return f"{path} == false"
         zero = "" if include_zero else f" or {path} == 0"
+        if self._dialect == "mailtrap":
+            return f"{path} == nil or {path} == false{zero} or {path} == empty"
         return f"{path} == nil or {path} == false{zero} or {path}.length == 0 and {path} == empty"
 
     def _free_name(self, name: str) -> bool:

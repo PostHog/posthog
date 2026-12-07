@@ -42,6 +42,12 @@ _ATTRIBUTE = re.compile(r"""[\s/]*(?P<attr>[^\s/>][^\s/=>]*)(?:\s*=\s*(?P<value>
 # Stands in for PostHog's link while the template converts. The source holds no NUL, so a template can't forge it.
 _LINK_MARK = "\x00posthog-link:{name}\x00"
 _MARKED_LINK = re.compile("\x00posthog-link:(?P<name>unsubscribe_url|manage_subscriptions_url)\x00")
+# How far around a plain-text link the trimmed-tag check looks.
+_WORD_LOOKAROUND = 200
+_TRIMMED_BEFORE = re.compile(r"-[}%]\}\s*\Z")
+_TRIMMED_AFTER = re.compile(r"\s*\{[{%]-")
+# The opening tag of a Handlebars condition or loop, as in `{{#if a}}` or `{{^items}}`.
+_BLOCK_TAG = re.compile(r"\{\{~?\s*[#^]")
 # A Liquid tag that can drop or repeat what follows it when the email renders, which `raw` can't.
 _CONTROL_TAG = re.compile(r"\{%-?\s*(?!(?:end)?raw\b)\w")
 _PREFERENCES_LINK = "{{ unsubscribe_url }}"
@@ -67,6 +73,8 @@ class ConvertedTemplate:
     text: str
     notes: tuple[str, ...] = ()
     has_content: bool = True
+    # Conditions and loops that didn't convert. Their tags print as text, so every branch would reach every recipient.
+    unconverted_blocks: tuple[str, ...] = ()
 
 
 def convert_text(source: str | None, *, is_html: bool, links_allowed: bool = True) -> ConvertedText:
@@ -132,23 +140,24 @@ class _LinkSpan:
 
 
 def _finish_links(converted: str, *, is_html: bool) -> _FinishedLinks:
-    """The converted text with each marked link that is still a whole `<a href>` turned into PostHog's link and every
-    other one removed, the names turned, and whether any was removed.
+    """The converted text with each marked link that is still whole, an `<a href>` in HTML or a word of its own in
+    plain text, turned into PostHog's link and every other one removed, the names turned, and whether any was removed.
 
     The source pass can be fooled by what conversion drops, such as a Handlebars comment that seems to close an
-    attribute, so this checks the output again. A condition or loop before the link can drop text that closes an
-    attribute when the email renders, so a link after one is removed too."""
-    kept: set[int] | None = None
+    attribute or trims the space before a word, so this checks the output again. A condition or loop before the link
+    can drop text that separates it when the email renders, so a link after one is removed too."""
+    control = _CONTROL_TAG.search(converted)
+    limit = control.start() if control else len(converted)
     if is_html:
-        control = _CONTROL_TAG.search(converted)
-        limit = control.start() if control else len(converted)
         kept = {span.start for span in _HrefLinks.find(converted, _MARKED_LINK.pattern) if span.end <= limit}
+    else:
+        kept = {link.start() for link in _MARKED_LINK.finditer(converted) if link.end() <= limit and _is_word(link)}
     swapped: list[str] = []
     removed = False
 
     def finish(match: re.Match[str]) -> str:
         nonlocal removed
-        if kept is not None and match.start() not in kept:
+        if match.start() not in kept:
             removed = True
             return ""
         swapped.append(match["name"])
@@ -156,6 +165,22 @@ def _finish_links(converted: str, *, is_html: bool) -> _FinishedLinks:
 
     text = _MARKED_LINK.sub(finish, converted)
     return _FinishedLinks(text=text, swapped=tuple(swapped), removed=removed)
+
+
+def _is_word(link: re.Match[str]) -> bool:
+    """Whether the marked link stands apart from the text around it in plain text, so no other URL can take it in."""
+    text = link.string
+    before = text[max(0, link.start() - _WORD_LOOKAROUND) : link.start()]
+    after = text[link.end() : link.end() + _WORD_LOOKAROUND]
+    # A trimmed Liquid tag next to the link removes the space beside it when the email renders. A window of nothing
+    # but spaces can't show whether one is there.
+    if (
+        _TRIMMED_BEFORE.search(before)
+        or _TRIMMED_AFTER.match(after)
+        or (before.isspace() and link.start() > len(before))
+    ):
+        return False
+    return (not before or before[-1] in " \t\r\n(<") and (not after or after[0] in " \t\r\n)>.,;:!?")
 
 
 class _HrefLinks(HTMLParser):
@@ -207,7 +232,8 @@ def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
     body_text = convert_text(text_source, is_html=False)
     parts = (subject, body_html, body_text)
     notes: list[str] = []
-    if unsupported := list(dict.fromkeys(tag for part in parts for tag in part.unsupported)):
+    unsupported = list(dict.fromkeys(tag for part in parts for tag in part.unsupported))
+    if unsupported:
         them = "it" if len(unsupported) == 1 else "them"
         notes.append(
             f"PostHog can't convert {_listed(unsupported)}, so the email shows {them} as written. Rewrite {them} in "
@@ -240,6 +266,7 @@ def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
         text=body_text.text,
         notes=tuple(notes),
         has_content=bool(html_source.strip() or text_source.strip()),
+        unconverted_blocks=tuple(tag for tag in unsupported if _BLOCK_TAG.match(tag)),
     )
 
 

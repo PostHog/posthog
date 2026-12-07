@@ -49,7 +49,7 @@ from products.messaging.backend.provider_imports.contacts import (
     save_contact_lists,
 )
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
-from products.messaging.backend.provider_imports.mailtrap_templates import convert_template
+from products.messaging.backend.provider_imports.mailtrap_templates import ConvertedTemplate, convert_template
 from products.messaging.backend.services.imported_data import (
     ImportedSuppression,
     code_email_keys,
@@ -245,6 +245,7 @@ class MailtrapImportProvider(ImportProvider):
                 ("needs_review", "New templates to review"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("no_content", "Skipped because they have no content"),
+                ("unconverted", "Skipped because a condition or loop couldn't convert"),
             ),
         ),
         ImportStepSpec(
@@ -415,6 +416,8 @@ def _fetch_suppressions(
 ) -> Iterator[ImportPage]:
     suppressions = _read_suppressions(client)
     after = str(checkpoint.get("after_address") or "") if checkpoint else ""
+    if after:
+        yield from _replayed_suppressions(context, suppressions, after)
     addresses = sorted(address for address in suppressions.by_address if address > after)
     skipped = (suppressions.invalid, suppressions.unknown) if checkpoint is None else (0, 0)
     starts = range(0, len(addresses), SUPPRESSION_BATCH_SIZE) or range(1)
@@ -430,8 +433,21 @@ def _fetch_suppressions(
         )
 
 
+def _replayed_suppressions(context: ImportContext, suppressions: _SuppressionList, after: str) -> Iterator[ImportPage]:
+    # Mailtrap's list can change between attempts, such as a new complaint for an address before the checkpoint, so a
+    # retry saves those addresses again. Saving adds only what's missing, and these pages count only what they add.
+    saved = sorted(address for address in suppressions.by_address if address <= after)
+    for start in range(0, len(saved), SUPPRESSION_BATCH_SIZE):
+        entries = [suppressions.by_address[address] for address in saved[start : start + SUPPRESSION_BATCH_SIZE]]
+        yield ImportPage(
+            processed=0,
+            save=partial(_save_suppressions, context, entries, 0, 0, replayed=True),
+            checkpoint={"after_address": after},
+        )
+
+
 def _save_suppressions(
-    context: ImportContext, entries: list[_SuppressedAddress], invalid: int, unknown: int
+    context: ImportContext, entries: list[_SuppressedAddress], invalid: int, unknown: int, *, replayed: bool = False
 ) -> SavedPage:
     unsubscribed = {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for entry in entries for email in entry.unsubscribed}
     suppressions = [
@@ -448,7 +464,7 @@ def _save_suppressions(
             "complained": result.added.get(SuppressionSource.COMPLAINT, 0),
             "manual": result.added.get(SuppressionSource.MANUAL, 0),
             "opted_out": opted_out,
-            "already_present": result.already_present + len(unsubscribed) - opted_out,
+            "already_present": 0 if replayed else result.already_present + len(unsubscribed) - opted_out,
             "invalid": invalid,
             "unknown_type": unknown,
         },
@@ -654,9 +670,9 @@ def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> 
             )
             continue
         converted = convert_template(template)
-        if not converted.has_content:
-            counts["no_content"] += 1
-            items.append(ImportItem(label=name, status="skipped", notes=("This template has no content in Mailtrap.",)))
+        if skipped := _skipped(converted):
+            counts[skipped.count] += 1
+            items.append(ImportItem(label=name, status="skipped", notes=(skipped.note,)))
             continue
         taken.add(key)
         email: dict[str, Any] = with_editor_design({"subject": converted.subject, "html": converted.html})
@@ -702,6 +718,27 @@ def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> 
                     notes=entry.notes,
                 )
     return SavedPage(imported=counts["created"] + counts["needs_review"], counts=dict(counts), items=tuple(items))
+
+
+@frozen
+class _SkippedTemplate:
+    count: str
+    note: str
+
+
+def _skipped(converted: ConvertedTemplate) -> _SkippedTemplate | None:
+    if not converted.has_content:
+        return _SkippedTemplate(count="no_content", note="This template has no content in Mailtrap.")
+    if tags := converted.unconverted_blocks:
+        shown = ", ".join(tags[:3]) + (f" and {len(tags) - 3} more" if len(tags) > 3 else "")
+        return _SkippedTemplate(
+            count="unconverted",
+            note=(
+                f"PostHog can't convert {shown}, so this template wasn't imported: every recipient would get every "
+                "branch. Rebuild it in PostHog."
+            ),
+        )
+    return None
 
 
 def _fetch_domains(client: MailtrapClient) -> Iterator[ImportPage]:
