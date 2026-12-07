@@ -36,36 +36,46 @@ BILLING_LIMIT_TODAYS_USAGE_FLAG = "billing-limit-todays-usage"
 BILLING_LIMIT_TODAYS_USAGE_KEYS = ("posthog_code_credits",)
 
 
+class BillingFlagUnavailable(Exception):
+    """A billing access flag could not be evaluated, so a denial that depends on it is not confirmed."""
+
+
+def _evaluate_billing_flag(flag: str, user: User, organization: Organization) -> Optional[bool]:
+    try:
+        return posthog_feature_flag_enabled(flag, str(user.distinct_id), organization_id=organization.id)
+    except Exception as e:
+        capture_exception(e, {"organization_id": organization.id, "flag": flag})
+        raise BillingFlagUnavailable(flag) from e
+
+
+def owner_only_billing_confirmed_off(user: User, organization: Organization) -> bool:
+    """Whether owner-only billing is confirmed off. A user without a distinct id or an unknown flag
+    value counts as on. Raises `BillingFlagUnavailable` when the flag lookup fails."""
+    if not user.distinct_id:
+        return False
+    return _evaluate_billing_flag(OWNER_ONLY_BILLING_FLAG, user, organization) is False
+
+
+def member_billing_usage_spend_read_access_on(user: User, organization: Organization) -> bool:
+    """Raises `BillingFlagUnavailable` when the flag lookup fails."""
+    if not user.distinct_id:
+        return False
+    return _evaluate_billing_flag(MEMBER_BILLING_USAGE_SPEND_READ_ACCESS_FLAG, user, organization) is True
+
+
 def _owner_only_billing_enabled(user: User, organization: Organization) -> Optional[bool]:
     if not user.distinct_id:
         return None
-
     try:
-        return posthog_feature_flag_enabled(
-            OWNER_ONLY_BILLING_FLAG,
-            str(user.distinct_id),
-            organization_id=organization.id,
-        )
-    except Exception as e:
-        capture_exception(e, {"organization_id": organization.id, "flag": OWNER_ONLY_BILLING_FLAG})
+        return _evaluate_billing_flag(OWNER_ONLY_BILLING_FLAG, user, organization)
+    except BillingFlagUnavailable:
         return None
 
 
 def _member_billing_usage_spend_read_access_enabled(user: User, organization: Organization) -> bool:
-    if not user.distinct_id:
-        return False
-
     try:
-        return (
-            posthog_feature_flag_enabled(
-                MEMBER_BILLING_USAGE_SPEND_READ_ACCESS_FLAG,
-                str(user.distinct_id),
-                organization_id=organization.id,
-            )
-            is True
-        )
-    except Exception as e:
-        capture_exception(e, {"organization_id": organization.id, "flag": MEMBER_BILLING_USAGE_SPEND_READ_ACCESS_FLAG})
+        return member_billing_usage_spend_read_access_on(user, organization)
+    except BillingFlagUnavailable:
         return False
 
 
