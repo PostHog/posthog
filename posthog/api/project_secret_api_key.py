@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from typing import cast
+from typing import Any, cast
 
 from django.db import IntegrityError, transaction
 from django.db.models import QuerySet
@@ -205,7 +205,7 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
     def get_ai_credential(self, obj: ProjectSecretAPIKey) -> str | None:
         return ai_credential_value(obj.secure_value) if obj.secure_value else None
 
-    def validate_scopes(self, scopes):
+    def validate_scopes(self, scopes: list[str]) -> list[str]:
         allowed = set(PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION)
         # Staff grant llm_gateway:read; a key that already holds it stays saveable by any admin.
         holds_gateway_scope = self.instance is not None and "llm_gateway:read" in (self.instance.scopes or [])
@@ -356,7 +356,7 @@ class ProjectSecretAPIKeyViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         description="Roll a project secret API key", request=None, responses={200: ProjectSecretAPIKeySerializer}
     )
     @action(methods=["POST"], detail=True, url_path="roll")
-    def roll(self, request, *args, **kwargs):
+    def roll(self, request: Request, *args: Any, **kwargs: Any) -> response.Response:
         instance = self.get_object()
         # Rolling hands back a usable secret, so it needs what granting the scopes needs.
         _refuse_impersonated_key_issue(request)

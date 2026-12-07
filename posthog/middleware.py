@@ -2149,7 +2149,6 @@ class ImpersonationReadOnlyMiddleware:
             return False
 
 
-# Same shape as the suffix rest_framework.urlpatterns.format_suffix_patterns accepts.
 _FORMAT_SUFFIX = re.compile(r"\.[a-z0-9]+/?$")
 
 IMPERSONATION_BLOCKED_PATHS: list[str] = [
@@ -2193,9 +2192,7 @@ class ImpersonationBlockedPathsMiddleware:
         )
 
     def _is_path_blocked(self, path: str) -> bool:
-        # DefaultRouterPlusPlus accepts an optional trailing slash and a DRF format suffix, so
-        # /api/personal_api_keys, /api/personal_api_keys.json and /api/personal_api_keys/ all
-        # reach the same viewset. Normalize before matching so no variant can bypass the block list.
+        # The router also routes paths with no trailing slash or with a format suffix (.json) to the same viewset.
         normalized_path = _FORMAT_SUFFIX.sub("", path)
         normalized_path = normalized_path if normalized_path.endswith("/") else f"{normalized_path}/"
         return any(normalized_path.startswith(blocked_path) for blocked_path in IMPERSONATION_BLOCKED_PATHS)
