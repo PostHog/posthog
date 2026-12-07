@@ -24,7 +24,7 @@ describe('LOGGED_OUT_SCENES', () => {
     it('reads the loader of every scene that is not preloaded', () => {
         const scenesWithLoaders = sceneModules(path.resolve(__dirname, '..'))
         // The build reads `[Scene.Name]` keys by enum member name, and appScenes holds the enum values
-        const readScenes = new Set(
+        const readScenes = new Set<string>(
             [...scenesWithLoaders.keys()].map((name) => Scene[name as keyof typeof Scene] ?? name)
         )
         const lazyScenes = Object.keys(appScenes).filter((scene) => !(scene in preloadedScenes))
