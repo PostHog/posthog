@@ -21,6 +21,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce
 from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.salesforce import (
     SalesforceEndpointPaginator,
     SalesforceResumeConfig,
+    _discovered_resource,
     get_resource,
     salesforce_source,
 )
@@ -392,3 +393,12 @@ class TestDiscoveredSalesforceSync:
                     where.append(f"{incremental_field} >= {date_value}")
                 condition = f" WHERE {' AND '.join(where)}" if where else ""
                 assert query == f"SELECT FIELDS(ALL) FROM {object_name}{condition} ORDER BY Id ASC LIMIT 200"
+
+
+def test_discovered_incremental_query_treats_a_naive_watermark_as_utc() -> None:
+    resource = _discovered_resource("FieldNote__c", "LastModifiedDate", "v61.0")
+    query_param: Any = resource["endpoint"]["params"]["q"]  # type: ignore[index]
+    convert = query_param["convert"]
+
+    assert convert(datetime(2024, 1, 1)) == convert(datetime(2024, 1, 1, tzinfo=UTC))
+    assert "LastModifiedDate >= 2024-01-01T00:00:00+00:00 " in convert(datetime(2024, 1, 1))

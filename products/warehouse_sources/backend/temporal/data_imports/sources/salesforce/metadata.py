@@ -2,6 +2,8 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from requests import HTTPError
+
 from posthog.dataclasses import frozen
 
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http import (
@@ -11,6 +13,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.htt
 from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.auth import SalesforceAuth
 
 OBJECT_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+# Only DNS label characters: `urlsplit` keeps characters such as a backslash in the host that the HTTP client
+# treats as the end of the authority, so a suffix check alone could send credentials elsewhere.
+SALESFORCE_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+salesforce\.com", re.ASCII)
 UPDATE_FIELDS = ("SystemModstamp", "LastModifiedDate")
 UNSUPPORTED_OBJECT = "This Salesforce object does not support this sync. Check its query permissions and sync settings."
 INVALID_ORIGIN = "The Salesforce connection has an invalid instance address. Reconnect the source."
@@ -31,7 +36,7 @@ def salesforce_origin(value: object) -> str:
     if (
         parsed.scheme != "https"
         or not host
-        or not host.endswith(".salesforce.com")
+        or not SALESFORCE_HOST.fullmatch(host)
         or parsed.netloc.lower() != host
         or parsed.path not in ("", "/")
         or parsed.query
@@ -85,7 +90,14 @@ class SalesforceMetadata:
     def describe_object(self, name: str) -> SalesforceObject:
         if not OBJECT_NAME.fullmatch(name):
             raise UnsupportedSalesforceObject(UNSUPPORTED_OBJECT)
-        payload = self._get(f"{self.sobjects_url}/{name}/describe")
+        try:
+            payload = self._get(f"{self.sobjects_url}/{name}/describe")
+        except HTTPError as e:
+            # A deleted or no-longer-readable object answers 404. Skip just that object instead of
+            # failing every object in the batch.
+            if e.response is not None and e.response.status_code == 404:
+                raise UnsupportedSalesforceObject(UNSUPPORTED_OBJECT) from e
+            raise
         fields = payload.get("fields")
         if not isinstance(fields, list) or payload.get("name") != name or payload.get("queryable") is not True:
             raise UnsupportedSalesforceObject(UNSUPPORTED_OBJECT)

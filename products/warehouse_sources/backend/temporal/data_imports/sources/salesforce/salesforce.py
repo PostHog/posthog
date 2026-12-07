@@ -1,6 +1,6 @@
 import re
 import dataclasses
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Optional
 
 from requests import Request, Response
@@ -455,11 +455,10 @@ def _build_query(
 
 def _discovered_resource(name: str, incremental_field: str | None, api_version: str) -> EndpointResource:
     def incremental_query(value: str | datetime) -> str:
-        return _build_query(
-            name,
-            incremental_field=incremental_field,
-            date_filter=value.isoformat() if isinstance(value, datetime) else value,
-        )
+        if isinstance(value, datetime):
+            # A naive watermark (e.g. coerced from a date-only value) has no offset, which SOQL rejects.
+            value = (value if value.tzinfo else value.replace(tzinfo=UTC)).isoformat()
+        return _build_query(name, incremental_field=incremental_field, date_filter=value)
 
     return {
         "name": name,

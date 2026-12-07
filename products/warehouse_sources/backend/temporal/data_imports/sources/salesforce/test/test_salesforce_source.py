@@ -146,6 +146,30 @@ def test_targeted_describe_reports_only_usable_cursors(
     assert [field["field"] for field in schema.incremental_fields] == (["LastModifiedDate"] if filterable else [])
 
 
+def test_targeted_describe_skips_an_object_that_no_longer_exists(salesforce_connection: SalesforceSource) -> None:
+    missing = "Retired__c"
+    description = ScriptedResponse(
+        json={
+            "name": _CUSTOM_OBJECT,
+            "queryable": True,
+            "fields": [{"name": "Id", "type": "id", "filterable": True, "sortable": True}],
+        }
+    )
+    with scripted_network(
+        route(
+            {
+                f"{_SOBJECTS_PATH}/{missing}/describe": [ScriptedResponse(status=404, json=[])],
+                f"{_SOBJECTS_PATH}/{_CUSTOM_OBJECT}/describe": [description],
+            }
+        )
+    ):
+        schemas = salesforce_connection.get_schemas(
+            _CONFIG, _TEAM_ID, names=[missing, _CUSTOM_OBJECT], api_version="v61.0"
+        )
+
+    assert [schema.name for schema in schemas] == [_CUSTOM_OBJECT]
+
+
 @pytest.mark.parametrize(
     ("response", "error"),
     [(ScriptedResponse(json={}), ValueError), (ScriptedResponse(status=403, json=[]), HTTPError)],
@@ -175,6 +199,7 @@ def test_schema_lookup_does_not_require_discovery_for_legacy_or_empty_selection(
     [
         ("pardot", _INSTANCE_URL, "Select a Salesforce connection"),
         ("salesforce", "https://example.com", "invalid instance address"),
+        ("salesforce", "https://attacker.example\\.salesforce.com", "invalid instance address"),
     ],
 )
 def test_discovery_rejects_an_invalid_connection_before_sending_credentials(
