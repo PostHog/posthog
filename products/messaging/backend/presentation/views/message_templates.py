@@ -1093,6 +1093,13 @@ class TransactionalEmailRejected(exceptions.ValidationError):
         super().__init__(detail={error.attr: [str(error)]} if error.attr else str(error), code=error.code)
 
 
+def member_check_at_send(request: Request) -> bool:
+    """Whether the test sender checks a recipient's membership only when it sends. A person signed in to the app sees
+    the organization's members, so a refusal can say why. Other callers, such as an API key that can only send, get
+    the same answer for members and non-members."""
+    return not isinstance(request.successful_authenticator, SessionAuthentication)
+
+
 def transactional_email_rejected(error: TransactionalEmailError) -> exceptions.APIException:
     if error.explanation is None:
         return TransactionalEmailRejected(error)
@@ -1415,6 +1422,7 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
                 message_data=data["message_data"],
                 idempotency_key=idempotency_key,
                 scheduled_at=data.get("scheduled_at"),
+                member_check_at_send=member_check_at_send(request),
             ),
             usage_properties={"template_id": str(template.id)},
         )
@@ -1953,6 +1961,7 @@ class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, 
                 distinct_id=_distinct_id(data),
                 idempotency_key=idempotency_key,
                 scheduled_at=data.get("scheduled_at"),
+                member_check_at_send=member_check_at_send(request),
             ),
             usage_properties=code_email_usage_properties(email),
             unavailable=unconfirmed_email_send,

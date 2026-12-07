@@ -510,6 +510,7 @@ export type CyclotronJobInvocationHogFunctionContext = {
     actionStepCount?: number
     customerTaskIdempotencyVersion?: 1
     send?: QueuedSend
+    testSenderMembersOnly?: true
     scheduledAt?: string
     // Copied from the workflow state, like `send`, so the email step can measure the send's wait from its acceptance.
     acceptedAt?: string
@@ -689,6 +690,9 @@ export type HogFlowInvocationContext = {
     variables?: Record<string, any>
     send?: QueuedSend
     senderKind?: 'email_sandbox'
+    // Set when the send was accepted on the PostHog test sender. Its step can move to a verified sender before the run
+    // reaches it, and the recipient must still be a member of the organization then.
+    testSenderMembersOnly?: true
     scheduledAt?: string
     statusAt?: string
     // Sticky counter incremented by the rerun paginator on rehydration. Lets

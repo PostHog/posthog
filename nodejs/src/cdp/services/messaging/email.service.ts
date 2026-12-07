@@ -85,6 +85,7 @@ import {
     RecipientTokensService,
     preferencesTokenSourceForInvocation,
 } from './recipient-tokens.service'
+import type { TestSenderMembership, TestSenderMembershipCheck } from './sandbox/sandbox-code-send'
 import {
     MessageHeader,
     SesEmail,
@@ -296,6 +297,15 @@ function sentStatusReason(
         return 'untracked'
     }
     return isClickTrackingEnabled(invocation) ? undefined : 'clicks_untracked'
+}
+
+// The most addresses SES delivers one email to.
+const MAX_SES_DESTINATIONS = 50
+const MAX_COPY_LIST_LENGTH = MAX_SES_DESTINATIONS * 320
+
+// Null for an address with quotes or spaces, which can name a different mailbox than the one checked.
+function plainAddressOf(address: string | undefined): string | null {
+    return address && /^[^\s@"<>,;]+@[^\s@"<>,;]+$/.test(address) ? address : null
 }
 
 const isRealWorkflowSend = (invocation: CyclotronJobInvocationHogFunction, isTest: boolean): boolean =>
@@ -669,7 +679,12 @@ type EmailSendSkip = {
     kind: 'skip'
     logLevel: 'info' | 'warn' | 'error'
     reason: string
-    metricName: 'email_suspended' | 'email_paused' | 'email_missing_recipient' | 'email_suppressed'
+    metricName:
+        | 'email_suspended'
+        | 'email_paused'
+        | 'email_missing_recipient'
+        | 'email_suppressed'
+        | 'email_sandbox_blocked'
     statusReason: EmailSkipReason
     marksRunSkipped: boolean
     blockedSendReport: 'missing_recipient' | null
@@ -789,7 +804,8 @@ export class EmailService {
         private messageAssetsService?: MessageAssetsService,
         private workflowEmailRateLimiter: RateLimiterService | null = null,
         private teamEmailRateLimiter: RateLimiterService | null = null,
-        private attachmentStore: AttachmentStore | null = null
+        private attachmentStore: AttachmentStore | null = null,
+        private testSenderMembership: TestSenderMembershipCheck | null = null
     ) {
         this.sesTransport = this.sesConfig.sesRegion
             ? new SesTransport({
@@ -985,6 +1001,31 @@ export class EmailService {
         await this.captureSendEvent(result, invocation, params, isTest, outcome, addLog)
 
         return result
+    }
+
+    // A send accepted on the PostHog test sender only reaches members, even after its step moved to a verified sender.
+    // It parses Cc and Bcc the way delivery does, so a display name or a second mailbox can't hide a recipient.
+    private async testSenderMembershipOf(
+        teamId: number,
+        params: CyclotronInvocationQueueParametersEmailType
+    ): Promise<TestSenderMembership> {
+        // The address parser is slow on a long malformed list, so a list too long for 50 addresses isn't parsed.
+        if ((params.cc?.length ?? 0) + (params.bcc?.length ?? 0) > MAX_COPY_LIST_LENGTH) {
+            return 'not_member'
+        }
+        const recipients = [
+            params.to.email,
+            ...[...parseMailboxList(params.cc), ...parseMailboxList(params.bcc)].map(({ email }) => email),
+        ].map(plainAddressOf)
+        if (
+            !this.testSenderMembership ||
+            !recipients.length ||
+            recipients.length > MAX_SES_DESTINATIONS ||
+            recipients.some((recipient) => recipient === null)
+        ) {
+            return 'not_member'
+        }
+        return this.testSenderMembership(teamId, [...new Set(recipients as string[])])
     }
 
     // User-configured per-workflow pacing. Claimed last, after every skip gate, so a
@@ -1377,6 +1418,29 @@ export class EmailService {
                     // one that delivered nothing. Mirrors the pre-send opt-out and bounce skip paths.
                     marksRunSkipped: true,
                     blockedSendReport: null,
+                }
+            }
+
+            if (invocation.state.testSenderMembersOnly) {
+                const membership = await this.testSenderMembershipOf(invocation.teamId, params)
+                if (membership === 'unavailable') {
+                    return {
+                        kind: 'error',
+                        error: new Error(
+                            'Could not check that every recipient is a member of the organization, so the email was not sent'
+                        ),
+                    }
+                }
+                if (membership === 'not_member') {
+                    return {
+                        kind: 'skip',
+                        logLevel: 'info',
+                        reason: 'Skipping send: the PostHog test sender accepted this email, and a recipient is not a member of the organization.',
+                        metricName: 'email_sandbox_blocked',
+                        statusReason: 'sandbox_recipient_not_member',
+                        marksRunSkipped: true,
+                        blockedSendReport: null,
+                    }
                 }
             }
 

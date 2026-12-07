@@ -40,6 +40,7 @@ from products.messaging.backend.presentation.views.message_templates import (
     TransactionalEmailSendThrottle,
     code_email,
     code_email_usage_properties,
+    member_check_at_send,
     require_email_batch_sends,
     transactional_email_rejected,
 )
@@ -119,12 +120,20 @@ class KeyScopedMessagingSendViewSet(MessagingSendViewSet):
                     raise Throttled(wait=(throttle.wait() or 0) + 1)
             if email is not None:
                 self._require_code_email_access(email.key)
-                sent = send_code_email_batch(self.team, email, recipients)
+                sent = send_code_email_batch(
+                    self.team, email, recipients, member_check_at_send=member_check_at_send(request)
+                )
                 usage_properties = code_email_usage_properties(email)
             else:
                 with transactional_email_stage("template_lookup"):
                     template = self.get_object()
-                sent = send_email_batch(self.team, template, recipients, message_data=data["message_data"])
+                sent = send_email_batch(
+                    self.team,
+                    template,
+                    recipients,
+                    message_data=data["message_data"],
+                    member_check_at_send=member_check_at_send(request),
+                )
                 usage_properties = {"template_id": str(template.id)}
         except TransactionalEmailError as e:
             raise transactional_email_rejected(e) from None

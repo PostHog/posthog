@@ -166,6 +166,14 @@ const OWN_MESSAGE_REFUSALS: ReadonlySet<RefusedSendReason> = new Set([
 const refusedMessageId = (reason: RefusedSendReason, runId: string): string =>
     OWN_MESSAGE_REFUSALS.has(reason) ? new UUIDT().toString() : runId
 
+const membersCheckedAtSend = (sender: CodeSendSender): boolean =>
+    sender.kind === 'email_sandbox' && !!sender.membersCheckedAtSend
+
+const withoutDeferred = (
+    refusal: SandboxCodeSendRefusal | null,
+    deferMemberCheck: boolean
+): SandboxCodeSendRefusal | null => (deferMemberCheck && refusal === 'sandbox_recipient_not_member' ? null : refusal)
+
 const warnRefusedSendsDropped = (teamId: number, droppedReasons: RefusedSendReason[]): void => {
     if (droppedReasons.length) {
         logger.warn('⚠️', 'dropped the rows of refused sends while too many are in flight', {
@@ -395,7 +403,7 @@ export class TransactionalSends {
         const recipients = transactionalEmailRecipients(request)
         const refusal = tooFarAhead
             ? 'invalid_scheduled_at'
-            : await this.refusalWithinBudget(team.id, hogFlow, recipients, senderKind)
+            : await this.refusalWithinBudget(team.id, hogFlow, recipients, senderKind, membersCheckedAtSend(sender))
         if (refusal) {
             const reason = LOGGED_REFUSALS[refusal]
             if (reason) {
@@ -468,7 +476,7 @@ export class TransactionalSends {
         const checks = await this.withinRefusalBudget(
             team.id,
             hogFlow,
-            () => this.batchChecks(team.id, hogFlow, senderKind, requests, lookups),
+            () => this.batchChecks(team.id, hogFlow, senderKind, membersCheckedAtSend(sender), requests, lookups),
             (quotaLimited): BatchChecks => checksOf(lookups, quotaLimited, requests.length)
         )
         if (checks.refusal) {
@@ -616,6 +624,7 @@ export class TransactionalSends {
         teamId: number,
         hogFlow: HogFlow,
         senderKind: SenderKind | undefined,
+        deferMemberCheck: boolean,
         requests: KeyedTransactionalEmailRequest[],
         lookups: BatchLookups
     ): Promise<BatchChecks> {
@@ -633,7 +642,7 @@ export class TransactionalSends {
                       requests.map(({ to }) => to)
                   )
                 : Promise.resolve(requests.map(() => null))
-        ).then((refusals) => (lookups.sandbox = refusals))
+        ).then((refusals) => (lookups.sandbox = refusals.map((refusal) => withoutDeferred(refusal, deferMemberCheck))))
         const suspension = this.deps.teamWorkflowsConfig
             .getEmailSendingSuspension(teamId)
             .then((suspended) => (lookups.suspended = !!suspended))
@@ -710,9 +719,13 @@ export class TransactionalSends {
         if (send) {
             const { attachments: _references, ...queuedSend } = send
             invocation.state.send = queuedSend
+            // Only a code send routes by this. A template run routes by its step's type, which can change before it runs.
+            if (senderKind) {
+                invocation.state.senderKind = senderKind
+            }
         }
-        if (senderKind) {
-            invocation.state.senderKind = senderKind
+        if (senderKind === 'email_sandbox') {
+            invocation.state.testSenderMembersOnly = true
         }
         // The run skips the trigger pipeline that counts runs for event-triggered workflows, so the email
         // worker counts it instead.
@@ -730,12 +743,13 @@ export class TransactionalSends {
         teamId: number,
         hogFlow: HogFlow,
         recipients: string[],
-        senderKind: SenderKind | undefined
+        senderKind: SenderKind | undefined,
+        deferMemberCheck: boolean
     ): Promise<TransactionalSendRefusal | null> {
         return this.withinRefusalBudget(
             teamId,
             hogFlow,
-            () => this.refusal(teamId, hogFlow, recipients, senderKind),
+            () => this.refusal(teamId, hogFlow, recipients, senderKind, deferMemberCheck),
             (quotaLimited) => (quotaLimited ? 'quota_limited' : null)
         )
     }
@@ -778,13 +792,15 @@ export class TransactionalSends {
         teamId: number,
         hogFlow: HogFlow,
         recipients: string[],
-        senderKind: SenderKind | undefined
+        senderKind: SenderKind | undefined,
+        deferMemberCheck: boolean
     ): Promise<TransactionalSendRefusal | null> {
         if (hogFlow.status !== 'active') {
             return 'not_sendable'
         }
         if (senderKind === 'email_sandbox') {
-            const [sandboxRefusal] = await this.deps.refuseSandboxSends(teamId, [recipients[0]])
+            const [refused] = await this.deps.refuseSandboxSends(teamId, [recipients[0]])
+            const sandboxRefusal = withoutDeferred(refused, deferMemberCheck)
             if (sandboxRefusal) {
                 return sandboxRefusal
             }

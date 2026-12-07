@@ -68,6 +68,7 @@ export type EmailSkipReason =
     | 'missing_recipient'
     | 'recipient_opted_out'
     | 'frequency_capped'
+    | 'sandbox_recipient_not_member'
 
 export type RefusedSendReason = EmailSkipReason | 'transactional_email_paused' | 'sandbox_recipient_not_member'
 

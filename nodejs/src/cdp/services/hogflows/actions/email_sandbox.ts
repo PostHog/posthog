@@ -59,7 +59,7 @@ export class SandboxEmailActionHandler implements ActionHandler {
             return onSandboxQueue ? this.handBack(result, stored) : this.finish(options, toStepResult(stored))
         }
         if (!this.config.enabled) {
-            this.recordCodeSendStatus(options, SENDING_DISABLED)
+            this.recordTransactionalStatus(options, SENDING_DISABLED)
             return onSandboxQueue
                 ? this.handBack(result, SENDING_DISABLED)
                 : this.finish(options, toStepResult(SENDING_DISABLED))
@@ -100,14 +100,14 @@ export class SandboxEmailActionHandler implements ActionHandler {
 
     private async sendOnSandboxQueue(options: ActionHandlerOptions<SandboxSenderAction>): Promise<ActionHandlerResult> {
         if (!this.sendStep) {
-            this.recordCodeSendStatus(options, WORKER_UNAVAILABLE)
+            this.recordTransactionalStatus(options, WORKER_UNAVAILABLE)
             return this.handBack(options.result, WORKER_UNAVAILABLE)
         }
         const decision = await this.sendStep.send(options)
         if ('retryAt' in decision) {
             return { scheduledAt: decision.retryAt }
         }
-        this.recordCodeSendStatus(options, decision)
+        this.recordTransactionalStatus(options, decision)
         if (decision.outcome === 'accepted') {
             options.result.invocation.state.flowVersion = options.invocation.hogFlow.version
         }
@@ -142,11 +142,16 @@ export class SandboxEmailActionHandler implements ActionHandler {
         return { result: stepResult, nextAction: findContinueAction(options.invocation) }
     }
 
-    private recordCodeSendStatus(
-        { invocation, action, hogExecutorOptions }: ActionHandlerOptions<SandboxSenderAction>,
+    private recordTransactionalStatus(
+        { invocation, hogExecutorOptions }: ActionHandlerOptions<SandboxSenderAction>,
         { outcome, reason }: SandboxEmailOutcome
     ): void {
-        if (hogExecutorOptions?.isTest || action.type !== 'function_email' || !isTransactionalEmailRun(invocation)) {
+        // A captured event can carry the transactional event name, but only the transactional API starts an API-triggered run.
+        if (
+            hogExecutorOptions?.isTest ||
+            !isTransactionalEmailRun(invocation) ||
+            invocation.hogFlow.trigger?.type !== 'api'
+        ) {
             return
         }
         this.emailStatus?.queue({
@@ -154,7 +159,7 @@ export class SandboxEmailActionHandler implements ActionHandler {
             messageId: invocation.id,
             status: outcome === 'accepted' ? 'sent' : 'failed',
             // The PostHog test sender adds no open or click tracking, so every email it sends is untracked.
-            reason: outcome === 'accepted' ? 'untracked' : reason,
+            reason: outcome === 'accepted' ? 'untracked' : statusReasonOf(reason),
             messageCreatedAt: messageCreatedAtOf(invocation.state.event),
         })
     }
@@ -174,6 +179,11 @@ const FAILURE_MESSAGES: Record<string, string> = {
 
 function failureMessage(reason: string | undefined): string {
     return (reason && FAILURE_MESSAGES[reason]) ?? `The PostHog test sender didn't send the email: ${reason}`
+}
+
+// The send API refuses a non-member under this reason, and the email log explains it, so the worker uses it too.
+function statusReasonOf(reason: string | undefined): string | undefined {
+    return reason === 'not_member' || reason === 'ambiguous_member' ? 'sandbox_recipient_not_member' : reason
 }
 
 function toStepResult({ outcome, reason, messageId }: SandboxEmailOutcome): SandboxEmailStepResult {

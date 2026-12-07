@@ -111,9 +111,12 @@ import { EmailTrackingService } from './services/messaging/email-tracking.servic
 import { EmailValidationService } from './services/messaging/email-validation.service'
 import { RecipientTokensService } from './services/messaging/recipient-tokens.service'
 import {
+    MEMBER_CHECK_HEADER,
     SANDBOX_CODE_SEND_REFUSAL_STATUS,
     refuseSandboxCodeSends,
     senderOfCodeSend,
+    senderOfTemplateSend,
+    withMemberCheckAtSend,
 } from './services/messaging/sandbox/sandbox-code-send'
 import { SandboxFeedbackService } from './services/messaging/sandbox/sandbox-feedback.service'
 import {
@@ -1595,7 +1598,10 @@ export class CdpApi {
                 if (hogFlow.trigger?.type !== 'api') {
                     return reply('not_sendable', 400, { error: 'not_sendable' })
                 }
-                const sender = send ? senderOfCodeSend(team.id, send, await senderLookup) : undefined
+                const sender = withMemberCheckAtSend(
+                    send ? senderOfCodeSend(team.id, send, await senderLookup) : senderOfTemplateSend(hogFlow),
+                    req.header(MEMBER_CHECK_HEADER)
+                )
                 const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow) : null
 
                 return answer(
@@ -1697,9 +1703,10 @@ export class CdpApi {
                         ? keyed.push(request.data) - 1
                         : invalidSlotReplyOf(request.error, { team_id: teamId, hog_flow_id: hogFlow.id })
                 })
-                const sender = batch.send
-                    ? senderOfCodeSend(team.id, batch.send, integration)
-                    : { kind: 'own' as const }
+                const sender = withMemberCheckAtSend(
+                    batch.send ? senderOfCodeSend(team.id, batch.send, integration) : senderOfTemplateSend(hogFlow),
+                    req.header(MEMBER_CHECK_HEADER)
+                )
                 const accepted = await this.transactionalSendsForRequest().acceptBatch(
                     team,
                     hogFlow,

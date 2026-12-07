@@ -178,6 +178,7 @@ export class HogFlowFunctionsService {
             state: {
                 ...functionState,
                 ...(invocation.state.send && { send: invocation.state.send }),
+                ...(invocation.state.testSenderMembersOnly && { testSenderMembersOnly: true }),
                 ...(invocation.state.scheduledAt && { scheduledAt: invocation.state.scheduledAt }),
                 ...(invocation.state.acceptedAt && { acceptedAt: invocation.state.acceptedAt }),
             },

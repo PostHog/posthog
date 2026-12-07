@@ -413,6 +413,26 @@ class TestTransactionalEmail(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("signed_in_template", "session", "template", None),
+            ("signed_in_code_send", "session", "code_send", None),
+            ("api_key_template", "api_key", "template", "at-send"),
+            ("api_key_code_send", "api_key", "code_send", "at-send"),
+        ]
+    )
+    def test_only_a_signed_in_person_learns_that_a_recipient_is_not_a_member(
+        self, mock_post, _flag, _capture, _name, caller, route, expected_member_check
+    ):
+        self._cdp_accepts(mock_post)
+        client = self.client if caller == "session" else self._psak_client(["transactional_email:write"])
+        url, body = (self.send_email_url, self._code_send()) if route == "code_send" else (self.url, self.body)
+
+        response = client.post(url, body, format="json")
+
+        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
+        assert mock_post.call_args.kwargs["headers"].get("x-posthog-member-check") == expected_member_check
+
+    @parameterized.expand(
+        [
             ("send_scope", "template", ["transactional_email:write"], "transactional_email"),
             ("workflow_scope", "template", ["hog_flow:write"], "hog_flow"),
             (

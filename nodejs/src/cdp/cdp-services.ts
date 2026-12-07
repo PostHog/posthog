@@ -56,6 +56,7 @@ import { MessageAssetsService } from './services/messaging/message-assets.servic
 import { PushNotificationService } from './services/messaging/push-notification.service'
 import { RecipientPreferencesService } from './services/messaging/recipient-preferences.service'
 import { RecipientTokensService } from './services/messaging/recipient-tokens.service'
+import { testSenderMembershipCheck } from './services/messaging/sandbox/sandbox-code-send'
 import { SandboxEmailRuntime } from './services/messaging/sandbox/sandbox-email-runtime'
 import { SandboxEmailSendStep } from './services/messaging/sandbox/sandbox-email-step'
 import { SandboxEmailTester } from './services/messaging/sandbox/sandbox-email-tester'
@@ -195,6 +196,7 @@ export type CdpCoreServicesConfig = Pick<
         | 'CDP_WATCHER_OBSERVE_RESULTS_BUFFER_MAX_RESULTS'
         | 'CDP_HOGFLOW_AWAITED_STEPS_ENABLED'
         | 'WORKFLOWS_SANDBOX_SENDER_ENABLED'
+        | 'SES_SANDBOX_TENANT_NAME'
         | 'WORKFLOWS_SANDBOX_EMAIL_TEST_URL'
         | 'WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET'
         | 'CDP_INTERNAL_LOGS_SOURCES'
@@ -606,7 +608,8 @@ export function createCdpCoreServices(
         messageAssetsService,
         workflowEmailRateLimiter,
         teamEmailRateLimiter,
-        attachmentStore
+        attachmentStore,
+        testSenderMembershipCheck(deps.postgres, config.SES_SANDBOX_TENANT_NAME)
     )
     const recipientTokensService = new RecipientTokensService(config.ENCRYPTION_SALT_KEYS, config.SITE_URL)
     const hogInputsService = new HogInputsService(deps.integrationManager, recipientTokensService, deps.encryptedFields)

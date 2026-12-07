@@ -442,21 +442,30 @@ def _mint_transactional_email_jwt(team_id: int, **route_claims: str) -> str:
     return WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE.mint({"team_id": team_id, **route_claims})
 
 
+def _member_check_headers(member_check_at_send: bool) -> dict[str, str]:
+    # The CDP service then accepts a test sender send without saying whether its recipient is a member, and the worker
+    # drops a non-member's email instead. Sent for callers that can't read the organization's members.
+    return {"x-posthog-member-check": "at-send"} if member_check_at_send else {}
+
+
 def send_transactional_email(
-    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 10
+    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 10, member_check_at_send: bool = False
 ) -> requests.Response:
     """Run a transactional email's workflow once. `payload` carries the recipient, the recipient's distinct_id and
     the template variables. 202 means queued, 429 means the team is over its email quota."""
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/transactional_email",
         json=payload,
-        headers={"Authorization": f"Bearer {_mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id)}"},
+        headers={
+            "Authorization": f"Bearer {_mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id)}",
+            **_member_check_headers(member_check_at_send),
+        },
         timeout=timeout,
     )
 
 
 def send_accepted_transactional_email(
-    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 10
+    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 10, member_check_at_send: bool = False
 ) -> requests.Response:
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/transactional_email/send",
@@ -464,38 +473,47 @@ def send_accepted_transactional_email(
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {_mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id, kind='code_send')}",
+            **_member_check_headers(member_check_at_send),
         },
         timeout=timeout,
     )
 
 
 def send_transactional_email_batch(
-    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 30
+    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 30, member_check_at_send: bool = False
 ) -> requests.Response:
     return _post_transactional_email_batch(
         f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/transactional_email/batch",
         _mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id, kind="template_batch"),
         payload,
         timeout,
+        member_check_at_send,
     )
 
 
 def send_accepted_transactional_email_batch(
-    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 30
+    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 30, member_check_at_send: bool = False
 ) -> requests.Response:
     return _post_transactional_email_batch(
         f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/transactional_email/send/batch",
         _mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id, kind="code_send_batch"),
         payload,
         timeout,
+        member_check_at_send,
     )
 
 
-def _post_transactional_email_batch(path: str, token: str, payload: dict, timeout: float) -> requests.Response:
+def _post_transactional_email_batch(
+    path: str, token: str, payload: dict, timeout: float, member_check_at_send: bool
+) -> requests.Response:
     return internal_requests.post(
         CDP_API_URL + path,
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+            **_member_check_headers(member_check_at_send),
+        },
         timeout=timeout,
     )
 
