@@ -52,6 +52,12 @@ _LABELS = {"service": "checkout", "environment": "staging-prod-eu", "bytes": "57
             0.0,
             "checkout/checkout|%!s(BADINDEX)",
         ),
+        (
+            "printf_ignores_zero_padding_when_an_integer_has_a_precision",
+            '{{ printf "%08.3d|%+08.3d|%08.3f" 5 5 5.0 }}',
+            0.0,
+            "     005|    +005|0005.000",
+        ),
         ("printf_reads_past_an_unknown_verb", '{{ printf "5%) of %s" "x" }}', 0.0, "5%!)(string=x) of %!s(MISSING)"),
         (
             "re_replace_all",
@@ -65,6 +71,13 @@ _LABELS = {"service": "checkout", "environment": "staging-prod-eu", "bytes": "57
             0.0,
             "b_a d_c",
         ),
+        (
+            "re_replace_all_reads_a_leading_zero_or_letter_as_a_name",
+            '{{ reReplaceAll "(a)" "[$01][$1é][$1]" "a" }}',
+            0.0,
+            "[][][a]",
+        ),
+        ("re_replace_all_refuses_a_group_name_go_refuses", '{{ reReplaceAll "(?P<é>a)" "x" "a" }}', 0.0, None),
         ("re_replace_all_skips_an_empty_match_after_a_match", '{{ reReplaceAll "x*" "-" "abxd" }}', 0.0, "-a-b-d-"),
         (
             "if_else_if_else",
@@ -173,6 +186,13 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
             "pattern_with_groups_outside_its_program",
             '{{ reReplaceAll (printf "' + "%[1]s" * 600 + '" "(){0}") "" (printf "%1000s" "") }}',
         ),
+        ("pattern_too_long_to_compile", '{{ match (printf "' + "%[1]s" * 400 + '" "\\\\pL{0}") "a" }}'),
+        (
+            "many_distinct_patterns",
+            "".join(
+                '{{ match (printf "' + str(i).zfill(2) + "%[1]s" * 170 + '" "\\\\pL{0}") "a" }}' for i in range(40)
+            ),
+        ),
         ("pattern_with_a_large_program", '{{ match "' + "(.*)" * 60 + '" "a" }}'),
         (
             "print_that_repeats_a_long_argument",
@@ -212,6 +232,9 @@ def test_a_render_is_bounded(_name: str, template: str) -> None:
 
 
 def test_a_check_with_no_value_prints_nothing_where_the_value_goes() -> None:
-    template = parse('[{{ $value | humanize }}|{{ printf "%.0f" .Value }}|{{ if $value }}y{{ else }}n{{ end }}]')
+    template = parse(
+        '[{{ $value | humanize }}|{{ printf "%.0f" .Value }}|{{ if $value }}y{{ else }}n{{ end }}'
+        "|CPU {{ if gt $value 80.0 }}very {{ end }}high|{{ eq $value 1.0 }} {{ ne $value 1.0 }}]"
+    )
 
-    assert render(template.nodes, data=LabelsData(labels={}, value=None)) == "[||n]"
+    assert render(template.nodes, data=LabelsData(labels={}, value=None)) == "[||n|CPU high|false true]"

@@ -31,6 +31,10 @@ _MAX_RENDER_CHARS: Final = 64 * 1024
 _MAX_SCAN_STEPS: Final = 16 * 1024 * 1024
 _MAX_PATTERN_PROGRAM: Final = 256
 _MAX_PATTERN_GROUPS: Final = 64
+_MAX_PATTERN_CHARS: Final = 1024
+# Compiling costs RE2 microseconds per pattern character, such as for each Unicode class it expands, so a
+# character of pattern is charged as many steps.
+_COMPILE_STEPS_PER_CHAR: Final = 16
 _MAX_STEPS: Final = 256 * 1024
 # RE2's memory for one pattern, its lazily built DFA included. Past it RE2 falls back to a slower linear matcher.
 _MAX_PATTERN_MEMORY: Final = 256 * 1024
@@ -61,8 +65,8 @@ class LabelsData:
 class _NoValue:
     """`$value` for a check that measured nothing, such as one that failed. Prometheus always has a value.
 
-    It prints as nothing, alone, through `printf` and through the humanize functions, so a summary
-    stays readable on a failure message instead of being left out.
+    It prints as nothing, alone, through `printf` and through the humanize functions, and compares as NaN does,
+    so a summary stays readable on a failure message instead of being left out.
     """
 
 
@@ -998,6 +1002,9 @@ def _format_one(value: Value, verb: str, flags: str, width: int | None, precisio
         raise TemplateError("`.` cannot be printed whole. Use `.Labels` or `.Value`.")
     if text is None:
         return f"%!{verb}({_go_type(value)}={_sprint_one(value)})"
+    if isinstance(value, int) and not isinstance(value, bool) and verb in "bdoxXv" and precision is not None:
+        # Go pads an integer with spaces when it has a precision, which already sets its leading zeros.
+        flags = flags.replace("0", "")
     return _pad(text, flags, width, numeric)
 
 
@@ -1202,6 +1209,8 @@ _BYTE_ESCAPE: Final = re2.compile(r"(?:^|[^\\])(?:\\\\)*\\C")
 
 @functools.lru_cache(maxsize=64)
 def compile_pattern(pattern: str) -> re2._Regexp:
+    if len(pattern) > _MAX_PATTERN_CHARS:
+        raise TemplateError(f"A regular expression can be at most {_MAX_PATTERN_CHARS} characters.")
     try:
         regex = re2.compile(pattern, _PATTERN_OPTIONS)
     except re2.error:
@@ -1210,6 +1219,8 @@ def compile_pattern(pattern: str) -> re2._Regexp:
         # RE2's `\C` matches one byte of a character, which splits it. Go refuses it too.
         raise TemplateError(f"{pattern!r} is not a valid regular expression. `\\C` is not supported.")
     # RE2 leaves a group under `{0}` out of the program, but the binding still builds a span for it on each match.
+    if any(not name.isascii() for name in regex.groupindex):
+        raise TemplateError(f"{pattern!r} names a group with a character other than a letter, digit or `_`.")
     if regex.groups > _MAX_PATTERN_GROUPS:
         raise TemplateError(f"{pattern!r} has more than {_MAX_PATTERN_GROUPS} groups.")
     if regex.programsize > _MAX_PATTERN_PROGRAM:
@@ -1217,7 +1228,7 @@ def compile_pattern(pattern: str) -> re2._Regexp:
     return regex
 
 
-_GROUP_REFERENCE: Final = re2.compile(r"\$(?:\{([a-zA-Z0-9_]+)\}|([a-zA-Z0-9_]+)|(\$))")
+_GROUP_REFERENCE: Final = re2.compile(r"\$(?:\{([\p{L}\p{Nd}_]+)\}|([\p{L}\p{Nd}_]+)|(\$))")
 
 
 def _replacement_pieces(replacement: str, regex: re2._Regexp) -> tuple[str | int, ...]:
@@ -1234,7 +1245,8 @@ def _replacement_pieces(replacement: str, regex: re2._Regexp) -> tuple[str | int
         name = reference.group(1) or reference.group(2)
         if reference.group(3):
             pieces.append("$")
-        elif name is not None and name.isdigit():
+        elif name is not None and name.isascii() and name.isdigit() and (name == "0" or not name.startswith("0")):
+            # Go reads only ASCII digits without a leading zero as a group number, and anything else as a name.
             if _decimal(name) <= regex.groups:
                 pieces.append(_decimal(name))
         elif name is not None and name in group_numbers:
@@ -1254,6 +1266,7 @@ def _expand(pieces: Sequence[str | int], match: re2._Match, budget: _Budget, par
 def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
     _arity("reReplaceAll", arguments, 3)
     pattern, replacement, text = (_string_argument("reReplaceAll", argument) for argument in arguments)
+    budget.step(len(pattern) * _COMPILE_STEPS_PER_CHAR)
     regex = compile_pattern(pattern)
     pieces: tuple[str | int, ...] | None = None
     # finditer finds the matches Go's ReplaceAllString finds. Go does not replace an empty match that
@@ -1279,6 +1292,7 @@ def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
 def _match(arguments: list[Value], budget: _Budget) -> Value:
     _arity("match", arguments, 2)
     pattern, text = (_string_argument("match", argument) for argument in arguments)
+    budget.step(len(pattern) * _COMPILE_STEPS_PER_CHAR)
     regex = compile_pattern(pattern)
     budget.scan(len(text), regex)
     return regex.search(text) is not None
@@ -1321,6 +1335,8 @@ def _comparable(name: str, left: Value, right: Value, ordered: bool) -> None:
 def _eq(arguments: list[Value], budget: _Budget) -> Value:
     if len(arguments) < 2:
         raise TemplateError("`eq` needs at least two arguments.")
+    if any(isinstance(argument, _NoValue) for argument in arguments):
+        return False
     first = arguments[0]
     for other in arguments[1:]:
         _comparable("eq", first, other, ordered=False)
@@ -1331,6 +1347,9 @@ def _ordering(name: str, compare: Callable[[str | int | float, str | int | float
     def call(arguments: list[Value], budget: _Budget) -> Value:
         _arity(name, arguments, 2)
         left, right = arguments
+        if isinstance(left, _NoValue) or isinstance(right, _NoValue):
+            # Like NaN, no value is unequal to everything and neither above nor below anything.
+            return name == "ne"
         _comparable(name, left, right, ordered=name != "ne")
         assert isinstance(left, str | int | float) and isinstance(right, str | int | float)
         return bool(compare(left, right))

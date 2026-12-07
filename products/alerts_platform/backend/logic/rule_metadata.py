@@ -137,9 +137,10 @@ class _LinkParts:
 
 
 def _split_link(name: str, template: annotation_template.Template) -> _LinkParts:
-    """The nodes before the first `/`, `?`, `#` or backslash of the template's own text after `https://`, and the rest.
+    """The nodes before the first `/`, `?` or `#` of the template's own text after `https://`, and the rest.
 
-    A browser reads a backslash as a slash, so it ends the host as a slash does.
+    A backslash stays in the host, where `_LINK_HOST` refuses it. Browsers and URL parsers disagree on whether
+    it ends the host, so a link may not depend on either reading.
     """
     nodes = template.nodes
     first = nodes[0] if nodes else None
