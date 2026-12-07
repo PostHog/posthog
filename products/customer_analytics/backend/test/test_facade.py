@@ -961,7 +961,7 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
         )
         access = self._access_without_warehouse_view(resource="logs")
         self.organization.available_product_features = [
-            *self.organization.available_product_features,
+            {"key": AvailableFeature.ACCESS_CONTROL},
             {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL},
         ]
         self.organization.save(update_fields=["available_product_features"])
@@ -969,7 +969,7 @@ class TestCustomPropertySourceFacade(TeamScopedTestMixin, BaseTest):
             team_id=self.team.pk,
             property_definition_id=create_property_definition(team_id=self.team.pk, name="secret_field").id,
             access_level="none",
-            organization_member_id=OrganizationMembership.objects.get(user_id=access.subject.user_id).id,
+            organization_member_id=OrganizationMembership.objects.get(user__email="no-warehouse@example.com").id,
         )
 
         if not expect_denied:
