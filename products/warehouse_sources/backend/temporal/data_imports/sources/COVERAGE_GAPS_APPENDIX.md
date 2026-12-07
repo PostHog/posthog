@@ -15909,8 +15909,8 @@ Diffed against: <https://docs.vitally.io/en/collections/10410457-rest-api>
 - [x] `GET /resources/projectTemplates` — lookup resolving the template behind each Project we already sync (high)
 - [x] `GET /resources/meetings (and /resources/accounts/{id}/meetings)` — customer meeting activity records, a core engagement object with no equivalent today (high)
 - [x] `GET /resources/projectCategories` — lookup resolving the category grouping on project templates and projects (medium)
-- [ ] `GET /resources/surveys/{surveyId}/responses` — custom survey responses — analytical feedback data distinct from the NPS responses already synced (medium)
-- [ ] `GET /resources/customFields?model={model}` — custom trait definitions that give names and types to the opaque trait keys on accounts, users and custom objects (medium)
+- [ ] `GET /resources/surveys/{surveyId}/responses` — custom survey responses — analytical feedback data distinct from the NPS responses already synced (medium) Skipped: Vitally has no endpoint that lists surveys; a survey ID comes only from the app URL, so there is no parent to fan out from.
+- [x] `GET /resources/customFields?model={model}` — custom trait definitions that give names and types to the opaque trait keys on accounts, users and custom objects (medium)
 
 Note: The source already discovers per-custom-object instance tables dynamically at sync time (CUSTOM_OBJECT_SCHEMA_PREFIX in source.py calls /resources/customObjects/:id/instances), so the static Custom_Objects table is only the definitions and the real records are covered. Vitally has no OpenAPI spec; the resource list came from the 19-article REST API collection index, cross-checked by fetching each endpoint article for its exact path.
 
