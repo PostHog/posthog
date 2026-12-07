@@ -133,9 +133,10 @@ def project_usage_reader(team: Team, user: User, user_access_control: UserAccess
     reader = usage_reader(team, user, user_access_control)
     denied = set(reader.denied_tables)
     project = Team.objects.get(id=resolve_effective_team_id(team.id))
-    for environment in Team.objects.filter(id__in=environment_team_ids(project)).exclude(id=team.id):
-        access = UserAccessControl(user=user, team=environment, organization_id=str(environment.organization_id))
-        denied |= _denied_tables_and_views(environment, user, access)
+    environments = list(Team.objects.filter(id__in=environment_team_ids(project)).exclude(id=team.id))
+    access_by_team = user_access_control.for_team_ids(environment.id for environment in environments)
+    for environment in environments:
+        denied |= _denied_tables_and_views(environment, user, access_by_team[environment.id])
     return dataclasses.replace(reader, denied_tables=frozenset(denied))
 
 
