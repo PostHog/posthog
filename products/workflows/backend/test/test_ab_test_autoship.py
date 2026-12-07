@@ -33,6 +33,7 @@ from products.workflows.backend.tasks.ab_tests import (
     autoship_workflow_ab_tests_task,
     notify_workflow_ab_test_shipped,
 )
+from products.workflows.backend.tests.fakes.fake_capture import properties_of, recorded_analytics_events
 
 DAY = timedelta(days=1)
 MODULE = "products.workflows.backend.services.ab_test_autoship"
@@ -281,9 +282,24 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
         with (
             patch(f"{MODULE}.ab_tests_enabled", return_value=flag_on),
             patch("products.experiments.backend.facade.queries.ExperimentQueryRunner", side_effect=runner),
+            recorded_analytics_events() as events,
         ):
             list(autoship_workflow_ab_tests(timezone.now()))
 
+        shipped = [
+            {key: event.get(key) for key in ("experiment_id", "variant", "holdout", "refused", "days_running")}
+            for event in properties_of(events, "workflow ab test shipped")
+        ]
+        won = {
+            "experiment_id": experiment_id,
+            "variant": "test",
+            "holdout": holdout,
+            "refused": False,
+            "days_running": 3,
+        }
+        # The edit flips the goal, so control wins, and the changed metrics hash refuses the ship.
+        refused = {**won, "variant": "control", "refused": True}
+        assert shipped == ([won] if expected_conclusion == "won" else [refused] if primary == "edited" else [])
         # Untagged queries lose their attribution in ClickHouse.
         assert features <= {Feature.AB_TEST_AUTOSHIP}
         experiment = self.client.get(f"/api/projects/{self.team.id}/experiments/{experiment_id}/").json()

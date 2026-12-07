@@ -7,10 +7,12 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any, Final
 
+from django.db import transaction
 from django.utils import timezone
 
 from rest_framework import serializers
 
+from posthog.event_usage import report_user_action
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false
@@ -592,4 +594,17 @@ def launch_ab_tests(
             "arms": [{name: value for name, value in arm.items() if name != "key"} for arm in config["arms"]],
             "metrics_hash": ab_test_metrics_hash(stored.metrics or [], stored.metrics_secondary or []),
         }
+        started = {
+            "workflow_id": workflow_id,
+            "step_id": step["id"],
+            "experiment_id": experiment.id,
+            "metric": config["metric"],
+            "holdout": bool(challenger.get("holdout")),
+            "control_weight": control["weight"],
+        }
+        transaction.on_commit(
+            lambda started=started: report_user_action(
+                user, "workflow ab test started", started, team=team, organization=team.organization
+            )
+        )
     return actions

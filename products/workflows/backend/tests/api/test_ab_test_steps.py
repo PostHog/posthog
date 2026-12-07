@@ -36,6 +36,7 @@ from products.workflows.backend.services.ab_tests import (
 )
 from products.workflows.backend.services.hog_flow_writes import update_workflow
 from products.workflows.backend.tests.api.test_hog_flow import _email_function_template, _valid_email_inputs
+from products.workflows.backend.tests.fakes.fake_capture import properties_of, recorded_analytics_events
 
 STEP_ID = "ab_1"
 SIGNED_UP = {"id": "signed_up", "name": "signed_up", "type": "events"}
@@ -337,6 +338,31 @@ class TestABTestSteps(APIBaseTest):
             )
         assert response.status_code == 200, response.json()
         assert HogFlow.objects.get(id=flow_id).actions[1]["config"] == config
+
+    def test_publishing_reports_the_started_test_and_the_flag(self):
+        with recorded_analytics_events() as events, self.captureOnCommitCallbacks(execute=True):
+            flow_id, response = self._publish(_graph())
+
+        assert response.status_code == 200, response.json()
+        experiment_id = HogFlow.objects.get(id=flow_id).actions[1]["config"]["experiment_id"]
+        started = [
+            {
+                key: event.get(key)
+                for key in ("workflow_id", "step_id", "experiment_id", "metric", "holdout", "control_weight")
+            }
+            for event in properties_of(events, "workflow ab test started")
+        ]
+        assert started == [
+            {
+                "workflow_id": str(flow_id),
+                "step_id": STEP_ID,
+                "experiment_id": experiment_id,
+                "metric": "clicks",
+                "holdout": False,
+                "control_weight": 50,
+            }
+        ]
+        assert [event.get("ab_tests_enabled") for event in properties_of(events, "hog_flow_activated")] == [True]
 
     @parameterized.expand(
         [
