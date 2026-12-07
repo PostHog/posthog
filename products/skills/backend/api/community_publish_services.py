@@ -567,7 +567,7 @@ def _publisher_app_request(
     """
     return github_request(
         method,
-        f"https://api.github.com/app/{path}",
+        f"/app/{path}",
         source=_EGRESS_SOURCE,
         headers={"Authorization": f"Bearer {app_jwt}"},
         endpoint=telemetry_endpoint,

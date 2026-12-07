@@ -18,7 +18,7 @@ import structlog
 from owners_yaml import BatchOwnershipSource
 from requests.adapters import HTTPAdapter
 
-from posthog.egress.github.transport import github_request
+from posthog.egress.github.transport import GITHUB_RAW_URL, github_raw_request
 from posthog.egress.limiter.policies import Priority
 from posthog.models.integration.github import _is_safe_github_repo_path
 
@@ -27,10 +27,9 @@ logger = structlog.get_logger(__name__)
 _T = TypeVar("_T")
 _K = TypeVar("_K")
 
-# The raw host serves a public repo's files off a CDN, so these reads draw on no GitHub API rate
+# The raw host (``GITHUB_RAW_URL``) serves a public repo's files off a CDN, so these reads draw on no GitHub API rate
 # limit, and the HEAD ref follows the default branch. A private repo answers 404 to all of it, which
 # the root-file guard in read_root catches.
-_RAW_HOST = "https://raw.githubusercontent.com"
 _REF = "HEAD"
 _EGRESS_SOURCE = "engineering_analytics_ownership"
 # Egress metrics are labeled by endpoint, so a raw file path per label would be unbounded.
@@ -214,7 +213,7 @@ class GitHubRepoFiles(CachedRepoFiles):
 
     def __init__(self, repository: str) -> None:
         super().__init__(repository)
-        self._session = pooled_session(_RAW_HOST)
+        self._session = pooled_session(GITHUB_RAW_URL)
 
     def _cache_key(self, kind: str, path: str) -> str:
         return f"{_CACHE_PREFIX}:{kind}:{self.repository}:{_REF}:{path}"
@@ -250,11 +249,10 @@ class GitHubRepoFiles(CachedRepoFiles):
         if not _is_safe_github_repo_path(self.repository):
             # Source config is team-writable, so a crafted value must not steer the URL.
             raise OwnershipUnavailable(f"unsafe repository path: {self.repository!r}")
-        url = f"{_RAW_HOST}/{self.repository}/{_REF}/{path}"
         try:
-            response = github_request(
+            response = github_raw_request(
                 method,
-                url,
+                f"/{self.repository}/{_REF}/{path}",
                 source=_EGRESS_SOURCE,
                 endpoint=_EGRESS_ENDPOINT,
                 timeout=_TIMEOUT_SECONDS,
