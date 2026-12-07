@@ -18,6 +18,7 @@ from datetime import timedelta
 from typing import Any
 from urllib.parse import urlparse
 
+from django.core.cache import cache
 from django.utils import timezone
 from django.utils.http import content_disposition_header
 
@@ -52,6 +53,9 @@ TEAM_DOWNLOAD_URL_SECONDS = 60
 # How long an upload can wait in a reply draft before the sweep deletes it.
 UNSENT_DOCUMENT_MAX_AGE = timedelta(hours=24)
 UNSENT_DOCUMENT_SWEEP_BATCH_SIZE = 500
+# Where the pass over sent documents continues on the next run. It starts over when the key is lost.
+_SENT_DOCUMENT_SWEEP_CURSOR_KEY = "conversations:sent_document_sweep_cursor"
+_SENT_DOCUMENT_SWEEP_CURSOR_SECONDS = 24 * 60 * 60
 
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _DOWNLOAD_PATH = (
@@ -221,12 +225,62 @@ def widget_team_message_body(
     )
 
 
+def _uploader_message_links(media: UploadedMedia, *, include_deleted: bool) -> bool:
+    if media.created_by_id is None:
+        return False
+    messages = Comment.objects.filter(
+        team_id=media.team_id,
+        scope=TICKET_MESSAGE_SCOPE,
+        created_by_id=media.created_by_id,
+        rich_content__icontains=str(media.id),
+    )
+    if not include_deleted:
+        messages = messages.filter(deleted=False)
+    return messages.exists()
+
+
+def _delete_document(media: UploadedMedia) -> bool:
+    if media.media_location:
+        try:
+            object_storage.delete(media.media_location)
+        except ObjectStorageError:
+            logger.warning("conversations_document_delete_failed", team_id=media.team_id, media_id=media.id)
+            return False
+    media.delete()
+    return True
+
+
+def _sweep_unlinked_sent_documents() -> int:
+    """Delete sent documents that no message links any more, one batch of the table per run.
+
+    An edit can remove the link from a message. The ticket purge finds a document through the
+    message text, so it would never find that document. A deleted message still counts as a
+    link, because the purge reads deleted messages and removes the document with the ticket.
+    """
+    cursor = cache.get(_SENT_DOCUMENT_SWEEP_CURSOR_KEY)
+    sent = UploadedMedia.objects.filter(
+        purpose=MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT, serving_disabled_at__isnull=True
+    ).order_by("id")
+    if cursor:
+        sent = sent.filter(id__gt=cursor)
+    batch = list(sent[:UNSENT_DOCUMENT_SWEEP_BATCH_SIZE])
+    swept = 0
+    for media in batch:
+        if not _uploader_message_links(media, include_deleted=True) and _delete_document(media):
+            swept += 1
+    if len(batch) < UNSENT_DOCUMENT_SWEEP_BATCH_SIZE:
+        cache.delete(_SENT_DOCUMENT_SWEEP_CURSOR_KEY)
+    else:
+        cache.set(_SENT_DOCUMENT_SWEEP_CURSOR_KEY, str(batch[-1].id), timeout=_SENT_DOCUMENT_SWEEP_CURSOR_SECONDS)
+    return swept
+
+
 def sweep_unsent_team_documents() -> int:
-    """Delete private documents that no message linked in time. Returns the number of files removed.
+    """Delete private documents that no message links. Returns the number of files removed.
 
     An upload has no ticket message yet, so a ticket purge cannot find it. A document becomes
-    sent here when a message by its uploader links it, which takes it out of later sweeps. A
-    document that staff took down is kept, so the takedown can be audited.
+    sent here when a message by its uploader links it. A document that staff took down is
+    kept, so the takedown can be audited.
     """
     cutoff = timezone.now() - UNSENT_DOCUMENT_MAX_AGE
     unsent = UploadedMedia.objects.filter(
@@ -234,29 +288,13 @@ def sweep_unsent_team_documents() -> int:
         created_at__lt=cutoff,
         serving_disabled_at__isnull=True,
     ).order_by("created_at")[:UNSENT_DOCUMENT_SWEEP_BATCH_SIZE]
-    swept = 0
+    # The sent pass runs first, so a document that this run marks as sent is not checked twice.
+    swept = _sweep_unlinked_sent_documents()
     for media in unsent:
-        linked = (
-            media.created_by_id is not None
-            and Comment.objects.filter(
-                team_id=media.team_id,
-                scope=TICKET_MESSAGE_SCOPE,
-                deleted=False,
-                created_by_id=media.created_by_id,
-                rich_content__icontains=str(media.id),
-            ).exists()
-        )
-        if linked:
+        if _uploader_message_links(media, include_deleted=False):
             UploadedMedia.objects.filter(id=media.id).update(purpose=MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT)
-            continue
-        if media.media_location:
-            try:
-                object_storage.delete(media.media_location)
-            except ObjectStorageError:
-                logger.warning("conversations_unsent_document_delete_failed", team_id=media.team_id, media_id=media.id)
-                continue
-        media.delete()
-        swept += 1
+        elif _delete_document(media):
+            swept += 1
     if swept:
-        logger.info("conversations_unsent_documents_swept", swept=swept)
+        logger.info("conversations_team_documents_swept", swept=swept)
     return swept

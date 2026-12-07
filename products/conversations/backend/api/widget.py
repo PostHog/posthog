@@ -555,7 +555,13 @@ class WidgetMessageView(APIView):
 
                         # Only HMAC-verified requests may (re)bind a ticket's distinct_id.
                         # Anonymous → identified continuity is still handled by person merging.
-                        if ownership_match == "distinct_id" and ticket.distinct_id != distinct_id:
+                        # A ticket that a signed ID already owns keeps that ID. Any client can send
+                        # the event that merges two persons, and file URLs go to the ticket's ID.
+                        if (
+                            ownership_match == "distinct_id"
+                            and ticket.distinct_id != distinct_id
+                            and ticket.identity_verified is not True
+                        ):
                             ticket.distinct_id = distinct_id
 
                         # Other channels set traits from the attested sender, and the email bridge lets a

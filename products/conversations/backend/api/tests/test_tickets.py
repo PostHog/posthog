@@ -3966,6 +3966,7 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         self.team.save()
         SigningSecret.objects.for_team(self.team.id).create(team=self.team, secret=secret)
         ticket = self._widget_ticket()
+        Ticket.objects.filter(id=ticket.id).update(identity_verified=True)
         other_ticket = self._widget_ticket("user_456")
         tickets_url = f"/api/projects/{self.team.id}/conversations/tickets"
 
@@ -4023,8 +4024,17 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         assert download.status_code == status.HTTP_302_FOUND
         assert download["Location"] == "https://storage.example.com/signed-download"
 
+        if viewer_kind == "merged":
+            # A reply from the merged ID does not make it the ticket's ID.
+            reply = APIClient().post(
+                "/api/conversations/v1/widget/message",
+                {**viewer, "ticket_id": str(ticket.id), "message": "thanks"},
+                format="json",
+                headers={"x-conversations-token": widget_token},
+            )
+            assert reply.status_code == status.HTTP_200_OK, reply.json()
         messages = widget_messages()
-        message = messages["messages"][-1]
+        message = next(m for m in messages["messages"] if m["attachments"])
         widget_view = json.dumps(messages)
         assert str(media.id) not in widget_view
         assert "report.csv" in message["content"]
@@ -4063,6 +4073,9 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         UploadedMedia.objects.filter(id=taken_down.id).update(serving_disabled_at=timezone.now())
         sent = document("sent.csv", created_at=old)
         draft = document("draft.csv")
+        # A message linked this document once, and an edit then removed the link.
+        unlinked = document("unlinked.csv", created_at=old)
+        UploadedMedia.objects.filter(id=unlinked.id).update(purpose=MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT)
         # A link that someone other than the uploader wrote does not keep the document.
         Comment.objects.create(
             team=self.team,
@@ -4074,9 +4087,11 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         sent_url = f"/api/projects/{self.team.id}/conversations/tickets/{ticket.id}/attachments/{sent.id}/"
         assert self._send_with_link(ticket, sent_url).status_code == status.HTTP_201_CREATED
 
-        assert sweep_unsent_team_documents() == 2
+        assert sweep_unsent_team_documents() == 3
+        # The next run checks the document that the first run marked as sent, and keeps it.
+        assert sweep_unsent_team_documents() == 0
 
-        assert not UploadedMedia.objects.filter(id__in=[abandoned.id, pasted.id]).exists()
+        assert not UploadedMedia.objects.filter(id__in=[abandoned.id, pasted.id, unlinked.id]).exists()
         assert UploadedMedia.objects.filter(id=taken_down.id).exists()
         assert UploadedMedia.objects.get(id=sent.id).purpose == MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT
         assert UploadedMedia.objects.get(id=draft.id).purpose == MEDIA_PURPOSE_CONVERSATIONS_UNSENT_PRIVATE_ATTACHMENT
