@@ -383,6 +383,46 @@ query TeamMembers($login: String!, $vcsProvider: VCSProvider!, $pageSize: Int!, 
     }
 }"""
 
+# One row per repository from the account's Code Coverage report, with the latest line (LCV)
+# and branch (BCV) coverage values.
+CODE_COVERAGE_QUERY = """
+query CodeCoverage($login: String!, $vcsProvider: VCSProvider!, $pageSize: Int!, $cursor: String) {
+    account(login: $login, vcsProvider: $vcsProvider) {
+        reports {
+            codeCoverage {
+                repositories(first: $pageSize, after: $cursor) {
+                    pageInfo { hasNextPage endCursor }
+                    edges { node {
+                        id
+                        name
+                        lcvMetricValue
+                        bcvMetricValue
+                        isLcvPassing
+                        isBcvPassing
+                    } }
+                }
+            }
+        }
+    }
+}"""
+
+# The code formatter catalog is the same for every DeepSource user, like the analyzers.
+CODE_FORMATTERS_QUERY = """
+query CodeFormatters($pageSize: Int!, $cursor: String) {
+    codeFormatters(first: $pageSize, after: $cursor) {
+        pageInfo { hasNextPage endCursor }
+        edges { node {
+            id
+            shortcode
+            name
+            description
+            logo
+            exampleConfig
+            analyzer { shortcode name }
+        } }
+    }
+}"""
+
 # Create-time credential probe: `viewer` confirms the token is genuine, `account`
 # confirms the configured login/provider is reachable with it.
 VALIDATE_QUERY = """
@@ -409,10 +449,12 @@ PER_REPOSITORY_QUERIES: dict[str, str] = {
 
 ROOT_CONNECTION_QUERIES: dict[str, str] = {
     "analyzers": ANALYZERS_QUERY,
+    "code_formatters": CODE_FORMATTERS_QUERY,
 }
 
 ACCOUNT_CONNECTION_QUERIES: dict[str, str] = {
     "repositories": REPOSITORIES_QUERY,
     "suppressed_issues": SUPPRESSED_ISSUES_QUERY,
     "team_members": TEAM_MEMBERS_QUERY,
+    "code_coverage": CODE_COVERAGE_QUERY,
 }

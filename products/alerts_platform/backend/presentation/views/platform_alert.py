@@ -40,6 +40,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.alerts_platform.backend.facade import api as platform_api
 from products.alerts_platform.backend.facade.contracts import (
     DEFAULT_MAX_INSTANCES,
+    MANAGED_VIA_HELP,
     MAX_INSTANCES_CEILING,
     MAX_SOURCE_EVALUATION_PERIODS,
     MAX_STORED_INTEGER,
@@ -292,6 +293,11 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
         child=serializers.CharField(),
         read_only=True,
         help_text=RULE_ANNOTATIONS_HELP,
+    )
+    managed_via = serializers.DictField(
+        child=serializers.DateTimeField(),
+        read_only=True,
+        help_text=MANAGED_VIA_HELP,
     )
     created_by = serializers.SerializerMethodField(
         help_text="Who created the alert. Null when it was created by a system or the user is gone. Set on reads "

@@ -1,5 +1,7 @@
 import { AnyPropertyFilter, FilterLogicalOperator } from '~/types'
 
+import { HogFlow } from '../types'
+
 export type ConditionFilterGroup = { type: FilterLogicalOperator; values: AnyPropertyFilter[] }
 
 /** A branch condition as the editor shows it and the API stores a grouped one: groups of filters joined by AND or OR. */
@@ -30,4 +32,19 @@ export function fromConditionFilterGroups(groups: ConditionFilterGroups): AnyPro
         return groups.values[0].values
     }
     return groups
+}
+
+// A condition reads the event that started the run. Without a fixed set of stored trigger events,
+// returns nothing so the property list stays unscoped.
+export function conditionTriggerEventNames(trigger: HogFlow['trigger'] | null | undefined): string[] {
+    if (trigger?.type !== 'event') {
+        return []
+    }
+    // Drafts saved over the API can store an event trigger without filters.
+    const events = trigger.filters?.events ?? []
+    const actions = trigger.filters?.actions ?? []
+    if (actions.length > 0 || events.length === 0 || events.some((event) => !event?.id)) {
+        return []
+    }
+    return events.map((event) => String(event.id))
 }
