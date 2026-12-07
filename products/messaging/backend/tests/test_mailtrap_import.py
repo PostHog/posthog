@@ -2,6 +2,7 @@ import json
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
@@ -417,6 +418,18 @@ class TestMailtrapTemplates(SimpleTestCase):
         assert f"variables.{link}" in converted.html
         assert converted.text == f"Leave: {expected}"
         assert any(note in text for text in converted.notes)
+
+    @pytest.mark.timeout(30, func_only=True)
+    def test_link_placement_is_checked_in_linear_time(self) -> None:
+        whitespace = convert_template(
+            {"subject": "s", "body_html": "<a href=" + " " * 300_000 + "__unsubscribe_url__>"}
+        )
+        repeated_tags = convert_template(
+            {"subject": "s", "body_html": "<!--" + "<a " * 300_000 + "--><a href=__unsubscribe_url__>x</a>"}
+        )
+
+        assert "unsubscribe_url" not in whitespace.html
+        assert repeated_tags.html.endswith("<a href={{ unsubscribe_url }}>x</a>")
 
     def test_triple_braces_print_html_unescaped(self) -> None:
         converted = convert_template({"subject": "s", "body_html": "<div>{{{footer_html}}}</div>"})

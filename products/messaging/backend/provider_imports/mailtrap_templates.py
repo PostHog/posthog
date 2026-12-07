@@ -31,13 +31,14 @@ _MAX_SOURCE_TAGS = 20_000
 _MAILTRAP_LINK = re.compile(r"(?<![\w.])__([a-z_]+_url)__(?!\w)")
 _UNSUBSCRIBE_LINKS = frozenset({"unsubscribe_url", "manage_subscriptions_url"})
 _UNSUBSCRIBE_PLACEHOLDER = r"__(?P<name>unsubscribe_url|manage_subscriptions_url)__"
-_HREF_LINK = re.compile(
-    rf"(?P<before><a\b[^>]*?\shref\s*=\s*)(?P<quote>[\"']?)\s*{_UNSUBSCRIBE_PLACEHOLDER}\s*(?P=quote)(?=[\s/>])",
-    re.IGNORECASE,
-)
 # A whole word of plain text, so the link is never part of another URL.
-_TEXT_LINK = re.compile(rf"(?P<before>)(?P<quote>)(?<![^\s(<]){_UNSUBSCRIBE_PLACEHOLDER}(?![^\s)>.,;:!?])")
+_TEXT_LINK = re.compile(rf"(?<![^\s(<]){_UNSUBSCRIBE_PLACEHOLDER}(?![^\s)>.,;:!?])")
 _ANY_UNSUBSCRIBE_LINK = re.compile(rf"(?<![\w.]){_UNSUBSCRIBE_PLACEHOLDER}(?!\w)")
+# How far back from a placeholder its `<a` tag may start. Each placeholder looks back this far at most, so a template
+# made of tag openings or long runs of spaces stays linear to check. A placeholder in a longer tag is removed instead.
+_MAX_TAG_LOOKBACK = 500
+_ANCHOR_START = re.compile(r"<a\s", re.IGNORECASE)
+_HREF_END = re.compile(r"\shref\s*=\s*([\"']?)\Z", re.IGNORECASE)
 _PREFERENCES_LINK = "{{ unsubscribe_url }}"
 _LIQUID_TAG = re.compile(r"\{[{%].{0,2000}?[%}]\}", re.DOTALL)
 _APP_VALUE = re.compile(r"\bvariables\.([\w-]+)")
@@ -94,14 +95,27 @@ def _unsubscribe_links(converted: str, *, is_html: bool, links_allowed: bool) ->
     swapped: list[str] = []
 
     def swap(match: re.Match[str]) -> str:
+        if is_html and not _is_whole_href(match):
+            return match[0]
         swapped.append(match["name"])
-        return f"{match['before']}{match['quote']}{_PREFERENCES_LINK}{match['quote']}"
+        return _PREFERENCES_LINK
 
-    if links_allowed and is_html:
-        converted = _HREF_LINK.sub(swap, converted)
-    elif links_allowed:
-        converted = _TEXT_LINK.sub(swap, converted)
+    if links_allowed:
+        converted = (_ANY_UNSUBSCRIBE_LINK if is_html else _TEXT_LINK).sub(swap, converted)
     return converted, swapped
+
+
+def _is_whole_href(match: re.Match[str]) -> bool:
+    """Whether the placeholder is the whole value of an `<a href>`, as in `<a href="__unsubscribe_url__">`."""
+    text = match.string
+    before = text[max(0, match.start() - _MAX_TAG_LOOKBACK) : match.start()]
+    tag = before[before.rfind("<") :] if "<" in before else ""
+    href = _HREF_END.search(tag) if ">" not in tag and _ANCHOR_START.match(tag) else None
+    if href is None:
+        return False
+    quote = href[1]
+    after = text[match.end() : match.end() + len(quote) + 1]
+    return after.startswith(quote) and after[len(quote) : len(quote) + 1] in (" ", "\t", "\n", "/", ">")
 
 
 def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
