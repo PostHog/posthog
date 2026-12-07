@@ -343,7 +343,7 @@ class TestSQLV2Callback(APIBaseTest):
             self.node_run.kernel_runtime_id = theirs.id
             self.node_run.save(update_fields=["kernel_runtime_id"])
 
-        token = mint_callback_token(str(self.node_run.id), self.team.id)
+        token = mint_callback_token(str(self.node_run.id), self.team.id, str(theirs.id))
         response = self._post(
             token,
             envelope={
@@ -367,7 +367,7 @@ class TestSQLV2Callback(APIBaseTest):
             self.node_run.save(update_fields=["kernel_runtime_id"])
         frames = [{"name": "sql_df", "kind": "frame", "columns": [["a", "BIGINT"]], "row_count": 3}]
 
-        token = mint_callback_token(str(self.node_run.id), self.team.id)
+        token = mint_callback_token(str(self.node_run.id), self.team.id, str(ran_on.id))
         response = self._post(token, envelope={**self.envelope, "frames": frames})
 
         self.assertEqual(response.status_code, 200)
@@ -407,7 +407,7 @@ class TestSQLV2Callback(APIBaseTest):
                 f"/internal/notebooks/runs/{run.id}/result/",
                 data=json.dumps({"envelope": {**self.envelope, "frames": frames}}),
                 content_type="application/json",
-                HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id)}",
+                HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id, str(ran_on.id))}",
             )
             self.assertEqual(response.status_code, 200)
 
@@ -1801,6 +1801,15 @@ class TestSQLV2RunResult(APIBaseTest):
             HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id, str(producing.id))}",
         )
         self.assertEqual(callback.status_code, 200)
+        # The replacement then reports a clean result for the same run. Rows copied from the first
+        # result, such as widget snapshots, are still checked against this run's scopes.
+        replacement_callback = self.client.post(
+            f"/internal/notebooks/runs/{run.id}/result/",
+            data=json.dumps({"envelope": {"status": "ok", "first_page": [[1]]}}),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {mint_callback_token(str(run.id), self.team.id, str(replacement.id))}",
+        )
+        self.assertEqual(replacement_callback.status_code, 200)
 
         AccessControl.objects.filter(team=self.team, resource="tracing").update(access_level="none")
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, 403)

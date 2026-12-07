@@ -99,8 +99,12 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
     # Set by the server, never taken from the sandbox: readers of this run are checked against it.
     # A retried dispatch can move the run to another kernel while the first one still reports, so
     # the result is gated on the kernel the token was minted for: the one that produced it.
-    producing_runtime_id = UUID(claims.runtime_id) if claims.runtime_id else run.kernel_runtime_id
-    envelope["read_scopes"] = kernel_read_scopes(team_id, producing_runtime_id)
+    signed_runtime_id = UUID(claims.runtime_id) if claims.runtime_id else None
+    producing_runtime_id = signed_runtime_id or run.kernel_runtime_id
+    # A later callback for the same run overwrites its envelope, while rows copied from the earlier
+    # one (widget snapshots) are still checked against it, so the stamped set only grows.
+    previous_scopes = (run.envelope or {}).get("read_scopes") or []
+    envelope["read_scopes"] = sorted(set(kernel_read_scopes(team_id, producing_runtime_id)) | set(previous_scopes))
 
     status_by_envelope = {
         "ok": NotebookNodeRun.Status.DONE,
@@ -128,7 +132,8 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
     if not won_transition:
         run.save(update_fields=["status", "envelope", "result_id", "error", "updated_at"])
 
-    _store_frame_snapshot(run, frames, team_id, producing_runtime_id)
+    # Only a signed kernel id says which kernel's catalog this is; the next run repopulates it otherwise.
+    _store_frame_snapshot(run, frames, team_id, signed_runtime_id)
 
     # The kernel lane's release site. This callback claims its own transition rather than going
     # through finish_node_run, so it has to hand the slot back itself or the notebook stays
