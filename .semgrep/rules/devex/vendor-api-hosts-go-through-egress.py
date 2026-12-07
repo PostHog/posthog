@@ -131,6 +131,14 @@ def flagged_host_boundaries(path: str):
     return bare_path_prefix, with_port, with_query, joined_in_f_string
 
 
+def flagged_userinfo_before_the_host():
+    # ruleid: vendor-api-hosts-go-through-egress
+    github_with_userinfo = "https://user:pass@api.github.com/user"
+    # ok: vendor-api-hosts-go-through-egress
+    lookalike_with_userinfo = "https://api.github.com@evil.example.com/user"
+    return None
+
+
 def flagged_absolute_fqdn_with_a_trailing_dot():
     # ruleid: vendor-api-hosts-go-through-egress
     notion_fqdn = "https://api.notion.com./v1/pages"
