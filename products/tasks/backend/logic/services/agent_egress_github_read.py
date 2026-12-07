@@ -362,7 +362,6 @@ def execute_github_read(
             repository=request.repository,
             operation=request.operation,
         )
-        now = timezone.now()
         if (
             current is None
             or current[0].github_api_read_grant_version != version
@@ -373,15 +372,18 @@ def execute_github_read(
             or not github_api_read_access(run).allows(current[1])
             or run.is_terminal
             or (run.state or {}).get("cancel_requested_at")
-            or current[1].expires_at <= now
-            or not AgentEgressRegistration.objects.for_team(team_id)
+        ):
+            raise GitHubReadError("github_grant_changed", 404)
+        lease_expires_at = (
+            AgentEgressRegistration.objects.for_team(team_id)
             .filter(
                 id=current[0].id,
                 revoked=False,
-                lease_expires_at__gt=now,
                 github_api_read_grant_version=version,
             )
-            .exists()
-        ):
+            .values_list("lease_expires_at", flat=True)
+            .first()
+        )
+        if lease_expires_at is None or min(current[1].expires_at, lease_expires_at) <= timezone.now():
             raise GitHubReadError("github_grant_changed", 404)
         return result
