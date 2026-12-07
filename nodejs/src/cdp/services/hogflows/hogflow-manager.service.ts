@@ -89,7 +89,11 @@ let loggedLoadWithoutEmailDesign = false
 let loggedLoadWithoutEmailBodies = false
 
 const hogFlowColumns = (withoutEmailDesign: boolean, withoutEmailBodies: boolean): string[] => {
-    const strippedKeys = [...(withoutEmailDesign ? ['design'] : []), ...(withoutEmailBodies ? ['html', 'text'] : [])]
+    // The design holds a copy of the HTML, so dropping the bodies drops it too.
+    const strippedKeys = [
+        ...(withoutEmailDesign || withoutEmailBodies ? ['design'] : []),
+        ...(withoutEmailBodies ? ['html', 'text'] : []),
+    ]
     return HOG_FLOW_FIELDS.map((field) => {
         if (field === 'id') {
             return 'f.id'

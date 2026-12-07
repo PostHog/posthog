@@ -535,7 +535,7 @@ describe('HogFlowManager', () => {
             [false, true],
             [true, true],
         ])(
-            'with loadWithoutEmailDesign=%s and loadWithoutEmailBodies=%s, strips only those parts of email steps and leaves other inputs alone',
+            'with loadWithoutEmailDesign=%s and loadWithoutEmailBodies=%s, strips only those parts of email steps (the bodies take the design with them) and leaves other inputs alone',
             async (loadWithoutEmailDesign, loadWithoutEmailBodies) => {
                 manager = new HogFlowManagerService(
                     hub.postgres,
@@ -597,7 +597,7 @@ describe('HogFlowManager', () => {
                     email: {
                         value: {
                             ...(loadWithoutEmailBodies ? emailWithoutBodies : { ...emailWithoutBodies, html, text }),
-                            ...(loadWithoutEmailDesign ? {} : { design }),
+                            ...(loadWithoutEmailDesign || loadWithoutEmailBodies ? {} : { design }),
                         },
                     },
                 }
