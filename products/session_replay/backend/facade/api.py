@@ -140,6 +140,10 @@ def store_pinned_recording_metadata(team: Team, session_ids: list[str]) -> None:
     recordings.store_pinned_recording_metadata(team, session_ids)
 
 
+def can_read_person_emails(team: Team, user: User | None) -> bool:
+    return not recordings.email_restricted(team, user)
+
+
 def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) -> RecordingsQuery | None:
     """The recordings query a saved filter holds, or None when the user can't view it."""
     return recordings.saved_filter_recordings_query(team, short_id, user)

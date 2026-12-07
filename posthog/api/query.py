@@ -132,6 +132,7 @@ from products.managed_warehouse.backend.facade import query_labels as managed_wa
 from products.managed_warehouse.backend.facade.query_execution import validate_managed_trino_raw_access
 from products.metrics.backend.facade.api import derived_metric_resources
 from products.metrics.backend.facade.contracts import DERIVED_SOURCE_QUERY_STATUS_LABEL_PREFIX
+from products.session_replay.backend.facade.contracts import REPLAY_EMAILS_QUERY_STATUS_LABEL
 from products.tracing.backend.facade.contracts import TRACING_QUERY_STATUS_LABEL
 from products.warehouse_sources.backend.facade.models import is_managed_warehouse_connection_ready
 
@@ -286,13 +287,14 @@ def required_scopes_for_query_payload(query: object) -> list[str] | None:
         if kind == "RecordingsQuery":
             raw_scope = current_query.get("scope")
             scope: dict = raw_scope if isinstance(raw_scope, dict) else {}
-            scopes = ["query:read"]
+            # The list names each recording's person by email, so it needs the same scope as the recordings list.
+            scopes = ["query:read", "session_recording:read"]
             # A scope reads a playlist, and a saved filter can bring an exposure filter known only once it resolves.
             if scope.get("collection") or scope.get("saved_filter"):
                 scopes.append("session_recording_playlist:read")
             if current_query.get("experiment_exposure") or scope.get("saved_filter"):
                 scopes.append("experiment:read")
-            return scopes if len(scopes) > 1 else _QUERY_KIND_SCOPES.get(kind)
+            return scopes
         if kind == "MetricsQuery":
             return [*_QUERY_KIND_SCOPES[kind], *_derived_metric_source_scopes(current_query)]
         if isinstance(kind, str) and kind in _QUERY_KIND_SCOPES:
@@ -612,6 +614,7 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
                     raise PermissionDenied(str(error)) from error
         self._enforce_derived_metric_source_access(request, query_status.labels or [])
         self._enforce_tracing_access(request, query_status.labels or [])
+        self._enforce_replay_email_access(request, query_status.labels or [])
         self._enforce_product_table_access(request, query_status)
         if managed_warehouse_query_labels.MANAGED_TRINO_RAW_QUERY_STATUS_LABEL in (query_status.labels or []):
             try:
@@ -718,6 +721,16 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         )
         if denied:
             raise PermissionDenied(f"You do not have access to {', '.join(denied)}.")
+
+    def _enforce_replay_email_access(self, request: Request, labels: list[str]) -> None:
+        if REPLAY_EMAILS_QUERY_STATUS_LABEL not in labels:
+            return
+        # Deferred: the replay facade pulls in its temporal activities, which import this module's package.
+        from products.session_replay.backend.facade.api import can_read_person_emails  # noqa: PLC0415
+
+        user = request.user
+        if not isinstance(user, User) or not can_read_person_emails(self.team, user):
+            raise PermissionDenied("You do not have access to person emails.")
 
     def _enforce_tracing_access(self, request: Request, labels: list[str]) -> None:
         if TRACING_QUERY_STATUS_LABEL not in labels:

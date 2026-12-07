@@ -1044,9 +1044,10 @@ class TestSessionRecordingsListByExperimentExposure(ClickhouseTestMixin, APIBase
 
     @parameterized.expand(
         [
-            ("query_scope_only", ["query:read"], True, 403),
-            ("with_experiment_scope", ["query:read", "experiment:read"], True, 200),
-            ("no_filter_needs_no_experiment_scope", ["query:read"], False, 200),
+            ("query_scope_only", ["query:read", "session_recording:read"], True, 403),
+            ("with_experiment_scope", ["query:read", "session_recording:read", "experiment:read"], True, 200),
+            ("no_filter_needs_no_experiment_scope", ["query:read", "session_recording:read"], False, 200),
+            ("no_filter_still_needs_replay_scope", ["query:read"], False, 403),
         ]
     )
     def test_query_endpoint_scope_parity_for_api_keys(

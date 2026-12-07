@@ -13,12 +13,14 @@ from posthog.schema import RecordingsQuery
 
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.taxonomy.property_access import restricted_property_names
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
+from products.event_definitions.backend.models import PropertyDefinition
 from products.session_replay.backend.facade.contracts import RecordingBlock, SavedFilterViews
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
@@ -239,3 +241,12 @@ def mark_recordings_viewed(team: Team, user: User, session_ids: list[str]) -> in
 def unmark_recordings_viewed(team: Team, user: User, session_ids: list[str]) -> int:
     deleted_count, _ = SessionRecordingViewed.objects.filter(team=team, user=user, session_id__in=session_ids).delete()
     return deleted_count
+
+
+def email_restricted(team: Team, user: User | None) -> bool:
+    # A run with no signed-in user, such as a shared notebook, can't be checked against that user's access.
+    return (
+        user is None
+        or user.is_anonymous
+        or "email" in restricted_property_names(team, user, PropertyDefinition.Type.PERSON)
+    )

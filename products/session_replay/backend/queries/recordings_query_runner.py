@@ -19,14 +19,13 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.clickhouse.workload import Workload
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
-from posthog.taxonomy.property_access import restricted_property_names
 from posthog.types import AnyPropertyFilter
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.authorization.backend.facade import api as authorization_api
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
-from products.event_definitions.backend.models import PropertyDefinition
+from products.session_replay.backend.facade.contracts import REPLAY_EMAILS_QUERY_STATUS_LABEL
 from products.session_replay.backend.logic import recordings
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
@@ -126,12 +125,10 @@ class RecordingsQueryRunner(AnalyticsQueryRunner[RecordingsQueryResponse]):
 
     @cached_property
     def _email_restricted(self) -> bool:
-        # A run with no signed-in user, such as a shared notebook, can't be checked against that user's access.
-        return (
-            self.user is None
-            or self.user.is_anonymous
-            or "email" in restricted_property_names(self.team, self.user, PropertyDefinition.Type.PERSON)
-        )
+        return recordings.email_restricted(self.team, self.user)
+
+    def query_status_labels(self) -> list[str] | None:
+        return None if self._email_restricted else [REPLAY_EMAILS_QUERY_STATUS_LABEL]
 
     def _listing(self) -> SessionRecordingListFromQuery:
         return SessionRecordingListFromQuery(
