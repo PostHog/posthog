@@ -251,8 +251,12 @@ local ttlSeconds = tonumber(ARGV[4])
 local time = redis.call('TIME')
 local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 
-local existing = redis.call('hmget', key, 'ts', 'pool')
+local existing = redis.call('hmget', key, 'ts', 'pool', 'cap')
 local available = capacity
+local highestCap = capacity
+if existing[3] ~= false then
+    highestCap = math.max(capacity, tonumber(existing[3]))
+end
 if existing[1] ~= false then
     local currentTokens = capacity
     if existing[2] ~= false then
@@ -265,11 +269,7 @@ if available < requested then
     return 0
 end
 
-if existing[1] == false then
-    redis.call('hset', key, 'ts', now, 'pool', available - requested, 'cap', capacity)
-else
-    redis.call('hset', key, 'ts', now, 'pool', available - requested)
-end
+redis.call('hset', key, 'ts', now, 'pool', available - requested, 'cap', highestCap)
 redis.call('expire', key, ttlSeconds)
 return 1
 `

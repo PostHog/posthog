@@ -317,8 +317,8 @@ describe('RateLimiterService', () => {
         }
         const workerClaims = (requested: number): Promise<number> =>
             clocked.claimUpTo({ key, requested, capacity: 200, refillPerSecond: 400 })
-        const testSendClaims = (requested: number): Promise<'granted' | 'denied' | 'unavailable'> =>
-            clocked.claimAllOrNothingUnreserved({ key, requested, capacity: 50, refillPerSecond: 100 })
+        const testSendClaims = (requested: number, capacity = 50): Promise<'granted' | 'denied' | 'unavailable'> =>
+            clocked.claimAllOrNothingUnreserved({ key, requested, capacity, refillPerSecond: 100 })
 
         beforeEach(() => {
             key = `${KEY}/unreserved/${randomUUID()}`
@@ -377,6 +377,15 @@ describe('RateLimiterService', () => {
 
         it('cold-starts at its own capacity, and the worker adds the rest of its own', async () => {
             expect(await testSendClaims(3)).toBe('granted')
+
+            expect(await workerClaims(200)).toBe(197)
+        })
+
+        it('keeps its debit after its own capacity was raised before the worker claimed', async () => {
+            expect(await testSendClaims(50)).toBe('granted')
+            at(1_000)
+
+            expect(await testSendClaims(3, 100)).toBe('granted')
 
             expect(await workerClaims(200)).toBe(197)
         })
