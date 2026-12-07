@@ -75,10 +75,10 @@ def suggest_brand_names(
         # "post hog" is the brand "posthog" spaced, and "acme pricing" names "acme", so neither adds a brand.
         if not matcher.brands or matcher.compact_names & known.compact_names or known.named_in(name):
             continue
-        taken.append(name)
         share = sum(row.cost for row in terms if matcher.named_in(row.term)) / total if total else None
         # With spend to measure against, a name no search uses is noise, such as a project called "Default project".
         if share == 0:
             continue
+        taken.append(name)
         suggestions.append(BrandNameSuggestion(name=matcher.brands[0].name, origin=source, search_spend_share=share))
     return sorted(suggestions, key=lambda suggestion: -(suggestion.search_spend_share or 0))[:MAX_SUGGESTIONS]
