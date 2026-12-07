@@ -1337,6 +1337,11 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     if (!parentId || !parentPath || !parentFile.includes(parentId)) {
       return false;
     }
+    const sessionId = this.sessionId ?? parentId;
+    const owns = () =>
+      this.reasoningFork === attempt &&
+      this.threadId === parentId &&
+      (this.sessionId ?? parentId) === sessionId;
     const copyId = randomUUID();
     const copyPath = join(
       dirname(parentPath),
@@ -1351,7 +1356,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         copyId,
         attempt.signal,
       );
-      if (this.reasoningFork !== attempt) return false;
+      if (!owns()) return false;
       const developerInstructions = this.threadSetup?.developerInstructions;
       const result = await this.rpc.request<{ thread?: AppServerThread }>(
         APP_SERVER_METHODS.THREAD_FORK,
@@ -1369,12 +1374,9 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       const forkId = result?.thread?.id;
       if (!forkId) return false;
       keepCopy = true;
-      if (this.reasoningFork !== attempt) return false;
-      await recordCodexSessionThread(
-        this.codexHome,
-        this.sessionId ?? parentId,
-        forkId,
-      );
+      if (!owns()) return false;
+      await recordCodexSessionThread(this.codexHome, sessionId, forkId);
+      if (!owns()) return false;
       this.threadId = forkId;
       this.threadPath = result.thread?.path ?? undefined;
       return true;

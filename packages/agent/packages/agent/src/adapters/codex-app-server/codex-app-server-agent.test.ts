@@ -2850,6 +2850,14 @@ describe("CodexAppServerAgent", () => {
       turnCompletes: ["refusal"],
     },
     {
+      scenario: "fails the turn when another session opens during the fork",
+      fork: "new session",
+      continuationRejected: false,
+      outcome: "rejects",
+      turnStarts: 1,
+      turnCompletes: [],
+    },
+    {
       scenario: "fails the turn when compacted metadata is misaligned",
       fork: "misaligned",
       continuationRejected: false,
@@ -2980,10 +2988,14 @@ describe("CodexAppServerAgent", () => {
       let forkedRollout = "";
       let turns = 0;
       let forkRequests = 0;
+      let threadStarts = 0;
       let forkPath = "";
       let agent: CodexAppServerAgent | undefined;
       const stub = makeStubRpc({
-        "thread/start": { thread: { id: threadId, path: rolloutPath } },
+        "thread/start": () =>
+          ++threadStarts === 1
+            ? { thread: { id: threadId, path: rolloutPath } }
+            : { thread: { id: otherId } },
         "thread/resume": (params: { threadId: string }) => ({
           thread: { id: params.threadId },
         }),
@@ -2999,6 +3011,11 @@ describe("CodexAppServerAgent", () => {
           forkPath = params.path;
           if (fork === "fails") throw new Error("fork failed");
           forkedRollout = fs.readFileSync(params.path, "utf8");
+          if (fork === "new session") {
+            await agent?.newSession({
+              cwd: "/r",
+            } as unknown as NewSessionRequest);
+          }
           if (fork === "cancelled" || fork === "stalls") {
             await agent?.cancel({ sessionId: threadId });
           }
@@ -3084,6 +3101,13 @@ describe("CodexAppServerAgent", () => {
         expect(
           extNotifications.some(
             (n) => n.method === "_posthog/background_turn_started",
+          ),
+        ).toBe(false);
+      }
+      if (fork === "new session") {
+        expect(
+          fs.existsSync(
+            path.join(sessionsDir, "posthog-thread-successors", otherId),
           ),
         ).toBe(false);
       }
