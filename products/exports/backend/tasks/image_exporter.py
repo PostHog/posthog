@@ -552,10 +552,12 @@ def _redact_render_token(text: str) -> str:
     return _RENDER_TOKEN.sub(r"\1***", text)
 
 
-def _without_render_token[E: PlaywrightError](error: E) -> E:
+def _strip_render_token(error: PlaywrightError) -> None:
     # A navigation error quotes the address it loaded, and that address carries the render token.
-    clean = type(error)(_redact_render_token(error.message))
-    return clean.with_traceback(error.__traceback__)
+    # The error is changed in place because a copy leaves the original for a traceback to print.
+    message = _redact_render_token(error.message)
+    error._message = message
+    error.args = (message,)
 
 
 def _effective_max_height(max_height_pixels: Optional[int]) -> int:
@@ -838,21 +840,23 @@ class BrowserlessRenderSession:
                 else:
                     page.wait_for_selector(wait_for_css_selector, state="attached", timeout=page_load_timeout * 1000)
             except PlaywrightTimeoutError as e:
+                _strip_render_token(e)
                 with posthoganalytics.new_context():
                     posthoganalytics.tag("stage", "image_exporter.page_load_timeout")
                     _save_debug_screenshot(lambda p: page.screenshot(path=p), image_path)
-                    capture_exception(_without_render_token(e))
+                    capture_exception(e)
 
-                raise PlaywrightTimeoutError("Timeout while waiting for the page to load") from _without_render_token(e)
+                raise PlaywrightTimeoutError("Timeout while waiting for the page to load") from e
             stages.done("page_load")
 
             try:
                 page.wait_for_selector(".Spinner", state="detached", timeout=20000)
             except PlaywrightTimeoutError as e:
+                _strip_render_token(e)
                 with posthoganalytics.new_context():
                     posthoganalytics.tag("stage", "image_exporter.wait_for_spinner_timeout")
                     _save_debug_screenshot(lambda p: page.screenshot(path=p), image_path)
-                    capture_exception(_without_render_token(e))
+                    capture_exception(e)
             stages.done("content")
 
             if export_pdf:
@@ -898,21 +902,22 @@ class BrowserlessRenderSession:
             return site_style
         except BrowserlessUnavailable:
             raise
-        except PlaywrightTimeoutError:
+        except PlaywrightTimeoutError as e:
+            _strip_render_token(e)
             raise
         except PlaywrightError as e:
+            _strip_render_token(e)
             if not browser.is_connected() or _is_browserless_connection_error(e):
                 self._drop_after_connection_error()
-                raise BrowserlessUnavailable(_redact_render_token(_redact_browserless_token(str(e)))) from None
+                raise BrowserlessUnavailable(_redact_browserless_token(str(e))) from None
 
-            clean = _without_render_token(e)
             with posthoganalytics.new_context():
                 posthoganalytics.tag("url_to_render", _redact_render_token(url_to_render))
                 if page:
                     _save_debug_screenshot(lambda p: page.screenshot(path=p), image_path)
-            capture_exception(clean)
+                capture_exception(e)
 
-            raise clean from None
+            raise
         finally:
             if context is not None:
                 try:

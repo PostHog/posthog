@@ -1213,8 +1213,8 @@ class TestScreenshotAssetBrowserless(SimpleTestCase):
                 image_exporter._screenshot_asset_browserless("p", RENDER_URL, 800, ".ExportedInsight")
 
         mock_capture.assert_called_once()
-        assert str(mock_capture.call_args.args[0]) == expected_message
-        assert str(reported(ctx.exception)) == expected_message
+        assert reported(ctx.exception) is goto_error
+        assert str(goto_error) == expected_message
         assert "abc.def" not in str(mock_tag.call_args_list)
 
     def test_a_session_reuses_one_connection_and_reconnects_after_a_disconnect(self) -> None:
