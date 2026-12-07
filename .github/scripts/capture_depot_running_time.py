@@ -227,7 +227,7 @@ def main() -> int:
     )
     events = build_events(shown, workflow_url, env["STATUS_JOB"], env, dt.datetime.now(dt.UTC))
     failed = False
-    for token_name in ("POSTHOG_API_TOKEN", "POSTHOG_DEVEX_PROJECT_API_TOKEN"):
+    for token_name in ("POSTHOG_DEVEX_PROJECT_API_TOKEN",):
         token = env.get(token_name)
         if not token:
             sys.stdout.write(f"::warning::{token_name} is not set, so its project gets no events\n")

@@ -1380,18 +1380,6 @@ jobs:
               with:
                   client-id: ${{ vars.GH_APP_TELEMETRY_APP_ID }}
                   private-key: ${{ secrets.GH_APP_TELEMETRY_PRIVATE_KEY }}
-            - name: Capture running time to PostHog
-              if: github.run_attempt == '1'
-              continue-on-error: true
-              uses: PostHog/posthog-github-action@e2b4660315e1cdf938f7917358f25e47f566535e # v2.0.0
-              with:
-                  posthog-token: ${{ secrets.POSTHOG_API_TOKEN }}
-                  event: 'posthog-ci-running-time'
-                  capture-run-duration: true
-                  capture-job-durations: true
-                  github-token: ${{ steps.telemetry-app-token.outputs.token || github.token }}
-                  status-job: 'Playwright tests pass'
-                  runner: 'depot'
             - name: Capture running time to DevEx PostHog
               if: github.run_attempt == '1'
               continue-on-error: true

@@ -5930,12 +5930,11 @@ jobs:
               id: setup-depot
               if: github.run_attempt == '1' && steps.checkout.outcome == 'success'
               continue-on-error: true
-            - name: Capture running time to PostHog and DevEx PostHog
+            - name: Capture running time to DevEx PostHog
               if: github.run_attempt == '1' && steps.setup-depot.outcome == 'success'
               continue-on-error: true
               env:
                   DEPOT_TOKEN: ${{ secrets.DEPOT_CI_CANCEL_TOKEN }}
-                  POSTHOG_API_TOKEN: ${{ secrets.POSTHOG_API_TOKEN }}
                   POSTHOG_DEVEX_PROJECT_API_TOKEN: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   STATUS_JOB: django_tests
               run: python3 .github/scripts/capture_depot_running_time.py

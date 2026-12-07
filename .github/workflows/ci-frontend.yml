@@ -1007,22 +1007,6 @@ jobs:
                   echo "size_bytes=${size_bytes}" >> $GITHUB_OUTPUT
                   echo "Frontend dist folder size: ${size_bytes} bytes ($(numfmt --to=iec-i --suffix=B ${size_bytes}))"
 
-            - name: Capture bundle size to PostHog
-              if: |
-                  (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'PostHog/posthog') ||
-                  (github.event_name != 'pull_request' && github.repository == 'PostHog/posthog')
-              uses: PostHog/posthog-github-action@e2b4660315e1cdf938f7917358f25e47f566535e # v2.0.0
-              with:
-                  posthog-token: ${{secrets.POSTHOG_API_TOKEN}}
-                  event: 'posthog-ci-frontend-bundle-size'
-                  properties: |
-                      {
-                        "size_bytes": ${{ steps.dist-size.outputs.size_bytes }},
-                        "branch": ${{ toJSON(github.head_ref || github.ref_name) }},
-                        "sha": ${{ toJSON(github.sha) }},
-                        "pr_number": ${{ github.event.pull_request.number || 'null' }},
-                        "event_type": ${{ toJSON(github.event_name) }}
-                      }
             - name: Capture bundle size to DevEx PostHog
               if: |
                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'PostHog/posthog') ||
@@ -1555,18 +1539,6 @@ jobs:
               with:
                   client-id: ${{ vars.GH_APP_TELEMETRY_APP_ID }}
                   private-key: ${{ secrets.GH_APP_TELEMETRY_PRIVATE_KEY }}
-            - name: Capture running time to PostHog
-              if: github.run_attempt == '1'
-              continue-on-error: true
-              uses: PostHog/posthog-github-action@e2b4660315e1cdf938f7917358f25e47f566535e # v2.0.0
-              with:
-                  posthog-token: ${{ secrets.POSTHOG_API_TOKEN }}
-                  event: 'posthog-ci-running-time'
-                  capture-run-duration: true
-                  capture-job-durations: true
-                  github-token: ${{ steps.telemetry-app-token.outputs.token || github.token }}
-                  status-job: 'Frontend Tests Pass'
-                  runner: 'depot'
             - name: Capture running time to DevEx PostHog
               if: github.run_attempt == '1'
               continue-on-error: true
