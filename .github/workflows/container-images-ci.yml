@@ -69,6 +69,7 @@ jobs:
                         - 'bin/docker-worker'
                         - 'bin/docker-worker-beat'
                         - 'bin/docker-worker-celery'
+                        - 'bin/celery_with_temporal_worker.py'
                         - 'bin/docker-server'
                         - 'bin/celery-queues.env'
                         - 'bin/migrate'

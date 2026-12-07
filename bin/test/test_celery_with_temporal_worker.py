@@ -7,7 +7,7 @@ import signal
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TextIO
+from typing import BinaryIO
 
 import unittest
 
@@ -15,9 +15,6 @@ from parameterized import parameterized
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "celery_with_temporal_worker.py"
 
-# Runs the launcher's supervise() with stand-in workers, so the test needs no Django. Each worker
-# writes its name to the ready pipe once its SIGTERM handler is in place, and writes each SIGTERM
-# it receives to its own file. A worker with a planned exit code waits for a byte on the go pipe.
 DRIVER = """
 import importlib.util
 import os
@@ -28,7 +25,8 @@ spec = importlib.util.spec_from_file_location("launcher", sys.argv[1])
 launcher = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launcher)
 
-out_dir, ready_fd, go_fd = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+out_dir = sys.argv[2]
+ready_fd, go_fd, worker_lifetime_fd = map(int, sys.argv[3:6])
 
 
 def worker(name, behaviour):
@@ -48,13 +46,12 @@ def worker(name, behaviour):
         if behaviour.startswith("exit="):
             os.read(go_fd, 1)
             return int(behaviour.removeprefix("exit="))
-        while True:
-            signal.pause()
+        os.read(worker_lifetime_fd, 1)
 
     return run
 
 
-workers = dict(spec.split(":") for spec in sys.argv[5:])
+workers = dict(spec.split(":") for spec in sys.argv[6:])
 sys.exit(
     launcher.supervise(
         {name: worker(name, behaviour) for name, behaviour in workers.items()},
@@ -67,14 +64,15 @@ sys.exit(
 
 
 class TestCeleryWithTemporalWorker(unittest.TestCase):
-    def next_ready(self, ready: TextIO) -> str:
+    def next_ready(self, ready: BinaryIO) -> str:
         readable, _, _ = select.select([ready], [], [], 10)
         self.assertTrue(readable, "no worker reported ready within 10 seconds")
-        return ready.readline().strip()
+        return ready.readline().decode().strip()
 
-    def start(self, out_dir: str, **workers: str) -> tuple[subprocess.Popen[str], TextIO, int]:
+    def start(self, out_dir: str, **workers: str) -> tuple[subprocess.Popen[str], BinaryIO, int]:
         ready_read, ready_write = os.pipe()
         go_read, go_write = os.pipe()
+        worker_lifetime_read, worker_lifetime_write = os.pipe()
         process = subprocess.Popen(
             [
                 sys.executable,
@@ -84,25 +82,36 @@ class TestCeleryWithTemporalWorker(unittest.TestCase):
                 out_dir,
                 str(ready_write),
                 str(go_read),
+                str(worker_lifetime_read),
                 *(f"{name}:{behaviour}" for name, behaviour in workers.items()),
             ],
-            pass_fds=(ready_write, go_read),
+            pass_fds=(ready_write, go_read, worker_lifetime_read),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
         )
         os.close(ready_write)
         os.close(go_read)
-        ready = os.fdopen(ready_read)
+        os.close(worker_lifetime_read)
+        ready = os.fdopen(ready_read, "rb", buffering=0)
         self.addCleanup(ready.close)
         self.addCleanup(os.close, go_write)
-        self.addCleanup(self.kill_if_running, process)
+        self.addCleanup(self.stop_supervisor, process, worker_lifetime_write)
         self.assertEqual({self.next_ready(ready) for _ in workers}, set(workers))
         return process, ready, go_write
 
-    def kill_if_running(self, process: subprocess.Popen[str]) -> None:
-        if process.poll() is None:
+    def stop_supervisor(self, process: subprocess.Popen[str], worker_lifetime_write: int) -> None:
+        try:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
             process.kill()
+            process.wait(timeout=2)
+        finally:
+            os.close(worker_lifetime_write)
+            if process.stdout is not None:
+                process.stdout.close()
 
     def sigterms(self, out_dir: str, name: str) -> int:
         path = Path(out_dir) / name

@@ -9,18 +9,29 @@ is true.
 import os
 import atexit
 import base64
+from dataclasses import field
 from tempfile import NamedTemporaryFile
+from typing import IO
 
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 
+from posthog.dataclasses import frozen
 
-def _cleanup_ssl_files():
-    """Clean up SSL files on process exit."""
+
+@frozen
+class _KafkaTLSFiles:
+    cert_file: IO[bytes] = field(repr=False)
+    key_file: IO[bytes] = field(repr=False)
+    ca_file: IO[bytes] = field(repr=False)
+    owner_pid: int
+
+
+def cleanup_ssl_files() -> None:
+    """Remove TLS files created by this process."""
     global _ssl_files
-    if _ssl_files is not None:
-        cert_file, key_file, ca_file = _ssl_files
-        for f in (cert_file, key_file, ca_file):
+    if _ssl_files is not None and _ssl_files.owner_pid == os.getpid():
+        for f in (_ssl_files.cert_file, _ssl_files.key_file, _ssl_files.ca_file):
             try:
                 f.close()
                 os.unlink(f.name)
@@ -29,12 +40,11 @@ def _cleanup_ssl_files():
         _ssl_files = None
 
 
-def _write_ssl_files_for_confluent():
+def _write_ssl_files_for_confluent() -> _KafkaTLSFiles:
     """
     Write SSL certificate files for confluent-kafka and return the file paths.
     confluent-kafka requires file paths rather than SSL contexts.
 
-    Returns a tuple of (cert_path, key_path, ca_path) as temporary file paths.
     Files are created with delete=False but cleaned up via atexit handler.
     """
     cert_file = NamedTemporaryFile(suffix=".crt", delete=False, mode="wb")
@@ -64,14 +74,11 @@ def _write_ssl_files_for_confluent():
     ca_file.write(base64.b64decode(os.environ["KAFKA_TRUSTED_CERT_B64"].encode("utf-8")))
     ca_file.flush()
 
-    # Register cleanup handler
-    atexit.register(_cleanup_ssl_files)
-
-    return cert_file, key_file, ca_file
+    return _KafkaTLSFiles(cert_file=cert_file, key_file=key_file, ca_file=ca_file, owner_pid=os.getpid())
 
 
 # Module-level storage for SSL files to keep them alive
-_ssl_files: tuple | None = None
+_ssl_files: _KafkaTLSFiles | None = None
 
 
 def ssl_cert_config() -> dict[str, str]:
@@ -84,12 +91,12 @@ def ssl_cert_config() -> dict[str, str]:
 
     if _ssl_files is None:
         _ssl_files = _write_ssl_files_for_confluent()
+        atexit.register(cleanup_ssl_files)
 
-    cert_file, key_file, ca_file = _ssl_files
     return {
         "security.protocol": "SSL",
-        "ssl.certificate.location": cert_file.name,
-        "ssl.key.location": key_file.name,
-        "ssl.ca.location": ca_file.name,
+        "ssl.certificate.location": _ssl_files.cert_file.name,
+        "ssl.key.location": _ssl_files.key_file.name,
+        "ssl.ca.location": _ssl_files.ca_file.name,
         "ssl.endpoint.identification.algorithm": "none",
     }

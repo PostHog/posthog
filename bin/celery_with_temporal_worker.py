@@ -2,10 +2,9 @@
 """
 Run the Celery worker and the Temporal Django worker in one container, sharing one copy of Django.
 
-The parent imports Django, the Celery tasks, the Temporal worker command and the data import
-sources once, freezes the garbage collector, then forks one child for each worker. The children
-share the parent's memory pages until they write to them, so the second worker costs a fraction of
-a separate container.
+The parent imports Django, the Celery tasks and the Temporal worker command before forking. The
+workers share memory pages until they write to them. Each worker can start in a fresh interpreter
+if its preload fails.
 
 The parent only supervises, and it stays as it was after the imports. When a worker exits, the
 parent forks a new one from that clean state, waiting longer after each quick failure, and the other
@@ -22,19 +21,19 @@ import sys
 import time
 import signal
 from collections.abc import Callable
+from importlib import import_module
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 # Celery binds the default metrics port, 8001, so the Temporal worker needs another one.
 TEMPORAL_METRICS_PORT = os.environ.get("EMBEDDED_TEMPORAL_WORKER_METRICS_PORT", "8002")
 TEMPORAL_SIGTERM_RESEND_SECONDS = float(os.environ.get("TEMPORAL_WORKER_SIGTERM_RESEND_INTERVAL_SECONDS", "30"))
 FIRST_RESTART_DELAY_SECONDS = 1.0
 MAX_RESTART_DELAY_SECONDS = 60.0
-# A worker that ran this long before it exited starts the backoff again from the first delay.
 HEALTHY_RUN_SECONDS = 60.0
 POLL_SECONDS = 0.1
 STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
 
-# The handler only records the signal. The supervisor loop acts on it, because logging or signalling
-# from inside a handler can interrupt the same work in the loop.
 stop_requests: list[int] = []
 
 
@@ -47,35 +46,33 @@ def log(message: str) -> None:
     print(f"[celery_with_temporal_worker] {message}", flush=True)  # noqa: T201
 
 
-def preload() -> None:
-    # Python puts this script's folder on the path, not the working directory that holds the app.
-    sys.path.insert(0, os.getcwd())
+def preload_celery() -> None:
+    from posthog.celery import app
+
+    app.loader.import_default_modules()
+
+
+def preload_temporal() -> None:
+    # Keep warehouse source discovery in the child because it can block on the warehouse database tables.
+    import_module("posthog.management.commands.start_temporal_worker")
+
+
+def preload() -> set[str]:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "posthog.settings")
+    preloaded = set()
     gc.disable()
     try:
         import django
 
         django.setup()
-
-        from django.conf import settings
-
-        from posthog.celery import app
-
-        app.loader.import_default_modules()
-
-        from posthog.management.commands.start_temporal_worker import (
-            WORKFLOWS_DICT,
-            preload_data_import_sources,
-            workflows_include_data_import_syncs,
-        )
-
-        # The Temporal command imports these again in the child, which then costs nothing. If the
-        # import fails here, Celery still starts and the Temporal child tries again on its own.
-        if workflows_include_data_import_syncs(list(WORKFLOWS_DICT.get(settings.TEMPORAL_TASK_QUEUE, []))):
+        for name, preload_worker in (("celery", preload_celery), ("temporal", preload_temporal)):
             try:
-                preload_data_import_sources()
+                preload_worker()
             except Exception as e:
-                log(f"could not preload the data import sources, so the Temporal worker will: {e!r}")
+                log(f"could not preload {name}; its worker will start in a fresh interpreter: {e!r}")
+            else:
+                preloaded.add(name)
     finally:
         gc.collect()
         gc.freeze()
@@ -85,23 +82,43 @@ def preload() -> None:
     from django.db import connections
 
     connections.close_all()
+    return preloaded
 
 
-def run_temporal_worker() -> int:
+def run_temporal_worker(preloaded: bool, metrics_dir: Path) -> int:
+    if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
+        # A Celery restart removes the mmap files in its own metrics directory.
+        os.environ["PROMETHEUS_MULTIPROC_DIR"] = str(metrics_dir)
+        for path in metrics_dir.glob("*.db"):
+            path.unlink()
+    if not preloaded:
+        os.execv(
+            sys.executable,
+            [sys.executable, "manage.py", "start_temporal_worker", "--metrics-port", TEMPORAL_METRICS_PORT],
+        )
+
     from django.core.management import call_command
 
     from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+    from posthog.ph_client import flush_background_capture
 
-    with tags_context(product=Product.INTERNAL, feature=Feature.MANAGEMENT_COMMAND):
-        call_command("start_temporal_worker", "--metrics-port", TEMPORAL_METRICS_PORT)
+    try:
+        with tags_context(product=Product.INTERNAL, feature=Feature.MANAGEMENT_COMMAND):
+            call_command("start_temporal_worker", "--metrics-port", TEMPORAL_METRICS_PORT)
+    finally:
+        # The fork wrapper uses os._exit(), which skips the capture client's atexit flush.
+        flush_background_capture()
     return 0
 
 
-def run_celery_worker(celery_args: list[str]) -> int:
-    from posthog.celery import app
+def run_celery_worker(celery_args: list[str], preloaded: bool) -> int:
+    args = ["-A", "posthog", "worker", *celery_args]
+    if not preloaded:
+        os.execv(sys.executable, [sys.executable, "-m", "celery", *args])
 
-    app.worker_main(argv=["worker", *celery_args])
-    return 0
+    from celery.bin.celery import celery
+
+    return int(celery.main(args=args, standalone_mode=False) or 0)
 
 
 def fork(target: Callable[[], int | None]) -> int:
@@ -115,8 +132,7 @@ def fork(target: Callable[[], int | None]) -> int:
     for sig in STOP_SIGNALS:
         signal.signal(sig, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
-    # Its own process group lets the parent stop whatever the worker leaves behind, such as the
-    # embedded Celery scheduler after the Celery main process is killed.
+    # Isolate descendants so an old scheduler cannot retain the RedBeat lock after a restart.
     os.setpgid(0, 0)
     code = 1
     try:
@@ -128,6 +144,8 @@ def fork(target: Callable[[], int | None]) -> int:
 
         traceback.print_exc()
     finally:
+        if kafka_helper := sys.modules.get("posthog.kafka_client.helper"):
+            kafka_helper.cleanup_ssl_files()
         sys.stdout.flush()
         sys.stderr.flush()
         os._exit(code)
@@ -166,7 +184,6 @@ def supervise(
     while True:
         now = time.monotonic()
         while stop_requests:
-            # A repeated signal goes to the workers too. Celery shuts down at once on a second one.
             sig = stop_requests.pop(0)
             if stopping_with is None:
                 stopping_with = sig
@@ -193,12 +210,10 @@ def supervise(
         try:
             pid, status = os.waitpid(-1, os.WNOHANG)
         except ChildProcessError:
-            # Both workers are waiting to restart, so there is no child to wait for.
             pid = 0
         if pid == 0:
             time.sleep(POLL_SECONDS)
             continue
-        # As the container's main process this also reaps orphaned grandchildren, which it ignores.
         if pid not in running:
             continue
         name, started = running.pop(pid)
@@ -221,12 +236,16 @@ def main() -> int:
     celery_args = sys.argv[1:]
     # Without a handler, the container's main process ignores SIGTERM while the imports run.
     record_stop_signals()
-    preload()
-    return supervise(
-        {"temporal": run_temporal_worker, "celery": lambda: run_celery_worker(celery_args)},
-        resend_sigterm_to="temporal",
-        resend_seconds=TEMPORAL_SIGTERM_RESEND_SECONDS,
-    )
+    preloaded = preload()
+    with TemporaryDirectory(prefix="posthog-temporal-prometheus-") as metrics_dir:
+        return supervise(
+            {
+                "temporal": lambda: run_temporal_worker("temporal" in preloaded, Path(metrics_dir)),
+                "celery": lambda: run_celery_worker(celery_args, "celery" in preloaded),
+            },
+            resend_sigterm_to="temporal",
+            resend_seconds=TEMPORAL_SIGTERM_RESEND_SECONDS,
+        )
 
 
 if __name__ == "__main__":
