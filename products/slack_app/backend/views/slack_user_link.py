@@ -33,7 +33,6 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import redirect
-from django.utils import timezone
 from django.views.decorators.http import require_GET
 
 import structlog
@@ -71,8 +70,7 @@ logger = structlog.get_logger(__name__)
 
 # pinned: analytics event names, renaming breaks dashboards
 LINK_FAILED_EVENT = "slack app user link failed"
-# The person got through the PostHog login or sign-up and goes on to the Slack consent screen. A click with no
-# such event stopped at the login. One with it and no link or failure after stopped at the consent screen.
+# Past the PostHog login: a click without it stopped at the login, a click with it at the Slack consent screen.
 LINK_SIGNED_IN_EVENT = "slack app user link signed in"
 
 # `PERSONAL_INTEGRATIONS_SETTINGS_PATH` is imported from the github_callback
@@ -206,7 +204,7 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
         logger.exception("slack_app_user_link_authorize_misconfigured")
         return _settings_redirect(error="not_configured")
 
-    _report_signed_in(workspace_integration, invite.slack_user_id, posthog_user)
+    _capture_link_drop_off(workspace_integration, LINK_SIGNED_IN_EVENT, invite.slack_user_id)
     return HttpResponseRedirect(authorize_url)
 
 
@@ -299,7 +297,10 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
     # would already skip such rows at resolve time, but writing them anyway
     # would let anyone who got hold of a signed invite URL (forwarded DM,
     # screenshot, etc.) seed orphan rows on the workspace.
-    if not _is_org_member(posthog_user, workspace_integration):
+    if not OrganizationMembership.objects.filter(
+        user_id=posthog_user.id,
+        organization_id=workspace_integration.team.organization_id,
+    ).exists():
         logger.warning(
             "slack_app_user_link_callback_org_mismatch",
             posthog_user_id=posthog_user.id,
@@ -347,40 +348,19 @@ def slack_user_link_callback(request: HttpRequest) -> HttpResponse:
     return _settings_redirect()
 
 
-def _is_org_member(posthog_user: User, integration: WorkspaceIntegration) -> bool:
-    return OrganizationMembership.objects.filter(
-        user_id=posthog_user.id, organization_id=integration.team.organization_id
-    ).exists()
-
-
-def _capture_link_drop_off(integration: WorkspaceIntegration, event: str, slack_user_id: str | None, **props) -> None:
+def _capture_link_drop_off(
+    integration: WorkspaceIntegration, event: str, slack_user_id: str | None, *, reason: str | None = None
+) -> None:
     """Report a step of an unfinished link under the Slack identity, never the PostHog user's.
 
     The Link account click records under the Slack identity, and ``alias_slack_user`` joins it to the PostHog
     user only after a successful link. A drop-off keyed to the PostHog user would split one person's funnel in
-    two. The fresh context keeps the request's tags, such as the signed-in user's email, off the event, because
-    nothing has verified yet that the browser user and the Slack user are the same person.
+    two. Nothing has verified yet that the browser user is this Slack user, and a forwarded invite makes them
+    different people. So the event carries nothing from the browser user's account, and the fresh context keeps the
+    request's tags, such as the signed-in user's email, off it.
     """
     with posthoganalytics.new_context(fresh=True, capture_exceptions=False):
-        capture_slack_event(integration, event, slack_user_id=slack_user_id, **props)
-
-
-def _report_signed_in(integration: WorkspaceIntegration, slack_user_id: str | None, posthog_user: User) -> None:
-    # Analytics only: a failed membership lookup must not block the redirect to Slack.
-    try:
-        in_workspace_org: bool | None = _is_org_member(posthog_user, integration)
-    except Exception:
-        logger.warning("slack_app_user_link_signed_in_membership_lookup_failed", exc_info=True)
-        in_workspace_org = None
-    _capture_link_drop_off(
-        integration,
-        LINK_SIGNED_IN_EVENT,
-        slack_user_id,
-        # False here means the callback refuses the link with org_mismatch after the consent screen.
-        in_workspace_org=in_workspace_org,
-        # A few minutes means the person signed up from the link, which makes a new organization for them.
-        account_age_minutes=int((timezone.now() - posthog_user.date_joined).total_seconds() // 60),
-    )
+        capture_slack_event(integration, event, slack_user_id=slack_user_id, reason=reason)
 
 
 def _slack_refused(request: HttpRequest, slack_error: str) -> HttpResponseRedirect:
