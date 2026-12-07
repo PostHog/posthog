@@ -9,6 +9,8 @@ answer with the sources it cites. The code holds these engines to these rules:
 - Each engine is off by default, and only the projects its `EngineSpec.feature_flag` lets in see it
   (`engine_settings.py`). For any other project, or with the engine off, nothing builds the engine, so no call is
   made.
+- The settings, the answers and the prompt editor tell people that a third-party data provider answers for these
+  engines, and that prompts should not hold personal data.
 
 The engines use DataForSEO's live endpoints. A run checks each prompt on a worker thread and records it when every
 engine has answered, and a standard-queue task can take up to 45 minutes, so polling the queue would hold a worker

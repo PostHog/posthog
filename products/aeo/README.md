@@ -136,6 +136,7 @@ DataForSEO runs the prompt on the assistant's consumer surface, such as the Chat
 The code holds these engines to these rules (`backend/dataforseo.py`):
 
 - **Only the prompt goes out.** A request carries the prompt text, the market from `AEO_DATAFORSEO_LOCATION_CODE` and `AEO_DATAFORSEO_LANGUAGE_CODE`, and the engine's fixed switches. No project, organization or person identifier, no brand, and nothing in DataForSEO's `tag` field. `backend/test/test_dataforseo.py` pins the exact request.
+- **People are told.** The engine settings mark these engines as reached through a third party, and every answer from them says that the full prompt text goes to a third-party data provider, which answers it. The engine settings and the prompt editor say that prompts shouldn't contain personal data.
 - **Opt-in, per project.** Each engine is off by default, and only the projects its feature flag lets in (evaluated per organization and project) see it at all. For any other project the engine is not listed and cannot be turned on. A run builds only the engines the flag and the settings allow when it starts, and reads both again every 30 seconds: an engine they no longer allow makes no further call, so turning one off stops a run in progress within 30 seconds.
 
 The engines use DataForSEO's live endpoints through the `dataforseo` egress domain (`posthog/egress/dataforseo/`), which holds the account's shared rate budget.

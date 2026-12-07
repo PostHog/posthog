@@ -743,6 +743,8 @@ class EngineSpec:
     build: Callable[[], CitationEngine]
     is_configured: Callable[[], bool]
     feature_flag: str | None = None
+    # Shown wherever the engine is turned on or its answers are read, the UI and the API alike.
+    notice: str | None = None
 
 
 def _gateway_configured() -> bool:
@@ -751,6 +753,12 @@ def _gateway_configured() -> bool:
 
 def dataforseo_configured() -> bool:
     return bool(settings.DATAFORSEO_LOGIN and settings.DATAFORSEO_PASSWORD)
+
+
+DATAFORSEO_NOTICE = (
+    "This engine sends the full text of each checked prompt to a third-party data provider, which answers it. "
+    "Don't include personal data in prompts."
+)
 
 
 def _dataforseo_spec(engine: str) -> EngineSpec:
@@ -768,6 +776,7 @@ def _dataforseo_spec(engine: str) -> EngineSpec:
         build=build,
         is_configured=dataforseo_configured,
         feature_flag=AEO_DATAFORSEO_ENGINES_FLAG,
+        notice=DATAFORSEO_NOTICE,
     )
 
 
@@ -810,6 +819,11 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
     _dataforseo_spec(PERPLEXITY_API),
 )
 ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {spec.engine: spec for spec in ENGINE_SPECS}
+
+
+def engine_notice(engine: str) -> str | None:
+    spec = ENGINE_SPECS_BY_ID.get(engine)
+    return spec.notice if spec else None
 
 
 def available_engines() -> list[CitationEngine]:
