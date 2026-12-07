@@ -31,6 +31,7 @@ An entry that is not base64 is skipped, and a setting with no valid entry reads 
 The ping carries no findings: the consumer reads the scout's record through Signals, so the body only names a run.
 `retry_status` is 503 so the destination sends the ping again.
 A missing secret and a bad signature both answer 403 with an empty body.
+The endpoint sits behind `DocsFeedbackWebhookThrottle`, a per-IP cap from `posthog.rate_limit` that runs before verification.
 
 ## Consumers
 

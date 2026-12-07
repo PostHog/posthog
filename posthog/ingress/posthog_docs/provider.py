@@ -12,6 +12,7 @@ from django.utils import timezone
 from posthog.ingress.contracts import ProviderSpec, WebhookDelivery
 from posthog.ingress.providers import WebhookProvider
 from posthog.ingress.verify.schemes import SignatureScheme, Verification, VerificationOutcome, standard_webhooks_scheme
+from posthog.rate_limit import DocsFeedbackWebhookThrottle
 
 DOCS_FEEDBACK_READY_EVENT_TYPE = "docs_feedback_ready"
 
@@ -60,6 +61,7 @@ class PostHogDocsProvider(WebhookProvider):
     # A deployment without the docs feedback scout never sets the secret, so a probe must not read a server error.
     unconfigured_status = 403
     explains_rejections = False
+    throttle_class = DocsFeedbackWebhookThrottle
     # A ping no consumer accepted answers 503 so the destination retries it.
     retry_status = 503
 

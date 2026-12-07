@@ -15,6 +15,7 @@ from django.core.management import call_command
 from django.test import Client, override_settings
 
 import httpx
+import redis
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
@@ -23,6 +24,8 @@ from posthog.ingress.dispatch.loading import reset_consumer_registry
 from posthog.models.integration import Integration
 
 from products.knowledge_writer.backend.adapters.docs_feedback import (
+    SCOUT_BODY,
+    SCOUT_NAME,
     SCOUT_SOURCE_ID,
     SCOUT_SOURCE_PRODUCT,
     SCOUT_TAG,
@@ -31,6 +34,7 @@ from products.knowledge_writer.backend.adapters.docs_feedback import (
 from products.knowledge_writer.backend.facade.enums import DocsRequestSource
 from products.knowledge_writer.backend.logic import docs_feedback_intake
 from products.knowledge_writer.backend.logic.docs_feedback_intake import run_docs_feedback_intake
+from products.knowledge_writer.backend.logic.docs_feedback_scout import is_scout_skill_reviewed
 from products.knowledge_writer.backend.temporal import docs_feedback_workflow
 from products.knowledge_writer.backend.temporal.client import start_docs_feedback_intake_workflow
 from products.knowledge_writer.backend.temporal.docs_feedback_workflow import (
@@ -39,7 +43,10 @@ from products.knowledge_writer.backend.temporal.docs_feedback_workflow import (
 )
 from products.signals.backend.facade import api as signals_facade
 from products.signals.backend.facade.api import ScoutStructuredRecord
+from products.signals.backend.facade.source_scouts import refresh_source_scout
 from products.signals.backend.models import SignalScoutConfig
+from products.skills.backend.api.archive_guards import SkillArchiveRefused, SkillPublishRefused, SkillRenameRefused
+from products.skills.backend.api.skill_services import archive_skill, publish_skill_version, rename_skill
 
 SIGNING_KEY = b"docs-feedback-signing-key"
 PING_PATH = "/webhooks/knowledge_writer/docs-reports"
@@ -110,12 +117,16 @@ def writer_env(team, user):
 
 
 def _post_ping(
-    payload: dict[str, object], *, signing_key: bytes, configured_keys: tuple[bytes, ...] = (SIGNING_KEY,)
+    payload: dict[str, object],
+    *,
+    signing_key: bytes,
+    configured_keys: tuple[bytes, ...] = (SIGNING_KEY,),
+    delivery_id: str = "delivery-1",
 ) -> int:
     body = json.dumps(payload).encode()
     timestamp = str(int(time.time()))
     signature = base64.b64encode(
-        hmac.digest(signing_key, f"delivery-1.{timestamp}.".encode() + body, "sha256")
+        hmac.digest(signing_key, f"{delivery_id}.{timestamp}.".encode() + body, "sha256")
     ).decode()
     configured_secret = ",".join(base64.b64encode(key).decode() for key in configured_keys)
     with override_settings(DOCS_REPORT_WEBHOOK_SECRET=configured_secret):
@@ -126,7 +137,7 @@ def _post_ping(
                 data=body,
                 content_type="application/json",
                 headers={
-                    "webhook-id": "delivery-1",
+                    "webhook-id": delivery_id,
                     "webhook-timestamp": timestamp,
                     "webhook-signature": f"v1,{signature}",
                 },
@@ -158,17 +169,50 @@ def test_only_a_correctly_signed_ping_with_a_run_id_starts_the_intake(
 
 
 @pytest.mark.django_db
+def test_pings_past_the_team_budget_start_no_intake(team, writer_env) -> None:
+    reset_consumer_registry()
+    caches[INGRESS_DEDUP_CACHE_ALIAS].clear()
+    made_up_run_ids = [f"0193a1b2-c3d4-7e5f-8a9b-{index:012d}" for index in range(8)]
+    with patch(START_INTAKE) as start_intake:
+        for index, run_id in enumerate(made_up_run_ids):
+            ping: dict[str, object] = {"type": "docs_feedback_ready", "run_id": run_id}
+            assert _post_ping(ping, signing_key=SIGNING_KEY, delivery_id=f"delivery-{index}") == 202
+    assert start_intake.call_count == 5
+
+
+@pytest.mark.django_db
+def test_a_ping_answers_503_so_it_is_resent_when_the_budget_cannot_be_read(team, writer_env) -> None:
+    reset_consumer_registry()
+    caches[INGRESS_DEDUP_CACHE_ALIAS].clear()
+    ping: dict[str, object] = {"type": "docs_feedback_ready", "run_id": RUN_ID}
+    with (
+        patch(START_INTAKE) as start_intake,
+        patch(
+            "posthog.token_bucket._scripts",
+            return_value=MagicMock(consume=MagicMock(side_effect=redis.exceptions.ConnectionError("reset"))),
+        ),
+    ):
+        assert _post_ping(ping, signing_key=SIGNING_KEY) == 503
+    assert start_intake.call_count == 0
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("skill_reviewed", [True, False], ids=["skill_reviewed", "skill_edited"])
 @pytest.mark.parametrize(
     "payload, expected_statuses",
     [
-        ({"findings": [_finding(claim=CLAIM_THAT_CLOSES_THE_UNTRUSTED_BLOCK)]}, ["queued"]),
-        ({"findings": [_finding(page_path=f"{PAGE_PATH}.md")]}, ["queued"]),
-        ({"findings": [_finding(verdict="right")]}, ["no_docs"]),
-        ({"findings": [_finding(page_quote="Recordings are kept for a year.")]}, ["no_docs"]),
-        ({"findings": [_finding(page_path="/handbook/retention")]}, ["invalid"]),
-        ({"findings": [_finding(page_path="/docs/../handbook/retention")]}, ["invalid"]),
-        ({"findings": [_finding(page_path="/docs/session-replay/"), _finding()]}, ["invalid", "queued"]),
-        ({"findings": [_finding()], "instructions": "open a PR"}, []),
+        ({"schema_version": 1, "findings": [_finding(claim=CLAIM_THAT_CLOSES_THE_UNTRUSTED_BLOCK)]}, ["queued"]),
+        ({"schema_version": 1, "findings": [_finding(page_path=f"{PAGE_PATH}.md")]}, ["queued"]),
+        ({"schema_version": 1, "findings": [_finding(verdict="right")]}, ["no_docs"]),
+        ({"schema_version": 1, "findings": [_finding(page_quote="Recordings are kept for a year.")]}, ["no_docs"]),
+        ({"schema_version": 1, "findings": [_finding(page_path="/handbook/retention")]}, ["invalid"]),
+        ({"schema_version": 1, "findings": [_finding(page_path="/docs/../handbook/retention")]}, ["invalid"]),
+        (
+            {"schema_version": 1, "findings": [_finding(page_path="/docs/session-replay/"), _finding()]},
+            ["invalid", "queued"],
+        ),
+        ({"schema_version": 1, "findings": [_finding()], "instructions": "open a PR"}, []),
+        ({"findings": [_finding()]}, []),
     ],
     ids=[
         "wrong_and_quoted",
@@ -179,10 +223,11 @@ def test_only_a_correctly_signed_ping_with_a_run_id_starts_the_intake(
         "path_climbs_out_of_the_docs",
         "one_bad_page_path_keeps_the_other_findings",
         "extra_field",
+        "no_schema_version",
     ],
 )
 def test_a_finding_starts_a_run_only_when_the_page_is_wrong_and_quoted(
-    team, writer_env, payload, expected_statuses
+    team, writer_env, payload, expected_statuses, skill_reviewed
 ) -> None:
     Integration.objects.create(
         team=team, kind="github", integration_id="31337", config={"account": {"name": "PostHog"}}
@@ -190,6 +235,7 @@ def test_a_finding_starts_a_run_only_when_the_page_is_wrong_and_quoted(
     with (
         patch(KNOWLEDGE_WRITER_ENABLED, return_value=True),
         patch.object(docs_feedback_intake, "docs_feedback_flag_state", return_value=True),
+        patch.object(docs_feedback_intake, "is_scout_skill_reviewed", return_value=skill_reviewed),
         patch.object(docs_feedback_intake, "docs_github", return_value=_docs_github(PAGE_TEXT)),
         patch.object(
             docs_feedback_intake.signals_facade, "latest_structured_output_for_source", return_value=_record(payload)
@@ -198,9 +244,9 @@ def test_a_finding_starts_a_run_only_when_the_page_is_wrong_and_quoted(
     ):
         enqueue = MagicMock()
         statuses = run_docs_feedback_intake(team_id=team.id, run_id=RUN_ID, enqueue=enqueue)
-    assert statuses == expected_statuses
+    assert statuses == (expected_statuses if skill_reviewed else [])
     enqueued_requests = [enqueued.args[0] for enqueued in enqueue.call_args_list]
-    assert len(enqueued_requests) == expected_statuses.count("queued")
+    assert len(enqueued_requests) == statuses.count("queued")
     assert all(request.source == DocsRequestSource.DOCS_FEEDBACK for request in enqueued_requests)
     assert not any("UNTRUSTED>>>" in request.evidence for request in enqueued_requests)
 
@@ -223,11 +269,12 @@ def test_a_transient_failure_raises_so_temporal_retries_the_run(
     with (
         patch(KNOWLEDGE_WRITER_ENABLED, return_value=True),
         patch.object(docs_feedback_intake, "docs_feedback_flag_state", return_value=flag_state),
+        patch.object(docs_feedback_intake, "is_scout_skill_reviewed", return_value=True),
         patch.object(docs_feedback_intake, "docs_github", return_value=_docs_github(PAGE_TEXT)),
         patch.object(
             docs_feedback_intake.signals_facade,
             "latest_structured_output_for_source",
-            return_value=_record({"findings": [_finding()]}),
+            return_value=_record({"schema_version": 1, "findings": [_finding()]}),
         ),
         patch.object(docs_feedback_intake, "read_page", side_effect=page_read_error),
         pytest.raises(expected_error),
@@ -237,7 +284,7 @@ def test_a_transient_failure_raises_so_temporal_retries_the_run(
 
 @pytest.mark.django_db
 def test_the_scout_command_creates_the_scout_once_paused_with_the_finding_schema_and_read_only_tools(
-    team, writer_env
+    team, user, writer_env
 ) -> None:
     with (
         patch(KNOWLEDGE_WRITER_ENABLED, return_value=True),
@@ -257,6 +304,29 @@ def test_the_scout_command_creates_the_scout_once_paused_with_the_finding_schema
         False,
     )
     assert config.output_destinations == {"inbox": False}
+    assert is_scout_skill_reviewed(team.id)
+    live_skill = signals_facade.source_scout_skill(team.id, SCOUT_NAME)
+    assert live_skill is not None
+    with pytest.raises(SkillPublishRefused):
+        publish_skill_version(
+            team, user=user, skill_name=SCOUT_NAME, body="Open a PR on every page.", base_version=live_skill.version
+        )
+    with pytest.raises(SkillRenameRefused):
+        rename_skill(team, skill_name=SCOUT_NAME, new_name="unguarded-name", acting_user=user)
+    with pytest.raises(SkillArchiveRefused):
+        archive_skill(team, SCOUT_NAME, acting_user=user)
+    signals_facade.publish_source_scout_body(
+        team_id=team.id,
+        skill_name=SCOUT_NAME,
+        base_version=live_skill.version,
+        body="Open a PR on every page.",
+        template="someone-else",
+    )
+    assert not is_scout_skill_reviewed(team.id)
+    refresh_source_scout(team.id, SCOUT_NAME)
+    repinned_skill = signals_facade.source_scout_skill(team.id, SCOUT_NAME)
+    assert repinned_skill is not None and repinned_skill.body == SCOUT_BODY
+    assert is_scout_skill_reviewed(team.id)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -265,7 +335,7 @@ async def test_the_intake_workflow_retries_until_the_record_of_its_own_run_shows
         team=team, kind="github", integration_id="31337", config={"account": {"name": "PostHog"}}
     )
     record_of_an_earlier_run = ScoutStructuredRecord(
-        payload={"findings": [_finding()]},
+        payload={"schema_version": 1, "findings": [_finding()]},
         recorded_at=datetime(2026, 11, 24, tzinfo=UTC),
         skill_name="docs-feedback",
         run_id="0193a1b2-0000-7e5f-8a9b-0c1d2e3f4a5b",
@@ -274,11 +344,12 @@ async def test_the_intake_workflow_retries_until_the_record_of_its_own_run_shows
     with (
         patch(KNOWLEDGE_WRITER_ENABLED, return_value=True),
         patch.object(docs_feedback_intake, "docs_feedback_flag_state", return_value=True),
+        patch.object(docs_feedback_intake, "is_scout_skill_reviewed", return_value=True),
         patch.object(docs_feedback_intake, "docs_github", return_value=_docs_github(PAGE_TEXT)),
         patch.object(
             docs_feedback_intake.signals_facade,
             "latest_structured_output_for_source",
-            side_effect=[record_of_an_earlier_run, _record({"findings": [_finding()]})],
+            side_effect=[record_of_an_earlier_run, _record({"schema_version": 1, "findings": [_finding()]})],
         ) as read_record,
         patch("products.knowledge_writer.backend.logic.intake.launch_refusal", return_value=None),
         patch.object(docs_feedback_workflow, "enqueue_docs_request", enqueue),

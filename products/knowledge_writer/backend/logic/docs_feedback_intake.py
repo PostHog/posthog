@@ -26,6 +26,7 @@ from ..facade.contracts import DocsRequest
 from ..feature_flags import docs_feedback_flag_state
 from ..settings import WriterSettings, docs_source_for, writer_settings
 from . import intake
+from .docs_feedback_scout import is_scout_skill_reviewed
 from .docs_pages import docs_page_key
 from .pull_requests import GITHUB_READ_ERRORS, docs_github
 from .writer_change import docs_folders_of
@@ -49,6 +50,10 @@ class DocsFeedbackFindingsDeferred(Exception):
     pass
 
 
+class DocsFeedbackScoutSkillEdited(Exception):
+    pass
+
+
 RETRYABLE_FINDING_ERRORS = (
     *GITHUB_READ_ERRORS,
     httpx.HTTPError,
@@ -67,6 +72,9 @@ def run_docs_feedback_intake(*, team_id: int, run_id: str, enqueue: Callable[[Do
         raise DocsFeedbackFlagUnavailable(run_id)
     if not is_docs_feedback_on:
         logger.info("knowledge_writer_docs_feedback_skipped", reason="docs_feedback_off", run_id=run_id)
+        return []
+    if not is_scout_skill_reviewed(team_id):
+        capture_exception(DocsFeedbackScoutSkillEdited(run_id), {"team_id": team_id})
         return []
     record = signals_facade.latest_structured_output_for_source(
         team_id, SCOUT_SOURCE_PRODUCT, SCOUT_SOURCE_ID, tag=SCOUT_TAG
