@@ -1,6 +1,6 @@
 """Tests for cohort membership operations (insert, delete, count, list, check)."""
 
-from posthog.test.base import BaseTest
+from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -9,13 +9,14 @@ from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.models import Team
 from posthog.personhog_client.fake_client import get_active_fake
 from posthog.test.persons import add_cohort_members, create_person
 
-from products.cohorts.backend.models.cohort import Cohort
+from products.cohorts.backend.models.cohort import Cohort, StaticCohortRemovalBusy
 from products.cohorts.backend.static_reconciliation import (
     clear_static_cohort_member_removals,
     record_static_cohort_member_removal,
@@ -24,6 +25,41 @@ from products.cohorts.backend.tasks import (
     STATIC_COHORT_REMOVAL_MAX_RETRIES,
     remove_person_from_static_cohort_in_clickhouse,
 )
+
+
+class TestReAddDuringPendingStaticCohortDelete(ClickhouseTestMixin, BaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    @parameterized.expand(
+        [
+            ("mark_not_cleared", "redis.Redis.hdel"),
+            ("redis_down", "products.cohorts.backend.static_reconciliation._user_path_redis"),
+        ]
+    )
+    def test_re_added_member_keeps_a_row_after_the_background_delete(self, _name, failing_redis_call):
+        person = create_person(team=self.team, distinct_ids=["d1"])
+        cohort = Cohort.objects.create(team=self.team, groups=[], is_static=True, name="test cohort")
+        cohort.insert_users_list_by_uuid([str(person.uuid)], team_id=self.team.id)
+
+        with (
+            patch(
+                "products.cohorts.backend.models.util.remove_person_from_static_cohort",
+                side_effect=ServerException("Too many unfinished mutations", code=TOO_MANY_MUTATIONS),
+            ),
+            patch("products.cohorts.backend.tasks.remove_person_from_static_cohort_in_clickhouse.delay") as queued,
+        ):
+            cohort.remove_user_by_uuid(str(person.uuid), team_id=self.team.id)
+
+        with patch(failing_redis_call, side_effect=RedisConnectionError("redis down")):
+            cohort.insert_users_list_by_uuid([str(person.uuid)], team_id=self.team.id)
+
+        remove_person_from_static_cohort_in_clickhouse(**queued.call_args.kwargs)
+
+        rows = sync_execute(
+            "SELECT person_id FROM person_static_cohort WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s",
+            {"team_id": self.team.id, "cohort_id": cohort.id},
+        )
+        assert [str(row[0]) for row in rows] == [str(person.uuid)]
 
 
 class TestRemoveUserByUuid(BaseTest):
@@ -178,26 +214,24 @@ class TestRemoveUserByUuid(BaseTest):
 
         assert mock_remove_ch.called == expect_delete
 
-    @patch("products.cohorts.backend.models.cohort.capture_exception")
     @patch("products.cohorts.backend.models.util.remove_person_from_static_cohort")
     @patch("products.cohorts.backend.models.util.get_static_cohort_size", return_value=0)
     @patch(
         "products.cohorts.backend.static_reconciliation._user_path_redis",
         side_effect=ConnectionError("redis down"),
     )
-    def test_refused_delete_without_a_removal_mark_is_reported_not_retried(
-        self, _mock_redis, mock_get_size, mock_remove_ch, mock_capture
+    def test_refused_delete_without_a_removal_mark_asks_the_caller_to_retry(
+        self, _mock_redis, mock_get_size, mock_remove_ch
     ):
         mock_remove_ch.side_effect = [ServerException("Too many unfinished mutations", code=TOO_MANY_MUTATIONS), None]
         person = create_person(team=self.team, distinct_ids=["d1"])
         cohort = self._create_static_cohort()
         add_cohort_members(cohort, [person])
 
-        result = cohort.remove_user_by_uuid(str(person.uuid), team_id=self.team.id)
+        with self.assertRaises(StaticCohortRemovalBusy):
+            cohort.remove_user_by_uuid(str(person.uuid), team_id=self.team.id)
 
-        assert result is True
         assert mock_remove_ch.call_count == 1
-        mock_capture.assert_called_once()
 
     @parameterized.expand(
         [

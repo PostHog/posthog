@@ -175,6 +175,15 @@ def static_cohort_member_removal_pending(*, cohort_id: int, person_uuid: str) ->
     return bool(_user_path_redis().hexists(_removed_members_key(cohort_id), person_uuid))
 
 
+def static_cohort_members_with_removal_marks(*, cohort_id: int, person_uuids: list[str]) -> set[str] | None:
+    """Return the members whose removal mark is in place, or None when Redis cannot answer."""
+    marked: set[str] | None = None
+    with _logging_redis_errors(cohort_id):
+        marks = _user_path_redis().hmget(_removed_members_key(cohort_id), person_uuids) if person_uuids else []
+        marked = {person_uuid for person_uuid, mark in zip(person_uuids, marks) if mark is not None}
+    return marked
+
+
 def clear_static_cohort_member_removals(*, cohort_id: int, person_uuids: list[str]) -> None:
     """Forget the removal of members that were explicitly added again, so a repair does not delete them.
 

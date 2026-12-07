@@ -18,6 +18,8 @@ from django.utils import timezone
 import structlog
 from celery.exceptions import SoftTimeLimitExceeded
 from clickhouse_driver.errors import ServerException
+from rest_framework import status
+from rest_framework.exceptions import APIException
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
@@ -196,6 +198,14 @@ def is_cohort_recalculation_only_save(kwargs: dict) -> bool:
     """Return True when a post_save signal was triggered only by recalculation bookkeeping fields."""
     update_fields = kwargs.get("update_fields")
     return update_fields is not None and COHORT_RECALCULATION_FIELDS.issuperset(update_fields)
+
+
+class StaticCohortRemovalBusy(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_code = "static_cohort_removal_busy"
+    default_detail = "This cohort is busy. Try again in a few seconds."
+    # DRF's exception handler sends this as the Retry-After header.
+    wait = 5
 
 
 class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
@@ -1219,7 +1229,10 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         from posthog.models.person.sql import PERSON_STATIC_COHORT_TABLE
 
         from products.cohorts.backend.models.util import insert_cohort_members, insert_static_cohort
-        from products.cohorts.backend.static_reconciliation import clear_static_cohort_member_removals
+        from products.cohorts.backend.static_reconciliation import (
+            clear_static_cohort_member_removals,
+            static_cohort_members_with_removal_marks,
+        )
 
         if not id_uuid_pairs:
             return
@@ -1236,10 +1249,16 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         person_uuids = [person_uuid for _, person_uuid in deduped_pairs]
 
         if insert_in_clickhouse:
+            removed_uuids = static_cohort_members_with_removal_marks(cohort_id=self.pk, person_uuids=person_uuids)
             # An explicit addition undoes an earlier removal, so a repair must not delete these members.
             clear_static_cohort_member_removals(cohort_id=self.pk, person_uuids=person_uuids)
             existing_uuids = self._get_existing_ch_member_uuids(person_uuids, team_id, PERSON_STATIC_COHORT_TABLE)
-            new_uuids = [UUID(u) for u in person_uuids if u not in existing_uuids]
+            # A removed member's existing row may still have a delete pending, so the member gets a row of its own.
+            # The pending delete removes only the rows that existed at the removal. Without the marks, every
+            # existing member gets a new row.
+            new_uuids = [
+                UUID(u) for u in person_uuids if u not in existing_uuids or removed_uuids is None or u in removed_uuids
+            ]
             if new_uuids:
                 insert_static_cohort(new_uuids, self.pk, team_id=team_id)
 
@@ -1279,10 +1298,12 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         Returns:
             True if the person exists (removal attempted), False if the person doesn't exist.
         Raises:
+            StaticCohortRemovalBusy: If ClickHouse refuses the delete and Redis did not store the removal mark.
             Exception: If removal fails due to database errors.
         """
         from products.cohorts.backend.models.util import (
             delete_cohort_member,
+            get_static_cohort_row_ids,
             get_static_cohort_size,
             is_person_in_cohort,
             remove_person_from_static_cohort,
@@ -1327,14 +1348,19 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                 # land here. Postgres no longer has the member, so retry the ClickHouse delete in the background.
                 if err.code != TOO_MANY_MUTATIONS:
                     raise
-                if removal_recorded:
-                    remove_person_from_static_cohort_in_clickhouse.delay(
-                        team_id=team_id, cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid)
-                    )
-                else:
-                    # The background delete reads the removal mark to tell whether the person was added back.
-                    # Without the mark, it could delete a re-added member's only row, so the row stays.
-                    capture_exception(err, additional_properties={"cohort_id": self.id, "team_id": team_id})
+                if not removal_recorded:
+                    # Without the mark, an addition cannot tell that this row has a delete pending, and the
+                    # background delete cannot tell that the person was added back.
+                    raise StaticCohortRemovalBusy() from err
+                remove_person_from_static_cohort_in_clickhouse.delay(
+                    team_id=team_id,
+                    cohort_id=self.id,
+                    person_id=person.id,
+                    person_uuid=str(person.uuid),
+                    row_ids=[
+                        str(row_id) for row_id in get_static_cohort_row_ids(person.uuid, self.pk, team_id=team_id)
+                    ],
+                )
 
             try:
                 count = get_static_cohort_size(
@@ -1359,6 +1385,8 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
         except Person.DoesNotExist:
             return False
+        except StaticCohortRemovalBusy:
+            raise
         except Exception as err:
             logger.exception(
                 "Failed to remove user from cohort",

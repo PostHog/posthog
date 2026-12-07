@@ -44,24 +44,29 @@ def _removal_retry_countdown(retries: int) -> float:
 
 @shared_task(bind=True, ignore_result=True, max_retries=STATIC_COHORT_REMOVAL_MAX_RETRIES)
 def remove_person_from_static_cohort_in_clickhouse(
-    self: Task, team_id: int, cohort_id: int, person_id: int, person_uuid: str
+    self: Task, team_id: int, cohort_id: int, person_id: int, person_uuid: str, row_ids: list[str] | None = None
 ) -> None:
-    """Delete a removed member's ClickHouse row once the table accepts the mutation.
+    """Delete a removed member's ClickHouse rows once the table accepts the mutation.
 
     `person_static_cohort` refuses a mutation while another one is unfinished, so a removal that ClickHouse
-    refused comes here after its Postgres delete.
+    refused comes here after its Postgres delete. `row_ids` names the rows that existed at the removal. A task
+    queued without them deletes every row of the person.
     """
     # The cohort model imports this module.
     from products.cohorts.backend.models.util import remove_person_from_static_cohort  # noqa: PLC0415
     from products.cohorts.backend.static_reconciliation import static_cohort_member_removal_pending  # noqa: PLC0415
 
     try:
-        # An addition clears the removal mark before it checks ClickHouse for an existing row. A cleared mark means
-        # the person was added back and kept the row. Postgres membership cannot tell this, because a replica can lag
-        # the removal and a repair can copy the member back.
+        # An addition clears the removal mark, so a cleared mark means the person was added back. Postgres membership
+        # cannot tell this, because a replica can lag the removal and a repair can copy the member back.
         if not static_cohort_member_removal_pending(cohort_id=cohort_id, person_uuid=person_uuid):
             return
-        remove_person_from_static_cohort(UUID(person_uuid), cohort_id, team_id=team_id)
+        remove_person_from_static_cohort(
+            UUID(person_uuid),
+            cohort_id,
+            team_id=team_id,
+            row_ids=None if row_ids is None else [UUID(row_id) for row_id in row_ids],
+        )
     except (ServerException, RedisError) as err:
         if isinstance(err, ServerException) and err.code != TOO_MANY_MUTATIONS:
             raise
