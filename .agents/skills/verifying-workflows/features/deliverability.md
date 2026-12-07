@@ -16,7 +16,7 @@ The user checks sending health and sets limits.
 - API: `hog_flows/reputation`, `email_sending_suspension`, `resume_email_sending`, `workflow_sending_rules`.
 - MCP: `workflows-reputation-get`, `workflows-sending-rules-get`, `workflows-sending-rules-update`.
 
-## Driving it with control
+## Driving it
 
 Unproven.
 

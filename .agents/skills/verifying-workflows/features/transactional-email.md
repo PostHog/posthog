@@ -21,10 +21,10 @@ The user sends email from code with one API call, from a template or from emails
 - MCP: `workflows-send-email`, `workflows-send-email-template`, `workflows-make-email-template-transactional`, `workflows-transactional-emails-*`, `supabase-auth-emails-*`.
 - Flags: `workflows-email-delivery-webhooks`, `workflows-email-impact`, `workflows-email-impact-replay-vision`, `workflows-email-send-timeline`, `workflows-transactional-email-wizard`, `workflows-code-email-source-detection`, `workflows-supabase-auth-emails`.
 
-## Driving it with control
+## Driving it
 
 Unproven.
 
 ## Gotchas
 
-- A send needs a project secret API key, which `control seed` does not create.
+- A send needs a project secret API key.

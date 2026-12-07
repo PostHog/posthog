@@ -19,7 +19,7 @@ After enabling a workflow, the user watches its runs.
 - MCP: `workflows-stats`, `workflows-global-stats`, `workflows-logs`, `workflows-list-invocations`, `workflows-get-invocation`, `workflows-list-revisions`, `workflows-restore-revision`.
 - Flag: `workflows-email-activity` (email viewer).
 
-## Driving it with control
+## Driving it
 
 Unproven.
 

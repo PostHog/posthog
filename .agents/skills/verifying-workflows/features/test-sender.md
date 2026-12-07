@@ -22,33 +22,21 @@ It sends from a PostHog address before the project has its own verified domain, 
   - `POST /api/projects/:id/workflow_email_sandbox/provision/` and `GET .../status/`.
   - `POST /api/projects/:id/hog_flows/:id/invocations/` with `mock_async_functions: false`: the Test tab's call.
   - Node: the worker's `POST /api/projects/:team_id/sandbox_email/test_send` (JWT from `WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET`).
-- Gates, all of which `control launch` sets:
+- Gates:
   - flag `workflows-sandbox-sender`, on through `PERSISTED_FEATURE_FLAGS`
   - Django `WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED`
   - Node `WORKFLOWS_SANDBOX_SENDER_ENABLED` with the `SES_SANDBOX_*` settings, the caps Valkey and the daily caps
 - Code: `nodejs/src/cdp/services/messaging/sandbox/`, `backend/services/sandbox_email/`, `backend/tasks/sandbox_sender_tenant_state.py`.
 
-## Driving it with control
+## Driving it
 
-Proven for `test-send`, on 2026-12-04.
-
-```bash
-C=.agents/skills/verifying-workflows/scripts/control
-$C seed
-$C doctor             # every row ok, tenant-sync included
-$C send && $C check   # DELIVERED, exit 0
-$C delivery break
-$C send && $C check   # SUBMITTED_NOT_DELIVERED, exit 1
-$C delivery restore
-```
-
-A proof keeps both checks: `DELIVERED` shows the mail arrived, and `SUBMITTED_NOT_DELIVERED` shows the check catches a send that the API calls a success.
-`live-send` is unproven: drive it by enabling the workflow and triggering it, then run `control check --subject <the step's subject>`.
+Unproven on a plain dev stack. Dev has no SES, and no hogli intent starts the email-sandbox worker, so the step skips or fails.
+The control CLI in [#149363](https://github.com/PostHog/posthog/pull/149363) adds both, and proves `test-send` end to end: a mail that arrives, and a lost one that its check catches.
 
 ## Gotchas
 
-- The API answers 200 with status `success` even when the step did not send. The step's real result is in the response's `execResult` (`status`, `reason`) and its logs. `control check` reads past it by looking for the SES record and the mail.
-- `reason: authorization_unavailable`: the worker could not read the organization in 2 seconds. In dev that means the Node process's libuv pool is busy with Kafka consumers, so Postgres logins wait. `control launch` sets `UV_THREADPOOL_SIZE=64`.
-- `reason: pause_state_unavailable`: the tenant mirror is missing or older than five minutes. A Celery beat task refreshes it each minute through SES `GetTenant`; `control launch` points that call at the stand-in with `AWS_ENDPOINT_URL_SESV2`. Doctor's `tenant-sync` row shows when it last ran.
-- `reason: not_member`: the recipient is not a verified member. `control seed` marks the seeded owner verified and adds the recipient as a verified member, both in the database: the seeded steps that skip the API, since the API verifies only through the emailed link.
+- The API answers 200 with status `success` even when the step did not send. The step's real result is in the response's `execResult` (`status`, `reason`) and its logs. Look for the mail, not the API status.
+- `reason: authorization_unavailable`: the worker could not read the organization in 2 seconds. In dev that means the Node process's libuv pool is busy with Kafka consumers, so Postgres logins wait. Start Node with `UV_THREADPOOL_SIZE=64`.
+- `reason: pause_state_unavailable`: the tenant mirror is missing or older than five minutes. A Celery beat task refreshes it each minute through SES `GetTenant`. Without SES the call fails, so a plain dev stack has no mirror.
+- `reason: not_member`: the recipient is not a verified member. The API verifies a member only through the emailed link, so a local proof marks its recipient verified in the database.
 - The email-sandbox worker listens on 6760, because push-api already takes 6750.

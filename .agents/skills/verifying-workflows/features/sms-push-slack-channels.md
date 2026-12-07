@@ -15,7 +15,7 @@ The user connects Twilio, Firebase Cloud Messaging, Apple Push Notifications and
 - API: `integrations` and `push_token_imports`.
 - Flag: `workflows-push-notifications`; without it Firebase and Apple Push are hidden.
 
-## Driving it with control
+## Driving it
 
 Unproven.
 

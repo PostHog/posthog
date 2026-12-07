@@ -21,10 +21,10 @@ The user sends a one-time, scheduled or recurring message to an audience, throug
 - MCP: `broadcasts-create`, `workflows-convert-to-broadcast`.
 - Flags: `broadcasts-ai-first-new`, `workflows-cohort-conditions`, `workflows-push-notifications`.
 
-## Driving it with control
+## Driving it
 
 Unproven.
-`sandbox-test` should reuse the test sender path: drive it, then `control check --subject <subject>`.
+`sandbox-test` should reuse the test sender path: drive it as [test-sender.md](test-sender.md) says.
 
 ## Gotchas
 

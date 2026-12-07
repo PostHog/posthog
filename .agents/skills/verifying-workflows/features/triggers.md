@@ -20,10 +20,10 @@ The user picks what starts a workflow in the trigger step ("Trigger type").
 - Public Node routes: `POST` and `GET /public/webhooks/:id`, `GET /public/m/pixel` (`nodejs/src/cdp/cdp-api.ts`).
 - Flags: `workflows-cohort-conditions`, `cdp-dwh-table-source`, `cdp-dwh-view-source`.
 
-## Driving it with control
+## Driving it
 
 Unproven.
-A manual trigger needs `template_id: "template-source-webhook"` and the `event` and `distinct_id` inputs; `workflow_body` in `scripts/control_workflows.py` has a working one.
+A manual trigger needs `template_id: "template-source-webhook"` and the `event` and `distinct_id` inputs.
 For a webhook trigger, enable the workflow and `POST` to `http://127.0.0.1:6738/public/webhooks/<workflow id>`.
 
 ## Gotchas

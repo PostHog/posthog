@@ -35,12 +35,12 @@ The user builds a graph of steps on a canvas. The right panel has Build, Test, M
 
 - Code: `frontend/Workflows/Workflow.tsx`, `frontend/Workflows/hogflows/hogFlowEditorLogic.tsx`, `frontend/Workflows/hogflows/workflowStepCatalog.ts`, `nodejs/src/cdp/schema/hogflow.ts` (action and trigger schemas).
 
-## Driving it with control
+## Driving it
 
 Unproven.
-`control seed` builds a three-step graph through `POST hog_flows/` (`workflow_body` in `scripts/control_workflows.py`); copy it to add the step under test.
+Create a workflow through `POST hog_flows/` with a trigger, the step under test and an exit.
 
 ## Gotchas
 
 - Run scout and Replay Vision appear only in the main environment (`isMainEnvironment` in `workflowStepCatalog.ts`).
-- Saving a workflow with a test sender step fails unless `WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED` is on; `control launch` sets it.
+- Saving a workflow with a test sender step fails unless `WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED` is on.

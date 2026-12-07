@@ -18,7 +18,7 @@ The user manages who may receive messages.
 - MCP: `message-categories-*`, `opt-outs-*`, `suppressions-*`, `provider-imports-*` (`products/messaging/mcp/tools.yaml`).
 - Code: `products/messaging/backend/presentation/views/`.
 
-## Driving it with control
+## Driving it
 
 Unproven.
 The seeded test sender step uses `message_category_type: transactional`; a marketing category is where opt-outs apply.
