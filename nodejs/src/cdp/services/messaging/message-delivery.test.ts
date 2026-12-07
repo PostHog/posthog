@@ -1016,20 +1016,20 @@ describe('MessageDelivery', () => {
                 )
             ).rows[0]
 
-        const countsByOutcome = async (): Promise<Map<string, number>> => {
+        const countsByLabel = async (): Promise<Map<string, number>> => {
             const counts = new Map<string, number>()
             for (const { labels, value } of (
                 await register.getSingleMetric('cdp_email_delivery_reconcile_total')!.get()
             ).values) {
-                counts.set(`${labels.outcome}`, (counts.get(`${labels.outcome}`) ?? 0) + value)
+                counts.set(`${labels.outcome} ${labels.event_type}`, value)
             }
             return counts
         }
 
         const outcomesOf = async (run: () => Promise<unknown>): Promise<string[]> => {
-            const before = await countsByOutcome()
+            const before = await countsByLabel()
             await run()
-            const after = await countsByOutcome()
+            const after = await countsByLabel()
             return [...after]
                 .flatMap(([outcome, count]) => Array(count - (before.get(outcome) ?? 0)).fill(outcome))
                 .sort()
@@ -1038,13 +1038,22 @@ describe('MessageDelivery', () => {
         const reconciling = (notice: SesDeliveryNotice): Promise<string[]> =>
             outcomesOf(() => delivery().reconcileSesNotice(notice))
 
-        const lockWaiters = async (): Promise<number> =>
-            (
-                await db.query<{ waiting: number }>(
-                    `SELECT count(*)::int AS waiting FROM pg_stat_activity
-                      WHERE wait_event_type = 'Lock' AND query LIKE '%provider_message_id = $5%'`
+        const twoWaitOn = async (pid: number): Promise<void> => {
+            for (let tries = 0; tries < 2_000; tries++) {
+                const { rows } = await db.query<{ waiting: number }>(
+                    `WITH RECURSIVE waiter(pid) AS (
+                         SELECT pid FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))
+                         UNION
+                         SELECT a.pid FROM pg_stat_activity a JOIN waiter w ON w.pid = ANY(pg_blocking_pids(a.pid)))
+                     SELECT count(*)::int AS waiting FROM waiter`,
+                    [pid]
                 )
-            ).rows[0].waiting
+                if (rows[0].waiting >= 2) {
+                    return
+                }
+            }
+            throw new Error('the two notices never waited on the lock holder')
+        }
 
         it.each([null, 'observer'])('marks an unknown delivery sent, unknown_by %s', async (unknownBy) => {
             const messageId = await settledWith(UNKNOWN)
@@ -1054,7 +1063,7 @@ describe('MessageDelivery', () => {
             const outcomes = await reconciling(await noticeFor(messageId))
             const again = await delivery().deliverOnce(attemptOf(messageId, await runningJob()), ses.call)
 
-            expect(outcomes).toEqual(['reconciled'])
+            expect(outcomes).toEqual(['reconciled Send'])
             expect(await stateOf(messageId)).toMatchObject({
                 state: 'sent',
                 unknown_by: null,
@@ -1078,7 +1087,7 @@ describe('MessageDelivery', () => {
             const ses = provider(ACCEPTED)
             const again = await delivery().deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
 
-            expect(outcomes).toEqual(['reconciled'])
+            expect(outcomes).toEqual(['reconciled Send'])
             expect(again).toEqual({ kind: 'already_sent', providerMessageId: 'ses-message-1' })
             expect(ses.calls).toHaveLength(0)
             expect(await stateOf(messageId)).toMatchObject({ state: 'sent', unknown_by: null })
@@ -1092,7 +1101,7 @@ describe('MessageDelivery', () => {
             const afterFirst = await stateOf(messageId)
             const second = await reconciling({ ...notice, eventType: 'Delivery' })
 
-            expect([first, second]).toEqual([['reconciled'], ['duplicate']])
+            expect([first, second]).toEqual([['reconciled Send'], ['duplicate Delivery']])
             expect(await stateOf(messageId)).toEqual(afterFirst)
         })
 
@@ -1102,7 +1111,7 @@ describe('MessageDelivery', () => {
 
             const outcomes = await reconciling(await noticeFor(messageId, { providerMessageId: 'ses-2' }))
 
-            expect(outcomes).toEqual(['reconciled'])
+            expect(outcomes).toEqual(['reconciled Send'])
             expect(await stateOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: 'ses-2' })
         })
 
@@ -1112,7 +1121,7 @@ describe('MessageDelivery', () => {
 
             const outcomes = [await reconciling(first), await reconciling({ ...first, providerMessageId: 'ses-2' })]
 
-            expect(outcomes).toEqual([['reconciled'], ['conflict']])
+            expect(outcomes).toEqual([['reconciled Send'], ['conflict Send']])
             expect(await stateOf(messageId)).toMatchObject({ state: 'sent', provider_message_id: 'ses-1' })
         })
 
@@ -1120,23 +1129,26 @@ describe('MessageDelivery', () => {
             const messageId = await settledWith(UNKNOWN)
             const first = await noticeFor(messageId, { providerMessageId: 'ses-1' })
             const holder = await db.connect()
-            await holder.query('BEGIN')
-            await holder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [messageId])
-
-            const outcomes = outcomesOf(() =>
-                Promise.all([
-                    delivery().reconcileSesNotice(first),
-                    delivery().reconcileSesNotice({ ...first, providerMessageId: 'ses-2' }),
+            let outcomes: Promise<string[]> | undefined
+            try {
+                await holder.query('BEGIN')
+                await holder.query('SELECT 1 FROM cyclotron_email_deliveries WHERE message_id = $1 FOR UPDATE', [
+                    messageId,
                 ])
-            )
-            let waiting = 0
-            while (waiting < 2) {
-                waiting = await lockWaiters()
+                outcomes = outcomesOf(() =>
+                    Promise.all([
+                        delivery().reconcileSesNotice(first),
+                        delivery().reconcileSesNotice({ ...first, providerMessageId: 'ses-2' }),
+                    ])
+                )
+                outcomes.catch(() => undefined)
+                await twoWaitOn(await pidOf(holder))
+                await holder.query('COMMIT')
+            } finally {
+                holder.release(true)
             }
-            await holder.query('COMMIT')
-            holder.release()
 
-            expect(await outcomes).toEqual(['conflict', 'reconciled'])
+            expect(await outcomes).toEqual(['conflict Send', 'reconciled Send'])
             expect(['ses-1', 'ses-2']).toContain((await stateOf(messageId)).provider_message_id)
         })
 
@@ -1149,7 +1161,7 @@ describe('MessageDelivery', () => {
 
             const outcomes = await reconciling(await noticeFor(messageId, { eventType: 'Delivery' }))
 
-            expect(outcomes).toEqual(['unexpected_state'])
+            expect(outcomes).toEqual(['unexpected_state Delivery'])
             expect(await stateOf(messageId)).toEqual(before)
         })
 
@@ -1173,7 +1185,7 @@ describe('MessageDelivery', () => {
 
             const outcomes = await reconciling({ ...notice, ...change(notice) })
 
-            expect(outcomes).toEqual([expected])
+            expect(outcomes).toEqual([`${expected} Send`])
             expect((await stateOf(messageId)).state).toBe(expected === 'reconciled' ? 'sent' : 'unknown')
         })
 
@@ -1197,7 +1209,7 @@ describe('MessageDelivery', () => {
 
             const outcomes = await reconciling(earlier)
 
-            expect(outcomes).toEqual(['ignored'])
+            expect(outcomes).toEqual(['ignored Send'])
             expect(await stateOf(messageId)).toMatchObject({ state: 'unknown', provider_message_id: null })
         })
     })
