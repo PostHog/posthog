@@ -2340,6 +2340,13 @@ tools:
 
             When completed_at is null, the user turns Self-driving on at /inbox/activate in this project. When
             github_optional_available is true, they can also start without GitHub at /inbox/activate/without-github.
+
+            When github_disconnect_id is set, research and scouts are paused until someone reconnects GitHub in project
+            integration settings, or confirms continuing without GitHub in the Inbox reports feed when
+            can_confirm_github_disconnect is true.
+
+            When notices is non-empty, something is blocking Self-driving; relay each notice's message and action to the
+            user when Self-driving seems quiet, noting when can_act is false that someone with permission needs to act.
         agent_note:
             When completed_at is null, Self-driving is not active in this project. Tell the user in your answer and link
             them to this project's /inbox/activate page.
@@ -2347,6 +2354,9 @@ tools:
             include:
                 - completed_at
                 - github_optional_available
+                - github_disconnect_id
+                - can_confirm_github_disconnect
+                - notices
                 - jobs
                 - first_report
     signals-scout-config-create:

@@ -14,15 +14,17 @@ export function GithubDisconnectNotice(): JSX.Element | null {
     if (!disconnectId) {
         return null
     }
+    const githubOptionalAvailable = Boolean(savedState.github_optional_available)
     return (
         <LemonBanner type="warning">
             <strong>GitHub was disconnected</strong>
             <p className="mb-2">
-                Research and scouts are paused. Continue using project data, or reconnect GitHub to investigate code and
-                open pull requests.
+                {githubOptionalAvailable
+                    ? 'Research and scouts are paused. Continue using project data, or reconnect GitHub to investigate code and open pull requests.'
+                    : 'Research and scouts are paused. Reconnect GitHub to resume investigating code and opening pull requests.'}
             </p>
             <div className="flex flex-wrap gap-2">
-                {savedState.github_optional_available && (
+                {githubOptionalAvailable && (
                     <LemonButton
                         type="primary"
                         size="small"
@@ -39,7 +41,7 @@ export function GithubDisconnectNotice(): JSX.Element | null {
                     </LemonButton>
                 )}
                 <LemonButton
-                    type="secondary"
+                    type={githubOptionalAvailable ? 'secondary' : 'primary'}
                     size="small"
                     to={urls.settings('environment-integrations', 'integration-github')}
                 >

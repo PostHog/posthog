@@ -3,6 +3,7 @@ from datetime import timedelta
 from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.core.cache import cache
 from django.utils import timezone
 
 from asgiref.sync import async_to_sync
@@ -45,10 +46,13 @@ from products.signals.backend.models import (
 )
 from products.signals.backend.onboarding_activation import InboxOnboardingActivation
 from products.signals.backend.onboarding_completion import InboxOnboardingReconciler
+from products.signals.backend.quota import SelfDrivingAdmission, SelfDrivingQuotaGate
 from products.signals.backend.scout_harness.config_registry import register_missing_configs
 from products.signals.backend.scout_harness.lazy_seed import seed_canonical_skills
 from products.signals.backend.tasks import launch_inbox_onboarding_job
 from products.signals.backend.temporal.buffer_backlog import _can_group_signals
+from products.signals.backend.trial.billing import TrialBillingStatus, TrialContinuation
+from products.signals.backend.trial.models import SignalTrialGrant
 
 
 class TestInboxOnboarding(APIBaseTest):
@@ -154,15 +158,22 @@ class TestInboxOnboarding(APIBaseTest):
     def test_required_project_pauses_scouts_until_reconnect_without_a_confirmation(self, _flag):
         integration = Integration.objects.create(team=self.team, kind="github", integration_id="removed")
         IntegrationManager.github.oauth.delete(self.team.id, integration.id)
-        assert pending_github_disconnect(self.team.id)
+        episode = pending_github_disconnect(self.team.id)
+        assert episode
         state = self.client.get(self.url).json()
-        assert state["github_disconnect_id"] is None
+        assert state["github_disconnect_id"] == str(episode)
         assert not state["can_confirm_github_disconnect"]
+        disconnect_notices = [n for n in state["notices"] if n["code"] == "github_disconnected"]
+        assert len(disconnect_notices) == 1
+        assert disconnect_notices[0]["action"]["url"] == "/settings/environment-integrations#integration-github"
         assert not clear_disconnect_after_reconnect(self.team.id)
         Integration.objects.create(team=self.team, kind="github", integration_id="replacement")
         with patch.object(GitHubIntegration, "sync_repository_cache", return_value=[{"full_name": "example/app"}]):
             assert clear_disconnect_after_reconnect(self.team.id)
         assert not pending_github_disconnect(self.team.id)
+        after_reconnect = self.client.get(self.url).json()
+        assert after_reconnect["github_disconnect_id"] is None
+        assert all(n["code"] != "github_disconnected" for n in after_reconnect["notices"])
         self.organization.is_ai_data_processing_approved = True
         self.organization.save(update_fields=["is_ai_data_processing_approved"])
         self.team.refresh_from_db()
@@ -180,6 +191,97 @@ class TestInboxOnboarding(APIBaseTest):
             )
         admit.assert_not_called()
         connect.assert_not_called()
+
+    def test_onboarding_status_returns_notices_when_daily_limit_blocks(self) -> None:
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save(update_fields=["is_ai_data_processing_approved"])
+
+        healthy = self.client.get(self.url)
+        assert healthy.status_code == 200, healthy.content
+        assert healthy.json()["notices"] == []
+
+        SignalTeamConfig.objects.filter(team=self.team).update(max_reports_per_day=1)
+        SignalReport.objects.create(
+            team=self.team,
+            status=SignalReport.Status.READY,
+            first_visible_at=timezone.now(),
+        )
+        blocked = self.client.get(self.url)
+        assert blocked.status_code == 200, blocked.content
+        assert blocked.json()["notices"] == [
+            {
+                "code": "daily_report_limit_reached",
+                "message": "This project reached its daily limit of 1 report.",
+                "stopped": ["research", "scouts"],
+                "action": {
+                    "description": (
+                        "Raise or clear the daily report limit in Inbox settings, or wait until midnight "
+                        "in your project timezone."
+                    ),
+                    "url": "/settings/environment-self-driving#self-driving-autonomy",
+                },
+                "can_act": True,
+            }
+        ]
+
+    @parameterized.expand(
+        [
+            ("inbox_read_only_token_redacts_continuation", ["inbox:read"], False, "Check your Self-driving billing"),
+            (
+                "project_scoped_billing_token_redacts_continuation",
+                ["inbox:read", "billing:read"],
+                True,
+                "Check your Self-driving billing",
+            ),
+            (
+                "org_wide_billing_read_token_keeps_continuation",
+                ["inbox:read", "billing:read"],
+                False,
+                "Increase your Self-driving spending limit",
+            ),
+        ]
+    )
+    def test_onboarding_status_gates_billing_continuation_by_token_scope(
+        self, _name: str, scopes: list[str], restrict_to_team: bool, expected_action_fragment: str
+    ) -> None:
+        cache.clear()
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save(update_fields=["is_ai_data_processing_approved"])
+        grant = SignalTrialGrant.objects.for_team(self.team.id, canonical=True).create(
+            team_id=self.team.id,
+            organization_id=self.organization.id,
+            claimed_by_id=self.user.pk,
+            allowance_microusd=0,
+            report_limit=1,
+        )
+        raw = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="status-scope-test",
+            user=self.user,
+            secure_value=hash_key_value(raw),
+            scopes=scopes,
+            scoped_teams=[self.team.id] if restrict_to_team else None,
+        )
+        self.client.logout()
+        admission = SelfDrivingAdmission(
+            team=self.team,
+            gate=SelfDrivingQuotaGate(limited=True, enforced=True),
+            reason="cost_limit",
+        )
+        billing_status = TrialBillingStatus(ready=True, continuation=TrialContinuation.LIMIT)
+        with (
+            patch("products.signals.backend.facade.notices.TrialPolicy.admission_grant", return_value=grant),
+            patch("products.signals.backend.facade.notices.trial_billing_status", return_value=billing_status),
+            patch("products.signals.backend.facade.notices.prepare_self_driving_admission", return_value=admission),
+            patch("products.signals.backend.facade.notices._can_manage_billing", return_value=True),
+        ):
+            response = self.client.get(self.url, HTTP_AUTHORIZATION=f"Bearer {raw}")
+        assert response.status_code == 200, response.content
+        notices = response.json()["notices"]
+        assert len(notices) == 1
+        assert notices[0]["code"] == "usage_limit_reached"
+        assert notices[0]["can_act"] is True
+        assert expected_action_fragment in notices[0]["action"]["description"]
 
     def test_draft_survives_reload_without_enabling_work(self) -> None:
         self.source.enabled = False
