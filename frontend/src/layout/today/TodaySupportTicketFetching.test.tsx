@@ -86,18 +86,16 @@ describe('support ticket fetching', () => {
         featureFlagLogic.actions.setFeatureFlags([], {
             [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'test',
         })
-        const payload = jest
-            .spyOn(featureFlags, 'getFeatureFlagPayload')
-            .mockImplementation((key) =>
-                key === flag
-                    ? {
-                          url: 'https://example.com/book',
-                          title: 'Custom title',
-                          subtitle: 'Custom subtitle',
-                          button_label: 'Schedule time',
-                      }
-                    : undefined
-            )
+        const payload = jest.spyOn(featureFlags, 'getFeatureFlagPayload').mockImplementation((key) =>
+            key === flag
+                ? {
+                      url: 'https://example.com/book',
+                      title: 'Custom title',
+                      subtitle: 'Custom subtitle',
+                      button_label: 'Schedule time',
+                  }
+                : undefined
+        )
         const { getByLabelText, getByText, rerender } = render(<Surface />)
         expect(getByLabelText('Schedule time (opens in a new tab)').getAttribute('href')).toBe(
             'https://example.com/book'
