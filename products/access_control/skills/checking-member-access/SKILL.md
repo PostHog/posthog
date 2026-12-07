@@ -53,14 +53,14 @@ as `member_id`, not its user UUID.
   role-based access control needs the Enterprise plan, with the same link. On other plans a member's
   roles never change the enforced level.
 - The tools do not say which plan the organization is on. A `source_subject` of `role` anywhere in a
-  `members-list` or `service-accounts-list` result proves that role rules are enforced. Without that, ask
+  `access-control-members-list` result proves that role rules are enforced. Without that, ask
   the user whether the organization is on Enterprise before walking roles in step 4 of the workflow.
 
 ## How access resolves
 
 - **Scopes.** The project itself, then each tool (`dashboard`, `insight`, `feature_flag`, `notebook`,
   `experiment`, `warehouse_objects`, and so on), then single objects inside a tool, then person and event
-  properties. The tool names are the keys of `resources` in a members-list or service-accounts-list entry.
+  properties. The tool names are the keys of `resources` in an `access-control-members-list` entry.
 - **Project levels.** `none` blocks access to the project and its resources. `member` can view and edit the
   resources their other rules permit. `admin` can also edit project settings, manage the project's access rules,
   and delete the project.
@@ -156,11 +156,10 @@ How to phrase the answer:
 
 - An empty object or property list means no rules of that kind, not no access. The tool-level entry
   still applies.
-- A project default of `none` does not remove explicit member or role grants. Check the members, service accounts,
-  and roles lists to find those grants. Organization admins and owners always bypass project rules.
-- An account missing from its corresponding list is not proof of no access. A caller who is not an organization
+- A project default of `none` does not remove explicit member or role grants. Check the members and roles lists to find those grants. Organization admins and owners always bypass project rules.
+- An account missing from the members list is not proof of no access. A caller who is not an organization
   admin, in an organization where members cannot see each other, only sees accounts with project-scoped
-  access. Both lists exclude inactive accounts.
+  access. The members list excludes inactive accounts. Use `user_type` to filter it to humans or service accounts.
 - `can_edit` on the members and roles lists describes the caller, not the subject: whether the person
   running the tool may change rules.
 - `available_project_levels` and `available_resource_levels` are the vocabulary, lowest first. Use them
