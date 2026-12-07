@@ -46,7 +46,6 @@ _WINDOW_HOLDERS = [("free_window", None), ("window_held_by_another_fingerprint",
 
 _PERMANENT_FAILURES = [
     ("validation_error", ValidationError("compound expressions not supported")),
-    ("byte_limit_breaker_replay", query_failure_replay("too_many_bytes")),
     ("timeout_breaker_replay", query_failure_replay("timeout")),
 ]
 

@@ -17,15 +17,13 @@ from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.exceptions_capture import capture_exception
+from posthog.hogql_queries.query_failure_handling import is_query_failure_replay
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models.scoping import team_scope
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.errors import NonReportableApplicationError
 
-from products.experiments.backend.hogql_queries.error_handling import (
-    classify_experiment_query_error,
-    is_query_failure_replay,
-)
+from products.experiments.backend.hogql_queries.error_handling import classify_experiment_query_error
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.hogql_queries.utils import sanitize_non_finite
 from products.experiments.backend.metric_calculation.config import (
@@ -450,10 +448,8 @@ def _calculate_experiment_metric_for_recalculation_sync(
             # The activity interceptor captures any exception that escapes, which would undo the capture skip
             # above. The non-reportable variant keeps the failure out of error tracking.
             error_class = ApplicationError if is_reportable else NonReportableApplicationError
-            if is_permanent:
-                raise error_class(message, type=error_type, non_retryable=True) from e
-            if is_last_attempt and not is_final_attempt:
-                # The error class cap is below MAX_METRIC_ATTEMPTS, so stop the RetryPolicy from retrying further.
+            if is_permanent or (is_last_attempt and not is_final_attempt):
+                # The error class cap is below MAX_METRIC_ATTEMPTS, so a capped error also stops the RetryPolicy here.
                 raise error_class(message, type=error_type, non_retryable=True) from e
             if not is_reportable:
                 # Temporal records the class name as the type of a bare raise, so the retry stays the same.

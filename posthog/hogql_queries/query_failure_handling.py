@@ -46,13 +46,19 @@ FAILURE_KIND_EXCEPTIONS: dict[FailureKind, type[APIException]] = {
 SHAREABLE_FAILURE_CATEGORIES = frozenset({QueryErrorCategory.USER_ERROR, QueryErrorCategory.QUERY_PERFORMANCE_ERROR})
 
 
+def is_query_failure_replay(error: BaseException) -> bool:
+    """Whether the query failure breaker raised this error in place of running the query. Every attempt gets the same
+    replay while the breaker is open, and error tracking already holds the failure from the run that hit it."""
+    return bool(getattr(error, "served_from_query_failure_cache", False))
+
+
 def captured_elsewhere(error: BaseException) -> bool:
     """Whether error tracking already holds this failure or has nothing to learn from it: a breaker
     replay, a follower's rebuild of its leader's failure, or a follower whose leader left it nothing
     to serve, which the leader's own capture and the flight metrics account for."""
     return bool(
         isinstance(error, QueryRanConcurrently)
-        or getattr(error, "served_from_query_failure_cache", False)
+        or is_query_failure_replay(error)
         or getattr(error, "served_from_query_single_flight", False)
     )
 

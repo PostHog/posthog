@@ -134,12 +134,6 @@ def classify_experiment_query_error(error: Exception) -> str:
     return "server_error"
 
 
-def is_query_failure_replay(error: Exception) -> bool:
-    """Whether the query failure breaker raised this error in place of running the query. Every attempt gets the same
-    replay while the breaker is open, and error tracking already holds the failure from the run that hit it."""
-    return bool(getattr(error, "served_from_query_failure_cache", False))
-
-
 def capture_experiment_metric_error_event(
     *,
     team: "Team",

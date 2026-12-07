@@ -21,6 +21,7 @@ from posthog.schema import (
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import tag_queries
+from posthog.hogql_queries.query_failure_handling import is_query_failure_replay
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
@@ -42,7 +43,6 @@ from products.experiments.backend.hogql_queries.base_query_utils import experime
 from products.experiments.backend.hogql_queries.error_handling import (
     capture_experiment_metric_error_event,
     classify_experiment_query_error,
-    is_query_failure_replay,
 )
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.hogql_queries.utils import sanitize_non_finite
@@ -84,7 +84,9 @@ def _build_metric_validated(
 
 
 def _is_permanent_failure(error: Exception) -> bool:
-    """Whether every retry fails the same way, so the activity returns the failure instead of raising it."""
+    """Whether every attempt fails the same way, as for a broken metric config or a query failure breaker replay.
+    The activity returns such a failure instead of raising it, so Temporal doesn't retry it and the worker
+    interceptor doesn't report it to error tracking."""
     return classify_experiment_query_error(error) == "validation_error" or is_query_failure_replay(error)
 
 
@@ -334,8 +336,6 @@ def _calculate_experiment_regular_metric_sync(
         )
 
     except Exception as e:
-        # A broken metric config or a query failure breaker replay fails the same way on every attempt: return it
-        # (not raise) so Temporal doesn't retry and the worker interceptor doesn't report it to error tracking.
         is_permanent = _is_permanent_failure(e)
 
         record_daily_metric_failure(
@@ -641,8 +641,6 @@ def _calculate_experiment_saved_metric_sync(
         )
 
     except Exception as e:
-        # A broken metric config or a query failure breaker replay fails the same way on every attempt: return it
-        # (not raise) so Temporal doesn't retry and the worker interceptor doesn't report it to error tracking.
         is_permanent = _is_permanent_failure(e)
 
         record_daily_metric_failure(
