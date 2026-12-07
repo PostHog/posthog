@@ -949,12 +949,14 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("missing_dashboard", "dashboard", "missing", None),
-            ("other_team_dashboard", "dashboard", "other_team", None),
-            ("other_team_insight", "insight", "other_team", None),
-            ("other_team_dashboard_with_read_scope_key", "dashboard", "other_team", ["dashboard:read"]),
-            ("denied_dashboard_with_read_scope_key", "dashboard", "denied", ["dashboard:read"]),
-            ("denied_insight", "insight", "denied", None),
+            ("missing_dashboard", "dashboard", "missing", None, "image/png"),
+            ("other_team_dashboard", "dashboard", "other_team", None, "image/png"),
+            ("other_team_insight", "insight", "other_team", None, "image/png"),
+            ("other_team_dashboard_with_read_scope_key", "dashboard", "other_team", ["dashboard:read"], "image/png"),
+            ("denied_dashboard_with_read_scope_key", "dashboard", "denied", ["dashboard:read"], "image/png"),
+            ("denied_insight", "insight", "denied", None, "image/png"),
+            ("missing_dashboard_with_an_invalid_format", "dashboard", "missing", None, "image/jpeg"),
+            ("denied_dashboard_with_an_invalid_format", "dashboard", "denied", None, "image/jpeg"),
         ]
     )
     def test_export_target_the_user_cannot_see_reads_as_missing(
@@ -963,6 +965,7 @@ class TestExports(APIBaseTest):
         target: Literal["dashboard", "insight"],
         placement: Literal["missing", "other_team", "denied"],
         key_scopes: list[str] | None,
+        export_format: str,
     ) -> None:
         target_id = 54321
         if placement != "missing":
@@ -998,7 +1001,7 @@ class TestExports(APIBaseTest):
 
         response = self.client.post(
             f"/api/projects/{self.team.id}/exports",
-            {"export_format": ExportedAsset.ExportFormat.PNG, target: f"0{target_id}"},
+            {"export_format": export_format, target: f"0{target_id}"},
             format="json",
             **headers,
         )

@@ -5,7 +5,7 @@ from datetime import timedelta
 from typing import Any, Literal
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Model, Q
 from django.http import HttpResponse, HttpResponseRedirect
 from django.utils.timezone import now
 
@@ -199,23 +199,22 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                     field.queryset = field.get_queryset().filter(Q(team_id=team_id))  # type: ignore[arg-type]  # DRF stubs type queryset as a Manager, which django-stubs treats as a descriptor
         return fields
 
-    def _validate_targets_are_viewable(self, data: dict) -> None:
+    def _viewable_target(self, name: str, target: Model | None) -> Model | None:
         user = getattr(self.context.get("request"), "user", None)
-        targets = [(name, data[name]) for name in ("dashboard", "insight") if data.get(name)]
-        if not isinstance(user, User) or not targets:
-            return
-        subject = Subject(user_id=user.pk)
-        viewable = authorization.check(
-            [
-                CheckRequest(resource=resource_for_object(target), action=Action.VIEW, subject=subject)
-                for _, target in targets
-            ]
-        )
-        for (name, _), can_view in zip(targets, viewable):
-            if not can_view:
-                # The same error as a missing id, so the response does not confirm the object exists.
-                message = self.fields[name].error_messages["does_not_exist"].format(pk_value=self.initial_data[name])
-                raise ValidationError({name: [ErrorDetail(message, code="does_not_exist")]})
+        if target is None or not isinstance(user, User):
+            return target
+        check = CheckRequest(resource=resource_for_object(target), action=Action.VIEW, subject=Subject(user_id=user.pk))
+        if not authorization.check([check])[0]:
+            # The same error, at the same step, as a missing id, so the response does not confirm the object exists.
+            message = self.fields[name].error_messages["does_not_exist"].format(pk_value=self.initial_data[name])
+            raise ValidationError(ErrorDetail(message, code="does_not_exist"))
+        return target
+
+    def validate_dashboard(self, value: Model | None) -> Model | None:
+        return self._viewable_target("dashboard", value)
+
+    def validate_insight(self, value: Model | None) -> Model | None:
+        return self._viewable_target("insight", value)
 
     def validate(self, data: dict) -> dict:
         if not data.get("export_format"):
@@ -223,8 +222,6 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
 
         if not data.get("dashboard") and not data.get("insight") and not data.get("export_context"):
             raise ValidationError("Either dashboard, insight or export_context is required for an export.")
-
-        self._validate_targets_are_viewable(data)
 
         export_context = data.get("export_context") or {}
         self._validate_image_size(export_context, data["export_format"])
