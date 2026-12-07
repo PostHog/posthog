@@ -19,6 +19,7 @@
       'is_email_verified': None,
       'last_name': '',
       'role_at_organization': None,
+      'type': 'human',
       'uuid': '<run id>',
     }),
     'dashboard_tiles': list([
@@ -66,6 +67,7 @@
       'is_email_verified': None,
       'last_name': '',
       'role_at_organization': None,
+      'type': 'human',
       'uuid': '<run id>',
     }),
     'last_refresh': '2026-06-01T12:00:00Z',
@@ -145,6 +147,7 @@
       'is_email_verified': None,
       'last_name': '',
       'role_at_organization': None,
+      'type': 'human',
       'uuid': '<run id>',
     }),
     'dashboard_tiles': list([
@@ -192,6 +195,7 @@
       'is_email_verified': None,
       'last_name': '',
       'role_at_organization': None,
+      'type': 'human',
       'uuid': '<run id>',
     }),
     'last_refresh': '2026-06-01T12:00:00Z',

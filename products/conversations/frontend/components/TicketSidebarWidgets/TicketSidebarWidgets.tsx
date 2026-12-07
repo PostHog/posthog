@@ -4,22 +4,27 @@ import { Fragment } from 'react'
 import { IconPencil } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+
 import { TicketSidebarWidgetsEditor } from '../TicketSidebarWidgetsEditor/TicketSidebarWidgetsEditor'
-import { TicketSidebarWidgetSlots } from './ticketSidebarLayout'
+import { QuillTicketSidebarWidgets } from './QuillTicketSidebarWidgets'
+import { TicketSidebarWidgetSlots, shownTicketSidebarWidgets } from './ticketSidebarLayout'
 import { ticketSidebarWidgetsLogic } from './ticketSidebarWidgetsLogic'
 
 export function TicketSidebarWidgets({ slots }: { slots: TicketSidebarWidgetSlots }): JSX.Element {
     const { layout, isEditing } = useValues(ticketSidebarWidgetsLogic)
     const { startEditing } = useActions(ticketSidebarWidgetsLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+
+    if (todayRailNav) {
+        return <QuillTicketSidebarWidgets slots={slots} />
+    }
 
     if (isEditing) {
         return <TicketSidebarWidgetsEditor slots={slots} />
     }
 
-    const shown = layout.visible.flatMap((key) => {
-        const content = slots[key]?.content
-        return content ? [{ key, content }] : []
-    })
+    const shown = shownTicketSidebarWidgets(layout, slots)
 
     return (
         <>

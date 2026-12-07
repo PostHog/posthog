@@ -89,7 +89,7 @@ You can generate an API token in your Skio dashboard: click **API** in the left 
         # backoff, since the transport's own retry only covers idempotent methods and this
         # GraphQL endpoint is queried over POST. If that budget still exhausts, Temporal retries
         # the whole activity, so the failure is transient and self-recovering.
-        return {"HTTPSConnectionPool(host='graphql.skio.com', port=443)"}
+        return {"HTTPSConnectionPool(host='graphql.skio.com', port=443)", "Connection aborted"}
 
     def get_schemas(
         self,

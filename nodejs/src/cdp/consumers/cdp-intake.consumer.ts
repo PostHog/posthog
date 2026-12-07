@@ -13,6 +13,7 @@ import { RunKind, decodeIntakeMessage } from '../intake/message'
 import { CDP_INTAKE_DLQ_OUTPUT } from '../outputs/outputs'
 import { CyclotronV2Manager } from '../services/cyclotron-v2'
 import { CdpDeadLetterService } from '../services/dead-letter/cdp-dead-letter.service'
+import { CYCLOTRON_QUEUE_ROLES } from '../types'
 import { EncryptedFields } from '../utils/encryption-utils'
 import { CdpConsumerBase, CdpConsumerBaseDeps } from './cdp-base.consumer'
 
@@ -22,6 +23,7 @@ const CLAIM_RETRY = { initialDelayMs: 250, maxElapsedMs: 20_000 }
 const ATTEMPT_TIMEOUT_MS = 5_000
 
 const DRAIN_RETRY_MS = { initial: 1_000, max: 5_000 }
+const FETCH_FROM_PARTITION_LEADER: RdKafkaConsumerConfig = { 'client.rack': '' }
 const drainStallsCounter = new Counter({
     name: 'cdp_intake_dlq_drain_stalls_total',
     help: 'Drain attempts on the intake dead-letter topic that failed and will retry the same records.',
@@ -74,6 +76,7 @@ export class CdpIntakeConsumer extends CdpConsumerBase {
         // every accepted run produced before its first assignment.
         this.kafkaConsumer = createKafkaConsumer({ groupId, topic: config[topicKey] }, {
             'auto.offset.reset': 'earliest',
+            ...(config.CDP_INTAKE_PREFER_LEADER_READS ? FETCH_FROM_PARTITION_LEADER : {}),
         } as RdKafkaConsumerConfig)
         if (config.CDP_INTAKE_DLQ_DRAIN) {
             // A held drain stops polling while it retries, so its group must not evict it for being slow.
@@ -91,6 +94,7 @@ export class CdpIntakeConsumer extends CdpConsumerBase {
                 connectionTimeoutMs: ATTEMPT_TIMEOUT_MS,
             },
             depthLimit: config.CYCLOTRON_SHARD_DEPTH_LIMIT,
+            ...CYCLOTRON_QUEUE_ROLES,
         })
         this.deadLetters = new CdpDeadLetterService(config, {
             outputs: this.outputs,

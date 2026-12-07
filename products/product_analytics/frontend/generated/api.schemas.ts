@@ -1355,8 +1355,12 @@ export interface HogQLQueryModifiersApi {
     /** If these are provided, the query will fail if these skip indexes are not used */
     forceClickhouseDataSkippingIndexes?: string[] | null
     formatCsvAllowDoubleQuotes?: boolean | null
+    /** On a query that filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), set `ignore_data_skipping_indices` to the minmax indexes of the materialized event columns that the query never reads. ClickHouse otherwise builds a condition from the whole filter for each of them. The rows returned do not change. */
+    ignoreUnreadColumnSkipIndexes?: boolean | null
     inCohortVia?: InCohortViaApi | null
     inlineCohortCalculation?: InlineCohortCalculationApi | null
+    /** Print the other filters of an events read as an explicit `PREWHERE` when its WHERE filters on a bot classification (`$virt_is_bot`, `$virt_traffic_type` and the related fields and functions), so ClickHouse evaluates the classification after them and does not prepare it again for every part it reads. The rows returned do not change. A read that keeps only bots reads the columns it selects for every row the other filters keep. */
+    keepBotClassificationOutOfPrewhere?: boolean | null
     materializationMode?: MaterializationModeApi | null
     /** Reuse eligible bounded event aggregates within one query execution. When unset, the server may enable it via the cloud feature flag. */
     materializeRepeatedCTEs?: boolean | null
@@ -1477,6 +1481,9 @@ export const QueryScanFindingKindApi = {
     NoEventFilter: 'no_event_filter',
     NoStartDate: 'no_start_date',
     PersonsJoin: 'persons_join',
+    RepeatedCteExpansion: 'repeated_cte_expansion',
+    CrossJoinEquality: 'cross_join_equality',
+    DateArraysBeforeBreakdownLimit: 'date_arrays_before_breakdown_limit',
 } as const
 
 export interface QueryScanWarningApi {
@@ -1976,6 +1983,14 @@ export const AnnotationScopeApi = {
     Organization: 'organization',
 } as const
 
+export type AnnotationsStyleApi = (typeof AnnotationsStyleApi)[keyof typeof AnnotationsStyleApi]
+
+export const AnnotationsStyleApi = {
+    Markers: 'markers',
+    Lines: 'lines',
+    Hover: 'hover',
+} as const
+
 export type CurveApi = (typeof CurveApi)[keyof typeof CurveApi]
 
 export const CurveApi = {
@@ -2174,6 +2189,8 @@ export interface TrendsFilterApi {
     aggregationAxisPrefix?: string | null
     /** Render only annotations with this scope. Unset renders every scope. */
     annotationsScope?: AnnotationScopeApi | null
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+    annotationsStyle?: AnnotationsStyleApi | null
     breakdown_histogram_bin_count?: number | null
     /** Chart rendering style overrides (line shape). */
     chartStyle?: ChartStyleApi | null
@@ -3811,6 +3828,8 @@ export interface WebAnalyticsSamplingApi {
 export interface WebAnalyticsQueryModifiersApi {
     /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
     useDimensionalTables?: boolean | null
+    /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
+    useDimensionalTopKPaths?: boolean | null
 }
 
 export interface WebStatsTableQueryApi {
@@ -4421,6 +4440,8 @@ export interface Response8Api {
 }
 
 export interface WebVitalsPathBreakdownResultItemApi {
+    /** Number of `$web_vitals` samples for this metric and page in the period. Unset when served from precomputed buckets. */
+    count?: number | null
     path: string
     value: number
 }
@@ -4643,6 +4664,7 @@ export const IntegrationKindApi = {
     GooglePubsub: 'google-pubsub',
     GoogleCloudServiceAccount: 'google-cloud-service-account',
     GoogleCloudStorage: 'google-cloud-storage',
+    GoogleAdmob: 'google-admob',
     GoogleAds: 'google-ads',
     GoogleAnalytics: 'google-analytics',
     GoogleCalendar: 'google-calendar',
@@ -4679,10 +4701,12 @@ export const IntegrationKindApi = {
     AppleAds: 'apple-ads',
     Postgresql: 'postgresql',
     AwsS3: 'aws-s3',
+    AwsWarehouseSources: 'aws-warehouse-sources',
     AwsRedshift: 'aws-redshift',
     S3Compatible: 's3-compatible',
     Snowflake: 'snowflake',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     YoutubeAnalytics: 'youtube-analytics',
     TwitterAds: 'twitter-ads',
 } as const
@@ -4735,7 +4759,23 @@ export const ErrorTrackingIssueStatusApi = {
     Suppressed: 'suppressed',
 } as const
 
+export type ErrorTrackingIssueTagColorApi =
+    (typeof ErrorTrackingIssueTagColorApi)[keyof typeof ErrorTrackingIssueTagColorApi]
+
+export const ErrorTrackingIssueTagColorApi = {
+    Blue: 'blue',
+    Teal: 'teal',
+    Green: 'green',
+    Yellow: 'yellow',
+    Orange: 'orange',
+    Red: 'red',
+    Pink: 'pink',
+    Purple: 'purple',
+} as const
+
 export interface ErrorTrackingIssueTagApi {
+    /** Named color of the tag, or null for a color picked from the label. */
+    color?: ErrorTrackingIssueTagColorApi | null
     /** What the tag means, for a tooltip. */
     description: string
     /** Key of the tag definition. */
@@ -6091,6 +6131,27 @@ export interface ExperimentBreakdownResultApi {
     variants: ExperimentVariantResultFrequentistApi[] | ExperimentVariantResultBayesianApi[]
 }
 
+/**
+ * Exposed entities with no row of the metric query that counted, by variant.
+ */
+export type ExperimentWarehouseNativeRowsLeftOutApiExposedWithoutRows = { [key: string]: number } | null
+
+/**
+ * Exposure rows whose variant is not one the flag serves, counted by the value seen. At most the 50 most common values.
+ */
+export type ExperimentWarehouseNativeRowsLeftOutApiUnknownVariants = { [key: string]: number } | null
+
+export interface ExperimentWarehouseNativeRowsLeftOutApi {
+    /** Exposure rows with an empty entity_id. */
+    empty_id?: number | null
+    /** Exposed entities with no row of the metric query that counted, by variant. */
+    exposed_without_rows?: ExperimentWarehouseNativeRowsLeftOutApiExposedWithoutRows
+    /** Exposure rows whose variant is not one the flag serves, in total, including the values that `unknown_variants` leaves out. */
+    unknown_variant_rows?: number | null
+    /** Exposure rows whose variant is not one the flag serves, counted by the value seen. At most the 50 most common values. */
+    unknown_variants?: ExperimentWarehouseNativeRowsLeftOutApiUnknownVariants
+}
+
 export interface ExperimentQueryResponseApi {
     baseline?: ExperimentStatsBaseValidatedApi | null
     /** Results grouped by breakdown value. When present, baseline and variant_results contain aggregated data. */
@@ -6100,6 +6161,8 @@ export interface ExperimentQueryResponseApi {
     /** Whether exposures were served from the precomputation system */
     is_precomputed?: boolean | null
     kind?: 'ExperimentQuery'
+    /** Rows of the warehouse-native metric query that the run left out, by reason. Set by a warehouse-native run only. */
+    rows_left_out?: ExperimentWarehouseNativeRowsLeftOutApi | null
     variant_results?: ExperimentVariantResultFrequentistApi[] | ExperimentVariantResultBayesianApi[] | null
     /** Data warehouse sync warnings — see AnalyticsQueryResponseBase.warnings for semantics. */
     warnings?: DataWarehouseSyncWarningApi[] | null
@@ -6776,6 +6839,8 @@ export interface WebVitalsPathBreakdownQueryApi {
     interval?: IntervalTypeApi | null
     kind?: 'WebVitalsPathBreakdownQuery'
     metric: WebVitalsMetricApi
+    /** Drop pages with fewer samples than this in the period, so a page with a handful of slow loads does not outrank a busy page with a real problem. No floor when omitted. */
+    minSamples?: number | null
     /** Modifiers used when performing the query */
     modifiers?: HogQLQueryModifiersApi | null
     orderBy?: (WebAnalyticsOrderByFieldsApi | WebAnalyticsOrderByDirectionApi)[] | null
@@ -7785,6 +7850,8 @@ export interface TraceQueryResponseApi {
 
 export interface TraceQueryApi {
     dateRange?: DateRangeApi | null
+    /** Return only the earliest events of the trace by timestamp. The latency, token and cost totals still cover every matching event. Leave unset to return every event. */
+    eventsLimit?: number | null
     /** Include stored sentiment evaluation results for the trace and its generations. */
     includeSentiment?: boolean | null
     kind?: 'TraceQuery'
@@ -8623,6 +8690,8 @@ export interface ChartSettingsApi {
     scatter?: ScatterChartSettingsApi | null
     seriesBreakdownColumn?: string | null
     showAnnotations?: boolean | null
+    /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+    showLastPointAsIncomplete?: boolean | null
     showLegend?: boolean | null
     showMovingAverage?: boolean | null
     showNullsAsZero?: boolean | null
@@ -8882,6 +8951,13 @@ export interface BIPaneSettingsApi {
     referenceLines?: ReferenceLinesApi | null
 }
 
+export type PivotInitialStateApi = (typeof PivotInitialStateApi)[keyof typeof PivotInitialStateApi]
+
+export const PivotInitialStateApi = {
+    Expanded: 'expanded',
+    Collapsed: 'collapsed',
+} as const
+
 export type Operator1Api = (typeof Operator1Api)[keyof typeof Operator1Api]
 
 export const Operator1Api = {
@@ -9025,6 +9101,8 @@ export interface BIConfigApi {
     missingDates?: MissingDatesApi | null
     /** Split the returned groups into charts using these ordered dimension IDs. */
     panes?: BIPaneSettingsApi | null
+    /** Initial state of row and column groups, including on dashboard tiles. Unset means expanded. */
+    pivotInitialState?: PivotInitialStateApi | null
     /** Executable catalog query snapshot. Dates and grouping belong to the definition, not the shelves. */
     querySnapshot?: HogQLQueryApi | null
     resultFilterGroup?: BIConditionGroupApi | null
@@ -9108,6 +9186,17 @@ export interface DashboardTileBasicApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -9151,6 +9240,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */

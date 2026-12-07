@@ -21,8 +21,6 @@ from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.session_recordings.models.session_recording import SessionRecording
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 from posthog.utils import render_template
 
 from products.access_control.backend.facade.api import PropertyAccessControlRuleNotFoundError
@@ -40,6 +38,8 @@ from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
+from products.session_replay.backend.models.session_recording import SessionRecording
+from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.warehouse_sources.backend.models import DataWarehouseTable, ExternalDataSource
 
 from ee.api.test.base import APILicensedTest
@@ -2635,20 +2635,20 @@ class TestAccessControlSubjectRulesEndpoints(BaseAccessControlTest):
         assert [r["resource_id"] for r in res.json()["results"]] == [str(live.id)]
         assert AccessControl.objects.filter(resource="dashboard", resource_id=str(retired.id)).exists()
 
-    # product_tour guards the resources model_to_resource cannot map by model name (ProductTour
-    # lowercases to "producttour"): the endpoints must pass the resource explicitly or the
+    # llm_provider_key guards the resources model_to_resource cannot map by model name (LLMProviderKey
+    # lowercases to "llmproviderkey"): the endpoints must pass the resource explicitly or the
     # access-level filter silently no-ops
     @parameterized.expand(
         [
             ("dashboard", "dashboard"),
-            ("product_tour", "producttour"),
+            ("llm_provider_key", "llmproviderkey"),
         ]
     )
     def test_object_search_and_rules_hide_objects_the_member_cannot_see(self, resource, model_name):
         # Someone else's object: creators keep access to their own
         owner = User.objects.create_and_join(self.organization, "owner@posthog.com", None)
         model = apps.get_model(
-            app_label="dashboards" if resource == "dashboard" else "product_tours", model_name=model_name
+            app_label="dashboards" if resource == "dashboard" else "ai_observability", model_name=model_name
         )
         hidden = model.objects.create(team=self.team, name="Confidential thing", created_by=owner)
         AccessControl.objects.create(

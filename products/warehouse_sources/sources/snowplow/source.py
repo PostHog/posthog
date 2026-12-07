@@ -213,6 +213,11 @@ This connector talks to the standard BDP Console host (`console.snowplowanalytic
                     "Failed-event counts per pipeline, error, and time bucket. "
                     "Snowplow keeps about a week of these aggregates"
                 )
+            if endpoint == "failed_event_details":
+                return (
+                    "One row per pipeline and failed-event error seen in the preceding week, "
+                    "with the app IDs and tracker versions that sent the failing events"
+                )
             return None
 
         def _build_schema(endpoint: str) -> SourceSchema:

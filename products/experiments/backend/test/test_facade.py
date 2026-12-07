@@ -34,6 +34,7 @@ from posthog.test.persons import create_person
 from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
+from products.experiments.backend.cohort_references import cohort_ids
 from products.experiments.backend.facade import (
     api,
     count_running_experiments_needing_flag_calls_in_events,
@@ -41,6 +42,7 @@ from products.experiments.backend.facade import (
     feature_flags as feature_flags_facade,
 )
 from products.experiments.backend.facade.change_signals import connect_experiment_changed, experiment_changed
+from products.experiments.backend.facade.cohorts import experiments_using_cohort
 from products.experiments.backend.facade.contracts import (
     CreateExperimentInput,
     DigestCompletedExperiment,
@@ -232,6 +234,40 @@ def _event_config(event: str) -> dict:
 
 def _activation(config: dict) -> dict:
     return {"activation_config": config}
+
+
+class TestExperimentsUsingCohort(BaseTest):
+    @parameterized.expand(
+        [
+            ("number", 42, True),
+            ("number_with_a_fraction", 42.0, True),
+            ("decimal_string", "42", True),
+            ("string_with_a_leading_zero", "042", False),
+            ("string_with_spaces", " 42 ", False),
+            ("string_with_a_fraction", "42.0", False),
+            ("other_cohort", 43, False),
+        ]
+    )
+    def test_finds_the_same_references_as_the_lifecycle_check(self, _name: str, value: Any, referenced: bool) -> None:
+        metric = {
+            "kind": "ExperimentMetric",
+            "metric_type": "mean",
+            "source": {
+                "kind": "EventsNode",
+                "event": "$pageview",
+                "properties": [{"key": "id", "type": "cohort", "value": value}],
+            },
+        }
+        flag = FeatureFlag.objects.create(team=self.team, key="cohort-reference-flag", created_by=self.user)
+        experiment = Experiment.objects.create(
+            team=self.team, feature_flag=flag, name="Cohort reference", metrics=[metric]
+        )
+        experiment.refresh_from_db()
+
+        found_by_delete_check = bool(experiments_using_cohort(project_id=self.team.project_id, cohort_id=42))
+        found_by_lifecycle_check = 42 in cohort_ids([experiment.metrics])
+
+        assert (found_by_delete_check, found_by_lifecycle_check) == (referenced, referenced)
 
 
 class TestCountRunningExperimentsNeedingFlagCallsInEvents(BaseTest):
@@ -833,7 +869,7 @@ class TestGetExperimentTeamId(BaseTest):
 class TestExperimentFlagIds(BaseTest):
     @parameterized.expand(
         [
-            ("with_deleted", True, {"live", "archived", "deleted", "deleted_null", "listed_team"}),
+            ("with_deleted", True, {"live", "archived", "deleted", "listed_team"}),
             ("without_deleted", False, {"live", "archived", "listed_team"}),
         ]
     )
@@ -847,7 +883,6 @@ class TestExperimentFlagIds(BaseTest):
             ("live", self.team, False, False),
             ("archived", self.team, False, True),
             ("deleted", self.team, True, False),
-            ("deleted_null", self.team, None, False),
             ("listed_team", listed_team, False, False),
             ("unlisted_team", unlisted_team, False, False),
         ]:
@@ -871,7 +906,6 @@ class TestFlagLiveExperiments(BaseTest):
             ("stopped", "stopped", now - timedelta(days=1), now, False, False),
             ("archived", "archived", now, None, False, True),
             ("deleted", "deleted", now, None, True, False),
-            ("deleted_null", "deleted_null", now, None, None, False),
             ("unlisted", "unlisted", now, None, False, False),
         ]:
             if flag_key not in flag_ids:
@@ -903,7 +937,6 @@ class TestFlagLiveExperiments(BaseTest):
             "stopped": True,
             "archived": True,
             "deleted": False,
-            "deleted_null": False,
             "no_experiment": False,
         }
         assert feature_flags_facade.flag_ids_with_live_experiment(listed.values(), using="default") == frozenset(

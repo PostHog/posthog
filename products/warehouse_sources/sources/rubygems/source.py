@@ -56,6 +56,8 @@ devise
 
 Each sync fetches the current metadata, version history, owners and reverse dependencies for every configured gem. These tables sync as a full refresh, because RubyGems.org has no server-side "changed since" filter for them.
 
+The `owner_gems` table lists every gem that the owners of your configured gems can push to. It makes one extra request for each owner, so it is off by default.
+
 The `latest_gems`, `just_updated_gems` and `timeframe_versions` tables cover all of RubyGems.org, not only your configured gems. `timeframe_versions` syncs incrementally, and its first sync reads the last 7 days.""",
             iconPath="/static/services/rubygems.png",
             docsUrl="https://posthog.com/docs/cdp/sources/rubygems",

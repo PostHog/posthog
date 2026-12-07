@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/business_knowledge/api'
 import { BusinessKnowledgeUrlSourceCreateSchema } from '@/schema/tool-inputs'
+import { normalizeParamAliases } from '@/tools/cast-helpers'
 import { withPostHogUrl, pickResponseFields, type WithPostHogUrl } from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
@@ -11,8 +12,11 @@ const BusinessKnowledgeDocumentWindowRetrieveSchema = () => {
     const BusinessKnowledgeDocumentsWindowListParams = orvalSchemas.BusinessKnowledgeDocumentsWindowListParams()
     const BusinessKnowledgeDocumentsWindowListQueryParams =
         orvalSchemas.BusinessKnowledgeDocumentsWindowListQueryParams()
-    return BusinessKnowledgeDocumentsWindowListParams.omit({ project_id: true }).extend(
-        BusinessKnowledgeDocumentsWindowListQueryParams.shape
+    return z.preprocess(
+        normalizeParamAliases({ id: ['document_id'], around_ordinal: ['ordinal'] }),
+        BusinessKnowledgeDocumentsWindowListParams.omit({ project_id: true }).extend(
+            BusinessKnowledgeDocumentsWindowListQueryParams.shape
+        )
     )
 }
 
@@ -167,6 +171,9 @@ const businessKnowledgeLibrariesPartialUpdate = (): ToolBase<
         }
         if (params.repos !== undefined) {
             body['repos'] = params.repos
+        }
+        if (params.is_default !== undefined) {
+            body['is_default'] = params.is_default
         }
         const result = await context.api.request<Schemas.KnowledgeLibrary>({
             method: 'PATCH',

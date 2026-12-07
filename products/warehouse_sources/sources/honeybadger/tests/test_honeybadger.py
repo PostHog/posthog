@@ -189,6 +189,33 @@ class TestHoneybadger:
         assert result.params("page") == [None, "2"]
         assert result.saved_states == [HoneybadgerResumeConfig(next_url=next_url)]
 
+    @pytest.mark.parametrize(
+        ("team", "expected_row"),
+        [
+            (
+                {"id": 1, "name": "Core", "members": [{"id": 5}], "invitations": [{"id": 9, "token": "fake-invite"}]},
+                {"id": 1, "name": "Core", "members": [{"id": 5}]},
+            ),
+            ({"id": 2, "name": "Ops", "invitations": []}, {"id": 2, "name": "Ops"}),
+            ({"id": 3, "name": "Web"}, {"id": 3, "name": "Web"}),
+        ],
+    )
+    def test_teams_drops_invitations_from_every_page(self, team: dict, expected_row: dict) -> None:
+        next_url = f"{HONEYBADGER_BASE_URL}/teams?page=2"
+        result = self._driver().run(
+            "teams",
+            [
+                ScriptedResponse(json={"results": [team], "links": {"next": next_url}}),
+                ScriptedResponse(json={"results": [team], "links": {}}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.items == [[expected_row], [expected_row]]
+        assert result.paths == ["/v2/teams", "/v2/teams"]
+        assert result.params("limit") == [None, None]
+        assert result.saved_states == [HoneybadgerResumeConfig(next_url=next_url)]
+
     def test_projects_skips_empty_page_with_next_link(self) -> None:
         # The docs allow a `next` link that resolves to an empty page; the walk must follow
         # `next` links and not yield empty batches.
@@ -394,6 +421,14 @@ class TestHoneybadger:
         [
             ("team_members", "/v2/teams", "team_id", "team_name", [1, 2], "/v2/teams/{}/team_members"),
             ("account_users", "/v2/accounts", "account_id", "account_name", ["abc", "xyz"], "/v2/accounts/{}/users"),
+            (
+                "status_pages",
+                "/v2/accounts",
+                "account_id",
+                "account_name",
+                ["abc", "xyz"],
+                "/v2/accounts/{}/status_pages",
+            ),
         ],
     )
     def test_root_fan_out_walks_each_parent_and_stages_state_before_yield(

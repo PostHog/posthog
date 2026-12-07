@@ -3,6 +3,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Literal, cast
 
+from django.db import transaction
 from django.utils import timezone
 
 import posthoganalytics
@@ -24,6 +25,7 @@ from posthog.permissions import TimeSensitiveActionPermission
 from posthog.personal_api_key_minting import mint_personal_api_key
 from posthog.scopes.catalog import API_SCOPE_ACTIONS, translate_renamed_scopes
 from posthog.scopes.exposure import GRANTABLE_API_SCOPE_OBJECTS
+from posthog.tasks.email import PERSONAL_API_KEY_EXPOSED_TEXT, send_personal_api_key_exposed
 from posthog.user_permissions import UserPermissions
 
 SCOPED_TEAMS_ACCESS_ERROR = "You must be a member of all teams that you are scoping the key to."
@@ -82,6 +84,17 @@ def validate_personal_api_key_scopes(
                     )
 
 
+def normalize_personal_api_key_scopes(
+    scopes: list[str], requesting_user: User, *, existing_scopes: list[str] | None = None
+) -> list[str]:
+    """Translate renamed scopes, drop the retired ones the key already holds, and validate the rest."""
+    if existing_scopes is not None:
+        existing_scopes = translate_renamed_scopes(existing_scopes)
+    scopes = _drop_retired_scopes(translate_renamed_scopes(scopes), existing_scopes)
+    validate_personal_api_key_scopes(scopes, requesting_user, existing_scopes=existing_scopes)
+    return scopes
+
+
 class _KeepExpiry(Enum):
     """Default for `roll(expires_at=...)`, so "not passed" differs from `None` (never expires)."""
 
@@ -92,6 +105,13 @@ def validate_future_expiry(expires_at: datetime | None) -> datetime | None:
     if expires_at is not None and expires_at <= timezone.now():
         raise serializers.ValidationError("Expiry date must be in the future.")
     return expires_at
+
+
+def validate_expiry_change(expires_at: datetime | None, key: PersonalAPIKey) -> datetime | None:
+    # Leaving an already-expired value untouched on edit must not block saving other fields
+    if expires_at == key.expires_at:
+        return expires_at
+    return validate_future_expiry(expires_at)
 
 
 class PersonalAPIKeyRollSerializer(serializers.Serializer):
@@ -147,6 +167,15 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
     current_team_id = serializers.SerializerMethodField(
         help_text="ID of the project the key's owner last had open in the app. Null if they have none."
     )
+    provisioned_by_name = serializers.CharField(
+        source="provisioned_by.name",
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Name of the partner application that created this key while provisioning a project for the "
+            "owner. Null for keys the owner created."
+        ),
+    )
 
     class Meta:
         model = PersonalAPIKey
@@ -169,6 +198,7 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
             "user_distinct_id",
             "current_organization_id",
             "current_team_id",
+            "provisioned_by_name",
         ]
         read_only_fields = [
             "id",
@@ -183,6 +213,7 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
             "user_distinct_id",
             "current_organization_id",
             "current_team_id",
+            "provisioned_by_name",
         ]
 
     def _owner(self, obj: PersonalAPIKey) -> User:
@@ -221,18 +252,16 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
         return description or None
 
     def validate_expires_at(self, expires_at: datetime | None) -> datetime | None:
-        # Leaving an already-expired value untouched on edit must not block saving other fields
-        if self.instance is not None and expires_at == self.instance.expires_at:
-            return expires_at
+        if self.instance is not None:
+            return validate_expiry_change(expires_at, self.instance)
         return validate_future_expiry(expires_at)
 
-    def validate_scopes(self, scopes):
-        requesting_user = self.context["request"].user
-        existing_scopes = translate_renamed_scopes(self.instance.scopes or []) if self.instance is not None else None
-        scopes = _drop_retired_scopes(translate_renamed_scopes(scopes), existing_scopes)
-        validate_personal_api_key_scopes(scopes, requesting_user, existing_scopes=existing_scopes)
-
-        return scopes
+    def validate_scopes(self, scopes: list[str]) -> list[str]:
+        return normalize_personal_api_key_scopes(
+            scopes,
+            self.context["request"].user,
+            existing_scopes=self.instance.scopes or [] if self.instance is not None else None,
+        )
 
     def validate_scoped_teams(self, scoped_teams):
         try:
@@ -349,6 +378,46 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
         return personal_api_key
 
 
+def rolled_since(personal_api_key: PersonalAPIKey, since: datetime | None) -> bool:
+    return (
+        since is not None and personal_api_key.last_rolled_at is not None and personal_api_key.last_rolled_at >= since
+    )
+
+
+def roll_personal_api_key_and_notify(
+    personal_api_key: PersonalAPIKey,
+    more_info: str,
+    *,
+    exposure_text: str = PERSONAL_API_KEY_EXPOSED_TEXT,
+    notify: bool = True,
+    wait_for_delivery: bool = False,
+    skip_if_rolled_since: datetime | None = None,
+) -> bool:
+    """Roll a key whose value is no longer secret, then email its owner.
+
+    Returns False, and changes nothing, when the key was rolled at or after `skip_if_rolled_since`.
+    The roll commits before the email is sent, so a failed email leaves the key rolled.
+    """
+    with transaction.atomic():
+        # The roll saves every field, so the lock keeps an owner's edit from landing between the read and the save
+        # and being undone.
+        personal_api_key.refresh_from_db(from_queryset=PersonalAPIKey.objects.select_for_update())
+        if rolled_since(personal_api_key, skip_if_rolled_since):
+            return False
+        old_mask_value = personal_api_key.mask_value
+        PersonalAPIKeySerializer(instance=personal_api_key).roll(personal_api_key)
+    if notify:
+        send_personal_api_key_exposed(
+            personal_api_key.user_id,
+            personal_api_key.id,
+            old_mask_value,
+            more_info,
+            exposure_text=exposure_text,
+            wait_for_delivery=wait_for_delivery,
+        )
+    return True
+
+
 class PersonalApiKeySelfAccessPermission(BasePermission):
     """
     Personal API keys can only access their own key and only for retrieval
@@ -380,7 +449,11 @@ class PersonalAPIKeyViewSet(viewsets.ModelViewSet):
     queryset = PersonalAPIKey.objects.none()
 
     def get_queryset(self):
-        return PersonalAPIKey.objects.filter(user_id=cast(User, self.request.user).id).order_by("-created_at")
+        return (
+            PersonalAPIKey.objects.filter(user_id=cast(User, self.request.user).id)
+            .select_related("provisioned_by")
+            .order_by("-created_at")
+        )
 
     def get_object(self) -> PersonalAPIKey:
         lookup_value = self.kwargs[self.lookup_field]

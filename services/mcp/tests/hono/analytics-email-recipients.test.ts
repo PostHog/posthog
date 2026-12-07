@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { batches } = vi.hoisted(() => ({ batches: [] as string[] }))
+const { requests } = vi.hoisted(() => ({ requests: [] as { path: string; body: string }[] }))
 
 vi.mock('@/lib/posthog', async () => {
     const { PostHogMCP } = await import('@posthog/mcp-analytics')
@@ -9,9 +9,10 @@ vi.mock('@/lib/posthog', async () => {
         flushAt: 1,
         flushInterval: 0,
         disableCompression: true,
+        captureAiCompression: 'none',
         captureModel: true,
-        fetch: async (_url, options) => {
-            batches.push(String(options.body))
+        fetch: async (url, options) => {
+            requests.push({ path: new URL(String(url)).pathname, body: String(options.body) })
             return { status: 200, text: async () => '{}', json: async () => ({}) }
         },
     })
@@ -53,12 +54,13 @@ function makeState(): ResolvedState {
         gatewayToolsEnabled: false,
         distinctId: 'distinct-id',
         renderUiEnabled: false,
+        stepSeconds: {},
     }
 }
 
 describe('MCP analytics for suppression tools', () => {
     beforeEach(() => {
-        batches.length = 0
+        requests.length = 0
     })
 
     it.each([
@@ -81,8 +83,27 @@ describe('MCP analytics for suppression tools', () => {
         })
         await getPostHogClient().flush()
 
-        const sent = batches.join('\n')
+        const sent = requests.map((request) => request.body).join('\n')
         expect(sent).toContain('"$mcp_tool_call"')
         expect(sent).not.toContain('ada@example.com')
+    })
+})
+
+describe('MCP analytics endpoints', () => {
+    beforeEach(() => {
+        requests.length = 0
+    })
+
+    it('sends $ai_* events to the AI endpoint and the tool call to the analytics endpoint', async () => {
+        await trackToolCall('user-get', 12, false, makeState())
+        await trackToolSpan('user-get', makeState(), { durationMs: 12, isError: false, input: {}, output: {} })
+        await getPostHogClient().flush()
+
+        const eventsSentTo = (path: string): string[] =>
+            requests
+                .filter((request) => request.path === path)
+                .flatMap((request) => JSON.parse(request.body).batch.map((event: { event: string }) => event.event))
+        expect(eventsSentTo('/i/v1/ai/events')).toEqual(['$ai_span'])
+        expect(eventsSentTo('/i/v1/analytics/events')).toEqual(['$mcp_tool_call'])
     })
 })

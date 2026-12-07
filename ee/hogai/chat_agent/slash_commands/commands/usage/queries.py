@@ -13,6 +13,7 @@ from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
+from posthog.models.ai_events.sql import TABLE_BASE_NAME as AI_EVENTS_TABLE
 from posthog.tasks.usage_report import (
     AI_BILLING_EXCLUDED_TOOLS,
     AI_COST_MARKUP_PERCENT,
@@ -99,17 +100,21 @@ def _get_free_tier_credits_override(team_id: int) -> int | None:
     return None
 
 
-def _get_free_plan_credits_from_organization(team: "Team") -> int | None:
+def _get_free_tier_credits_from_organization(team: "Team") -> int | None:
     organization = team.organization
-    if organization.has_active_subscription is not False:
-        return None
-
     usage = organization.usage
     if not isinstance(usage, dict):
         return None
 
     ai_credits = usage.get("ai_credits")
     if not isinstance(ai_credits, dict):
+        return None
+
+    free_tier_units = ai_credits.get("free_tier_units")
+    if isinstance(free_tier_units, int) and not isinstance(free_tier_units, bool) and free_tier_units >= 0:
+        return free_tier_units
+
+    if organization.has_active_subscription is not False:
         return None
 
     limit = ai_credits.get("limit")
@@ -122,13 +127,17 @@ def _get_free_plan_credits_from_organization(team: "Team") -> int | None:
 def get_ai_free_tier_credits(team: "Team") -> int:
     """
     Get the AI free tier credits limit for a team.
-    Falls back to the organization's free plan allowance, then to DEFAULT_FREE_TIER_CREDITS.
+    Falls back to the free allowance that billing synced to the organization, then to DEFAULT_FREE_TIER_CREDITS.
     """
     override = _get_free_tier_credits_override(team.id)
     if override is not None:
         return override
 
-    return _get_free_plan_credits_from_organization(team) or DEFAULT_FREE_TIER_CREDITS
+    organization_free_tier_credits = _get_free_tier_credits_from_organization(team)
+    if organization_free_tier_credits is not None:
+        return organization_free_tier_credits
+
+    return DEFAULT_FREE_TIER_CREDITS
 
 
 def get_ga_launch_date() -> datetime:
@@ -196,6 +205,8 @@ def get_ai_credits(
         "AND JSONExtractString(properties, '$ai_session_id') = %(session_id)s" if conversation_id else ""
     )
 
+    trace_session_filter = "AND session_id = %(session_id)s" if conversation_id else ""
+
     usage_report_kind = "posthog_ai_credits_for_conversation" if conversation_id else "posthog_ai_credits_for_team"
 
     with tags_context(
@@ -230,37 +241,32 @@ def get_ai_credits(
                 ) AS is_billable
             FROM (
                 SELECT
-                    JSONExtractString(properties, '$ai_trace_id') AS trace_id,
-                    JSONExtractString(properties, '$ai_session_id') AS session_id,
+                    trace_id,
+                    ifNull(session_id, '') AS session_id,
                     arrayFlatten(
                         arrayMap(
                             msg -> JSONExtractArrayRaw(msg, 'tool_calls'),
                             -- Only get messages from current turn (after last human message)
                             arraySlice(
-                                JSONExtractArrayRaw(
-                                    JSONExtractRaw(properties, '$ai_output_state'),
-                                    'messages'
-                                ),
+                                JSONExtractArrayRaw(ifNull(output_state, ''), 'messages'),
                                 -- Start from the position after the last human message
                                 arrayLastIndex(
                                     x -> JSONExtractString(x, 'type') = 'human',
-                                    JSONExtractArrayRaw(
-                                        JSONExtractRaw(properties, '$ai_output_state'),
-                                        'messages'
-                                    )
+                                    JSONExtractArrayRaw(ifNull(output_state, ''), 'messages')
                                 ) + 1
                             )
                         )
                     ) AS tool_calls,
                     arrayMap(tc -> JSONExtractString(tc, 'name'), tool_calls) AS tool_names
-                FROM events
+                -- $ai_output_state is stored on ai_events only.
+                FROM {AI_EVENTS_TABLE}
                 PREWHERE
                     team_id = %(team_to_query)s
                     {region_filter_clause}
                     AND timestamp >= %(begin)s
                     AND timestamp < %(end)s
                     AND event = '$ai_trace'
-                    {session_filter_prewhere}
+                    {trace_session_filter}
             )
         ),
         costs AS (
@@ -483,7 +489,7 @@ def format_usage_message(
         lines.append(f"**Remaining**: {remaining:,} credits\n")
     else:
         overage = abs(remaining)
-        lines.append(f"**Overage**: {overage:,} credits over limit\n")
+        lines.append(f"**Overage**: {overage:,} credits over the free tier\n")
 
     # Conversation start (optional context)
     if conversation_start:

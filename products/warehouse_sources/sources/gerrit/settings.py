@@ -17,6 +17,8 @@ class GerritFanoutConfig:
     map_key_column: str = "path"
     # Parents that disappear or can't serve the child between the list and the child request.
     ignore_statuses: frozenset[int] = frozenset({404})
+    # When set, the child list is paged with `n`/`S`; otherwise one request returns all of it.
+    page_size: Optional[int] = None
 
 
 @dataclass(frozen=False)
@@ -43,8 +45,9 @@ class GerritEndpointConfig:
     sort_mode: Literal["asc", "desc"] = "asc"
     # When set, the endpoint's own listing is the parent and each row is fetched per parent.
     fanout: Optional[GerritFanoutConfig] = None
-    # Emit one row per file of each change's current revision instead of the change itself.
-    expand_current_files: bool = False
+    # Emit rows derived from each change instead of the change itself: one per file of the
+    # current revision, or one per reviewer or CC.
+    expand: Optional[Literal["current_files", "reviewers"]] = None
     # Parent fields copied onto each derived row (fan-out children and expanded files), as
     # parent field -> row column.
     include_from_parent: dict[str, str] = field(default_factory=dict)
@@ -152,11 +155,69 @@ GERRIT_ENDPOINTS: dict[str, GerritEndpointConfig] = {
         primary_keys=["_change_number", "revision", "path"],
         # CURRENT_FILES inlines the per-file diffstat into the listing, so no per-change request.
         params={"o": ["CURRENT_REVISION", "CURRENT_FILES"]},
-        expand_current_files=True,
+        expand="current_files",
         include_from_parent=CHANGE_PARENT_FIELDS,
         partition_key="change_created",
         supports_incremental=True,
         sort_mode="desc",
+    ),
+    "change_reviewers": GerritEndpointConfig(
+        name="change_reviewers",
+        path="/changes/",
+        more_flag="_more_changes",
+        primary_keys=["_change_number", "reviewer_id"],
+        # LABELS is the lightest option that makes the listing carry the `reviewers` map, so
+        # no per-change request to /changes/{id}/reviewers/ is needed.
+        params={"o": ["LABELS", "DETAILED_ACCOUNTS"]},
+        expand="reviewers",
+        include_from_parent=CHANGE_PARENT_FIELDS,
+        partition_key="change_created",
+        # Adding or removing a reviewer bumps the change's `updated`. Current servers leave a removed
+        # reviewer out of the map, so its old row stays with an older `change_updated` than the rows
+        # of the change's current reviewers.
+        supports_incremental=True,
+        sort_mode="desc",
+    ),
+    "project_tags": GerritEndpointConfig(
+        name="project_tags",
+        path="/projects/",
+        more_flag="_more_projects",
+        primary_keys=["project", "ref"],
+        response_kind="map",
+        # Release-per-build projects can hold tens of thousands of tags, past the response size cap.
+        fanout=GerritFanoutConfig(path="/projects/{key}/tags/", key_field="name", quote_key=True, page_size=500),
+        include_from_parent={"name": "project"},
+    ),
+    "project_labels": GerritEndpointConfig(
+        name="project_labels",
+        path="/projects/",
+        more_flag="_more_projects",
+        primary_keys=["project", "name"],
+        response_kind="map",
+        fanout=GerritFanoutConfig(
+            path="/projects/{key}/labels/",
+            key_field="name",
+            quote_key=True,
+            # Listing needs read access to the project's refs/meta/config branch, which accounts
+            # often have on only some projects.
+            ignore_statuses=frozenset({403, 404}),
+        ),
+        include_from_parent={"name": "project"},
+    ),
+    "project_submit_requirements": GerritEndpointConfig(
+        name="project_submit_requirements",
+        path="/projects/",
+        more_flag="_more_projects",
+        primary_keys=["project", "name"],
+        response_kind="map",
+        fanout=GerritFanoutConfig(
+            path="/projects/{key}/submit_requirements",
+            key_field="name",
+            quote_key=True,
+            # Same refs/meta/config read check as labels; servers before 3.6 answer 404.
+            ignore_statuses=frozenset({403, 404}),
+        ),
+        include_from_parent={"name": "project"},
     ),
 }
 
@@ -180,6 +241,6 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
                 "field_type": IncrementalFieldType.DateTime,
             },
         ]
-        for endpoint in ("change_comments", "change_files")
+        for endpoint in ("change_comments", "change_files", "change_reviewers")
     },
 }

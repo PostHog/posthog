@@ -313,9 +313,20 @@ tools:
             'schedules' (read-only here). For a batch workflow, check status=='active' plus an active entry in
             'schedules' to confirm it will actually fire. On an active workflow or one disabled while active, 'draft'
             holds staged content changes awaiting workflows-publish (null when nothing is staged) — the live config in
-            actions/edges is what's running.
+            actions/edges is what's running. Step inputs leave out the bytecode PostHog compiles from them. An email
+            step leaves out its editor `design` unless you pass `expand` with its path. Use the design to address blocks
+            by id in workflows-patch-action-email.
         ui_app: workflow
         hooks: workflows/broadcastLinkHooks
+        response:
+            exclude:
+                - actions.*.config.inputs.*.bytecode
+                - actions.*.config.inputs.*.transpiled
+                - draft.actions.*.config.inputs.*.bytecode
+                - draft.actions.*.config.inputs.*.transpiled
+            expandable:
+                - actions.*.config.inputs.email.value.design
+                - draft.actions.*.config.inputs.email.value.design
     workflows-get-invocation:
         operation: hog_flows_invocation_result_retrieve
         enabled: true
@@ -385,7 +396,7 @@ tools:
             preview, a workflow_id means the import replaces that existing draft. Pass sender identities and segment
             ids, names and types too, never segment members. For each dynamic segment an automation checks, read its
             rules with GET /v1/environments/{environment_id}/segments/{segment_id} and pass them as that segment's
-            `conditions`: a real import then turns the segment into a realtime cohort when every rule has an exact
+            `conditions`: a real import then turns the segment into a real-time cohort when every rule has an exact
             cohort condition, reuses that cohort on later imports, and reports each segment in `segment_cohorts`.
             Creating cohorts needs the cohort:write scope. Run once with dry_run=true and show the user each
             automation's notes and the cohorts it would create, then import for real. Drafts never send until a person
@@ -421,9 +432,9 @@ tools:
             (draft/active/archived), version, trigger configuration, tags, and timestamps. Pass search=<text> to find a
             workflow by its name, description or a tag, or, when none of those match, by a step name or the subject,
             preheader or body text of an email it sends (live or pending draft), and read its id. Most workflows-* tools
-            take that value as 'id'; workflows-blast-radius, workflows-run-batch and workflows-schedule-create take it
-            as 'workflow_id'. Pass tags='["growth"]' (a JSON-encoded list) to return only workflows that carry at least
-            one of those tags.
+            take that value as 'id'; workflows-blast-radius, workflows-emails-list, workflows-run-batch and
+            workflows-schedule-create take it as 'workflow_id'. Pass tags='["growth"]' (a JSON-encoded list) to return
+            only workflows that carry at least one of those tags.
         ui_app: workflow-list
     workflows-list-batch-jobs:
         operation: hog_flows_batch_jobs_list
@@ -546,14 +557,14 @@ tools:
             PostHog test sender can't keep are refused unless you clear them or confirm with the user and send
             drop_own_sender_settings: true), or sender: 'own' with email_patch.from.integrationId to move a PostHog test
             sender step to a verified sender. Use operations (the same design ops as workflows-patch-email-template,
-            addressing blocks by id from the step's config.inputs.email.value.design) to edit the design, and
-            email_patch to change subject, preheader, text, or recipients. After design ops the HTML is re-rendered
-            server-side, so the sent email always matches the design. Edits apply atomically: an invalid batch changes
-            nothing. On an active workflow or one disabled while active, edits stage a draft (composing with any staged
-            graph edits) and nothing reaches real people until workflows-publish. The updated workflow is returned
-            without step inputs; read one back with workflows-get. Prefer this over workflows-patch-graph update_action
-            for email content - it's smaller to send and keeps design and HTML in sync. For library templates use
-            workflows-patch-email-template instead.
+            addressing blocks by id from the step's config.inputs.email.value.design, which workflows-get returns when
+            you pass that path in `expand`) to edit the design, and email_patch to change subject, preheader, text, or
+            recipients. After design ops the HTML is re-rendered server-side, so the sent email always matches the
+            design. Edits apply atomically: an invalid batch changes nothing. On an active workflow or one disabled
+            while active, edits stage a draft (composing with any staged graph edits) and nothing reaches real people
+            until workflows-publish. The updated workflow is returned without step inputs; read one back with
+            workflows-get. Prefer this over workflows-patch-graph update_action for email content - it's smaller to send
+            and keeps design and HTML in sync. For library templates use workflows-patch-email-template instead.
         response:
             exclude:
                 - actions.*.config.inputs
@@ -639,7 +650,6 @@ tools:
             complaint rates of all email that every project in this PostHog region sent, so the user can tell a
             shared-infrastructure problem from their own; its complaint rate divides by deliveries to mailbox providers
             that report complaints, not by all sends. It is null while unavailable for the project.
-        feature_flag: workflows-sending-tier-requests
         response:
             include:
                 - sending_allowance
@@ -771,9 +781,10 @@ tools:
             includes nextActionId. To verify a path end to end, chain calls: start at the trigger (omit
             current_action_id), then pass the returned nextActionId as current_action_id on the next call, and repeat.
             To test a specific branch, set current_action_id to that node. Skip delay nodes by jumping to the action
-            after them, since delays are not simulated. Pass test data via globals (typically {event, person, groups}),
-            shaped like what the trigger really receives: for event triggers, an event matching the trigger filters; for
-            internal-event triggers, the event MUST be named in the trigger's filters.events (the Slack trigger fires on
+            after them, since delays are not simulated. Pass test data via globals ({event, person, groups});
+            globals.event is required for every trigger type, so a call without it is refused. Shape globals like what
+            the trigger really receives: for event triggers, an event matching the trigger filters; for internal-event
+            triggers, the event MUST be named in the trigger's filters.events (the Slack trigger fires on
             $slack_message_received with Slack properties like channel, channel_type, user, bot_id, app_id, subtype,
             text, ts, thread_ts) and carry no person; copy a real payload from workflows-get-invocation when a past run
             exists. The trigger step evaluates event, internal-event, and warehouse-row trigger filters against globals
@@ -790,6 +801,7 @@ tools:
             workflow with nothing staged, omit it.
         exclude_params:
             - configuration
+            - message_template_id
     workflows-update:
         operation: hog_flows_partial_update
         enabled: true

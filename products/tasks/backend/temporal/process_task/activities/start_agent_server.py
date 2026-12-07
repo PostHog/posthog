@@ -29,6 +29,7 @@ from products.mcp_store.backend.facade.contracts import UnmountedInstallation
 from products.tasks.backend.agent_run_policy import task_agent_run_policy
 from products.tasks.backend.constants import DEV_STACK_IMAGE_NAME, SUBSCRIPTION_PLAN_NAMES
 from products.tasks.backend.exceptions import (
+    AgentStartupActionRequiredError,
     OAuthTokenError,
     ProcessTaskError,
     ProcessTaskFatalError,
@@ -36,6 +37,7 @@ from products.tasks.backend.exceptions import (
     SandboxExecutionError,
     SandboxMissingRepositoryError,
 )
+from products.tasks.backend.logic.services.agentsh import enforced_egress_domains
 from products.tasks.backend.logic.services.connection_token import (
     create_codex_subscription_run_token,
     create_sandbox_event_ingest_token,
@@ -51,7 +53,10 @@ from products.tasks.backend.logic.services.sandbox import (
     get_sandbox_class_for_sandbox_id,
     sandbox_repo_path,
 )
-from products.tasks.backend.logic.services.startup_failure import AgentServerStartupError
+from products.tasks.backend.logic.services.startup_failure import (
+    AgentServerStartupError,
+    startup_failure_needs_user_action,
+)
 from products.tasks.backend.logic.stream.redis_stream import release_task_run_milestone_claims
 from products.tasks.backend.models import Task, TaskRun
 from products.tasks.backend.redis import run_uses_dedicated_stream
@@ -85,6 +90,7 @@ from products.tasks.backend.temporal.process_task.utils import (
     loop_mcp_installation_allowlist,
     mark_sandbox_mcp_session,
     mcp_exclude_tools_for_task,
+    posthog_code_keeps_bundled_skills,
     unmounted_mcp_installations_log_fields,
     unmounted_mcp_installations_notice,
 )
@@ -411,7 +417,10 @@ def _launch_run_policy(task: Task, run_id: str, run_state: dict[str, Any] | None
 def _agentsh_domains_for(ctx: TaskProcessingContext) -> list[str] | None:
     if ctx.agentsh_domain_allowlist is not None:
         return list(ctx.agentsh_domain_allowlist)
-    return ctx.allowed_domains
+    if ctx.allowed_domains is None:
+        return None
+    infrastructure = enforced_egress_domains(shared_infrastructure=ctx.shared_infrastructure_egress)
+    return list(dict.fromkeys([*ctx.allowed_domains, *infrastructure]))
 
 
 def _network_enforcement_observation(ctx: TaskProcessingContext) -> str:
@@ -542,6 +551,7 @@ def _prepare_launch(ctx: TaskProcessingContext, scopes: PosthogMcpScopes, sandbo
         task_id=str(ctx.task_id),
         origin_product=task.origin_product,
         exclude_tools=mcp_exclude_tools_for_task(task, ctx.state),
+        bundled_skills=posthog_code_keeps_bundled_skills(task_run),
     )
     include_personal = include_personal_mcp_for_task(task, ctx.state)
     user_mcp = get_user_mcp_server_configs(
@@ -856,12 +866,12 @@ def _record_agent_startup_failure(ctx: TaskProcessingContext, sandbox_id: str, e
                 if error.startup_failure.provider == "codex"
                 else CLAUDE_CREDENTIAL_UNAVAILABLE_MESSAGE
             )
-        raise ProcessTaskFatalError(
-            message,
-            {"run_id": ctx.run_id, "sandbox_id": sandbox_id},
-            error,
-            capture=False,
-        ) from error
+        context = {"run_id": ctx.run_id, "sandbox_id": sandbox_id}
+        if startup_failure_needs_user_action(
+            error.startup_failure, claude_own_subscription=ctx.claude_model_access == "own-subscription"
+        ):
+            raise AgentStartupActionRequiredError(message, context, error) from error
+        raise ProcessTaskFatalError(message, context, error, capture=False) from error
 
 
 @activity.defn

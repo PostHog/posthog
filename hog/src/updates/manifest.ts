@@ -4,6 +4,7 @@ import { HogError } from '@/core/errors'
 import { parseJson } from '@/core/json'
 import type { Runtime } from '@/core/runtime'
 
+import type { Channel } from './channel'
 import { NoticeList } from './notices'
 import { manifestUrl } from './release-urls'
 import { parseVersion } from './version'
@@ -37,9 +38,9 @@ export type Manifest = z.infer<typeof ManifestSchema>
 
 export async function fetchManifest(
     runtime: Pick<Runtime, 'env' | 'fetch'>,
-    options: { version?: string; timeoutMs?: number } = {}
+    options: { version?: string; channel?: Channel; timeoutMs?: number } = {}
 ): Promise<Manifest> {
-    const url = manifestUrl(runtime, options.version)
+    const url = manifestUrl(runtime, options.version, options.channel)
     let response: Response
     try {
         response = await runtime.fetch(url, { timeoutMs: options.timeoutMs ?? 10_000, skipRateLimit: true })

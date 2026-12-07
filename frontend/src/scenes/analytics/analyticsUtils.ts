@@ -205,6 +205,7 @@ const BY_POSTHOG_ICON_TYPES = [
     'marketing_analytics',
     'mcp_analytics',
     'session_replay',
+    'replay_vision',
     'activity',
     'heatmap',
 ] as const
@@ -248,8 +249,8 @@ export function fromPostHogProducts(): FromPostHogItem[] {
     ]
 }
 
-export function fromPostHogItems(featureFlags: FeatureFlagsSet): FromPostHogItem[] {
-    return fromPostHogProducts().filter(({ item }) => isFileSystemImportShown(item, featureFlags))
+export function fromPostHogItems(featureFlags: FeatureFlagsSet, isOrganizationAdmin = false): FromPostHogItem[] {
+    return fromPostHogProducts().filter(({ item }) => isFileSystemImportShown(item, featureFlags, isOrganizationAdmin))
 }
 
 /** Scopes the Analytics list's drag ids and drop targets apart from the project tree's own. */

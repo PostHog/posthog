@@ -1,6 +1,5 @@
-import { Linking } from 'react-native'
-
 import { track } from '@/lib/analytics'
+import { openPostHogUrl } from '@/lib/sessionHandoff'
 import { safeHttpsUrl } from '@/lib/urls'
 
 /** `web` is Open in PostHog, `replay` a signal's Watch session, `link` a link inside the summary or a signal. */
@@ -13,5 +12,5 @@ export function openDetailsLink(url: string, reportId: string, target: DetailsLi
         return
     }
     track('mobile_report_details_link_opened', { report_id: reportId, target })
-    Linking.openURL(safe).catch(() => undefined)
+    openPostHogUrl(safe).catch(() => undefined)
 }

@@ -9,10 +9,13 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import type { SourceFilterCatalogApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { SourceFilterModalLogicProps, sourceFilterModalLogic } from '../../logics/sourceFilterModalLogic'
+import { sourceFilterPreviewLogic } from '../../logics/sourceFilterPreviewLogic'
 import { SignalSourceConfig } from '../../types'
+import { SourceFilterErrorLocation } from './SourceFilterErrorLocation'
 import { SourceFilterFieldList } from './SourceFilterFieldList'
 import { SourceFilterFieldSnippets } from './SourceFilterFieldSnippets'
 import { SourceFilterLinearTeams } from './SourceFilterLinearTeams'
+import { SourceFilterPreviewPanel } from './SourceFilterPreviewPanel'
 import { SourceFilterSnippet, appendSnippet } from './sourceFilterSnippets'
 
 export interface SourceFilterModalProps {
@@ -39,14 +42,19 @@ export function SourceFilterModal({
         isRemovingFilter,
         savedFilter,
         savedOnOlderCatalog,
+        previewWaitsForEdit,
         selectedField,
         selectedFieldName,
         teamsEditable,
         linearIntegration,
         integrationsUnknown,
         integrationsLoadFailed,
+        invalidExpressionSpan,
     } = useValues(logic)
     const { setSourceFilterValue, selectField, removeFilter, loadIntegrations } = useActions(logic)
+    const previewLogic = sourceFilterPreviewLogic({ sourceConfig, catalog })
+    const { previewResult, previewLoading, previewRequestError } = useValues(previewLogic)
+    const { retryPreview } = useActions(previewLogic)
 
     const textAreaRef = useRef<HTMLTextAreaElement>(null)
     const pendingCursor = useRef<number | null>(null)
@@ -83,7 +91,7 @@ export function SourceFilterModal({
             onClose={handleClose}
             title={`Filter ${sourceLabel} ${noun}s`}
             description={`Set a rule each ${sourceLabel} ${noun} must pass before the agent reads it. ${noun.charAt(0).toUpperCase()}${noun.slice(1)}s that don't pass are skipped before any AI work starts. Leave it empty to let every ${noun} through.`}
-            width={760}
+            width={catalog.preview_supported ? 1040 : 760}
             hasUnsavedInput={sourceFilterChanged}
             footer={
                 <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -137,52 +145,80 @@ export function SourceFilterModal({
                             saved. Editing it checks it against the current fields.
                         </LemonBanner>
                     )}
-                    {teamsEditable && (
-                        <SourceFilterLinearTeams
-                            scope={sourceFilter.teamScope}
-                            linearIntegration={linearIntegration}
-                            integrationsUnknown={integrationsUnknown}
-                            integrationsLoadFailed={integrationsLoadFailed}
-                            onRetryIntegrations={() => loadIntegrations()}
-                            disabledReason={busy ? 'Saving' : undefined}
-                        />
-                    )}
-                    <div className="flex flex-col gap-3 @min-[36rem]:flex-row">
-                        <div className="@min-[36rem]:w-52 @min-[36rem]:shrink-0">
-                            <SourceFilterFieldList
-                                fields={catalog.filter_fields}
-                                selectedFieldName={selectedFieldName}
-                                onSelect={selectField}
-                            />
-                        </div>
-                        <div className="flex min-w-0 flex-1 flex-col gap-2">
-                            {selectedField && (
-                                <SourceFilterFieldSnippets
-                                    field={selectedField}
-                                    onInsert={handleInsert}
+                    <div className="flex flex-col gap-4 @3xl:flex-row">
+                        <div className="flex min-w-0 flex-1 flex-col gap-3 @container">
+                            {teamsEditable && (
+                                <SourceFilterLinearTeams
+                                    scope={sourceFilter.teamScope}
+                                    linearIntegration={linearIntegration}
+                                    integrationsUnknown={integrationsUnknown}
+                                    integrationsLoadFailed={integrationsLoadFailed}
+                                    onRetryIntegrations={() => loadIntegrations()}
                                     disabledReason={busy ? 'Saving' : undefined}
                                 />
                             )}
-                            <LemonField
-                                name="expression"
-                                label="Filter"
-                                help="Applies from the next sync. Reports already in your inbox stay."
-                            >
-                                {({ value, onChange }) => (
-                                    <LemonTextArea
-                                        ref={textAreaRef}
-                                        className="font-mono text-xs"
-                                        value={value}
-                                        onChange={onChange}
-                                        minRows={5}
-                                        maxRows={12}
-                                        disabled={busy}
-                                        placeholder={catalog.starter_expressions[0]}
-                                        data-attr="signal-source-filter-expression"
+                            <div className="grid grid-cols-1 gap-3 @md:grid-cols-[13rem_minmax(0,1fr)]">
+                                <SourceFilterFieldList
+                                    fields={catalog.filter_fields}
+                                    selectedFieldName={selectedFieldName}
+                                    onSelect={selectField}
+                                />
+                                {selectedField && (
+                                    <div className="min-w-0">
+                                        <SourceFilterFieldSnippets
+                                            field={selectedField}
+                                            onInsert={handleInsert}
+                                            disabledReason={busy ? 'Saving' : undefined}
+                                        />
+                                    </div>
+                                )}
+                            </div>
+                            <div className="flex flex-col gap-2">
+                                {/* The text area stays the field's only child, so the label keeps its `for` link to it. */}
+                                <LemonField name="expression" label="Filter">
+                                    {({ value, onChange }) => (
+                                        <LemonTextArea
+                                            ref={textAreaRef}
+                                            className="font-mono text-xs"
+                                            value={value}
+                                            onChange={onChange}
+                                            minRows={5}
+                                            maxRows={12}
+                                            disabled={busy}
+                                            placeholder={catalog.starter_expressions[0]}
+                                            data-attr="signal-source-filter-expression"
+                                        />
+                                    )}
+                                </LemonField>
+                                {invalidExpressionSpan && (
+                                    <SourceFilterErrorLocation
+                                        expression={sourceFilter.expression}
+                                        span={invalidExpressionSpan}
                                     />
                                 )}
-                            </LemonField>
+                                <div className="text-xs text-secondary">
+                                    Applies from the next sync. Reports already in your inbox stay.
+                                </div>
+                            </div>
                         </div>
+                        {catalog.preview_supported && (
+                            <div className="min-w-0 flex-1 @3xl:border-l @3xl:pl-4">
+                                {previewWaitsForEdit ? (
+                                    <LemonBanner type="info">
+                                        {`The preview checks the current ${sourceLabel} fields, but this filter was saved on older ones. Edit the filter to preview it.`}
+                                    </LemonBanner>
+                                ) : (
+                                    <SourceFilterPreviewPanel
+                                        result={previewResult}
+                                        loading={previewLoading}
+                                        requestError={previewRequestError}
+                                        onRetry={retryPreview}
+                                        sourceLabel={sourceLabel}
+                                        noun={noun}
+                                    />
+                                )}
+                            </div>
+                        )}
                     </div>
                 </div>
             </Form>

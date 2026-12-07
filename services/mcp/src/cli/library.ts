@@ -16,13 +16,14 @@ import {
 import { TOOL_MAP } from '@/tools'
 import { createExecTool, formatInputValidationError, repairArgumentNesting } from '@/tools/exec'
 import { GENERATED_TOOL_MAP } from '@/tools/generated'
-import { getToolDefinition, type ToolDefinition } from '@/tools/toolDefinitions'
+import { getRequiredFeatureFlags, getToolDefinition, type ToolDefinition } from '@/tools/toolDefinitions'
 import type { Context, Tool, ZodObjectAny } from '@/tools/types'
 
 import { catalogTool } from './catalog/executor'
 import { loadCatalog } from './catalog/load'
 import { buildCliContext, flushAnalytics } from './context'
 import type {
+    AnalyticsEventHandler,
     ApiCatalogStatus,
     ApiConnection,
     ApiKeyAccess,
@@ -152,7 +153,7 @@ async function attempt<T>(work: () => Promise<T>): Promise<ApiToolResult<T>> {
     }
 }
 
-function buildContext(connection: ApiConnection): Promise<Context> {
+function buildContext(connection: ApiConnection, onEvent: AnalyticsEventHandler | undefined): Promise<Context> {
     return buildCliContext(
         {
             apiKey: connection.apiKey,
@@ -162,9 +163,12 @@ function buildContext(connection: ApiConnection): Promise<Context> {
             ...(connection.organizationId ? { organizationId: connection.organizationId } : {}),
         },
         {
-            clientName: connection.clientName,
-            userAgent: `${connection.clientName}/${connection.clientVersion}`,
-            source: `${connection.clientName}_cli`,
+            identity: {
+                clientName: connection.clientName,
+                userAgent: `${connection.clientName}/${connection.clientVersion}`,
+                source: `${connection.clientName}_cli`,
+            },
+            onEvent,
         }
     )
 }
@@ -206,10 +210,14 @@ function catalogFrom(catalog: unknown): { status: ApiCatalogStatus; tools: Catal
     }
 }
 
-export function createApiToolLibrary(options: ApiToolLibraryOptions = {}): ApiToolLibrary {
+export async function createApiToolLibrary(options: ApiToolLibraryOptions = {}): Promise<ApiToolLibrary> {
     const { status, tools: catalog } = catalogFrom(options.catalog)
     const definitionOf = (name: string): ToolDefinition => catalog?.definitions[name] ?? getToolDefinition(name)
-    const tools = getCliTools({ aiConsentGiven: true, ...(catalog ? { catalog } : {}) })
+    const tools = getCliTools({
+        aiConsentGiven: true,
+        featureFlags: await options.featureFlags?.(getRequiredFeatureFlags(catalog?.definitions)),
+        ...(catalog ? { catalog } : {}),
+    })
     const toolsWithoutAiConsent = tools.filter((tool) => definitionOf(tool.name).requires_ai_consent !== true)
     const byName = new Map(tools.map((tool) => [tool.name, tool]))
     const exec = staticExec(tools)
@@ -226,7 +234,7 @@ export function createApiToolLibrary(options: ApiToolLibraryOptions = {}): ApiTo
         const key = JSON.stringify(connection)
         let context = contexts.get(key)
         if (!context) {
-            context = buildContext(connection)
+            context = buildContext(connection, options.onEvent)
             contexts.set(key, context)
         }
         return context

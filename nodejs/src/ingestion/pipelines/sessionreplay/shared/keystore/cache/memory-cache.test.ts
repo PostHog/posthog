@@ -133,6 +133,32 @@ describe('MemoryCachedKeyStore', () => {
         })
     })
 
+    describe('retained memory', () => {
+        it.each([
+            ['generateKey', (store: MemoryCachedKeyStore) => store.generateKey('session-123', 1, 30)],
+            ['getKey', (store: MemoryCachedKeyStore) => store.getKey('session-123', 1)],
+        ])(
+            'should cache a %s result in buffers that do not share memory with the delegate key',
+            async (_method, fetchKey) => {
+                const slab = new ArrayBuffer(64 * 1024)
+                const delegateKey: SessionKey = {
+                    plaintextKey: Buffer.from(slab, 0, 32).fill(7),
+                    encryptedKey: Buffer.from(slab, 32, 184).fill(9),
+                    sessionState: 'ciphertext',
+                }
+                mockDelegate.generateKey.mockResolvedValue(delegateKey)
+                mockDelegate.getKey.mockResolvedValue(delegateKey)
+
+                await fetchKey(cachedKeyStore)
+                const cached = await fetchKey(cachedKeyStore)
+
+                expect(cached).toEqual(delegateKey)
+                expect(cached.plaintextKey.buffer.byteLength).toBe(32)
+                expect(cached.encryptedKey.buffer.byteLength).toBe(184)
+            }
+        )
+    })
+
     describe('deleteKey', () => {
         it('should clear cache and call delegate', async () => {
             // First, populate the cache

@@ -115,6 +115,19 @@ def is_shared_channel(channel: dict) -> bool:
     return any(channel.get(flag) for flag in SHARED_CHANNEL_FLAGS)
 
 
+def is_internal_channel(channel: dict) -> bool:
+    """Whether a conversations.info channel belongs to this workspace alone.
+
+    Stricter than not being shared: a DM is refused too, and so is a payload that does not say it
+    is a channel (is_group marks a private channel created before Slack's 2021 id change). A
+    caller that posts internal content uses this to fail closed, because a post cannot be taken
+    back once someone outside the workspace has read it.
+    """
+    if is_shared_channel(channel) or channel.get("is_org_shared") or channel.get("is_im") or channel.get("is_mpim"):
+        return False
+    return bool(channel.get("is_channel") or channel.get("is_group"))
+
+
 def fetch_channel_map(integration: IntegrationRecord, *, source: str) -> dict[str, SlackChannel]:
     """Public channel name -> channel, for one Slack integration.
 
@@ -167,9 +180,11 @@ def post_message(
     thread_ts: str | None = None,
     reply_broadcast: bool = False,
     attachments: list[dict[str, Any]] | None = None,
+    parse: Literal["none"] | None = None,
 ) -> SlackResponse:
     # No unfurls: the text is written over untrusted content, so a prompt-injected URL must not make
     # Slack's unfurler fetch an attacker's server from inside the workspace.
+    options: dict[str, Any] = {"parse": parse} if parse is not None else {}
     return slack.client.chat_postMessage(
         channel=channel_id,
         blocks=blocks,
@@ -179,6 +194,7 @@ def post_message(
         unfurl_links=False,
         unfurl_media=False,
         attachments=attachments,
+        **options,
     )
 
 
@@ -189,14 +205,17 @@ def update_message(
     blocks: list[dict[str, Any]],
     text: str,
     attachments: list[dict[str, Any]] | None = None,
+    parse: Literal["none"] | None = None,
 ) -> SlackResponse:
     """Replace a message the app posted. Slack keeps its place in the channel and marks it edited."""
+    options: dict[str, Any] = {"parse": parse} if parse is not None else {}
     return slack.client.chat_update(
         channel=channel_id,
         ts=ts,
         blocks=blocks,
         text=text,
         attachments=attachments,
+        **options,
     )
 
 

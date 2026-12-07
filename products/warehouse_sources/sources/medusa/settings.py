@@ -67,9 +67,10 @@ class MedusaEndpointConfig:
 
 
 # Medusa v2 Admin API list routes. Every entry is a documented list route on a stock v2 server;
-# all carry `created_at`/`updated_at` operator filters except price lists, inventory items and
-# campaigns, whose list routes document no timestamp filters (the inventory item and campaign
-# validators are strict and reject them). Fulfillments have no list route in v2, so they are absent.
+# all carry `created_at`/`updated_at` operator filters except price lists, inventory items,
+# campaigns and refund reasons, whose list routes document no timestamp filters (the inventory
+# item and campaign validators are strict and reject them). Fulfillments have no list route in v2, so they are absent.
+# Gift cards are absent too: that route exists only with the Loyalty Plugin, not on a stock server.
 MEDUSA_ENDPOINTS: dict[str, MedusaEndpointConfig] = {
     "Orders": MedusaEndpointConfig(name="Orders", path="/orders", data_selector="orders"),
     "DraftOrders": MedusaEndpointConfig(name="DraftOrders", path="/draft-orders", data_selector="draft_orders"),
@@ -106,6 +107,20 @@ MEDUSA_ENDPOINTS: dict[str, MedusaEndpointConfig] = {
     "ProductCategories": MedusaEndpointConfig(
         name="ProductCategories", path="/product-categories", data_selector="product_categories"
     ),
+    "SalesChannels": MedusaEndpointConfig(name="SalesChannels", path="/sales-channels", data_selector="sales_channels"),
+    "ReturnReasons": MedusaEndpointConfig(name="ReturnReasons", path="/return-reasons", data_selector="return_reasons"),
+    "RefundReasons": MedusaEndpointConfig(
+        name="RefundReasons", path="/refund-reasons", data_selector="refund_reasons", incremental_field_name=None
+    ),
+    "ShippingOptions": MedusaEndpointConfig(
+        name="ShippingOptions", path="/shipping-options", data_selector="shipping_options"
+    ),
+    "ShippingProfiles": MedusaEndpointConfig(
+        name="ShippingProfiles", path="/shipping-profiles", data_selector="shipping_profiles"
+    ),
+    "TaxRegions": MedusaEndpointConfig(name="TaxRegions", path="/tax-regions", data_selector="tax_regions"),
+    "TaxRates": MedusaEndpointConfig(name="TaxRates", path="/tax-rates", data_selector="tax_rates"),
+    "Users": MedusaEndpointConfig(name="Users", path="/users", data_selector="users"),
 }
 
 ENDPOINTS = tuple(MEDUSA_ENDPOINTS)

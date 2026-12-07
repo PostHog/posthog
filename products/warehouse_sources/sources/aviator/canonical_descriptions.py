@@ -114,6 +114,15 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "target": "Entity the action was performed on, or null when the action has no specific target.",
         },
     },
+    "repository_configs": {
+        "description": "Current merge-queue YAML config of each repository.",
+        "docs_url": "https://docs.aviator.co/api/reference/json-api",
+        "columns": {
+            "org": "GitHub organization that owns the repository.",
+            "repo": "Repository name.",
+            "config": "Current YAML config of the repository, as raw text.",
+        },
+    },
     "config_history": {
         "description": "History of merge-queue YAML config changes per repository, as diffs.",
         "docs_url": "https://docs.aviator.co/api/reference/json-api",

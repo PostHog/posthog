@@ -8,7 +8,7 @@ from products.workflows.backend.utils.email_sending_tiers import (
     resolve_team_email_sending_tier,
 )
 
-# Kept in sync with _FIXED_TEMPLATE_IDS["function_email"] in products/workflows/backend/presentation/views/hog_flow.py.
+# Kept in sync with STEP_TYPE_TEMPLATE_IDS["function_email"] in products/workflows/backend/services/workflow_classification.py.
 _EMAIL_TEMPLATE_ID = "template-email"
 
 

@@ -56,6 +56,7 @@ from products.tasks.backend.temporal.process_task.utils import (
     mark_sandbox_github_identity,
     mark_sandbox_mcp_session,
     mcp_exclude_tools_for_task,
+    posthog_code_keeps_bundled_skills,
     record_delivered_message,
     sandbox_identity_scope,
     unmounted_mcp_installations_log_fields,
@@ -645,6 +646,7 @@ def _refresh_sandbox_mcp(
         task_id=str(task_run.task_id),
         origin_product=task_run.task.origin_product,
         exclude_tools=mcp_exclude_tools_for_task(task_run.task, state),
+        bundled_skills=posthog_code_keeps_bundled_skills(task_run),
     )
     user_mcp = get_user_mcp_server_configs(
         token=access_token,
@@ -781,8 +783,8 @@ def _resolve_live_sandbox(state: dict[str, Any] | None) -> LiveSandboxLookup:
     return LiveSandboxLookup(stopped=True)
 
 
-def _clear_github_from_gitlab_sandbox(
-    run_id: str, actor_user: Any, state: dict[str, Any] | None
+def _clear_github_from_sandbox(
+    run_id: str, actor_user: Any, state: dict[str, Any] | None, *, preserve_egress_routes: bool = False
 ) -> SandboxRebindFailure | None:
     lookup = _resolve_live_sandbox(state)
     if lookup.sandbox is None:
@@ -791,9 +793,11 @@ def _clear_github_from_gitlab_sandbox(
         if not acquired:
             return SandboxRebindFailure.CREDENTIAL_LOCK_UNAVAILABLE
         try:
-            cleared = clear_github_env_from_gitlab_sandbox(lookup.sandbox)
+            cleared = clear_github_env_from_gitlab_sandbox(
+                lookup.sandbox, preserve_egress_routes=preserve_egress_routes
+            )
         except Exception:
-            logger.warning("refresh_github_gitlab_clear_errored", run_id=run_id, user_id=actor_user.id, exc_info=True)
+            logger.warning("refresh_github_clear_errored", run_id=run_id, user_id=actor_user.id, exc_info=True)
             return SandboxRebindFailure.LOGOUT_ERRORED
         if not cleared:
             return SandboxRebindFailure.LOGOUT_UNCONFIRMED
@@ -831,11 +835,19 @@ def _refresh_sandbox_github(
     task = task_run.task
     # A provider change must clear even read-only GitHub credentials from the old checkout.
     if task.repository_integration_id is not None:
-        return _clear_github_from_gitlab_sandbox(run_id, actor_user, state)
+        return _clear_github_from_sandbox(run_id, actor_user, state)
 
+    task_run.refresh_from_db(fields=["github_api_read_access"])
+    has_api_scope = task_run.github_api_read_access is not None
+    if has_api_scope:
+        return _clear_github_from_sandbox(run_id, actor_user, state, preserve_egress_routes=True)
     # Read-only runs use a team installation grant, not the message actor's identity.
     # The periodic credential refresh rotates that grant without widening its permissions.
-    if (state or {}).get("github_read_access") is True or (state or {}).get("github_token_scope"):
+    if (
+        (state or {}).get("github_read_access") is True
+        or (state or {}).get("github_token_scope")
+        or (state or {}).get("agent_egress_git_reads") is True
+    ):
         return None
     # A run that started before its actor connected GitHub is bot-authored, and the agent may
     # have been the one that asked them to connect. Promote it so the turn that follows the
@@ -910,8 +922,13 @@ def _refresh_sandbox_github(
             )
             return SandboxRebindFailure.CREDENTIAL_LOCK_UNAVAILABLE
 
+        task_run.refresh_from_db(fields=["github_api_read_access"])
+        has_api_scope = task_run.github_api_read_access is not None
+        if has_api_scope:
+            token = None
+
         try:
-            scrubbed = clear_github_env_from_gitlab_sandbox(sandbox)
+            scrubbed = clear_github_env_from_gitlab_sandbox(sandbox, preserve_egress_routes=has_api_scope)
         except Exception:
             logger.warning(
                 "refresh_github_stale_credential_scrub_errored",

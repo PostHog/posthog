@@ -3,12 +3,20 @@ import type { ReportPriority } from '@/model/types'
 import { type DismissReason, type ResolveReason, VERDICT_NOTE_MAX_LENGTH } from '@/model/verdictReasons'
 import type {
     PullRequestChecksResponseApi,
+    SignalReportTaskActionApi,
+    SignalReportTaskActionListResponseApi,
+    SignalReportTaskActionRunRequestApi,
+    SignalReportTaskActionRunResponseApi,
     SignalsReportsListParams,
 } from '../../../signals/frontend/generated/api.schemas'
 
 import { ApiError, apiJson, apiUrl, scopedPath } from './client'
 
 // Shapes follow `products/signals/backend/serializers.py` and `report_read_state.py`, keeping the fields the app reads.
+
+export type ReportTaskActionApi = SignalReportTaskActionApi
+export type ReportTaskActionRequest = SignalReportTaskActionRunRequestApi
+export type ReportTaskActionRunApi = SignalReportTaskActionRunResponseApi
 
 export interface ReportUserApi {
     uuid: string
@@ -169,6 +177,7 @@ export const reportKeys = {
     readStatesAll: (scope: ProjectScope | null) => [...reportKeys.all(scope), 'read_states'] as const,
     report: (scope: ProjectScope | null, id: string) => [...reportKeys.all(scope), 'report', id] as const,
     detail: (scope: ProjectScope | null, id: string) => [...reportKeys.report(scope, id), 'detail'] as const,
+    taskActions: (scope: ProjectScope | null, id: string) => [...reportKeys.report(scope, id), 'task_actions'] as const,
     artefacts: (scope: ProjectScope | null, id: string) => [...reportKeys.report(scope, id), 'artefacts'] as const,
     reviewers: (scope: ProjectScope | null, id: string) => [...reportKeys.artefacts(scope, id), 'reviewers'] as const,
     signals: (scope: ProjectScope | null, id: string) => [...reportKeys.report(scope, id), 'signals'] as const,
@@ -183,6 +192,14 @@ export interface InboxPageApi {
     results: SignalReportApi[]
     count: number
     next?: string | null
+    /** The stored personal ranking that ordered the page, when one did. */
+    ranking_id?: string | null
+}
+
+export interface InboxPageParam {
+    offset: number
+    /** The first page's personal ranking, so a ranking rebuilt between pages does not reorder the list. */
+    rankingId?: string
 }
 
 export const INBOX_PAGE_SIZE = 20
@@ -209,6 +226,7 @@ function isInboxPullRequest(value: unknown): boolean {
 const INBOX_REPORT_FIELDS = {
     id: (value) => typeof value === 'string' && value.trim() !== '',
     title: isOptionalString,
+    summary_lead: isOptionalString,
     status: (value) => typeof value === 'string',
     source_products: (value) => Array.isArray(value) && value.every((source) => typeof source === 'string'),
     created_at: isReportDate,
@@ -235,11 +253,17 @@ function isInboxReport(value: unknown): boolean {
 
 export async function fetchInboxPage(
     scope: ProjectScope | null,
-    offset: number,
+    { offset, rankingId }: InboxPageParam,
     signal?: AbortSignal
 ): Promise<InboxPageApi> {
     const page = await apiJson<InboxPageApi>(scopedPath(scope, 'signals/reports/'), {
-        query: { view: 'for_you', sort: 'priority', limit: INBOX_PAGE_SIZE, offset } satisfies SignalsReportsListParams,
+        query: {
+            view: 'for_you',
+            sort: 'recommended',
+            limit: INBOX_PAGE_SIZE,
+            offset,
+            ranking_id: rankingId,
+        } satisfies SignalsReportsListParams,
         signal,
     })
     if (
@@ -248,7 +272,8 @@ export async function fetchInboxPage(
         !page.results.every(isInboxReport) ||
         !Number.isSafeInteger(page.count) ||
         page.count < 0 ||
-        (page.next !== undefined && page.next !== null && typeof page.next !== 'string')
+        (page.next !== undefined && page.next !== null && typeof page.next !== 'string') ||
+        !isOptionalString(page.ranking_id)
     ) {
         throw new Error("Couldn't load your inbox. Try again.")
     }
@@ -452,5 +477,30 @@ export function fetchReportPullRequestChecks(
     return apiJson<PullRequestChecksResponseApi>(
         scopedPath(scope, `signals/reports/${encodeURIComponent(reportId)}/pr_checks/`),
         { query: { pull_request_id: pullRequestId }, signal }
+    )
+}
+
+/** `GET signals/reports/{id}/actions/`: every agent action the report has, available or not. */
+export function fetchReportTaskActions(
+    scope: ProjectScope | null,
+    reportId: string,
+    signal?: AbortSignal
+): Promise<SignalReportTaskActionListResponseApi> {
+    return apiJson<SignalReportTaskActionListResponseApi>(
+        scopedPath(scope, `signals/reports/${encodeURIComponent(reportId)}/actions/`),
+        { signal }
+    )
+}
+
+/** `POST signals/reports/{id}/actions/run/`: creates a report-linked task and starts its background run. */
+export function runReportTaskAction(
+    scope: ProjectScope | null,
+    reportId: string,
+    body: SignalReportTaskActionRunRequestApi,
+    signal?: AbortSignal
+): Promise<SignalReportTaskActionRunResponseApi> {
+    return apiJson<SignalReportTaskActionRunResponseApi>(
+        scopedPath(scope, `signals/reports/${encodeURIComponent(reportId)}/actions/run/`),
+        { method: 'POST', json: body, signal }
     )
 }

@@ -152,6 +152,7 @@
                 "message_category_type": "transactional",
                 "inputs": {
                     "email": {
+                        "templating": "liquid",
                         "value": {
                             "to": {
                                 "name": "",

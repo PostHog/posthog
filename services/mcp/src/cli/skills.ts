@@ -45,6 +45,7 @@ async function loadSkills(): Promise<InstallableSkills> {
 export async function listSkills(source?: InstallableSkills): Promise<SkillListItem[]> {
     const { entries } = source ?? (await loadSkills())
     return entries
+        .filter((entry) => entry.aliasOf === undefined)
         .map((entry) => ({
             id: entry.id,
             name: entry.name,
@@ -80,7 +81,11 @@ export async function installSkill(
     opts: InstallOptions & { source?: InstallableSkills } = {}
 ): Promise<SkillInstallResult> {
     const source = opts.source ?? (await loadSkills())
-    const entry = source.entries.find((candidate) => candidate.id === skillId)
+    const named = source.entries.find((candidate) => candidate.id === skillId)
+    const entry =
+        named?.aliasOf === undefined
+            ? named
+            : (source.entries.find((candidate) => candidate.id === named.aliasOf) ?? named)
 
     if (!entry) {
         throw new SkillInstallError(
@@ -100,7 +105,7 @@ export async function installSkill(
 
     // Unzipped before anything on disk changes, so an archive past the limits, or with an unsafe path, leaves an
     // installed copy as it is.
-    return writeSkill(skillId, unzipUntrusted(skillBytes, `Skill archive "${entry.file}"`), opts)
+    return writeSkill(entry.id, unzipUntrusted(skillBytes, `Skill archive "${entry.file}"`), opts)
 }
 
 /** Writes a skill's files, keyed by their path inside the skill folder, into `<skillsDir>/<skillId>` under `cwd`. */

@@ -719,11 +719,7 @@ class TestFakePersonHogClientDeleteTombstonedPersons:
         assert self._delete("tombstoned") == person_pb2.DeleteTombstonedPersonsResponse()
 
     def test_a_re_added_distinct_id_resolves_to_its_new_person(self):
-        self.client.delete_persons(
-            person_pb2.DeletePersonsRequest(
-                team_id=self.TEAM_ID, person_uuids=["live"], mode=person_pb2.DELETE_PERSONS_MODE_TOMBSTONE
-            )
-        )
+        self.client.tombstone_stored_person(self.TEAM_ID, "live")
         hidden = self.client.get_person_by_distinct_id(
             person_pb2.GetPersonByDistinctIdRequest(team_id=self.TEAM_ID, distinct_id="l-1")
         )
@@ -743,46 +739,6 @@ class TestFakePersonHogClientDeleteTombstonedPersons:
 
         assert resp == person_pb2.DeleteTombstonedPersonsResponse()
         assert self._present("tombstoned")
-
-    @pytest.mark.parametrize(
-        "mode,message",
-        [
-            (person_pb2.DELETE_PERSONS_MODE_HARD, "HARD"),
-            (99, "Unknown DeletePersonsMode 99"),
-        ],
-    )
-    def test_delete_persons_rejects_hard_and_unknown_modes(self, mode, message):
-        with pytest.raises(ValueError, match=message):
-            self.client.delete_persons(
-                person_pb2.DeletePersonsRequest(team_id=self.TEAM_ID, person_uuids=["live"], mode=mode)
-            )
-
-        stored = self.client.stored_person(self.TEAM_ID, "live")
-        assert stored is not None and not stored.is_deleted
-
-    @pytest.mark.parametrize(
-        "mode", [person_pb2.DELETE_PERSONS_MODE_UNSPECIFIED, person_pb2.DELETE_PERSONS_MODE_TOMBSTONE]
-    )
-    def test_delete_persons_tombstone_mode_keeps_rows_and_reports_versions(self, mode):
-        resp = self.client.delete_persons(
-            person_pb2.DeletePersonsRequest(
-                team_id=self.TEAM_ID,
-                person_uuids=["live", "tombstoned"],
-                mode=mode,
-            )
-        )
-
-        # The live person reports what it wrote. The already tombstoned one is not counted, but it
-        # is reported with the versions it holds, like the replica, so a retry can republish them.
-        assert resp.tombstoned
-        assert resp.deleted_count == 1
-        assert [t.person_uuid for t in resp.tombstones] == ["live", "tombstoned"]
-        assert resp.tombstones[0].version == 1
-        assert [(d.distinct_id, d.version) for d in resp.tombstones[0].distinct_ids] == [("l-1", 1)]
-        assert [(d.distinct_id, d.version) for d in resp.tombstones[1].distinct_ids] == [("t-1", 0), ("t-2", 0)]
-        stored = self.client.stored_person(self.TEAM_ID, "live")
-        assert stored is not None and stored.is_deleted
-        assert stored.version == 1
 
 
 class TestFakePersonHogClientVersionRpcs:
@@ -900,22 +856,6 @@ class TestFakePersonHogClientRepairWrites:
         )
         return list(response.results)
 
-    def test_raise_person_floors_raises_only_live_persons(self):
-        response = self.client.raise_person_version_floors(
-            person_pb2.RaisePersonVersionFloorsRequest(
-                team_id=self.TEAM_ID,
-                floors=[
-                    person_pb2.PersonVersionFloor(person_uuid=u, min_version=5)
-                    for u in (self.LIVE, self.TOMB, self.MISSING)
-                ],
-            )
-        )
-        assert [(r.outcome, r.version) for r in response.results] == [
-            (person_pb2.RAISE_OUTCOME_RAISED, 5),
-            (person_pb2.RAISE_OUTCOME_NOT_LIVE, 4),
-            (person_pb2.RAISE_OUTCOME_MISSING, 0),
-        ]
-
     def test_restore_inserts_only_absent_uuids(self):
         response = self.client.restore_persons(
             person_pb2.RestorePersonsRequest(
@@ -1017,17 +957,16 @@ class TestFakePersonHogClientRepairWrites:
             )
         assert self.client.stored_person_by_distinct_id(self.TEAM_ID, "first-did") is None
         with pytest.raises(ValueError, match="Duplicate key"):
-            self.client.raise_person_version_floors(
-                person_pb2.RaisePersonVersionFloorsRequest(
+            self.client.restore_persons(
+                person_pb2.RestorePersonsRequest(
                     team_id=self.TEAM_ID,
-                    floors=[
-                        person_pb2.PersonVersionFloor(person_uuid=self.LIVE, min_version=9),
-                        person_pb2.PersonVersionFloor(person_uuid=self.LIVE.upper(), min_version=9),
+                    persons=[
+                        person_pb2.RestoredPerson(person_uuid=u, properties=b"{}", version=1)
+                        for u in ("00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000A")
                     ],
                 )
             )
-        live = self.client.stored_person(self.TEAM_ID, self.LIVE)
-        assert live is not None and live.version == 2
+        assert self.client.stored_person(self.TEAM_ID, "00000000-0000-0000-0000-00000000000a") is None
 
 
 class TestFakePersonHogClientLifecycleDeletes:
@@ -1072,8 +1011,6 @@ class TestFakePersonHogClientLifecycleDeletes:
             ).memberships
             == []
         )
-        # The saga leaves no publish-queue row; ClickHouse hears about the delete from the changelog.
-        assert self.client.tombstone_queue == {}
 
     def test_already_tombstoned_and_held_persons_are_not_touched(self):
         self._delete([10])

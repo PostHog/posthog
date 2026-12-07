@@ -304,6 +304,9 @@ class MCPOAuthState(CreatedMetaFields, UpdatedMetaFields, UUIDModel):
     # pods during a rolling deploy) don't hit the NOT NULL.
     web_return_path = models.TextField(blank=True, default="", db_default="")
     pkce_verifier = models.CharField(max_length=255, blank=True, default="")
+    expected_oauth_issuer = models.TextField(blank=True, db_default="")
+    oauth_response_issuer_required = models.BooleanField(db_default=False)
+    expected_token_endpoint = models.TextField(blank=True, db_default="")
     expires_at = models.DateTimeField()
     consumed_at = models.DateTimeField(null=True, blank=True)
 

@@ -7,7 +7,7 @@ import posthog from 'posthog-js'
 import { ApiError } from 'lib/api'
 import { dayjs } from 'lib/dayjs'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
-import { dateMapping, dateStringToComponents, dateStringToDayJs, startOfWeek } from 'lib/utils/dateFilters'
+import { dateMapping } from 'lib/utils/dateFilters'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -27,6 +27,7 @@ import { llmEvaluationsLogic } from '../llmEvaluationsLogic'
 import type { EvaluationDirectoryEditor } from '../llmEvaluationsLogic'
 import type { EvaluationConfig } from '../types'
 import { type BucketInterval, isChartable, percentValue } from './evaluationOverviewDisplay'
+import { OVERVIEW_MAX_DAYS, overviewPeriod } from './evaluationPeriod'
 
 export type OverviewView = 'over_time' | 'by_bucket'
 export type OverviewMetric = 'pass_rate' | 'graded' | 'sentiment'
@@ -44,21 +45,11 @@ export interface DirectoryTile {
 
 /** Several edits in a row, such as a few moves, reload the overview once. */
 const REFRESH_AFTER_CHANGE_MS = 500
-/** Several scope picks in a row, such as ticking a few evaluations, read the overview once. */
-const SCOPE_CHANGE_DEBOUNCE_MS = 300
 
 /** At or below this many evaluations, the page keeps a way to create another in view. */
 const FEW_EVALUATIONS_MAX = 3
-/** The longest period people can pick. The backend accepts one day more, for the extra day the runs table counts. */
-export const OVERVIEW_MAX_DAYS = 90
 /** How many evaluations the chart picks on its first render. People can pick more. */
 const DEFAULT_COMPARED = 3
-
-/** A rolling relative start such as "-24h", "-14d" or "-3w", without a Start or End clip. */
-const ROLLING_RANGE = /^-(\d+)([hdwmqy])$/
-const ROLLING_UNITS = { h: 'hour', d: 'day', w: 'week', m: 'month', q: 'quarter', y: 'year' } as const
-/** An exact UTC instant, the format the overview sends an hourly period in. */
-const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/
 
 /** The date presets the overview can show: everything up to its maximum period. */
 export const OVERVIEW_DATE_OPTIONS: DateMappingOption[] = dateMapping.filter((option) => {
@@ -105,77 +96,7 @@ export function needsRefreshAfterChange(requestKey: string): boolean {
     return !refreshedSinceChange.has(requestKey)
 }
 
-export interface OverviewPeriod {
-    dateFrom: string
-    dateTo: string
-    /** Length of the period, to check it against the backend's maximum: calendar days for whole days, real time
-     * for instants, as the backend counts them. */
-    days: number
-}
-
-function toInstant(value: dayjs.Dayjs): string {
-    return value.utc().format('YYYY-MM-DDTHH:mm:ss[Z]')
-}
-
-/** Like `dateStringToDayJs`, but a week clip such as "-1wStart" follows the project's first day of the week. */
-function resolveDate(value: string, timezone: string, weekStartDay: number): dayjs.Dayjs | null {
-    const components = dateStringToComponents(value)
-    if (components?.unit !== 'week' || !components.clip) {
-        return dateStringToDayJs(value, timezone)
-    }
-    const day = dateStringToDayJs(value.replace(/(Start|End)$/, ''), timezone)
-    const weekStart = day && startOfWeek(day, weekStartDay)
-    return weekStart && (components.clip === 'Start' ? weekStart : weekStart.add(6, 'day'))
-}
-
-/**
- * The period to request for the date control's values. A rolling range in hours, like "-24h", is sent as exact
- * instants up to now. Everything else is sent as whole days in the project's timezone, which the backend counts
- * inclusively, so "Last 7 days" is the 7 days ending today. Null when the control has no start.
- */
-export function overviewPeriod(
-    dateFilter: { dateFrom: string | null; dateTo: string | null },
-    timezone: string,
-    now: dayjs.Dayjs,
-    weekStartDay: number = 0
-): OverviewPeriod | null {
-    if (!dateFilter.dateFrom || dateFilter.dateFrom === 'all') {
-        return null
-    }
-    // An hourly period comes back as exact instants from an evaluation page, and whole days would widen it.
-    if (INSTANT.test(dateFilter.dateFrom) && dateFilter.dateTo && INSTANT.test(dateFilter.dateTo)) {
-        const [start, end] = [dayjs.utc(dateFilter.dateFrom), dayjs.utc(dateFilter.dateTo)]
-        return { dateFrom: dateFilter.dateFrom, dateTo: dateFilter.dateTo, days: end.diff(start, 'day', true) }
-    }
-    const rolling = ROLLING_RANGE.exec(dateFilter.dateFrom)
-    if (rolling && !dateFilter.dateTo) {
-        const unit = ROLLING_UNITS[rolling[2] as keyof typeof ROLLING_UNITS]
-        if (unit === 'hour') {
-            // Whole minutes keep the request, and so the backend's cache key, stable within a minute.
-            const end = now.startOf('minute')
-            const start = end.subtract(Number(rolling[1]), unit)
-            return { dateFrom: toInstant(start), dateTo: toInstant(end), days: end.diff(start, 'day', true) }
-        }
-        // The backend counts today as one of the days, so the range starts one day after the same day N units ago.
-        const today = now.tz(timezone).startOf('day')
-        const start = today.subtract(Number(rolling[1]), unit).add(1, 'day')
-        return wholeDays(start, today)
-    }
-    const start = resolveDate(dateFilter.dateFrom, timezone, weekStartDay)
-    const end = (dateFilter.dateTo ? resolveDate(dateFilter.dateTo, timezone, weekStartDay) : null) ?? now.tz(timezone)
-    if (!start) {
-        return null
-    }
-    return wholeDays(start, end)
-}
-
-function wholeDays(start: dayjs.Dayjs, end: dayjs.Dayjs): OverviewPeriod {
-    const dateFrom = start.format('YYYY-MM-DD')
-    const dateTo = end.format('YYYY-MM-DD')
-    // Counted on UTC dates, because a local day across a daylight saving change is 23 or 25 hours long.
-    return { dateFrom, dateTo, days: dayjs.utc(dateTo).diff(dayjs.utc(dateFrom), 'day') + 1 }
-}
-
+// The server filters too, so this only keeps the table current while that read is in flight.
 function matchesAttention(row: EvaluationResultApi, filter: AttentionFilter): boolean {
     if (filter === null) {
         return true
@@ -183,49 +104,9 @@ function matchesAttention(row: EvaluationResultApi, filter: AttentionFilter): bo
     return filter === 'any' ? row.attentionReasons.length > 0 : row.attentionReasons.includes(filter)
 }
 
-// Display order only. A worse result comes before a silent one, because a quality drop is the finding people come
-// for, and evaluations that never ran would otherwise push it below the fold.
-const ATTENTION_ORDER: Record<AttentionReasonsEnumApi, number> = { errored: 0, worse: 1, silent: 2 }
-
-function attentionRank(row: EvaluationResultApi): number {
-    return Math.min(Number.POSITIVE_INFINITY, ...row.attentionReasons.map((reason) => ATTENTION_ORDER[reason]))
-}
-
-/**
- * How much worse a row got, larger is worse. A pass rate gets worse as it falls, and sentiment gets worse as its
- * negative share rises.
- */
-function worsening(row: EvaluationResultApi): number {
-    const change = row.change?.value ?? 0
-    return row.summary.kind === 'sentiment' ? change : -change
-}
-
-/** Most urgent first: by reason, then the biggest worsening within a reason. */
-function compareUrgency(a: EvaluationResultApi, b: EvaluationResultApi): number {
-    return attentionRank(a) - attentionRank(b) || worsening(b) - worsening(a)
-}
-
-/** Rows that ask for attention first, most urgent first, then the rest as the backend sent them. */
-function attentionFirst(rows: EvaluationResultApi[]): EvaluationResultApi[] {
-    return rows
-        .map((row, index) => ({ row, index }))
-        .sort((a, b) => compareUrgency(a.row, b.row) || a.index - b.index)
-        .map(({ row }) => row)
-}
-
-/**
- * The table's default order: attention first, most urgent first, then running evaluations by graded volume, then
- * disabled ones and ones without results.
- */
-function tableOrder(rows: EvaluationResultApi[]): EvaluationResultApi[] {
-    const group = (row: EvaluationResultApi): number =>
-        row.attentionReasons.length > 0 ? attentionRank(row) : !row.enabled || row.gradedCount === 0 ? 4 : 3
-    return [...rows].sort(
-        (a, b) =>
-            group(a) - group(b) ||
-            (group(a) === ATTENTION_ORDER.worse ? worsening(b) - worsening(a) : 0) ||
-            b.gradedCount - a.gradedCount
-    )
+/** Most urgent first, in the order the backend ranked the rows. */
+function byUrgency(rows: EvaluationResultApi[]): EvaluationResultApi[] {
+    return [...rows].sort((a, b) => a.urgencyRank - b.urgencyRank)
 }
 
 function dipCount(row: EvaluationResultApi): number {
@@ -291,11 +172,9 @@ export interface evaluationsOverviewLogicValues {
     overviewLoading: boolean
     periodLength: number
     periodNow: number
-    pickedIds: string[]
     request: OverviewRequest
     rows: EvaluationResultApi[]
     rowsById: Map<string, EvaluationResultApi>
-    scopeEvaluations: EvaluationConfig[]
     scopedIds: string[] | null
     search: string
     sentimentRow: EvaluationResultApi | null
@@ -422,7 +301,7 @@ export interface evaluationsOverviewLogicActions {
     reloadOverview: () => {
         value: true
     }
-    resetPicks: () => {
+    resetScope: () => {
         value: true
     }
     retryOverview: () => {
@@ -439,9 +318,6 @@ export interface evaluationsOverviewLogicActions {
     }
     setOverviewFailure: (failure: OverviewFailure) => {
         failure: OverviewFailure
-    }
-    setPickedIds: (ids: string[]) => {
-        ids: string[]
     }
     setSearch: (search: string) => {
         search: string
@@ -463,12 +339,7 @@ export interface evaluationsOverviewLogicActions {
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface evaluationsOverviewLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
-        scopeEvaluations: (evaluations: EvaluationConfig[], selectedDirectoryId: string | null) => EvaluationConfig[]
-        scopedIds: (
-            scopeEvaluations: EvaluationConfig[],
-            pickedIds: string[],
-            selectedDirectoryId: string | null
-        ) => string[] | null
+        scopedIds: (evaluations: EvaluationConfig[], selectedDirectoryId: string | null) => string[] | null
         request: (
             dateFilter: {
                 dateFrom: string | null
@@ -480,7 +351,8 @@ export interface evaluationsOverviewLogicMeta {
             selectedDirectoryId: string | null,
             evaluationsSettled: boolean,
             evaluationsLoadFailed: boolean,
-            periodNow: number
+            periodNow: number,
+            attentionFilter: AttentionFilter
         ) => OverviewRequest
         rows: (overview: EvaluationsOverviewApi | null) => EvaluationResultApi[]
         buckets: (overview: EvaluationsOverviewApi | null) => string[]
@@ -502,7 +374,7 @@ export interface evaluationsOverviewLogicMeta {
         chartedIds: (comparedIds: string[] | null, compareListRows: EvaluationResultApi[]) => string[]
         statusGridRows: (rows: EvaluationResultApi[]) => EvaluationResultApi[]
         configById: (evaluations: EvaluationConfig[]) => Map<string, EvaluationConfig>
-        attentionCounts: (rows: EvaluationResultApi[]) => Record<string, number>
+        attentionCounts: (overview: EvaluationsOverviewApi | null) => Record<string, number>
         directoryTiles: (
             evaluationDirectories: EvaluationDirectoryApi[],
             evaluations: EvaluationConfig[],
@@ -519,7 +391,6 @@ export interface evaluationsOverviewLogicMeta {
         ) => (id: string, params?: Record<string, string>) => string
         exploreUrl: (
             evaluations: EvaluationConfig[],
-            scopedIds: string[] | null,
             request: OverviewRequest,
             interval: BucketInterval,
             rowsById: Map<string, EvaluationResultApi>
@@ -585,7 +456,6 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
         ],
     })),
     actions({
-        setPickedIds: (ids: string[]) => ({ ids }),
         setView: (view: OverviewView) => ({ view }),
         selectCard: (card: OverviewMetric) => ({ card }),
         toggleCompared: (id: string) => ({ id }),
@@ -598,7 +468,7 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
         refreshAfterChange: true,
         reloadOverview: true,
         retryOverview: true,
-        resetPicks: true,
+        resetScope: true,
         openDirectory: (directoryId: string) => ({ directoryId }),
         trackDirectoryAction: (action: DirectoryAction) => ({ action }),
     }),
@@ -661,18 +531,7 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
                 reloadOverview: () => Date.now(),
                 setDates: () => Date.now(),
                 selectDirectory: () => Date.now(),
-                setPickedIds: () => Date.now(),
-                resetPicks: () => Date.now(),
-            },
-        ],
-        // Picks belong to the directory they were made in, so opening another one starts from all of its evaluations.
-        pickedIds: [
-            [] as string[],
-            {
-                setPickedIds: (_, { ids }) => ids,
-                selectDirectory: () => [],
-                resetPicks: () => [],
-                deleteEvaluationSuccess: (state, { id }) => state.filter((picked) => picked !== id),
+                resetScope: () => Date.now(),
             },
         ],
         view: [
@@ -688,9 +547,8 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
         comparedIds: [
             null as string[] | null,
             {
-                setPickedIds: () => null,
                 selectDirectory: () => null,
-                resetPicks: () => null,
+                resetScope: () => null,
                 setComparedIds: (_, { ids }) => ids,
             },
         ],
@@ -736,28 +594,15 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
         ],
     }),
     selectors({
-        scopeEvaluations: [
-            (s) => [s.evaluations, s.selectedDirectoryId],
-            (evaluations: EvaluationConfig[], selectedDirectoryId: string | null): EvaluationConfig[] =>
-                selectedDirectoryId
-                    ? evaluations.filter((evaluation) => evaluation.directory_id === selectedDirectoryId)
-                    : evaluations,
-        ],
         // Null covers every evaluation the user can see.
         scopedIds: [
-            (s) => [s.scopeEvaluations, s.pickedIds, s.selectedDirectoryId],
-            (
-                scopeEvaluations: EvaluationConfig[],
-                pickedIds: string[],
-                selectedDirectoryId: string | null
-            ): string[] | null => {
-                const inScope = new Set(scopeEvaluations.map((evaluation) => evaluation.id))
-                const picked = selectedDirectoryId ? pickedIds.filter((id) => inScope.has(id)) : pickedIds
-                if (picked.length > 0) {
-                    return picked
-                }
-                return selectedDirectoryId ? [...inScope] : null
-            },
+            (s) => [s.evaluations, s.selectedDirectoryId],
+            (evaluations: EvaluationConfig[], selectedDirectoryId: string | null): string[] | null =>
+                selectedDirectoryId
+                    ? evaluations
+                          .filter((evaluation) => evaluation.directory_id === selectedDirectoryId)
+                          .map((evaluation) => evaluation.id)
+                    : null,
         ],
         request: [
             (s) => [
@@ -769,6 +614,7 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
                 s.evaluationsSettled,
                 s.evaluationsLoadFailed,
                 s.periodNow,
+                s.attentionFilter,
             ],
             (
                 dateFilter: {
@@ -781,7 +627,8 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
                 selectedDirectoryId: string | null,
                 evaluationsSettled: boolean,
                 evaluationsLoadFailed: boolean,
-                periodNow: number
+                periodNow: number,
+                attentionFilter: AttentionFilter
             ): OverviewRequest => {
                 const period = overviewPeriod(
                     dateFilter,
@@ -793,6 +640,7 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
                     date_from: period?.dateFrom,
                     date_to: period?.dateTo,
                     evaluation_ids: scopedIds ?? undefined,
+                    attention: attentionFilter ?? undefined,
                 }
                 // Without a start the backend falls back to its default period, which the date control would not show.
                 if (!period || period.days > OVERVIEW_MAX_DAYS) {
@@ -877,8 +725,8 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
                     : rows.filter((row) => row.attentionReasons.length > 0 || row.gradedCount > 0)
                 // Rows with a line to draw come first, so evaluations that never ran do not push them down.
                 return [
-                    ...attentionFirst(listed.filter(isChartable)),
-                    ...attentionFirst(listed.filter((row) => !isChartable(row))),
+                    ...byUrgency(listed.filter(isChartable)),
+                    ...byUrgency(listed.filter((row) => !isChartable(row))),
                 ]
             },
         ],
@@ -901,7 +749,7 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
                     return comparedIds
                 }
                 const chartable = compareListRows.filter(isChartable)
-                const urgent = chartable.filter((row) => row.attentionReasons.length > 0).sort(compareUrgency)
+                const urgent = byUrgency(chartable.filter((row) => row.attentionReasons.length > 0))
                 const picked = urgent.length > 0 ? urgent : chartable.sort((a, b) => b.gradedCount - a.gradedCount)
                 return picked.slice(0, DEFAULT_COMPARED).map((row) => row.id)
             },
@@ -922,15 +770,20 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
             (evaluations: EvaluationConfig[]): Map<string, EvaluationConfig> =>
                 new Map(evaluations.map((evaluation) => [evaluation.id, evaluation])),
         ],
+        // Counted by the server over the whole scope, so they stay put while a filter narrows the rows.
         attentionCounts: [
-            (s) => [s.rows],
-            (rows: EvaluationResultApi[]): Record<string, number> =>
-                Object.fromEntries(
-                    (['all', 'any', 'errored', 'silent', 'worse'] as const).map((filter) => [
-                        filter,
-                        rows.filter((row) => matchesAttention(row, filter === 'all' ? null : filter)).length,
-                    ])
-                ),
+            (s) => [s.overview],
+            (overview: EvaluationsOverviewApi | null): Record<string, number> => {
+                const counts = overview?.attentionCounts
+                return counts
+                    ? {
+                          any: counts.needsAttention,
+                          errored: counts.errored,
+                          silent: counts.silent,
+                          worse: counts.worse,
+                      }
+                    : {}
+            },
         ],
         directoryTiles: [
             (s) => [s.evaluationDirectories, s.evaluations, s.attentionById],
@@ -958,7 +811,7 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
                 const matching = rows.filter(
                     (row) => matchesAttention(row, attentionFilter) && row.name.toLowerCase().includes(query)
                 )
-                return tableOrder(matching)
+                return byUrgency(matching)
             },
         ],
         // Links keep the page's search params, so an evaluation returns to this directory. They carry the period the
@@ -976,10 +829,9 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
             },
         ],
         exploreUrl: [
-            (s) => [s.evaluations, s.scopedIds, s.request, s.interval, s.rowsById],
+            (s) => [s.evaluations, s.request, s.interval, s.rowsById],
             (
                 evaluations: EvaluationConfig[],
-                scopedIds: string[] | null,
                 request: OverviewRequest,
                 interval: BucketInterval,
                 rowsById: Map<string, EvaluationResultApi>
@@ -987,6 +839,7 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
                 if (!request.ready) {
                     return null
                 }
+                const scopedIds = request.params.evaluation_ids ?? null
                 // Paused evaluations with results in the period count, as they do on the overview chart.
                 const scoped = evaluations.filter(
                     (evaluation) =>
@@ -1030,15 +883,6 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
         }
         // pinned: every analytics event name and property in these listeners, because renaming one breaks dashboards.
         return {
-            setPickedIds: async ({ ids }, breakpoint) => {
-                posthog.capture('llma evaluation overview scope changed', {
-                    evaluation_count: ids.length,
-                    directory_scoped: values.selectedDirectoryId !== null,
-                    trigger: 'picker',
-                })
-                await breakpoint(SCOPE_CHANGE_DEBOUNCE_MS)
-                refresh()
-            },
             selectDirectory: ({ directoryId }) => {
                 posthog.capture('llma evaluation overview scope changed', {
                     evaluation_count: values.scopedIds?.length ?? values.evaluations.length,
@@ -1049,10 +893,10 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
             },
             setDates: refresh,
             locationChanged: () => {
-                // Browser back and forward change the directory without `selectDirectory`, so picks reset here too.
+                // Browser back and forward change the directory without `selectDirectory`, so the scope resets here too.
                 if (values.selectedDirectoryId !== cache.directoryId) {
                     cache.directoryId = values.selectedDirectoryId
-                    actions.resetPicks()
+                    actions.resetScope()
                 }
                 refresh()
             },
@@ -1080,6 +924,7 @@ export const evaluationsOverviewLogic = kea<evaluationsOverviewLogicType>([
                     filter: filter ?? 'all',
                     trigger: 'table',
                 })
+                refresh()
             },
             trackTableAction: ({ action }) => {
                 posthog.capture('llma evaluation overview table action used', { action })

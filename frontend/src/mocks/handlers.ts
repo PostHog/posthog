@@ -165,8 +165,8 @@ export const defaultMocks: Mocks = {
         '/api/projects/': EMPTY_PAGINATED_RESPONSE,
         '/api/projects/:team_id/property_definitions/': EMPTY_PAGINATED_RESPONSE,
         // Property values endpoints - prevent 'Failed to load property values' error toasts
-        '/api/event/values/': [],
-        '/api/person/values/': [],
+        '/api/projects/:team_id/events/values/': [],
+        '/api/projects/:team_id/persons/values/': [],
         '/api/group/values/': [],
         '/api/environments/:team_id/sessions/values/': [],
         '/api/projects/:team_id/flag_value/values/': [],
@@ -300,21 +300,18 @@ export const defaultMocks: Mocks = {
         'https://us.i.posthog.com/api/early_access_features': {
             earlyAccessFeatures: [],
         },
-        '/api/billing/': {
+        '/api/organizations/:organization_id/billing/': {
             ...billingJson,
         },
-        '/api/billing/get_invoices': {
+        '/api/organizations/:organization_id/billing/get_invoices': {
             link: null,
             count: 0,
         },
-        '/api/billing/credits/overview': {
+        '/api/organizations/:organization_id/billing/credits/overview': {
             status: 'None',
             eligible: false,
         },
 
-        '/api/billing/spend/': { results: [] },
-        '/api/billing/usage/': { results: [] },
-        '/api/billing/usage/team_options/': { team_id_options: [] },
         '/api/organizations/:organization_id/billing/spend/timeseries/': {
             count: 0,
             next: null,

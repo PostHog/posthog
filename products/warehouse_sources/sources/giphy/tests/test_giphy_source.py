@@ -6,7 +6,7 @@ from products.warehouse_sources.sources.giphy.source import GiphySource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, scripted_network
 
 # Endpoints that need a user-supplied search query (hidden until one is set).
-SEARCH_ENDPOINTS = {"gifs_search", "stickers_search"}
+SEARCH_ENDPOINTS = {"gifs_search", "stickers_search", "clips_search", "channels_search"}
 
 
 class TestGiphySource:

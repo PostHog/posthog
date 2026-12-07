@@ -8,13 +8,19 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from django.db import OperationalError
 
 import psycopg
+import structlog
+from structlog.testing import capture_logs
 from temporalio.client import WorkflowExecutionStatus
 
+from posthog.helpers.url_scrubbing import scrub_log_event
 from posthog.models import Organization, Team
 
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import WAREHOUSE_SOURCES_PAUSED_FLAG
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.acquire_v3_lock import (
+    CDC_NOTHING_TO_LOAD,
+    SOURCE_TYPE_PAUSED,
     AcquireV3LockActivityInputs,
     CheckPipelineVersionActivityInputs,
     HolderWorkflowDescription,
@@ -74,10 +80,15 @@ class TestAcquireV3PipelineLockActivity:
         mock_activity.info.return_value.workflow_id = "wf-abc-123"
         mock_acquire.return_value = lock_acquired
 
-        result = acquire_v3_pipeline_lock_activity(AcquireV3LockActivityInputs(team_id=TEAM_ID, schema_id=SCHEMA_ID))
+        with capture_logs() as logs:
+            result = acquire_v3_pipeline_lock_activity(
+                AcquireV3LockActivityInputs(team_id=TEAM_ID, schema_id=SCHEMA_ID)
+            )
 
         assert result.acquired is lock_acquired
         assert result.token == WORKFLOW_RUN_ID
+        (logged,) = [entry for entry in logs if entry["event"] == "v3_pipeline_lock_acquire_result"]
+        assert scrub_log_event(None, "info", logged)["lock_run_id"] == WORKFLOW_RUN_ID
         mock_acquire.assert_called_once_with(TEAM_ID, str(SCHEMA_ID), WORKFLOW_RUN_ID)
         if lock_acquired:
             mock_take_over.assert_not_called()
@@ -124,10 +135,14 @@ class TestAcquireV3PipelineLockActivity:
         assert result.token == ""
 
 
-def _schema_with_config(sync_type_config: dict) -> ExternalDataSchema:
-    org = Organization.objects.create(name="org")
+def _schema_with_config(
+    sync_type_config: dict, *, organization_is_active: bool | None = True, source_type: str = "Stripe"
+) -> ExternalDataSchema:
+    org = Organization.objects.create(name="org", is_active=organization_is_active)
     team = Team.objects.create(organization=org, name="t")
-    source = ExternalDataSource.objects.create(source_id="src", connection_id="conn", team=team, source_type="Stripe")
+    source = ExternalDataSource.objects.create(
+        source_id="src", connection_id="conn", team=team, source_type=source_type
+    )
     return ExternalDataSchema.objects.create(name="Charge", team=team, source=source, sync_type_config=sync_type_config)
 
 
@@ -182,40 +197,214 @@ class TestAcquireV3PipelineLockActivityDeferral:
         else:
             mock_acquire.assert_called_once()
 
+    @pytest.mark.parametrize(
+        "failing_read",
+        [
+            "products.warehouse_sources.backend.temporal.data_imports.organization_state.Team.objects",
+            f"{MODULE}.ExternalDataSchema.objects",
+        ],
+    )
     @patch(f"{MODULE}.write_v3_pipeline_lock_meta")
     @patch(f"{MODULE}.acquire_v3_pipeline_lock", return_value=True)
-    @patch(f"{MODULE}.ExternalDataSchema.objects")
     @patch(f"{MODULE}.activity")
     @patch(f"{MODULE}.bind_contextvars")
-    def test_a_failing_schema_read_does_not_stop_the_sync(
+    def test_a_failing_read_does_not_stop_the_sync(
         self,
         _bind: MagicMock,
         mock_activity: MagicMock,
-        mock_objects: MagicMock,
         mock_acquire: MagicMock,
         _mock_write_meta: MagicMock,
+        failing_read: str,
     ) -> None:
         mock_activity.info.return_value.workflow_run_id = WORKFLOW_RUN_ID
         mock_activity.info.return_value.workflow_id = "wf-abc-123"
-        mock_objects.filter.side_effect = OperationalError("db unavailable")
+        schema = _schema_with_config({})
 
-        result = acquire_v3_pipeline_lock_activity(AcquireV3LockActivityInputs(team_id=TEAM_ID, schema_id=SCHEMA_ID))
+        with patch(failing_read) as mock_objects:
+            mock_objects.filter.side_effect = OperationalError("db unavailable")
+            result = acquire_v3_pipeline_lock_activity(
+                AcquireV3LockActivityInputs(team_id=schema.team_id, schema_id=schema.id)
+            )
 
         assert result.deferred is False
+        assert result.organization_deactivated is False
         assert result.acquired is True
         mock_acquire.assert_called_once()
+
+
+@pytest.mark.django_db
+class TestAcquireV3PipelineLockActivityDeactivatedOrganization:
+    @pytest.mark.parametrize(
+        "_name,organization_is_active,config_extra,streak_extra,streak_runs,expected",
+        [
+            ("active_org_syncs", True, {}, {}, None, "acquired"),
+            ("null_active_state_syncs", None, {}, {}, None, "acquired"),
+            ("deactivated_org_skips", False, {}, {}, None, "skipped"),
+            ("deactivated_org_skips_a_reset", False, {"reset_pipeline": True}, {}, None, "skipped"),
+            ("deactivated_org_skips_a_manual_sync", False, {}, {"manual_run_requested": True}, 1, "skipped"),
+            ("deactivated_org_wins_over_deferral", False, {}, {}, 8, "skipped"),
+            ("active_org_still_defers", True, {}, {}, 8, "deferred"),
+        ],
+    )
+    @patch(f"{MODULE}.write_v3_pipeline_lock_meta")
+    @patch(f"{MODULE}.acquire_v3_pipeline_lock", return_value=True)
+    @patch(f"{MODULE}.activity")
+    @patch(f"{MODULE}.bind_contextvars")
+    def test_deactivated_organization(
+        self,
+        _bind: MagicMock,
+        mock_activity: MagicMock,
+        mock_acquire: MagicMock,
+        _mock_write_meta: MagicMock,
+        _name: str,
+        organization_is_active: bool | None,
+        config_extra: dict,
+        streak_extra: dict,
+        streak_runs: int | None,
+        expected: str,
+    ) -> None:
+        mock_activity.info.return_value.workflow_run_id = WORKFLOW_RUN_ID
+        mock_activity.info.return_value.workflow_id = "wf-abc-123"
+        config = dict(config_extra)
+        if streak_runs is not None:
+            config["failure_streak"] = {**_streak(streak_runs, timedelta(minutes=1)), **streak_extra}
+        schema = _schema_with_config(config, organization_is_active=organization_is_active)
+
+        result = acquire_v3_pipeline_lock_activity(
+            AcquireV3LockActivityInputs(team_id=schema.team_id, schema_id=schema.id)
+        )
+
+        assert result.token == WORKFLOW_RUN_ID
+        assert result.organization_deactivated is (expected == "skipped")
+        assert result.deferred is (expected == "deferred")
+        assert result.acquired is (expected == "acquired")
+        if expected == "acquired":
+            mock_acquire.assert_called_once()
+        else:
+            mock_acquire.assert_not_called()
+
+
+def _flags_pausing(paused_source_type: str):
+    def feature_enabled(flag: str, distinct_id: str, *, person_properties: dict[str, str], **_: object) -> bool:
+        return flag == WAREHOUSE_SOURCES_PAUSED_FLAG and person_properties["source_type"] == paused_source_type
+
+    return feature_enabled
+
+
+@pytest.mark.django_db
+class TestAcquireV3PipelineLockActivitySourceTypePause:
+    @pytest.mark.parametrize(
+        "_name,source_type,config_extra,streak_extra,streak_runs,expected",
+        [
+            ("paused_type_skips_a_scheduled_run", "Postgres", {}, {}, None, "paused"),
+            ("paused_type_skips_a_reset", "Postgres", {"reset_pipeline": True}, {}, None, "paused"),
+            ("paused_type_skips_a_manual_sync", "Postgres", {}, {"manual_run_requested": True}, 1, "paused"),
+            ("other_type_syncs", "Stripe", {}, {}, None, "acquired"),
+        ],
+    )
+    @patch(f"{MODULE}.write_v3_pipeline_lock_meta")
+    @patch(f"{MODULE}.acquire_v3_pipeline_lock", return_value=True)
+    @patch(f"{MODULE}.activity")
+    @patch(f"{MODULE}.bind_contextvars")
+    def test_source_type_pause(
+        self,
+        _bind: MagicMock,
+        mock_activity: MagicMock,
+        mock_acquire: MagicMock,
+        _mock_write_meta: MagicMock,
+        _name: str,
+        source_type: str,
+        config_extra: dict,
+        streak_extra: dict,
+        streak_runs: int | None,
+        expected: str,
+    ) -> None:
+        mock_activity.info.return_value.workflow_run_id = WORKFLOW_RUN_ID
+        mock_activity.info.return_value.workflow_id = "wf-abc-123"
+        config = dict(config_extra)
+        if streak_runs is not None:
+            config["failure_streak"] = {**_streak(streak_runs, timedelta(minutes=1)), **streak_extra}
+        schema = _schema_with_config(config, source_type=source_type)
+
+        with patch("posthoganalytics.feature_enabled", side_effect=_flags_pausing("Postgres")):
+            result = acquire_v3_pipeline_lock_activity(
+                AcquireV3LockActivityInputs(team_id=schema.team_id, schema_id=schema.id)
+            )
+
+        assert result.token == WORKFLOW_RUN_ID
+        assert result.acquired is (expected == "acquired")
+        assert result.deferred is (expected == "paused")
+        assert result.stood_down_reason == (SOURCE_TYPE_PAUSED if expected == "paused" else None)
+        assert mock_acquire.called is (expected == "acquired")
+
+
+_GATE = "products.warehouse_sources.backend.temporal.data_imports.cdc.dispatch.consumer_tick_stands_down"
+
+
+@pytest.mark.django_db
+class TestCDCConsumerTickGate:
+    @patch(f"{MODULE}.write_v3_pipeline_lock_meta")
+    @patch(f"{MODULE}.acquire_v3_pipeline_lock", return_value=True)
+    @patch(f"{MODULE}.activity")
+    @patch(f"{MODULE}.bind_contextvars")
+    def test_a_non_cdc_run_takes_the_path_it_took_before_the_gate(
+        self,
+        _bind: MagicMock,
+        mock_activity: MagicMock,
+        mock_acquire: MagicMock,
+        _mock_write_meta: MagicMock,
+        django_assert_num_queries,
+    ) -> None:
+        mock_activity.info.return_value.workflow_run_id = WORKFLOW_RUN_ID
+        schema = _schema_with_config({})
+
+        with patch(_GATE) as gate, django_assert_num_queries(2):
+            result = acquire_v3_pipeline_lock_activity(
+                AcquireV3LockActivityInputs(team_id=schema.team_id, schema_id=schema.id)
+            )
+
+        gate.assert_not_called()
+        assert (result.acquired, result.deferred, result.stood_down_reason) == (True, False, None)
+        mock_acquire.assert_called_once()
+
+    @pytest.mark.parametrize("stands_down", [True, False], ids=["nothing_to_load", "load_owed"])
+    @patch(f"{MODULE}.write_v3_pipeline_lock_meta")
+    @patch(f"{MODULE}.acquire_v3_pipeline_lock", return_value=True)
+    @patch(f"{MODULE}.activity")
+    @patch(f"{MODULE}.bind_contextvars")
+    def test_a_cdc_tick_with_nothing_to_load_stands_down_before_the_lock(
+        self,
+        _bind: MagicMock,
+        mock_activity: MagicMock,
+        mock_acquire: MagicMock,
+        _mock_write_meta: MagicMock,
+        stands_down: bool,
+    ) -> None:
+        mock_activity.info.return_value.workflow_run_id = WORKFLOW_RUN_ID
+        schema = _schema_with_config({})
+        ExternalDataSchema.objects.filter(id=schema.id).update(sync_type=ExternalDataSchema.SyncType.CDC)
+
+        with patch(_GATE, return_value=stands_down):
+            result = acquire_v3_pipeline_lock_activity(
+                AcquireV3LockActivityInputs(team_id=schema.team_id, schema_id=schema.id)
+            )
+
+        assert result.deferred is stands_down
+        assert result.acquired is not stands_down
+        assert result.stood_down_reason == (CDC_NOTHING_TO_LOAD if stands_down else None)
+        assert mock_acquire.called is not stands_down
 
 
 class TestTakeOverStaleLock:
     HOLDER_TOKEN = "stale-run-999"
 
-    def _run(self) -> bool:
+    def _run(self, logger: object | None = None) -> bool:
         from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.acquire_v3_lock import (
             _take_over_lock_if_holder_finished,
         )
 
         inputs = AcquireV3LockActivityInputs(team_id=TEAM_ID, schema_id=SCHEMA_ID)
-        return _take_over_lock_if_holder_finished(inputs, WORKFLOW_RUN_ID, MagicMock())
+        return _take_over_lock_if_holder_finished(inputs, WORKFLOW_RUN_ID, logger or MagicMock())
 
     @patch(f"{MODULE}.acquire_v3_pipeline_lock", return_value=True)
     @patch(f"{MODULE}.get_v3_pipeline_lock_holder", return_value=None)
@@ -247,7 +436,11 @@ class TestTakeOverStaleLock:
     def test_fails_closed_when_describe_fails(
         self, _holder: MagicMock, _close: MagicMock, _describe: MagicMock, _meta: MagicMock
     ) -> None:
-        assert self._run() is False
+        with capture_logs() as logs:
+            assert self._run(structlog.get_logger()) is False
+
+        (logged,) = logs
+        assert scrub_log_event(None, "warning", logged)["holder_run_id"] == self.HOLDER_TOKEN
 
     @pytest.mark.parametrize(
         "holder_status, expected_takeover",

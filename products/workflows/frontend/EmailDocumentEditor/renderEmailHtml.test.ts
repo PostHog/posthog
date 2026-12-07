@@ -7,6 +7,7 @@ import {
     renderEmailHtml,
     renderEmailText,
     safeEmailDoc,
+    sentEmailHtml,
     withoutLiquidBetweenRows,
 } from './renderEmailHtml'
 
@@ -86,6 +87,36 @@ describe('renderEmailHtml', () => {
         expect(withVariable).toContain('{{ person.name }}')
     })
 
+    it('renders a menu with escaped text and safe links, hides its separator on phones, and lists each link in the plain text', () => {
+        const menu = doc({
+            type: 'emailMenu',
+            attrs: {
+                items: [
+                    { text: 'A <b>"quote"</b>', url: 'https://example.com/?a=1&b="x"' },
+                    { text: 'Blog', url: "{{ person.properties.blog | default: 'https://example.com' }}" },
+                    { text: 'Nope', url: 'javascript:alert(1)' },
+                ],
+                separator: '•',
+                emailStyle: { linkColor: '#e8590c' },
+            },
+        })
+
+        const html = renderEmailHtml(menu)
+
+        expect(html).toContain('href="https://example.com/?a=1&amp;b=&quot;x&quot;"')
+        expect(html).toContain('A &lt;b&gt;"quote"&lt;/b&gt;')
+        expect(html).toContain(`href="{{ person.properties.blog | default: 'https://example.com' }}"`)
+        expect(html).not.toContain('javascript:')
+        expect(html).toContain('color:#e8590c;text-decoration:none">Blog</a>')
+        expect(html).toContain('<span class="ph-menu-sep"')
+        expect(html).toMatch(/@media \(max-width: 480px\) \{\n\.ph-menu-sep \{ display: none !important; \}/)
+        expect(html).toContain('<!--[if mso]><td style="padding:6px 12px"><![endif]-->')
+        expect(renderEmailText(menu)).toEqual(
+            `A <b>"quote"</b> (https://example.com/?a=1&b="x")\nBlog ({{ person.properties.blog | default: 'https://example.com' }})\nNope`
+        )
+        expect(renderEmailHtml(doc({ type: 'emailMenu', attrs: { items: [] } }))).not.toContain('ph-menu-sep')
+    })
+
     it('colors a spacer, ignoring a color that could break out of the attribute', () => {
         const spacer = (backgroundColor: string): JSONContent => ({
             type: 'emailSpacer',
@@ -94,6 +125,49 @@ describe('renderEmailHtml', () => {
 
         expect(renderEmailHtml(doc(spacer('#ff0000'), paragraph('x')))).toContain('bgcolor="#ff0000"')
         expect(renderEmailHtml(doc(spacer('red"><script>'), paragraph('x')))).not.toContain('<script>')
+    })
+
+    it('links social icons we host, writes an email address as mailto, and drops a link or network it cannot trust', () => {
+        const social = (icons: Record<string, any>[]): JSONContent => ({
+            type: 'emailSocial',
+            // Below the field's minimum, as an old-editor email can be: it still sends at its saved size.
+            attrs: { icons, iconStyle: 'circle-white', iconSize: 15 },
+        })
+        const icons = social([
+            { network: 'github', url: 'https://example.com/gh?a=1&b="x"' },
+            { network: 'email', url: 'hello@example.com' },
+            { network: 'email', url: '{{ person.properties.email }}' },
+            { network: 'x', url: 'javascript:alert(1)' },
+            { network: 'myspace', url: 'https://example.com/old' },
+            { network: 'youtube', url: '' },
+        ])
+        const html = renderEmailHtml(doc(icons))
+        const links = [...html.matchAll(/<a href="([^"]*)"[^>]*><img src="([^"]*)" alt="([^"]*)" width="(\d+)"/g)].map(
+            (match) => match.slice(1)
+        )
+
+        expect(links).toEqual([
+            [
+                'https://example.com/gh?a=1&amp;b=&quot;x&quot;',
+                'http://localhost/static/email/social/circle-white/github.png',
+                'GitHub',
+                '15',
+            ],
+            ['mailto:hello@example.com', 'http://localhost/static/email/social/circle-white/email.png', 'Email', '15'],
+            [
+                'mailto:{{ person.properties.email }}',
+                'http://localhost/static/email/social/circle-white/email.png',
+                'Email',
+                '15',
+            ],
+        ])
+        expect(html).toContain('<img src="http://localhost/static/email/social/circle-white/x.png" alt="X"')
+        expect(html).not.toContain('javascript:')
+        expect(html).not.toContain('myspace')
+        expect(renderEmailText(doc(icons))).toBe(
+            'GitHub (https://example.com/gh?a=1&b="x")\nEmail (mailto:hello@example.com)\nEmail (mailto:{{ person.properties.email }})'
+        )
+        expect(renderEmailHtml(doc(social([]), paragraph('x')))).not.toContain('inline-table')
     })
 
     it('drops block style values the editor could not have written, in the email and on the canvas', () => {
@@ -231,6 +305,40 @@ describe('renderEmailHtml', () => {
         )
     })
 
+    it.each<[string, JSONContent, string, string]>([
+        ['the page line height', { type: 'paragraph' }, '<p style="', 'line-height:1.5'],
+        ['a heading', { type: 'heading', attrs: { level: 1 } }, '<h1 style="', 'line-height:1.25'],
+        [
+            'a line height someone chose',
+            { type: 'paragraph', attrs: { emailStyle: { lineHeight: 110 } } },
+            '<p style="',
+            'line-height:1.1',
+        ],
+        [
+            'a line height for phones',
+            { type: 'paragraph', attrs: { emailStyle: { phone: { lineHeight: 130 } } } },
+            '<style',
+            'line-height:1.3 !important',
+        ],
+        ['custom html', { type: 'emailHtml', attrs: { html: '<h1>Big</h1>' } }, '<div style="', 'line-height:1.5'],
+    ])('gives larger text its own share of %s, not the height of the text around it', (_, block, element, expected) => {
+        const html = renderEmailHtml(doc({ ...block, content: block.content ?? paragraph('Big').content }))
+        const style = html.slice(html.lastIndexOf(element))
+        expect(style).toContain(expected)
+        expect(style).not.toMatch(/line-height:[\d.]+%/)
+    })
+
+    it('previews a saved email as it was stored until someone edits it', () => {
+        const saved = doc(paragraph('Saved'))
+        const html = '<p style="line-height:150%">Saved</p>'
+        const stored = { html, doc: saved }
+
+        expect(sentEmailHtml({ ...saved, content: [...saved.content!, { type: 'paragraph' }] }, stored)).toBe(html)
+        const sameLook = doc({ ...paragraph('Saved'), attrs: { emailStyle: { fontSize: 16 } } })
+        expect(sentEmailHtml(sameLook, stored)).toBe(renderEmailHtml(sameLook))
+        expect(sentEmailHtml(doc(paragraph('Edited')), stored)).toBe(renderEmailHtml(doc(paragraph('Edited'))))
+    })
+
     it('restores the font inside columns, because the row around them zeroes it', () => {
         const html = renderEmailHtml(
             doc({
@@ -247,11 +355,45 @@ describe('renderEmailHtml', () => {
         )
 
         expect(html).toContain('font-size:0;line-height:0')
-        expect(html.match(/class="ph-col ph-col-gap" style="[^"]*font-size:16px;line-height:150%/g)).toHaveLength(2)
+        expect(html.match(/class="ph-col ph-col-gap" style="[^"]*font-size:16px;line-height:1\.5/g)).toHaveLength(2)
         // Outlook ignores inline-block, and a div's background and padding, so the real table cells carry them.
         expect(html).toContain(
             '<!--[if mso]></td><td width="368" valign="top" bgcolor="#111111" style="padding:0px 0px 0px 8px"><![endif]-->'
         )
+    })
+
+    it('draws a section behind its blocks, sizes them for it and keeps their conditions, in the html and the plain text', () => {
+        const section: JSONContent = {
+            type: 'emailSection',
+            attrs: {
+                emailStyle: { backgroundColor: '#eeeeee', borderWidth: 2, borderRadius: 8 },
+                emailVisibility: { condition: { before: '{% if a %}', after: '{% endif %}' } },
+            },
+            content: [
+                {
+                    ...paragraph('Inside'),
+                    attrs: { emailVisibility: { condition: { before: '{% if b %}', after: '{% endif %}' } } },
+                },
+                { type: 'emailImage', attrs: { src: 'https://example.com/a.png', alt: '', naturalWidth: 2000 } },
+                {
+                    type: 'emailColumns',
+                    content: [
+                        { type: 'emailColumn', content: [paragraph('Left')] },
+                        { type: 'emailColumn', content: [paragraph('Right')] },
+                    ],
+                },
+            ],
+        }
+        const html = renderEmailHtml(doc(section))
+
+        expect(html).toContain(
+            '{% if a %}<tr><td><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:separate"><tr><td align="left" bgcolor="#eeeeee" style="padding:24px 24px 24px 24px;text-align:left;background-color:#eeeeee;border-radius:8px;border:2px solid #e5e5e5"><table'
+        )
+        expect(html).toMatch(/\{% if b %\}<tr><td[^>]*><p[^>]*>Inside<\/p><\/td><\/tr>\{% endif %\}/)
+        expect(html).toContain('width="500" style')
+        expect(html).toContain('<!--[if mso]><table role="presentation" width="500"')
+        expect(blockStyleToCanvasCss(null, 'emailSection')).toBe('padding:24px 24px 24px 24px')
+        expect(renderEmailText(doc(section))).toBe('{% if a %}{% if b %}Inside{% endif %}\n\nLeft\n\nRight{% endif %}')
     })
 
     it.each([

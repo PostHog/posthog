@@ -24,9 +24,11 @@ import { formatCreditsRange } from '../utils/credits'
 import { quotaBannerState } from '../utils/quotaProjection'
 import { ScannerObservationsTable } from './components/ScannerObservationsTable'
 import { ScannerOverview } from './components/ScannerOverview'
+import { scannerExperimentScope, scannerScopeEnabled } from './experimentTargeting'
 import { replayScannerLogic } from './replayScannerLogic'
 import { ReplayScannerTab, replayScannerSceneLogic } from './replayScannerSceneLogic'
 import { scannerEditUrl } from './scannerEditorSceneLogic'
+import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 
 const ScannerAlertsTab = lazyWithRetry(() =>
     import('./components/ScannerAlertsTab').then((module) => ({ default: module.ScannerAlertsTab }))
@@ -53,19 +55,22 @@ export function ReplayScannerSceneComponent(): JSX.Element {
 
     const scannerLogic = replayScannerLogic({ id: scannerId })
     useAttachedLogic(scannerLogic, replayScannerSceneLogic)
+    // Keeps the in-flight poll and its grace window alive on tabs that never read the stats.
+    useAttachedLogic(scannerObservationStatsLogic({ id: scannerId }), replayScannerSceneLogic)
 
     const { scanner, scannerLoading } = useValues(scannerLogic)
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    const isExperimentScanner = experimentScanners && scanner?.scanner_type === 'experiment'
+    // Not the exported `watchesAnExperiment`: the tab also needs the flag and the scope-aware read.
+    const showsVariantsTab = experimentScanners && !!scannerExperimentScope(scanner, scannerScopeEnabled())
     const loadedScannerId = scanner?.id ?? null
 
     // The scene logic can't see the scanner's type, so the page tells it which tab this scanner lands on.
     useEffect(() => {
         if (loadedScannerId) {
-            setDefaultTab(isExperimentScanner ? ReplayScannerTab.Variants : ReplayScannerTab.Overview)
+            setDefaultTab(showsVariantsTab ? ReplayScannerTab.Variants : ReplayScannerTab.Overview)
         }
-    }, [loadedScannerId, isExperimentScanner, setDefaultTab])
+    }, [loadedScannerId, showsVariantsTab, setDefaultTab])
 
     if (scannerLoading || !scanner) {
         return (
@@ -123,9 +128,7 @@ export function ReplayScannerSceneComponent(): JSX.Element {
             <LemonTabs
                 // Only an experiment scanner has a Variants tab, so a stale ?tab=variants falls back.
                 activeKey={
-                    activeTab === ReplayScannerTab.Variants && !isExperimentScanner
-                        ? ReplayScannerTab.Overview
-                        : activeTab
+                    activeTab === ReplayScannerTab.Variants && !showsVariantsTab ? ReplayScannerTab.Overview : activeTab
                 }
                 onChange={setActiveTab}
                 data-attr="vision-scanner-tabs"
@@ -135,7 +138,7 @@ export function ReplayScannerSceneComponent(): JSX.Element {
                         label: 'Overview',
                         content: <ScannerOverview scannerId={scannerId} />,
                     },
-                    ...(isExperimentScanner
+                    ...(showsVariantsTab
                         ? [
                               {
                                   key: ReplayScannerTab.Variants,

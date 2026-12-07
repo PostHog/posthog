@@ -6,13 +6,10 @@ from typing import Any
 
 import structlog
 from asgiref.sync import sync_to_async
-from temporalio import activity
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.models import Team
 from posthog.models.group_type_mapping import get_group_types_for_project
-from posthog.session_recordings.models.metadata import RecordingMetadata
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.queries.session_group_keys import (
@@ -31,7 +28,6 @@ from products.replay_vision.backend.session_limits import (
     MIN_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
     MIN_SESSION_DURATION_FOR_VIDEO_SCANNER_S,
 )
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.errors import IneligibleSessionError, IneligibleSessionKind
 from products.replay_vision.backend.temporal.state import (
     StateActivitiesEnum,
@@ -47,6 +43,8 @@ from products.replay_vision.backend.temporal.types import (
     SessionIdentity,
     SessionMetadata,
 )
+from products.session_replay.backend.models.metadata import RecordingMetadata
+from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
 
 logger = structlog.get_logger(__name__)
 
@@ -83,12 +81,6 @@ _MAX_FIELD_LEN = 2000
 _DEDUP_HASH_BYTES = 8
 
 
-@activity.defn
-@track_activity()
-async def fetch_session_events_activity(inputs: FetchSessionEventsInputs) -> None:
-    return await fetch_session_events(inputs)
-
-
 async def fetch_session_events(inputs: FetchSessionEventsInputs) -> None:
     """Fetch analytics events for a session and stash in Redis; idempotent — a second call finds the key and returns."""
     redis_client, redis_key = get_redis_state_client(
@@ -106,19 +98,26 @@ async def fetch_session_events(inputs: FetchSessionEventsInputs) -> None:
         )
 
     # Persist the session identity so downstream steps read it off the row instead of re-querying ClickHouse.
-    await sync_to_async(_persist_session_identity)(inputs.observation_id, payload)
+    if not await sync_to_async(_persist_session_identity)(inputs.observation_id, inputs.attempt_created_at, payload):
+        # A retry owns the row now, and the Redis key is shared by every attempt, so stash nothing.
+        return
 
     await store_data_in_redis(redis_client, redis_key, payload.model_dump_json())
 
 
-def _persist_session_identity(observation_id: Any, payload: ScannerLlmInputs) -> None:
-    ReplayObservation.objects.filter(pk=observation_id).update(
+def _persist_session_identity(
+    observation_id: Any, attempt_created_at: dt.datetime | None, payload: ScannerLlmInputs
+) -> bool:
+    # Fenced to the attempt, so a fetch that outlived its workflow cannot overwrite a retry's identity.
+    attempt = {} if attempt_created_at is None else {"created_at": attempt_created_at}
+    updated = ReplayObservation.objects.filter(pk=observation_id, **attempt).update(
         distinct_id=payload.distinct_id,
         recording_subject_email=payload.identity.person_email,
         session_started_at=payload.metadata.start_time,
         session_group_keys=payload.group_keys or None,
         session_geoip=payload.session_geoip or None,
     )
+    return attempt_created_at is None or updated > 0
 
 
 def _resolve_group_keys(team: Team, session_id: str, metadata: RecordingMetadata) -> dict[int, str]:

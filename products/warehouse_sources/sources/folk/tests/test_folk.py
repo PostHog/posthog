@@ -1,3 +1,4 @@
+from functools import partial
 from typing import Any
 
 import pytest
@@ -212,6 +213,122 @@ class TestGroupFanout:
         assert result.rows == [{"id": "obj_9", "groupId": "grp_2", "objectType": expected_type}]
 
 
+_PEOPLE_PAGE_2 = "https://api.folk.app/v1/people?limit=100&cursor=p2"
+_INTERACTIONS_PAGE_2 = "https://api.folk.app/v1/interactions?timeframe=past&entity.id=per_1&cursor=i2"
+
+
+class TestInteractionFanout:
+    def test_walks_each_person_and_company_for_both_timeframes(self) -> None:
+        result = _driver().run(
+            "interactions",
+            [
+                _page([{"id": "per_1"}, {"id": "per_2"}], next_url=_PEOPLE_PAGE_2),
+                _page([{"id": "lit_1", "interactionType": "logged"}], next_url=_INTERACTIONS_PAGE_2),
+                _page([{"id": "eml_1", "interactionType": "email"}]),
+                _page([]),
+                # per_2 was deleted after the people listing: skip it instead of failing the sync.
+                ScriptedResponse(status=404),
+                ScriptedResponse(status=404),
+                _page([]),
+                _page([{"id": "com_1"}]),
+                _page([{"id": "lit_2", "interactionType": "logged"}]),
+                _page([{"id": "cal_1", "interactionType": "calendar"}]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [
+            {"id": "lit_1", "interactionType": "logged", "entityId": "per_1", "timeframe": "past"},
+            {"id": "eml_1", "interactionType": "email", "entityId": "per_1", "timeframe": "past"},
+            {"id": "lit_2", "interactionType": "logged", "entityId": "com_1", "timeframe": "past"},
+            {"id": "cal_1", "interactionType": "calendar", "entityId": "com_1", "timeframe": "upcoming"},
+        ]
+        assert list(
+            zip(result.paths, result.params("entity.id"), result.params("timeframe"), result.params("cursor"))
+        ) == [
+            ("/v1/people", None, None, None),
+            ("/v1/interactions", "per_1", "past", None),
+            ("/v1/interactions", "per_1", "past", "i2"),
+            ("/v1/interactions", "per_1", "upcoming", None),
+            ("/v1/interactions", "per_2", "past", None),
+            ("/v1/interactions", "per_2", "upcoming", None),
+            ("/v1/people", None, None, "p2"),
+            ("/v1/companies", None, None, None),
+            ("/v1/interactions", "com_1", "past", None),
+            ("/v1/interactions", "com_1", "upcoming", None),
+        ]
+        # The interactions route documents no `limit` param.
+        assert [limit for path, limit in zip(result.paths, result.params("limit")) if path == "/v1/interactions"] == [
+            None
+        ] * 7
+
+        people = partial(
+            FolkResumeConfig,
+            remaining_entity_paths=["/v1/people", "/v1/companies"],
+            next_entity_page_url=_PEOPLE_PAGE_2,
+        )
+        companies = partial(FolkResumeConfig, remaining_entity_paths=["/v1/companies"])
+        assert result.saved_states == [
+            people(remaining_entity_ids=["per_1", "per_2"], remaining_child_keys=["past", "upcoming"]),
+            people(
+                next_url=_INTERACTIONS_PAGE_2,
+                remaining_entity_ids=["per_1", "per_2"],
+                remaining_child_keys=["past", "upcoming"],
+            ),
+            people(remaining_entity_ids=["per_1", "per_2"], remaining_child_keys=["upcoming"]),
+            people(remaining_entity_ids=["per_2"]),
+            people(remaining_entity_ids=["per_2"], remaining_child_keys=["past", "upcoming"]),
+            companies(remaining_entity_ids=["com_1"], remaining_child_keys=["past", "upcoming"]),
+            companies(remaining_entity_ids=["com_1"], remaining_child_keys=["upcoming"]),
+            companies(remaining_entity_ids=[]),
+        ]
+
+    @parameterized.expand(
+        [
+            (
+                # Finish the saved entity's timeframe at its cursor, then continue the listing at its cursor.
+                "continues_inside_a_listing_page",
+                ["/v1/people", "/v1/companies"],
+                [_page([{"id": "cal_9"}]), _page([]), _page([])],
+                [
+                    ("/v1/interactions", "per_2", "upcoming", "u3"),
+                    ("/v1/people", None, None, "p2"),
+                    ("/v1/companies", None, None, None),
+                ],
+                [{"id": "cal_9", "entityId": "per_2", "timeframe": "upcoming"}],
+            ),
+            # A saved listing path is a request path, so an unknown one is dropped before any request.
+            ("drops_an_unknown_listing_path", ["https://evil.example.com/v1/people"], [], [], []),
+        ]
+    )
+    def test_resumes_from_saved_position(
+        self,
+        _name: str,
+        entity_paths: list[str],
+        script: list[ScriptedResponse],
+        expected_requests: list[tuple[str, str | None, str | None, str | None]],
+        expected_rows: list[dict[str, Any]],
+    ) -> None:
+        result = _driver().run(
+            "interactions",
+            script,
+            resume_state=FolkResumeConfig(
+                next_url="https://api.folk.app/v1/interactions?timeframe=upcoming&entity.id=per_2&cursor=u3",
+                remaining_entity_paths=entity_paths,
+                next_entity_page_url=_PEOPLE_PAGE_2,
+                remaining_entity_ids=["per_2"],
+                remaining_child_keys=["upcoming"],
+            ),
+        )
+
+        assert result.raised is None
+        assert (
+            list(zip(result.paths, result.params("entity.id"), result.params("timeframe"), result.params("cursor")))
+            == expected_requests
+        )
+        assert result.rows == expected_rows
+
+
 class TestUnknownEndpoint:
     def test_unknown_endpoint_raises_a_retryable_unknown_resource_error(self) -> None:
         # A web pod can offer a table this worker's catalog doesn't know yet; the named error is
@@ -224,7 +341,11 @@ class TestUnknownEndpoint:
 
 class TestProbeCredentials:
     @parameterized.expand(
-        [("top_level", "people", "/v1/people"), ("group_scoped_probes_groups", "group_members", "/v1/groups")]
+        [
+            ("top_level", "people", "/v1/people"),
+            ("group_scoped_probes_groups", "group_members", "/v1/groups"),
+            ("entity_scoped_probes_people", "interactions", "/v1/people"),
+        ]
     )
     def test_schema_probe_path(self, _name: str, endpoint: str, expected_path: str) -> None:
         with scripted_network([ScriptedResponse(status=200)]) as network:

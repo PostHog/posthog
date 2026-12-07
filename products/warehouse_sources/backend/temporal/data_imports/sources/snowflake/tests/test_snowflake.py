@@ -1020,6 +1020,24 @@ class TestSnowflakeSourceNonRetryableErrors:
         assert is_non_retryable, f"No-active-warehouse error should be non-retryable: {error_msg}"
 
     @pytest.mark.parametrize(
+        "error_msg",
+        [
+            "Hit non-retryable SSL error",
+            # The real shape from production: host, port, and request ids vary, but the connector's
+            # own stable phrase for a non-retryable SSLError (e.g. a certificate hostname mismatch)
+            # is not.
+            "250003: 250003: Hit non-retryable SSL error, HTTPSConnectionPool(host='example.snowflakecomputing.com', "
+            "port=443): Max retries exceeded with url: /session/v1/login-request?request_id=... "
+            "(Caused by SSLError(CertificateError(\"hostname 'example.snowflakecomputing.com' doesn't match "
+            "either of '*.snowflakecomputing.com'\"))).",
+        ],
+    )
+    def test_non_retryable_tls_error_is_non_retryable(self, source, error_msg):
+        non_retryable = source.get_non_retryable_errors()
+        is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
+        assert is_non_retryable, f"Non-retryable TLS error should be non-retryable: {error_msg}"
+
+    @pytest.mark.parametrize(
         "error_msg,expected_quota",
         [
             (
@@ -1088,6 +1106,20 @@ class TestSnowflakeSourceNonRetryableErrors:
         non_retryable = source.get_non_retryable_errors()
         is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
         assert is_non_retryable, f"Expired-password error should be non-retryable: {error_msg}"
+
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
+            "Programmatic access token is expired",
+            # The real shape from production: codes, host, and request id vary, but the substring is stable.
+            "394401 (08001): None: Failed to connect to DB: abc123-xy98765.snowflakecomputing.com:443. "
+            "Programmatic access token is expired. [11111111-2222-3333-4444-555555555555]",
+        ],
+    )
+    def test_expired_programmatic_access_token_is_non_retryable(self, source, error_msg):
+        non_retryable = source.get_non_retryable_errors()
+        is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
+        assert is_non_retryable, f"Expired-PAT error should be non-retryable: {error_msg}"
 
     @pytest.mark.parametrize(
         "error_msg",
@@ -1461,6 +1493,26 @@ class TestSnowflakeValidateCredentials:
 
         assert ok is False
         assert message is not None and "multi-factor authentication" in message
+        assert "snowflakecomputing.com" not in message
+        mock_capture.assert_not_called()
+
+    def test_keypair_mismatch_returns_friendly_message_without_capture(self, source):
+        error = DatabaseError(
+            msg="250001 (08001): None: Failed to connect to DB: acme-xy123.snowflakecomputing.com:443. "
+            "JWT token is invalid. [00000000-0000-0000-0000-000000000000]",
+            errno=250001,
+            sqlstate="08001",
+        )
+        with (
+            patch.object(source, "get_schemas", side_effect=error),
+            patch(
+                "products.warehouse_sources.backend.temporal.data_imports.sources.snowflake.source.capture_exception"
+            ) as mock_capture,
+        ):
+            ok, message = source.validate_credentials(_make_config("keypair"), team_id=1)
+
+        assert ok is False
+        assert message is not None and "public key" in message
         assert "snowflakecomputing.com" not in message
         mock_capture.assert_not_called()
 

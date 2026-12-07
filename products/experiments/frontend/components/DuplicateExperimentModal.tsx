@@ -29,6 +29,7 @@ export function DuplicateExperimentModal({ isOpen, onClose, experiment }: Duplic
 
     const [experimentName, setExperimentName] = useState('')
     const [flagKey, setFlagKey] = useState('')
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [flagKeyManuallyEdited, setFlagKeyManuallyEdited] = useState(false)
     const [isExistingFlag, setIsExistingFlag] = useState(false)
     const [showReuseFlag, setShowReuseFlag] = useState(false)

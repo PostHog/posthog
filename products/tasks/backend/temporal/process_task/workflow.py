@@ -35,7 +35,10 @@ from products.tasks.backend.temporal.metrics import (
     sandbox_runtime_label,
 )
 from products.tasks.backend.temporal.patches import ci_follow_up_actionable_gate
-from products.tasks.backend.temporal.process_task.activities.agent_egress import AgentEgressProbeInput
+from products.tasks.backend.temporal.process_task.activities.agent_egress import (
+    AgentEgressProbeInput,
+    await_agent_egress_git,
+)
 from products.tasks.backend.temporal.process_task.activities.get_pr_babysit_snapshot import (
     GetPrBabysitSnapshotInput,
     get_pr_babysit_snapshot,
@@ -151,9 +154,14 @@ DEAD_SANDBOX_ERROR_TYPES = ("SandboxNotRunningError", "SandboxNotFoundError")
 RESUME_SNAPSHOT_INVALID_ERROR_TYPES = (*DEAD_SANDBOX_ERROR_TYPES, "ResumeSnapshotCredentialScrubError")
 RUN_ENDING_FOLLOWUP_ERROR_TYPES = ("ActiveSessionCapError",)
 MAX_ACCEPTED_MESSAGE_IDS = 500
+# Keep in step with gitTransfersPerExecution in the egress proxy: a run that opens more
+# Git transfers than this is refused with 429 rather than queued.
+GIT_EGRESS_CLONE_CONCURRENCY = 4
 _PATCH_ID_FAIL_RUN_ON_PRIMARY_CLONE_FAILURE = "tasks-fail-run-on-primary-clone-failure"
+_PATCH_ID_GIT_EGRESS_CLONE_CONCURRENCY = "tasks-git-egress-clone-concurrency"
 _PATCH_ID_SHARED_STARTUP_TIMING = "tasks-shared-startup-timing"
 _PATCH_ID_BACKGROUND_SLACK_AND_TRACK = "tasks-background-slack-and-track"
+_PATCH_ID_CHECKOUT_BRANCH_ON_UNRESTORED_RESUME = "tasks-checkout-branch-on-unrestored-resume"
 
 
 class _TaskCompletedDuringSandboxCreation(Exception):
@@ -418,6 +426,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         self._completion_status: str = "completed"
         self._completion_error: Optional[str] = None
         self._completion_error_type: Optional[str] = None
+        self._completion_failed_activity_type: Optional[str] = None
+        self._completion_failed_activity_retry_state: Optional[str] = None
         # State marker recorded with the terminal status (e.g. sandbox_gone), so the
         # reason a run ended stays machine-readable without abusing error_message.
         self._completion_timeout_marker: Optional[str] = None
@@ -443,6 +453,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         self._accepted_message_id_set: set[str] = set()
         self._active_followup_task: asyncio.Task[None] | None = None
         self._agent_egress_observation_task: asyncio.Task[None] | None = None
+        self._git_egress_supported = False
         self._shutting_down: bool = False
         self._ci_repetitions: int = 0
         self._ci_idle_skips: int = 0
@@ -1286,7 +1297,11 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             if input.resumed_sandbox is None:
                 self._dev_stack_preview_enabled = self.context.dev_stack_preview_enabled
                 sandbox_id, sandbox_url, sandbox_connect_token = await self._provision_and_start_agent(input, run_id)
-                if workflow.patched("tasks-agent-egress-observation") and self.context.agent_egress_observation_config:
+                if (
+                    workflow.patched("tasks-agent-egress-observation")
+                    and self.context.agent_egress_observation_config
+                    and (not self._git_egress_required() or self._agent_egress_observation_task is None)
+                ):
                     self._agent_egress_observation_task = asyncio.create_task(self._observe_egress(sandbox_id))
                 if self._agent_shadow_launched:
                     agent_shadow_task = asyncio.create_task(self._collect_agent_shadow_result(sandbox_id))
@@ -1311,10 +1326,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 sandbox_url, sandbox_connect_token, sandbox_id
             )
 
-            if self.context.has_github_credentials:
-                credential_refresh_task = asyncio.ensure_future(
-                    self._run_credential_refresh_until_sandbox_gone(sandbox_id)
-                )
+            credential_refresh_task = self._spawn_credential_refresh(sandbox_id)
 
             if self._dev_stack_preview_enabled:
                 preview_task = self._start_dev_stack_preview(sandbox_id)
@@ -1588,6 +1600,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                     error_message=self._completion_error,
                     error_type=self._completion_error_type,
                     timeout_marker=self._completion_timeout_marker,
+                    failed_activity_type=self._completion_failed_activity_type,
+                    failed_activity_retry_state=self._completion_failed_activity_retry_state,
                 )
             elif timeout_event == TaskEvent.MAX_DURATION_REACHED:
                 status = "completed" if self._delivered_pr_watch_complete() else "failed"
@@ -1651,6 +1665,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 error_message=self._completion_error,
                 error_type=self._completion_error_type,
                 timeout_marker=self._completion_timeout_marker,
+                failed_activity_type=self._completion_failed_activity_type,
+                failed_activity_retry_state=self._completion_failed_activity_retry_state,
             )
             if self._context:
                 await self._post_slack_update()
@@ -1669,6 +1685,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             cause_message = getattr(cause, "message", None) or (str(cause) if cause is not None else None)
             error_type = _failure_error_type(cause, e)
             error_message = truncate_error_message(cause_message or str(e))
+            activity_error = self._activity_error_properties(e)
             if self._context:
                 if self._current_progress_step is not None:
                     failed_step, failed_label, failed_group = self._current_progress_step
@@ -1698,12 +1715,17 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                         "error_type": type(e).__name__,
                         "error_message": truncate_error_message(str(e)),
                         "sandbox_id": current_sandbox_id,
-                        **self._activity_error_properties(e),
+                        **activity_error,
                     },
                     capture_analytics=False,
                 )
             await self._update_task_run_status(
-                "failed", error_message=error_message, run_id=run_id, error_type=error_type
+                "failed",
+                error_message=error_message,
+                run_id=run_id,
+                error_type=error_type,
+                failed_activity_type=activity_error.get("temporal_activity_type"),
+                failed_activity_retry_state=activity_error.get("temporal_activity_retry_state"),
             )
             if self._context:
                 await self._post_slack_update()
@@ -2091,6 +2113,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         )
 
     async def _get_task_processing_context(self, input: ProcessTaskInput) -> TaskProcessingContext:
+        self._git_egress_supported = workflow.patched("tasks-agent-egress-git-reads")
         context = await workflow.execute_activity(
             get_task_processing_context,
             GetTaskProcessingContextInput(
@@ -2100,6 +2123,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 resumed_sandbox_backend=input.resumed_sandbox.sandbox_backend if input.resumed_sandbox else None,
                 stream_generation=self._stream_generation,
                 launches_agent=True,
+                supports_agent_egress_git_reads=self._git_egress_supported,
                 resume_agent_egress_enrollment=bool(
                     input.resumed_sandbox
                     and input.resumed_sandbox.agent_egress_maintain_for_run
@@ -2217,9 +2241,32 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 used_snapshot = False
                 await self._emit_progress("sandbox", "completed", "Sandbox ready", "setup", wait=False)
 
+        if self._git_egress_required():
+            if used_snapshot:
+                raise ValueError("Git egress requires a fresh sandbox")
+            self._agent_egress_observation_task = asyncio.create_task(self._observe_egress(created.sandbox_id))
+            await workflow.execute_activity(
+                await_agent_egress_git,
+                AgentEgressProbeInput(
+                    config_path=self.context.agent_egress_observation_config or "",
+                    team_id=self.context.team_id,
+                    run_id=self.context.run_id,
+                    sandbox_id=created.sandbox_id,
+                    enrollment=True,
+                ),
+                start_to_close_timeout=timedelta(seconds=10),
+                schedule_to_close_timeout=timedelta(minutes=6),
+                retry_policy=RetryPolicy(
+                    initial_interval=timedelta(seconds=1),
+                    maximum_interval=timedelta(seconds=5),
+                    non_retryable_error_types=["ValueError"],
+                ),
+            )
+
         can_clone_without_integration = is_public_sandbox_repo(prepared.repository)
         has_clone_credentials = (
             self.context.has_github_credentials
+            or self._git_egress_required()
             or can_clone_without_integration
             or (self.context.has_gitlab_credentials and workflow.patched("tasks-gitlab-clone-2026-11"))
         )
@@ -2299,9 +2346,24 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                     )
                 return clone_output, clone_failed, should_release_after_clone
 
-            clone_outputs = await asyncio.gather(
-                *(clone_repository(repository) for repository in repositories_to_clone)
-            )
+            clone_outputs = []
+            if workflow.patched(_PATCH_ID_GIT_EGRESS_CLONE_CONCURRENCY) and self._git_egress_required():
+                # Start clones in waves capped at the proxy's per-execution Git transfer
+                # limit; direct clones keep starting together.
+                clone_limit = min(len(repositories_to_clone), GIT_EGRESS_CLONE_CONCURRENCY)
+                for start in range(0, len(repositories_to_clone), clone_limit):
+                    clone_outputs.extend(
+                        await asyncio.gather(
+                            *(
+                                clone_repository(repository)
+                                for repository in repositories_to_clone[start : start + clone_limit]
+                            )
+                        )
+                    )
+            else:
+                clone_outputs = await asyncio.gather(
+                    *(clone_repository(repository) for repository in repositories_to_clone)
+                )
             clone_durations: list[int] = []
             for repository, (clone_output, clone_failed, released_after_clone) in zip(
                 repositories_to_clone, clone_outputs
@@ -2339,8 +2401,12 @@ class ProcessTaskWorkflow(PostHogWorkflow):
 
         state = self.context.state or {}
         is_resume = bool(state.get("resume_from_run_id") or is_same_run_resume_state(state))
+        workspace_restored = is_resume and (
+            bool(used_snapshot and prepared.snapshot_external_id)
+            or not workflow.patched(_PATCH_ID_CHECKOUT_BRANCH_ON_UNRESTORED_RESUME)
+        )
         checkout_ms: int | None = None
-        if will_checkout and checkout_repository not in failed_repositories and not is_resume:
+        if will_checkout and checkout_repository not in failed_repositories and not workspace_restored:
             assert checkout_repository is not None
             assert prepared.branch is not None
             branch_label_active = f"Checking out branch {prepared.branch}"
@@ -2901,6 +2967,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         timed_out_inactivity: bool = False,
         error_type: Optional[str] = None,
         timeout_marker: Optional[str] = None,
+        failed_activity_type: Optional[str] = None,
+        failed_activity_retry_state: Optional[str] = None,
     ) -> None:
         if (
             status in ("completed", "cancelled", "failed")
@@ -2927,6 +2995,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 ),
                 seconds_since_last_agent_heartbeat=seconds_since_last_agent_heartbeat,
                 sandbox_backend=self._context.sandbox_backend if self._context else None,
+                failed_activity_type=failed_activity_type,
+                failed_activity_retry_state=failed_activity_retry_state,
             ),
             start_to_close_timeout=timedelta(minutes=1),
             retry_policy=RetryPolicy(maximum_attempts=3),
@@ -3111,6 +3181,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             "snapshot_external_id": snapshot.external_id,
             "snapshot_kind": RESUME_SNAPSHOT_KIND,
             "snapshot_mount_path": snapshot.snapshot_mount_path,
+            "snapshot_expires_at": snapshot.expires_at,
             "same_run_resume": True,
             "same_run_resume_idle": True,
         }
@@ -3240,7 +3311,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         )
 
     def _spawn_credential_refresh(self, sandbox_id: str) -> asyncio.Task[None] | None:
-        if not self.context.has_github_credentials:
+        if not (self.context.has_github_credentials or self._git_egress_required()):
             return None
         return asyncio.ensure_future(self._run_credential_refresh_until_sandbox_gone(sandbox_id))
 
@@ -3392,6 +3463,9 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 },
             )
 
+    def _git_egress_required(self) -> bool:
+        return self._git_egress_supported and self.context.agent_egress_git_reads
+
     async def _observe_egress(self, sandbox_id: str) -> None:
         config_path = self.context.agent_egress_observation_config
         if config_path is None:
@@ -3430,6 +3504,11 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         except Exception as error:
             if not temporalio.exceptions.is_cancelled_exception(error):
                 workflow.logger.warning("agent_egress_observation_failed", extra={"run_id": self.context.run_id})
+        if self._git_egress_required() and not self._task_completed and not self._shutting_down:
+            self._completion_status = "failed"
+            self._completion_error = "Git egress connection was lost"
+            self._completion_error_type = "agent_egress_unavailable"
+            self._task_completed = True
 
     async def _stop_egress_observation(self) -> None:
         task = self._agent_egress_observation_task
@@ -3576,6 +3655,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                     run_id=self.context.run_id,
                     reason=reason,
                     allow_pruning=allow_pruning,
+                    ttl_days=self.context.resume_snapshot_ttl_days,
                 ),
                 start_to_close_timeout=timedelta(minutes=5),
                 retry_policy=RetryPolicy(maximum_attempts=3),
@@ -3682,6 +3762,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
         # through the run PATCH endpoint (which flips the row first, so the status
         # activity usually sees no transition and skips its capture).
         self._completion_error_type = "agent_reported" if status == "failed" else None
+        self._completion_failed_activity_type = None
+        self._completion_failed_activity_retry_state = None
         self._task_completed = True
 
     # ─── Slack agent-design streaming ─── (per-turn signals from relay_sandbox_events)
@@ -3988,6 +4070,8 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                 self._completion_status = "failed"
                 self._completion_error = cause.message
                 self._completion_error_type = cause.type
+                self._completion_failed_activity_type = error_properties.get("temporal_activity_type")
+                self._completion_failed_activity_retry_state = error_properties.get("temporal_activity_retry_state")
                 self._task_completed = True
                 return None
             if self.context.mode == "interactive":
@@ -4006,5 +4090,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             self._completion_status = "failed"
             self._completion_error = f"Follow-up delivery failed: {cause_message or e}"
             self._completion_error_type = "followup_delivery_failed"
+            self._completion_failed_activity_type = error_properties.get("temporal_activity_type")
+            self._completion_failed_activity_retry_state = error_properties.get("temporal_activity_retry_state")
             self._task_completed = True
         return None

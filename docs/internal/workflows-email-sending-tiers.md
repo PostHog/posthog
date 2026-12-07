@@ -17,11 +17,10 @@ Transactional email is never delayed by the send-time caps, but it is still char
 - Audit trail: every tier or pin change writes an `email_sending_tier_changed` row to the team's activity log, with the before and after values and the decision reason (`staff_set` for a tier staff set by hand). Staff rows name the acting user. Sweep and backfill rows carry a trigger with the job type and a per-run id. The rows are staff-only in the activity log (`products/workflows/backend/services/email_sending_tier_audit.py`).
 - Customer surface: the Reputation tab's sending allowance card, shown only while the team is enforced.
   On cloud, a note under the Transactional emails list says those emails count toward the allowance and still go out after it is used up, with a link to the sending reputation docs (`TransactionalEmailsTable.tsx`).
-- Agent surface: the `workflows-reputation-get` MCP tool returns the same allowance (`sending_allowance` on `GET hog_flows/reputation`), behind the same `workflows-sending-tier-requests` flag.
+- Agent surface: the `workflows-reputation-get` MCP tool returns the same allowance (`sending_allowance` on `GET hog_flows/reputation`).
 - Raise requests: the card's "Request a higher allowance" link opens a support ticket whose hidden context starts with `Email sending tier increase request`, followed by the project ID, tier, usage, and 30-day rates.
   Search tickets for that line to find these requests.
-  The `workflows-sending-tier-requests` feature flag gates the link.
-  With the flag on, when the tier sets an email batch's cap, the MCP batch tool's over-cap error points agents at the same link, so they can tell the user how to ask for more.
+  When the tier sets an email batch's cap, the MCP batch tool's over-cap error points agents at the same link, so they can tell the user how to ask for more.
   Agents cannot file a request themselves.
   The link shows only to accounts that can file a support ticket: a paid or custom plan, an active support trial, or an organization in its first 3 months.
 
@@ -60,7 +59,7 @@ A sending rate limit removes that risk when it is slow enough, so it raises the 
 
 The blast radius preview takes the rate limit as `email_sending_rate_limit` and returns `rate_limited`: the fastest qualifying hourly rate, the day limit, and the cap at that rate.
 The broadcast wizard uses it to suggest a qualifying rate, with a one-click button on the recipients, schedule, and review steps.
-The reputation endpoint returns the largest rate-limited batch as `rate_limited_max_batch_audience`, which the Reputation tab shows under the batch cap.
+The reputation endpoint returns the largest rate-limited batch as `rate_limited_max_batch_audience`, which the Reputation tab shows in the tooltip of the batch cap.
 Batch dispatch reads the rate limit stored on the workflow.
 The worker paces each send with the workflow's live rate limit.
 So while a batch that a rate limit raised still has runs in the worker's queue, the API rejects any change to that rate limit. When the worker cannot report the count, the API rejects the change.
@@ -134,6 +133,9 @@ The warning clears once the live steps move to a verified sender.
 - The rate limit lock counts every in-flight run of the workflow, not only the raised batch's runs, so other runs of the same workflow can hold it longer.
 - Test-panel sends bypass the team bucket on purpose, matching the per-workflow rate limit.
 - Rescheduled emails keep their email queue priority while waiting. After a team-cap, workflow-pacing, or SES-throttle retry, the workflow restores its origin queue and priority when it next leaves the email queue. A push notification retried while the workflow is on the email queue behaves the same way and waits at the priority of its own message category.
+- A send of a team in `CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS`, or any send with files, makes one SES attempt on a new connection. An SES throttle, a 429 or a throttle error name, reschedules the send, because SES read that attempt and refused it. An editor test send runs inline, so a throttle fails it instead. A send whose request never left the worker retries up to 10 times, a budget it shares with retries after a failed attachment load: its DNS lookup, connect or TLS handshake failed, or the attempt never started. Every other failure is final. When SES answered with a 5xx or the answer was lost, SES may already have sent the email, so the send fails as `email_failed` and is never sent again.
+- A send without files of any other team takes the pooled keep-alive connection, where the SDK retries a 5xx, a lost answer and a throttle up to 3 attempts in all. After an attempt that may have reached SES, a throttle or a retry that never reached SES ends the send as `email_failed`, because a resend could send the email twice. Removing a team from `CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS` switches its sends back to this path on the next worker deploy.
+- A send that could not reach SES is charged again when it retries, against both the team cap and the workflow pacing, so its first attempt counts once more than the email it sends. A retry after a failed download keeps its team cap charge and claims the workflow pacing again. Only a job that an older worker queued can still carry a saved pacing claim, which spares it the second claim.
 - Transactional sends are charged but never delayed, so a team whose transactional volume alone exceeds its tier can hold its own marketing at zero (see Transactional email below).
 - The bucket is a token bucket: a full idle bucket plus refill allows up to roughly twice the stated cap in the very first period. The bucket TTL exceeds the refill period so this does not recur from idling.
 - A denied send parks until the bucket has refilled enough to cover it, instead of retrying on a fixed few-minute cadence.

@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 
-from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
+from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, frozen
 
 
 def _datetime_field(name: str) -> IncrementalField:
@@ -10,6 +10,14 @@ def _datetime_field(name: str) -> IncrementalField:
         "field": name,
         "field_type": IncrementalFieldType.DateTime,
     }
+
+
+@frozen
+class ParentExclusion:
+    # Skip a fan-out parent before fetching its child when its own row has this field...
+    field: str
+    # ...set to this value.
+    value: str
 
 
 @dataclass(frozen=True)
@@ -68,6 +76,9 @@ class RenderEndpointConfig:
     # Set on an endpoint whose rows are owners: when the source is scoped to one workspace,
     # fan-out children only visit the parent row whose value in this field matches it.
     owner_id_field: str | None = None
+    # Skip a fan-out parent known in advance to be ineligible, before fetching this child at
+    # all. Saves the wasted request that `skip_parent_on_bad_request` still makes for it.
+    exclude_parent_when: ParentExclusion | None = None
     # Some endpoints return secrets the API key is only meant to *use* for sync (env var
     # values, secret-file contents), not data worth warehousing. Maps a list column to the
     # item keys whose values are redacted before a row is yielded, keeping the safe metadata
@@ -245,6 +256,12 @@ RENDER_ENDPOINTS: dict[str, RenderEndpointConfig] = {
         parent="services",
         inject_parent_key="serviceId",
         paginated=False,
+        # Cron job services run as discrete job executions, not instances, and Render 400s this
+        # endpoint for them: skip that known case before the wasted request. Render's behavior
+        # for any other instance-less type (e.g. static sites) is unconfirmed, so fall back to
+        # skip_parent_on_bad_request rather than let one such service fail the whole table.
+        exclude_parent_when=ParentExclusion(field="type", value="cron_job"),
+        skip_parent_on_bad_request=True,
     ),
     "members": RenderEndpointConfig(
         name="members",
@@ -289,6 +306,43 @@ RENDER_ENDPOINTS: dict[str, RenderEndpointConfig] = {
         # No time filters on the endpoint, and startedAt is optional: full refresh, unpartitioned.
         parent="blueprints",
         inject_parent_key="blueprintId",
+    ),
+    "workflows": RenderEndpointConfig(
+        name="workflows",
+        path="/workflows",
+        wrapper_key="workflow",
+        partition_key="createdAt",
+        supports_owner_filter=True,
+    ),
+    "workflow_versions": RenderEndpointConfig(
+        name="workflow_versions",
+        path="/workflowversions",
+        wrapper_key="workflowVersion",
+        partition_key="createdAt",
+        parent="workflows",
+        parent_query_param="workflowID",
+        supports_owner_filter=True,
+    ),
+    "tasks": RenderEndpointConfig(
+        name="tasks",
+        path="/tasks",
+        wrapper_key="task",
+        partition_key="createdAt",
+        supports_owner_filter=True,
+    ),
+    "task_runs": RenderEndpointConfig(
+        name="task_runs",
+        path="/task-runs",
+        wrapper_key="taskRun",
+        supports_owner_filter=True,
+        should_sync_default=False,
+    ),
+    "maintenance_runs": RenderEndpointConfig(
+        name="maintenance_runs",
+        path="/maintenance",
+        wrapper_key="",
+        supports_owner_filter=True,
+        paginated=False,
     ),
     "disk_snapshots": RenderEndpointConfig(
         name="disk_snapshots",

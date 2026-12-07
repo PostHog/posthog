@@ -11,13 +11,19 @@ from typing import Any
 
 from ..facade.enums import ReviewMode, ReviewTrigger
 
+# A follow-up run records here whether it is silent and which run it follows.
+FOLLOW_UP_OUTPUT_KEY = "follow_up"
+
 
 def is_silent_output(output: dict[str, Any] | None) -> bool:
     """Whether a run with this output posts only an approval and keeps every other verdict off the PR.
 
-    Read from the stamped trigger, which every silent run carries from its creation.
+    Read from what the run carries from its creation: the stamped silent trigger, or a follow-up
+    marked silent.
     """
-    return (output or {}).get("review_trigger") == ReviewTrigger.REVIEWHOG_CLEAN
+    output = output or {}
+    clean_review = output.get("review_trigger") == ReviewTrigger.REVIEWHOG_CLEAN
+    return clean_review or (output.get(FOLLOW_UP_OUTPUT_KEY) or {}).get("silent") is True
 
 
 def derive_review_trigger(
@@ -53,9 +59,8 @@ def trigger_for_run(*, output: dict[str, Any] | None, review_mode: ReviewMode | 
     and an ALL to LABEL switch would assert a request label the PR does not carry.
 
     Runs created before the stamp existed have nothing to read, so they derive it live as before.
-    The facade deliberately keeps deriving instead of calling this: its display value is paired with
-    a SQL filter that cannot read the stamp, and a display that disagreed with its own filter would
-    hide rows the caller just saw.
+    The facade does not call this: its display value is paired with a SQL filter, so it reads only
+    the stamps that filter can match (``facade/api.py::_derive_trigger``).
     """
     stamped = (output or {}).get("review_trigger")
     if stamped:

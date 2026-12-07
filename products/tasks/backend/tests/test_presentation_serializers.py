@@ -23,7 +23,6 @@ from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.contracts import TaskRepositoryState
-from products.tasks.backend.facade.model_catalogue import GatewayModel
 from products.tasks.backend.presentation.serializers import (
     TASK_RUN_ARTIFACT_INLINE_MAX_SIZE_BYTES,
     ChannelUpdateSerializer,
@@ -35,6 +34,7 @@ from products.tasks.backend.presentation.serializers import (
     TaskRunCreateRequestSerializer,
     TaskRunLivingArtifactCreateRequestSerializer,
     TaskRunLivingArtifactEditRequestSerializer,
+    TaskRunLogsQuerySerializer,
     TaskRunUpdateSerializer,
     TaskWriteSerializer,
     WarmTaskRequestSerializer,
@@ -229,6 +229,45 @@ class TestTaskRunLivingArtifactCreateRequestSerializer(SimpleTestCase):
         assert serializer.is_valid() is expected_valid
 
 
+class TestTaskRunLogsQuerySerializer(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("start_without_tail_bytes", {"start": "2"}, True),
+            (
+                "filtered_page",
+                {
+                    "start": "2",
+                    "limit": "10",
+                    "after": "2026-01-01T00:00:00Z",
+                    "event_types": "agent_message",
+                    "exclude_types": "tool_call",
+                },
+                True,
+            ),
+            ("limit_with_tail_bytes", {"limit": "10", "tail_bytes": "1"}, False),
+            ("after_with_tail_bytes", {"after": "2026-01-01T00:00:00Z", "tail_bytes": "1"}, False),
+            ("event_types_with_tail_bytes", {"event_types": "agent_message", "tail_bytes": "1"}, False),
+            ("exclude_types_with_tail_bytes", {"exclude_types": "tool_call", "tail_bytes": "1"}, False),
+            ("json_page", {"output": "json", "start": "2", "limit": "10"}, True),
+            ("json_with_tail_bytes", {"output": "json", "tail_bytes": "1"}, False),
+        ]
+    )
+    def test_query_combinations(self, _name: str, data: dict, expected_valid: bool) -> None:
+        assert TaskRunLogsQuerySerializer(data=data).is_valid() is expected_valid
+
+    @parameterized.expand(
+        [
+            ("json_without_limit", {"output": "json"}, 1000),
+            ("json_with_limit", {"output": "json", "limit": "10"}, 10),
+            ("jsonl_without_limit", {"start": "0"}, None),
+        ]
+    )
+    def test_page_limit(self, _name: str, data: dict, expected_limit: int | None) -> None:
+        serializer = TaskRunLogsQuerySerializer(data=data)
+        assert serializer.is_valid()
+        assert serializer.validated_data.get("limit") == expected_limit
+
+
 class TestTaskRunCreateRequestSerializer(SimpleTestCase):
     @time_machine.travel("2026-09-18T12:00:00Z", tick=False)
     def test_schedule_requires_start_run(self) -> None:
@@ -283,18 +322,18 @@ class TestTaskRunCreateRequestSerializer(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("gpt-5.5", "high", "codex"),
             ("gpt-5.3-codex", "high", "codex"),
+            ("claude-haiku-4-5", None, "claude"),
+            ("claude-sonnet-4-5", None, "claude"),
             ("claude-sonnet-4-6", "medium", "claude"),
             ("unknown-model", "high", None),
-            ("gpt-5.3-codex", "ultracode", None),
+            ("gpt-5.5", "ultracode", None),
         ]
     )
-    @patch(
-        "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
-        return_value=(GatewayModel(id="gpt-5.3-codex", owned_by="openai", context_window=200_000),),
-    )
-    def test_model_only_selection(self, model: str, effort: str, adapter: str | None, _models) -> None:
-        serializer = TaskRunCreateRequestSerializer(data={"model": model, "reasoning_effort": effort})
+    def test_model_only_selection(self, model: str, effort: str | None, adapter: str | None) -> None:
+        data = {"model": model} if effort is None else {"model": model, "reasoning_effort": effort}
+        serializer = TaskRunCreateRequestSerializer(data=data)
         assert serializer.is_valid() is (adapter is not None), serializer.errors
         if adapter is not None:
             assert serializer.validated_data["runtime_adapter"] == adapter

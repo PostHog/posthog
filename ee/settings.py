@@ -59,10 +59,11 @@ ADMIN_AUTH_GOOGLE_ALLOWED_DOMAINS = [
 ENFORCE_ADMIN_OAUTH2 = str_to_bool(get_from_env("ENFORCE_ADMIN_OAUTH2", "True", type_cast=str))
 if ENFORCE_ADMIN_OAUTH2 and ADMIN_AUTH_GOOGLE_OAUTH2_KEY and ADMIN_AUTH_GOOGLE_OAUTH2_SECRET:
     ADMIN_OAUTH2_COOKIE_SECURE = str_to_bool(get_from_env("ADMIN_OAUTH2_COOKIE_SECURE", "True", type_cast=str))
-    # middleware must be added after `AuthenticationMiddleware``
+    # During impersonation, only AdminImpersonationMiddleware swaps the staff user back in on /admin/ paths.
+    # Before it, the request carries the customer, who is not staff, and the OAuth2 check would be skipped.
     MIDDLEWARE = MIDDLEWARE.copy()
-    auth_middleware_index = MIDDLEWARE.index("posthog.middleware.AuthenticationMiddleware")
-    MIDDLEWARE.insert(auth_middleware_index + 1, "posthog.admin.oauth2.AdminOAuth2Middleware")
+    impersonation_middleware_index = MIDDLEWARE.index("posthog.middleware.AdminImpersonationMiddleware")
+    MIDDLEWARE.insert(impersonation_middleware_index + 1, "posthog.admin.oauth2.AdminOAuth2Middleware")
 
 # Schedule to run column materialization on. Follows crontab syntax.
 # Use empty string to prevent from materializing
@@ -99,9 +100,6 @@ OPENAI_API_KEY = get_from_env("OPENAI_API_KEY", "")
 OPENAI_BASE_URL = get_from_env("OPENAI_BASE_URL", "https://api.openai.com/v1")
 OPENAI_MODEL = get_from_env("OPENAI_MODEL", "gpt-6-luna")
 
-# LLM Gateway (internal service for proxying LLM requests with rate limiting and attribution)
-LLM_GATEWAY_URL = get_from_env("LLM_GATEWAY_URL", "http://localhost:3308" if DEBUG else "")
-LLM_GATEWAY_API_KEY = get_from_env("LLM_GATEWAY_PERSONAL_API_KEY", DEV_API_KEY if DEBUG else "")
 INKEEP_API_KEY = get_from_env("INKEEP_API_KEY", "")
 MISTRAL_API_KEY = get_from_env("MISTRAL_API_KEY", "")
 GEMINI_API_KEY = get_from_env("GEMINI_API_KEY", "")

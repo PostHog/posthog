@@ -7,16 +7,16 @@
 //! decided (the consumer loop, right after assignment) — and hands back a
 //! [`PendingWorkerStreamSend`] the caller awaits like an HTTP response.
 //!
-//! **Acks resolve in send order.** The worker acks sub-batches as they
-//! complete, out of order. The worker stream records each ack in its ledger and
-//! resolves only the consecutive acked prefix, so a send never succeeds
-//! while an earlier one is still open: if that earlier one then fails, the
-//! later one is still in the ledger and fences with it, instead of having
-//! already released its keys and left the older messages to replay after
-//! the newer ones.
+//! **Acks resolve as they arrive.** The worker acks sub-batches as they
+//! complete, out of order, and each ack resolves its sub-batch at once. The
+//! order across sends does not matter, because the batcher keeps one request
+//! in flight per key, so two sends in flight never share a key. The chunks of
+//! one split send can share a key, so [`PendingWorkerStreamSend::wait`]
+//! returns only after every chunk resolves, and fails the whole send if one
+//! chunk failed.
 //!
-//! **A partial ack is not a failure.** It resolves in the same order as OK
-//! and hands back the messages the worker's time budget cut off. An ack that
+//! **A partial ack is not a failure.** It resolves like an OK and hands back
+//! the messages the worker's time budget cut off. An ack that
 //! does not match its sub-batch fences the stream as a fault.
 //!
 //! **Failure fences the whole worker stream.** A nack, stream break, or connect
@@ -24,11 +24,10 @@
 //! [`SendError`] carrying the messages back. The batcher then requeues them
 //! at the front of their keys' queues, and holds all newer work for those
 //! keys until the failed messages are retried (oldest first) and acked.
-//! Nothing for a fenced key can leapfrog the failure. The batcher keeps one
-//! request in flight per key and requeues a failed request before it releases
-//! the request's keys, so a newer send for a fenced key does not exist. A
-//! send split into chunks is one queue entry, so all of its chunks ride the
-//! same stream.
+//! Nothing for a fenced key can leapfrog the failure, because the batcher
+//! requeues a failed request before it releases the request's keys. A send
+//! split into chunks is one queue entry, so all of its chunks ride the same
+//! stream.
 //!
 //! The queue is unbounded, so enqueue stays synchronous and ordered. The
 //! batcher bounds its depth: it keeps at most `INGESTION_WORKER_CONCURRENT_BATCHES`
@@ -379,14 +378,6 @@ struct LedgerEntry {
     deadline: tokio::time::Instant,
     /// When the sub-batch went on the wire, for the send-to-ack latency histogram.
     sent_at: std::time::Instant,
-    /// The worker's answer once acked. The entry stays in the ledger until
-    /// every earlier entry is acked too, so a fence still reaches it.
-    acked: Option<Ack>,
-}
-
-struct Ack {
-    accepted: u32,
-    unfinished: Vec<MessageRef>,
 }
 
 /// An open stream: the request sender and the worker's ack stream.
@@ -617,7 +608,6 @@ impl WorkerStreamRunner {
                 item,
                 deadline,
                 sent_at: std::time::Instant::now(),
-                acked: None,
             });
             if !sent {
                 return Err(self.fence(pending, ledger, queue, "stream closed mid-send"));
@@ -644,10 +634,14 @@ impl WorkerStreamRunner {
     /// means new work was held in `pending`, or the queue closed under
     /// the wait and the ledger still drains; `Err` ends the stream.
     ///
+    /// With nothing outstanding the ack stream is still watched: a worker
+    /// that drains ends its side and waits for this side to end too, so
+    /// waiting only for new work would hold its shutdown open.
+    ///
     /// The ack-progress watchdog bounds how long the oldest un-acked
     /// sub-batch may sit unacked. Each entry carries its own deadline, armed
     /// when it was sent, so the watchdog keys on the oldest (front) entry,
-    /// which is never acked (acked prefixes pop at once): a stuck sub-batch
+    /// which is never acked (an acked entry leaves the ledger at once): a stuck sub-batch
     /// fences even while its siblings keep acking. A worker that stops acking (saturated
     /// by other consumers, wedged, half-dead network) becomes a fence — and
     /// so a defer-and-reroute — rather than a silent forever-wait.
@@ -659,20 +653,36 @@ impl WorkerStreamRunner {
         ledger: &mut VecDeque<LedgerEntry>,
     ) -> Result<Option<AckEvent>, StreamEnd> {
         let Some(front) = ledger.front() else {
-            let next = match self.idle_close {
-                Some(after) => match tokio::time::timeout(after, queue.recv()).await {
-                    Ok(next) => next,
-                    Err(_) => return Err(StreamEnd::Idle),
-                },
-                None => queue.recv().await,
-            };
-            return match next {
-                Some(send) => {
-                    pending.extend(send);
-                    Ok(None)
+            let idle_timer = async {
+                match self.idle_close {
+                    Some(after) => tokio::time::sleep(after).await,
+                    None => std::future::pending().await,
                 }
-                None => Err(StreamEnd::QueueClosed),
             };
+            tokio::pin!(idle_timer);
+            loop {
+                // Order matters: see the worker's end before sending new work
+                // onto its stream, and take waiting work before the idle timer
+                // closes the stream.
+                tokio::select! {
+                    biased;
+                    ack = acks.message() => match ack {
+                        // A greeting does not restart the idle window.
+                        Ok(Some(IngestStreamResponse {
+                            msg: Some(ingest_stream_response::Msg::Ready(_)) | None,
+                        })) => continue,
+                        ack => return Ok(Some(ack)),
+                    },
+                    next = queue.recv() => return match next {
+                        Some(send) => {
+                            pending.extend(send);
+                            Ok(None)
+                        }
+                        None => Err(StreamEnd::QueueClosed),
+                    },
+                    _ = &mut idle_timer => return Err(StreamEnd::Idle),
+                }
+            }
         };
         let watchdog = tokio::time::sleep_until(front.deadline);
         tokio::select! {
@@ -745,10 +755,7 @@ impl WorkerStreamRunner {
             );
             return Err(self.fence_with(true, pending, ledger, queue, "worker busy"));
         }
-        let Some(index) = ledger
-            .iter()
-            .position(|e| e.seq == response.seq && e.acked.is_none())
-        else {
+        let Some(index) = ledger.iter().position(|e| e.seq == response.seq) else {
             warn!(worker = %self.worker_url, seq = response.seq, "Ack for unknown seq — fencing worker stream");
             return Err(self.fence(pending, ledger, queue, "unknown ack seq"));
         };
@@ -761,36 +768,22 @@ impl WorkerStreamRunner {
             );
             return Err(self.fence(pending, ledger, queue, reason));
         }
-        let entry = &mut ledger[index];
-        entry.acked = Some(Ack {
-            accepted: response.accepted,
-            unfinished: response.unfinished,
-        });
-        self.record_send_duration(entry);
+        let entry = ledger.remove(index).expect("the index is in the ledger");
+        self.record_send_duration(&entry);
         counter!(
             "ingestion_consumer_transport_requests_total",
             "worker" => self.worker_url.clone(),
             "status" => if partial { "partial" } else { "ok" }
         )
         .increment(1);
-        // Resolve only the acked prefix: a later ack waits for every earlier
-        // seq, so a failure ahead of it still fences it instead of letting it
-        // release its keys first.
-        while ledger.front().is_some_and(|e| e.acked.is_some()) {
-            let entry = ledger.pop_front().expect("front is present");
-            let Ack {
-                accepted,
-                unfinished,
-            } = entry.acked.expect("front is acked");
-            let WorkerStreamItem {
-                reply, messages, ..
-            } = entry.item;
-            let _ = reply.send(Ok(Accepted {
-                accepted,
-                unfinished,
-                messages,
-            }));
-        }
+        let WorkerStreamItem {
+            reply, messages, ..
+        } = entry.item;
+        let _ = reply.send(Ok(Accepted {
+            accepted: response.accepted,
+            unfinished: response.unfinished,
+            messages,
+        }));
         self.record_ledger_depth(ledger.len());
         Ok(())
     }
@@ -852,9 +845,7 @@ impl WorkerStreamRunner {
             }));
         };
         for entry in ledger.drain(..) {
-            if entry.acked.is_none() {
-                self.record_send_duration(&entry);
-            }
+            self.record_send_duration(&entry);
             fail(entry.item);
         }
         pending.drain(..).for_each(fail);

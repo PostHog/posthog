@@ -151,6 +151,12 @@ To show brand icons on a self-hosted instance, create a logo.dev account, genera
 - **OAuth without DCR** ("shared creds"): an operator registers one OAuth app with the vendor and pastes `client_id`/`client_secret` into Django admin (stored encrypted per template). The sync pre-fills `oauth_metadata` from discovery; installs then share the client while each user gets their own tokens. Redirect URI: `{SITE_URL}/api/mcp_store/oauth_redirect/`.
 - **API key**: users supply their own key at install; nothing on the template.
 
+MCP Store requires a token endpoint when starting OAuth and saves it for the attempt. The callback refuses to exchange the code if the saved endpoint is missing or has changed. This check is always on. Attempts that began before deployment may need to restart, but existing connections and token refresh are unchanged.
+
+MCP Store enforces issuer (`iss`) validation by default. The callback rejects a mismatched or duplicate issuer, and rejects a missing issuer when the provider advertises RFC 9207 support. Providers that do not advertise support can still omit `iss`.
+
+For a temporary compatibility rollback, set `MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER=false` to log issuer failures as `mcp_oauth_response_issuer_invalid` without rejecting the callback. Blank or unrecognized values leave enforcement on. Token endpoint pinning still applies.
+
 When an OAuth token refresh returns `invalid_grant` or `invalid_client`, or there is no refresh token to send, the installation is marked `needs_reauth`.
 It drops out of agent runs, and the UI asks the user to reconnect.
 Transient failures, including throttling, timeouts, connection errors, and other provider errors, leave the installation alone.
@@ -158,7 +164,7 @@ A later successful refresh clears the flag.
 
 OAuth catalog entries can set `oauth_scope_allowlist` to limit registration and authorization to reviewed scopes. Without an allowlist, the client requests every scope advertised by the server. Shared clients derive their token endpoint authentication method from discovered metadata unless `oauth_credentials.token_endpoint_auth_method` overrides it.
 
-Slack uses the existing `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET` instance settings. Its catalog entry remains suspended until the production Slack app supports MCP and its regional callbacks are live. After the suspension is removed, catalog sync activates Slack only when both settings exist and the shared-client probe passes. Each Desktop user still completes a separate OAuth grant for the catalog's reviewed MCP scopes.
+Slack uses the existing `SLACK_APP_CLIENT_ID` and `SLACK_APP_CLIENT_SECRET` settings. Its catalog entry remains suspended until the production Slack app supports MCP and its regional callbacks are live. After the suspension is removed, catalog sync activates Slack only when both settings exist and the shared-client probe passes. Each Desktop user still completes a separate OAuth grant for the catalog's reviewed MCP scopes.
 
 For a project-restricted connection through a separate Slack app, see [Slack MCP development app setup](../../docs/internal/slack-local-setup-guide.md#use-a-development-slack-app-from-production-desktop).
 This uses separate OAuth credentials and does not change the Slack bot or its webhook settings.

@@ -22,6 +22,12 @@ PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION: list[tuple[catalog.APIScopeObje
     # experiments into a warehouse don't need a credential tied to one person's account.
     ("experiment", "read"),
     ("offline_evaluation_ingestion", "write"),
+    ("dataset", "read"),
+    ("dataset", "write"),
+    ("evaluation", "read"),
+    ("evaluation", "write"),
+    ("llm_analytics", "read"),
+    ("llm_analytics", "write"),
     # A project's own usage and share of spend, for a service that watches one project's billing.
     # Only someone with full billing access may grant it (see the key serializer).
     ("billing", "read"),
@@ -37,6 +43,10 @@ PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION: list[tuple[catalog.APIScopeObje
     ("messaging_preference", "write"),
     ("transactional_email", "read"),
     ("transactional_email", "write"),
+    # Lets a service send push notifications (`messaging/send/push/`) and read a send's status
+    # (`messaging/pushes/:id/`).
+    ("messaging", "read"),
+    ("messaging", "write"),
     # SDK prompt fetches by name and by list, so a service does not need a credential tied
     # to one person's account. Publishing, labels and archiving stay closed to these keys.
     ("llm_prompt", "read"),

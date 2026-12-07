@@ -18,6 +18,7 @@ import { clusteringJobsLogic } from './clusteringJobsLogic'
 import { ClusterScatterPlot } from './ClusterScatterPlot'
 import { clustersLogic } from './clustersLogic'
 import { ClustersTable } from './ClustersTable'
+import { CLUSTERED_ITEM_LABELS } from './constants'
 import { EvaluationFilterBar } from './EvaluationFilterBar'
 import { getJobIdFromRunId } from './types'
 
@@ -57,12 +58,11 @@ export function ClustersView(): JSX.Element {
             <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
                     <LemonSegmentedButton
-                        value={clusteringLevel}
+                        value={clusteringLevel === 'evaluation' ? undefined : clusteringLevel}
                         onChange={setClusteringLevel}
                         options={[
                             { value: 'trace', label: 'Traces' },
                             { value: 'generation', label: 'Generations' },
-                            { value: 'evaluation', label: 'Evaluations' },
                         ]}
                         size="small"
                         data-attr="clusters-level-toggle"
@@ -73,7 +73,7 @@ export function ClustersView(): JSX.Element {
                         onChange={(value) => setSelectedRunId(value || null)}
                         options={clusteringRuns.map((run) => {
                             const jobId = run.jobId || getJobIdFromRunId(run.runId)
-                            const job = jobs.find((job) => String(job.id) === jobId)
+                            const job = jobs.find((job) => job.id === jobId)
                             const jobName =
                                 job?.name || run.jobName || (jobId ? `Job ${jobId.slice(0, 8)}` : 'Unassigned run')
                             return { value: run.runId, label: `${jobName} · ${run.label}` }
@@ -102,14 +102,8 @@ export function ClustersView(): JSX.Element {
             </div>
             {currentRun && (
                 <div className="text-xs text-muted">
-                    {currentRun.totalItemsAnalyzed.toLocaleString()}{' '}
-                    {clusteringLevel === 'trace'
-                        ? 'traces'
-                        : clusteringLevel === 'generation'
-                          ? 'generations'
-                          : 'evaluations'}{' '}
-                    analyzed · {dayjs(currentRun.windowStart).format('MMM D')}–
-                    {dayjs(currentRun.windowEnd).format('MMM D, YYYY')}
+                    {currentRun.totalItemsAnalyzed.toLocaleString()} {CLUSTERED_ITEM_LABELS[clusteringLevel]} analyzed ·{' '}
+                    {dayjs(currentRun.windowStart).format('MMM D')}–{dayjs(currentRun.windowEnd).format('MMM D, YYYY')}
                 </div>
             )}
             {clusteringLevel !== 'evaluation' && (

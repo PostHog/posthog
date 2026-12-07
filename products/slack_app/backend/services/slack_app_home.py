@@ -35,11 +35,12 @@ from posthog.slack.formatting import escape_slack_mrkdwn
 from posthog.templatetags.posthog_assets import absolute_asset_url
 from posthog.user_permissions import UserPermissions
 
-from products.slack_app.backend.analytics import capture_slack_event
+from products.slack_app.backend.analytics import capture_setting_changed, capture_slack_event
 from products.slack_app.backend.feature_flags import (
     is_slack_app_byos_enabled,
-    is_slack_app_link_search_scopes_enabled,
+    is_slack_app_daily_focus_debug_rerun_enabled,
     is_slack_app_oauth_enabled,
+    is_slack_app_web_settings_enabled,
 )
 from products.slack_app.backend.logic.daily_focus import (
     DailyFocusAccess,
@@ -51,6 +52,7 @@ from products.slack_app.backend.logic.daily_focus import (
     set_daily_focus_time,
     turn_off_daily_focus,
     turn_on_daily_focus,
+    turn_on_daily_focus_by_default,
 )
 from products.slack_app.backend.logic.feature_tips.features import SlackFeature
 from products.slack_app.backend.logic.feature_tips.state import get_state, record_feature_used, set_tips_enabled
@@ -139,6 +141,7 @@ ACTION_SET_AUTO_MODEL_CHOICE = "slack_app_home:set_auto_model_choice"
 ACTION_SET_FEATURE_TIPS = "slack_app_home:set_feature_tips"
 ACTION_SET_DAILY_FOCUS = "slack_app_home:set_daily_focus"
 ACTION_SET_DAILY_FOCUS_TIME = "slack_app_home:set_daily_focus_time"
+ACTION_RERUN_DAILY_FOCUS = "slack_app_home:rerun_daily_focus"
 # URL buttons: Slack opens the link itself and posts a block_actions payload we
 # only ack — the ids exist so the clicks still reach the usage-analytics capture.
 ACTION_GITHUB_SETTINGS = "slack_app_home:github_settings"
@@ -171,6 +174,7 @@ HOME_ACTION_IDS: frozenset[str] = frozenset(
         ACTION_SET_FEATURE_TIPS,
         ACTION_SET_DAILY_FOCUS,
         ACTION_SET_DAILY_FOCUS_TIME,
+        ACTION_RERUN_DAILY_FOCUS,
         ACTION_GITHUB_SETTINGS,
         ACTION_CONNECT_ACCOUNT,
     }
@@ -502,6 +506,7 @@ def render_home_view(
     has_project_access: bool = True,
     account_settings_url: str | None = None,
     interview_invite: dict | None = None,
+    web_settings_url: str | None = None,
 ) -> dict:
     """Render the Block Kit payload for `views.publish` on the App Home tab."""
 
@@ -538,6 +543,9 @@ def render_home_view(
     accounts = _linked_accounts_section_blocks(account_state, github_state, own_plan)
     if accounts:
         blocks.extend([{"type": "divider"}, *accounts])
+
+    if web_settings_url:
+        blocks.extend([{"type": "divider"}, _web_settings_block(web_settings_url)])
 
     if is_admin:
         blocks.extend(_workspace_blocks(project_state, channel_welcome_mode, stats_state))
@@ -587,6 +595,24 @@ def _workspace_blocks(
     if stats_state is not None:
         blocks.extend([{"type": "divider"}, *_stats_section_blocks(stats_state)])
     return blocks
+
+
+def _web_settings_block(url: str) -> dict:
+    return {
+        "type": "section",
+        "text": {
+            "type": "mrkdwn",
+            "text": "*More settings in PostHog*\nSettings for each channel, emoji reactions and more.",
+        },
+        "accessory": {"type": "button", "url": url, "text": {"type": "plain_text", "text": "Open settings"}},
+    }
+
+
+def _web_settings_url(integration: WorkspaceIntegration) -> str | None:
+    site_url = (settings.SITE_URL or "").rstrip("/")
+    if not site_url or not is_slack_app_web_settings_enabled(integration):
+        return None
+    return f"{site_url}/project/{integration.team.id}/settings/environment-slack-app"
 
 
 def _home_image(name: str, alt_text: str) -> dict:
@@ -1072,6 +1098,11 @@ def _daily_focus_section_blocks(state: DailyFocusHomeState) -> list[dict]:
         "initial_time": state.at.strftime("%H:%M"),
         "placeholder": {"type": "plain_text", "text": "Pick a time"},
     }
+    controls: list[dict[str, Any]] = [checkbox, timepicker]
+    if state.can_rerun:
+        controls.append(
+            {"type": "button", "text": {"type": "plain_text", "text": "Run now"}, "action_id": ACTION_RERUN_DAILY_FOCUS}
+        )
     where = f"your Slack timezone ({state.zone})" if state.zone else "your Slack timezone"
     return [
         _home_heading("Daily work focus", "calendar-clock"),
@@ -1083,7 +1114,7 @@ def _daily_focus_section_blocks(state: DailyFocusHomeState) -> list[dict]:
                 "On a quiet day you get no DM.",
             },
         },
-        {"type": "actions", "elements": [checkbox, timepicker]},
+        {"type": "actions", "elements": controls},
         {"type": "context", "elements": [{"type": "mrkdwn", "text": f"Times are in {where}."}]},
     ]
 
@@ -1726,6 +1757,7 @@ def handle_app_home_opened(event: dict, slack_team_id: str, *, integration: Work
     if not slack_user_id:
         return
 
+    turn_on_daily_focus_by_default(integration, slack_user_id, source="home_default")
     slack = SlackIntegration(integration)
     render = _build_home_view(slack, integration, slack_user_id)
     try:
@@ -1818,18 +1850,42 @@ def handle_ai_preferences_block_action(payload: dict, action: dict) -> HttpRespo
         if picked in ThreadJoinMode.values and _resolve_home_user(integration, slack_user_id) is not None:
             set_thread_join_mode(integration.integration_id, slack_user_id, ThreadJoinMode(picked))
             capture_slack_event(integration, "slack app thread join mode set", slack_user_id=slack_user_id, mode=picked)
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="personal",
+                setting="thread_join",
+                source="home",
+                value=picked,
+            )
         republish()
         return HttpResponse(status=200)
 
     if action_id == ACTION_SET_UNTAGGED_FOLLOWUP_MODE:
         if (mode := _picked_untagged_mode(action)) is not None:
             set_untagged_followup_mode(integration.integration_id, slack_user_id, mode)
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="personal",
+                setting="untagged_replies",
+                source="home",
+                value=mode.value,
+            )
         republish()
         return HttpResponse(status=200)
 
     if action_id == ACTION_SET_UNTAGGED_QUESTION_MODE:
         if (mode := _picked_untagged_mode(action)) is not None:
             set_untagged_question_mode(integration.integration_id, slack_user_id, mode)
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="personal",
+                setting="untagged_questions",
+                source="home",
+                value=mode.value,
+            )
         republish()
         return HttpResponse(status=200)
 
@@ -1874,6 +1930,11 @@ def handle_ai_preferences_block_action(payload: dict, action: dict) -> HttpRespo
         republish()
         return HttpResponse(status=200)
 
+    if action_id == ACTION_RERUN_DAILY_FOCUS:
+        _rerun_daily_focus(integration, slack_user_id)
+        republish()
+        return HttpResponse(status=200)
+
     if action_id == ACTION_SET_CHANNEL_WELCOME_MODE:
         slack = SlackIntegration(integration)
         if not _is_admin(slack, integration, slack_user_id):
@@ -1882,6 +1943,14 @@ def handle_ai_preferences_block_action(payload: dict, action: dict) -> HttpRespo
         picked = (action.get("selected_option") or {}).get("value")
         if picked in ChannelWelcomeMode.values:
             set_channel_welcome_mode(integration.integration_id, ChannelWelcomeMode(picked))
+            capture_setting_changed(
+                integration,
+                slack_user_id=slack_user_id,
+                scope="workspace",
+                setting="channel_welcome",
+                source="home",
+                value=picked,
+            )
         republish()
         return HttpResponse(status=200)
 
@@ -2340,11 +2409,16 @@ def _build_home_view(
         own_plan=own_plan,
         thread_join_mode=(resolve_thread_join_mode(integration, slack_user_id) if home_user is not None else None),
         feature_tips_enabled=get_state(integration.integration_id, slack_user_id).opted_out_at is None,
-        daily_focus=_resolve_daily_focus_state(integration, slack_user_id) if home_user is not None else None,
+        daily_focus=(
+            _resolve_daily_focus_state(integration, slack_user_id, home_user.distinct_id)
+            if home_user is not None
+            else None
+        ),
         has_project_access=bool(accessible),
         # The same settings page the GitHub card deep-links to.
         account_settings_url=github_state.settings_url,
         interview_invite=invite_section(INVITE_MESSAGE, book_button(integration.id, "home")),
+        web_settings_url=_web_settings_url(integration),
     )
     return _HomeRender(
         view=view,
@@ -2638,11 +2712,7 @@ def _resolve_account_state(integration: WorkspaceIntegration, slack_user_id: str
     linked_user = linked_posthog_user(integration, slack_user_id)
     if linked_user is not None:
         token = linked_user_token(slack_user_id=slack_user_id, slack_team_id=slack_team_id)
-        needs_relink = (
-            token is not None
-            and "search:read.public" not in token.scopes
-            and is_slack_app_link_search_scopes_enabled(integration, linked_user.distinct_id)
-        )
+        needs_relink = token is not None and "search:read.public" not in token.scopes
         relink_url = _invite_url(integration, slack_user_id) if needs_relink else None
         return AccountState(enabled=True, linked_email=linked_user.email, relink_url=relink_url)
     return AccountState(enabled=True, linked_email=None, link_url=_invite_url(integration, slack_user_id))
@@ -2675,9 +2745,12 @@ class DailyFocusHomeState:
     zone: str
     # Set when the controls are replaced by a prompt to link again, because the link cannot read messages.
     relink_url: str | None = None
+    can_rerun: bool = False
 
 
-def _resolve_daily_focus_state(integration: WorkspaceIntegration, slack_user_id: str) -> DailyFocusHomeState | None:
+def _resolve_daily_focus_state(
+    integration: WorkspaceIntegration, slack_user_id: str, distinct_id: str | None = None
+) -> DailyFocusHomeState | None:
     """None when the daily work focus cannot run for the person. Reads the cached timezone, so the Home render makes
     no Slack call."""
     access = daily_focus_access(integration, slack_user_id)
@@ -2689,7 +2762,24 @@ def _resolve_daily_focus_state(integration: WorkspaceIntegration, slack_user_id:
             enabled=False, at=daily.at, zone="", relink_url=_invite_url(integration, slack_user_id)
         )
     zone = cached_zone(integration.id, slack_user_id)
-    return DailyFocusHomeState(enabled=bool(daily.enabled), at=daily.at, zone=zone.key if zone else "")
+    return DailyFocusHomeState(
+        enabled=bool(daily.enabled),
+        at=daily.at,
+        zone=zone.key if zone else "",
+        can_rerun=bool(daily.enabled) and is_slack_app_daily_focus_debug_rerun_enabled(integration, distinct_id),
+    )
+
+
+def _rerun_daily_focus(integration: WorkspaceIntegration, slack_user_id: str) -> None:
+    # A stale view can still carry the button, so the flag is checked again on the click.
+    home_user = _resolve_home_user(integration, slack_user_id)
+    if home_user is None or not is_slack_app_daily_focus_debug_rerun_enabled(integration, home_user.distinct_id):
+        return
+    # Deferred, because the onboarding modules import this one.
+    from products.slack_app.backend.logic.onboarding.work_focus import rerun_daily_focus  # noqa: PLC0415
+
+    outcome = rerun_daily_focus(integration, slack_user_id)
+    logger.info("slack_app_daily_focus_rerun", slack_user_id=slack_user_id, outcome=outcome)
 
 
 def _resolve_home_user(integration: WorkspaceIntegration, slack_user_id: str) -> User | None:

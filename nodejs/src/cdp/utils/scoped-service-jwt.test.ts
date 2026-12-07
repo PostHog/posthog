@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken'
 
+import { getDefaultCdpConfig } from '../config'
 import { PosthogJwtAudience } from './jwt-utils'
 import { ScopedServiceJwt } from './scoped-service-jwt'
 
@@ -72,6 +73,39 @@ describe('ScopedServiceJwt', () => {
             const scoped = new ScopedServiceJwt(AUDIENCE, TEST_KEY)
             const claims = scoped.verify(scoped.mint({ team_id: 1 }))
             expect(claims.exp! - claims.iat!).toBe(5 * 60)
+        })
+
+        it('rejects a token without an exp claim', () => {
+            const scoped = new ScopedServiceJwt(AUDIENCE, TEST_KEY)
+            const forged = signRaw({ team_id: 1 }, TEST_KEY, {
+                algorithm: 'HS256',
+                audience: AUDIENCE,
+            })
+            expect(() => scoped.verify(forged)).toThrow(/exp/)
+        })
+    })
+
+    describe('CDP_LIQUID_VALIDATE_JWT_SECRET default', () => {
+        it('stays empty on a hosted cloud deployment even when DEBUG is enabled', () => {
+            const previousEnv = {
+                NODE_ENV: process.env.NODE_ENV,
+                DEBUG: process.env.DEBUG,
+                CLOUD_DEPLOYMENT: process.env.CLOUD_DEPLOYMENT,
+            }
+            try {
+                process.env.NODE_ENV = 'production'
+                process.env.DEBUG = '1'
+                process.env.CLOUD_DEPLOYMENT = 'US'
+                expect(getDefaultCdpConfig().CDP_LIQUID_VALIDATE_JWT_SECRET).toBe('')
+            } finally {
+                for (const [key, value] of Object.entries(previousEnv)) {
+                    if (value === undefined) {
+                        delete process.env[key]
+                    } else {
+                        process.env[key] = value
+                    }
+                }
+            }
         })
     })
 

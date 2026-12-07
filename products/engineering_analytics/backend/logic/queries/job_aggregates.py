@@ -92,7 +92,8 @@ def query_job_aggregates(
     }
     date_to_clause = date_to_filter_clause(date_to, placeholders, column="created_at")
     runs_date_to_clause = date_to_filter_clause(date_to, placeholders, column="run_started_at")
-    branch_clause = branch_filter_clause(branch, placeholders, column="head_branch")
+    cost_branch_clause = branch_filter_clause(branch, placeholders, column="c.head_branch", event_column="c.run_event")
+    runs_branch_clause = branch_filter_clause(branch, placeholders)
 
     def fill(template: str) -> str:
         return (
@@ -102,8 +103,8 @@ def query_job_aggregates(
             .replace("__RUNS_SOURCE__", curated.run_source(since=date_from))
             .replace("__DATE_TO__", date_to_clause)
             .replace("__RUNS_DATE_TO__", runs_date_to_clause)
-            .replace("__BRANCH__", branch_clause)
-            .replace("__RUNS_BRANCH__", branch_clause)
+            .replace("__BRANCH__", cost_branch_clause)
+            .replace("__RUNS_BRANCH__", runs_branch_clause)
         )
 
     response = curated.run(

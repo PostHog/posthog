@@ -1,5 +1,7 @@
+from datetime import UTC, datetime
 from typing import Any
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
@@ -11,6 +13,7 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.cdp.backend.api.hog_function import HogFunctionViewSet
+from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
 from products.cdp.backend.templates.helpers import mock_transpile
@@ -571,17 +574,67 @@ class TestHogFunctionDrafts(DraftTestCase):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
 
+    def test_invocations_without_a_configuration_test_the_saved_function(self):
+        function_id = self._create()
+        self._stage(function_id, {"hog": EDITED_HOG})
+
+        response, mock_invoke = self._test_invoke(function_id, {"globals": {"event": {"event": "signed_up"}}})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        configuration = mock_invoke.call_args.kwargs["payload"]["configuration"]
+        assert configuration["hog"] == LIVE_HOG
+        assert configuration["inputs"]["token"]["value"] == "live-token"
+
+    @parameterized.expand(
+        [
+            ("mock_by_default", {}, status.HTTP_400_BAD_REQUEST),
+            ("mocked", {"mock_async_functions": True}, status.HTTP_400_BAD_REQUEST),
+            ("real", {"mock_async_functions": False}, status.HTTP_200_OK),
+            ("real_as_string", {"mock_async_functions": "false"}, status.HTTP_200_OK),
+        ]
+    )
+    def test_invocations_without_a_configuration_of_an_unmocked_destination(
+        self, _name: str, mock_flag: dict, expected: int
+    ):
+        HogFunctionTemplate.objects.create(
+            template_id="native-example",
+            sha="1.0.0",
+            name="Example",
+            code="return event",
+            code_language="hog",
+            inputs_schema=[],
+            type="destination",
+            status="stable",
+        )
+        function_id = self._create()
+        HogFunction.objects.filter(id=function_id).update(template_id="native-example")
+
+        response, _ = self._test_invoke(function_id, {"globals": {"event": {"event": "signed_up"}}, **mock_flag})
+
+        assert response.status_code == expected, response.json()
+        if expected == status.HTTP_400_BAD_REQUEST:
+            assert response.json()["attr"] == "mock_async_functions"
+
+    def test_invalid_invocation_configuration_names_the_field(self):
+        function_id = self._create()
+
+        response, _ = self._test_invoke(function_id, {"configuration": {"inputs": {"url": {}}}})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["type"] == "validation_error"
+        assert response.json()["attr"] == "configuration__inputs__url"
+
     @parameterized.expand(
         [
             # Only the destination type is held to the create-disabled-then-enable path: the alert
             # recipe legitimately creates internal_destination functions enabled in one call, and the
             # web builder is a human clicking through a confirm UI.
-            ("agent_destination", True, "destination", status.HTTP_400_BAD_REQUEST),
-            ("agent_internal_destination", True, "internal_destination", status.HTTP_201_CREATED),
-            ("web_destination", False, "destination", status.HTTP_201_CREATED),
+            ("agent_destination", True, "destination", False),
+            ("agent_internal_destination", True, "internal_destination", True),
+            ("web_destination", False, "destination", True),
         ]
     )
-    def test_create_as_enabled(self, _name: str, from_agent: bool, function_type: str, expected: int):
+    def test_create_as_enabled(self, _name: str, from_agent: bool, function_type: str, expected_enabled: bool):
         payload: dict[str, Any] = {**BASE_FUNCTION, "type": function_type}
         if function_type == "internal_destination":
             # Internal destinations have to name the event they subscribe to.
@@ -590,7 +643,8 @@ class TestHogFunctionDrafts(DraftTestCase):
 
         response = self.client.post(self._url(), data=payload, headers=headers)
 
-        assert response.status_code == expected, response.json()
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        assert response.json()["enabled"] is expected_enabled
 
 
 class TestHogFunctionRevisions(DraftTestCase):
@@ -753,13 +807,33 @@ class TestHogFunctionRevisions(DraftTestCase):
     def test_restore_over_an_open_draft_needs_overwrite(self):
         function_id = self._create()
         self._live_edit(function_id, {"hog": EDITED_HOG})
-        self._stage(function_id, {"hog": "fetch(inputs.url, {'method': 'PATCH'});"})
+        with time_machine.travel(datetime(2026, 1, 1, 12, 0, tzinfo=UTC), tick=False) as traveller:
+            confirmed_stamp = self._stage(function_id, {"hog": "fetch(inputs.url, {'method': 'PATCH'});"})[
+                "draft_updated_at"
+            ]
+            traveller.shift(60)
+            current_stamp = self._stage(function_id, {"hog": "fetch(inputs.url, {'method': 'PUT'});"})[
+                "draft_updated_at"
+            ]
 
         conflict = self.client.post(self._url(function_id, "/revisions/1/restore"))
-        forced = self.client.post(self._url(function_id, "/revisions/1/restore"), {"overwrite": True})
+        stale = self.client.post(
+            self._url(function_id, "/revisions/1/restore"),
+            {"overwrite": True, "expected_draft_updated_at": confirmed_stamp},
+        )
+        draft_after_stale = HogFunction.objects.get(id=function_id).draft
+        forced = self.client.post(
+            self._url(function_id, "/revisions/1/restore"),
+            {"overwrite": True, "expected_draft_updated_at": current_stamp},
+        )
+        unfenced = self.client.post(self._url(function_id, "/revisions/1/restore"), {"overwrite": True})
 
         assert conflict.status_code == status.HTTP_409_CONFLICT, conflict.json()
+        assert stale.status_code == status.HTTP_409_CONFLICT, stale.json()
+        assert stale.json()["code"] == "draft_changed"
+        assert draft_after_stale is not None and "'PUT'" in draft_after_stale["hog"]
         assert forced.status_code == status.HTTP_200_OK, forced.json()
+        assert unfenced.status_code == status.HTTP_200_OK, unfenced.json()
         restored_draft = HogFunction.objects.get(id=function_id).draft
         assert restored_draft is not None
         assert restored_draft["hog"] == LIVE_HOG

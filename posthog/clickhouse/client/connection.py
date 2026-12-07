@@ -16,6 +16,7 @@ from django.conf import settings
 
 from clickhouse_driver import Client as SyncClient
 from clickhouse_driver.columns.datecolumn import DateColumn
+from clickhouse_driver.columns.tuplecolumn import TupleColumn
 from clickhouse_pool import ChPool
 from prometheus_client import Counter, Gauge
 
@@ -71,24 +72,36 @@ class _DateLookup(dict[int, date]):
 DateColumn.date_lut = _DateLookup(DateColumn.date_lut)
 
 
+_read_tuple_rows = TupleColumn.read_data
+
+
+def _read_tuple_data_with_nulls_map(self: TupleColumn, n_items: int, buf: Any) -> Any:
+    nulls_map = self._read_nulls_map(n_items, buf) if self.nullable else None
+    return self._read_data(n_items, buf, nulls_map=nulls_map)
+
+
+TupleColumn.read_items = _read_tuple_rows
+TupleColumn.read_data = _read_tuple_data_with_nulls_map
+
+
 class NodeRole(StrEnum):
     # Roles of nodes for a particular NodeType. These are meant to
     # match the CH macro hostClusterRole
     ALL = "all"
     DATA = "data"
-    INGESTION_EVENTS = "events"
-    # Same macro, named for what the role holds rather than what writes to it. The nodes carrying
-    # this role run the events ingestion layer and are also the events cluster's shards, so a
-    # caller reasoning about stored data (deletion, squash) reads better against EVENTS while the
-    # migrations that create ingestion tables keep INGESTION_EVENTS.
+    # The ingestion-events nodes. They consume clickhouse_events_json and write into the events
+    # cluster, so Kafka tables and MVs for that topic target this role.
+    INGESTION_EVENTS = "ingestion_events"
+    # The events cluster's storage shards (sharded_events_json). This is a separate set of nodes
+    # from INGESTION_EVENTS, so a migration for ingestion objects must not target EVENTS.
     EVENTS = "events"
-    INGESTION_SMALL = "small"
-    INGESTION_MEDIUM = "medium"
+    INGESTION_SMALL = "ingestion_small"
+    INGESTION_MEDIUM = "ingestion_medium"
     ENDPOINTS = "endpoints"
     LOGS = "logs"
 
     # Below nodes are part of separate clusters.
-    APM = "apm"
+    INGESTION_APM = "ingestion_apm"
     AI_EVENTS = "ai_events"
     AUX = "aux"
     BATCH_EXPORTS = "batch_exports"
@@ -167,6 +180,7 @@ class ClickHouseUser(StrEnum):
     BILLING = "billing"
     BUSINESS_KNOWLEDGE = "business_knowledge"
     REPLAY_VISION = "replay_vision"
+    WEB_ANALYTICS = "web_analytics"
     DELETION_EXECUTOR = "deletion_executor"
     # The alerts platform's parallel evaluation has one user per source. A source's checks then
     # never take from the concurrency budget of the user that its production alerting queries as.
@@ -185,8 +199,6 @@ class ClickHouseUser(StrEnum):
     # takes from another source's budget.
     ALERTS_PLATFORM = "alerts_platform"
 
-    # Backups - used by Dagster backup jobs
-    BACKUPS = "backups"
     # Part breaker - used by Dagster part breaking jobs
     PART_BREAKER = "part_breaker"
     # Dev Operations - do not normally use
@@ -536,6 +548,33 @@ def connection_creds(workload: Workload, ch_user: ClickHouseUser) -> ClickHouseC
     return _registered_users().get(ch_user)
 
 
+@cache
+def _cluster_creds(user: str, password: str, password_file: str) -> ClickHouseCredentials:
+    # make_ch_pool's cache keys on credential_provider, a bound method that compares by its
+    # object's identity, so equal settings must return the same object or every call builds a new pool.
+    return ClickHouseCredentials(user=user, password=password, password_file=password_file)
+
+
+def _pinned_cluster_creds(workload: Workload) -> ClickHouseCredentials | None:
+    if workload == Workload.LOGS:
+        return _cluster_creds(
+            settings.CLICKHOUSE_LOGS_CLUSTER_USER,
+            settings.CLICKHOUSE_LOGS_CLUSTER_PASSWORD,
+            settings.CLICKHOUSE_LOGS_CLUSTER_PASSWORD_FILE,
+        )
+    if workload == Workload.METRICS:
+        return _cluster_creds(
+            settings.CLICKHOUSE_METRICS_CLUSTER_USER,
+            settings.CLICKHOUSE_METRICS_CLUSTER_PASSWORD,
+            settings.CLICKHOUSE_METRICS_CLUSTER_PASSWORD_FILE,
+        )
+    return None
+
+
+def _client_creds(workload: Workload, ch_user: ClickHouseUser) -> ClickHouseCredentials | None:
+    return connection_creds(workload, ch_user) or _pinned_cluster_creds(workload)
+
+
 def _pinned_cluster_kwargs(workload: Workload) -> dict[str, Any] | None:
     if workload == Workload.LOGS:
         return {
@@ -652,7 +691,7 @@ def get_kwargs_for_client(
 def is_file_backed_user(creds: ClickHouseCredentials, user: str | None) -> bool:
     # True when the resolved connection authenticates as a user whose credential comes from a
     # rotating token file. The readonly path resolves to its own static credentials, so it keeps
-    # the static password. connection_creds returns None for the logs cluster's own user.
+    # the static password.
     return bool(creds.password_file) and user == creds.user
 
 
@@ -669,7 +708,7 @@ def get_http_kwargs(
     on every checkout, which means a read here would only duplicate it on the hot query path.
     """
     kwargs = get_kwargs_for_client(workload=workload, team_id=team_id, readonly=readonly, ch_user=ch_user)
-    creds = connection_creds(workload, ch_user)
+    creds = _client_creds(workload, ch_user)
     if creds is not None and is_file_backed_user(creds, kwargs.get("user")):
         kwargs["password"] = creds.read_password()
     return kwargs
@@ -707,11 +746,11 @@ def get_client_from_pool(
 
 def get_pool(
     workload: Workload = Workload.DEFAULT,
-    team_id=None,
-    readonly=False,
+    team_id: int | None = None,
+    readonly: bool = False,
     ch_user: ClickHouseUser = ClickHouseUser.DEFAULT,
     send_receive_timeout: int | None = None,
-):
+) -> ChPool:
     """
     Returns the right connection pool given a workload.
 
@@ -723,7 +762,7 @@ def get_pool(
     kwargs = get_kwargs_for_client(workload=workload, team_id=team_id, readonly=readonly, ch_user=ch_user)
     if send_receive_timeout is not None:
         kwargs["send_receive_timeout"] = send_receive_timeout
-    creds = connection_creds(workload, ch_user)
+    creds = _client_creds(workload, ch_user)
     # A file-backed user reads its credential fresh on every checkout, so the pool is keyed on
     # identity rather than the rotating credential and stamps the credential in RefreshingChPool.pull.
     if creds is not None and is_file_backed_user(creds, kwargs.get("user")):

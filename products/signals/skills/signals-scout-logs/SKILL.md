@@ -1,5 +1,6 @@
 ---
 name: signals-scout-logs
+disable-model-invocation: true
 scout-display-name: Logs
 description: >
   Signals scout for PostHog logs. Watches for emerging and rate-shifted message patterns, volume
@@ -14,6 +15,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: logs
 ---

@@ -5,7 +5,7 @@ from typing import Any, Optional, cast
 
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
-from django.db.models import Model
+from django.db.models import Model, QuerySet
 
 import posthoganalytics
 from loginas.utils import is_impersonated_session
@@ -36,10 +36,11 @@ from posthog.helpers.verified_domain_enforcement import VERIFIED_DOMAIN_REQUIRED
 from posthog.models import Organization, OrganizationDomain, OrganizationMembership, Project, Team, User
 from posthog.models.oauth import OAuthAccessToken
 from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.oauth_provenance import is_id_jag_origin_request
 from posthog.organization_caching import get_cached_organization_membership
 from posthog.project_creation_limits import PROJECT_CREATION_REQUIRES_ADMIN_MESSAGE, member_can_create_projects
 from posthog.scopes.catalog import MCP_BUILT_IN_AGENT_SCOPE, APIScopeObjectOrNotSupported, translate_renamed_scopes
-from posthog.scopes.checks import scopes_covered_by_legacy_fallback, scopes_not_covered
+from posthog.scopes.checks import scopes_covered_by_legacy_fallback, scopes_held_by_both, scopes_not_covered
 from posthog.scopes.exposure import INTERNAL_API_SCOPE_OBJECTS
 from posthog.session.reauth import sensitive_window_is_open, session_allows_sensitive_actions, step_up_required
 from posthog.utils import get_can_create_org
@@ -56,6 +57,7 @@ from products.access_control.backend.facade.user_access_control import (
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Parent, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.authorization.backend.presentation.resources import MEMBERSHIP_RESOURCES, resource_for_object
 
 CREATE_ACTIONS = ["create", "update"]
@@ -137,6 +139,18 @@ def request_subject(request: Request) -> Optional[Subject]:
     """
     user = getattr(request, "user", None)
     return Subject(user_id=user.pk) if isinstance(user, User) and user.pk is not None else None
+
+
+def filter_visible_project_objects[M: Model](
+    queryset: QuerySet[M], *, team_id: int, include_all_if_admin: bool, user_id: int | None = None
+) -> QuerySet[M]:
+    """Filter rows already scoped to the project for the given user, or the current request's user."""
+    return filter_queryset(
+        queryset,
+        resource=Resource(type=ResourceType(cast(str, model_to_resource(queryset.model))), project_id=team_id),
+        subject=Subject(user_id=user_id) if user_id is not None else None,
+        include_all_if_admin=include_all_if_admin,
+    )
 
 
 def _can_in_organization(request: Request, organization: Organization, action: Action) -> bool:
@@ -323,7 +337,7 @@ class VerifiedDomainEnforcementPermission(BasePermission):
         if is_impersonated_session(request):
             return True
 
-        if OrganizationDomain.objects.is_email_blocked_by_domain_enforcement(user.email, organization):
+        if OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization):
             raise PermissionDenied(detail=VERIFIED_DOMAIN_REQUIRED_ERROR, code="verified_domain_required")
 
         return True
@@ -423,22 +437,10 @@ def organization_deactivated_error(reason: Optional[str]) -> str:
 
 
 class ActiveOrganizationPermission(BasePermission):
-    """
-    Deny token-authenticated requests that target a deactivated organization.
+    """Deny requests that target an explicitly deactivated organization.
 
-    `ActiveOrganizationMiddleware` redirects the browser away from a deactivated organization, but
-    it skips every `/api` path, so API keys kept full read and write access. Appended to every
-    `TeamAndOrgViewSetMixin` view in `get_permissions`, so it holds regardless of a view's own
-    `authentication_classes`.
-
-    Session auth passes through. The middleware already covers the browser, and a member of a
-    deactivated organization still has to reach the app to see why and to pay an unpaid balance.
-
-    A null `is_active` counts as deactivated. The column is nullable because the field was added
-    with `null=True`, and treating an unknown state as deactivated fails closed.
-
-    Checked against the URL-resolved organization, never `user.current_organization`, because the
-    current organization is a UI preference the API doesn't validate.
+    Billing and organization discovery stay reachable so members can pay or switch organizations.
+    Check the URL-resolved organization because the current organization is only a UI preference.
     """
 
     # Billing stays reachable, so an integration can still read the state that explains the refusal.
@@ -482,9 +484,7 @@ class ActiveOrganizationPermission(BasePermission):
         return True
 
     def _applies(self, request: Request, view) -> bool:
-        if getattr(view, "scope_object", None) in self.EXEMPT_SCOPE_OBJECTS:
-            return False
-        return get_authenticator_scopes(getattr(request, "successful_authenticator", None)) is not None
+        return getattr(view, "scope_object", None) not in self.EXEMPT_SCOPE_OBJECTS
 
     def _admits(self, organization: Organization) -> bool:
         if organization.is_pending_deletion:
@@ -492,7 +492,7 @@ class ActiveOrganizationPermission(BasePermission):
                 detail=ORGANIZATION_PENDING_DELETION_ERROR,
                 code="organization_pending_deletion",
             )
-        if not organization.is_active:
+        if organization.is_active is False:
             raise PermissionDenied(
                 detail=organization_deactivated_error(organization.is_not_active_reason),
                 code="organization_deactivated",
@@ -622,8 +622,7 @@ class SharingTokenPermission(BasePermission):
     """
 
     def has_object_permission(self, request, view, object) -> bool:
-        # A sharing configuration grants access to specific model instances, so it never covers a
-        # contract-backed object.
+        # A view whose records are bare access references shares none of them through a link.
         if isinstance(object, ObjectAccessRef):
             return False
         if not isinstance(
@@ -632,7 +631,19 @@ class SharingTokenPermission(BasePermission):
             raise ValueError(
                 "SharingTokenPermission only works if SharingAccessTokenAuthentication or SharingPasswordProtectedAuthentication succeeded"
             )
-        return request.successful_authenticator.sharing_configuration.can_access_object(object)
+        sharing_configuration = request.successful_authenticator.sharing_configuration
+        if not isinstance(object, Model):
+            # A view that reads through a facade names its record by the reference access control checks.
+            object_access_ref = getattr(view, "object_access_ref", None)
+            if object_access_ref is None:
+                return False
+            try:
+                ref = object_access_ref(object)
+            except NotImplementedError:
+                # The routing mixin's default raises for a view that never named its records.
+                return False
+            return sharing_configuration.can_access_ref(ref)
+        return sharing_configuration.can_access_object(object)
 
     def has_permission(self, request, view) -> bool:
         assert hasattr(view, "sharing_enabled_actions"), (
@@ -773,7 +784,17 @@ def _stored_authenticator_scopes(authenticator) -> list[str] | None:
     if isinstance(authenticator, PersonalAPIKeyAuthentication):
         return list(authenticator.personal_api_key.scopes or [])
     if isinstance(authenticator, OAuthAccessTokenAuthentication):
-        return str(authenticator.access_token.scope or "").split()
+        token_scopes = str(authenticator.access_token.scope or "").split()
+        # A connection is never granted `*`, and `*` is not the union of explicit scopes, so the limit skips it.
+        if authenticator.scope_limit is None or "*" in token_scopes:
+            return token_scopes
+        token_scopes = translate_renamed_scopes(token_scopes)
+        # Internal scopes are server-minted markers that some checks read to restrict a token, such as a
+        # scout's. A connection is never granted one, so the limit keeps them rather than hide the marker.
+        markers = {scope for scope in token_scopes if scope.partition(":")[0] in INTERNAL_API_SCOPE_OBJECTS}
+        return sorted(
+            markers | set(scopes_held_by_both(token_scopes, translate_renamed_scopes(authenticator.scope_limit)))
+        )
     if isinstance(authenticator, IDJagAccessTokenAuthentication | WorkloadAccessTokenAuthentication):
         return list(authenticator.scopes or [])
     if isinstance(authenticator, ProjectSecretAPIKeyAuthentication):
@@ -934,12 +955,14 @@ def credential_admits_team(request: Request | None, team_id: int, organization_i
     return not scoped_teams or team_id in scoped_teams
 
 
-def organization_refuses_personal_api_key(request: Request, organization: Organization) -> bool:
+def organization_refuses_human_member_api_key(request: Request, organization: Organization) -> bool:
     """Whether `organization` bars the request's personal API key: it turned off personal API keys for
-    members and the user is not an admin. Credentials other than personal API keys are never barred."""
+    human members and the user is not an admin. Service accounts and other credential types are exempt."""
     if not isinstance(
         get_authenticator_user_credential(getattr(request, "successful_authenticator", None)), PersonalAPIKey
     ):
+        return False
+    if cast(User, request.user).is_service_account:
         return False
     if not organization.is_feature_available(AvailableFeature.ORGANIZATION_SECURITY_SETTINGS):
         return False
@@ -949,6 +972,30 @@ def organization_refuses_personal_api_key(request: Request, organization: Organi
     return (
         not organization.members_can_use_personal_api_keys
         and membership.effective_level < OrganizationMembership.Level.ADMIN
+    )
+
+
+def get_personal_api_key_blocked_organization_ids(request: Request) -> frozenset[uuid.UUID]:
+    if not isinstance(
+        get_authenticator_user_credential(getattr(request, "successful_authenticator", None)), PersonalAPIKey
+    ):
+        return frozenset()
+    user = request.user
+    if not isinstance(user, User):
+        return frozenset()
+    memberships = (
+        OrganizationMembership.objects.with_effective_level()
+        .filter(
+            user=user,
+            organization__members_can_use_personal_api_keys=False,
+            resolved_level__lt=OrganizationMembership.Level.ADMIN,
+        )
+        .select_related("organization")
+    )
+    return frozenset(
+        membership.organization_id
+        for membership in memberships
+        if membership.organization.is_feature_available(AvailableFeature.ORGANIZATION_SECURITY_SETTINGS)
     )
 
 
@@ -1024,6 +1071,12 @@ def scopes_missing_after_legacy_fallback(
     return missing_scopes
 
 
+ID_JAG_CANNOT_WRITE_TASKS = (
+    "ID-JAG tokens can't start or change tasks, because a task run gets wider access than the token and outlives it. "
+    "Sign in to PostHog with OAuth to work with tasks."
+)
+
+
 class APIScopePermission(ScopeBasePermission):
     """
     The request is via an API key or OAuth token and the user has the appropriate scopes.
@@ -1093,6 +1146,17 @@ class APIScopePermission(ScopeBasePermission):
         if isinstance(authenticator, OAuthAccessTokenAuthentication) and not self._sandbox_tool_policy_allows(
             request, view, authenticator.access_token, required_scopes
         ):
+            return False
+
+        # A task run gets its own credential, with wider scopes and a longer life than the token that started it.
+        # An ID-JAG token lives only as long as the identity provider allows, so it must not start or drive a run,
+        # directly or through a PostHog connection.
+        if (
+            "task:write" in required_scopes
+            and not getattr(view, "id_jag_may_write_tasks", False)
+            and is_id_jag_origin_request(request)
+        ):
+            self.message = ID_JAG_CANNOT_WRITE_TASKS
             return False
 
         # `*` is the "Full access to all scopes" consent option; INTERNAL viewsets
@@ -1220,7 +1284,7 @@ class APIScopePermission(ScopeBasePermission):
                 # Indicates this is not an organization scoped view
                 pass
 
-    def _check_organization_personal_api_key_restrictions(self, request, view) -> None:
+    def _check_organization_personal_api_key_restrictions(self, request: Request, view: APIView) -> None:
         """
         Check if the organization being accessed allows personal API keys.
         Admins can always use personal API keys regardless of the organization setting.
@@ -1236,7 +1300,7 @@ class APIScopePermission(ScopeBasePermission):
             # Indicates this is not an organization scoped view
             return
 
-        if organization_refuses_personal_api_key(request, org):
+        if organization_refuses_human_member_api_key(request, org):
             raise PermissionDenied(
                 f"Organization '{org.name}' does not allow using personal API keys. "
                 f"Contact an admin to enable personal API keys for this organization."

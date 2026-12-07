@@ -267,6 +267,22 @@ class TestResolveArchiveRange:
         assert start == date(2026, 5, 20)
         assert end == self.TODAY
 
+    @pytest.mark.parametrize(
+        "configured_start,watermark,expected_start",
+        [
+            (date(2010, 1, 1), None, date(2016, 1, 1)),
+            (None, datetime(2015, 12, 30, tzinfo=UTC), date(2016, 1, 1)),
+            (date(2020, 1, 1), None, date(2020, 1, 1)),
+            (date(2010, 1, 1), datetime(2026, 5, 20, tzinfo=UTC), date(2026, 5, 20)),
+        ],
+    )
+    def test_start_never_goes_below_the_endpoint_floor(
+        self, configured_start: date | None, watermark: Any, expected_start: date
+    ) -> None:
+        start, _ = resolve_archive_range(configured_start, watermark, self.TODAY, min_start=date(2016, 1, 1))
+
+        assert start == expected_start
+
 
 class TestArchiveWindowing:
     @time_machine.travel("2026-03-01", tick=False)
@@ -337,6 +353,46 @@ class TestRollingEndpoints:
         assert result.params("start_date") == [None, None]
         assert result.saved_states == [OpenMeteoResumeConfig(location_index=1), OpenMeteoResumeConfig(location_index=2)]
         assert result.final_state is None
+
+
+class TestForecastArchivesAndRollingProducts:
+    # Each product lives on its own host, so a request sent to the wrong one gets a 404 that
+    # disables the schema. The forecast archives also answer a start date before 2016 with a 400.
+    @time_machine.travel("2016-01-20", tick=False)
+    @pytest.mark.parametrize(
+        "endpoint,api_key,origin,path,start_date",
+        [
+            (
+                "historical_forecast_hourly",
+                None,
+                "https://historical-forecast-api.open-meteo.com",
+                "/v1/forecast",
+                "2016-01-01",
+            ),
+            (
+                "historical_forecast_hourly",
+                "secret",
+                "https://customer-historical-forecast-api.open-meteo.com",
+                "/v1/forecast",
+                "2016-01-01",
+            ),
+            ("previous_runs_hourly", None, "https://previous-runs-api.open-meteo.com", "/v1/forecast", "2016-01-01"),
+            ("ensemble_hourly", None, "https://ensemble-api.open-meteo.com", "/v1/ensemble", None),
+            ("ensemble_hourly", "secret", "https://customer-ensemble-api.open-meteo.com", "/v1/ensemble", None),
+            ("marine_hourly", None, "https://marine-api.open-meteo.com", "/v1/marine", None),
+        ],
+    )
+    def test_requests_go_to_the_product_host_within_its_date_range(
+        self, endpoint: str, api_key: str | None, origin: str, path: str, start_date: str | None
+    ) -> None:
+        result = SourceDriver(
+            OpenMeteoSource(),
+            OpenMeteoSourceConfig(locations="51.5074,-0.1278,London", start_date="2010-01-01", api_key=api_key),
+        ).run(endpoint, [ScriptedResponse(json=_hourly_body(["2016-01-01T00:00"], temperature_2m=[1.0]))])
+
+        assert result.raised is None
+        assert [(request.origin, request.path) for request in result.requests] == [(origin, path)]
+        assert result.params("start_date") == [start_date]
 
 
 class TestOpenMeteoSourceResponse:

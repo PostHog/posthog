@@ -1,4 +1,4 @@
-import { FEATURE_FLAGS, type FeatureFlagKey } from 'lib/constants'
+import { type FeatureFlagKey } from 'lib/constants'
 import { objectClean } from 'lib/utils/objects'
 import { MathAvailability } from 'scenes/insights/filters/ActionFilter/ActionFilterRow/types'
 import { cleanSeriesNodes } from 'scenes/insights/filters/ActionFilter/cleanSeriesNodes'
@@ -72,13 +72,7 @@ export function getSourceMapId(
     return savedKey || table.schema?.id || table.source?.id || table.id
 }
 
-export const NATIVE_SOURCE_FEATURE_FLAGS: Partial<Record<NativeMarketingSource, FeatureFlagKey>> = {
-    AmazonAds: FEATURE_FLAGS.MARKETING_ANALYTICS_AMAZON_ADS,
-    RoktAds: FEATURE_FLAGS.MARKETING_ANALYTICS_ROKT_ADS,
-    TwitterAds: FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS,
-    AppleSearchAds: FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS,
-    OpenAIAds: FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS,
-}
+export const NATIVE_SOURCE_FEATURE_FLAGS: Partial<Record<NativeMarketingSource, FeatureFlagKey>> = {}
 
 /**
  * Filter native marketing sources based on feature flags
@@ -246,6 +240,7 @@ export function findSchemaByFieldName<T extends { name: string }>(
     const fallbacks = LEGACY_TABLE_NAME_FALLBACKS[sourceType as NativeMarketingSource]?.[fieldName]
     if (fallbacks) {
         for (const fallbackName of fallbacks) {
+            // oxlint-disable-next-line react-doctor/js-index-maps
             const fallbackSchema = schemas?.find((s) => s.name === fallbackName)
             if (fallbackSchema) {
                 return fallbackSchema

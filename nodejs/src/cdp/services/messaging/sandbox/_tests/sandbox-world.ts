@@ -13,9 +13,11 @@ import { UUIDT } from '~/common/utils/utils'
 import { createOrganizationMembership, createTestTeamFixture, createUser } from '~/tests/helpers/sql'
 import { RedisPool, Team } from '~/types'
 
+import { SesBucket } from '../../../job-queue/job-queue-rate-limited-postgres-v2'
 import { RecipientsManagerService } from '../../../managers/recipients-manager.service'
 import { RateLimiterService } from '../../../rate-limiter/rate-limiter.service'
 import { EmailSuppressionService, emailSuppressionConfigFromEnv } from '../../email-suppression.service'
+import { SesTransport } from '../../ses-transport'
 import { readSandboxAuthorization } from '../sandbox-authorization'
 import { SandboxCaps, claimSandboxCaps } from '../sandbox-caps'
 import {
@@ -25,8 +27,7 @@ import {
     sandboxTeamWorkflowsConfig,
 } from '../sandbox-email.service'
 import { checkSandboxRecipient, sandboxRecipientReads } from '../sandbox-recipient-checks'
-import { SandboxSesBucket } from '../sandbox-ses-bucket'
-import { SandboxSesClient, createSandboxSesV2Client } from '../sandbox-ses-client'
+import { SandboxSesClient } from '../sandbox-ses-client'
 import { FakeSesEndpoint } from './fake-ses-endpoint'
 
 const TEST_TABLE_MARK = 'created by the sandbox sender tests'
@@ -114,8 +115,8 @@ export type SandboxWorld = {
     lockTable: (table: string) => Promise<() => Promise<void>>
     unreachableLimiter: () => RateLimiterService
     limiter: (name: string) => RateLimiterService
-    sesBucket: (capacity: number) => SandboxSesBucket
-    takeSlotsLeft: (bucket: SandboxSesBucket) => Promise<number>
+    sesBucket: (capacity: number) => SesBucket
+    takeSlotsLeft: (bucket: SesBucket) => Promise<number>
     allowanceLeft: (caps: SandboxCaps, storedAddress: string) => Promise<boolean>
     service: (options?: { caps?: SandboxCaps; enabled?: boolean; faults?: SandboxFaults }) => SandboxEmailService
 }
@@ -170,7 +171,7 @@ export function useSandboxWorld(): SandboxWorld {
     beforeEach(async () => {
         world.ses = new FakeSesEndpoint()
         const endpoint = await world.ses.start()
-        world.sesClient = new SandboxSesClient(createSandboxSesV2Client({ region: 'us-east-1', endpoint }), {
+        world.sesClient = new SandboxSesClient(new SesTransport({ region: 'us-east-1', endpoint }), {
             configurationSet: 'sandbox-config-set',
             tenantName: 'sandbox-tenant',
         })

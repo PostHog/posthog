@@ -20,7 +20,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError, ProgrammingErr
 from dlt.common.normalizers.naming.snake_case import NamingConvention
 from structlog.types import FilteringBoundLogger
 from urllib3 import PoolManager
-from urllib3.response import HTTPResponse
+from urllib3.response import BaseHTTPResponse
 
 from posthog.exceptions_capture import capture_exception
 
@@ -97,6 +97,16 @@ class ClickHouseConnectionError(Exception):
     pass
 
 
+class ClickHouseInvalidArrowStreamError(Exception):
+    pass
+
+
+INVALID_ARROW_STREAM_RESPONSE = (
+    "The host sent ArrowStream data that failed validation, so the sync stopped. "
+    "Check that the host is a ClickHouse server and that no proxy in front of it changes its responses."
+)
+
+
 # clickhouse-connect probes the server with `SELECT version(), timezone()` while
 # constructing the client and unpacks the reply into exactly two tab-separated
 # values (BaseClient._init_common_settings). A host that answers 2xx with a body
@@ -152,9 +162,10 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     "Connection aborted",
     # The egress proxy answered our CONNECT with a transient gateway status
     # (`http.client` raises `OSError("Tunnel connection failed: <code> ...")`).
-    # 502/503/504 are the proxy or its upstream being briefly unreachable or
+    # 500/502/503/504 are the proxy or its upstream being briefly unreachable or
     # overloaded, so a fresh attempt recovers. We match only these gateway
     # codes, not deterministic proxy responses like 407 (auth required).
+    "Tunnel connection failed: 500",
     "Tunnel connection failed: 502",
     "Tunnel connection failed: 503",
     "Tunnel connection failed: 504",
@@ -168,19 +179,12 @@ _TRANSIENT_CONNECT_DROP_SUBSTRINGS = (
     # HTTP statuses keep their existing handling (404 is non-retryable in the
     # source, 5xx stay retryable via Temporal).
     "received HTTP status 429",
-    # urllib3 couldn't open the TCP connection to our own egress proxy at all — it never got far
-    # enough to attempt a CONNECT tunnel — and wraps the raw socket timeout as
-    # `ProxyError('Cannot connect to proxy.', TimeoutError('timed out'))`. This is our proxy
-    # being briefly unreachable, not a customer config problem, so a fresh attempt recovers.
-    # Matching the full inner exception keeps this distinct from `Tunnel connection failed:
-    # 407` above, which wraps the same "Cannot connect to proxy." prefix around a deterministic
-    # proxy-auth response and must stay non-retryable.
-    "Cannot connect to proxy.', TimeoutError('timed out')",
-    # The egress proxy accepted the TCP connection but hung up before answering the CONNECT
-    # request ("ProxyError('Cannot connect to proxy.', RemoteDisconnected('Remote end closed
-    # connection without response'))"). Same proxy-side blip as the TimeoutError case above, just
-    # a different socket-layer shape, so it gets the same in-process re-dial.
-    "Cannot connect to proxy.', RemoteDisconnected",
+    # Our egress proxy timing out or hanging up on the CONNECT. Matching the inner exception keeps
+    # these apart from a non-retryable 407 proxy-auth response, which shares the prefix.
+    "Unable to connect to proxy', NewConnectionError",
+    "Unable to connect to proxy', NameResolutionError",
+    "Unable to connect to proxy', ConnectTimeoutError",
+    "Unable to connect to proxy', EgressProxyTunnelDropped",
 )
 
 
@@ -265,11 +269,10 @@ class _NoRedirectPoolManager(PoolManager):
     over a pool-level default.
     """
 
-    # The urllib3 1.26 stub types `urlopen` with the generic `RequestMethods` parameters and
-    # omits `redirect`, even though it is the real third parameter of `PoolManager.urlopen`.
-    # Declaring the stub's parameters instead would forward `encode_multipart` down to
-    # `HTTPConnectionPool.urlopen`, which rejects it, so match the runtime signature.
-    def urlopen(self, method: str, url: str, redirect: bool = True, **kw: Any) -> HTTPResponse:  # type: ignore[override]
+    # mypy checks this override against `RequestMethods.urlopen`, whose generic parameters omit
+    # `redirect`. Declaring those parameters instead would forward `encode_multipart` down to
+    # `HTTPConnectionPool.urlopen`, which rejects it, so match `PoolManager.urlopen`.
+    def urlopen(self, method: str, url: str, redirect: bool = True, **kw: Any) -> BaseHTTPResponse:  # type: ignore[override]
         return super().urlopen(method, url, redirect=False, **kw)
 
 
@@ -1582,6 +1585,48 @@ def _is_arrow_format_rejected(message: str) -> bool:
 _EMPTY_ARROW_RESPONSE_MESSAGE = "Tried reading schema message, was null or length 0"
 
 
+def _bytes_view_type(data_type: pa.DataType) -> pa.DataType:
+    # ClickHouse strings, also nested ones, can hold bytes that are not UTF-8. A binary view keeps the offset bounds
+    # checks of full validation and drops only the UTF-8 check, so this check rejects only a malformed layout.
+    if pa.types.is_string(data_type):
+        return pa.binary()
+    if pa.types.is_large_string(data_type):
+        return pa.large_binary()
+    if pa.types.is_string_view(data_type):
+        return pa.binary_view()
+    if pa.types.is_list(data_type):
+        return pa.list_(data_type.value_field.with_type(_bytes_view_type(data_type.value_type)))
+    if pa.types.is_large_list(data_type):
+        return pa.large_list(data_type.value_field.with_type(_bytes_view_type(data_type.value_type)))
+    if pa.types.is_fixed_size_list(data_type):
+        return pa.list_(data_type.value_field.with_type(_bytes_view_type(data_type.value_type)), data_type.list_size)
+    if pa.types.is_map(data_type):
+        return pa.map_(  # type: ignore[call-overload]  # The stubs omit Field inputs, which preserve nullability.
+            data_type.key_field.with_type(_bytes_view_type(data_type.key_type)),
+            data_type.item_field.with_type(_bytes_view_type(data_type.item_type)),
+            data_type.keys_sorted,
+        )
+    if pa.types.is_struct(data_type):
+        return pa.struct([field.with_type(_bytes_view_type(field.type)) for field in data_type])
+    if pa.types.is_dictionary(data_type):
+        return pa.dictionary(  # type: ignore[call-overload]  # The stubs exclude nested dictionary value types.
+            data_type.index_type, _bytes_view_type(data_type.value_type), data_type.ordered
+        )
+    return data_type
+
+
+def _validate_arrow_batch(batch: pa.RecordBatch) -> None:
+    # pyarrow's IPC reader does not check that offsets stay inside their data buffers, and later steps, such as
+    # the hex encoding of binary id columns, read values through those offsets.
+    try:
+        batch.validate()
+        for column in batch.columns:
+            bytes_type = _bytes_view_type(column.type)
+            (column if bytes_type == column.type else column.view(bytes_type)).validate(full=True)
+    except pa.ArrowException as e:
+        raise ClickHouseInvalidArrowStreamError(INVALID_ARROW_STREAM_RESPONSE) from e
+
+
 # Per-query caps some hosts enforce and a user can't raise. Tinybird caps each result at 500 MiB and
 # each query's memory, and fails the query before it sends any row.
 _QUERY_LIMIT_EXCEEDED_SUBSTRINGS: tuple[str, ...] = ("TOO_MANY_ROWS_OR_BYTES", "MEMORY_LIMIT_EXCEEDED")
@@ -1620,6 +1665,27 @@ def _ticks_to_timestamp(ticks: Sequence[Any], precision: int, timestamp_type: pa
     if scale != 1:
         ticks = [None if tick is None else tick * scale for tick in ticks]
     return pa.array(ticks, type=pa.int64()).cast(timestamp_type)
+
+
+# Delta Lake has no unsigned integers, so delta-rs stores uintN as the signed intN of the same
+# width. The first batch then fixes a column that a later batch with a value above the signed
+# maximum can't be cast into. Widening to the next signed type keeps every value. UInt64 has no
+# wider signed integer and stays as it is.
+_UNSIGNED_TO_SIGNED_WIDER: dict[pa.DataType, pa.DataType] = {
+    pa.uint8(): pa.int16(),
+    pa.uint16(): pa.int32(),
+    pa.uint32(): pa.int64(),
+}
+
+
+def _widen_unsigned_integers(batch: pa.RecordBatch) -> pa.RecordBatch:
+    source = batch.schema
+    target = source
+    for index, field in enumerate(source):
+        wider = _UNSIGNED_TO_SIGNED_WIDER.get(field.type)
+        if wider is not None:
+            target = target.set(index, field.with_type(wider))
+    return batch if target is source else batch.cast(target)
 
 
 def _native_column_to_arrow(
@@ -1688,7 +1754,9 @@ def _stream_record_batches(
         return
 
     with arrow_stream as batches:
-        yield from batches
+        for batch in batches:
+            _validate_arrow_batch(batch)
+            yield batch
 
 
 def clickhouse_source(
@@ -1954,6 +2022,8 @@ def clickhouse_source(
                     for chunk in stream:
                         if chunk.num_rows == 0:
                             continue
+                        # Widen before buffering, so the byte target counts the widened size.
+                        chunk = _widen_unsigned_integers(chunk)
                         pending.append(chunk)
                         pending_rows += chunk.num_rows
                         pending_bytes += chunk.nbytes

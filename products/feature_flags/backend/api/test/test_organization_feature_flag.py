@@ -19,6 +19,7 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.constants import AvailableFeature
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.organization import Organization
 from posthog.models.personal_api_key import PersonalAPIKey
@@ -32,8 +33,11 @@ from products.dashboards.backend.models.dashboard import Dashboard
 from products.early_access_features.backend.models import EarlyAccessFeature
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.api.organization_feature_flag import (
+    DELETE_PERMISSION_ERROR,
+    DELETE_UNEXPECTED_ERROR,
     EXISTING_TARGET_SCHEDULE_DEPENDENCY_WARNING,
     MAX_COPY_FLAGS_TARGET_PROJECTS,
+    MAX_DELETE_FLAG_PROJECTS,
     TARGET_COPY_PERMISSION_ERROR,
     OrganizationFeatureFlagView,
 )
@@ -43,9 +47,11 @@ from products.feature_flags.backend.encrypted_flag_payloads import (
     get_decrypted_flag_payload,
 )
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
+from products.feature_flags.backend.flag_deletion import delete_flag
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
+from products.product_tours.backend.models import ProductTour
 from products.surveys.backend.models import Survey
 
 
@@ -1769,6 +1775,33 @@ class TestOrganizationFeatureFlagCopy(APIBaseTest, QueryMatchingTest):
             self.assertIn("flag_dependency_warnings", success)
             self.assertIn(expected_warning_substring, success["flag_dependency_warnings"][0])
 
+    def test_copy_feature_flag_fails_when_remapped_dependency_runtime_mismatches(self):
+        source_parent = FeatureFlag.objects.create(
+            team=self.team_1, created_by=self.user, key="parent-flag", active=True, evaluation_runtime="all"
+        )
+        FeatureFlag.objects.create(
+            team=self.team_2, created_by=self.user, key="parent-flag", active=True, evaluation_runtime="client"
+        )
+        dependent_flag = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="dependent-flag",
+            active=True,
+            evaluation_runtime="server",
+            filters={
+                "groups": [{"rollout_percentage": 100, "properties": [self._flag_dependency_property(source_parent)]}]
+            },
+        )
+
+        response = self._post_copy_flag(dependent_flag, [self.team_2.id])
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["success"] == []
+        [failure] = response.json()["failed"]
+        assert failure["project_id"] == self.team_2.id
+        assert "dependency_runtime_mismatch" in failure["error_message"]
+        assert not FeatureFlag.objects.filter(team=self.team_2, key="dependent-flag").exists()
+
     def test_copy_feature_flag_drops_disabled_source_dependency_even_when_target_same_key_flag_is_active(self):
         source_parent = FeatureFlag.objects.create(
             team=self.team_1,
@@ -2276,6 +2309,71 @@ class TestOrganizationFeatureFlagCopy(APIBaseTest, QueryMatchingTest):
         copied_a = FeatureFlag.objects.get(team=self.team_2, key="flag-a")
         copied_dependency_keys = [prop["key"] for prop in copied_a.filters["groups"][0]["properties"]]
         self.assertEqual(copied_dependency_keys, [str(target_b.id), str(copied_c.id)])
+
+    def test_dependency_requirements_refuse_a_dependency_the_copy_would_create_with_an_unusable_runtime(self):
+        source_dependency = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="client-only-dependency",
+            active=True,
+            evaluation_runtime="client",
+            filters={"groups": [{"rollout_percentage": 100}]},
+        )
+        source_flag = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="server-dependent",
+            active=True,
+            evaluation_runtime="server",
+            filters={
+                "groups": [
+                    {"rollout_percentage": 100, "properties": [self._flag_dependency_property(source_dependency)]}
+                ]
+            },
+        )
+
+        response = self._post_dependency_requirements(source_flag)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.json()["can_copy_dependencies"])
+
+    def test_dependency_requirements_refuse_a_reused_target_whose_runtime_the_copy_cannot_use(self):
+        source_dependency = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="runtime-dependency",
+            active=True,
+            evaluation_runtime="all",
+            filters={"groups": [{"rollout_percentage": 100}]},
+        )
+        source_flag = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="runtime-dependent",
+            active=True,
+            evaluation_runtime="server",
+            filters={
+                "groups": [
+                    {"rollout_percentage": 100, "properties": [self._flag_dependency_property(source_dependency)]}
+                ]
+            },
+        )
+        FeatureFlag.objects.create(
+            team=self.team_2,
+            created_by=self.user,
+            key="runtime-dependency",
+            active=True,
+            evaluation_runtime="client",
+            filters={"groups": [{"rollout_percentage": 100}]},
+        )
+
+        response = self._post_dependency_requirements(source_flag)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        requirements = response.json()
+        self.assertFalse(requirements["can_copy_dependencies"])
+        self.assertEqual(requirements["reused_dependency_keys"], [])
+        self.assertIn("evaluates client-side only", requirements["warnings"][0])
 
     def test_copy_feature_flag_with_dependencies_ignores_restricted_transitive_dependency_under_reused_target(self):
         from products.access_control.backend.models.access_control import AccessControl
@@ -3115,6 +3213,179 @@ class TestOrganizationFeatureFlagCopy(APIBaseTest, QueryMatchingTest):
         )
         existing_flag.refresh_from_db()
         self.assertEqual(existing_flag.filters, {"groups": [{"rollout_percentage": 10}]})
+
+
+class TestOrganizationFeatureFlagDeleteInProjects(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        self.team_2 = Team.objects.create(organization=self.organization)
+        self.team_3 = Team.objects.create(organization=self.organization)
+        self.flag_1, self.flag_2, self.flag_3 = (
+            FeatureFlag.objects.create(
+                team=team,
+                created_by=self.user,
+                key="shared-key",
+                filters={"groups": [{"rollout_percentage": 100}]},
+            )
+            for team in (self.team, self.team_2, self.team_3)
+        )
+
+    def _delete(self, project_ids: list[int], **headers: Any) -> Any:
+        return self.client.post(
+            f"/api/organizations/{self.organization.id}/feature_flags/delete_in_projects",
+            {"feature_flag_key": "shared-key", "project_ids": project_ids},
+            format="json",
+            **headers,
+        )
+
+    def _is_deleted(self, flag: FeatureFlag) -> bool:
+        return FeatureFlag.objects_including_soft_deleted.get(pk=flag.pk).deleted
+
+    def test_deletes_only_in_the_chosen_projects(self):
+        self.flag_2.filters = {
+            "version": 2,
+            "return_type": "boolean",
+            "rules": [],
+        }
+        self.flag_2.version = 4
+        self.flag_2.save()
+        team_without_flag = Team.objects.create(organization=self.organization)
+
+        response = self._delete([self.team.id, self.team_2.id, team_without_flag.id, self.team.id])
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json() == {
+            "deleted": [
+                {"project_id": self.team.id, "flag_id": self.flag_1.id},
+                {"project_id": self.team_2.id, "flag_id": self.flag_2.id},
+            ],
+            "failed": [{"project_id": team_without_flag.id, "error_message": "Feature flag not found."}],
+        }
+        assert [self._is_deleted(flag) for flag in (self.flag_1, self.flag_2, self.flag_3)] == [True, True, False]
+
+    @parameterized.expand(
+        [
+            ("early_access", "in use with early access features"),
+            ("survey", "belongs to a survey"),
+            ("survey_and_experiment", "belongs to a survey"),
+            ("archived_product_tour", "belongs to a product tour"),
+        ]
+    )
+    def test_blocked_project_does_not_stop_the_others(self, blocker, expected_error):
+        if blocker == "early_access":
+            EarlyAccessFeature.objects.create(team=self.team_2, name="Feature", stage="beta", feature_flag=self.flag_2)
+        elif blocker == "archived_product_tour":
+            ProductTour.objects.create(
+                team=self.team_2, name="Tour", internal_targeting_flag=self.flag_2, archived=True
+            )
+        else:
+            if blocker == "survey_and_experiment":
+                create_experiment(team_id=self.team_2.id, feature_flag_id=self.flag_2.id, created_by_id=self.user.id)
+            Survey.objects.create(team=self.team_2, name="Survey", type="popover", internal_targeting_flag=self.flag_2)
+
+        response = self._delete([self.team_2.id, self.team_3.id])
+
+        assert response.json()["deleted"] == [{"project_id": self.team_3.id, "flag_id": self.flag_3.id}]
+        (failure,) = response.json()["failed"]
+        assert failure["project_id"] == self.team_2.id
+        assert expected_error in failure["error_message"]
+        assert not self._is_deleted(self.flag_2)
+
+    def test_refuses_too_many_projects(self):
+        response = self._delete([*range(10_000, 10_000 + MAX_DELETE_FLAG_PROJECTS), self.team.id])
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "project_ids"
+        assert response.json()["code"] == "max_length"
+        assert not self._is_deleted(self.flag_1)
+
+    @parameterized.expand([("before_the_write", False), ("after_the_write", True)])
+    def test_unexpected_error_still_reports_the_other_projects(self, _name, error_after_write):
+        def fail_in_team_2(flag, *, team, user, request):
+            if team == self.team_2:
+                if error_after_write:
+                    delete_flag(flag, team=team, user=user, request=request)
+                raise RuntimeError("internal detail")
+            return delete_flag(flag, team=team, user=user, request=request)
+
+        with patch(
+            "products.feature_flags.backend.api.organization_feature_flag.delete_flag", side_effect=fail_in_team_2
+        ):
+            response = self._delete([self.team_2.id, self.team.id])
+
+        team_2_deleted = [{"project_id": self.team_2.id, "flag_id": self.flag_2.id}]
+        team_2_failed = [{"project_id": self.team_2.id, "error_message": DELETE_UNEXPECTED_ERROR}]
+        assert response.json() == {
+            "deleted": [
+                *(team_2_deleted if error_after_write else []),
+                {"project_id": self.team.id, "flag_id": self.flag_1.id},
+            ],
+            "failed": [] if error_after_write else team_2_failed,
+        }
+
+    @parameterized.expand(
+        [
+            ("private_project", "project", "none", "Project not found."),
+            ("flags_viewer", "feature_flag", "viewer", DELETE_PERMISSION_ERROR),
+            ("flag_denied", "feature_flag_object", "none", "Feature flag not found."),
+        ]
+    )
+    def test_requires_edit_access_in_each_project(self, _name, resource, access_level, expected_error):
+        from products.access_control.backend.models.access_control import AccessControl
+
+        self.organization.available_product_features = [
+            {"name": AvailableFeature.ACCESS_CONTROL, "key": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        resource_ids = {"project": str(self.team_2.id), "feature_flag_object": str(self.flag_2.id)}
+        AccessControl.objects.create(
+            team=self.team_2,
+            resource="project" if resource == "project" else "feature_flag",
+            resource_id=resource_ids.get(resource),
+            access_level=access_level,
+        )
+        self.client.force_login(self._create_user("member@posthog.com"))
+
+        response = self._delete([self.team_2.id, self.team_3.id])
+
+        assert response.json() == {
+            "deleted": [{"project_id": self.team_3.id, "flag_id": self.flag_3.id}],
+            "failed": [{"project_id": self.team_2.id, "error_message": expected_error}],
+        }
+        assert not self._is_deleted(self.flag_2)
+
+    def test_refuses_a_project_of_another_organization(self):
+        other_organization = Organization.objects.create(name="Other organization")
+        other_team = Team.objects.create(organization=other_organization)
+        self.user.join(organization=other_organization)
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save()
+        other_flag = FeatureFlag.objects.create(team=other_team, created_by=self.user, key="shared-key")
+
+        response = self._delete([other_team.id])
+
+        assert response.json() == {
+            "deleted": [],
+            "failed": [{"project_id": other_team.id, "error_message": "Project not found."}],
+        }
+        assert not self._is_deleted(other_flag)
+
+    @parameterized.expand(
+        [
+            ("write_scope", ["feature_flag:write"], status.HTTP_200_OK),
+            ("read_scope", ["feature_flag:read"], status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_personal_api_key_needs_the_write_scope(self, _name, scopes, expected_status):
+        self.client.logout()
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="test", user=self.user, secure_value=hash_key_value(value), scopes=scopes)
+
+        response = self._delete([self.team.id], headers={"authorization": f"Bearer {value}"})
+
+        assert response.status_code == expected_status
+        assert self._is_deleted(self.flag_1) == (expected_status == status.HTTP_200_OK)
 
 
 class TestOrganizationFeatureFlagCopyPersonalAPIKey(APIBaseTest):

@@ -32,17 +32,18 @@ class AttioResumeConfig:
     # endpoints. The Redis key is per job, so one job never reads another endpoint's position.
     offset: int | None = None
     cursor: str | None = None
-    # Fan-out tables only: the key of a child read (`<target>/<parent id>[/<attribute id>]`). With
-    # `offset` set, the child is read up to that offset. Without it, the child is read completely.
+    # Fan-out tables only: the key of a child read (`<target>/<parent id>[/<attribute, record or entry id>]`).
+    # With `offset` or `cursor` set, the child continues at that page. Without both, the child is read completely.
     fanout_key: str | None = None
 
 
 @frozen
 class _FanoutChild:
-    # `<target>/<parent id>[/<attribute id>]`. Children are read in ascending key order.
+    # `<target>/<parent id>[/<attribute, record or entry id>]`. Children are read in ascending key order.
     key: str
     target: FanoutTarget
     path: str
+    params: tuple[tuple[str, str], ...] = ()
 
 
 # An object, list or attribute can be deleted between the parent listing and the child request.
@@ -131,12 +132,19 @@ def _flatten_item(item: dict[str, Any]) -> dict[str, Any]:
     return lift_nested(item, "id", on_clash="nested")
 
 
+_PARENT_ID_FIELDS: dict[FanoutTarget, str] = {"lists": "list_id", "objects": "object_id", "meetings": "meeting_id"}
+
+
 def _parent_id(row: dict[str, Any], target: FanoutTarget) -> str | None:
     ids = row.get("id")
     if not isinstance(ids, dict):
         return None
-    value = ids.get("list_id" if target == "lists" else "object_id")
+    value = ids.get(_PARENT_ID_FIELDS[target])
     return str(value) if value else None
+
+
+def _cursor_paginator() -> JSONResponseCursorPaginator:
+    return JSONResponseCursorPaginator(cursor_path="pagination.next_cursor", cursor_param="cursor")
 
 
 def _parent_keys(
@@ -144,16 +152,24 @@ def _parent_keys(
     config: AttioEndpointConfig,
     resumable_source_manager: ResumableSourceManager[AttioResumeConfig],
 ) -> list[tuple[FanoutTarget, str]]:
-    """List the objects and lists to fan out over, in a stable order so resume keys compare."""
+    """List the parents (objects, lists or meetings) to fan out over, in a stable order so resume keys compare."""
     parents: list[tuple[FanoutTarget, str]] = []
     for target in config.fanout_targets:
-        for page in client.paginate(path=f"/v2/{target}", paginator=SinglePagePaginator(), data_selector="data"):
+        # Objects and lists come in one response; meetings are paged by cursor.
+        paginator: BasePaginator
+        if target == "meetings":
+            paginator = _cursor_paginator()
+            params: dict[str, Any] | None = {"limit": ATTIO_ENDPOINTS["meetings"].page_size}
+        else:
+            paginator = SinglePagePaginator()
+            params = None
+        for page in client.paginate(path=f"/v2/{target}", params=params, paginator=paginator, data_selector="data"):
             parents.extend(
                 (target, parent_id)
                 for row in page
                 if isinstance(row, dict) and (parent_id := _parent_id(row, target)) is not None
             )
-        resumable_source_manager.safe_point()
+            resumable_source_manager.safe_point()
     return sorted(parents)
 
 
@@ -182,6 +198,36 @@ def _attribute_ids(
     return sorted(attribute_ids)
 
 
+# The listing and the query params that name one record of an object or one entry of a list.
+_CHILD_LISTINGS: dict[FanoutTarget, tuple[str, str, str, str]] = {
+    "objects": ("/v2/objects/{identifier}/records/query", "record_id", "object", "record_id"),
+    "lists": ("/v2/lists/{identifier}/entries/query", "entry_id", "list", "entry_id"),
+}
+
+
+def _child_record_ids(
+    client: RESTClient,
+    target: FanoutTarget,
+    parent_id: str,
+    resumable_source_manager: ResumableSourceManager[AttioResumeConfig],
+) -> list[str]:
+    path, id_field, _, _ = _CHILD_LISTINGS[target]
+    record_ids: list[str] = []
+    for page in client.paginate(
+        path=path.replace("{identifier}", parent_id),
+        method="POST",
+        paginator=AttioOffsetPaginator(limit=ATTIO_ENDPOINTS["list_entries"].page_size, use_json_body=True),
+        data_selector="data",
+        hooks=_IGNORE_NOT_FOUND,
+    ):
+        for row in page:
+            ids = row.get("id") if isinstance(row, dict) else None
+            if isinstance(ids, dict) and ids.get(id_field):
+                record_ids.append(str(ids[id_field]))
+        resumable_source_manager.safe_point()
+    return sorted(record_ids)
+
+
 def _fanout_children(
     client: RESTClient,
     config: AttioEndpointConfig,
@@ -195,8 +241,18 @@ def _fanout_children(
         if config.fanout == "parent":
             yield _FanoutChild(key=parent_key, target=target, path=path)
             continue
-        # Every child key of this parent sorts before the resume key, so skip the attribute listing.
+        # Every child key of this parent sorts before the resume key, so skip the child listing.
         if resume_key is not None and parent_key < resume_key[: len(parent_key)]:
+            continue
+        if config.fanout == "record":
+            _, _, parent_param, child_param = _CHILD_LISTINGS[target]
+            for record_id in _child_record_ids(client, target, parent_id, resumable_source_manager):
+                yield _FanoutChild(
+                    key=f"{parent_key}/{record_id}",
+                    target=target,
+                    path=config.path,
+                    params=((parent_param, parent_id), (child_param, record_id)),
+                )
             continue
         assert config.attribute_type is not None
         for attribute_id in _attribute_ids(client, target, parent_id, config.attribute_type, resumable_source_manager):
@@ -210,29 +266,39 @@ def _fanout_rows(
     config: AttioEndpointConfig,
     resumable_source_manager: ResumableSourceManager[AttioResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
-    """Read the child endpoint for each object or list, in ascending order of the child key.
+    """Read the child endpoint for each parent, in ascending order of the child key.
 
     The resume state is the key of the last child read, so it stays small however many objects,
-    lists and attributes a workspace has.
+    lists, meetings and attributes a workspace has.
     """
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     resume_key = resume.fanout_key if resume else None
-    resume_offset = resume.offset if resume else None
+    resume_page: Optional[dict[str, Any]] = None
+    if resume is not None and resume.cursor is not None:
+        resume_page = {"cursor": resume.cursor}
+    elif resume is not None and resume.offset is not None:
+        resume_page = {"offset": resume.offset}
     next_page_state: Optional[dict[str, Any]] = None
 
     def track_child_page(state: Optional[dict[str, Any]], _has_next_page: bool) -> None:
         nonlocal next_page_state
         next_page_state = state
 
+    # A record fan-out can reach one thread from more than one parent, and a primary key that repeats
+    # in one table slows every later merge. A resumed attempt starts with an empty set.
+    seen_keys: set[tuple[Any, ...]] | None = set() if config.fanout == "record" else None
+
     for child in _fanout_children(client, config, resumable_source_manager, resume_key):
         key = child.key
-        if resume_key is not None and (key < resume_key or (key == resume_key and resume_offset is None)):
+        if resume_key is not None and (key < resume_key or (key == resume_key and resume_page is None)):
             continue
-        start_offset = resume_offset if key == resume_key else None
+        start_page = resume_page if key == resume_key else None
 
         paginator: BasePaginator
         if config.pagination == "single":
             paginator = SinglePagePaginator()
+        elif config.pagination == "cursor":
+            paginator = _cursor_paginator()
         else:
             paginator = AttioOffsetPaginator(limit=config.page_size, use_json_body=config.method == "POST")
 
@@ -240,19 +306,26 @@ def _fanout_rows(
         for page in client.paginate(
             path=child.path,
             method=config.method,
-            params=dict(config.params) or None,
+            params={**dict(config.params), **dict(child.params)} or None,
             paginator=paginator,
             data_selector="data",
             hooks=_IGNORE_NOT_FOUND,
-            initial_paginator_state={"offset": start_offset} if start_offset is not None else None,
+            initial_paginator_state=start_page,
             page_state_hook=track_child_page,
         ):
             rows = [_shape_fanout_row(row, config, child.target) for row in page if isinstance(row, dict)]
+            if seen_keys is not None:
+                rows = _drop_seen(rows, config.primary_keys, seen_keys)
             if not rows:
                 continue
             offset = next_page_state.get("offset") if next_page_state else None
+            cursor = next_page_state.get("cursor") if next_page_state else None
             resumable_source_manager.save_state(
-                AttioResumeConfig(fanout_key=key, offset=int(offset) if offset is not None else None)
+                AttioResumeConfig(
+                    fanout_key=key,
+                    offset=int(offset) if offset is not None else None,
+                    cursor=str(cursor) if cursor is not None else None,
+                )
             )
             yield rows
             yielded = True
@@ -261,9 +334,22 @@ def _fanout_rows(
             resumable_source_manager.safe_point()
 
 
+def _drop_seen(
+    rows: list[dict[str, Any]], primary_keys: tuple[str, ...], seen_keys: set[tuple[Any, ...]]
+) -> list[dict[str, Any]]:
+    fresh: list[dict[str, Any]] = []
+    for row in rows:
+        key = tuple(row.get(field) for field in primary_keys)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            fresh.append(row)
+    return fresh
+
+
 def _shape_fanout_row(row: dict[str, Any], config: AttioEndpointConfig, target: FanoutTarget) -> dict[str, Any]:
     shaped = _flatten_item(row)
-    if len(config.fanout_targets) > 1:
+    # A record fan-out row names its record or entry in its own fields, and has no `object_id`.
+    if config.fanout != "record" and len(config.fanout_targets) > 1:
         # `object_id` holds the id of an object or a list, so name which one it is.
         shaped["target"] = target
     return shaped
@@ -292,9 +378,7 @@ def get_resource(name: str) -> EndpointResource:
         endpoint_config["paginator"] = SinglePagePaginator()
     elif config.pagination == "cursor":
         endpoint_config["params"] = {"limit": config.page_size}
-        endpoint_config["paginator"] = JSONResponseCursorPaginator(
-            cursor_path="pagination.next_cursor", cursor_param="cursor"
-        )
+        endpoint_config["paginator"] = _cursor_paginator()
     else:
         endpoint_config["paginator"] = AttioOffsetPaginator(limit=config.page_size)
 

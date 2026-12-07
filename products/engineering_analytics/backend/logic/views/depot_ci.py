@@ -78,9 +78,11 @@ def depot_github_run_id(run_id: str, workflow_id: str, run_workflow_count: int) 
     """The integer id of a Depot workflow's runs row, or None when the id does not decode.
 
     A run with several workflows keys each by its workflow id, because one shared run id would fan
-    out every join on it.
+    out every join on it. A push run's id carries a prefix outside the alphabet, so its workflow id
+    keys it too.
     """
-    return depot_id_to_int(run_id if run_workflow_count == 1 else workflow_id)
+    run_number = depot_id_to_int(run_id) if run_workflow_count == 1 else None
+    return run_number if run_number is not None else depot_id_to_int(workflow_id)
 
 
 def _id_to_int(column: str) -> str:
@@ -96,8 +98,8 @@ def _conclusion(status: str) -> str:
     return f"multiIf({status} = 'finished', 'success', {status} = 'failed', 'failure', {status})"
 
 
-def _of_repository(depot: DepotJobAttempts) -> str:
-    return f"lower(ifNull(a.repo, '')) = '{depot.repository.lower()}'"
+def _of_repository(depot: DepotJobAttempts, column: str = "a.repo") -> str:
+    return f"lower(ifNull({column}, '')) = '{depot.repository.lower()}'"
 
 
 def build_billed_seconds_query(depot: DepotJobAttempts) -> str:
@@ -125,8 +127,11 @@ def ref_pr_number_expr(column: str) -> str:
 
 
 def github_run_id_expr(alias: str = "") -> str:
-    """The integer id of a raw attempt's runs row. ``alias`` ends with a dot."""
-    return _id_to_int(f"if({alias}run_workflow_count = 1, {alias}run_id, {alias}workflow_id)")
+    """The integer id of a raw attempt's runs row, keyed as ``depot_github_run_id`` keys it. ``alias``
+    ends with a dot."""
+    return _id_to_int(
+        f"if({alias}run_workflow_count = 1 AND {_is_id(f'{alias}run_id')}, {alias}run_id, {alias}workflow_id)"
+    )
 
 
 def head_sha_expr(alias: str = "") -> str:
@@ -136,6 +141,8 @@ def head_sha_expr(alias: str = "") -> str:
 
 def _attempts(depot: DepotJobAttempts, pull_requests_table: str | None, where: str = "1") -> str:
     # Depot reports no branch, so a PR run takes its head branch from the PR snapshot.
+    # GitHub runs a scheduled run on the default branch, so it joins key 0, the default branch that the
+    # newest same-repository PR's head repository reports. Reading it from head, not base, adds no column.
     pr_number = ref_pr_number_expr("a.ref")
     if pull_requests_table:
         head_branch = "nullIf(pr.head_branch, '')"
@@ -143,17 +150,24 @@ def _attempts(depot: DepotJobAttempts, pull_requests_table: str | None, where: s
         branch_join = f"""
             LEFT JOIN (
                 SELECT
-                    number,
-                    any(JSONExtractString(ifNull(head, '{{}}'), 'ref')) AS head_branch,
-                    any(user) AS author
-                FROM {pull_requests_table}
-                GROUP BY number
-            ) AS pr ON {pr_number} = pr.number"""
+                    arrayJoin([number, 0]) AS pr_key,
+                    if(pr_key = 0, argMaxIf(repo_default_branch, number, is_own_repo), any(branch)) AS head_branch,
+                    if(pr_key = 0, NULL, any(user)) AS author
+                FROM (
+                    SELECT
+                        number,
+                        user,
+                        JSONExtractString(head, 'ref') AS branch,
+                        JSONExtractString(head, 'repo', 'default_branch') AS repo_default_branch,
+                        {_of_repository(depot, "JSONExtractString(head, 'repo', 'full_name')")} AS is_own_repo
+                    FROM {pull_requests_table}
+                )
+                GROUP BY pr_key
+            ) AS pr ON multiIf({pr_number} > 0, {pr_number}, a.trigger = 'schedule', 0, -1) = pr.pr_key"""
     else:
         head_branch = "NULL"
         actor = "NULL"
         branch_join = ""
-    # A push run's id carries a prefix outside the alphabet, and such a run holds no workflows.
     return f"""(
         SELECT
             {github_run_id_expr("a.")} AS github_run_id,
@@ -183,9 +197,14 @@ def _attempts(depot: DepotJobAttempts, pull_requests_table: str | None, where: s
         FROM {depot.table} AS a
         {branch_join}
         WHERE {_of_repository(depot)}
-            AND {_is_id("a.run_id")} AND {_is_id("a.workflow_id")} AND {_is_id("a.attempt_id")}
+            AND {_is_id("a.workflow_id")} AND {_is_id("a.attempt_id")}
             AND ({where})
     )"""
+
+
+def attempt_branches_query(depot: DepotJobAttempts, pull_requests_table: str | None) -> str:
+    """The branch of each raw attempt whose id is in ``{attempt_ids}``, as its runs row carries it."""
+    return f"SELECT native_attempt_id, head_branch FROM {_attempts(depot, pull_requests_table, 'a.attempt_id IN {attempt_ids}')}"
 
 
 def _runs(attempts: str, extra_columns: str = "") -> str:

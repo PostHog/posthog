@@ -12,26 +12,19 @@ from asgiref.sync import sync_to_async
 
 from posthog.temporal.common.utils import close_stale_db_connections
 
-from products.replay_vision.backend.temporal.metrics import record_activity_duration, record_side_effect_failure
+from products.replay_vision.backend.temporal.metrics import record_activity_duration
 
 F = TypeVar("F", bound=Callable[..., Any])
 
 
-def track_activity(name: str | None = None, side_effect: str | None = None) -> Callable[[F], F]:
-    """Wrap an activity body to record `replay_vision_activity_duration_seconds`; apply below `@activity.defn`.
-
-    Pass `side_effect` on fail-soft post-success activities so their failed attempts also
-    count into `replay_vision_side_effect_failures_total`. The workflow swallows their
-    errors, so nothing downstream would surface the degradation.
-    """
+def track_activity(name: str | None = None) -> Callable[[F], F]:
+    """Wrap an activity body to record `replay_vision_activity_duration_seconds`; apply below `@activity.defn`."""
 
     def decorator(fn: F) -> F:
         label = name or fn.__name__
 
         def _record(status: str, started: float) -> None:
             record_activity_duration(label, status, time.monotonic() - started)
-            if status == "failed" and side_effect is not None:
-                record_side_effect_failure(side_effect)
 
         if inspect.iscoroutinefunction(fn):
 

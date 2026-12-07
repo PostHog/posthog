@@ -24,6 +24,7 @@ import {
     SiteThemeOutcome,
     reportSiteThemeCardViewed,
     reportSiteThemeLoaded,
+    reportSiteThemeReplayLinkClicked,
     reportSiteThemeRequested,
 } from 'products/surveys/frontend/surveyUsage'
 
@@ -33,10 +34,16 @@ const SURVEY_TYPES_ON_SITE = [SurveyType.Popover, SurveyType.Widget]
 
 const SLOW_RENDER_SECONDS = 30
 
+const UNREADABLE_COPY = "Couldn't read your site's colors. Try a preset."
+
 const UNSUGGESTED_COPY: Record<Exclude<SiteThemeOutcome, 'suggested'>, string> = {
-    no_recording: 'Needs a recent recording of this page',
-    unreadable: "Couldn't read your site's colors. Try a preset.",
-    gave_up: "Couldn't read your site's colors. Try a preset.",
+    no_recording: 'Needs a recording of your site from the last 4 weeks. Try a preset.',
+    replay_off: 'Needs session replay turned on. Try a preset.',
+    page_urls_restricted: 'Needs access to page URLs. Try a preset.',
+    rate_limited: 'Too many requests this hour. Try again later or pick a preset.',
+    render_failed: UNREADABLE_COPY,
+    unreadable: UNREADABLE_COPY,
+    gave_up: UNREADABLE_COPY,
 }
 
 function readingCopy(siteSnapshot: SiteSnapshotApi | null, elapsedSeconds: number): string {
@@ -44,6 +51,19 @@ function readingCopy(siteSnapshot: SiteSnapshotApi | null, elapsedSeconds: numbe
         return 'Taking longer than usual'
     }
     return siteSnapshot ? "Reading your site's colors" : 'Finding a recent visit'
+}
+
+function siteThemeOutcome(siteSnapshot: SiteSnapshotApi | null, gaveUp: boolean): SiteThemeOutcome | null {
+    if (siteSnapshot?.status === 'unavailable') {
+        return siteSnapshot.unavailable_reason ?? 'no_recording'
+    }
+    if (siteSnapshot?.site_style) {
+        return 'suggested'
+    }
+    if (gaveUp) {
+        return 'gave_up'
+    }
+    return siteSnapshot?.status === 'ready' ? 'unreadable' : null
 }
 
 function useElapsedSeconds(running: boolean): number {
@@ -148,16 +168,7 @@ function LoadedSiteThemeCard({
         })
     )
 
-    const outcome: SiteThemeOutcome | null =
-        siteSnapshot?.status === 'unavailable'
-            ? 'no_recording'
-            : siteSnapshot?.site_style
-              ? 'suggested'
-              : gaveUp
-                ? 'gave_up'
-                : siteSnapshot?.status === 'ready'
-                  ? 'unreadable'
-                  : null
+    const outcome = siteThemeOutcome(siteSnapshot, gaveUp)
     const elapsedSeconds = useElapsedSeconds(outcome === null)
     useEffect(() => {
         if (outcome) {
@@ -211,7 +222,13 @@ function SiteThemeCard(props: SiteThemeCardProps): JSX.Element {
     if (state === 'replay_off') {
         return (
             <SiteCard description="Uses session replay to read your site.">
-                <Link to={urls.settings('environment-replay', 'replay')} target="_blank" className="text-xs">
+                <Link
+                    to={urls.settings('environment-replay', 'replay')}
+                    target="_blank"
+                    className="text-xs"
+                    onClickCapture={() => reportSiteThemeReplayLinkClicked(props.survey.id)}
+                    onAuxClick={(event) => event.button === 1 && reportSiteThemeReplayLinkClicked(props.survey.id)}
+                >
                     Turn on session replay
                 </Link>
             </SiteCard>

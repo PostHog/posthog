@@ -16,12 +16,12 @@ export type TodayTourStep = {
     description: string
     kind: 'pane'
     pane: TodayRailPane
-    pointsAt: 'page' | 'sidebar' | 'intro'
+    pointsAt: 'page' | 'sidebar'
 }
 
 function introStep(pane: TodayIntroPane, title: string): TodayTourStep {
     const intro = TODAY_PANE_INTROS[pane]
-    return { kind: 'pane', pane, pointsAt: 'intro', title, description: `${intro.title} ${intro.description}` }
+    return { kind: 'pane', pane, pointsAt: 'sidebar', title, description: `${intro.title}. ${intro.description}` }
 }
 
 const TODAY_TOUR_STEPS: TodayTourStep[] = [
@@ -94,7 +94,6 @@ export interface todayTourLogicActions {
     setNewNavDialogOpen: (open: boolean) => {
         open: boolean
     } // navSwitchLogic
-    showAdvertisement: () => boolean // navSwitchLogic
     restoreView: (view: TodayView) => {
         view: TodayView
     } // todayShellLogic
@@ -150,7 +149,7 @@ export const todayTourLogic = kea<todayTourLogicType>([
             todayShellLogic,
             ['showPane', 'restoreView'],
             navSwitchLogic,
-            ['setNewNavDialogOpen', 'dismissNewNavDialog', 'showAdvertisement'],
+            ['setNewNavDialogOpen', 'dismissNewNavDialog'],
             helpMenuLogic,
             ['setHelpMenuOpen'],
         ],
@@ -258,7 +257,6 @@ export const todayTourLogic = kea<todayTourLogicType>([
         // A local development shortcut that forgets what the switch flow saved in this browser, then reloads, so the
         // flow runs again from the start. The reload also drops logics that a hot reload left on an older version.
         resetDesignTour: () => {
-            actions.showAdvertisement()
             window.location.reload()
         },
     })),

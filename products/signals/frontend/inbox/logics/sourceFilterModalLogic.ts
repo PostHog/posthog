@@ -29,8 +29,10 @@ import type {
     SignalSourceConfigApi,
     SourceFilterCatalogApi,
     SourceFilterCatalogFieldApi,
+    SourceFilterValidateResponseApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
+import type { SourceFilterErrorSpan } from '../components/config/sourceFilterErrorSpan'
 import {
     captureSignalSourceFilterEditorOpened,
     captureSignalSourceFilterExpressionChanged,
@@ -43,12 +45,12 @@ import {
     SOURCE_LINEAR_TEAM_IDS_KEY,
     SavedSourceFilter,
     SignalSourceConfig,
-    SignalSourceProduct,
-    SignalSourceType,
     linearTeamIdsFromConfig,
     savedSourceFilter,
+    sourceReadsLinearTeams,
 } from '../types'
 import type { LinearTeamsScope } from './linearTeamsModalLogic'
+import { SourceFilterPreviewInput, previewScopeIds, sourceFilterPreviewLogic } from './sourceFilterPreviewLogic'
 
 export interface SourceFilterFormValues {
     expression: string
@@ -63,10 +65,6 @@ interface SourceFilterChange {
     expression?: string | null
     /** Linear team ids to read, where an empty list means every team. */
     teamIds?: string[]
-}
-
-export function sourceReadsLinearTeams(config: SignalSourceConfig): boolean {
-    return config.source_product === SignalSourceProduct.Linear && config.source_type === SignalSourceType.Issue
 }
 
 function formDefaults(config: SignalSourceConfig): SourceFilterFormValues {
@@ -130,13 +128,17 @@ export interface sourceFilterModalLogicValues {
     integrationsLoading: boolean // integrationsLogic
     linearIntegrations: IntegrationType[] // integrationsLogic
     dataWarehouseSources: PaginatedResponse<ExternalDataSource> | null // signalSourcesLogic
+    validatedExpression: string | null // sourceFilterPreviewLogic
+    validation: SourceFilterValidateResponseApi | null // sourceFilterPreviewLogic
     currentTeamId: number | null // teamLogic
     integrationsLoadFailed: boolean
     integrationsUnknown: boolean
+    invalidExpressionSpan: SourceFilterErrorSpan | null
     isRemovingFilter: boolean
     isSourceFilterSubmitting: boolean
     isSourceFilterValid: boolean
     linearIntegration: IntegrationType | null
+    previewWaitsForEdit: boolean
     savedFilter: SavedSourceFilter | null
     savedOnOlderCatalog: boolean
     selectedField: SourceFilterCatalogFieldApi | null
@@ -175,6 +177,9 @@ export interface sourceFilterModalLogicActions {
     replaceSourceConfig: (config: SignalSourceConfig) => {
         config: SignalSourceConfig
     } // signalSourcesLogic
+    setPreviewInput: (input: SourceFilterPreviewInput) => {
+        input: SourceFilterPreviewInput
+    } // sourceFilterPreviewLogic
     removeFilter: () => {
         value: true
     }
@@ -237,6 +242,16 @@ export interface sourceFilterModalLogicMeta {
             dataWarehouseSources: PaginatedResponse<ExternalDataSource> | null
         ) => IntegrationType | null
         integrationsUnknown: (integrations: IntegrationType[] | null) => boolean
+        previewWaitsForEdit: (
+            savedOnOlderCatalog: boolean,
+            savedFilter: SavedSourceFilter | null,
+            sourceFilter: SourceFilterFormValues
+        ) => boolean
+        invalidExpressionSpan: (
+            validation: SourceFilterValidateResponseApi | null,
+            validatedExpression: string | null,
+            sourceFilter: SourceFilterFormValues
+        ) => SourceFilterErrorSpan | null
     }
 }
 
@@ -246,6 +261,17 @@ export type sourceFilterModalLogicType = MakeLogicType<
     SourceFilterModalLogicProps,
     sourceFilterModalLogicMeta
 >
+
+function updatePreview(logic: sourceFilterModalLogicType): void {
+    if (!logic.props.catalog.preview_supported || logic.values.previewWaitsForEdit) {
+        return
+    }
+    const { expression, teamScope, teamIds } = logic.values.sourceFilter
+    logic.actions.setPreviewInput({
+        expression,
+        scopeIds: previewScopeIds(logic.props.sourceConfig, { teamScope, teamIds }),
+    })
+}
 
 /** Write one change in a single request. Throws when the save fails. */
 async function persistFilter(logic: sourceFilterModalLogicType, change: SourceFilterChange): Promise<void> {
@@ -333,7 +359,7 @@ export const sourceFilterModalLogic: LogicWrapper<sourceFilterModalLogicType> = 
     path(['products', 'signals', 'inbox', 'logics', 'sourceFilterModalLogic']),
     props({} as SourceFilterModalLogicProps),
     key((logicProps) => logicProps.sourceConfig.id),
-    connect(() => ({
+    connect((logicProps: SourceFilterModalLogicProps) => ({
         values: [
             teamLogic,
             ['currentTeamId'],
@@ -341,12 +367,16 @@ export const sourceFilterModalLogic: LogicWrapper<sourceFilterModalLogicType> = 
             ['linearIntegrations', 'integrations', 'integrationsLoading'],
             signalSourcesLogic,
             ['dataWarehouseSources'],
+            sourceFilterPreviewLogic({ sourceConfig: logicProps.sourceConfig, catalog: logicProps.catalog }),
+            ['validation', 'validatedExpression'],
         ],
         actions: [
             signalSourcesLogic,
             ['loadSourceConfigs', 'replaceSourceConfig'],
             integrationsLogic,
             ['loadIntegrations', 'loadIntegrationsSuccess', 'loadIntegrationsFailure'],
+            sourceFilterPreviewLogic({ sourceConfig: logicProps.sourceConfig, catalog: logicProps.catalog }),
+            ['setPreviewInput'],
         ],
     })),
     actions({
@@ -422,13 +452,41 @@ export const sourceFilterModalLogic: LogicWrapper<sourceFilterModalLogicType> = 
             },
         },
     })),
+    selectors({
+        // Preview runs on the active catalog, but an unchanged expression keeps its saved catalog on save.
+        previewWaitsForEdit: [
+            (s) => [s.savedOnOlderCatalog, s.savedFilter, s.sourceFilter],
+            (
+                savedOnOlderCatalog: boolean,
+                savedFilter: SavedSourceFilter | null,
+                sourceFilter: SourceFilterFormValues
+            ): boolean => savedOnOlderCatalog && sourceFilter.expression.trim() === savedFilter?.expression.trim(),
+        ],
+        // The offsets index the text that was checked, so they apply only while the box holds that exact text.
+        invalidExpressionSpan: [
+            (s) => [s.validation, s.validatedExpression, s.sourceFilter],
+            (
+                validation: SourceFilterValidateResponseApi | null,
+                validatedExpression: string | null,
+                sourceFilter: SourceFilterFormValues
+            ): SourceFilterErrorSpan | null => {
+                if (!validation || validation.valid || validatedExpression !== sourceFilter.expression) {
+                    return null
+                }
+                const { error_start: start, error_end: end } = validation
+                return start === null || end === null ? null : { start, end }
+            },
+        ],
+    }),
     listeners((logic) => ({
         // A server error describes the text that was submitted, so editing the text clears it.
         setSourceFilterValue: () => {
             if (Object.keys(logic.values.sourceFilterManualErrors).length > 0) {
                 logic.actions.setSourceFilterManualErrors({})
             }
+            updatePreview(logic)
         },
+        setSourceFilterValues: () => updatePreview(logic),
         removeFilter: async () => {
             try {
                 await persistFilter(logic, { expression: null })
@@ -439,7 +497,9 @@ export const sourceFilterModalLogic: LogicWrapper<sourceFilterModalLogicType> = 
             }
         },
     })),
-    afterMount(({ props: logicProps, values, actions }) => {
+    afterMount((logic) => {
+        const { props: logicProps, values, actions } = logic
+        updatePreview(logic)
         // A load that failed before this editor opened would leave the team picker waiting, so start another.
         if (
             sourceReadsLinearTeams(logicProps.sourceConfig) &&
