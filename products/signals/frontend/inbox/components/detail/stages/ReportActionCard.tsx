@@ -109,45 +109,75 @@ export function ReportActionCard({
     const state = workState(report, pullRequest)
     const repository = pullRequestParts?.repoSlug.toLowerCase() ?? report.repo_slug
     // A commit subject starts in lower case by convention, and this line is a heading.
-    const title = displayConventionalCommitTitle(firstCommit?.message ?? report.title, 'Untitled report')
+    const changeTitle = displayConventionalCommitTitle(firstCommit?.message ?? report.title, 'Untitled report')
+    const title = changeTitle.charAt(0).toUpperCase() + changeTitle.slice(1)
+    const aboveLink = cn({ 'relative z-10': pullRequestUrl })
+
+    function trackOpenPullRequest(trigger: 'card' | 'button'): void {
+        captureInboxReportAction({ report, actionType: 'open_pr', surface: 'detail_pane', extra: { trigger } })
+    }
 
     return (
-        <Item variant="outline" className="items-start" data-attr="inbox-report-action-card">
+        <Item
+            variant="outline"
+            className={cn('items-start', { 'relative isolate hover:bg-fill-hover': pullRequestUrl })}
+            data-attr="inbox-report-action-card"
+        >
             <ItemMedia variant="icon">
                 <IconPullRequest />
             </ItemMedia>
             <ItemContent className="min-w-0 gap-1.5">
                 <Text size="xs" variant="muted" render={<div />} className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">Coding agent</span>
-                    <Badge variant={state.variant}>{state.label}</Badge>
+                    <Badge variant={state.variant} className={aboveLink}>
+                        {state.label}
+                    </Badge>
                 </Text>
-                <ItemTitle className="text-sm">{title.charAt(0).toUpperCase() + title.slice(1)}</ItemTitle>
-                {solution && <ReportStageProse markdown={solution} tone="muted" size="xs" />}
+                <ItemTitle className="text-sm">
+                    {pullRequestUrl ? (
+                        <LinkPrimitive
+                            to={pullRequestUrl}
+                            target="_blank"
+                            className="text-inherit after:absolute after:inset-0 after:rounded-sm after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
+                            onClick={() => trackOpenPullRequest('card')}
+                            data-attr="inbox-report-action-card-open-pr"
+                        >
+                            {title}
+                        </LinkPrimitive>
+                    ) : (
+                        title
+                    )}
+                </ItemTitle>
+                {solution && (
+                    <div className={cn({ '[&_a]:relative [&_a]:z-10': pullRequestUrl })}>
+                        <ReportStageProse markdown={solution} tone="muted" size="xs" />
+                    </div>
+                )}
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
                     {repository && (
-                        <Badge variant="default" className="font-mono">
+                        <Badge variant="default" className={cn('font-mono', aboveLink)}>
                             {repository}
                         </Badge>
                     )}
                     {pullRequestParts && (
-                        <Badge variant="default" className="font-mono">{`#${pullRequestParts.number}`}</Badge>
+                        <Badge variant="default" className={cn('font-mono', aboveLink)}>
+                            {`#${pullRequestParts.number}`}
+                        </Badge>
                     )}
                     {firstCommit?.branch && (
-                        <Badge variant="default" className="max-w-full truncate font-mono">
+                        <Badge variant="default" className={cn('max-w-full truncate font-mono', aboveLink)}>
                             {firstCommit.branch}
                         </Badge>
                     )}
                 </div>
-                {children}
+                {children && <div className={cn({ 'relative z-10 self-start': pullRequestUrl })}>{children}</div>}
             </ItemContent>
             {pullRequestUrl && (
-                <ItemActions className="self-start">
+                <ItemActions className="relative z-10 self-start">
                     <Button
                         variant="outline"
                         render={<LinkPrimitive to={pullRequestUrl} target="_blank" />}
-                        onClick={() =>
-                            captureInboxReportAction({ report, actionType: 'open_pr', surface: 'detail_pane' })
-                        }
+                        onClick={() => trackOpenPullRequest('button')}
                         data-attr="inbox-report-action-open-pr"
                     >
                         Open pull request
@@ -161,6 +191,7 @@ export function ReportActionCard({
                         variant="link-muted"
                         size="sm"
                         aria-expanded={detailsOpen}
+                        className={aboveLink}
                         onClick={() => setDetailsOpen(!detailsOpen)}
                         data-attr="inbox-report-action-details"
                     >
@@ -172,7 +203,7 @@ export function ReportActionCard({
                 </ItemFooter>
             )}
             {detailsOpen && (
-                <ul className="m-0 flex basis-full list-none flex-col gap-1.5 p-0">
+                <ul className={cn('m-0 flex basis-full list-none flex-col gap-1.5 p-0', aboveLink)}>
                     {commits.map((commit) => {
                         const content = commit.content as CommitContent
                         return (

@@ -1,0 +1,85 @@
+import '@testing-library/jest-dom'
+
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import posthog from 'posthog-js'
+
+import { initKeaTests } from '~/test/init'
+
+import { makeReport } from '../../../__mocks__/inboxMocks'
+import { primaryReportPullRequest } from '../../../utils/reportPullRequests'
+import { ReportActionCard } from './ReportActionCard'
+
+const title = 'Preserve the cart when checkout fails'
+const pullRequestUrl = 'https://github.com/example/shop/pull/42'
+
+describe('ReportActionCard', () => {
+    beforeEach(() => initKeaTests(false))
+    afterEach(() => {
+        cleanup()
+        jest.restoreAllMocks()
+    })
+
+    it('opens the attached pull request from the title and tracks each link separately', () => {
+        const report = makeReport({ title, implementation_pr_url: pullRequestUrl })
+        const capture = jest.spyOn(posthog, 'capture')
+        render(
+            <ReportActionCard report={report} selectedPullRequest={primaryReportPullRequest(report)} artefacts={[]} />
+        )
+
+        const titleLink = screen.getByText(title, { selector: 'a' })
+        const buttonLink = screen.getByTestId('inbox-report-action-open-pr')
+        const properties = { action_type: 'open_pr', surface: 'detail_pane', report_id: report.id }
+
+        expect(titleLink).toHaveAttribute('href', pullRequestUrl)
+        expect(titleLink).toHaveAttribute('target', '_blank')
+        fireEvent.click(titleLink)
+        fireEvent.click(buttonLink)
+        expect(capture).toHaveBeenNthCalledWith(
+            1,
+            'Inbox report action',
+            expect.objectContaining({ ...properties, trigger: 'card' }),
+            undefined
+        )
+        expect(capture).toHaveBeenNthCalledWith(
+            2,
+            'Inbox report action',
+            expect.objectContaining({ ...properties, trigger: 'button' }),
+            undefined
+        )
+    })
+
+    it('expands commits independently of the pull request link', () => {
+        const report = makeReport({ title, implementation_pr_url: pullRequestUrl })
+        const capture = jest.spyOn(posthog, 'capture')
+        const commit = {
+            id: 'commit-1',
+            type: 'commit',
+            task_id: `${report.id}-task-impl`,
+            created_at: '2026-06-11T10:00:00Z',
+            content: { repository: 'example/shop', commit_sha: 'abc1234', message: `fix(checkout): ${title}` },
+        }
+        render(
+            <ReportActionCard
+                report={report}
+                selectedPullRequest={primaryReportPullRequest(report)}
+                artefacts={[commit]}
+            />
+        )
+
+        fireEvent.click(screen.getByTestId('inbox-report-action-details'))
+
+        expect(screen.getByText('abc1234')).toBeVisible()
+        expect(screen.getByText('Hide details')).toHaveAttribute('aria-expanded', 'true')
+        expect(capture).not.toHaveBeenCalled()
+    })
+
+    it('shows a plain title when no pull request is attached', () => {
+        const report = makeReport({ title })
+        render(
+            <ReportActionCard report={report} selectedPullRequest={primaryReportPullRequest(report)} artefacts={[]} />
+        )
+
+        expect(screen.getByText(title)).toBeVisible()
+        expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    })
+})
