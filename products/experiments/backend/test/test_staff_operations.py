@@ -114,6 +114,14 @@ class TestStaffRecalculation(BaseTest):
         assert result.recalculation_id == str(run.id)
         assert result.detail == expected_detail
 
+    @parameterized.expand([("full_recalculation", False), ("retry_failures", True)])
+    def test_start_recalculation_clears_query_failures(self, _name: str, retry_failures: bool) -> None:
+        exp = self._launched_experiment()
+        with patch("products.experiments.backend.recalculation.admission.start_metrics_recalculation_workflow"):
+            start_recalculation(exp.id, self.user, retry_failures=retry_failures)
+
+        assert ExperimentMetricsRecalculation.objects.get(experiment=exp).clears_query_failures is True
+
     def test_failures_prefer_metric_errors_and_include_discovery_only(self) -> None:
         exp = self._launched_experiment()
         recalc = ExperimentMetricsRecalculation.objects.create(

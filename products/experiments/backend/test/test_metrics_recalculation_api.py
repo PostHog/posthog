@@ -208,6 +208,37 @@ class TestMetricsRecalculationAPI(APIBaseTest):
         assert resp.status_code == status.HTTP_201_CREATED, resp.content
         assert ExperimentMetricsRecalculation.objects.get(experiment=exp).trigger == expected_trigger
 
+    @parameterized.expand(
+        [
+            ("refresh_button", True, {"trigger": "manual"}, {}, True),
+            ("retry_button", True, {"trigger": "manual_retry"}, {}, True),
+            ("page_load", True, {"trigger": "cold_run"}, {}, False),
+            ("mcp_agent", True, {"trigger": "manual"}, {"X-PostHog-Client": "mcp"}, False),
+            ("script_without_a_trigger", False, {}, {}, False),
+            ("script_sending_retry", False, {"trigger": "manual_retry"}, {}, False),
+        ]
+    )
+    @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
+    @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
+    def test_post_clears_query_failures_only_for_a_button_in_a_browser_session(
+        self,
+        _name: str,
+        browser_session: bool,
+        body: dict[str, str],
+        headers: dict[str, str],
+        clears_query_failures: bool,
+        mock_run,
+        mock_connect,
+    ) -> None:
+        exp = self._launched_experiment()
+        if not browser_session:
+            api_key = self.create_personal_api_key_with_scopes(["experiment:write"])
+            self.client.logout()
+            headers = {**headers, "authorization": f"Bearer {api_key}"}
+        resp = self.client.post(self._post_url(exp.id), body, format="json", headers=headers)
+        assert resp.status_code == status.HTTP_201_CREATED, resp.content
+        assert ExperimentMetricsRecalculation.objects.get(experiment=exp).clears_query_failures is clears_query_failures
+
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
     def test_post_returns_only_the_job_fields(self, mock_run, mock_connect):

@@ -26,6 +26,7 @@ class _RecalcState:
     metric_uuids: list[str]
     query_to: datetime | None
     trigger: str | None
+    clears_query_failures: bool
 
 
 def _get_recalc_state(recalculation_id: str) -> _RecalcState:
@@ -33,7 +34,7 @@ def _get_recalc_state(recalculation_id: str) -> _RecalcState:
     row = (
         ExperimentMetricsRecalculation.objects.unscoped()
         .filter(id=recalculation_id)
-        .values("team_id", "experiment_id", "metric_uuids", "query_to", "trigger")
+        .values("team_id", "experiment_id", "metric_uuids", "query_to", "trigger", "clears_query_failures")
         .first()
     )
     if row is None:
@@ -50,6 +51,7 @@ def _get_recalc_state(recalculation_id: str) -> _RecalcState:
         metric_uuids=row["metric_uuids"] or [],
         query_to=row["query_to"],
         trigger=row["trigger"],
+        clears_query_failures=row["clears_query_failures"],
     )
 
 

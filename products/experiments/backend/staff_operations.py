@@ -405,7 +405,11 @@ def start_recalculation(experiment_id: int, user: User, *, retry_failures: bool)
     if experiment is None:
         return RecalculationStart(outcome=RecalculationStartOutcome.NOT_CREATED, detail="Experiment not found")
     try:
-        started = start_metrics_recalculation_without_age_limit(experiment, user, trigger=trigger)
+        # A staff member asks for each run in PostHog Admin, so a metric that failed on the byte limit scans again,
+        # as it does after the refresh or the retry button. retry_failures exists to run exactly those metrics.
+        started = start_metrics_recalculation_without_age_limit(
+            experiment, user, trigger=trigger, clears_query_failures=True
+        )
     except RecalculationWorkflowNotStarted as e:
         return RecalculationStart(
             outcome=RecalculationStartOutcome.WORKFLOW_NOT_STARTED, recalculation_id=e.recalculation_id, detail=str(e)

@@ -26,7 +26,7 @@ from posthog.api.tagged_item import (
     TaggedItemViewSetMixin,
 )
 from posthog.api.utils import MAX_LISTED_IDS, action
-from posthog.auth import ProjectSecretAPIKeyAuthentication
+from posthog.auth import ProjectSecretAPIKeyAuthentication, SessionAuthentication
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import get_original_user_from_session, is_impersonated
 from posthog.models.activity_logging.activity_log import ActivityLog, get_activity_page
@@ -1761,6 +1761,7 @@ class EnterpriseExperimentsViewSet(
             experiment_id=experiment.id,
             user_id=cast(User, request.user).id,
             trigger=trigger,
+            browser_session=isinstance(request.successful_authenticator, SessionAuthentication),
         )
         return Response(
             ExperimentMetricsRecalculationJobSerializer(result).data,

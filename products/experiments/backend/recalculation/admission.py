@@ -54,6 +54,15 @@ _RATE_LIMITED_TRIGGERS = frozenset(
     }
 )
 
+# The refresh button sends manual and the retry button sends manual_retry. Only a browser session counts as a person
+# who pressed one, because a script that calls the API with a key and no trigger also gets manual.
+_BUTTON_TRIGGERS = frozenset(
+    {
+        ExperimentMetricsRecalculation.Trigger.MANUAL,
+        ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY,
+    }
+)
+
 # A run scans every event from the start date to now, so the oldest experiments make the most expensive
 # ClickHouse queries. request_recalculation records them as rejected runs and starts no workflow.
 RECALCULATION_MAX_EXPERIMENT_AGE = timedelta(days=180)
@@ -259,7 +268,9 @@ def _create_rejected_recalculation(
     return recalc
 
 
-def request_recalculation(experiment: Experiment, user: User | None, trigger: str = "manual") -> dict:
+def request_recalculation(
+    experiment: Experiment, user: User | None, trigger: str = "manual", *, browser_session: bool = False
+) -> dict:
     """Create an idempotent batch recalculation request for all experiment metrics.
 
     If an active (pending or in_progress) run already exists for this experiment, returns the existing run's
@@ -272,31 +283,45 @@ def request_recalculation(experiment: Experiment, user: User | None, trigger: st
     ``EXPERIMENTS_RECALCULATION_ENABLED`` set to False, or the ``experiment-recalculation-paused`` flag on for the
     team, raises ``RecalculationPaused``. A ``stale_refresh`` whose latest terminal run is not stale
     (``_results_are_stale``) returns that run with ``is_existing=True``, and the caller must not start a workflow.
-    Otherwise creates a fresh pending row.
+    Otherwise creates a fresh pending row. A fresh row clears the remembered query failures of its metrics only for
+    a refresh or a retry from a browser session.
     """
-    return _request_recalculation(experiment, user, trigger, max_age=_recalculation_max_age(experiment))
+    return _request_recalculation(
+        experiment,
+        user,
+        trigger,
+        max_age=_recalculation_max_age(experiment),
+        clears_query_failures=browser_session and trigger in _BUTTON_TRIGGERS,
+    )
 
 
-def request_recalculation_without_age_limit(experiment: Experiment, user: User | None, trigger: str) -> dict:
+def request_recalculation_without_age_limit(
+    experiment: Experiment, user: User | None, trigger: str, *, clears_query_failures: bool = False
+) -> dict:
     """``request_recalculation`` without the experiment age limit, so staff can still recalculate an old
-    experiment from the admin panel."""
-    return _request_recalculation(experiment, user, trigger, max_age=None)
+    experiment from the admin panel. The caller decides whether a fresh row clears remembered query failures."""
+    return _request_recalculation(experiment, user, trigger, max_age=None, clears_query_failures=clears_query_failures)
 
 
-def start_metrics_recalculation(experiment: Experiment, user: User | None, trigger: str) -> MetricsRecalculationStart:
+def start_metrics_recalculation(
+    experiment: Experiment, user: User | None, trigger: str, *, browser_session: bool = False
+) -> MetricsRecalculationStart:
     """``request_recalculation``, then start the workflow when the run is new and pending.
 
     Raises what ``request_recalculation`` raises, and ``RecalculationWorkflowNotStarted`` when the workflow did not
     start.
     """
-    return _start(experiment, request_recalculation(experiment, user, trigger))
+    return _start(experiment, request_recalculation(experiment, user, trigger, browser_session=browser_session))
 
 
 def start_metrics_recalculation_without_age_limit(
-    experiment: Experiment, user: User | None, trigger: str
+    experiment: Experiment, user: User | None, trigger: str, *, clears_query_failures: bool = False
 ) -> MetricsRecalculationStart:
     """``start_metrics_recalculation`` without the experiment age limit, so it never returns a rejected run."""
-    return _start(experiment, request_recalculation_without_age_limit(experiment, user, trigger))
+    return _start(
+        experiment,
+        request_recalculation_without_age_limit(experiment, user, trigger, clears_query_failures=clears_query_failures),
+    )
 
 
 def _start(experiment: Experiment, job: dict[str, Any]) -> MetricsRecalculationStart:
@@ -317,7 +342,12 @@ def _start(experiment: Experiment, job: dict[str, Any]) -> MetricsRecalculationS
 
 
 def _request_recalculation(
-    experiment: Experiment, user: User | None, trigger: str, *, max_age: timedelta | None
+    experiment: Experiment,
+    user: User | None,
+    trigger: str,
+    *,
+    max_age: timedelta | None,
+    clears_query_failures: bool,
 ) -> dict:
     if not experiment.is_launched:
         raise ValidationError("Cannot recalculate metrics for experiment that hasn't started")
@@ -421,6 +451,7 @@ def _request_recalculation(
             created_by=user,
             total_metrics=len(metrics),
             metric_uuids=[m.uuid for m in metrics],
+            clears_query_failures=clears_query_failures,
         )
         return payloads.build_job_payload(recalc, is_existing=False)
 

@@ -244,7 +244,8 @@ The core backoff stops after a few hours, which a daily run always waits out, so
 - Only a run whose window contains the failed window gets the long wait: its window ends at or after the time of the failure, or at the end date. A run of an earlier window, such as a `heal_latest_run` or `metric_config_change` run that reuses an older `query_to`, gets the core wait, because a smaller window can fit.
 - Only a key that carries the calculation key (key version 2) gets the long wait. Key version 1 leaves settings that change the read, such as the CUPED lookback, out of the cache key.
 - Every other failure kind keeps the core policy. A longer record life would let timeouts days apart reach the open threshold of the timeout kind.
-- A `manual_retry` or `manual` run clears the record of its cache key before it runs, so a person can always ask for a new scan. Every other trigger, `agent_mcp` included, gets the replay.
+- A run with `clears_query_failures` set clears the record of each metric's cache key before it runs, so a person can always ask for a new scan. The API sets it for `manual` and `manual_retry` only when the request authenticated with the web app's session, which the refresh and the retry buttons use. Every staff run from PostHog Admin sets it, `retry_failures` included.
+- A call with a personal API key, an OAuth token or any other credential gets the replay, even with `manual` or `manual_retry`. A script that sends no trigger gets `manual`, so the trigger alone does not identify a person. MCP calls get `agent_mcp` and the replay.
 - The breaker check runs before the precompute builds, so a refused metric also skips its builds. A metric that a finished precompute would bring under the limit recovers when the wait ends or when a person starts a run.
 - A change to a definition that the metric references, such as an action or a cohort, does not change the cache key, so it does not end the wait either.
 
