@@ -2300,6 +2300,12 @@ class Resolver(CloningVisitor):
             node = self._copy(node)
             node.name = "toDate"
 
+        if node.name == "toDate" and len(node.args) == 2:
+            # ClickHouse's `toDate(value, timezone)`. Printers and transforms read toDate as a one-argument call, so
+            # the timezone becomes an explicit toTimeZone here, before any of them see the node.
+            node = self._copy(node)
+            node.args = [ast.Call(name="toTimeZone", args=node.args)]
+
         if node.name in FUNCTION_ALIASES:
             node = self._copy(node)
             node.name = FUNCTION_ALIASES[node.name]

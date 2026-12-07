@@ -2199,6 +2199,7 @@ class TestPrinter(BaseTest):
             ("parseDateTimeBestEffortOrNull(event)", "parseDateTimeBestEffort(event)"),
             ("toDateTimeOrNull(event)", "toDateTime(event)"),
             ("toDateOrNull(timestamp)", "toDate(timestamp)"),
+            ("toDate(timestamp, 'Asia/Tokyo')", "toDate(toTimeZone(timestamp, 'Asia/Tokyo'))"),
             ("toTimezone(timestamp, 'UTC')", "toTimeZone(timestamp, 'UTC')"),
             ("toStartOfFiveMinute(timestamp)", "toStartOfFiveMinutes(timestamp)"),
             ("trimBoth(event)", "trim(event)"),
