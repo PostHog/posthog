@@ -18,6 +18,8 @@ ENDPOINTS = {
     "Locations": "company-config/location",
     "Departments": "company-config/department",
     "GLBudgets": "general-ledger/budget",
+    "Employees": "company-config/employee",
+    "Projects": "projects/project",
 }
 
 # High-volume objects read every field from the query service instead of one detail request per key.
@@ -30,3 +32,17 @@ QUERY_ROWS_OBJECTS = frozenset(
         "accounts-payable/payment",
     }
 )
+
+# Personal and payroll fields the warehouse does not need, dropped from detail records before they are stored.
+EXCLUDED_FIELDS: dict[str, tuple[str, ...]] = {
+    "company-config/employee": (
+        "SSN",
+        "birthDate",
+        "gender",
+        "ach",
+        "bankFileSetup",
+        "employeeRates",
+        "form1099",
+        "primaryContact.mailingAddress",
+    ),
+}

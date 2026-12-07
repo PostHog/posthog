@@ -697,13 +697,6 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         group: 'Setup & data management',
         actions: ['write'],
     },
-    product_tour: {
-        name: 'Product tour',
-        plural: 'product tours',
-        description: 'Product tours, including their steps, targeting, drafts, and publishing.',
-        group: 'Feature flags, experiments & surveys',
-        actions: ['read', 'write'],
-    },
     project: {
         name: 'Project',
         plural: 'projects',

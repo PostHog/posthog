@@ -14,7 +14,9 @@ from posthog.exceptions import ClickHouseAtCapacity
 from products.replay_vision.backend import highlight_rank_backfill
 from products.replay_vision.backend.highlight_builds import MIN_PERCENTILE, MIN_SCANNER_ROWS
 from products.replay_vision.backend.highlight_feed import PERSON_SPACING
-from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION, classify, rank_highlight_feed_by_embedding
+from products.replay_vision.backend.highlight_rank.classification import classify
+from products.replay_vision.backend.highlight_rank.feed_selection import rank_highlight_feed_by_embedding
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION
 from products.replay_vision.backend.highlight_rank_backfill import _rank_scanner, _stored_vectors
 from products.replay_vision.backend.tests.helpers import axis_anchors
 

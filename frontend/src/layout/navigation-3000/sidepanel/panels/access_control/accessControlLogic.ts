@@ -335,6 +335,7 @@ export const accessControlLogic = kea<accessControlLogicType>([
                             access_level: level,
                         })
 
+                        // oxlint-disable-next-line react-doctor/js-index-maps
                         const oldAccessControl = values.accessControlRoles.find((ac) => ac.role === role)
                         captureAccessControlEvent('access control role access level changed', {
                             resource: values.resource,
@@ -357,6 +358,7 @@ export const accessControlLogic = kea<accessControlLogicType>([
                             access_level: level,
                         })
 
+                        // oxlint-disable-next-line react-doctor/js-index-maps
                         const oldAccessControl = values.accessControlMembers.find(
                             (ac) => ac.organization_member === member
                         )

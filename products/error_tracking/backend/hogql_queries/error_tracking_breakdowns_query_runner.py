@@ -223,12 +223,14 @@ class ErrorTrackingBreakdownsQueryRunner(
 
         return ast.And(exprs=conditions)
 
-    def _calculate(self):
+    def _calculate(self) -> ErrorTrackingBreakdownsQueryResponse:
         with self.timings.measure("error_tracking_breakdowns_hogql_execute"):
             query_result = execute_hogql_query(
                 query=self.to_query(),
                 team=self.team,
                 user=self.user,
+                # With the runner's own access snapshot, a caller that runs several queries can share one database.
+                user_access_control=self.user_access_control,
                 query_type="ErrorTrackingBreakdownsQuery",
                 timings=self.timings,
                 modifiers=self.modifiers,

@@ -48,6 +48,13 @@ The daily sweep starts research runs on scoring days until a run fails to promot
 Repeated failed research runs back the schedule off: from the second failed run in a row, each failure doubles the gap to the next scheduled run (one day in explore, `research_interval_days` in maintain), up to `FAILED_RUN_BACKOFF_MAX_DAYS` (28).
 A completed run of any kind, a manual run included, ends the backoff. Rescue runs that fail do not count, and the backoff never refuses a manual run.
 The pipeline API returns `research_backoff_failed_runs` next to `next_research_at`, so a person can see why the next run is late.
+The pipeline's `research_mode` comes before the explore and maintain phases (`backend/training/research_mode.py`).
+`search` follows the phases. `refresh` starts a `refresh` run of one iteration, which only refits the champion, every `research_interval_days`, or every `verdict_next_run_in_days` of the applied verdict when that is longer, up to `REFRESH_MAX_INTERVAL_DAYS` (28).
+`waiting_for_outcomes` and `needs_attention` start no scheduled run. Scoring, validation and rescue runs do not read the mode.
+Completion sets the mode from the agent's verdict only when the backend's evidence supports it, and only for a run the sweep started. A manual or external run's verdict is advice only.
+A person can set `search`, `refresh` or `needs_attention` through the pipeline update, and no verdict or backend check changes a person's mode. A person's `search` hands the mode back to verdicts.
+The kickoff moves the pipeline back to `search` from `waiting_for_outcomes` when the champion has `OUTCOMES_MIN_VALIDATED_DATES` (3) validated dates, from `refresh` on a queued user suggestion or after `REFRESH_MAX_DAYS_WITHOUT_SEARCH` (90) days with no search run, and from `needs_attention` after `NEEDS_ATTENTION_MAX_DAYS` (30) days.
+The pipeline API returns the mode with its source (`agent`, `backend` or `person`), reason and change time.
 Each run takes `iterations_per_run` iterations, and records why it started in `kickoff_reason`.
 Per-project limits in `backend/limits.py` bound every sandbox run, however it starts (sweep, UI, API or MCP).
 A project starts at most `max_training_runs_per_day` sandbox runs (default 3) in a rolling window of 22 hours (`TRAINING_RUN_WINDOW`), across all its pipelines, and no run gets more than `max_iterations_per_run` iterations (default 10).
@@ -67,11 +74,18 @@ At or above the budget, `start_training` raises `TrainingBudgetReached` (a 429 w
 A run in progress is never stopped, and scoring and validation do not depend on the budget, so live models keep scoring.
 All four limits resolve from the `autoresearch-limits` flag payload: the project's `team_configs["<team_id>"]` entry, then `default_team_config`, then the code constants.
 Edit the payload to change a limit without a deploy.
+A project can also store its own `max_training_spend_usd_per_month` in `AutoresearchProjectSettings` (one row per project).
+The payload value stays the ceiling: the effective budget is the lower of the two, so a project can lower its cap and never raise it past what staff allow.
+A missing row or a null cap means the project has made no choice, and `0` stops training as it does in the payload.
+A person sets or clears the cap with `PATCH` on the `limits` action.
+A cap above the ceiling is refused with a 400 that names the ceiling, a body that names another limit is refused, and every request from a sandbox is refused.
+Each change writes an `AutoresearchProjectSettings` row to the activity log (`backend/activity_logging.py`).
+`check_training_budget` stays the only place the budget is enforced.
 `autoresearch-limits` holds only the payload and must stay 100% on.
 The read uses a synthetic distinct id, so a flag with release conditions on people serves no payload and every project silently gets the code constants.
 Until the payload moves, a read that gets no payload from `autoresearch-limits` falls back to the `autoresearch` payload.
 When neither flag serves a payload on PostHog Cloud, `limits.py` logs `autoresearch_limits_payload_missing`.
-The pipeline viewset's `limits` action reports each limit with the project's current usage, for the Setup tab, and the layer each limit came from (`project`, `default` or `code`).
+The pipeline viewset's `limits` action reports each limit with the project's current usage, for the Setup tab, the layer each limit came from (`project`, `default` or `code`, or `project_setting` for a training spend cap the project stored), and the training spend ceiling.
 Each run also records the runtime adapter, model and reasoning effort it was dispatched with (see `backend/training/AGENTS.md`).
 `iteration_budget` and `iteration_budget_remaining` are deprecated: nothing scheduled reads them.
 

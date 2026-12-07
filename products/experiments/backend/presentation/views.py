@@ -26,7 +26,7 @@ from posthog.api.tagged_item import (
     TaggedItemViewSetMixin,
 )
 from posthog.api.utils import MAX_LISTED_IDS, action
-from posthog.auth import ProjectSecretAPIKeyAuthentication
+from posthog.auth import ProjectSecretAPIKeyAuthentication, SessionAuthentication, is_mcp_request
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import get_original_user_from_session, is_impersonated
 from posthog.models.activity_logging.activity_log import ActivityLog, get_activity_page
@@ -77,6 +77,7 @@ from products.experiments.backend.facade import (
 )
 from products.experiments.backend.facade.api import (
     RECALCULATION_TRIGGER_AGENT_MCP,
+    api_client_recalculation_trigger,
     get_experiment_health,
     get_latest_recalculation,
     get_recalculation_run,
@@ -985,8 +986,8 @@ class EnterpriseExperimentsViewSet(
         not read an input.
 
         Each check's `as_of` is the end of the data it read. `metric_calculation_failed` and
-        `metric_all_zero` read the latest calculation. `early_significance` and `result_ready` read
-        the primary metric's current result, and `split_changed_mid_run` reads the people that this
+        `metric_all_zero` read the latest calculation. `early_significance`, `pre_exposure_difference`
+        and `result_ready` read the primary metric's current result, and `split_changed_mid_run` reads the people that this
         result counts when the split changed. The `as_of` of these checks can be a day or more before
         the request when the results are out of date. A check that reads the flag's calls by release
         condition reads a scan that is cached for up to a day. A check that reads only settings gives
@@ -1159,6 +1160,23 @@ class EnterpriseExperimentsViewSet(
         over. Subcode `target_reached_not_significant`: the current result counts at least the
         sample that the running time estimate plans for, and shows every variant as not
         significant. Neither fires while `early_significance` reports the experiment.
+
+        A running experiment gets the info `secondary_significance` (subcode `within_chance`) when
+        its first primary metric shows every variant as not significant, at least one secondary
+        metric shows a variant as significant in either direction, and none of those results
+        would stay significant at the confidence level divided by the number of comparisons.
+        `evidence` holds `significant_metric_count`, `secondary_metric_count`, `comparison_count`
+        (secondary metrics times variants), `confidence_level` and `adjusted_confidence_level`: the
+        confidence level divided across those comparisons, which no significant result passed. It
+        needs a current result for every secondary metric.
+
+        A launched experiment whose first primary metric ran with CUPED gets the warning
+        `pre_exposure_difference` when a variant's mean of that metric in the CUPED lookback
+        before each user's first exposure differs from the control's (Welch's test, p below
+        0.001, at least 100 users in each). It reads the CUPED covariate of the metric's current
+        stored result, and `evidence` names the variant, both means and the percentage points
+        that the CUPED adjustment adds to the variant's difference. With no CUPED covariate, or
+        when no user had a value before exposure, the check doesn't apply.
 
         A running experiment with `only_count_matured_users` on gets the info
         `metrics_not_matured` while it is younger than the conversion or retention window of
@@ -1697,7 +1715,9 @@ class EnterpriseExperimentsViewSet(
             201: ExperimentMetricsRecalculationJobSerializer,
             429: OpenApiResponse(
                 description=(
-                    "A manual trigger arrived less than five minutes after the latest completed run finished. "
+                    "A manual trigger arrived less than five minutes after the latest completed run finished, "
+                    "or a request with an API key or OAuth token found its organization's recalculation budget "
+                    "empty (code `recalculation_budget_exhausted`). "
                     "Retry-After carries the seconds until the next run is allowed."
                 )
             ),
@@ -1722,7 +1742,11 @@ class EnterpriseExperimentsViewSet(
         already pending or in progress for this experiment. An experiment that started too long ago gets 201 with
         a run that is already failed: every metric carries the `recalculation_window_too_long` error in
         `metric_errors`, no workflow starts, and a retry gets the same answer. A manual trigger within five
-        minutes after the latest completed run finished returns 429 with a Retry-After header. While recalculations are
+        minutes after the latest completed run finished, or a request authenticated with an API key or OAuth token
+        within five minutes after the latest finished run, completed or failed, returns 429 with a Retry-After header. A request
+        authenticated with an API key or OAuth token that would create a new run also spends one unit of a budget shared by its
+        organization (10 runs at once, then one more every 3 minutes); an empty budget returns 429 with the code
+        `recalculation_budget_exhausted` and a Retry-After header. While recalculations are
         paused for the instance, a request with no active run returns 503 with a Retry-After header. The response payload intentionally does not
         include the `results` array — at POST time the workflow has just been queued and no per-metric
         results exist yet. Clients should poll `GET metrics_recalculation/{id}/` for results as the workflow
@@ -1732,8 +1756,12 @@ class EnterpriseExperimentsViewSet(
         request_serializer = RecalculateMetricsRequestSerializer(data=request.data)
         request_serializer.is_valid(raise_exception=True)
 
-        is_mcp_client = request.headers.get("x-posthog-client") == "mcp"
-        trigger = RECALCULATION_TRIGGER_AGENT_MCP if is_mcp_client else request_serializer.validated_data["trigger"]
+        if isinstance(request.successful_authenticator, SessionAuthentication):
+            trigger = request_serializer.validated_data["trigger"]
+        elif is_mcp_request(request):
+            trigger = RECALCULATION_TRIGGER_AGENT_MCP
+        else:
+            trigger = api_client_recalculation_trigger(request_serializer.validated_data["trigger"])
 
         # request.user is User | AnonymousUser at the DRF level; the viewset enforces auth so it's a User here.
         experiments_facade.assert_user_may_run_warehouse_native_sources(

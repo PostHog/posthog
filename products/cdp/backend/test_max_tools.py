@@ -113,6 +113,17 @@ class TestCreateHogFunctionInputsTool:
 
         assert run.artifact == {"inputs_schema": retyped_schema, "inputs": {}}
 
+    def test_returns_schema_without_value_changes_when_values_stay_invalid_json(self):
+        run = _run_inputs_tool(
+            {"current_inputs_schema": SLACK_INPUTS_SCHEMA, "hog_code": "", "current_inputs": {}},
+            "<inputs_schema>"
+            + json.dumps(SLACK_INPUTS_SCHEMA)
+            + '</inputs_schema><input_values>{"blocks": [{"type": "section"} {"type": "divider"}]}</input_values>',
+        )
+
+        assert run.artifact == {"inputs_schema": SLACK_INPUTS_SCHEMA, "inputs": {}}
+        assert "No input values were changed" in run.content
+
 
 class TestParseOutput:
     @parameterized.expand(

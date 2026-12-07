@@ -71,8 +71,10 @@ export type CdpConfig = ClickhouseConfig & {
     // Off until every produced event carries the event name header and
     // cdp_events_unmatched_event_name_invoked stays at zero.
     CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES: boolean
+    CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: number
     // Off loads every active workflow of a team, on loads only those whose trigger type the consumer runs.
     CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: boolean
+    CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN: boolean
     CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: string
     CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED: boolean
     // How long the matcher holds an event batch to look it up together with the batches after it.
@@ -99,6 +101,8 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: string
     // Off until Django emits `$workflow_step_resume`, or parked steps never wake.
     CDP_HOGFLOW_AWAITED_STEPS_ENABLED: boolean
+    // Where ab_test steps ask for a person's variant. Same service and setting as Django's.
+    FEATURE_FLAGS_SERVICE_URL: string
     WORKFLOWS_SANDBOX_SENDER_ENABLED: boolean
     SES_SANDBOX_CONFIGURATION_SET: string
     SES_SANDBOX_TENANT_NAME: string
@@ -137,6 +141,8 @@ export type CdpConfig = ClickhouseConfig & {
     // Check the cdp_valkey_mirror_operations_total mismatch/failed counts for a feature before
     // flipping it: hog-watcher reads a missing key as healthy with a full token bucket.
     CDP_VALKEY_READ_FEATURES: string
+    CDP_DEACTIVATED_ORGANIZATIONS_MODE: string
+    CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: string
     // Counts crashed attempts of each Kafka cyclotron batch in CDP Valkey.
     //   "off"     - no counting.
     //   "shadow"  - a batch that crashed the worker MAX_ATTEMPTS times is logged and counted, then processed.
@@ -180,6 +186,7 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_SES_RATE_LIMIT_REFILL_PER_SECOND: number
     CDP_SES_RATE_LIMIT_CAPACITY: number
     CDP_SES_RATE_LIMIT_THROTTLED_POLL_DELAY_MS: number
+    CDP_SES_RATE_LIMIT_CHARGE_COPIES: boolean
 
     CDP_EVENT_PROCESSOR_EXECUTE_FIRST_STEP: boolean
     CDP_GOOGLE_ADWORDS_DEVELOPER_TOKEN: string
@@ -227,6 +234,7 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC: string
     CDP_INTAKE_DLQ_TOPIC: string
     CDP_INTAKE_DLQ_DRAIN: boolean
+    CDP_INTAKE_PREFER_LEADER_READS: boolean
     // An intake consumer's dead letters, on the cluster it reads from.
     CDP_INTAKE_DLQ_PRODUCER: CdpProducerName
     // Per pod: batch email requests in flight. A batch over the cap gets 503 over_capacity.
@@ -280,6 +288,8 @@ export type CdpConfig = ClickhouseConfig & {
     CDP_EMAIL_TEMPLATE_TAGS_TEAMS: string
     // Comma-separated team ids, or "*", whose sends without text get a text/plain part made from their html.
     CDP_EMAIL_TEXT_PART_TEAMS: string
+    // Comma-separated team ids, or "*", whose sends get Unlayer columns that shrink to the screen without a media query.
+    CDP_EMAIL_FLUID_COLUMNS_TEAMS: string
     CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: string
     CDP_EMAIL_ATTACHMENTS_S3_BUCKET: string
     CDP_EMAIL_ATTACHMENTS_S3_REGION: string
@@ -424,7 +434,9 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EVENTS_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
         CDP_EVENTS_CONSUMER_GROUP_ID: 'cdp-processed-events-consumer',
         CDP_EVENTS_SKIP_UNMATCHED_EVENT_NAMES: false,
+        CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: 0,
         CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: false,
+        CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_REALTIME_ONLY_EVENTS_TOPIC: '',
         CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_EVENTS_COALESCE_MS: 0,
@@ -445,6 +457,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_RELEASE_WRITE_RETRY: false,
         CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: '',
         CDP_HOGFLOW_AWAITED_STEPS_ENABLED: isProdEnv() ? false : true,
+        FEATURE_FLAGS_SERVICE_URL: 'http://localhost:3001',
         WORKFLOWS_SANDBOX_SENDER_ENABLED: false,
         SES_SANDBOX_CONFIGURATION_SET: '',
         SES_SANDBOX_TENANT_NAME: '',
@@ -473,6 +486,8 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_VALKEY_READER_PORT: 6379,
         CDP_VALKEY_TLS: false,
         CDP_VALKEY_READ_FEATURES: '',
+        CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'off',
+        CDP_DEACTIVATED_ORGANIZATIONS_LOOKUP_TIMEOUT_MS: '5000',
         CDP_BATCH_QUARANTINE_MODE: 'off',
         CDP_BATCH_QUARANTINE_MAX_ATTEMPTS: 3,
         CDP_BATCH_QUARANTINE_KEY_TTL_SECONDS: 60 * 60,
@@ -501,6 +516,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_SES_RATE_LIMIT_REFILL_PER_SECOND: 100,
         CDP_SES_RATE_LIMIT_CAPACITY: 50,
         CDP_SES_RATE_LIMIT_THROTTLED_POLL_DELAY_MS: 250,
+        CDP_SES_RATE_LIMIT_CHARGE_COPIES: false,
 
         CDP_EVENT_PROCESSOR_EXECUTE_FIRST_STEP: true,
         CDP_GOOGLE_ADWORDS_DEVELOPER_TOKEN: '',
@@ -550,6 +566,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC: KAFKA_CDP_INTAKE_WORKFLOW_WEBHOOK,
         CDP_INTAKE_DLQ_TOPIC: KAFKA_CDP_INTAKE_DLQ,
         CDP_INTAKE_DLQ_DRAIN: false,
+        CDP_INTAKE_PREFER_LEADER_READS: false,
         CDP_INTAKE_DLQ_PRODUCER: MSK_CDP_INTAKE_PRODUCER,
         CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: 8,
         CDP_INTAKE_MSK_PRODUCER: MSK_CDP_INTAKE_PRODUCER,
@@ -586,6 +603,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EMAIL_WORKFLOW_RUN_LINK_TAG_TEAMS: '',
         CDP_EMAIL_TEMPLATE_TAGS_TEAMS: '',
         CDP_EMAIL_TEXT_PART_TEAMS: '',
+        CDP_EMAIL_FLUID_COLUMNS_TEAMS: '*',
         CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '',
         CDP_EMAIL_ATTACHMENTS_S3_BUCKET: isDevEnv() || isTestEnv() ? 'email-attachments' : '',
         CDP_EMAIL_ATTACHMENTS_S3_REGION: 'us-east-1',

@@ -576,7 +576,7 @@ def _raising_session(error: Exception) -> mock.MagicMock:
         (lambda: _raising_session(requests.ConnectionError("Connection aborted.")), requests.ConnectionError),
         (lambda: _raising_session(requests.ReadTimeout("Read timed out.")), requests.ReadTimeout),
         (_truncated_body_session, requests.exceptions.ChunkedEncodingError),
-        (lambda: _raising_session(TransportError("Cannot connect to proxy.")), TransportError),
+        (lambda: _raising_session(TransportError("Unable to connect to proxy")), TransportError),
         (lambda: _raising_session(RefreshError(_HTML_502_BODY)), RefreshError),
     ],
 )
