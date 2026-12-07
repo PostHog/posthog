@@ -1,13 +1,13 @@
+@use './hogLayout' as layout;
+
 .HogsChatEvent {
-    display: flex;
-    flex-direction: column;
     gap: 6px;
     min-width: 0;
+
+    @include layout.column;
 }
 
 .HogsChatEvent__label {
-    display: flex;
-    gap: 6px;
     align-items: center;
     min-width: 0;
     margin: 0;
@@ -20,6 +20,8 @@
         width: 14px;
         height: 14px;
     }
+
+    @include layout.flex-gap(6px);
 }
 
 .HogsChatEvent__kind {
@@ -81,21 +83,21 @@ a.HogsChatEvent__subject:focus-visible {
 }
 
 .HogsNeed {
-    display: flex;
-    flex-direction: column;
     gap: 8px;
     padding: 10px 12px;
     margin-top: 2px;
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 8px;
+
+    @include layout.column;
 }
 
 .HogsNeed__text {
-    display: flex;
-    flex-direction: column;
     gap: 2px;
     min-width: 0;
+
+    @include layout.column;
 }
 
 .HogsNeed__question {
@@ -117,10 +119,10 @@ a.HogsChatEvent__subject:focus-visible {
 }
 
 .HogsDetails {
-    display: flex;
-    flex-direction: column;
     align-items: flex-start;
     min-width: 0;
+
+    @include layout.column;
 }
 
 .HogsNeed__text > .HogsDetails {
@@ -193,9 +195,7 @@ a.HogsChatEvent__subject:focus-visible {
 }
 
 .HogsNeed__detail--line {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    @include layout.truncate;
 }
 
 .HogsNeed__actions {
@@ -235,14 +235,12 @@ a.HogsChatEvent__subject:focus-visible {
 }
 
 .HogsChatProposal--resolved {
-    display: flex;
-    flex-direction: column;
     gap: 4px;
+
+    @include layout.column;
 }
 
 .HogsChatProposal__resolved {
-    display: flex;
-    gap: 7px;
     align-items: flex-start;
     margin: 0;
     font-size: 13px;
@@ -255,6 +253,8 @@ a.HogsChatEvent__subject:focus-visible {
         height: 14px;
         margin-top: 2px;
     }
+
+    @include layout.flex-gap(7px);
 }
 
 .HogsChatAnswerStatus {
@@ -262,13 +262,13 @@ a.HogsChatEvent__subject:focus-visible {
 }
 
 .HogsChatChanges {
-    display: flex;
-    flex-direction: column;
     gap: 2px;
 
     .HogsChatResource {
         margin: 0;
     }
+
+    @include layout.column;
 }
 
 .HogsChat .HogsChat__scroller {
@@ -307,8 +307,6 @@ a.HogsChatEvent__subject:focus-visible {
     bottom: 12px;
     left: 0;
     z-index: 10;
-    display: flex;
-    gap: 8px;
     align-items: center;
     justify-content: center;
     pointer-events: none;
@@ -316,6 +314,8 @@ a.HogsChatEvent__subject:focus-visible {
     > * {
         pointer-events: auto;
     }
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsChat .HogsChatControls .quill-chat-message-scroller__button {
@@ -379,10 +379,10 @@ a.HogsChatEvent__subject:focus-visible {
 }
 
 .HogsChatNeed__lines {
-    display: flex;
-    flex-direction: column;
     gap: 2px;
     min-width: 0;
+
+    @include layout.column;
 }
 
 .HogsChatNeed__answer {
@@ -399,8 +399,6 @@ a.HogsChatEvent__subject:focus-visible {
 }
 
 .HogsChatFinding__next {
-    display: flex;
-    flex-direction: column;
     gap: 2px;
 
     > p {
@@ -409,6 +407,8 @@ a.HogsChatEvent__subject:focus-visible {
         line-height: 16px;
         color: var(--hogs-muted);
     }
+
+    @include layout.column;
 }
 
 .HogsChatFinding__route {
@@ -440,10 +440,10 @@ a.HogsChatEvent__subject:focus-visible {
 }
 
 .HogsClamp {
-    display: flex;
-    flex-direction: column;
     align-items: flex-start;
     min-width: 0;
+
+    @include layout.column;
 }
 
 .HogsClamp__text {

@@ -1,3 +1,5 @@
+@use './hogLayout' as layout;
+
 .HogsChat {
     display: flex;
     flex: 1;
@@ -44,8 +46,6 @@
 
 .HogsChatTasks__summary,
 .HogsChatTasks__row {
-    display: flex;
-    gap: 7px;
     align-items: center;
     width: 100%;
     min-height: 32px;
@@ -66,6 +66,8 @@
         color: inherit;
         background: var(--fill-hover);
     }
+
+    @include layout.flex-gap(7px);
 }
 
 .HogsChatTasks__summary span,
@@ -76,9 +78,7 @@
 
 .HogsChatTasks__row strong,
 .HogsChatTasks__detail {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    @include layout.truncate;
 }
 
 .HogsChatTasks__row {
@@ -340,14 +340,12 @@ small > .HogsTime {
 }
 
 .HogsComposerActions {
-    display: flex;
-    gap: 4px;
     align-items: center;
+
+    @include layout.flex-gap(4px);
 }
 
 .HogsChatIntro {
-    display: flex;
-    flex-direction: column;
     gap: 6px;
     padding-bottom: 8px;
 
@@ -357,17 +355,19 @@ small > .HogsTime {
         line-height: 1.5;
         color: var(--muted-foreground);
     }
+
+    @include layout.column;
 }
 
 .HogsChatIntro__title {
-    display: flex;
-    gap: 8px;
     align-items: center;
     font-size: 15px;
 
     strong {
         font-weight: 600;
     }
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsChat .quill-chat-message-scroller__item {
@@ -416,8 +416,6 @@ small > .HogsTime {
 }
 
 .HogsChat .HogsChatNew {
-    display: flex;
-    gap: 12px;
     align-items: center;
     margin: 0 0 12px;
     font-size: 12px;
@@ -431,6 +429,8 @@ small > .HogsTime {
         content: '';
         background: var(--border);
     }
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsChat .quill-chat-message-scroller__item:has(> .HogsChatNew) {

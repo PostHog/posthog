@@ -1,14 +1,8 @@
 import { urls } from 'scenes/urls'
 
-import type { HogContextSourceApi } from './generated/api.schemas'
+import type { HogContextSourceApi, SourceCandidateApi } from './generated/api.schemas'
 
-export interface Source {
-    connection: string
-    kind: string
-    key: string
-    label: string
-    detail?: string
-}
+export type Source = Omit<SourceCandidateApi, 'detail'> & Partial<Pick<SourceCandidateApi, 'detail'>>
 
 export function sourceMatches(
     watches: HogContextSourceApi[],

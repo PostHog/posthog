@@ -1,3 +1,5 @@
+@use './hogLayout' as layout;
+
 .HogsKnowledge[data-section='mission'],
 .HogsKnowledge[data-section='facts'],
 .HogsKnowledge[data-section='rules'] {
@@ -54,14 +56,11 @@
 }
 
 .HogsKnowledgeList {
-    display: flex;
-    flex-direction: column;
+    @include layout.column;
 }
 
 .HogsKnowledgeRow {
     box-sizing: border-box;
-    display: flex;
-    gap: 12px;
     align-items: center;
     width: 100%;
     min-width: 0;
@@ -71,6 +70,8 @@
     background: transparent;
     border: 0;
     border-radius: 8px;
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsKnowledgeList > .HogsKnowledgeRow + .HogsKnowledgeRow {
@@ -127,11 +128,11 @@ button.HogsKnowledgeRow {
 }
 
 .HogsFactConflict__row {
-    display: flex;
-    gap: 12px;
     align-items: center;
     padding: 10px 12px;
     border-top: 1px solid var(--border);
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsFactConflict__fact {
@@ -170,8 +171,6 @@ button.HogsFactConflict__fact {
 
 .HogsKnowledgeMore {
     > summary {
-        display: flex;
-        gap: 6px;
         align-items: center;
         width: fit-content;
         padding: 4px 0;
@@ -192,6 +191,8 @@ button.HogsFactConflict__fact {
             font-variant-numeric: tabular-nums;
             color: var(--muted-foreground);
         }
+
+        @include layout.flex-gap(6px);
     }
 
     &[open] > summary .HogsGroupChevron {
@@ -221,10 +222,10 @@ button.HogsFactConflict__fact {
 }
 
 .HogsListRow__head {
-    display: flex;
-    gap: 12px;
     align-items: flex-start;
     padding-block: 12px;
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsListRow__main {
@@ -279,8 +280,6 @@ a.HogsListRow__main {
 }
 
 .HogsListRow__more {
-    display: flex;
-    flex-direction: column;
     gap: 8px;
     padding-bottom: 12px;
     font-size: 13px;
@@ -299,6 +298,8 @@ a.HogsListRow__main {
         font-style: normal;
         color: var(--muted-foreground);
     }
+
+    @include layout.column;
 }
 
 .HogsListRow__label {
@@ -333,9 +334,9 @@ a.HogsListRow__main {
 }
 
 .HogsSourceSearch {
-    display: flex;
-    flex-direction: column;
     gap: 10px;
+
+    @include layout.column;
 }
 
 .HogsSourceSearch__scopes {
@@ -362,28 +363,28 @@ a.HogsListRow__main {
 
 .HogsKnowledge[data-section='sources'] > section,
 .HogsSourceResults > section {
-    display: flex;
-    flex-direction: column;
     align-items: flex-start;
 
     > .HogsKnowledgeList {
         align-self: stretch;
     }
+
+    @include layout.column;
 }
 
 .HogsSourceResults {
-    display: flex;
-    flex-direction: column;
     gap: 20px;
+
+    @include layout.column;
 }
 
 .HogsSourceResults__note {
-    display: flex;
-    gap: 6px;
     align-items: center;
     margin: 0;
     font-size: 13px;
     color: var(--muted-foreground);
+
+    @include layout.flex-gap(6px);
 }
 
 .HogsListRow[data-compact] {
@@ -408,9 +409,8 @@ a.HogsListRow__main {
 
     .HogsKnowledgeRow__text {
         min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+
+        @include layout.truncate;
     }
 
     .HogsKnowledgeRow__meta {
@@ -467,18 +467,17 @@ a.HogsListRow__main {
     gap: 44px;
 
     > section {
-        display: flex;
-        flex-direction: column;
+        @include layout.column;
     }
 
     .HogsKnowledgeLabel {
         position: static;
-        display: flex;
-        gap: 8px;
         align-items: center;
         padding: 0;
         margin: 0 0 8px;
         background: none;
+
+        @include layout.flex-gap(8px);
     }
 
     .HogsKnowledgeLabel .HogsInlineAction {
@@ -504,8 +503,7 @@ a.HogsListRow__main {
 }
 
 .HogsGoalGroup {
-    display: flex;
-    flex-direction: column;
+    @include layout.column;
 }
 
 .HogsGoalGroup__intro {
@@ -537,19 +535,18 @@ a.HogsListRow__main {
 }
 
 .HogsGoals {
-    display: flex;
-    flex-direction: column;
+    @include layout.column;
 }
 
 .HogsGoal {
-    display: flex;
-    gap: 12px;
     align-items: flex-start;
     padding-block: 14px;
 
     & + & {
         border-top: 1px solid var(--border);
     }
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsGoal__body {
@@ -620,9 +617,7 @@ a.HogsListRow__main {
     }
 
     span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        @include layout.truncate;
     }
 
     &:hover span {
@@ -664,10 +659,10 @@ a.HogsListRow__main {
 }
 
 .HogsGoalDialog__body {
-    display: flex;
-    flex-direction: column;
     gap: 10px;
     padding: 0 1rem 1rem;
+
+    @include layout.column;
 }
 
 .HogsGoalDialog__goal {
@@ -695,8 +690,7 @@ a.HogsListRow__main {
     gap: 36px;
 
     > section {
-        display: flex;
-        flex-direction: column;
+        @include layout.column;
     }
 
     .HogsKnowledgeLabel {
@@ -725,15 +719,13 @@ a.HogsListRow__main {
 }
 
 .HogsRoutineSkeleton {
-    display: flex;
-    flex-direction: column;
     gap: 10px;
     padding: 4px 0;
+
+    @include layout.column;
 }
 
 .HogsRoutine__steps {
-    display: flex;
-    flex-direction: column;
     gap: 18px;
     padding: 0;
     margin: 0;
@@ -742,8 +734,6 @@ a.HogsListRow__main {
 
     > li {
         position: relative;
-        display: flex;
-        flex-direction: column;
         gap: 6px;
         align-items: flex-start;
         padding-left: 28px;
@@ -764,7 +754,11 @@ a.HogsListRow__main {
             border: 1px solid var(--border);
             border-radius: 50%;
         }
+
+        @include layout.column;
     }
+
+    @include layout.column;
 }
 
 .HogsRoutine__title {
@@ -804,13 +798,13 @@ a.HogsListRow__main {
 }
 
 .HogsRoutine__output {
-    display: flex;
-    flex-direction: column;
     gap: 10px;
     padding: 2px 0 2px 12px;
     margin: 0 0 16px;
     font-size: 13px;
     border-inline-start: 2px solid var(--border);
+
+    @include layout.column;
 }
 
 .HogsRoutine__json {
@@ -829,15 +823,13 @@ a.HogsListRow__main {
 }
 
 .HogsRoutine__links {
-    display: flex;
-    gap: 16px;
     margin: 0;
     font-size: 12px;
+
+    @include layout.flex-gap(16px);
 }
 
 .HogsRoutine__args {
-    display: flex;
-    flex-direction: column;
     gap: 2px;
     padding: 2px 0 2px 12px;
     margin: 0;
@@ -845,8 +837,7 @@ a.HogsListRow__main {
     border-inline-start: 2px solid var(--border);
 
     > div {
-        display: flex;
-        gap: 8px;
+        @include layout.flex-gap(8px);
     }
 
     dt {
@@ -857,14 +848,16 @@ a.HogsListRow__main {
         margin: 0;
         color: var(--foreground);
     }
+
+    @include layout.column;
 }
 
 .HogsRoutine__results {
-    display: flex;
-    flex-direction: column;
     gap: 4px;
     padding-left: 18px;
     margin: 0;
+
+    @include layout.column;
 }
 
 .HogsRuleTitle {

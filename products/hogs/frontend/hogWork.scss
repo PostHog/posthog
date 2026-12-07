@@ -1,6 +1,6 @@
+@use './hogLayout' as layout;
+
 .HogsWorkRow {
-    display: flex;
-    gap: 8px;
     align-items: center;
     width: 100%;
     min-height: 42px;
@@ -27,6 +27,8 @@
         font-size: 11px;
         color: var(--color-text-tertiary);
     }
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsTaskMark {
@@ -84,8 +86,6 @@
 }
 
 .HogsWorkZero {
-    display: flex;
-    flex-direction: column;
     gap: 10px;
     align-items: center;
     padding-top: 48px;
@@ -100,6 +100,8 @@
         margin: 0;
         color: var(--color-text-tertiary);
     }
+
+    @include layout.column;
 }
 
 .HogsWorkDetail {
@@ -107,16 +109,16 @@
 }
 
 .HogsTaskDetail {
-    display: flex;
-    flex-direction: column;
     gap: 14px;
+
+    @include layout.column;
 }
 
 .HogsRoutineCard,
 .HogsRoutineHead {
-    display: flex;
-    gap: 12px;
     align-items: center;
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsRoutineHead h3 {
@@ -204,8 +206,6 @@
 }
 
 .HogsReportRow {
-    display: flex;
-    gap: 8px;
     align-items: center;
     width: 100%;
     min-height: 60px;
@@ -227,6 +227,8 @@
     > svg {
         width: 14px;
     }
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsReportIcon {
@@ -277,9 +279,7 @@
 
 .HogsReportText strong,
 .HogsReportText small {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    @include layout.truncate;
 }
 
 .HogsDesk .HogsReportRow {
@@ -288,11 +288,11 @@
 }
 
 .HogsCreateForm {
-    display: flex;
-    flex-direction: column;
     gap: 12px;
     width: min(100%, 720px);
     margin-inline: auto;
+
+    @include layout.column;
 }
 
 .HogsCreateForm > p {
@@ -316,20 +316,20 @@
 }
 
 .HogsTaskTurn {
-    display: flex;
-    flex-direction: column;
     gap: 6px;
     min-width: 0;
     overflow-wrap: anywhere;
+
+    @include layout.column;
 }
 
 .HogsTaskTurn__meta {
-    display: flex;
-    gap: 6px;
     align-items: center;
     margin: 0;
     font-size: 12px;
     color: var(--muted-foreground);
+
+    @include layout.flex-gap(6px);
 }
 
 .HogsTaskTurn__meta--end {
@@ -359,8 +359,6 @@
 }
 
 .HogsTaskHint {
-    display: flex;
-    gap: 8px;
     align-items: center;
     padding: 8px 12px;
     margin: 0;
@@ -368,6 +366,8 @@
     color: var(--muted-foreground);
     background: var(--fill-hover);
     border-radius: 8px;
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsTaskHint > svg {
@@ -394,8 +394,6 @@
 }
 
 .HogsNeedsRow {
-    display: flex;
-    gap: 12px;
     align-items: flex-start;
     width: calc(100% + 16px);
     padding: 10px 8px;
@@ -417,6 +415,8 @@
         outline: 2px solid var(--primary);
         outline-offset: -2px;
     }
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsNeedsRow__icon {
@@ -514,16 +514,15 @@
     margin-inline: -8px;
 }
 
-.HogsWorkReviewTitle,
 .HogsRoutines h4 {
-    display: flex;
-    gap: 6px;
     align-items: baseline;
     margin: 18px 0 4px;
 
     &:first-child {
         margin-top: 0;
     }
+
+    @include layout.flex-gap(6px);
 }
 
 .HogsListSkeleton {
@@ -538,11 +537,11 @@
 }
 
 .HogsListSkeleton__row {
-    display: flex;
-    gap: 8px;
     align-items: center;
     min-height: 42px;
     padding: 6px 12px;
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsListSkeleton__mark {
@@ -571,8 +570,6 @@
 }
 
 .HogsFileTreeSkeleton__row {
-    display: flex;
-    gap: 8px;
     align-items: center;
     height: 28px;
 
@@ -583,6 +580,8 @@
     &[data-depth='2'] {
         padding-left: 32px;
     }
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsFileTreeSkeleton__icon {
@@ -598,23 +597,22 @@
 }
 
 .HogsSectionSkeleton {
-    display: flex;
-    flex-direction: column;
     width: 100%;
+
+    @include layout.column;
 }
 
 .HogsSectionSkeleton__rows {
-    display: flex;
-    flex-direction: column;
+    @include layout.column;
 }
 
 .HogsSectionSkeleton__row {
-    display: flex;
-    gap: 12px;
     align-items: flex-start;
     width: calc(100% + 16px);
     padding: 10px 8px;
     margin-inline: -8px;
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsSectionSkeleton > .HogsSectionSkeleton__rows:first-child > .HogsSectionSkeleton__row:first-child {
@@ -687,8 +685,6 @@
 }
 
 .HogsSectionSkeleton__chips {
-    display: flex;
-    gap: 6px;
     margin-bottom: 16px;
 
     > * {
@@ -696,6 +692,8 @@
         height: 28px;
         border-radius: var(--radius-sm);
     }
+
+    @include layout.flex-gap(6px);
 }
 
 .HogsSectionSkeleton__text {
@@ -709,8 +707,6 @@
 }
 
 .HogsSectionSkeleton__code {
-    display: flex;
-    flex-direction: column;
     gap: 10px;
 
     > * {
@@ -732,6 +728,8 @@
     > :nth-child(4n) {
         width: 32%;
     }
+
+    @include layout.column;
 }
 
 .HogsSectionSkeleton__gap {
@@ -743,26 +741,26 @@
 }
 
 .HogsSectionSkeleton__groupHead {
-    display: flex;
-    gap: 8px;
     align-items: center;
     margin-bottom: 4px;
 
     .HogsSectionSkeleton__label {
         margin: 0;
     }
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsSectionSkeleton__steps {
-    display: flex;
-    flex-direction: column;
     gap: 14px;
+
+    @include layout.column;
 }
 
 .HogsSectionSkeleton__step {
-    display: flex;
-    gap: 12px;
     align-items: center;
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsSectionSkeleton__number {

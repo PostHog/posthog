@@ -1,3 +1,5 @@
+@use './hogLayout' as layout;
+
 .HogsScene {
     --hogs-paper: var(--color-bg-surface-primary);
     --hogs-column: 720px;
@@ -32,10 +34,10 @@
 
 .HogsDesk__primary,
 .HogsLanding {
-    display: flex;
-    flex-direction: column;
     min-width: 0;
     min-height: 0;
+
+    @include layout.column;
 }
 
 .HogsDesk__bar,
@@ -110,7 +112,7 @@
     max-width: none;
 }
 
-.HogsScene :is(.HogsAttention__group h2, .HogsWorkReviewTitle, .HogsKnowledge > header) {
+.HogsScene :is(.HogsAttention__group h2, .HogsKnowledge > header) {
     position: sticky;
     top: -31px;
     z-index: 2;
@@ -140,7 +142,7 @@
     }
 }
 
-.HogsScene :is(.HogsAttention__group h2, .HogsWorkReviewTitle, .HogsRoutines h4, .HogsKnowledgeLabel) {
+.HogsScene :is(.HogsAttention__group h2, .HogsRoutines h4, .HogsKnowledgeLabel) {
     font-size: 12px;
     font-weight: 600;
     line-height: 18px;
@@ -156,7 +158,7 @@
 }
 
 @container scroll-state(stuck: top) {
-    .HogsScene :is(.HogsAttention__group h2, .HogsWorkReviewTitle, .HogsKnowledge > header)::after {
+    .HogsScene :is(.HogsAttention__group h2, .HogsKnowledge > header)::after {
         opacity: 1;
     }
 }
@@ -289,8 +291,6 @@
 }
 
 .HogsOverview__goal {
-    display: flex;
-    gap: 6px;
     align-items: center;
     min-width: 0;
 
@@ -303,14 +303,16 @@
         font-weight: 500;
         color: var(--foreground);
     }
+
+    @include layout.flex-gap(6px);
 }
 
 .HogsSection,
 .HogsNew,
 .HogsAttention {
-    display: flex;
-    flex-direction: column;
     gap: 14px;
+
+    @include layout.column;
 }
 
 .HogsSection h2,
@@ -323,10 +325,10 @@
 
 .HogsActions,
 .HogsHomeBar {
-    display: flex;
-    gap: 8px;
     align-items: center;
     justify-content: space-between;
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsActions {
@@ -372,12 +374,12 @@
 }
 
 .HogsQuiet {
-    display: flex;
-    flex-direction: column;
     gap: 7px;
     align-items: center;
     padding: 48px 0 7vh;
     text-align: center;
+
+    @include layout.column;
 }
 
 @container hogs-scene (max-width: 780px) {
@@ -452,9 +454,7 @@
 }
 
 .HogsDesk__detail {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    @include layout.truncate;
 }
 
 .HogsScene .HogsDesk__bar :is(a, .HogsDesk__detail) {
@@ -502,8 +502,6 @@
 }
 
 .HogsAttention__group h2 {
-    display: flex;
-    gap: 8px;
     align-items: center;
     min-width: 0;
     margin: 0 0 4px;
@@ -515,10 +513,11 @@
     > a {
         flex: 0 1 auto;
         min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+
+        @include layout.truncate;
     }
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsScene .HogsAttention__group h2 a,
@@ -558,12 +557,12 @@
 }
 
 .HogsHomeBar h1 {
-    display: flex;
-    gap: 8px;
     align-items: center;
     margin: 0;
     font-size: 13px;
     font-weight: 600;
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsHomeBar h1 svg {
@@ -601,12 +600,12 @@
 
 .HogsHogList a,
 .HogsHogList a:hover {
-    display: flex;
-    gap: 12px;
     align-items: center;
     padding: 10px 8px;
     color: var(--foreground);
     border-radius: 6px;
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsHogList a:hover {
@@ -620,9 +619,8 @@
 .HogsHogList strong,
 .HogsHogList small {
     display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+
+    @include layout.truncate;
 }
 
 .HogsHogList strong {
@@ -719,11 +717,11 @@
 }
 
 .HogsTranscriptSkeleton {
-    display: flex;
-    flex-direction: column;
     gap: 14px;
     width: 100%;
     padding-block: 24px;
+
+    @include layout.column;
 }
 
 .HogsReconnecting {
@@ -759,9 +757,9 @@
 }
 
 .HogsSettings__field {
-    display: flex;
-    flex-direction: column;
     gap: 6px;
+
+    @include layout.column;
 }
 
 .HogsSettings__label {
@@ -781,14 +779,14 @@
 }
 
 .HogsSettings__row {
-    display: flex;
-    gap: 8px;
     align-items: center;
 
     > :first-child {
         flex: 1;
         min-width: 0;
     }
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsOverview__activity {

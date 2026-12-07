@@ -1,3 +1,5 @@
+@use './hogLayout' as layout;
+
 .HogsDesk__page:has(> .HogsFiles .HogsFiles__preview) {
     padding: 0;
     overflow: hidden;
@@ -58,10 +60,10 @@
 }
 
 .HogsFiles__preview {
-    display: flex;
-    flex-direction: column;
     min-width: 0;
     min-height: 0;
+
+    @include layout.column;
 }
 
 .HogsFiles__previewHead {
@@ -82,9 +84,7 @@
 
 .HogsFiles__previewName strong,
 .HogsFiles__previewName small {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    @include layout.truncate;
 }
 
 .HogsFiles__previewName strong {
@@ -178,9 +178,9 @@
 }
 
 .HogsFiles__branch {
-    display: flex;
-    flex-direction: column;
     gap: 1px;
+
+    @include layout.column;
 }
 
 .HogsFiles__branch .HogsFiles__branch {
@@ -190,12 +190,12 @@
 .HogsFiles__branch summary,
 .HogsFiles__leaf,
 .HogsFiles__select {
-    display: flex;
-    gap: 6px;
     align-items: center;
     min-width: 0;
     height: 30px;
     border-radius: 6px;
+
+    @include layout.flex-gap(6px);
 }
 
 .HogsFiles__branch summary {
@@ -242,9 +242,7 @@
 }
 
 .HogsFiles__select span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    @include layout.truncate;
 }
 
 .HogsFiles__branch .HogsFiles__copy {
@@ -327,9 +325,8 @@
 
 .HogsFiles__branch summary > span {
     flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+
+    @include layout.truncate;
 }
 
 .HogsFiles__branch small,
@@ -362,11 +359,11 @@
 }
 
 .HogsImageView {
-    display: flex;
-    flex-direction: column;
     gap: 12px;
     align-items: flex-start;
     margin-block: 12px;
+
+    @include layout.column;
 }
 
 .HogsImageView__stage {

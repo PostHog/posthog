@@ -1,3 +1,5 @@
+@use './hogLayout' as layout;
+
 .HogsGoalTrend {
     flex-shrink: 0;
     gap: 3px;
@@ -31,15 +33,13 @@
     padding: 12px;
 
     header {
-        display: flex;
-        flex-direction: column;
         gap: 2px;
+
+        @include layout.column;
     }
 }
 
 .HogsGoalTrendCard__title {
-    display: flex;
-    gap: 6px;
     align-items: center;
     margin: 0;
     font-size: 13px;
@@ -63,6 +63,8 @@
     &[data-state='flat'] > svg {
         color: var(--muted-foreground);
     }
+
+    @include layout.flex-gap(6px);
 }
 
 .HogsGoalTrendCard__summary,
@@ -74,8 +76,6 @@
 }
 
 .HogsGoalTrendCard__numbers {
-    display: flex;
-    flex-direction: column;
     gap: 4px;
     padding: 8px 10px;
     margin: 0;
@@ -83,15 +83,13 @@
     border-radius: var(--radius-sm);
 
     > div {
-        display: flex;
-        gap: 12px;
         align-items: baseline;
         justify-content: space-between;
+
+        @include layout.flex-gap(12px);
     }
 
     dt {
-        display: flex;
-        flex-direction: column;
         font-size: 12px;
         color: var(--muted-foreground);
 
@@ -100,6 +98,8 @@
             color: var(--muted-foreground);
             opacity: 0.8;
         }
+
+        @include layout.column;
     }
 
     dd {
@@ -108,18 +108,16 @@
         font-weight: 600;
         font-variant-numeric: tabular-nums;
     }
+
+    @include layout.column;
 }
 
 .HogsGoalTrendCard__links {
-    display: flex;
-    flex-direction: column;
     gap: 6px;
     padding-top: 10px;
     border-top: 1px solid var(--border);
 
     a {
-        display: flex;
-        gap: 6px;
         align-items: center;
         min-width: 0;
         font-size: 12px;
@@ -136,22 +134,24 @@
             text-decoration: underline;
             text-underline-offset: 3px;
         }
+
+        @include layout.flex-gap(6px);
     }
+
+    @include layout.column;
 }
 
 .HogsGoalTrendCard__notes {
-    display: flex;
-    flex-direction: column;
     gap: 6px;
 
     p {
-        display: flex;
-        gap: 6px;
         align-items: flex-start;
         margin: 0;
         font-size: 12px;
         line-height: 17px;
         color: var(--foreground);
+
+        @include layout.flex-gap(6px);
     }
 
     svg {
@@ -161,6 +161,8 @@
         margin-top: 1px;
         color: var(--muted-foreground);
     }
+
+    @include layout.column;
 }
 
 .HogsGoalTrendCard__links .HogsGoalTrendCard__accept {

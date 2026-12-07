@@ -34,7 +34,7 @@ export function HogFiles({
     project: number
     hog: string
     item?: string
-    onItem?: (id: string | null) => void
+    onItem: (id: string | null) => void
 }): JSX.Element {
     const { state } = useValues(hogLogic({ project, hog }))
     const reviews = (state?.threads ?? []).flatMap((thread) => {
@@ -63,15 +63,13 @@ export function HogFiles({
             )}
         </div>
     ))
-    const [localItem, setLocalItem] = useState<string | null>(null)
-    const choose = onItem ?? setLocalItem
     const filesLogic = hogFilesLogic({ project, hog })
     const { entries, warning: listWarning, error: listError } = useValues(filesLogic)
     const { requestHogFiles, retryHogFiles } = useActions(filesLogic)
     useEffect(() => {
         requestHogFiles()
     }, [requestHogFiles])
-    const activePath = onItem ? item : localItem
+    const activePath = item
     const selected = entries?.find((entry) => entry.path === activePath)
     const { location } = useValues(router)
     const params = new URLSearchParams(location.search)
@@ -81,10 +79,10 @@ export function HogFiles({
     const folder = legacyFolder ?? params.get('folder')
     const folderRow = useRef<HTMLElement | null>(null)
     useEffect(() => {
-        if (legacyFolder && onItem) {
+        if (legacyFolder) {
             router.actions.replace(hogUrl(hog, 'files') + '&folder=' + encodeURIComponent(legacyFolder))
         }
-    }, [hog, legacyFolder, onItem])
+    }, [hog, legacyFolder])
     useEffect(() => {
         if (folder && folderRow.current) {
             let ancestor = folderRow.current.closest('details')
@@ -183,7 +181,7 @@ export function HogFiles({
                 ))}
                 {leaves.map((entry) => (
                     <div className="HogsFiles__leaf" key={entry.path} data-selected={selected === entry}>
-                        <button type="button" className="HogsFiles__select" onClick={() => choose(entry.path)}>
+                        <button type="button" className="HogsFiles__select" onClick={() => onItem(entry.path)}>
                             <IconDocument />
                             <span title={entry.path}>{entry.path.slice(prefix.length)}</span>
                         </button>
@@ -253,7 +251,7 @@ export function HogFiles({
                 title="File not found"
                 description="It may have been deleted, or the link is out of date."
                 action="Back to files"
-                onAction={() => choose(null)}
+                onAction={() => onItem(null)}
             />
         )
     }
@@ -302,14 +300,10 @@ export function HogFiles({
                         onShowTree={() => setHideTree(false)}
                         onCopyLink={copyLink}
                         onDeleted={() => {
-                            choose(null)
+                            onItem(null)
                             retryHogFiles()
                         }}
-                        footer={
-                            onItem && (
-                                <HogSectionComposer project={project} hog={hog} section="files" item={selected.path} />
-                            )
-                        }
+                        footer={<HogSectionComposer project={project} hog={hog} section="files" item={selected.path} />}
                     />
                 )}
             </div>

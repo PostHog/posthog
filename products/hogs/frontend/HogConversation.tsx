@@ -105,7 +105,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     const logic = hogsLogic({ project })
     const { error } = useValues(logic)
     const { refresh } = useActions(logic)
-    const { loaded, snapshot, state, messages, liveTasks } = useValues(hogLogic({ project, hog }))
+    const { loaded, snapshot, messages, liveTasks } = useValues(hogLogic({ project, hog }))
     const { budget, reached: budgetUsed } = useValues(hogBudgetLogic({ project, hog }))
     const { models } = useValues(hogModelsLogic({ project, hog }))
     const commandLogic = hogCommandLogic({ project, hog, intent: 'conversation' })
@@ -287,20 +287,17 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     }
     const answerError = questions.some((question) => question.need.id === answering) ? commandError : null
     const modelChoices = models?.models ?? []
+    const taskContext = { hog, state: snapshot.state, live: liveTasks }
+    const needContext = { ...taskContext, models: modelChoices, busy: commandBusy, onCommand: answerNeed }
     const proposalCard = (proposal: HogGoalProposalApi, need?: HogNeedApi, bare?: boolean): JSX.Element => (
         <HogChatProposal
-            hog={hog}
+            {...needContext}
             proposal={proposal}
             need={need}
-            state={snapshot.state}
-            live={liveTasks}
-            models={modelChoices}
-            busy={commandBusy}
             error={answerError}
             resultMessage={proposal.task_id ? resultMessages.get(proposal.task_id) : undefined}
             replying={false}
             bare={bare}
-            onCommand={answerNeed}
             onReply={() => undefined}
         />
     )
@@ -367,19 +364,14 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                 const findingCard = event?.kind === 'finding'
                                 const needCard = message.need && message.need.kind !== 'proposal' && (
                                     <HogChatNeed
-                                        hog={hog}
+                                        {...needContext}
                                         need={message.need}
-                                        state={snapshot.state}
-                                        live={liveTasks}
-                                        models={modelChoices}
-                                        busy={commandBusy}
                                         error={answering === message.need.id ? answerError : null}
                                         outcome={message.thread && receipts.get(message.thread)}
                                         replying={replyNeed?.id === message.need.id}
                                         typed={!replyNeed && typedNeed?.id === message.need.id}
                                         bare={findingCard}
                                         answer={answers.get(message.need.id)}
-                                        onCommand={answerNeed}
                                         onReply={() => setReplyTarget(message.need?.id)}
                                     />
                                 )
@@ -485,12 +477,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                             }
                                                             research={
                                                                 research && (
-                                                                    <HogChatTasks
-                                                                        hog={hog}
-                                                                        tasks={[research]}
-                                                                        live={liveTasks}
-                                                                        state={snapshot.state}
-                                                                    />
+                                                                    <HogChatTasks {...taskContext} tasks={[research]} />
                                                                 )
                                                             }
                                                         />
@@ -532,9 +519,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                     )}
                                                     {references.get(message.id)?.some((ref) => ref.task) && (
                                                         <HogChatTasks
-                                                            hog={hog}
-                                                            live={liveTasks}
-                                                            state={state}
+                                                            {...taskContext}
                                                             tasks={references
                                                                 .get(message.id)!
                                                                 .flatMap((ref) => (ref.task ? [ref.task] : []))}

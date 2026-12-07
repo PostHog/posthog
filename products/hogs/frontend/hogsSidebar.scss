@@ -1,3 +1,5 @@
+@use './hogLayout' as layout;
+
 .HogsSidebar {
     display: flex;
     flex: 1 1 auto;
@@ -44,8 +46,6 @@
     top: 0;
     left: 0;
     z-index: 4;
-    display: flex;
-    gap: 9px;
     align-items: center;
     padding: 5px 10px 5px 6px;
     font-size: 13px;
@@ -58,15 +58,15 @@
     opacity: 0.96;
 
     > span:last-child {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        @include layout.truncate;
     }
 
     > svg {
         width: 15px;
         height: 15px;
     }
+
+    @include layout.flex-gap(9px);
 }
 
 .HogsSidebar__dropLine {
@@ -83,9 +83,9 @@
 .HogsSidebar__head,
 .HogsSidebar summary,
 .HogsSidebar__row {
-    display: flex;
-    gap: 7px;
     align-items: center;
+
+    @include layout.flex-gap(7px);
 }
 
 .HogsSidebar__head {
@@ -131,9 +131,8 @@
 .HogsSidebar summary > span {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+
+    @include layout.truncate;
 }
 
 .HogsSidebar summary small {
@@ -190,9 +189,8 @@
 .HogsSidebar__results strong,
 .HogsSidebar__results small {
     display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+
+    @include layout.truncate;
 }
 
 .HogsSidebar__row > a > span:last-child {
@@ -242,10 +240,10 @@
 }
 
 .HogsSidebar__rowTitle {
-    display: flex;
-    gap: 6px;
     align-items: baseline;
     justify-content: space-between;
+
+    @include layout.flex-gap(6px);
 }
 
 .HogsSidebar__rowTitle time {
@@ -262,25 +260,6 @@
 .HogsSidebar__portrait {
     position: relative;
     flex: none;
-}
-
-.HogsSidebar__portrait:has(.HogsSidebar__dot) > img {
-    mask: radial-gradient(circle 6px at calc(100% - 4.5px) 5px, transparent 98%, #000 100%);
-}
-
-.HogsSidebar__dot {
-    position: absolute;
-    top: 1px;
-    right: 0.5px;
-    width: 8px;
-    height: 8px;
-    pointer-events: none;
-    background: hsl(
-        var(--color-brand-primary-hue),
-        var(--color-brand-primary-saturation),
-        var(--color-brand-primary-lightness)
-    );
-    border-radius: 50%;
 }
 
 .HogsSidebar summary .HogsTool {
@@ -331,10 +310,10 @@
 }
 
 .HogsRowsSkeleton__row {
-    display: flex;
-    gap: 9px;
     align-items: center;
     padding: 6px;
+
+    @include layout.flex-gap(9px);
 }
 
 .HogsRowsSkeleton__row > span {
@@ -363,46 +342,5 @@
 @media (prefers-reduced-motion: reduce) {
     .HogsSidebar__chevron {
         transition: none;
-    }
-}
-
-.HogsSidebar__working {
-    flex: none;
-    font-size: 11px;
-    font-weight: 500;
-    color: transparent;
-    background: linear-gradient(
-            90deg,
-            var(--muted-foreground) 0%,
-            var(--muted-foreground) 35%,
-            var(--foreground) 50%,
-            var(--muted-foreground) 65%,
-            var(--muted-foreground) 100%
-        )
-        0 0 / 250% 100%;
-    background-clip: text;
-    animation: HogsSidebar__Shimmer 1.6s linear infinite;
-}
-
-.HogsSidebar__row:hover .HogsSidebar__working,
-.HogsSidebar__row:focus-within .HogsSidebar__working {
-    visibility: hidden;
-}
-
-@keyframes HogsSidebar__Shimmer {
-    from {
-        background-position: 100% 0;
-    }
-
-    to {
-        background-position: -150% 0;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .HogsSidebar__working {
-        color: var(--muted-foreground);
-        background: none;
-        animation: none;
     }
 }

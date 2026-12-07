@@ -1,9 +1,11 @@
+@use './hogLayout' as layout;
+
 .HogsReportDetail__head,
 .HogsReportDetail__controls,
 .HogsScoutFinding {
-    display: flex;
-    gap: 12px;
     align-items: center;
+
+    @include layout.flex-gap(12px);
 }
 
 .HogsReportDetail__head {
@@ -22,8 +24,6 @@
 }
 
 .HogsThreadSources {
-    display: flex;
-    flex-direction: column;
     gap: 8px;
 
     h4 {
@@ -32,6 +32,8 @@
         font-weight: 500;
         color: var(--muted-foreground);
     }
+
+    @include layout.column;
 }
 
 .HogsThreadSource {
@@ -40,8 +42,6 @@
     border-left: 2px solid var(--border);
 
     figcaption {
-        display: flex;
-        gap: 6px;
         align-items: baseline;
         margin-bottom: 2px;
         font-size: 12px;
@@ -51,6 +51,8 @@
             font-weight: 500;
             color: var(--foreground);
         }
+
+        @include layout.flex-gap(6px);
     }
 }
 
@@ -112,12 +114,12 @@
 }
 
 .HogsReportDetail__meta {
-    display: flex;
-    gap: 6px;
     align-items: center;
     margin: -4px 0 0;
     font-size: 12px;
     color: var(--muted-foreground);
+
+    @include layout.flex-gap(6px);
 }
 
 .HogsUnread {

@@ -1,22 +1,22 @@
+@use './hogLayout' as layout;
+
 .HogsWork {
     --hogs-work-row: 28px;
     --hogs-work-ink: color-mix(in oklab, var(--foreground) 82%, transparent);
     --hogs-work-rail: color-mix(in oklab, var(--muted-foreground) 28%, transparent);
 
-    display: flex;
-    flex-direction: column;
     min-width: 0;
     max-width: 100%;
     margin-bottom: 6px;
     font-size: 13px;
     line-height: 18px;
+
+    @include layout.column;
 }
 
 .HogsWork__summary,
 .HogsWork__row {
     position: relative;
-    display: flex;
-    gap: 8px;
     align-items: center;
     width: calc(100% + 12px);
     min-width: 0;
@@ -40,6 +40,8 @@
         outline: 2px solid var(--ring, var(--primary-3000));
         outline-offset: -2px;
     }
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsWork__summary {
@@ -172,12 +174,12 @@
 }
 
 .HogsWork__list {
-    display: flex;
-    flex-direction: column;
     min-width: 0;
     padding: 0;
     margin: 0;
     list-style: none;
+
+    @include layout.column;
 }
 
 .HogsWork__item {
@@ -203,9 +205,8 @@
 .HogsWork__label {
     flex: none;
     max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+
+    @include layout.truncate;
 }
 
 .HogsWork__row:not([data-status='thought']) .HogsWork__label {
@@ -331,18 +332,16 @@
 }
 
 .HogsWork__retry {
-    display: flex;
-    gap: 4px;
     align-items: center;
     min-height: 28px;
     margin: 0;
     font-size: 12.5px;
     color: var(--muted-foreground);
+
+    @include layout.flex-gap(4px);
 }
 
 .HogsWork__notice {
-    display: flex;
-    gap: 8px;
     align-items: flex-start;
     min-height: var(--hogs-work-row);
     padding-block: 5px;
@@ -353,6 +352,8 @@
     .HogsWork__icon {
         margin-top: 1px;
     }
+
+    @include layout.flex-gap(8px);
 }
 
 .HogsReplyWork .HogsWork__retry {
