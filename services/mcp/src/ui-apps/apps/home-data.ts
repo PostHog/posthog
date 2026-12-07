@@ -222,7 +222,7 @@ export interface HomeDashboardList {
     dashboards: HomeDashboardRef[]
 }
 
-export type HomeDashboardSource = 'argument' | 'recent' | 'primary' | 'pinned'
+export type HomeDashboardSource = 'argument' | 'homepage' | 'primary' | 'pinned' | 'recent'
 
 export interface HomeTileLayout {
     x: number

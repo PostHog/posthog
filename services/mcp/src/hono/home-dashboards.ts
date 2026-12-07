@@ -45,6 +45,9 @@ const RATE_LIMIT_FIRST_DELAY_MS = 1200
 const RATE_LIMIT_BACKOFF = 1.2
 const ERROR_MESSAGE_CHARS = 300
 
+const HOMEPAGE_SETTINGS_PATH = '/api/user_home_settings/@me/'
+const DASHBOARD_PATHNAME = /^\/project\/(\d+)\/dashboard\/(\d+)\/?$/
+
 const RATE_LIMITED = 'rate_limited'
 const WEB_TABLE_KINDS = new Set(['WebOverviewQuery', 'WebStatsTableQuery', 'WebVitalsPathBreakdownQuery'])
 const WRAPPER_KINDS = new Set(['InsightVizNode', 'DataTableNode', 'DataVisualizationNode'])
@@ -240,21 +243,24 @@ async function dashboardCandidates(
 ): Promise<{ candidates: DashboardCandidate[]; complete: boolean }> {
     const deadline = startDeadline(LOOKUP_BUDGET_MS)
     try {
-        const [recent, pinned, fields] = await Promise.all([
-            listDashboards(context, projectId, { ordering: '-last_viewed_at' }, deadline.signal).catch(
-                recover(context, 'dashboard', null)
-            ),
+        const [homepage, fields, pinned, recent] = await Promise.all([
+            homepageDashboardId(context, projectId, deadline.signal).catch(recover(context, 'dashboard', undefined)),
+            project,
             listDashboards(context, projectId, { pinned: true }, deadline.signal).catch(
                 recover(context, 'dashboard', null)
             ),
-            project,
+            listDashboards(context, projectId, { ordering: '-last_viewed_at' }, deadline.signal).catch(
+                recover(context, 'dashboard', null)
+            ),
         ])
+        // PostHog's own home opens the user's homepage, then the primary dashboard, so the page opens the same one.
         const ordered: [number | null | undefined, HomeDashboardSource][] = [
-            [recent ? lastViewedDashboardId(recent) : null, 'recent'],
+            [homepage, 'homepage'],
+            [fields?.primary_dashboard, 'primary'],
             // `HomeDashboardSource` has no value for the product analytics Home tab, which shows the project's main dashboard.
             [fields?.home_tab_dashboard, 'primary'],
-            [fields?.primary_dashboard, 'primary'],
             [pinned?.[0]?.id, 'pinned'],
+            [recent ? lastViewedDashboardId(recent) : null, 'recent'],
         ]
         const candidates: DashboardCandidate[] = []
         for (const [id, source] of ordered) {
@@ -262,9 +268,31 @@ async function dashboardCandidates(
                 candidates.push({ id, source })
             }
         }
-        return { candidates, complete: recent !== null && pinned !== null && fields !== null }
+        return {
+            candidates,
+            complete: homepage !== undefined && fields !== null && pinned !== null && recent !== null,
+        }
     } finally {
         deadline.clear()
+    }
+}
+
+async function homepageDashboardId(context: Context, projectId: number, signal: AbortSignal): Promise<number | null> {
+    try {
+        const settings = await context.api.request<Schemas.PinnedSceneTabs>({
+            method: 'GET',
+            path: HOMEPAGE_SETTINGS_PATH,
+            timeoutMs: LOOKUP_BUDGET_MS,
+            signal,
+        })
+        const match = DASHBOARD_PATHNAME.exec(settings.homepage?.pathname ?? '')
+        return match && Number(match[1]) === projectId ? Number(match[2]) : null
+    } catch (error) {
+        // The setting belongs to the user's current project, which a token limited to other projects cannot read.
+        if (isAccessDenied(error)) {
+            return null
+        }
+        throw error
     }
 }
 

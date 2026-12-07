@@ -153,8 +153,10 @@ export function HomeView({
         }
     }
 
+    // ChatGPT draws its message box over the bottom of a full-screen app. The bottom padding lets the last row
+    // scroll above it.
     return (
-        <div className="@container mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-6">
+        <div className="@container mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 pt-6 pb-48">
             <HomeHeader
                 projectName={data.project_name}
                 posthogUrl={data._posthogUrl}

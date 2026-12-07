@@ -147,34 +147,41 @@ describe('home data', () => {
             {
                 name: 'the dashboard_id argument comes first',
                 dashboardId: 44,
-                recent: [viewed(45, '2026-12-01T09:00:00Z')],
-                project: { home_tab_dashboard: 42 },
+                homepage: '/project/7/dashboard/45',
+                project: { primary_dashboard: 42 },
                 expected: { dashboard: { id: 44, source: 'argument' } },
             },
             {
-                name: 'the most recently viewed dashboard comes before the project dashboards',
-                recent: [viewed(40, null), viewed(45, '2026-12-01T09:00:00Z'), viewed(46, '2026-11-20T09:00:00Z')],
+                name: 'the homepage dashboard comes before the project dashboards',
+                homepage: '/project/7/dashboard/45',
+                recent: [viewed(46, '2026-12-01T09:00:00Z')],
                 project: { home_tab_dashboard: 42, primary_dashboard: 43 },
-                expected: { dashboard: { id: 45, source: 'recent' } },
+                expected: { dashboard: { id: 45, source: 'homepage' } },
             },
             {
-                name: 'the Home tab dashboard comes before the primary dashboard',
-                recent: [viewed(40, null)],
+                name: 'the primary dashboard comes before the Home tab dashboard',
                 project: { home_tab_dashboard: 42, primary_dashboard: 43 },
-                expected: { dashboard: { id: 42, source: 'primary' } },
-            },
-            {
-                name: 'the primary dashboard comes before a pinned one',
-                project: { primary_dashboard: 43 },
                 expected: { dashboard: { id: 43, source: 'primary' } },
             },
             {
-                name: 'the first pinned dashboard comes last',
+                name: 'the Home tab dashboard comes before a pinned one',
+                project: { home_tab_dashboard: 42 },
+                expected: { dashboard: { id: 42, source: 'primary' } },
+            },
+            {
+                name: 'a pinned dashboard comes before the most recently viewed one',
+                recent: [viewed(45, '2026-12-01T09:00:00Z')],
                 expected: { dashboard: { id: 44, source: 'pinned' } },
             },
             {
+                name: 'the most recently viewed dashboard comes last',
+                pinned: [],
+                recent: [viewed(40, null), viewed(45, '2026-12-01T09:00:00Z'), viewed(46, '2026-11-20T09:00:00Z')],
+                expected: { dashboard: { id: 45, source: 'recent' } },
+            },
+            {
                 name: 'a dashboard that no longer opens falls through to the next one',
-                recent: [viewed(47, '2026-12-01T09:00:00Z')],
+                homepage: '/project/7/dashboard/47',
                 project: { home_tab_dashboard: 42 },
                 expected: { dashboard: { id: 42, source: 'primary' } },
             },
@@ -184,8 +191,20 @@ describe('home data', () => {
                 expected: { state: 'ready', dashboard: null, tiles: [], more_tiles: 0 },
             },
             {
+                name: 'a homepage setting the token cannot read still gets the empty state',
+                homepageStatus: 403,
+                pinned: [],
+                expected: { state: 'ready', dashboard: null, tiles: [], more_tiles: 0 },
+            },
+            {
                 name: 'failed lookups show an error, not the empty state',
                 listsFail: true,
+                expected: { state: 'error', message: "PostHog couldn't load this dashboard." },
+            },
+            {
+                name: 'a failed homepage lookup shows an error, not the empty state',
+                homepageStatus: 500,
+                pinned: [],
                 expected: { state: 'error', message: "PostHog couldn't load this dashboard." },
             },
             {
@@ -200,6 +219,8 @@ describe('home data', () => {
             '$name',
             async ({
                 dashboardId = null,
+                homepage = null,
+                homepageStatus,
                 recent = [],
                 pinned = [viewed(44, null)],
                 project = {},
@@ -208,6 +229,12 @@ describe('home data', () => {
             }) => {
                 const routes: Record<string, Route> = {
                     [PROJECT]: () => ({ id: 7, ...project }),
+                    '/api/user_home_settings/@me/': () => {
+                        if (homepageStatus) {
+                            throw apiError(homepageStatus)
+                        }
+                        return { tabs: [], homepage: homepage ? { pathname: homepage } : null }
+                    },
                     '/api/projects/7/dashboards/': ({ query }) => {
                         if (listsFail) {
                             throw apiError(500)
