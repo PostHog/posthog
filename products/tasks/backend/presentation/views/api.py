@@ -2338,15 +2338,32 @@ def is_sandbox_agent_request(request, task_id: str) -> bool:
 # Command methods that inject caller-authored content and drive a new model turn.
 _HUMAN_STEERING_COMMAND_METHODS = frozenset({"user_message", "side_question"})
 _PI_TURN_COMMAND_TYPES = frozenset({"prompt", "steer", "follow_up"})
+_PI_READ_ONLY_COMMAND_TYPES = frozenset(
+    {
+        "get_available_models",
+        "get_available_thinking_levels",
+        "get_commands",
+        "get_entries",
+        "get_session_stats",
+        "get_state",
+    }
+)
+
+
+def _pi_command_type(method: str, params: object) -> str | None:
+    if method != "pi/rpc" or not isinstance(params, dict):
+        return None
+    command = params.get("command")
+    command_type = command.get("type") if isinstance(command, dict) else None
+    return command_type if isinstance(command_type, str) else None
 
 
 def _command_starts_a_turn(method: str, params: object) -> bool:
-    if method == "side_question":
-        return True
-    if method != "pi/rpc" or not isinstance(params, dict):
-        return False
-    command = params.get("command")
-    return isinstance(command, dict) and command.get("type") in _PI_TURN_COMMAND_TYPES
+    return method == "side_question" or _pi_command_type(method, params) in _PI_TURN_COMMAND_TYPES
+
+
+def _command_is_read_only(method: str, params: object) -> bool:
+    return method == "queue_get" or _pi_command_type(method, params) in _PI_READ_ONLY_COMMAND_TYPES
 
 
 @extend_schema(tags=["task-runs", "tasks"])
@@ -4445,7 +4462,8 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             ):
                 self._record_person_turn(request, task_id)
             if agent_response.ok:
-                tasks_facade.signal_task_run_client_activity(pk, task_id, self.team_id)
+                if not _command_is_read_only(method, params):
+                    tasks_facade.signal_task_run_client_activity(pk, task_id, self.team_id)
                 return Response(response_data)
 
             error_body = response_data if isinstance(response_data, dict) else {}
