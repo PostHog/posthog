@@ -205,14 +205,15 @@ function unavailable(what) {
     }
 }
 
-// The week that starts `weeksAgo` weeks before the report week. 0 is the report week.
+// The 7 days that end `weeksAgo` weeks before `weekEnd`. 0 is the report week.
 function weekRange(weekEnd, weeksAgo) {
     const end = new Date(weekEnd.getTime() - weeksAgo * WEEK_MS)
     return [new Date(end.getTime() - WEEK_MS), end]
 }
 
-// Spend for the report week and each baseline week, newest first. Null when any week cannot be
-// read, because a partial total would mislead.
+// Spend for the report week and each baseline week, newest first. Null when the report week cannot
+// be read, because a partial total would mislead. The list stops at the first baseline week that
+// cannot be read, because Depot is then likely down and each further week would wait out its retries.
 async function readSpend(weekEnd) {
     if (!DEPOT_TOKEN) {
         console.warn('DEPOT_TOKEN not set. Posting without spend.')
@@ -222,16 +223,32 @@ async function readSpend(weekEnd) {
     if (!contract) {
         console.warn('Depot contract variables missing or invalid. Posting without the contract sentence.')
     }
-    const weeks = []
-    for (let weeksAgo = 0; weeksAgo <= BASELINE_WEEKS; weeksAgo++) {
-        const week = await spend(...weekRange(weekEnd, weeksAgo)).catch(unavailable('Spend'))
+    const lastWeek = await spend(...weekRange(weekEnd, 0)).catch(unavailable('Spend'))
+    if (!lastWeek) {
+        return null
+    }
+    const used = contract && (await contractUsed(weekEnd).catch(unavailable('Contract spend')))
+    const weeks = [lastWeek]
+    for (let weeksAgo = 1; weeksAgo <= BASELINE_WEEKS; weeksAgo++) {
+        const week = await spend(...weekRange(weekEnd, weeksAgo)).catch(unavailable('Baseline spend'))
         if (!week) {
-            return null
+            break
         }
         weeks.push(week)
     }
-    const used = contract && (await contractUsed(weekEnd).catch(unavailable('Contract spend')))
     return { weeks, contract: used == null ? null : { ...contract, used } }
+}
+
+function prOverview(dateFrom, dateTo) {
+    return withRetry(() =>
+        api('repo_overview', {
+            date_from: dateFrom.toISOString(),
+            date_to: dateTo.toISOString(),
+            include_series: 'false',
+            source_id: SOURCE_ID,
+            repo: GITHUB_REPOSITORY,
+        })
+    )
 }
 
 function prWorkflowHealth(dateFrom, dateTo) {
@@ -416,11 +433,14 @@ function cell(text) {
 
 const HIDDEN = 'hidden in dry runs'
 
-// Null when the report week or the baseline lacks the metric, so a source that is not synced yet
-// gives a shorter table.
+// Null when the report week lacks the metric, so a source that is not synced yet gives a shorter
+// table. A baseline that cannot be computed shows as n/a, so the report week still posts.
 function compare(metric, current, baseline, format) {
-    if (current == null || baseline == null) {
+    if (current == null) {
         return null
+    }
+    if (baseline == null) {
+        return [metric, format(current), 'n/a', 'n/a']
     }
     return [metric, format(current), format(baseline), fmtDelta(current, baseline)]
 }
@@ -435,7 +455,7 @@ function median(values) {
     return Number.isInteger(middle) ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[Math.floor(middle)]
 }
 
-// weekSpend is undefined when Depot could not be read, which leaves every spend figure empty.
+// A null or undefined source leaves its figures empty for that week.
 function weekFigures(overview, weekSpend) {
     return {
         total: weekSpend?.total,
@@ -443,21 +463,19 @@ function weekFigures(overview, weekSpend) {
         depotCi: weekSpend?.depotCi,
         containerBuilds: weekSpend?.containerBuilds,
         repoCiPerMergedPr:
-            weekSpend && overview.merged_pr_count
+            weekSpend && overview?.merged_pr_count
                 ? (weekSpend.repoRunners + weekSpend.repoDepotCi) / overview.merged_pr_count
                 : null,
-        mergedPrs: overview.merged_pr_count,
-        readyToMerge: overview.median_ready_to_merge_seconds,
-        openToMerge: overview.median_open_to_merge_seconds,
+        mergedPrs: overview?.merged_pr_count,
+        readyToMerge: overview?.median_ready_to_merge_seconds,
+        openToMerge: overview?.median_open_to_merge_seconds,
     }
 }
 
 function tableRows(weeks) {
     const [last, ...baselineWeeks] = weeks
-    const baseline = Object.fromEntries(
-        Object.keys(last).map((key) => [key, median(baselineWeeks.map((week) => week[key]))])
-    )
-    const row = (metric, key, format) => compare(metric, last[key], baseline[key], format)
+    const baseline = (key) => median(baselineWeeks.map((week) => week[key]))
+    const row = (metric, key, format) => compare(metric, last[key], baseline(key), format)
     const spend = [
         row('Depot spend, list price', 'total', fmtUsd),
         row('└ runners', 'runners', fmtUsd),
@@ -466,7 +484,7 @@ function tableRows(weeks) {
         row('posthog CI $ / merged PR', 'repoCiPerMergedPr', fmtUsd),
     ].filter(Boolean)
     // Every week needs ready→merge to compare like with like. Otherwise the row shows open→merge.
-    const ready = last.readyToMerge != null && baseline.readyToMerge != null
+    const ready = last.readyToMerge != null && baseline('readyToMerge') != null
     return [
         // Actions logs are public, so a dry run prints no spend.
         ...(DRY_RUN ? spend.map(([metric]) => [metric, HIDDEN, HIDDEN, HIDDEN]) : spend),
@@ -544,16 +562,8 @@ export async function main() {
     const [overviews, depot, slowWorkflows] = await Promise.all([
         Promise.all(
             Array.from({ length: BASELINE_WEEKS + 1 }, (_, weeksAgo) => {
-                const [from, to] = weekRange(weekEnd, weeksAgo)
-                return withRetry(() =>
-                    api('repo_overview', {
-                        date_from: from.toISOString(),
-                        date_to: to.toISOString(),
-                        include_series: 'false',
-                        source_id: SOURCE_ID,
-                        repo: GITHUB_REPOSITORY,
-                    })
-                )
+                const read = prOverview(...weekRange(weekEnd, weeksAgo))
+                return weeksAgo === 0 ? read : read.catch(unavailable('Baseline PR figures'))
             })
         ),
         readSpend(weekEnd),

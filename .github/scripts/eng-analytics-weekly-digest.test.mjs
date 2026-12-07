@@ -293,7 +293,12 @@ describe('weekly engineering analytics digest', () => {
         ],
         [
             'negative Depot minutes',
-            { depotUsage: { ...DEPOT_USAGE, [PRIOR_WEEK]: { githubActionsJobs: [{ total: { minutesBilled: -1 } }] } } },
+            {
+                depotUsage: {
+                    ...DEPOT_USAGE,
+                    [LAST_WEEK_DAY]: { githubActionsJobs: [{ total: { minutesBilled: -1 } }] },
+                },
+            },
         ],
         [
             'a malformed Depot CI section',
@@ -307,7 +312,7 @@ describe('weekly engineering analytics digest', () => {
         ['a missing token', { env: { DEPOT_TOKEN: '' } }],
         [
             'Depot reads past their time budget',
-            { performanceNow: ((calls) => () => (++calls > 8 ? 21 * 60 * 1000 : 0))(0) },
+            { performanceNow: ((calls) => () => (++calls > 4 ? 21 * 60 * 1000 : 0))(0) },
         ],
     ]) {
         it(`posts without spend on ${name} and keeps Depot data out of the logs`, async (t) => {
@@ -324,6 +329,17 @@ describe('weekly engineering analytics digest', () => {
             assert.ok(logs.length > 0)
         })
     }
+
+    it("keeps last week's spend and the contract when a baseline week cannot be read", async (t) => {
+        const { blocks } = await runDigest(t, {
+            depotUsage: { ...DEPOT_USAGE, [PRIOR_WEEK]: new Response('', { status: 503 }) },
+        })
+        assert.deepEqual(tableText(blocks).slice(0, 2), [
+            ['Depot spend, list price', '$2,200', 'n/a', 'n/a'],
+            ['└ runners', '$600', 'n/a', 'n/a'],
+        ])
+        assert.match(blocks[2].text.text, /\$50,000 of \$60,000 of list-price credit used/)
+    })
 
     it('splits a long list of slow workflows across sections that Slack accepts', async (t) => {
         const names = Array.from({ length: 40 }, (_, i) => `Slow workflow ${i}`)
