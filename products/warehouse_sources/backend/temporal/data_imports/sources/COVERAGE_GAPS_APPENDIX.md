@@ -6630,8 +6630,8 @@ Diffed against: <https://app.glassfrog.com/api/v3/docs/spec.yaml>
 - [x] `/agenda_items` — agenda items per meeting — the line items making meeting throughput measurable (medium)
 - [x] `/domains` — lookup resolving the domains held by the roles and circles already synced (medium)
 - [x] `/policies` — policies attached to circles and roles, part of the governance record (medium)
-- [ ] `/organizations` — top-level org lookup that scopes every other table (medium)
-- [ ] `/triggers` — role triggers (when-then rules) attached to roles and people (low)
+- [x] `/organizations` — top-level org lookup that scopes every other table (medium)
+- [x] `/triggers` — role triggers (when-then rules) attached to roles and people (low)
 
 Note: The docs page at /api/v3/docs is a Swagger UI shell; the real spec is at /api/v3/docs/spec.yaml, which is what was diffed. GlassFrog exposes 18 listable top-level collections and PostHog covers 12.
 
