@@ -1193,6 +1193,17 @@ class SharingPasswordProtectedAuthentication(ActivityCredentialMixin, authentica
             return None
 
 
+def is_sharing_request(request: Request) -> bool:
+    """True when a share link authenticated the request, through either its access token or its password JWT.
+
+    Use this to choose share-only serializers and querysets, so that every way of opening a share gets the same
+    restricted response."""
+    return isinstance(
+        request.successful_authenticator,
+        SharingAccessTokenAuthentication | SharingPasswordProtectedAuthentication,
+    )
+
+
 def _record_agent_attribution(request: Union[HttpRequest, Request], access_token: OAuthAccessToken) -> None:
     """Record the intent the caller states, and a task binding when the token carries one.
 

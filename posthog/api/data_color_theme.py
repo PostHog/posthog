@@ -7,7 +7,7 @@ from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
-from posthog.auth import SharingAccessTokenAuthentication
+from posthog.auth import is_sharing_request
 from posthog.constants import AvailableFeature
 from posthog.models import DataColorTheme
 from posthog.permissions import TeamMemberStrictManagementPermission
@@ -87,8 +87,8 @@ class DataColorThemeViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         return DataColorTheme.objects.filter(query_condition)
 
-    def get_serializer_class(self):
-        if isinstance(self.request.successful_authenticator, SharingAccessTokenAuthentication):
+    def get_serializer_class(self) -> type[serializers.ModelSerializer]:
+        if is_sharing_request(self.request):
             return PublicDataColorThemeSerializer
         return DataColorThemeSerializer
 

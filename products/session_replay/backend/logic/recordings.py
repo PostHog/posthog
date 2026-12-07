@@ -207,7 +207,7 @@ def shared_recording_data(
 ) -> dict[str, JsonValue] | None:
     """The recording as the shared and exported player reads it, or None when it has no row and none is created."""
     from products.session_replay.backend.presentation.views.recording_serializers import (  # noqa: PLC0415 -- the serializers pull in DRF and the person API
-        SessionRecordingSerializer,
+        SessionRecordingSharedSerializer,
     )
 
     if create_missing:
@@ -217,7 +217,7 @@ def shared_recording_data(
         if found is None:
             return None
         recording = found
-    return SessionRecordingSerializer(recording_from_model(recording), context=dict(serializer_context)).data
+    return SessionRecordingSharedSerializer(recording_from_model(recording), context=dict(serializer_context)).data
 
 
 def list_recordings_payload(*, team: Team, user: User | None, query: RecordingsQuery) -> dict[str, JsonValue]:

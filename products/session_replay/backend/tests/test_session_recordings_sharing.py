@@ -1,7 +1,11 @@
+import json
+
 import pytest
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, QueryMatchingTest
+from unittest.mock import patch
 
+from django.http import HttpResponse
 from django.test import override_settings
 from django.utils.timezone import now
 
@@ -14,6 +18,7 @@ from posthog.clickhouse.client import sync_execute
 from posthog.constants import AvailableFeature
 from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.models.organization import OrganizationMembership
+from posthog.models.share_password import SharePassword
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.user import User
 from posthog.models.utils import uuid7
@@ -147,22 +152,58 @@ class TestSessionRecordingsSharing(APIBaseTest, ClickhouseTestMixin, QueryMatchi
         response = self.client.get(f"{url_builder(self)}?sharing_access_token={token}")
         assert response.status_code == status.HTTP_403_FORBIDDEN
 
-    @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
-    def test_sharing_token_allows_authorized_access(self) -> None:
+    def _share_auth(self, auth_method: str) -> tuple[str, str, dict[str, str]]:
         token = self._enable_sharing(self.session_id)
+        assert token is not None
+        if auth_method == "access_token":
+            return token, f"?sharing_access_token={token}", {}
+
+        sharing_configuration = SharingConfiguration.objects.get(access_token=token)
+        sharing_configuration.password_required = True
+        sharing_configuration.save()
+        share_password, _ = SharePassword.create_password(
+            sharing_configuration=sharing_configuration, created_by=self.user
+        )
+        jwt_token = sharing_configuration.generate_password_protected_token(share_password)
+        return token, "", {"authorization": f"Bearer {jwt_token}"}
+
+    @parameterized.expand([("access_token",), ("password",)])
+    @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
+    def test_sharing_token_allows_authorized_access(self, auth_method: str) -> None:
+        _, query, headers = self._share_auth(auth_method)
 
         self.client.logout()
 
         response = self.client.get(
-            f"/api/projects/{self.team.id}/session_recordings/{self.session_id}?sharing_access_token={token}"
+            f"/api/projects/{self.team.id}/session_recordings/{self.session_id}{query}", headers=headers
         )
-        assert response.status_code == status.HTTP_200_OK
+        assert response.status_code == status.HTTP_200_OK, response.json()
 
         assert response.json() == {
             "id": self.session_id,
             "recording_duration": 0,
             "start_time": "2022-12-31T12:00:00Z",
             "end_time": "2022-12-31T12:00:00Z",
+        }
+
+    @parameterized.expand([("access_token",), ("password",)])
+    @patch("posthog.api.sharing.render_template")
+    @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
+    def test_shared_page_embeds_only_shared_recording_fields(self, auth_method: str, mock_render_template) -> None:
+        mock_render_template.return_value = HttpResponse("")
+        token, _, headers = self._share_auth(auth_method)
+
+        self.client.logout()
+
+        response = self.client.get(f"/shared/{token}", headers=headers)
+        assert response.status_code == status.HTTP_200_OK
+
+        exported_data = json.loads(mock_render_template.call_args.kwargs["context"]["exported_data"])
+        assert exported_data["recording"] == {
+            "id": self.session_id,
+            "recording_duration": None,
+            "start_time": None,
+            "end_time": None,
         }
 
     @override_settings(REPLAY_PROXY_JWT_SECRET="replay-proxy-key")

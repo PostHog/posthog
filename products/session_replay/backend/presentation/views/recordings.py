@@ -40,8 +40,7 @@ from posthog.auth import (
     OAuthAccessTokenAuthentication,
     PersonalAPIKeyAuthentication,
     SessionAuthentication,
-    SharingAccessTokenAuthentication,
-    SharingPasswordProtectedAuthentication,
+    is_sharing_request,
 )
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.errors import ExposedCHQueryError
@@ -171,7 +170,7 @@ class SessionRecordingViewSet(
         return None
 
     def get_serializer_class(self) -> type[serializers.Serializer]:
-        if isinstance(self.request.successful_authenticator, SharingAccessTokenAuthentication):
+        if is_sharing_request(self.request):
             return recording_serializers.SessionRecordingSharedSerializer
         else:
             return recording_serializers.SessionRecordingSerializer
@@ -189,10 +188,7 @@ class SessionRecordingViewSet(
         )
 
     def get_throttles(self) -> builtins.list[BaseThrottle]:
-        if isinstance(
-            self.request.successful_authenticator,
-            SharingAccessTokenAuthentication | SharingPasswordProtectedAuthentication,
-        ):
+        if is_sharing_request(self.request):
             # Sharing-token requests get a per-token cap instead of per-IP / per-team.
             return [rate_limits.SharingTokenReplayThrottle()]
         if self.action == "list":
@@ -396,11 +392,15 @@ class SessionRecordingViewSet(
 
         with tracer.start_as_current_span("retrieve_recording", kind=trace.SpanKind.SERVER):
             with tracer.start_as_current_span("get_recording_object"):
-                recording = session_replay_api.recording_detail(
-                    team=self.team,
-                    user=None if request.user.is_anonymous else cast(User, request.user),
-                    recording=self.get_object(),
-                )
+                if is_sharing_request(request):
+                    # The shared serializer has no person or viewer fields, so skip loading them.
+                    recording = session_replay_api.recording_with_metadata(team=self.team, recording=self.get_object())
+                else:
+                    recording = session_replay_api.recording_detail(
+                        team=self.team,
+                        user=None if request.user.is_anonymous else cast(User, request.user),
+                        recording=self.get_object(),
+                    )
 
             if recording is None:
                 raise exceptions.NotFound("Recording not found")

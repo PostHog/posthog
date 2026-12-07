@@ -1,11 +1,16 @@
 from posthog.test.base import APIBaseTest
 
+from parameterized import parameterized
 from rest_framework import status
 
 from posthog.api.data_color_theme import DataColorTheme
 from posthog.constants import AvailableFeature
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.share_password import SharePassword
+from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.team.team import Team
+
+from products.product_analytics.backend.facade.models import Insight
 
 
 class TestDataColorTheme(APIBaseTest):
@@ -60,6 +65,29 @@ class TestDataColorTheme(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert len(response.data) == 2
         assert response.data[1]["name"] == "Custom theme 1"
+
+    @parameterized.expand([("access_token",), ("password",)])
+    def test_shared_link_lists_themes_without_creator(self, auth_method: str) -> None:
+        DataColorTheme.objects.create(name="Custom theme", colors=[], team=self.team, created_by=self.user)
+        insight = Insight.objects.create(team=self.team, name="Shared insight")
+        sharing_configuration = SharingConfiguration.objects.create(
+            team=self.team, insight=insight, enabled=True, password_required=auth_method == "password"
+        )
+        if auth_method == "password":
+            share_password, _ = SharePassword.create_password(
+                sharing_configuration=sharing_configuration, created_by=self.user
+            )
+            jwt_token = sharing_configuration.generate_password_protected_token(share_password)
+            query, headers = "", {"authorization": f"Bearer {jwt_token}"}
+        else:
+            query, headers = f"?sharing_access_token={sharing_configuration.access_token}", {}
+        self.client.logout()
+
+        response = self.client.get(f"/api/projects/{self.team.pk}/data_color_themes/{query}", headers=headers)
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert {theme["name"] for theme in response.json()} == {"Default Theme", "Custom theme"}
+        assert all(set(theme) == {"id", "name", "colors", "is_global"} for theme in response.json())
 
     def test_can_edit_own_themes(self) -> None:
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
