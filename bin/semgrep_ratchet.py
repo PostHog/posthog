@@ -7,10 +7,11 @@ when a file has more findings than its baseline count (new debt), and also when 
 (the baseline is stale). So the baseline only goes down, and each migration lowers it.
 
 A file that semgrep reports an error for (a timeout, a parse error) can have missing findings, so
-the check does not call its line stale, and `--update` does not lower its line. A file with an
-error and no baseline line fails the check, because the scan could not show it has no findings.
-`--mentions` narrows that to the files whose text matches a pattern for what the rule looks for,
-so a file the pinned semgrep cannot parse does not fail when it cannot contain a finding.
+the check does not call its line stale, and `--update` does not lower its line. The check fails
+on a file with an error, with or without a baseline line, because the scan could not show how many
+findings it has. `--mentions` narrows that to the files whose text matches a pattern for what the
+rule looks for, so a file the pinned semgrep cannot parse does not fail when it cannot contain a
+finding.
 
 The rule is intrafile and the counts are per file, so a file the diff does not touch cannot move
 its own count. A pull request can therefore scan only the files it changes and judge only those:
@@ -37,9 +38,9 @@ from pathlib import Path
 class RatchetResult:
     over: dict[str, tuple[int, int]] = field(default_factory=dict)
     stale: dict[str, tuple[int, int]] = field(default_factory=dict)
-    # Fewer findings than the baseline in a file with a semgrep error. Not a failure.
+    # Fewer findings than the baseline in a file with a semgrep error. Not a stale line.
     unchecked: dict[str, tuple[int, int]] = field(default_factory=dict)
-    # Files with a semgrep error and no baseline line.
+    # Files with a semgrep error, whose findings are unknown.
     unscanned: tuple[str, ...] = ()
 
     @property
@@ -114,7 +115,7 @@ def compare(
             over[path] = (found, allowed)
         elif found < allowed:
             (unchecked if path in incomplete else stale)[path] = (found, allowed)
-    unscanned = tuple(sorted(incomplete - set(baseline)))
+    unscanned = tuple(sorted(incomplete))
     return RatchetResult(over=over, stale=stale, unchecked=unchecked, unscanned=unscanned)
 
 
@@ -173,10 +174,6 @@ def main(argv: list[str] | None = None) -> int:
     result = compare(findings, baseline, incomplete, scanned)
     if args.mentions is not None:
         result = replace(result, unscanned=mentioning(result.unscanned, args.mentions))
-    for path, (found, allowed) in result.unchecked.items():
-        print(
-            f"Warning: semgrep reported an error for {path}, so its {found} findings (baseline: {allowed}) are not checked."
-        )
     if result.ok:
         compared = "the paths scanned" if scanned is not None else args.baseline
         print(f"{sum(findings.values())} findings in {len(findings)} files. They match {compared}.")

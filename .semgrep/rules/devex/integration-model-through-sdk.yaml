@@ -2,6 +2,8 @@ rules:
     # Severity INFO keeps this rule out of the three semgrep-devex passes, which select WARNING and
     # ERROR. The "Integration model ratchet" step of that job runs it on its own and compares the
     # findings per file with posthog/integrations/model_access_baseline.txt.
+    # A new pattern here needs a matching form in that step's RATCHET_MENTIONS, or a file semgrep
+    # cannot parse skips the check.
     - id: integration-model-through-sdk
       message: |
           Read and write integration rows through the integrations SDK, not through the `Integration` model:

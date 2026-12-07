@@ -7,6 +7,7 @@ from pathlib import Path
 
 import unittest
 
+import yaml
 from parameterized import parameterized
 
 from bin.semgrep_ratchet import compare, error_paths, main, parse_baseline, render_baseline
@@ -20,6 +21,15 @@ def semgrep_output(*paths: str, errors: list[dict] | None = None) -> dict:
 
 
 TIMEOUT = {"type": "Timeout", "path": "a.py"}
+
+
+def ratchet_mentions_pattern() -> str:
+    workflow = yaml.safe_load((Path(__file__).parents[2] / ".github/workflows/ci-security.yaml").read_text())
+    for job in workflow["jobs"].values():
+        for step in job.get("steps", []):
+            if "RATCHET_MENTIONS" in step.get("env", {}):
+                return step["env"]["RATCHET_MENTIONS"]
+    raise AssertionError("RATCHET_MENTIONS is not set in ci-security.yaml")
 
 
 class TestSemgrepRatchet(unittest.TestCase):
@@ -140,7 +150,7 @@ class TestSemgrepRatchet(unittest.TestCase):
             ("matches", ("a.py", "a.py"), "a.py 2\n", 0),
             ("new_finding", ("a.py", "a.py", "b.py"), "a.py 2\n", 1),
             ("stale_entry", ("a.py",), "a.py 2\n", 1),
-            ("stale_entry_with_an_error", ("a.py",), "a.py 2\n", 0, [TIMEOUT]),
+            ("fewer_findings_than_the_baseline_with_an_error", ("a.py",), "a.py 2\n", 1, [TIMEOUT]),
             ("new_finding_with_an_error", ("a.py", "a.py", "a.py"), "a.py 2\n", 1, [TIMEOUT]),
             ("error_in_a_file_without_a_baseline_line", ("b.py",), "b.py 1\n", 1, [TIMEOUT]),
             (
@@ -168,6 +178,12 @@ class TestSemgrepRatchet(unittest.TestCase):
     @parameterized.expand(
         [
             ("names_the_guarded_model", "from app.models import Integration\n", 1),
+            ("reverse_relation", "team.integration_set.all()\n", 1),
+            ("row_save", "integration.save()\n", 1),
+            ("sdk_record_manager", "IntegrationRecord.objects.all()\n", 1),
+            ("model_label", 'apps.get_model("posthog.integration")\n', 1),
+            ("join", 'Team.objects.select_related("team_integration")\n', 1),
+            ("sdk_types_and_ids_only", "def f(record: IntegrationRecord, integration_id: int):\n", 0),
             ("cannot_contain_a_finding", "except ValueError, TypeError:\n    pass\n", 0),
         ]
     )
@@ -190,7 +206,7 @@ class TestSemgrepRatchet(unittest.TestCase):
                     "--baseline",
                     str(baseline_file),
                     "--mentions",
-                    r"\bIntegration\b",
+                    ratchet_mentions_pattern(),
                 ]
             )
 
