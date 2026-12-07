@@ -1027,7 +1027,9 @@ export const HogFlowsInvocationResultsRetrieveQueryParams = () => zod.object({
         .string()
         .min(1)
         .optional()
-        .describe("Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'."),
+        .describe(
+            "Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'."
+        ),
 })
 
 export const HogFlowsInvocationResultRetrieveParams = () => zod.object({
@@ -1055,9 +1057,8 @@ export const hogFlowsInvocationsCreateBodyUseDraftDefault = false
 export const HogFlowsInvocationsCreateBody = () => zod.object({
     globals: zod
         .record(zod.string(), zod.unknown())
-        .optional()
         .describe(
-            "Test trigger payload, typically {event, person, groups}. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person."
+            "Test trigger payload: {event, person, groups}. event is required for every trigger type. Shape it like the trigger's real payload: an event matching the trigger filters for event triggers, or for an internal-event trigger an event named in its filters.events (e.g. $slack_message_received with Slack properties like channel, user, text, ts) and no person."
         ),
     mock_async_functions: zod
         .boolean()

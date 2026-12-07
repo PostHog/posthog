@@ -54,6 +54,11 @@ describe("classifyAgentError", () => {
       "upstream_provider_failure",
     ],
     ["unexpected status 403 Forbidden: needs a paid plan", "agent_error"],
+    [
+      "exceeded retry limit, last status: 429 Too Many Requests, request id: req_123",
+      "upstream_rate_limited",
+    ],
+    ["exceeded retry limit, last status: 401 Unauthorized", "agent_error"],
     ["Flex capacity unavailable.", "upstream_rate_limited"],
     ["Internal error: Flex capacity unavailable.", "upstream_rate_limited"],
     [

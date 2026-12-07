@@ -22,7 +22,7 @@ from posthog.dataclasses import frozen
 
 from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
-from products.replay_vision.backend.highlight_rank import current_ranks
+from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
 from products.replay_vision.backend.highlight_themes import ThemeAssignment, ThemeBatch, belongs_in_theme
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import PromptValence, ScannerType

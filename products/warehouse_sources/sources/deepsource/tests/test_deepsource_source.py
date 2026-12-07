@@ -17,8 +17,9 @@ class TestDeepsourceSource:
     @parameterized.expand([(endpoint,) for endpoint in ENDPOINTS])
     def test_source_for_pipeline_wires_endpoint_config(self, endpoint: str) -> None:
         connection = {"edges": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}
-        if endpoint == "analyzers":
-            payload = {"data": {"analyzers": connection}}
+        root_field = DEEPSOURCE_ENDPOINTS[endpoint].root_connection_field
+        if root_field:
+            payload = {"data": {root_field: connection}}
         else:
             payload = {"data": {"account": {"repositories": connection}}}
         result = SourceDriver(DeepsourceSource(), _CONFIG).run(endpoint, [ScriptedResponse(json=payload)])
