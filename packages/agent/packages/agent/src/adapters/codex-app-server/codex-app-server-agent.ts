@@ -2016,25 +2016,26 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     if (method === APP_SERVER_NOTIFICATIONS.TURN_STARTED) {
       // Capture the active turn id (steer precondition / interrupt target).
       const turnId = (params as { turn?: { id?: string } })?.turn?.id;
-      if (
-        !this.turns.isPending &&
-        turnId &&
-        !this.turns.isInterrupted(turnId)
-      ) {
-        this.nativeGoalTurnId = turnId;
-        void this.client
-          .extNotification(POSTHOG_NOTIFICATIONS.BACKGROUND_TURN_STARTED, {
-            sessionId: this.sessionId,
-          })
-          .catch((error) =>
-            this.logger.warn(
-              "Background turn start notification failed",
-              error,
-            ),
-          );
+      if (turnId && this.turns.isInterrupted(turnId)) {
+        // codex refuses turn/interrupt until the turn has started.
+        void this.interruptTurn(turnId, "turn/interrupt on start failed");
+      } else {
+        if (!this.turns.isPending && turnId) {
+          this.nativeGoalTurnId = turnId;
+          void this.client
+            .extNotification(POSTHOG_NOTIFICATIONS.BACKGROUND_TURN_STARTED, {
+              sessionId: this.sessionId,
+            })
+            .catch((error) =>
+              this.logger.warn(
+                "Background turn start notification failed",
+                error,
+              ),
+            );
+        }
+        this.turns.onStarted(turnId);
+        this.interruptQueuedGoalTurn(turnId);
       }
-      this.turns.onStarted(turnId);
-      this.interruptQueuedGoalTurn(turnId);
     }
 
     // codex auto-compaction surfaces as a contextCompaction item: item/started → in progress,
