@@ -1,5 +1,6 @@
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Optional
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -19,6 +20,7 @@ from products.event_definitions.backend.models import EventDefinition, EventProp
 from products.subscriptions.backend.facade.contracts import PromptRejectedError
 from products.subscriptions.backend.models.subscription import AIQueryPlanStatus, Subscription
 from products.subscriptions.backend.temporal.ai_subscription.schemas import (
+    CompiledTemplate,
     CoverageItem,
     CoveredQueryPlan,
     CoveredQueryPlanStep,
@@ -26,6 +28,7 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     QueryPlan,
     QueryPlanStep,
     RelevantEvents,
+    ReportTemplate,
 )
 from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
     AI_QUERY_PLAN_VERSION,
@@ -50,12 +53,14 @@ from products.subscriptions.backend.temporal.ai_subscription.spec_generator impo
     build_context_blob,
     build_frozen_prompt,
     check_plan_coverage,
+    compile_report_template,
     compute_report_window,
     generate_query_plan,
     get_ai_query_plan_status,
     sanitize_prompt,
     step_reads_table,
     validate_stored_query_plan,
+    validated_report_template,
     window_token_problems,
 )
 
@@ -1027,7 +1032,9 @@ class TestPlanCoverageCheck:
 
 
 class TestGenerateQueryPlan(APIBaseTest):
-    def _run(self, mock_chat: MagicMock, responses: dict[type, list[object]]) -> tuple[GeneratedQueryPlan, list[str]]:
+    def _run(
+        self, mock_chat: MagicMock, responses: dict[type, list[object]], template: Optional[ReportTemplate] = None
+    ) -> tuple[GeneratedQueryPlan, list[str]]:
         prompts: list[str] = []
 
         def structured_output(schema: type, **_kwargs: object) -> MagicMock:
@@ -1049,8 +1056,23 @@ class TestGenerateQueryPlan(APIBaseTest):
             context_blob="CONTEXT_BLOB_MARKER",
             team=self.team,
             user=self.user,
+            template=template,
         )
         return generated, prompts
+
+    @patch(f"{_SG}.MaxChatOpenAI")
+    def test_only_the_planner_is_given_the_template_layout(self, mock_chat: MagicMock) -> None:
+        _generated, (coverage_prompt, planner_prompt) = self._run(
+            mock_chat,
+            {
+                QueryCoverage: [_coverage(("c1", False))],
+                CoveredQueryPlan: [_covered_plan((_COMPARE_EVENTS, ["c1"]))],
+            },
+            template=ReportTemplate(layout="Signups: {{signups_total}}"),
+        )
+
+        assert "Signups: {{signups_total}}" in planner_prompt
+        assert "Signups: {{signups_total}}" not in coverage_prompt
 
     @patch(f"{_SG}.MaxChatOpenAI")
     def test_plans_one_step_per_coverage_item_without_repair(self, mock_chat: MagicMock) -> None:
@@ -1159,6 +1181,72 @@ class TestGenerateQueryPlan(APIBaseTest):
             self._run(mock_chat, {QueryCoverage: ["not a checklist"]})
 
 
+_TEMPLATE_PROMPT = "Use exactly this format:\n\n**Signups: {total}**\n🆓 Free: {free}\nSplit: {web}{app}"
+
+
+class TestValidatedReportTemplate:
+    @parameterized.expand(
+        [
+            ("the_users_own_lines", True, "**Signups: {{total}}**\n🆓 Free: {{free}}", True),
+            ("a_gap_with_decimal_places", True, "**Signups: {{total:2}}**\n🆓 Free: {{free}}", True),
+            ("the_model_says_no_template", False, "**Signups: {{total}}**\n🆓 Free: {{free}}", False),
+            ("a_restyled_line", True, "## Signups: {{total}}\n🆓 Free: {{free}}", False),
+            ("an_added_line", True, "**Signups: {{total}}**\n🆓 Free: {{free}}\nFree", False),
+            ("reordered_lines", True, "🆓 Free: {{free}}\n**Signups: {{total}}**", False),
+            ("a_gap_left_in_the_users_syntax", True, "**Signups: {total}**\n🆓 Free: {{free}}", False),
+            ("one_id_in_two_gaps", True, "**Signups: {{total}}**\n🆓 Free: {{total}}", False),
+            ("adjacent_gaps", True, "**Signups: {{total}}**\nSplit: {{web}}{{app}}", True),
+            ("an_edited_line_without_gaps", True, "Use this format:\n**Signups: {{total}}**", False),
+            ("one_id_with_and_without_decimal_places", True, "**Signups: {{total}}**\n🆓 Free: {{total:2}}", False),
+            ("too_many_decimal_places", True, "**Signups: {{total:7}}**\n🆓 Free: {{free}}", False),
+            ("no_gaps", True, "Use exactly this format:", False),
+            ("a_line_that_is_only_a_gap", True, "{{intro}}\n**Signups: {{total}}**\n🆓 Free: {{free}}", False),
+        ]
+    )
+    def test_accepts_only(self, _name: str, is_template: bool, layout: str, accepted: bool) -> None:
+        compiled = CompiledTemplate(is_template=is_template, layout=layout)
+
+        template = validated_report_template(compiled, _TEMPLATE_PROMPT)
+
+        assert (template is not None) == accepted
+
+
+@pytest.mark.parametrize(
+    "layout,expected",
+    [
+        ("**Signups: {{timestamp}}**\n🆓 Free: {{free}}", "**Signups: {{timestamp_value}}**\n🆓 Free: {{free}}"),
+        ("**Signups: {{date_range:2}}**\n🆓 Free: {{free}}", "**Signups: {{date_range_value:2}}**\n🆓 Free: {{free}}"),
+    ],
+)
+def test_a_slot_id_that_names_a_column_or_placeholder_is_renamed(layout: str, expected: str) -> None:
+    template = validated_report_template(CompiledTemplate(is_template=True, layout=layout), _TEMPLATE_PROMPT)
+
+    assert template is not None and template.layout == expected
+
+
+class TestCompileReportTemplate(APIBaseTest):
+    _GOOD = CompiledTemplate(is_template=True, layout="**Signups: {{total}}**\n🆓 Free: {{free}}")
+    _RESTYLED = CompiledTemplate(is_template=True, layout="## Signups: {{total}}\n🆓 Free: {{free}}")
+
+    @parameterized.expand(
+        [
+            ("a_second_attempt_after_a_restyled_layout", [_RESTYLED, _GOOD], True, False),
+            ("two_restyled_layouts", [_RESTYLED, _RESTYLED], False, True),
+            ("a_model_error", [RuntimeError("boom")], False, True),
+            ("a_prompt_without_a_template", [CompiledTemplate(is_template=False)], False, False),
+        ]
+    )
+    @patch(f"{_SG}.MaxChatOpenAI")
+    def test_compiles(
+        self, _name: str, responses: list, has_template: bool, rejected: bool, mock_chat: MagicMock
+    ) -> None:
+        mock_chat.return_value.with_structured_output.return_value.invoke.side_effect = responses
+
+        compilation = compile_report_template(cleaned_prompt=_TEMPLATE_PROMPT, team=self.team, user=self.user)
+
+        assert (compilation.template is not None, compilation.rejected) == (has_template, rejected)
+
+
 class TestStoredQueryPlan:
     def test_validated_stored_plan_exposes_named_fields(self) -> None:
         raw_plan = QueryPlan(
@@ -1259,6 +1347,11 @@ class TestBuildFrozenPrompt(APIBaseTest):
                 "non_string_relevant_event",
                 {**_stored_plan(), "relevant_events": [123]},
                 "relevant events",
+            ),
+            (
+                "malformed_template",
+                {**_stored_plan(), "template": {"layout": ""}},
+                "template",
             ),
         ]
     )

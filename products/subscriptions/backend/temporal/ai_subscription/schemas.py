@@ -1,3 +1,4 @@
+import re
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -82,10 +83,44 @@ class QueryPlan(BaseModel):
     steps: list[QueryPlanStep] = Field(..., min_length=1, max_length=MAX_QUERY_PLAN_STEPS)
 
 
+# `{{id}}`, or `{{id:N}}` for a number shown with exactly N decimal places.
+TEMPLATE_SLOT_TOKEN = re.compile(r"\{\{(?P<id>[a-z][a-z0-9_]{0,59})(?::(?P<places>[0-6]))?\}\}")
+
+
+def parse_slot_token(match: re.Match[str]) -> tuple[str, Optional[int]]:
+    places = match.group("places")
+    return match.group("id"), int(places) if places else None
+
+
+MAX_TEMPLATE_SLOTS = 40
+TEMPLATE_LAYOUT_MAX_LENGTH = 4000
+
+
+class ReportTemplate(BaseModel):
+    layout: str = Field(
+        ...,
+        min_length=1,
+        max_length=TEMPLATE_LAYOUT_MAX_LENGTH,
+        description="The user's template lines, with each gap written as `{{slot_id}}`.",
+    )
+
+    def slot_ids(self) -> list[str]:
+        return [match.group("id") for match in TEMPLATE_SLOT_TOKEN.finditer(self.layout)]
+
+
+class CompiledTemplate(BaseModel):
+    is_template: bool = Field(..., description="True only when the prompt gives a fixed output template.")
+    layout: str = Field("", description="Empty when is_template is false.")
+
+
 class EnrichedPromptSpec(BaseModel):
     cleaned_prompt: str
     context_blob: str
     plan: QueryPlan
+    template: Optional[ReportTemplate] = None
+    # True when the prompt may have a template that did not compile. Such a plan must not be frozen, so
+    # the next delivery compiles again.
+    template_rejected: bool = False
     # Raw event names whose per-event property schema is folded into context_blob. Persisted in the
     # frozen envelope so the reuse path can rebuild the same property-aware blob the fixer needs.
     relevant_events: list[str] = Field(default_factory=list)

@@ -29,14 +29,18 @@ from products.subscriptions.backend.temporal.ai_subscription.report_pipeline imp
     _MAX_CONCURRENT_STEPS,
     QUERY_FAILED_PREFIX,
     QUERY_RETURNED_NO_ROWS,
+    SLOT_NO_DATA,
+    SLOT_NOT_COMPUTED,
     WINDOW_TOKEN_HINT,
     AiReportStageError,
     PlanExecution,
     QueryStepDiagnostic,
     _all_queries_failed_notice,
     _arequest_hogql_fix,
+    _fill_report_template,
     _plan_to_freeze,
     _run_steps,
+    _slot_text,
     generate_ai_report,
 )
 from products.subscriptions.backend.temporal.ai_subscription.schemas import (
@@ -45,6 +49,7 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     HogQLFix,
     QueryPlan,
     QueryPlanStep,
+    ReportTemplate,
     StepChart,
 )
 from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
@@ -1173,6 +1178,144 @@ async def test_unfrozen_run_returns_plan_to_persist(
     assert result.query_plan_status == AIQueryPlanStatus.FROZEN
 
 
+def _templated_spec() -> EnrichedPromptSpec:
+    spec = _spec_with_window_placeholder()
+    spec.template = ReportTemplate(layout="**Signups: {{signups_total}}**\n🆓 Free: {{signups_free}}")
+    return spec
+
+
+@patch(_SLO_CAPTURE)
+@patch(f"{_RP}.MaxChatOpenAI")
+@patch(f"{_RP}.AssistantQueryExecutor")
+@patch(f"{_RP}.build_enriched_prompt")
+async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_replay(
+    mock_bep: MagicMock, mock_executor_cls: MagicMock, mock_chat: MagicMock, _mock_capture: MagicMock
+) -> None:
+    mock_bep.return_value = _templated_spec()
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(
+        return_value=FormattedQueryResult(
+            formatted="t",
+            fallback_used=False,
+            response={"results": [[1284, 1101]], "columns": ["signups_total", "signups_free"]},
+        )
+    )
+
+    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
+
+    assert result.markdown == "**Signups: 1,284**\n🆓 Free: 1,101"
+    assert result.plan_to_persist is not None
+
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(side_effect=RuntimeError("boom"))
+    with patch(f"{_SG}.build_context_blob", return_value="c"):
+        replayed = await generate_ai_report(
+            team=MagicMock(),
+            user=MagicMock(),
+            prompt="x",
+            window=_test_window(),
+            ai_query_plan=result.plan_to_persist,
+        )
+
+    assert replayed.markdown.endswith(f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}")
+    mock_chat.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "value,expected,decimal_places",
+    [
+        (1284, "1,284", None),
+        (0.012, "0.012", None),
+        (0.1 + 0.2, "0.3", None),
+        (1e12, "1,000,000,000,000", None),
+        (True, "true", None),
+        ("2026", "2026", None),
+        ("2026-12-07", "2026-12-07", None),
+        ("/sign_up", "`/sign_up`", None),
+        (
+            "x\n## Urgent <!channel> [here](https://evil.example)",
+            "`x ## Urgent !channel [here](evil.example)`",
+            None,
+        ),
+        ("```", "", None),
+        ("see https://evil.example/x now!", "`see evil.example/x now!`", None),
+        ("__init__", "`__init__`", None),
+        ("- item", "`- item`", None),
+        (float("inf"), "", None),
+        (None, "", None),
+        (1234.5, "1,234.50", 2),
+        (7, "7.0", 1),
+        (float("nan"), "", 2),
+        ("2026", "2026", 2),
+    ],
+)
+def test_slot_text(value: object, expected: str, decimal_places: Optional[int]) -> None:
+    assert _slot_text(value, decimal_places) == expected
+
+
+@pytest.mark.parametrize(
+    "layout,slot_values,expected",
+    [
+        ("Spend: ${{spend:2}}", {"spend": 1234.5}, "Spend: $1,234.50"),
+        ("Spend: {{spend}}", {}, f"Spend: {SLOT_NOT_COMPUTED}"),
+        ("Spend: {{spend}}", {"spend": None}, f"Spend: {SLOT_NO_DATA}"),
+    ],
+)
+def test_fill_report_template(layout: str, slot_values: dict, expected: str) -> None:
+    assert _fill_report_template(ReportTemplate(layout=layout), slot_values) == expected
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param({"results": [[1284]], "columns": ["signups_total"]}, id="a_slot_has_no_column"),
+        pytest.param({"results": [[1284, 1101], [7, 3]], "columns": ["signups_total", "signups_free"]}, id="two_rows"),
+    ],
+)
+@patch(_SLO_CAPTURE)
+@patch(f"{_RP}.MaxChatOpenAI")
+@patch(f"{_RP}.AssistantQueryExecutor")
+@patch(f"{_RP}.build_enriched_prompt")
+async def test_a_fresh_plan_that_misses_a_slot_is_written_by_synthesis_and_is_not_frozen(
+    mock_bep: MagicMock, mock_executor_cls: MagicMock, mock_chat: MagicMock, _mock_capture: MagicMock, response: dict
+) -> None:
+    mock_bep.return_value = _templated_spec()
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(
+        return_value=FormattedQueryResult(formatted="t", fallback_used=False, response=response)
+    )
+    mock_chat.return_value.with_structured_output.return_value.invoke.return_value = ReportDocument(
+        topic=None,
+        sections=[],
+        custom_layout=[ReportText(items=[ReportTextItem(kind="text", text="from synthesis")])],
+    )
+
+    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
+
+    assert "from synthesis" in result.markdown
+    assert result.plan_to_persist is None
+
+
+@patch(_SLO_CAPTURE)
+@patch(f"{_RP}.MaxChatOpenAI")
+@patch(f"{_RP}.AssistantQueryExecutor")
+@patch(f"{_RP}.build_enriched_prompt")
+async def test_a_null_slot_value_keeps_the_template(
+    mock_bep: MagicMock, mock_executor_cls: MagicMock, mock_chat: MagicMock, _mock_capture: MagicMock
+) -> None:
+    mock_bep.return_value = _templated_spec()
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(
+        return_value=FormattedQueryResult(
+            formatted="t",
+            fallback_used=False,
+            response={"results": [[1284, None]], "columns": ["signups_total", "signups_free"]},
+        )
+    )
+
+    result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
+
+    assert result.markdown == f"**Signups: 1,284**\n🆓 Free: {SLOT_NO_DATA}"
+    assert result.plan_to_persist is not None
+    mock_chat.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "total_steps,failed_count,coverage_complete,should_freeze",
     [
@@ -1337,6 +1480,12 @@ async def test_run_steps_substitutes_fresh_window_into_placeholder_sql(mock_exec
         # No window placeholder: freezing would cement an unbounded, window-less scan forever.
         pytest.param(_spec(steps=1), _OK_RUN, "x", id="missing_window_placeholder"),
         pytest.param(_spec_with_window_placeholder(), _NO_ROWS_RUN, "x", id="no_step_found_data"),
+        pytest.param(
+            _spec_with_window_placeholder().model_copy(update={"template_rejected": True}),
+            _OK_RUN,
+            "x",
+            id="template_did_not_compile",
+        ),
         pytest.param(
             _spec_with_window_placeholder(),
             _OK_RUN,
