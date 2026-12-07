@@ -1318,6 +1318,7 @@ export class CyclotronV2Manager {
         teamId: number
         functionId: string
         batchJobId: string
+        releaseArm?: 'control' | 'test'
     }): Promise<BatchResolverResumeOutcome> {
         return await resumeParkedBatchResolver(this.pool, options)
     }

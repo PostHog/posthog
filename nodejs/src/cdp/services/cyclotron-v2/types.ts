@@ -261,6 +261,7 @@ export interface CyclotronV2JobProducer {
         teamId: number
         functionId: string
         batchJobId: string
+        releaseArm?: 'control' | 'test'
     }): Promise<BatchResolverResumeOutcome>
     disconnect(): Promise<void>
 }

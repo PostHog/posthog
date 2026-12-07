@@ -156,6 +156,35 @@ describe('ABTestHandler', () => {
         }
     )
 
+    it.each([
+        ['a pilot member', false, 'test_step', 1],
+        ['a held member', true, 'test_step', 0],
+    ])('sends %s down its preset arm without the flags service', async (_name, held, step, recorded) => {
+        invocation.parentRunId = 'batch-run-1'
+        invocation.state.abTestPreset = { arm: 'test', flagKey: 'broadcast-ab', held }
+        const assignments = new FakeAssignments(() => ({ flagKey: 'workflow-ab', variant: 'control' }))
+
+        const { handled, events } = await run(assignments)
+
+        expect(handled.nextAction?.id).toBe(step)
+        expect(assignments.calls).toEqual([])
+        expect(events).toHaveLength(recorded)
+        expect(events.map((event) => event.properties)).toEqual(
+            held
+                ? []
+                : [expect.objectContaining({ '$feature/broadcast-ab': 'test', $workflow_batch_run_id: 'batch-run-1' })]
+        )
+    })
+
+    it('fails an A/B broadcast run that has no preset arm', async () => {
+        action = { ...action, config: { mode: 'split', deadline_hours: 4 } }
+        invocation.parentRunId = 'batch-run-1'
+        const assignments = new FakeAssignments(() => ({ flagKey: 'workflow-ab', variant: 'control' }))
+
+        await expect(run(assignments)).rejects.toThrow('no A/B test arm')
+        expect(assignments.calls).toEqual([])
+    })
+
     it('retries a failed call after 10s and 60s, then fails the step', async () => {
         const assignments = new FakeAssignments(() => {
             throw new Error('flags service down')

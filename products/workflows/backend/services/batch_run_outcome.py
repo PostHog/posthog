@@ -63,7 +63,7 @@ class BatchRunSendCounts:
 
 
 def batch_run_send_counts_from_rows(
-    rows: list[tuple[str, str, int]], send_step_ids: frozenset[str]
+    rows: list[tuple[str, str, int]], send_step_ids: frozenset[str], *, sends_split_by_arm: bool = False
 ) -> BatchRunSendCounts:
     """Fold `(instance_id, metric_name, count)` rows of one batch run into its send counts."""
     started = finished = 0
@@ -79,7 +79,9 @@ def batch_run_send_counts_from_rows(
                 finished += count
         elif metric_name == "failed" and instance_id in send_step_ids:
             errored_by_step[instance_id] = errored_by_step.get(instance_id, 0) + count
-    return BatchRunSendCounts(started=started, finished=finished, errored=max(errored_by_step.values(), default=0))
+    # Each person of an A/B broadcast reaches one arm's send step only, so the arms' failures are different people.
+    errored = sum(errored_by_step.values()) if sends_split_by_arm else max(errored_by_step.values(), default=0)
+    return BatchRunSendCounts(started=started, finished=finished, errored=errored)
 
 
 def send_step_ids(*, team_id: int, hog_flow_id: UUID) -> frozenset[str]:
@@ -89,8 +91,22 @@ def send_step_ids(*, team_id: int, hog_flow_id: UUID) -> frozenset[str]:
     )
 
 
+def sends_split_by_arm(*, team_id: int, hog_flow_id: UUID) -> bool:
+    return HogFlow.objects.filter(
+        team_id=team_id,
+        id=hog_flow_id,
+        origin_product=HogFlow.OriginProduct.BROADCASTS,
+        actions__contains=[{"type": "ab_test"}],
+    ).exists()
+
+
 def fetch_batch_run_send_counts(
-    *, team_id: int, batch_job_id: UUID, run_created_at: datetime, send_step_ids: frozenset[str]
+    *,
+    team_id: int,
+    batch_job_id: UUID,
+    run_created_at: datetime,
+    send_step_ids: frozenset[str],
+    sends_split_by_arm: bool = False,
 ) -> BatchRunSendCounts:
     # The table keeps one timestamp per collapsed clock hour, so the lower bound is the start of the
     # hour the run was created in. A bound in the middle of that hour could drop the run's first rows.
@@ -111,7 +127,9 @@ def fetch_batch_run_send_counts(
             workload=Workload.OFFLINE,
             team_id=team_id,
         )
-    return batch_run_send_counts_from_rows([(str(row[0]), str(row[1]), int(row[2])) for row in rows], send_step_ids)
+    return batch_run_send_counts_from_rows(
+        [(str(row[0]), str(row[1]), int(row[2])) for row in rows], send_step_ids, sends_split_by_arm=sends_split_by_arm
+    )
 
 
 def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bool) -> bool:
@@ -132,6 +150,7 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
         batch_job_id=job.id,
         run_created_at=job.created_at,
         send_step_ids=send_step_ids(team_id=team_id, hog_flow_id=job.hog_flow_id),
+        sends_split_by_arm=sends_split_by_arm(team_id=team_id, hog_flow_id=job.hog_flow_id),
     )
     if not counts.settled and not final_check:
         return False

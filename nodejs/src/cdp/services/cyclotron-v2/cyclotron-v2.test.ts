@@ -1452,6 +1452,49 @@ describe('Cyclotron V2', () => {
                 expect(state.realtimeCohort).toEqual({ id: 7, teamId: 1 })
             })
 
+            it('releases a parked A/B test resolver to the decided arm, once', async () => {
+                const functionId = uuidv7()
+                const batchJobId = uuidv7()
+                const jobId = await manager.createJob({
+                    teamId: 1,
+                    queueName: HOGFLOW_BATCH_RESOLVE_QUEUE,
+                    functionId,
+                    parentRunId: batchJobId,
+                    scheduled: new Date(Date.now() + 3600 * 1000),
+                    state: serializeResolverState({
+                        batchJobId,
+                        teamId: 1,
+                        hogFlowId: functionId,
+                        filters: { properties: [] },
+                        variables: {},
+                        abTest: { mode: 'pilot', flagKey: 'broadcast-ab', phase: 'parked' },
+                        maxAudienceSize: 100,
+                        cursor: 'person-9',
+                        totalEnqueued: 20,
+                        pagesProcessed: 1,
+                        attempts: 0,
+                        startedAt: new Date().toISOString(),
+                    }),
+                })
+                const release = { teamId: 1, functionId, batchJobId, releaseArm: 'test' as const }
+
+                const outcomes = [
+                    await manager.resumeParkedBatchResolver(release),
+                    await manager.resumeParkedBatchResolver({ ...release, releaseArm: 'control' }),
+                ]
+
+                expect(outcomes).toEqual(['resumed', 'already_resumed'])
+                expect(await jobIsDue(jobId)).toBe(true)
+                const state = deserializeResolverState((await queryJob(jobId)).state)
+                expect(state.abTest).toEqual({
+                    mode: 'pilot',
+                    flagKey: 'broadcast-ab',
+                    phase: 'release',
+                    releaseArm: 'test',
+                })
+                expect(state.cursor).toBeNull()
+            })
+
             it.each([
                 ['another team', 2, true],
                 ['another batch', 1, false],

@@ -24,7 +24,7 @@ import {
 import { hasSensitiveMessageStep } from '../services/hogflows/hogflow-sensitivity'
 import { RealtimeCohortAudienceService } from '../services/hogflows/realtime-cohort-audience.service'
 import { invocationToV2JobInit } from '../services/job-queue/job-queue-postgres-v2'
-import { CyclotronJobInvocationHogFlow } from '../types'
+import { CyclotronJobInvocationHogFlow, HogFlowInvocationContext } from '../types'
 import {
     convertAccountBatchHogFlowRequestToHogFunctionInvocationGlobals,
     convertBatchHogFlowRequestToHogFunctionInvocationGlobals,
@@ -54,6 +54,12 @@ const audienceFailureReason = (error: unknown): string => {
 const RETRY_BACKOFF_MS = 5_000
 const HEARTBEAT_INTERVAL_MS = 10_000
 const AUDIENCE_SNAPSHOT_POLL_INTERVAL_MS = 15_000
+// A parked A/B test resolver waits for Django's release wake or a cancel. Either makes it due at once, so this only
+// bounds how long a lost wake goes unnoticed in the job table.
+const AB_TEST_PARK_MS = 24 * 3600 * 1000
+const AB_TEST_REPORT_RETRY_MS = 60_000
+// Keeps each copy request of a frozen realtime cohort well under Django's request size limit.
+const SNAPSHOT_MEMBER_CHUNK = 50_000
 
 const counterBatchHogFlowAudienceTruncated = new Counter({
     name: 'cdp_batch_hog_flow_audience_truncated',
@@ -218,6 +224,11 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                 return
             }
 
+            if (state.abTest?.phase === 'parking' || state.abTest?.phase === 'parked') {
+                await this.handleAbTestPark(job, state)
+                return
+            }
+
             const waitUntil = state.realtimeCohort?.waitUntil
             if (waitUntil) {
                 await this.handleCohortWait(job, state, new Date(waitUntil))
@@ -278,6 +289,29 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
     }
 
     /**
+     * Holds an A/B pilot run between its pilot and the held members' release. The first dequeue tells Django the
+     * pilot is enqueued, which starts its pilot-end check. Later dequeues are early wakes and park again.
+     */
+    private async handleAbTestPark(job: CyclotronV2DequeuedJob, state: BatchResolverState): Promise<void> {
+        if (state.abTest?.phase === 'parking') {
+            try {
+                await this.putBatchJobStatus(state.teamId, state.batchJobId, 'pilot_enqueued')
+            } catch (err) {
+                logger.warn('⚠️', `${this.name} - A/B test pilot report failed, will retry`, {
+                    batchJobId: state.batchJobId,
+                    error: serializeError(err),
+                })
+                await job.reschedule({ scheduledAt: new Date(Date.now() + AB_TEST_REPORT_RETRY_MS) })
+                return
+            }
+        }
+        await job.reschedule({
+            scheduledAt: new Date(Date.now() + AB_TEST_PARK_MS),
+            state: serializeResolverState({ ...state, abTest: { ...state.abTest!, phase: 'parked' }, attempts: 0 }),
+        })
+    }
+
+    /**
      * Asks Django to resolve the whole audience once, then polls until it is ready. Django's failure
      * reason is written for the customer, so it goes to the run's log stream as is.
      */
@@ -292,10 +326,12 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
         let response: Awaited<ReturnType<HogFlowBatchPersonQueryService['requestAudienceSnapshot']>>
         try {
             response = await instrumentFn('cdpBatchResolve.requestAudienceSnapshot', () =>
-                this.hogFlowBatchPersonQueryService.requestAudienceSnapshot(team, state.batchJobId, {
-                    dedupeKey: state.dedupeKey,
-                    maxAudienceSize: state.maxAudienceSize,
-                })
+                state.abTest && state.realtimeCohort && !snapshot.requested
+                    ? this.copyRealtimeCohortIntoSnapshot(team, state, state.realtimeCohort)
+                    : this.hogFlowBatchPersonQueryService.requestAudienceSnapshot(team, state.batchJobId, {
+                          dedupeKey: state.dedupeKey,
+                          maxAudienceSize: state.maxAudienceSize,
+                      })
             )
         } catch (err) {
             counterBatchHogFlowResolverSnapshotWait.labels({ outcome: 'request_failed' }).inc()
@@ -376,6 +412,38 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
     }
 
     /**
+     * Django can't read the realtime pipeline's database, and an A/B test ranks its arms over one fixed audience, so
+     * the members are read in one statement and sent to Django to store. The first chunk replaces an interrupted copy.
+     */
+    private async copyRealtimeCohortIntoSnapshot(
+        team: Team,
+        state: BatchResolverState,
+        cohort: NonNullable<BatchResolverState['realtimeCohort']>
+    ): ReturnType<HogFlowBatchPersonQueryService['requestAudienceSnapshot']> {
+        // One past the cap, as Django's own query reads, so the resolver still sees the audience overflow.
+        const { ids } = await this.realtimeCohortAudience.getMemberPage(
+            cohort.teamId,
+            cohort.id,
+            null,
+            state.maxAudienceSize + 1
+        )
+        let offset = 0
+        for (;;) {
+            const personIds = ids.slice(offset, offset + SNAPSHOT_MEMBER_CHUNK)
+            const done = offset + SNAPSHOT_MEMBER_CHUNK >= ids.length
+            const response = await this.hogFlowBatchPersonQueryService.requestAudienceSnapshot(team, state.batchJobId, {
+                dedupeKey: state.dedupeKey,
+                maxAudienceSize: state.maxAudienceSize,
+                members: { personIds, offset, done },
+            })
+            if (done) {
+                return response
+            }
+            offset += SNAPSHOT_MEMBER_CHUNK
+        }
+    }
+
+    /**
      * Terminate a cancel-flagged resolver job: no further pages, and no terminal status
      * PUT — Django flips the batch job's status itself as part of the cancel request, and
      * the internal status endpoint absorbs terminal states, so a racing completion still
@@ -444,7 +512,13 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
         const isAccountAudience = state.filters.audience_type === 'accounts'
 
         // Normalized page shape so budget/truncation/state logic below stays single-path.
-        let page: { ids: string[]; cursor: string | null; has_more: boolean; accountGroupType?: string }
+        let page: {
+            ids: string[]
+            cursor: string | null
+            has_more: boolean
+            accountGroupType?: string
+            arms?: Array<'control' | 'test' | 'held'>
+        }
         try {
             if (isAccountAudience) {
                 const accountPage = await instrumentFn('cdpBatchResolve.getAccountAudiencePage', () =>
@@ -457,11 +531,26 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                     accountGroupType: accountPage.group_type,
                 }
             } else {
-                // An audience of one realtime cohort reads that cohort's members from the realtime
-                // pipeline's Postgres table, which is the source of truth. It skips the email dedupe,
-                // because Postgres holds no emails.
+                // A ready snapshot wins, also over a realtime cohort an A/B test copied into it. Otherwise an
+                // audience of one realtime cohort reads the realtime pipeline's Postgres table, the source of
+                // truth, and skips the email dedupe, because Postgres holds no emails.
                 const realtimeCohort = state.realtimeCohort
-                if (realtimeCohort && !this.config.BEHAVIORAL_COHORTS_DATABASE_URL) {
+                if (state.audienceSnapshot?.ready) {
+                    const snapshotPage = await instrumentFn('cdpBatchResolve.getAudienceSnapshotPage', () =>
+                        this.hogFlowBatchPersonQueryService.getAudienceSnapshotPage(
+                            team,
+                            state.batchJobId,
+                            state.cursor,
+                            abTestPhaseArms(state)
+                        )
+                    )
+                    page = {
+                        ids: snapshotPage.users_affected,
+                        cursor: snapshotPage.cursor,
+                        has_more: snapshotPage.has_more,
+                        arms: snapshotPage.arms,
+                    }
+                } else if (realtimeCohort && !this.config.BEHAVIORAL_COHORTS_DATABASE_URL) {
                     // Without its own URL the router reads the main database, which has no
                     // cohort_membership table, so every retry would fail the same way.
                     logger.error(
@@ -479,8 +568,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                         "Sending to a real-time cohort isn't available here yet. Use a different audience."
                     )
                     return
-                }
-                if (realtimeCohort) {
+                } else if (realtimeCohort) {
                     page = await instrumentFn('cdpBatchResolve.getRealtimeCohortMemberPage', () =>
                         this.realtimeCohortAudience.getMemberPage(
                             realtimeCohort.teamId,
@@ -488,19 +576,6 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                             state.cursor
                         )
                     )
-                } else if (state.audienceSnapshot?.ready) {
-                    const snapshotPage = await instrumentFn('cdpBatchResolve.getAudienceSnapshotPage', () =>
-                        this.hogFlowBatchPersonQueryService.getAudienceSnapshotPage(
-                            team,
-                            state.batchJobId,
-                            state.cursor
-                        )
-                    )
-                    page = {
-                        ids: snapshotPage.users_affected,
-                        cursor: snapshotPage.cursor,
-                        has_more: snapshotPage.has_more,
-                    }
                 } else {
                     await this.transitionToFailedTerminal(
                         job,
@@ -554,7 +629,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
         const pageTruncated = eligibleIds.length < page.ids.length
 
         const defaultVariables = mergeDefaultVariables(hogFlow.variables, state.variables)
-        const builtInvocations: CyclotronJobInvocationHogFlow[] = eligibleIds.map((id) =>
+        const builtInvocations: CyclotronJobInvocationHogFlow[] = eligibleIds.map((id, index) =>
             isAccountAudience
                 ? buildAccountHogFlowInvocation({
                       siteUrl: this.config.SITE_URL,
@@ -572,6 +647,7 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
                       hogFlow,
                       personId: id,
                       defaultVariables,
+                      abTestPreset: abTestPresetFor(state, page.arms?.[index]),
                   })
         )
 
@@ -600,7 +676,13 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             pagesProcessed: state.pagesProcessed + 1,
             attempts: 0, // reset on successful page commit
         }
-        if (!page.has_more || pageTruncated) {
+        if (pageTruncated) {
+            newState.pendingTerminal = 'completed'
+        } else if (!page.has_more && newState.abTest?.phase === 'pilot') {
+            // The batch stays open while parked, so the held members' snapshot rows survive until their release.
+            newState.abTest = { ...newState.abTest, phase: 'parking' }
+            newState.cursor = null
+        } else if (!page.has_more) {
             newState.pendingTerminal = 'completed'
         }
 
@@ -851,7 +933,11 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
         })
     }
 
-    private async putBatchJobStatus(teamId: number, batchJobId: string, status: 'completed' | 'failed'): Promise<void> {
+    private async putBatchJobStatus(
+        teamId: number,
+        batchJobId: string,
+        status: 'completed' | 'failed' | 'pilot_enqueued'
+    ): Promise<void> {
         const urlPath = `/api/projects/${teamId}/internal/hog_flows/batch_jobs/${batchJobId}/status` as const
 
         const { fetchResponse, fetchError } = await this.internalFetchService.fetch({
@@ -874,6 +960,31 @@ export class CdpCyclotronWorkerBatchResolve extends CdpConsumerBase<PluginsServe
             throw new Error(`Django returned ${fetchResponse.status}: ${errorText}`)
         }
     }
+}
+
+// Django ranks members up to the audience cap only, so a member left without an arm is never paged.
+function abTestPhaseArms(state: BatchResolverState): Array<'control' | 'test' | 'held'> | undefined {
+    if (!state.abTest) {
+        return undefined
+    }
+    return state.abTest.phase === 'release' ? ['held'] : ['control', 'test']
+}
+
+// No preset leaves the member without an arm, and the ab_test step then fails its run instead of guessing one.
+function abTestPresetFor(
+    state: BatchResolverState,
+    storedArm: 'control' | 'test' | 'held' | undefined
+): HogFlowInvocationContext['abTestPreset'] {
+    const abTest = state.abTest
+    if (!abTest) {
+        return undefined
+    }
+    if (abTest.phase === 'release') {
+        return abTest.releaseArm && storedArm === 'held'
+            ? { arm: abTest.releaseArm, flagKey: abTest.flagKey, held: true }
+            : undefined
+    }
+    return storedArm === 'control' || storedArm === 'test' ? { arm: storedArm, flagKey: abTest.flagKey } : undefined
 }
 
 function mergeDefaultVariables(
@@ -945,6 +1056,7 @@ function buildHogFlowInvocation(params: {
     hogFlow: HogFlow
     personId: string
     defaultVariables: Record<string, unknown>
+    abTestPreset?: HogFlowInvocationContext['abTestPreset']
 }): CyclotronJobInvocationHogFlow {
     const invocationGlobals = convertBatchHogFlowRequestToHogFunctionInvocationGlobals({
         team: params.team,
@@ -966,6 +1078,7 @@ function buildHogFlowInvocation(params: {
             // the send, so they have to attribute to the version that sent, not the one live then.
             flowVersion: params.hogFlow.version,
             ...(hasSensitiveMessageStep(params.hogFlow) ? { sensitive: true } : {}),
+            ...(params.abTestPreset ? { abTestPreset: params.abTestPreset } : {}),
         },
         teamId: params.team.id,
         functionId: params.hogFlow.id,

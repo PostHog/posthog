@@ -461,12 +461,14 @@ class TestHogFlowBatchJob(TestCase):
 
 class TestBatchRunOutcome(ClickhouseTestMixin, BaseTest):
     def _completed_run(
-        self, step_failures: dict[str, int], *, started: int, finished: int, aborted: int
+        self, step_failures: dict[str, int], *, started: int, finished: int, aborted: int, ab_test: bool = False
     ) -> HogFlowBatchJob:
         hog_flow = HogFlow.objects.create(
             team=self.team,
             name="Broadcast",
-            actions=[{"id": "email", "type": "function_email"}, {"id": "webhook", "type": "function"}],
+            origin_product=HogFlow.OriginProduct.BROADCASTS,
+            actions=[{"id": "email", "type": "function_email"}, {"id": "webhook", "type": "function"}]
+            + ([{"id": "ab_test", "type": "ab_test"}, {"id": "email_b", "type": "function_email"}] if ab_test else []),
         )
         with patch(
             "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
@@ -504,6 +506,19 @@ class TestBatchRunOutcome(ClickhouseTestMixin, BaseTest):
     )
     def test_settled_run_status_follows_its_errored_sends(self, _name, step_failures, aborted, expected_status):
         job = self._completed_run(step_failures, started=3, finished=3, aborted=aborted)
+
+        assert settle_batch_job_outcome(team_id=self.team.id, batch_job_id=str(job.id), final_check=False)
+        job.refresh_from_db()
+        assert job.status == expected_status
+
+    @parameterized.expand(
+        [
+            ("both_arms_errored_for_everyone", {"email": 2, "email_b": 1}, "failed"),
+            ("one_arm_errored_for_some", {"email": 1}, "partially_failed"),
+        ]
+    )
+    def test_ab_test_broadcast_adds_errored_sends_across_its_arms(self, _name, step_failures, expected_status):
+        job = self._completed_run(step_failures, started=3, finished=3, aborted=0, ab_test=True)
 
         assert settle_batch_job_outcome(team_id=self.team.id, batch_job_id=str(job.id), final_check=False)
         job.refresh_from_db()

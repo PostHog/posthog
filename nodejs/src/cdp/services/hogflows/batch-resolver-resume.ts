@@ -23,12 +23,18 @@ export const counterBatchResolverResume = new Counter({
 /**
  * Wakes a batch resolver parked until its realtime cohort finishes calculating. Clears the wait
  * from its state and makes it due now, the same way a step resume wakes a parked workflow step.
+ * With `releaseArm`, it instead wakes an A/B test resolver parked after its pilot, to send the held members that arm.
  */
 export async function resumeParkedBatchResolver(
     pool: Pool,
-    { teamId, functionId, batchJobId }: { teamId: number; functionId: string; batchJobId: string }
+    {
+        teamId,
+        functionId,
+        batchJobId,
+        releaseArm,
+    }: { teamId: number; functionId: string; batchJobId: string; releaseArm?: 'control' | 'test' }
 ): Promise<BatchResolverResumeOutcome> {
-    const outcome = await resume(pool, teamId, functionId, batchJobId)
+    const outcome = await resume(pool, teamId, functionId, batchJobId, releaseArm)
     counterBatchResolverResume.labels({ outcome }).inc()
     return outcome
 }
@@ -37,7 +43,8 @@ async function resume(
     pool: Pool,
     teamId: number,
     functionId: string,
-    batchJobId: string
+    batchJobId: string,
+    releaseArm?: 'control' | 'test'
 ): Promise<BatchResolverResumeOutcome> {
     const client = await pool.connect()
     try {
@@ -59,6 +66,22 @@ async function resume(
             return `job_${row.status}`
         }
         const state = deserializeResolverState(row.state)
+        if (releaseArm) {
+            const parked = state.abTest?.phase === 'parking' || state.abTest?.phase === 'parked'
+            if (parked) {
+                await client.query(`UPDATE cyclotron_jobs SET scheduled = NOW(), state = $2 WHERE id = $1`, [
+                    row.id,
+                    serializeResolverState({
+                        ...state,
+                        abTest: { ...state.abTest!, phase: 'release', releaseArm },
+                        cursor: null,
+                        attempts: 0,
+                    }),
+                ])
+            }
+            await client.query('COMMIT')
+            return parked ? 'resumed' : 'already_resumed'
+        }
         if (!state.realtimeCohort?.waitUntil) {
             await client.query('COMMIT')
             return 'already_resumed'

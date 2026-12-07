@@ -76,6 +76,16 @@ export const BatchResolverStateSchema = z.object({
             ready: z.boolean().optional(),
         })
         .optional(),
+    abTest: z
+        .object({
+            // `split` pages every member with its arm. `pilot` pages control and test, reports the pilot sent while
+            // `parking`, waits `parked` for Django's decision, then pages the held members with `releaseArm`.
+            mode: z.enum(['split', 'pilot']),
+            flagKey: z.string().min(1),
+            phase: z.enum(['pilot', 'parking', 'parked', 'release']).optional(),
+            releaseArm: z.enum(['control', 'test']).optional(),
+        })
+        .optional(),
     maxAudienceSize: z.number().int().nonnegative(),
     cursor: z.string().nullable(),
     totalEnqueued: z.number().int().nonnegative(),

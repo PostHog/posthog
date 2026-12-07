@@ -179,6 +179,19 @@ function parseRealtimeCohort(value: unknown): BatchResolverState['realtimeCohort
     return { id: id as number, teamId: team_id as number, waitUntil: waitUntil.toISOString() }
 }
 
+// Null means the run asks for an A/B test the resolver cannot read, so the caller rejects it instead of sending
+// without the split.
+function parseAbTest(value: unknown): BatchResolverState['abTest'] | null {
+    if (value === undefined || value === null) {
+        return undefined
+    }
+    const { mode, flag_key } = value as { mode?: unknown; flag_key?: unknown }
+    if ((mode !== 'split' && mode !== 'pilot') || typeof flag_key !== 'string' || !flag_key) {
+        return null
+    }
+    return mode === 'pilot' ? { mode, flagKey: flag_key, phase: 'pilot' } : { mode, flagKey: flag_key }
+}
+
 // Null means the run asks to resolve its audience up front but its deadline is unreadable, so the caller
 // rejects it instead of running the live query the snapshot was meant to replace.
 function parseAudienceSnapshot(value: unknown): BatchResolverState['audienceSnapshot'] | null {
@@ -1450,10 +1463,15 @@ export class CdpApi {
             if (batch_job_id.length > 200) {
                 return res.status(400).json({ error: 'batch_job_id is too long' })
             }
+            const releaseArm = req.body?.release_arm
+            if (releaseArm !== undefined && releaseArm !== 'control' && releaseArm !== 'test') {
+                return res.status(400).json({ error: 'release_arm must be control or test' })
+            }
             const outcome = await this.batchResolverProducer.resumeParkedBatchResolver({
                 teamId: team.id,
                 functionId: id,
                 batchJobId: batch_job_id,
+                releaseArm,
             })
             return res.status(outcome === 'job_running' ? 409 : 200).json({ outcome })
         } catch (e) {
@@ -1689,6 +1707,10 @@ export class CdpApi {
             if (audienceSnapshot === null) {
                 return res.status(400).json({ error: 'audience_snapshot.wait_until must be an ISO 8601 date' })
             }
+            const abTest = parseAbTest(req.body.ab_test)
+            if (abTest === null) {
+                return res.status(400).json({ error: 'ab_test needs a mode of split or pilot and a flag_key' })
+            }
 
             const snapshotFilters: BatchResolverState['filters'] | undefined = req.body.filters
             const audienceType = snapshotFilters?.audience_type ?? hogFlow.trigger.filters.audience_type
@@ -1729,6 +1751,7 @@ export class CdpApi {
                 dedupeKey: audienceType !== 'accounts' && canDedupeByEmail(hogFlow) ? ('email' as const) : undefined,
                 realtimeCohort,
                 audienceSnapshot,
+                abTest,
                 maxAudienceSize: maxAudienceSize ?? this.config.CDP_BATCH_WORKFLOW_MAX_AUDIENCE_SIZE,
                 cursor: null,
                 totalEnqueued: 0,

@@ -15,6 +15,8 @@ export interface BlastRadiusResponse {
 
 export interface AudienceSnapshotPageResponse {
     users_affected: Array<string>
+    // The A/B test arm of each member, in the same order, on an A/B test send.
+    arms?: Array<'control' | 'test' | 'held'>
     cursor: string | null
     has_more: boolean
 }
@@ -196,7 +198,12 @@ export class HogFlowBatchPersonQueryService {
     async requestAudienceSnapshot(
         team: Team,
         batchJobId: string,
-        options: { dedupeKey?: 'email'; maxAudienceSize: number }
+        options: {
+            dedupeKey?: 'email'
+            maxAudienceSize: number
+            // The members to store as the audience instead of resolving it, sent in chunks from `offset`.
+            members?: { personIds: string[]; offset: number; done: boolean }
+        }
     ): Promise<AudienceSnapshotResponse> {
         const urlPath =
             `/api/projects/${team.id}/internal/hog_flows/batch_jobs/${batchJobId}/audience_snapshot` as const
@@ -205,7 +212,19 @@ export class HogFlowBatchPersonQueryService {
             return await this.fetchAudience<AudienceSnapshotResponse>(
                 'audience_snapshot',
                 urlPath,
-                { dedupe_key: options.dedupeKey ?? null, max_audience_size: options.maxAudienceSize },
+                {
+                    dedupe_key: options.dedupeKey ?? null,
+                    max_audience_size: options.maxAudienceSize,
+                    ...(options.members
+                        ? {
+                              members: {
+                                  person_ids: options.members.personIds,
+                                  offset: options.members.offset,
+                                  done: options.members.done,
+                              },
+                          }
+                        : {}),
+                },
                 'audience snapshot'
             )
         } catch (error) {
@@ -217,7 +236,8 @@ export class HogFlowBatchPersonQueryService {
     async getAudienceSnapshotPage(
         team: Team,
         batchJobId: string,
-        cursor?: string | null
+        cursor?: string | null,
+        arms?: Array<'control' | 'test' | 'held'>
     ): Promise<AudienceSnapshotPageResponse> {
         const urlPath = `/api/projects/${team.id}/internal/hog_flows/batch_jobs/${batchJobId}/audience_page` as const
 
@@ -225,7 +245,7 @@ export class HogFlowBatchPersonQueryService {
             return await this.fetchAudience<AudienceSnapshotPageResponse>(
                 'audience_snapshot_page',
                 urlPath,
-                { cursor: cursor || null },
+                { cursor: cursor || null, ...(arms ? { arms } : {}) },
                 'audience snapshot page'
             )
         } catch (error) {

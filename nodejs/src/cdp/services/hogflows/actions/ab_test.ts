@@ -24,16 +24,27 @@ export class ABTestHandler implements ActionHandler {
         result,
         hogExecutorOptions,
     }: ActionHandlerOptions<Extract<HogFlowAction, { type: 'ab_test' }>>): Promise<ActionHandlerResult> {
+        const preset = invocation.state.abTestPreset
+        // A broadcast step holds a `mode`, and its batch run ranks every member into an arm. A member without
+        // one would otherwise be bucketed by the flags service, outside the planned split.
+        if (!preset && invocation.parentRunId && 'mode' in action.config) {
+            throw new Error('This A/B test send has no A/B test arm for this person, so nothing was sent to them.')
+        }
         const experimentId = 'experiment_id' in action.config ? action.config.experiment_id : null
         // An editor test run must not count as exposure, and the flags service can only bucket a person.
-        if (!this.assignments || experimentId === null || hogExecutorOptions?.isTest || !invocation.person) {
+        if (
+            !preset &&
+            (!this.assignments || experimentId === null || hogExecutorOptions?.isTest || !invocation.person)
+        ) {
             return { nextAction: findNextAction(invocation.hogFlow, action.id, CONTROL_INDEX) }
         }
 
-        const distinctId = invocation.person.distinct_id ?? invocation.state.event.distinct_id
+        const distinctId = invocation.person?.distinct_id ?? invocation.state.event.distinct_id
         let assignment
         try {
-            assignment = await this.assignments.assign(invocation.teamId, experimentId, distinctId)
+            assignment = preset
+                ? { flagKey: preset.flagKey, variant: preset.arm }
+                : await this.assignments!.assign(invocation.teamId, experimentId!, distinctId)
         } catch (error) {
             const currentAction = invocation.state.currentAction
             const failedAttempts = (currentAction?.abTestAssignmentAttempts ?? 0) + 1
@@ -68,6 +79,7 @@ export class ABTestHandler implements ActionHandler {
         // and a variant added in the flag editor runs control.
         if (
             (assignment.variant === 'control' || assignment.variant === 'test') &&
+            !preset?.held &&
             !ownAssignment &&
             captureChain < MAX_CAPTURE_CHAIN
         ) {
@@ -82,6 +94,8 @@ export class ABTestHandler implements ActionHandler {
                     $workflow_run_id: invocation.id,
                     $workflow_action_id: action.id,
                     $hog_function_execution_count: captureChain + 1,
+                    // An A/B broadcast's experiment counts the exposures of its own send only.
+                    ...(invocation.parentRunId ? { $workflow_batch_run_id: invocation.parentRunId } : {}),
                 },
             })
             invocation.state.abTestAssignmentCaptured = true

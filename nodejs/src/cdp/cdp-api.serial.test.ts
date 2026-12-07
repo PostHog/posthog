@@ -1978,6 +1978,35 @@ describe('CDP API', () => {
         )
 
         it.each([
+            [
+                'a pilot',
+                { mode: 'pilot', flag_key: 'broadcast-ab' },
+                200,
+                { mode: 'pilot', flagKey: 'broadcast-ab', phase: 'pilot' },
+            ],
+            ['a split', { mode: 'split', flag_key: 'broadcast-ab' }, 200, { mode: 'split', flagKey: 'broadcast-ab' }],
+            ['an unknown mode', { mode: 'holdout', flag_key: 'broadcast-ab' }, 400, undefined],
+        ])('starts an A/B test send only when the resolver can read it: %s', async (_desc, abTest, status, stored) => {
+            const createJobMock = jest.fn().mockResolvedValue('resolver-job-id')
+            api['batchResolverProducer'] = fakeJobProducer({ createJob: createJobMock })
+
+            try {
+                const res = await supertest(app)
+                    .post(
+                        `/api/projects/${batchHogFlow.team_id}/hog_flows/${batchHogFlow.id}/batch_invocations/job-795`
+                    )
+                    .send({ ab_test: abTest })
+
+                expect(res.status).toEqual(status)
+                const arg = createJobMock.mock.calls[0]?.[0]
+                const state = arg && (parseJSON((arg.state as Buffer).toString('utf-8')) as Record<string, any>)
+                expect(state?.abTest).toEqual(stored)
+            } finally {
+                api['batchResolverProducer'] = null
+            }
+        })
+
+        it.each([
             ['a deadline', { id: 7, team_id: 1, wait_until: '2026-10-17T10:00:00Z' }, 200, '2026-10-17T10:00:00.000Z'],
             ['no deadline', { id: 7, team_id: 1 }, 200, undefined],
             ['an unreadable deadline', { id: 7, team_id: 1, wait_until: 'tomorrow-ish' }, 400, undefined],

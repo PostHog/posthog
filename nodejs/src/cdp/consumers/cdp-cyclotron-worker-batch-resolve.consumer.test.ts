@@ -230,7 +230,7 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                 }
             )
 
-            expect(getAudienceSnapshotPage).toHaveBeenCalledWith(team, BATCH_JOB_ID, 'person-0')
+            expect(getAudienceSnapshotPage).toHaveBeenCalledWith(team, BATCH_JOB_ID, 'person-0', undefined)
             expect(triggeredMetrics()).toHaveLength(3)
         })
 
@@ -308,6 +308,109 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
                 ).rejects.toThrow('lock lost')
 
                 expect(truncatedRuns()).toEqual([])
+            })
+        })
+
+        describe('an A/B test send', () => {
+            const presets = (): unknown[] =>
+                bulkCreateAndCheckIn.mock.calls[0][0].newJobs.map(
+                    (child: any) => parseJSON(child.state.toString('utf8')).state.abTestPreset
+                )
+            const committedState = (): BatchResolverState =>
+                deserializeResolverState(bulkCreateAndCheckIn.mock.calls[0][0].selfDisposition.state)
+
+            it.each([
+                ['split', undefined, ['control', 'test'], 'completed', undefined],
+                ['pilot', 'pilot', ['control', 'test'], undefined, 'parking'],
+            ] as const)(
+                'pages %s members with their stored arm, then ends the phase',
+                async (mode, phase, arms, pendingTerminal, nextPhase) => {
+                    const getAudienceSnapshotPage = jest.fn().mockResolvedValue({
+                        users_affected: ['person-1', 'person-2'],
+                        arms: ['control', 'test'],
+                        cursor: 'person-2',
+                        has_more: false,
+                    })
+                    Object.assign((consumer as any).hogFlowBatchPersonQueryService, { getAudienceSnapshotPage })
+
+                    await (consumer as any).processOnePage(
+                        { bulkCreateAndCheckIn, reschedule: jest.fn() },
+                        {
+                            ...state,
+                            abTest: { mode, flagKey: 'broadcast-ab', phase },
+                            realtimeCohort: { id: 42, teamId: 7 },
+                        }
+                    )
+
+                    expect(getAudienceSnapshotPage).toHaveBeenCalledWith(team, BATCH_JOB_ID, null, arms)
+                    expect(presets()).toEqual([
+                        { arm: 'control', flagKey: 'broadcast-ab' },
+                        { arm: 'test', flagKey: 'broadcast-ab' },
+                    ])
+                    const { pendingTerminal: committedTerminal, cursor, abTest } = committedState()
+                    expect([committedTerminal, cursor, abTest?.phase]).toEqual([
+                        pendingTerminal,
+                        nextPhase ? null : 'person-2',
+                        nextPhase,
+                    ])
+                }
+            )
+
+            it('pages the held members with the decided arm and no exposure, then completes', async () => {
+                const getAudienceSnapshotPage = jest.fn().mockResolvedValue({
+                    users_affected: ['person-3'],
+                    arms: ['held'],
+                    cursor: 'person-3',
+                    has_more: false,
+                })
+                Object.assign((consumer as any).hogFlowBatchPersonQueryService, { getAudienceSnapshotPage })
+
+                await (consumer as any).processOnePage(
+                    { bulkCreateAndCheckIn, reschedule: jest.fn() },
+                    {
+                        ...state,
+                        abTest: { mode: 'pilot', flagKey: 'broadcast-ab', phase: 'release', releaseArm: 'test' },
+                    }
+                )
+
+                expect(getAudienceSnapshotPage).toHaveBeenCalledWith(team, BATCH_JOB_ID, null, ['held'])
+                expect(presets()).toEqual([{ arm: 'test', flagKey: 'broadcast-ab', held: true }])
+                expect(committedState().pendingTerminal).toBe('completed')
+            })
+
+            it.each([
+                ['reports the pilot sent to Django, then parks', 'parking', 1],
+                ['parks again without a report when it wakes before the decision', 'parked', 0],
+            ] as const)('%s', async (_name, phase, reports) => {
+                const fetch = jest.fn().mockResolvedValue({ fetchResponse: { status: 200 } })
+                const reschedule = jest.fn().mockResolvedValue(undefined)
+                Object.assign(consumer, { internalFetchService: { fetch } })
+                Object.assign((consumer as any).hogFunctionMonitoringService, {
+                    flush: jest.fn().mockResolvedValue(undefined),
+                })
+
+                await (consumer as any).processResolverJob({
+                    id: 'job-ab',
+                    teamId: team.id,
+                    functionId: hogFlow.id,
+                    parentRunId: BATCH_JOB_ID,
+                    cancelRequestedAt: null,
+                    state: serializeResolverState({
+                        ...state,
+                        abTest: { mode: 'pilot', flagKey: 'broadcast-ab', phase },
+                    }),
+                    heartbeat: jest.fn().mockResolvedValue(undefined),
+                    bulkCreateAndCheckIn,
+                    reschedule,
+                })
+
+                expect(fetch.mock.calls.map(([call]) => parseJSON(call.fetchParams.body))).toEqual(
+                    Array(reports).fill({ status: 'pilot_enqueued' })
+                )
+                expect(bulkCreateAndCheckIn).not.toHaveBeenCalled()
+                const [{ scheduledAt, state: parkedState }] = reschedule.mock.calls[0]
+                expect(deserializeResolverState(parkedState).abTest?.phase).toBe('parked')
+                expect(scheduledAt.getTime()).toBeGreaterThan(Date.now() + 3600 * 1000)
             })
         })
 
@@ -618,6 +721,32 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             expect(deserializeResolverState(state).audienceSnapshot?.ready).toBeUndefined()
             // Later polls carry the marker, so only the first dequeue counts as the run starting.
             expect(deserializeResolverState(state).audienceSnapshot?.requested).toBe(true)
+        })
+
+        it("copies an A/B test's realtime cohort into the snapshot in one read, so its arms rank a fixed audience", async () => {
+            const requestAudienceSnapshot = jest
+                .fn()
+                .mockResolvedValue({ status: 'ready', audience_size: 2, error: null })
+            const getMemberPage = jest
+                .fn()
+                .mockResolvedValue({ ids: ['person-1', 'person-2'], cursor: 'person-2', has_more: false })
+            const consumer = buildConsumer(requestAudienceSnapshot, jest.fn())
+            Object.assign(consumer, { realtimeCohortAudience: { getMemberPage } })
+            const job = buildJob({
+                ...waitingState(3600 * 1000),
+                realtimeCohort: { id: 42, teamId: 7 },
+                abTest: { mode: 'split', flagKey: 'broadcast-ab' },
+            })
+
+            await consumer.processResolverJob(job)
+
+            expect(getMemberPage).toHaveBeenCalledWith(7, 42, null, 101)
+            expect(requestAudienceSnapshot).toHaveBeenCalledWith(team, 'batch-job-snapshot', {
+                dedupeKey: 'email',
+                maxAudienceSize: 100,
+                members: { personIds: ['person-1', 'person-2'], offset: 0, done: true },
+            })
+            expect(deserializeResolverState(job.reschedule.mock.calls[0][0].state).audienceSnapshot?.ready).toBe(true)
         })
 
         it('starts paging once the stored audience is ready', async () => {
