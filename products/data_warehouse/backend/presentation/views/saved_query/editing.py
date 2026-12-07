@@ -719,6 +719,29 @@ class DataWarehouseSavedQuerySerializer(
         )
         return view
 
+    def _assert_can_read_what_materializes(
+        self,
+        instance: DataWarehouseSavedQuery,
+        validated_data: dict[str, Any],
+        sync_frequency: str | None,
+        engine: ViewEngine,
+    ) -> None:
+        schedules = bool(sync_frequency) and sync_frequency != "never"
+        edits_a_materialized_query = (
+            "query" in validated_data
+            and engine.can_materialize.available
+            and modeling_api.saved_query_still_materializes(instance.team_id, instance.id)
+        )
+        if not (schedules or edits_a_materialized_query):
+            return
+        # Scheduling a view is the same grant as materializing it directly.
+        modeling_api.assert_user_can_read_saved_query(
+            instance,
+            cast(User, self.context["request"].user),
+            sql=validated_data["query"]["query"] if "query" in validated_data else None,
+            database=self.context.get("database"),
+        )
+
     def _throttle_rename_planning(self) -> None:
         request = self.context.get("request")
         view = self.context.get("view")
@@ -743,20 +766,7 @@ class DataWarehouseSavedQuerySerializer(
         if sync_frequency not in (None, "never") and not engine.can_materialize.available:
             raise serializers.ValidationError(engine.can_materialize.reason)
 
-        schedules = bool(sync_frequency) and sync_frequency != "never"
-        edits_a_materialized_query = (
-            "query" in validated_data
-            and engine.can_materialize.available
-            and modeling_api.saved_query_still_materializes(instance.team_id, instance.id)
-        )
-        if schedules or edits_a_materialized_query:
-            # Scheduling a view is the same grant as materializing it directly.
-            modeling_api.assert_user_can_read_saved_query(
-                instance,
-                cast(User, self.context["request"].user),
-                sql=validated_data["query"]["query"] if "query" in validated_data else None,
-                database=self.context.get("database"),
-            )
+        self._assert_can_read_what_materializes(instance, validated_data, sync_frequency, engine)
 
         # Setting a cadence needs the view's DAG node. Clearing one does not, because a direct-connection view
         # saved before those views lost lineage can still hold a node target that a pause must remove.
