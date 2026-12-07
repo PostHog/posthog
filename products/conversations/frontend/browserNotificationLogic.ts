@@ -54,9 +54,10 @@ const setStoredPreference = (key: string, enabled: boolean): void => {
     }
 }
 
-const isPlayedSound = (data: unknown): data is PlayedSound =>
-    typeof (data as PlayedSound | null)?.unreadCount === 'number' &&
-    typeof (data as PlayedSound | null)?.playedAt === 'number'
+const getPlayedUnreadCount = (data: unknown): number | null => {
+    const unreadCount = (data as { unreadCount?: unknown } | null)?.unreadCount
+    return typeof unreadCount === 'number' ? unreadCount : null
+}
 
 const playedSoundCovers = (playedSound: PlayedSound | null, unreadCount: number): boolean =>
     !!playedSound &&
@@ -215,7 +216,10 @@ export const browserNotificationLogic = kea<browserNotificationLogicType>([
                 () => {
                     const channel = new BroadcastChannel(getAccountKey(SOUND_CHANNEL_PREFIX))
                     channel.onmessage = (event: MessageEvent) => {
-                        cache.playedSound = isPlayedSound(event.data) ? event.data : null
+                        const unreadCount = getPlayedUnreadCount(event.data)
+                        // The dedupe window starts when this tab hears the message, so that a sender's
+                        // timestamp cannot keep this tab silent for longer than the window
+                        cache.playedSound = unreadCount === null ? null : { unreadCount, playedAt: Date.now() }
                     }
                     cache.soundChannel = channel
                     return () => {
@@ -235,7 +239,7 @@ export const browserNotificationLogic = kea<browserNotificationLogicType>([
             // A tab that the browser does not let play must not silence a tab that can
             if (await playNotificationSound()) {
                 cache.playedSound = { unreadCount, playedAt: Date.now() }
-                cache.soundChannel?.postMessage(cache.playedSound)
+                cache.soundChannel?.postMessage({ unreadCount })
             }
         },
         forgetPlayedSound: () => {

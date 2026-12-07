@@ -111,6 +111,7 @@ describe('supportTicketCounterLogic', () => {
         soundEnabled?: boolean
         polls: (number | 'error')[]
         otherTabPlayedFor?: number
+        otherTabPlayedAt?: number
         expectedSounds: number
     }>([
         { name: 'a new message', polls: [3, 4], expectedSounds: 1 },
@@ -118,10 +119,17 @@ describe('supportTicketCounterLogic', () => {
         { name: 'a falling count', polls: [3, 2], expectedSounds: 0 },
         { name: 'a backlog after a failed first request', polls: ['error', 3], expectedSounds: 0 },
         { name: 'a message another tab already played', polls: [3, 4], otherTabPlayedFor: 4, expectedSounds: 0 },
+        {
+            name: 'a message after the window of a future-dated play from another tab',
+            polls: [...Array(13).fill(3), 4],
+            otherTabPlayedFor: 4,
+            otherTabPlayedAt: Date.now() + 60 * 60 * 1000,
+            expectedSounds: 1,
+        },
         { name: 'a new message with sound off', soundEnabled: false, polls: [3, 4], expectedSounds: 0 },
     ])(
         'plays $expectedSounds sounds for $name',
-        async ({ soundEnabled = true, polls, otherTabPlayedFor, expectedSounds }) => {
+        async ({ soundEnabled = true, polls, otherTabPlayedFor, otherTabPlayedAt = Date.now(), expectedSounds }) => {
             browserNotificationLogic.mount()
             browserNotificationLogic.actions.setSoundEnabled(soundEnabled)
             await jest.advanceTimersByTimeAsync(1)
@@ -130,7 +138,7 @@ describe('supportTicketCounterLogic', () => {
                 const [soundChannel] = FakeBroadcastChannel.openChannels
                 new FakeBroadcastChannel(soundChannel.name).postMessage({
                     unreadCount: otherTabPlayedFor,
-                    playedAt: Date.now(),
+                    playedAt: otherTabPlayedAt,
                 })
             }
             unreadCount.mockResolvedValue({ count: polls[polls.length - 1] })
