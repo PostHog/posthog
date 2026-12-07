@@ -366,10 +366,18 @@ def _print_status() -> None:
     help="Start the service if it is stopped, wait until it answers, and arm the watcher.",
 )
 @click.option("--status", is_flag=True, help="Show the watcher, its jobs and the ClickHouse state.")
-def watch(ensure: str | None, status: bool) -> None:
+@click.option(
+    "--detach",
+    is_flag=True,
+    help="Start the watcher in the background and return at once, holding none of the caller's open files.",
+)
+def watch(ensure: str | None, status: bool, detach: bool) -> None:
     """Run dev-environment housekeeping: daily worktree cleanup and the ClickHouse idle stop."""
     if status:
         _print_status()
+        return
+    if detach:
+        spawn_watcher()
         return
     if ensure == "clickhouse":
         raise SystemExit(0 if ensure_clickhouse() else 1)

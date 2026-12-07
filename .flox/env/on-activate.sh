@@ -470,9 +470,7 @@ if [[ -n "$_WATCH_PID" ]] && kill -0 "$_WATCH_PID" 2>/dev/null; then
 fi
 if [[ "${POSTHOG_WATCH:-1}" != "0" ]] && [[ -z "${CI:-}" ]] && [[ -x "$UV_PROJECT_ENVIRONMENT/bin/python" ]] \
   && [[ "$_WATCH_ALIVE" == "0" ]]; then
-  mkdir -p "$HOME/.cache/posthog"
-  "$UV_PROJECT_ENVIRONMENT/bin/python" -P -m hogli watch >>"$HOME/.cache/posthog/watch.log" 2>&1 &
-  disown
+  "$UV_PROJECT_ENVIRONMENT/bin/python" -P -m hogli watch --detach
 fi
 unset _WATCH_PID _WATCH_ALIVE
 
