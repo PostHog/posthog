@@ -5,7 +5,6 @@ import uuid
 import hashlib
 from collections import Counter
 from collections.abc import Callable
-from functools import partial
 from typing import Any, Final
 
 from django.db import transaction
@@ -602,10 +601,9 @@ def launch_ab_tests(
             "holdout": bool(challenger.get("holdout")),
             "control_weight": control["weight"],
         }
-        transaction.on_commit(
-            partial(
-                report_user_action, user, "workflow ab test started", started, team=team, organization=team.organization
-            ),
-            robust=True,
-        )
+
+        def report_started(started: dict[str, Any] = started) -> None:
+            report_user_action(user, "workflow ab test started", started, team=team, organization=team.organization)
+
+        transaction.on_commit(report_started, robust=True)
     return actions
