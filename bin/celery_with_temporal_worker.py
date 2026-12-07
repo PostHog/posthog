@@ -26,7 +26,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 # Celery binds the default metrics port, 8001, so the Temporal worker needs another one.
-TEMPORAL_METRICS_PORT = os.environ.get("EMBEDDED_TEMPORAL_WORKER_METRICS_PORT", "8002")
+DEFAULT_TEMPORAL_METRICS_PORT = 8002
 TEMPORAL_SIGTERM_RESEND_SECONDS = float(os.environ.get("TEMPORAL_WORKER_SIGTERM_RESEND_INTERVAL_SECONDS", "30"))
 FIRST_RESTART_DELAY_SECONDS = 1.0
 MAX_RESTART_DELAY_SECONDS = 60.0
@@ -85,17 +85,23 @@ def preload() -> set[str]:
     return preloaded
 
 
-def run_temporal_worker(preloaded: bool, metrics_dir: Path) -> int:
+def configure_temporal_metrics(metrics_dir: Path) -> int:
+    metrics_port = int(os.environ.get("EMBEDDED_TEMPORAL_WORKER_METRICS_PORT", DEFAULT_TEMPORAL_METRICS_PORT))
+    if not 0 <= metrics_port <= 65535:
+        raise ValueError("Temporal metrics port must be between 0 and 65535")
     if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
         # A Celery restart removes the mmap files in its own metrics directory.
         os.environ["PROMETHEUS_MULTIPROC_DIR"] = str(metrics_dir)
         for path in metrics_dir.glob("*.db"):
             path.unlink()
+    os.environ["PROMETHEUS_METRICS_EXPORT_PORT"] = str(metrics_port)
+    return metrics_port
+
+
+def run_temporal_worker(preloaded: bool, metrics_dir: Path) -> int:
+    metrics_port = configure_temporal_metrics(metrics_dir)
     if not preloaded:
-        os.execv(
-            sys.executable,
-            [sys.executable, "manage.py", "start_temporal_worker", "--metrics-port", TEMPORAL_METRICS_PORT],
-        )
+        os.execv(sys.executable, [sys.executable, "manage.py", "start_temporal_worker"])
 
     from django.core.management import call_command
 
@@ -104,7 +110,7 @@ def run_temporal_worker(preloaded: bool, metrics_dir: Path) -> int:
 
     try:
         with tags_context(product=Product.INTERNAL, feature=Feature.MANAGEMENT_COMMAND):
-            call_command("start_temporal_worker", "--metrics-port", TEMPORAL_METRICS_PORT)
+            call_command("start_temporal_worker", metrics_port=metrics_port)
     finally:
         # The fork wrapper uses os._exit(), which skips the capture client's atexit flush.
         flush_background_capture()
