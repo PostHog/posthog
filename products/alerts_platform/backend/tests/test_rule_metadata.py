@@ -20,6 +20,8 @@ from products.alerts_platform.backend.logic.rule_metadata import (
         ("inside_a_condition", '{{ if eq $labels.team "a" }}a{{ end }}', ["team"]),
         ("as_a_field_of_dot", "{{ .Labels.team | toUpper }}", ["team"]),
         ("as_a_field_inside_with_labels", "{{ with $labels }}{{ .team }}{{ end }}", ["team"]),
+        ("inside_with_parenthesized_labels", "{{ with ($labels) }}{{ .team }}{{ end }}", ["team"]),
+        ("inside_with_the_alert_data", "{{ with $ }}{{ with .Labels }}{{ .team }}{{ end }}{{ end }}", ["team"]),
     ]
 )
 def test_a_template_needs_every_label_it_references(_name: str, value: str, referenced: list[str]) -> None:
@@ -35,6 +37,8 @@ def test_a_template_needs_every_label_it_references(_name: str, value: str, refe
         ("unclosed_after_a_valid_one", "{{ $value }} then {{ humanize $value"),
         ("invalid_pattern", '{{ reReplaceAll "(" "" $labels.team }}'),
         ("field_the_alert_data_lacks", "{{ .Team }}"),
+        ("field_of_a_value_known_only_at_render", "{{ with (or $labels 1) }}{{ .team }}{{ end }}"),
+        ("alert_data_printed_whole", "{{ . }}"),
     ]
 )
 def test_a_template_that_cannot_render_is_refused(_name: str, value: str) -> None:

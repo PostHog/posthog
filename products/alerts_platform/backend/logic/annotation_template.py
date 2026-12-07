@@ -151,7 +151,8 @@ class Template:
     def label_references(self) -> list[str]:
         """The label names the template reads, such as `$labels.<name>`, or `.<name>` inside `{{ with $labels }}`.
 
-        Raises for a field of `.` or `$` that the alert data does not have, such as `.Foo` outside a `with`.
+        Raises for a field of `.` or `$` that the alert data does not have, such as `.Foo` outside a `with`, for a
+        field of `.` where `.` could hold anything, and for printing the alert data whole.
         """
         return list(_label_references(self.nodes, _DotKind.ROOT))
 
@@ -183,11 +184,13 @@ class _DotKind(enum.Enum):
 def _label_references(nodes: Sequence[Node], dot: _DotKind) -> Iterator[str]:
     for node in nodes:
         if isinstance(node, Action):
+            if _pipeline_kind(node.pipeline, dot) == _DotKind.ROOT:
+                raise TemplateError("`.` cannot be printed whole. Use `.Labels` or `.Value`.")
             yield from _pipeline_label_references(node.pipeline, dot)
         elif isinstance(node, Conditional):
             for pipeline, body in node.branches:
                 yield from _pipeline_label_references(pipeline, dot)
-                yield from _label_references(body, _dot_after(pipeline, dot) if node.sets_dot else dot)
+                yield from _label_references(body, _pipeline_kind(pipeline, dot) if node.sets_dot else dot)
             yield from _label_references(node.otherwise, dot)
 
 
@@ -209,6 +212,9 @@ def _label_reference(operand: _Operand, dot: _DotKind) -> str | None:
         return _root_label_reference(operand.fields)
     if dot == _DotKind.LABELS:
         return operand.fields[0] if operand.fields else None
+    if operand.fields:
+        # `.` here came from a `with` whose value is not known until render, and could be the labels.
+        raise TemplateError(f"`.{operand.fields[0]}` cannot be checked here. Use `$labels.<name>` to read a label.")
     return None
 
 
@@ -218,18 +224,22 @@ def _root_label_reference(fields: tuple[str, ...]) -> str | None:
     return fields[1] if fields[:1] == ("Labels",) and len(fields) > 1 else None
 
 
-def _dot_after(pipeline: _Pipeline, dot: _DotKind) -> _DotKind:
-    """What a `with` sets `.` to. Only a bare `$labels`, `$.Labels` or `.Labels` is known to be the labels."""
+def _pipeline_kind(pipeline: _Pipeline, dot: _DotKind) -> _DotKind:
+    """What a pipeline evaluates to, when it is a lone `$`, `$labels` or `.`, a field of one, or one in parentheses."""
     if len(pipeline.commands) != 1 or len(pipeline.commands[0].operands) != 1:
         return _DotKind.OTHER
     operand = pipeline.commands[0].operands[0]
+    if isinstance(operand, _Parenthesized):
+        return _pipeline_kind(operand.pipeline, dot)
     if isinstance(operand, _Variable):
-        is_labels = (operand.name, operand.fields) in (("$labels", ()), ("$", ("Labels",)))
+        kind = {"$": _DotKind.ROOT, "$labels": _DotKind.LABELS}.get(operand.name, _DotKind.OTHER)
     elif isinstance(operand, _Dot):
-        is_labels = (dot, operand.fields) in ((_DotKind.ROOT, ("Labels",)), (_DotKind.LABELS, ()))
+        kind = dot
     else:
-        is_labels = False
-    return _DotKind.LABELS if is_labels else _DotKind.OTHER
+        return _DotKind.OTHER
+    if not operand.fields:
+        return kind
+    return _DotKind.LABELS if kind == _DotKind.ROOT and operand.fields == ("Labels",) else _DotKind.OTHER
 
 
 def _operands(nodes: Sequence[Node]) -> Iterator[_Operand]:
