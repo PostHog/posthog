@@ -1372,9 +1372,9 @@ _REFUSING_FACTS = {
     "reviews_on_current_head": [],
     "owning_team_author": False,
     "strong_familiarity": False,
-    "unresolved_substantive_concerns": [f"@coderabbitai on src/app.py: {_RETRY_FINDING}"],
+    "unresolved_substantive_concerns": [f"The changed send loop: {_RETRY_FINDING}"],
     "other_refusal_grounds": [],
-    "reasoning": "CodeRabbit's open concern in src/app.py is not fixed in the current code.",
+    "reasoning": "The changed send loop retries forever.",
     "change_summary": "Failed sends now retry.",
 }
 
