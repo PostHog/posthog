@@ -1,0 +1,183 @@
+import dataclasses
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+
+import pytest
+import time_machine
+from unittest.mock import MagicMock
+
+from django.utils import timezone
+
+from asgiref.sync import async_to_sync
+from pytest_mock import MockerFixture
+from temporalio.exceptions import ApplicationError
+
+from products.tasks.backend.logic.services.connection_token import reset_sandbox_jwt_key_cache
+from products.tasks.backend.logic.services.sandbox import AgentServerResult, Sandbox, SandboxConfig
+from products.tasks.backend.logic.services.sandbox_housekeeping import SandboxHousekeeping
+from products.tasks.backend.models import SandboxSession, TaskRun
+from products.tasks.backend.temporal.process_task.activities import provision_sandbox as provision_sandbox_module
+from products.tasks.backend.temporal.process_task.activities.get_task_processing_context import TaskProcessingContext
+from products.tasks.backend.temporal.process_task.activities.provision_sandbox import (
+    CreateSandboxForRepositoryInput,
+    CreateSandboxForRepositoryOutput,
+    PrepareSandboxForRepositoryOutput,
+    create_sandbox_for_repository,
+)
+from products.tasks.backend.tests.test_api import TEST_RSA_PRIVATE_KEY
+
+
+@pytest.fixture(autouse=True)
+def sandbox_jwt_key(settings) -> Iterator[None]:
+    settings.SANDBOX_JWT_PRIVATE_KEY = TEST_RSA_PRIVATE_KEY
+    reset_sandbox_jwt_key_cache()
+    yield
+    reset_sandbox_jwt_key_cache()
+
+
+def _provider_sandbox(mocker: MockerFixture, sandbox_id: str) -> MagicMock:
+    sandbox = mocker.Mock(id=sandbox_id, config=SandboxConfig(name="task-sandbox"))
+    sandbox.get_connect_credentials.return_value = AgentServerResult(
+        url=f"https://{sandbox_id}.sandbox.example.com", token="fake-connect-token"
+    )
+    sandbox.run_post_create_housekeeping.return_value = SandboxHousekeeping(
+        agent_version=None,
+        cpu_billing_sampler_started=True,
+        cpu_usage_usec=0,
+        billed_cpu_usage_usec=0,
+        cpu_usage_measured_at=timezone.now(),
+    )
+    sandbox.launch_dev_stack_bootstrap.return_value = False
+    sandbox.exit_status.return_value = None
+    sandbox.read_cpu_usage_usec.return_value = None
+    sandbox.read_billed_cpu_usage_usec.return_value = None
+    return sandbox
+
+
+def _open_session(task_run: TaskRun, sandbox_id: str, created_at: datetime) -> SandboxSession:
+    return SandboxSession.objects.for_team(task_run.team_id).create(
+        team_id=task_run.team_id,
+        task_run=task_run,
+        sandbox_id=sandbox_id,
+        cpu_cores=2,
+        memory_gb=4,
+        ttl_seconds=21600,
+        created_at=created_at,
+        ttl_expires_at=created_at + timedelta(hours=6),
+    )
+
+
+def _open_sandbox_ids(task_run: TaskRun) -> set[str]:
+    return set(
+        SandboxSession.objects.for_team(task_run.team_id)
+        .filter(task_run=task_run, ended_at__isnull=True)
+        .values_list("sandbox_id", flat=True)
+    )
+
+
+def _run_create_attempt(
+    mocker: MockerFixture,
+    activity_environment,
+    task_context: TaskProcessingContext,
+    created: MagicMock,
+    *,
+    create: MagicMock | None = None,
+    existing: tuple[MagicMock, ...] = (),
+    **info,
+) -> CreateSandboxForRepositoryOutput:
+    provider = {sandbox.id: sandbox for sandbox in (created, *existing)}
+    mocker.patch.object(Sandbox, "get_by_id", side_effect=lambda sandbox_id: provider[sandbox_id])
+    mocker.patch.object(
+        provision_sandbox_module,
+        "get_sandbox_class_for_run_backend",
+        return_value=mocker.Mock(
+            supports_creation_cancellation=False, create=create or mocker.Mock(return_value=created)
+        ),
+    )
+    activity_environment.info = dataclasses.replace(
+        activity_environment.info, start_to_close_timeout=timedelta(minutes=5), **info
+    )
+    prepared = PrepareSandboxForRepositoryOutput(
+        sandbox_name="task-sandbox",
+        repository=task_context.repository,
+        github_token="fake-github-token",
+        branch=None,
+        environment_variables={},
+        snapshot_id=None,
+        snapshot_external_id=None,
+        used_snapshot=False,
+        should_create_snapshot=False,
+        shallow_clone=True,
+        image_source="fresh",
+        image_source_label="fresh image",
+    )
+    return async_to_sync(activity_environment.run)(
+        create_sandbox_for_repository, CreateSandboxForRepositoryInput(context=task_context, prepared=prepared)
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_retried_create_destroys_the_sandbox_an_earlier_attempt_left_open(
+    mocker: MockerFixture, activity_environment, task_context: TaskProcessingContext, test_task_run: TaskRun
+) -> None:
+    now = timezone.now()
+    first_scheduled = now - timedelta(minutes=6)
+    live = _open_session(test_task_run, "sb-live-before-rotation", first_scheduled - timedelta(minutes=30))
+    abandoned = _open_session(test_task_run, "sb-abandoned-attempt", first_scheduled + timedelta(minutes=5))
+    abandoned_sandbox = _provider_sandbox(mocker, abandoned.sandbox_id)
+    retried_sandbox = _provider_sandbox(mocker, "sb-retried-attempt")
+
+    result = _run_create_attempt(
+        mocker,
+        activity_environment,
+        task_context,
+        retried_sandbox,
+        existing=(abandoned_sandbox,),
+        attempt=2,
+        scheduled_time=first_scheduled,
+        started_time=now,
+    )
+
+    abandoned.refresh_from_db()
+    assert result.sandbox_id == retried_sandbox.id
+    assert _open_sandbox_ids(test_task_run) == {live.sandbox_id, retried_sandbox.id}
+    assert abandoned.ended_reason == SandboxSession.EndedReason.CLEANUP
+    abandoned_sandbox.destroy.assert_called_once_with()
+    retried_sandbox.destroy.assert_not_called()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("slow_step", ["create", "run_post_create_housekeeping"])
+def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
+    mocker: MockerFixture,
+    activity_environment,
+    task_context: TaskProcessingContext,
+    test_task_run: TaskRun,
+    slow_step: str,
+) -> None:
+    late_sandbox = _provider_sandbox(mocker, "sb-late-attempt")
+    with time_machine.travel(timezone.now(), tick=False) as traveller:
+
+        def outlive_the_timeout(result: object) -> object:
+            traveller.shift(timedelta(minutes=6))
+            return result
+
+        create = mocker.Mock(return_value=late_sandbox)
+        slow_call = create if slow_step == "create" else getattr(late_sandbox, slow_step)
+        slow_call.side_effect = lambda *_: outlive_the_timeout(slow_call.return_value)
+
+        with pytest.raises(ApplicationError):
+            _run_create_attempt(
+                mocker,
+                activity_environment,
+                task_context,
+                late_sandbox,
+                create=create,
+                scheduled_time=timezone.now(),
+                started_time=timezone.now(),
+            )
+
+    test_task_run.refresh_from_db()
+    assert _open_sandbox_ids(test_task_run) == set()
+    assert "sandbox_id" not in (test_task_run.state or {})
+    late_sandbox.destroy.assert_called_once_with()
