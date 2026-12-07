@@ -106,32 +106,33 @@ describe('segmentation', () => {
     })
 
     describe('toSegmentationEvent', () => {
-        it('should convert active RRWebEvent to SegmentationEvent', () => {
-            const event: RRWebEvent = {
-                type: RRWebEventType.IncrementalSnapshot,
-                timestamp: 1000,
-                data: { source: RRWebEventSource.MouseMove },
-            }
-
-            const segmentationEvent = toSegmentationEvent(event)
-            expect(segmentationEvent).toEqual({
-                timestamp: 1000,
-                isActive: true,
-            })
-        })
-
-        it('should convert inactive RRWebEvent to SegmentationEvent', () => {
-            const event: RRWebEvent = {
-                type: RRWebEventType.Meta,
-                timestamp: 1000,
-                data: { href: 'https://example.com' },
-            }
-
-            const segmentationEvent = toSegmentationEvent(event)
-            expect(segmentationEvent).toEqual({
-                timestamp: 1000,
-                isActive: false,
-            })
+        it.each<[string, RRWebEvent, boolean]>([
+            [
+                'a mouse move',
+                {
+                    type: RRWebEventType.IncrementalSnapshot,
+                    timestamp: 1000,
+                    data: { source: RRWebEventSource.MouseMove },
+                },
+                true,
+            ],
+            [
+                'a $user_activity marker',
+                { type: RRWebEventType.Custom, timestamp: 1000, data: { tag: '$user_activity', payload: {} } },
+                true,
+            ],
+            [
+                'another custom event',
+                { type: RRWebEventType.Custom, timestamp: 1000, data: { tag: 'window hidden', payload: {} } },
+                false,
+            ],
+            [
+                'a meta event',
+                { type: RRWebEventType.Meta, timestamp: 1000, data: { href: 'https://example.com' } },
+                false,
+            ],
+        ])('marks %s as active: %s', (_, event, isActive) => {
+            expect(toSegmentationEvent(event)).toEqual({ timestamp: 1000, isActive })
         })
     })
 })
