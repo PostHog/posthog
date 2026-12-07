@@ -412,3 +412,32 @@ class TestMessagingFailureDigest(BaseTest):
         self.run_sender()
         [body] = self.emails_to_admin()
         assert "Workflow 'Welcome' is failing" in body
+
+    @parameterized.expand([("explicitly_unverified", False, 0), ("legacy_unknown", None, 1), ("verified", True, 1)])
+    def test_explicitly_unverified_recipient_is_skipped(
+        self, _name: str, is_email_verified: bool | None, expected_emails: int
+    ) -> None:
+        self.admin.is_email_verified = is_email_verified
+        self.admin.save(update_fields=["is_email_verified"])
+        self.report("Welcome")
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        self.run_sender()
+
+        assert len(self.emails_to_admin()) == expected_emails
+        if expected_emails == 0:
+            assert not MessagingFailureDigestEntry.objects.for_team(self.team.id).filter(user=self.admin).exists()
+
+    def test_digest_builds_workflow_link_from_verified_ids_ignoring_stored_fix_url(self) -> None:
+        flow = self.report("Welcome")
+        MessagingFailureDigestEntry.objects.for_team(self.team.id).filter(user=self.admin).update(
+            fix_url="https://evil.example/phish"
+        )
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        self.run_sender()
+
+        [body] = self.emails_to_admin()
+        assert "evil.example" not in body
+        [link] = [urlsplit(href) for href in re.findall(r'href="([^"]+)"', body) if f"/workflows/{flow.id}/" in href]
+        assert f"{link.scheme}://{link.netloc}{link.path}" == (
+            f"https://app.example.com/project/{self.team.id}/workflows/{flow.id}/invocations"
+        )
