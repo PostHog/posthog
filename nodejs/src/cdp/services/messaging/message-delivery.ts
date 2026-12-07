@@ -94,8 +94,7 @@ ON CONFLICT (message_id) DO UPDATE
        expires_at = GREATEST(d.expires_at, EXCLUDED.expires_at)
  WHERE ${OWNER_GONE}
     OR (d.attempts < $8
-        AND ((d.state = 'not_sent' AND d.settled_at < EXCLUDED.attempt_started_at)
-             OR (d.state = 'attempt_started' AND d.attempt_token = ANY($7::uuid[]))))
+        AND (d.state = 'not_sent' OR (d.state = 'attempt_started' AND d.attempt_token = ANY($7::uuid[]))))
 RETURNING message_id`
 
 const READ_SQL = `
@@ -360,21 +359,34 @@ export class MessageDelivery {
         }
         try {
             const client = await this.pool.connect()
-            const msLeft = (): number => Math.max(1, Math.ceil(deadline - Date.now()))
+            const ignoreDrop = (): void => undefined
+            client.on('error', ignoreDrop)
+            const msLeft = (): number => {
+                const left = Math.ceil(deadline - Date.now())
+                if (left <= 0) {
+                    throw new Error('An email delivery statement passed its deadline')
+                }
+                return left
+            }
             const run = <T extends QueryResultRow>(sql: string, params?: unknown[]): Promise<QueryResult<T>> => {
                 const query = { text: sql, values: params, query_timeout: msLeft() }
                 return client.query<T>(query)
             }
             let fault: Error | undefined
             try {
-                await run(`BEGIN; SET LOCAL statement_timeout = ${msLeft()}`)
+                const budget = msLeft()
+                await run(
+                    `BEGIN; SET LOCAL statement_timeout = ${budget}; SET LOCAL idle_in_transaction_session_timeout = ${budget}`
+                )
                 const result = await run<R>(text, values)
                 await run('COMMIT')
+                msLeft()
                 return result
             } catch (error) {
                 fault = error instanceof Error ? error : new Error(String(error))
                 throw error
             } finally {
+                client.removeListener('error', ignoreDrop)
                 client.release(fault)
             }
         } finally {
