@@ -6820,13 +6820,13 @@ Diffed against: <https://raw.githubusercontent.com/grafana/grafana/main/public/o
 - [x] `orgs` — lookup resolving the org_id carried on dashboards, users, teams and datasources (high)
 - [x] `dashboards/uid/{uid}/versions` — dashboard change history - who changed what and when, the main governance question (medium)
 - [x] `library-elements` — reusable panels referenced by dashboards; needed to resolve panel definitions that are not inline (medium)
-- [ ] `query-history` — records of explored queries, the usage-analytics table for Explore adoption (medium)
+- [ ] `query-history` — records of explored queries, the usage-analytics table for Explore adoption (medium). Skipped: Grafana returns only the query history of the user who calls the API, so a service account always reads its own empty history and no credential reads the history of the organization.
 - [x] `access-control/roles and access-control/{resource}/{resourceID}` — RBAC role definitions and resource permissions, resolving who can see which dashboards/folders (medium) — synced as `roles`, plus `dashboard_permissions` and `folder_permissions` for the dashboards and folders resources
 - [x] `folders/{folder_uid}/permissions and dashboards/uid/{uid}/permissions` — per-object permission grants for access auditing (low) — both are deprecated; synced as `dashboard_permissions` and `folder_permissions` from their `access-control/{resource}/{resourceID}` replacement
-- [ ] `annotations/tags` — lookup of annotation tags for grouping the annotations we already sync (low)
+- [x] `annotations/tags` — lookup of annotation tags for grouping the annotations we already sync (low) — synced as `annotation_tags`
 - [ ] `playlists and playlists/{uid}/items` — playlist definitions and the dashboards inside them (low)
-- [ ] `datasources/correlations` — correlation definitions linking datasources, useful for lineage (low)
-- [ ] `admin/stats` — instance-level counts (dashboards, users, orgs, alerts) as a single summary row (low)
+- [x] `datasources/correlations` — correlation definitions linking datasources, useful for lineage (low) — synced as `correlations`
+- [x] `admin/stats` — instance-level counts (dashboards, users, orgs, alerts) as a single summary row (low) — synced as `instance_stats`
 
 Note: The published openapi3.json / api-merged.json cover 207 paths but only the \*provisioning\* alerting API (/api/v1/provisioning/alert-rules), which is what the existing alert_rules table maps to. Grafana's alert instance and state-history endpoints (/api/prometheus/grafana/api/v1/rules, /api/v1/rules/history) are documented outside this spec, so I did not list them as verified gaps - worth a separate check, since alert firing history is the highest-value alerting table.
 
