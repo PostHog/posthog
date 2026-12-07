@@ -7,6 +7,7 @@ from requests.exceptions import HTTPError
 from products.warehouse_sources.sources.gitbook._config import GitBookSourceConfig
 from products.warehouse_sources.sources.gitbook.gitbook import (
     GITBOOK_BASE_URL,
+    MAX_CHANGES_PER_REQUEST,
     PAGE_SIZE,
     GitBookResumeConfig,
     validate_credentials,
@@ -374,6 +375,26 @@ class TestFanOut:
         ]
         cr1_requests = [r for r in result.requests if r.path == "/v1/spaces/sp1/change-requests/cr1/changes"]
         assert [r.param("limit") for r in cr1_requests] == ["1000", "4"]
+
+    def test_diff_above_the_retry_ceiling_keeps_the_first_response(self) -> None:
+        more = MAX_CHANGES_PER_REQUEST
+        result = _driver().run(
+            "change_request_changes",
+            route(
+                {
+                    "/orgs": [_page([{"id": "org1"}])],
+                    "/orgs/org1/change-requests": [_page([{"id": "cr1", "space": "sp1"}])],
+                    "/spaces/sp1/change-requests/cr1/changes": [
+                        ScriptedResponse(
+                            json={"changes": [{"type": "page_created", "page": {"id": "p1"}}], "more": more}
+                        )
+                    ],
+                }
+            ),
+        )
+        assert result.raised is None
+        assert [(row["subject_id"], row["omitted_changes"]) for row in result.rows] == [("p1", more)]
+        assert [r.path for r in result.requests].count("/v1/spaces/sp1/change-requests/cr1/changes") == 1
 
     def test_files_rows_drop_download_url(self) -> None:
         result = _driver().run(

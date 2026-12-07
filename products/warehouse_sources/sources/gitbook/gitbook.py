@@ -29,6 +29,9 @@ GITBOOK_BASE_URL = "https://api.gitbook.com/v1"
 # List endpoints accept a `limit` of up to 1000 per the OpenAPI spec; a moderate page keeps
 # individual payloads small (change requests and comments embed document bodies).
 PAGE_SIZE = 250
+# The changes endpoint returns a change request's whole diff in one response; a truncated diff is
+# requested again only when every change fits under this ceiling, so one response stays bounded.
+MAX_CHANGES_PER_REQUEST = 10_000
 # Cheap endpoint used to confirm an API token is genuine. The token inherits its owner's
 # permissions, so per-endpoint access is validated lazily at sync time.
 DEFAULT_PROBE_PATH = "/user"
@@ -138,10 +141,12 @@ def _lift_site_space_space_id(row: dict[str, Any]) -> dict[str, Any]:
 class _CompleteChangesPaginator(SinglePagePaginator):
     # The changes endpoint has no paging and reports the changes past `limit` only as a `more`
     # count. A truncated response is dropped and requested once more with a limit that covers every
-    # change. When GitBook still truncates, the rows load with `omitted_changes` set, so the gap is
-    # visible in the data and one oversized change request does not fail the whole table.
+    # change, up to MAX_CHANGES_PER_REQUEST. When the diff is larger, or GitBook still truncates, the
+    # rows load with `omitted_changes` set, so the gap is visible in the data and one oversized
+    # change request does not fail the whole table.
     def __init__(self) -> None:
         super().__init__()
+        self._retried = False
         self._retry_limit: Optional[int] = None
 
     def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
@@ -149,7 +154,8 @@ class _CompleteChangesPaginator(SinglePagePaginator):
         more = body.get("more") if isinstance(body, dict) else None
         omitted = int(more) if isinstance(more, int | float) and more > 0 else 0
         rows = data if data is not None else []
-        if omitted and self._retry_limit is None:
+        if omitted and not self._retried and len(rows) + omitted <= MAX_CHANGES_PER_REQUEST:
+            self._retried = True
             self._retry_limit = len(rows) + omitted
             rows.clear()
             self._has_next_page = True
