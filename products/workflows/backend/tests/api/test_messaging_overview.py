@@ -131,7 +131,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         }
         assert rows["password-reset"]["is_code_send"] is True
         assert rows["password-reset"]["code_email_id"] == str(code_email_id)
-        assert (rows["unlinked-key"]["is_code_send"], rows["unlinked-key"]["code_email_id"]) == (False, None)
+        assert (rows["unlinked-key"]["is_code_send"], rows["unlinked-key"]["code_email_id"]) == (True, None)
         assert rows["Receipt"]["template_id"] == "0193a1b2-0000-7000-8000-00000000abcd"
         assert body["totals"]["email_sent"] == 119
         assert body["totals"]["push_sent"] == 2
@@ -179,6 +179,13 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             ("one archived workflow denied", True, HogFlow.State.ARCHIVED),
             ("one deleted workflow denied", True, "deleted"),
             ("an admin denied one deleted workflow", True, "deleted", OrganizationMembership.Level.ADMIN),
+            (
+                "a creator denied their own workflow",
+                True,
+                HogFlow.State.ACTIVE,
+                OrganizationMembership.Level.MEMBER,
+                True,
+            ),
         ]
     )
     def test_withholds_project_sending_state_without_leaking_it_into_the_status(
@@ -187,11 +194,14 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         deny_one: bool,
         denied_status: str,
         member_level: OrganizationMembership.Level = OrganizationMembership.Level.MEMBER,
+        denied_is_their_own: bool = False,
     ) -> None:
         visible = self._flow("Visible")
         denied = self._flow("Denied", status=HogFlow.State.ARCHIVED if denied_status == "deleted" else denied_status)
         TeamWorkflowsConfig.objects.update_or_create(team=self.team, defaults={"email_sending_suspended_at": NOW})
         member = User.objects.create_and_join(self.organization, "member@example.com", "testtest", level=member_level)
+        if denied_is_their_own:
+            HogFlow.objects.filter(pk=denied.pk).update(created_by=member)
         if deny_one:
             self._deny(member, denied)
             if denied_status == "deleted":
@@ -208,9 +218,13 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert admin_view["health"]["email_sending_paused"] is True
         assert "email_sending_paused" in admin_view["health"]["status_reasons"]
         assert admin_view["health"]["sending_allowance"] is not None
-        assert member_view["health"]["email_sending_paused"] is None
-        assert member_view["health"]["sending_allowance"] is None
-        assert "email_sending_paused" not in member_view["health"]["status_reasons"]
+        if denied_is_their_own:
+            assert member_view["health"]["email_sending_paused"] is True
+            assert member_view["health"]["sending_allowance"] is not None
+        else:
+            assert member_view["health"]["email_sending_paused"] is None
+            assert member_view["health"]["sending_allowance"] is None
+            assert "email_sending_paused" not in member_view["health"]["status_reasons"]
 
     def test_warns_about_failures_even_when_no_email_was_sent(self) -> None:
         flow = self._flow("Broken")

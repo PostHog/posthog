@@ -348,8 +348,21 @@ def _sees_every_flow(team_id: int, viewer_user_id: int | None) -> bool:
     if viewer_user_id is None:
         return True
     resource = Resource(type=ResourceType.HOG_FLOW, project_id=team_id)
-    view = authorization.list_objects(resource=resource, action=Action.VIEW, subject=Subject(user_id=viewer_user_id))
-    return view.complete and view.excluded and not view.ids
+    view = authorization.list_objects(
+        resource=resource, action=Action.VIEW, subject=Subject(user_id=viewer_user_id), creator_exempt=True
+    )
+    if not (view.complete and view.excluded):
+        return False
+    if not view.ids:
+        return True
+    # A deleted workflow has no row, so its creator is unknown and its denial still counts.
+    creators = {
+        str(flow_id): created_by_id
+        for flow_id, created_by_id in HogFlow.objects.filter(team_id=team_id, id__in=view.ids).values_list(
+            "id", "created_by_id"
+        )
+    }
+    return all(view.allows(flow_id, created_by_user_id=creators.get(flow_id)) for flow_id in view.ids)
 
 
 def _visible_messaging_flows(team_id: int, viewer_user_id: int | None) -> list[_Flow]:
@@ -676,7 +689,6 @@ def _code_email_ids(team_id: int, page: Sequence[MessageRow]) -> dict[str, str]:
 def _page_row(row: MessageRow, points: Sequence[MetricCounts], code_email_id: str | None) -> MessageRow:
     return replace(
         row,
-        is_code_send=code_email_id is not None,
         code_email_id=code_email_id,
         sent_series=tuple(point.sent for point in points),
         bounce_series=tuple(point.email_bounced for point in points),
