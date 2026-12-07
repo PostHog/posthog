@@ -13,7 +13,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { SceneDivider } from '~/layout/scenes/components/SceneDivider'
 import { MarketingAnalyticsTargetCpa } from '~/queries/schema/schema-general'
 
-import { marketingAnalyticsSettingsLogic } from '../../logic/marketingAnalyticsSettingsLogic'
+import { marketingAnalyticsSettingsLogic, targetCpaApplies } from '../../logic/marketingAnalyticsSettingsLogic'
 import { QuillTargetCpaSettings } from './QuillTargetCpaSettings'
 
 const TARGET_CPA_DESCRIPTION =
@@ -83,8 +83,7 @@ export function TargetCpaSettings(): JSX.Element | null {
             title: account.currency ? `${account.name} · ${account.currency}` : account.name,
             conversionLabel: `Counts ${account.conversion_label}`,
             draft,
-            stale:
-                !!target && (target.conversionUnit !== account.conversion_unit || target.currency !== account.currency),
+            stale: !!target && !targetCpaApplies(target, account),
             invalid: parseTarget(draft) === undefined,
         }
     })

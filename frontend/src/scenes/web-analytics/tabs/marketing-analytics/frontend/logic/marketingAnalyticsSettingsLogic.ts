@@ -67,6 +67,11 @@ export interface TestMappingResult {
     sample_data?: any[][]
 }
 
+// A target CPA counts the conversions and currency it was saved for, so it applies only while the account still uses them.
+export function targetCpaApplies(target: MarketingAnalyticsTargetCpa, account: TargetCpaAccountApi): boolean {
+    return target.conversionUnit === account.conversion_unit && target.currency === account.currency
+}
+
 const createEmptyConfig = (): MarketingAnalyticsConfig => ({
     sources_map: {},
     conversion_goals: [],
@@ -102,6 +107,7 @@ export interface marketingAnalyticsSettingsLogicValues {
     brandNameSuggestionsLoading: boolean
     conversion_goals: ConversionGoalFilter[]
     filter_test_accounts: boolean
+    hasAppliedTargetCpa: boolean | null
     integrationCampaignTables: Record<string, string>
     integrationCampaigns: Record<
         string,
@@ -284,6 +290,10 @@ export interface marketingAnalyticsSettingsLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         sources_map: (marketingAnalyticsConfig: MarketingAnalyticsConfig | null) => Record<string, SourceMap>
         setupEntryPointLabel: (setupEntryPoint: SetupEntryPoint | null) => string
+        hasAppliedTargetCpa: (
+            marketingAnalyticsConfig: MarketingAnalyticsConfig | null,
+            targetCpaAccounts: TargetCpaAccountApi[] | null
+        ) => boolean | null
         conversion_goals: (marketingAnalyticsConfig: MarketingAnalyticsConfig | null) => ConversionGoalFilter[]
         attribution_window_days: (marketingAnalyticsConfig: MarketingAnalyticsConfig | null) => number
         attribution_mode: (marketingAnalyticsConfig: MarketingAnalyticsConfig | null) => AttributionMode
@@ -843,6 +853,24 @@ export const marketingAnalyticsSettingsLogic = kea<marketingAnalyticsSettingsLog
             },
         },
     })),
+    // After the loaders, since it reads the accounts one of them loads.
+    selectors({
+        hasAppliedTargetCpa: [
+            (s) => [s.marketingAnalyticsConfig, s.targetCpaAccounts],
+            (
+                marketingAnalyticsConfig: MarketingAnalyticsConfig | null,
+                targetCpaAccounts: TargetCpaAccountApi[] | null
+            ): boolean | null => {
+                if (targetCpaAccounts === null) {
+                    return null
+                }
+                const saved = marketingAnalyticsConfig?.target_cpa_by_account ?? {}
+                return targetCpaAccounts.some(
+                    (account) => !!saved[account.customer_id] && targetCpaApplies(saved[account.customer_id], account)
+                )
+            },
+        ],
+    }),
     afterMount(({ actions }) => {
         actions.loadMarketingAnalyticsConfig()
     }),

@@ -3,18 +3,21 @@ import { expectLogic } from 'kea-test-utils'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { teamLogic } from 'scenes/teamLogic'
 import {
     MarketingAnalyticsTab,
     SetupSection,
     marketingAnalyticsLogic,
 } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsLogic'
+import { marketingAnalyticsSettingsLogic } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsSettingsLogic'
 import { MARKETING_ANALYTICS_DATA_COLLECTION_NODE_ID } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsTilesLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { dataNodeCollectionLogic } from '~/queries/nodes/DataNode/dataNodeCollectionLogic'
 import { dataNodeLogic } from '~/queries/nodes/DataNode/dataNodeLogic'
-import { MarketingAnalyticsRecommendation } from '~/queries/schema/schema-general'
+import { ConversionGoalFilter, MarketingAnalyticsRecommendation, NodeKind } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
+import { TeamType } from '~/types'
 
 import { recommendationsLogic } from './recommendationsLogic'
 
@@ -89,6 +92,50 @@ describe('recommendationsLogic', () => {
     ])('$name', async ({ run, reported }) => {
         await expectLogic(marketingAnalyticsLogic, run).toDispatchActions([reported()])
     })
+
+    it.each([
+        { picked: ['purchases'], source: 'posthog' as const, marked: [false, true] },
+        { picked: [], source: 'google_ads' as const, marked: [false, false] },
+    ])(
+        'judges by $source with goals $picked and runs again once the team saves them',
+        async ({ picked, source, marked }) => {
+            useMocks({
+                patch: {
+                    '/api/environments/:team_id': async ({ request }) => [
+                        200,
+                        { ...teamLogic.values.currentTeam, ...((await request.json()) as Partial<TeamType>) },
+                    ],
+                },
+            })
+            const goal = (id: string, marked: boolean): ConversionGoalFilter => ({
+                kind: NodeKind.EventsNode,
+                event: id,
+                conversion_goal_id: id,
+                conversion_goal_name: id,
+                schema_map: {},
+                use_in_recommendations: marked,
+            })
+            const settings = marketingAnalyticsSettingsLogic()
+            settings.mount()
+            await expectLogic(settings, () =>
+                settings.actions.updateConversionGoals([goal('signups', true), goal('purchases', false)])
+            ).toFinishAllListeners()
+            const node = dataNodeLogic(logic.values.dataNodeProps)
+            node.mount()
+
+            await expectLogic(logic, () => logic.actions.setConversionSource(picked))
+                .toDispatchActions([
+                    teamLogic.actionTypes.updateCurrentTeamSuccess,
+                    node.actionTypes.loadData,
+                    marketingAnalyticsLogic.actionCreators.reportRecommendationsConversionSourceChanged(
+                        source,
+                        picked.length
+                    ),
+                ])
+                .toMatchValues({ conversionSourceSaving: false })
+            expect(settings.values.conversion_goals.map((g) => g.use_in_recommendations)).toEqual(marked)
+        }
+    )
 
     it('reloads with the dashboard and leaves its reload button idle while loading', async () => {
         const dashboardNodes = dataNodeCollectionLogic({ key: MARKETING_ANALYTICS_DATA_COLLECTION_NODE_ID })
