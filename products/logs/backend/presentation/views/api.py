@@ -2371,11 +2371,13 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
     @action(detail=False, methods=["GET"], required_scopes=["logs:read"])
     def has_logs(self, request: Request, *args, **kwargs) -> Response:
         tag_queries(product=Product.LOGS, feature=Feature.QUERY)
+        restricted_properties = access_control_api.get_restricted_properties_with_group_type_index_for_team(
+            user=request.user if isinstance(request.user, User) else None, team_id=self.team_id
+        )
+        # A restricted reader's check scans past every hidden log before it can answer no, so the empty-state
+        # poll reuses that answer for a few minutes. Everyone else sees their first log straight away.
         has_logs = team_has_logs(
-            self.team,
-            restricted_properties=access_control_api.get_restricted_properties_with_group_type_index_for_team(
-                user=request.user if isinstance(request.user, User) else None, team_id=self.team_id
-            ),
+            self.team, cache_negative=bool(restricted_properties), restricted_properties=restricted_properties
         )
 
         report_user_action(
