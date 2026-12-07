@@ -39,6 +39,18 @@ from products.feature_flags.backend.facade.property_values import (
 
 PROPERTY_VALUES_TABLE_FLAG = "property-values-table"
 
+# Doubles hold every integer up to 2**53 exactly; past that a whole float may not be the integer that was sent.
+_MAX_EXACT_FLOAT_INT = 2**53
+
+
+def whole_float_to_int(value: object) -> object:
+    """HogQL reads a property with a Numeric definition through toFloat(), so a stored 1 reaches Python as 1.0,
+    and str() would suggest "1.0". ClickHouse's toString() prints that float as "1", and property filters compare
+    against that form, so a whole float within the exact range is returned as an int."""
+    if isinstance(value, float) and value.is_integer() and abs(value) <= _MAX_EXACT_FLOAT_INT:
+        return int(value)
+    return value
+
 
 class PropertyValuesQueryRunner(AnalyticsQueryRunner[PropertyValuesQueryResponse]):
     query: PropertyValuesQuery
@@ -368,7 +380,7 @@ class PropertyValuesQueryRunner(AnalyticsQueryRunner[PropertyValuesQueryResponse
                 raw = json.loads(raw)
 
             if isinstance(raw, float | int | bool | uuid.UUID):
-                values.append(raw)
+                values.append(whole_float_to_int(raw))
             elif isinstance(raw, str):
                 # ClickHouse strips outer quotes from string values but leaves inner \" escapes,
                 # so '["a","b"]' comes back as [\"a\",\"b\"] — unescape before parsing.
