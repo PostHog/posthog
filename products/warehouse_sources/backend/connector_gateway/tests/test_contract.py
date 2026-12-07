@@ -18,6 +18,8 @@ from products.warehouse_sources.backend.connector_gateway.contract import (
     ActionRequest,
     ActionResponse,
     ConnectorAction,
+    CustomOAuth2RefreshError,
+    CustomOAuth2Snapshot,
     GatewayError,
     GatewayErrorKind,
     IntegrationSnapshot,
@@ -52,6 +54,19 @@ def _integration(**overrides: Any) -> IntegrationSnapshot:
         "errors": "",
     }
     return IntegrationSnapshot(**{**values, **overrides})
+
+
+def _custom_oauth2(**overrides: Any) -> CustomOAuth2Snapshot:
+    values: dict[str, Any] = {
+        "id": "0190a1b2-0000-0000-0000-0000000000aa",
+        "external_data_source_id": "0190a1b2-0000-0000-0000-0000000000bb",
+        "created_by_id": 5,
+        "config": {"client_id": "client-1", "token_url": "https://auth.example.com/token", "refreshed_at": 1},
+        "access_token": SECRET_TOKEN,
+        "token_expiry": "2030-01-01T00:00:00+00:00",
+        "refresh_error": None,
+    }
+    return CustomOAuth2Snapshot(**{**values, **overrides})
 
 
 def _request(**overrides: Any) -> ActionRequest:
@@ -126,6 +141,23 @@ def _bytes(payload: Any) -> bytes:
             config=replace(_request().config, integrations=[_integration(integration_id=None), _integration(id=43)])
         ),
         _request(args={"nested": {"list": [1, 2.5, None, True, "ü"]}}),
+        _request(
+            config=replace(
+                _request().config,
+                custom_oauth2_integrations=[
+                    _custom_oauth2(),
+                    _custom_oauth2(
+                        external_data_source_id=None,
+                        created_by_id=None,
+                        access_token=None,
+                        token_expiry=None,
+                        refresh_error=CustomOAuth2RefreshError(
+                            message="invalid_grant", error_code="invalid_grant", is_permanent=True
+                        ),
+                    ),
+                ],
+            )
+        ),
         *[_request(action=action) for action in ConnectorAction],
     ],
 )
@@ -158,6 +190,10 @@ def test_response_round_trip(response: ActionResponse) -> None:
     "value",
     [
         _integration(),
+        _custom_oauth2(
+            refresh_error=CustomOAuth2RefreshError(message=SECRET_PASSWORD, error_code=None, is_permanent=False)
+        ),
+        replace(_request().config, custom_oauth2_integrations=[_custom_oauth2()]),
         _request().config,
         _request(),
         _request(action=ConnectorAction.WEBHOOK_INPUTS_UPDATED, args={"signing_secret": SECRET_TOKEN}),
@@ -308,6 +344,13 @@ def test_decode_request_ignores_unknown_fields() -> None:
     assert decode_request(_bytes(payload)) == _request()
 
 
+def test_decode_request_without_custom_oauth2_integrations_reads_none() -> None:
+    payload = _request_payload()
+    del payload["config"]["custom_oauth2_integrations"]
+
+    assert decode_request(_bytes(payload)).config.custom_oauth2_integrations == []
+
+
 def test_decode_response_ignores_unknown_fields() -> None:
     response = _error_response(_error())
     payload = json.loads(encode_response(response))
@@ -319,6 +362,12 @@ def test_decode_response_ignores_unknown_fields() -> None:
 
 def _without(payload: dict[str, Any], key: str) -> dict[str, Any]:
     return {k: v for k, v in payload.items() if k != key}
+
+
+def _custom_oauth2_payload() -> dict[str, Any]:
+    return json.loads(
+        encode_request(_request(config=replace(_request().config, custom_oauth2_integrations=[_custom_oauth2()])))
+    )["config"]["custom_oauth2_integrations"][0]
 
 
 def _with_team(**team: Any) -> dict[str, Any]:
@@ -353,6 +402,16 @@ def _with_team(**team: Any) -> dict[str, Any]:
         _bytes(_request_payload(deadline_seconds=0)),
         _bytes(_request_payload(config={**_request_payload()["config"], "integrations": ["integration:42"]})),
         _bytes(_request_payload(config={**_request_payload()["config"], "job_inputs": None})),
+        *[
+            _bytes(_request_payload(config={**_request_payload()["config"], "custom_oauth2_integrations": [item]}))
+            for item in [
+                "0190a1b2-0000-0000-0000-0000000000aa",
+                {**_custom_oauth2_payload(), "id": 7},
+                {**_custom_oauth2_payload(), "created_by_id": True},
+                {**_custom_oauth2_payload(), "config": None},
+                {**_custom_oauth2_payload(), "refresh_error": {"message": "m", "is_permanent": "yes"}},
+            ]
+        ],
     ],
 )
 def test_decode_request_rejects_malformed_payload(data: bytes) -> None:

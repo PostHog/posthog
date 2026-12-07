@@ -81,6 +81,12 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
     SourceInputs,
     SourceResponse,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.custom.oauth2_snapshots import (
+    CustomOAuth2SnapshotMismatch,
+    CustomOAuth2Snapshots,
+    check_integration_binding,
+    installed_custom_oauth2_snapshots,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.custom import CustomSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 from products.warehouse_sources.backend.types import ExternalDataSourceType, IncrementalField, IncrementalFieldType
@@ -1224,6 +1230,59 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         _inject_auth_secrets(manifest, config)
         return manifest
 
+    def resolve_oauth2_integration(
+        self,
+        config: CustomSourceConfig,
+        team_id: int,
+        *,
+        preview: bool,
+        source_id: Optional[str] = None,
+        owner_user_id: Optional[int] = None,
+    ) -> Optional[CustomOAuth2Integration]:
+        """Do the OAuth2 row reads and writes of `validate_credentials` or `preview_resource` without the probe.
+
+        Django runs this before it sends the call to a process with no database. It adopts static secrets
+        into a row and rewrites ``config`` as the call does, then authorizes and returns the row. The
+        checks that come first in the call run here in the same order, so a config that the call rejects
+        before its row writes gets no row write here either. Returns None when the call reads no row, or
+        when the call rejects the row: the call then raises the same error from the snapshots.
+        """
+        try:
+            manifest = self._assemble_manifest(config)
+            _validate_resource_graph(manifest)
+            _validate_incremental_configs(manifest)
+            if not preview:
+                _validate_paginator_configs(manifest)
+        except ValueError:
+            return None
+        ok, _ = validate_manifest_urls(manifest, team_id)
+        if not ok:
+            return None
+        # Preview has no source yet, so it never binds a row to one.
+        bound_source_id = None if preview else source_id
+        try:
+            _adopt_static_oauth2_secrets(
+                manifest, config, team_id, source_id=bound_source_id, owner_user_id=owner_user_id
+            )
+        except CustomOAuth2Integration.DoesNotExist:
+            return None
+        client = manifest.get("client")
+        auth = client.get("auth") if isinstance(client, dict) else None
+        if not config.auth_oauth2_integration_id or not isinstance(auth, dict) or auth.get("type") != "oauth2":
+            return None
+        try:
+            integration = get_custom_oauth2_integration(config.auth_oauth2_integration_id, team_id)
+            _authorize_integration_for_source(
+                integration,
+                team_id,
+                source_id=bound_source_id,
+                forbid_bound=bound_source_id is None,
+                owner_user_id=owner_user_id,
+            )
+        except CustomOAuth2Integration.DoesNotExist:
+            return None
+        return integration
+
     def validate_credentials(
         self,
         config: CustomSourceConfig,
@@ -2181,6 +2240,14 @@ def _adopt_static_oauth2_secrets(
         return
 
     row_config = _oauth2_row_config(auth)
+    snapshots = installed_custom_oauth2_snapshots()
+    if snapshots is not None:
+        _check_adopted_snapshot(
+            snapshots, row_config, config, team_id, source_id=source_id, owner_user_id=owner_user_id
+        )
+        auth.pop("client_secret", None)
+        auth.pop("refresh_token", None)
+        return
     integration: Optional[CustomOAuth2Integration] = None
     if config.auth_oauth2_integration_id:
         try:
@@ -2211,6 +2278,37 @@ def _adopt_static_oauth2_secrets(
     auth.pop("refresh_token", None)
 
 
+def _check_adopted_snapshot(
+    snapshots: CustomOAuth2Snapshots,
+    row_config: dict[str, Any],
+    config: CustomSourceConfig,
+    team_id: int,
+    *,
+    source_id: Optional[str],
+    owner_user_id: int,
+) -> None:
+    """The read-only side of `_adopt_static_oauth2_secrets`, for a call that runs with no database.
+
+    Django adopts the secrets before the call, so the config points at a row with the manifest's client
+    config and holds no static secret. Any other state needs a row write, so it fails closed.
+    """
+    if not config.auth_oauth2_integration_id:
+        raise CustomOAuth2SnapshotMismatch("The OAuth2 secrets must be stored before the call")
+    # Check the row before the secrets, as the ORM path does, so a rejected row gives the same error.
+    snapshot = snapshots.authorized(
+        config.auth_oauth2_integration_id,
+        team_id,
+        source_id=source_id,
+        forbid_bound=source_id is None,
+        owner_user_id=owner_user_id,
+    )
+    if config.auth_oauth2_client_secret or config.auth_oauth2_refresh_token:
+        raise CustomOAuth2SnapshotMismatch("The OAuth2 secrets must be stored before the call")
+    stored_config = {key: value for key, value in snapshot.config.items() if key != "refreshed_at"}
+    if stored_config != row_config:
+        raise CustomOAuth2SnapshotMismatch("The OAuth2 client config must be stored before the call")
+
+
 def _authorize_integration_for_source(
     integration: CustomOAuth2Integration,
     team_id: int,
@@ -2239,39 +2337,37 @@ def _authorize_integration_for_source(
     Rejection raises ``CustomOAuth2Integration.DoesNotExist`` so each caller's existing "integration no
     longer exists" handling turns it into the right non-retryable / 400 response.
     """
-    foreign_unbound = owner_user_id is not None and integration.created_by_id != owner_user_id
-    bound_source_id = integration.external_data_source_id
-    if source_id is not None:
-        if bound_source_id is None:
-            if foreign_unbound:
-                raise CustomOAuth2Integration.DoesNotExist("OAuth2 integration is not available for this source.")
-            # Atomically claim the unbound row for this source. A guarded UPDATE (not a save) loses the
-            # race cleanly if another source's first sync claims it first, and an IntegrityError means the
-            # source already has a different integration bound — both fall through to the match check below,
-            # which fails closed.
-            try:
-                claimed = (
-                    CustomOAuth2Integration.objects.for_team(team_id)
-                    .filter(pk=integration.pk, external_data_source__isnull=True)
-                    .update(external_data_source_id=source_id)
-                )
-            except IntegrityError:
-                claimed = 0
-            if claimed:
-                integration.external_data_source_id = source_id  # keep the in-memory row consistent
-                return
-            bound_source_id = (
-                CustomOAuth2Integration.objects.for_team(team_id)
-                .values_list("external_data_source_id", flat=True)
-                .get(pk=integration.pk)
-            )
-        if str(bound_source_id) != str(source_id):
-            raise CustomOAuth2Integration.DoesNotExist("OAuth2 integration is not bound to this source.")
-    elif forbid_bound:
-        if bound_source_id is not None:
-            raise CustomOAuth2Integration.DoesNotExist("OAuth2 integration is already bound to another source.")
-        if foreign_unbound:
-            raise CustomOAuth2Integration.DoesNotExist("OAuth2 integration is not available for this source.")
+    must_claim = check_integration_binding(
+        created_by_id=integration.created_by_id,
+        bound_source_id=integration.external_data_source_id,
+        source_id=source_id,
+        forbid_bound=forbid_bound,
+        owner_user_id=owner_user_id,
+    )
+    if not must_claim:
+        return
+    # Atomically claim the unbound row for this source. A guarded UPDATE (not a save) loses the
+    # race cleanly if another source's first sync claims it first, and an IntegrityError means the
+    # source already has a different integration bound — both fall through to the match check below,
+    # which fails closed.
+    try:
+        claimed = (
+            CustomOAuth2Integration.objects.for_team(team_id)
+            .filter(pk=integration.pk, external_data_source__isnull=True)
+            .update(external_data_source_id=source_id)
+        )
+    except IntegrityError:
+        claimed = 0
+    if claimed:
+        integration.external_data_source_id = source_id  # keep the in-memory row consistent
+        return
+    bound_source_id = (
+        CustomOAuth2Integration.objects.for_team(team_id)
+        .values_list("external_data_source_id", flat=True)
+        .get(pk=integration.pk)
+    )
+    if str(bound_source_id) != str(source_id):
+        raise CustomOAuth2Integration.DoesNotExist("OAuth2 integration is not bound to this source.")
 
 
 def _inject_oauth2_integration_secrets(
@@ -2304,12 +2400,19 @@ def _inject_oauth2_integration_secrets(
     auth = client.get("auth")
     if not isinstance(auth, dict) or auth.get("type") != "oauth2":
         return
-    integration = get_custom_oauth2_integration(integration_id, team_id)
-    _authorize_integration_for_source(
-        integration, team_id, source_id=source_id, forbid_bound=forbid_bound, owner_user_id=owner_user_id
-    )
-    integration.get_access_token()
-    auth["access_token"] = integration.sensitive_config.get("access_token")
+    snapshots = installed_custom_oauth2_snapshots()
+    if snapshots is not None:
+        snapshot = snapshots.authorized(
+            integration_id, team_id, source_id=source_id, forbid_bound=forbid_bound, owner_user_id=owner_user_id
+        )
+        auth["access_token"] = snapshots.access_token(snapshot)
+    else:
+        integration = get_custom_oauth2_integration(integration_id, team_id)
+        _authorize_integration_for_source(
+            integration, team_id, source_id=source_id, forbid_bound=forbid_bound, owner_user_id=owner_user_id
+        )
+        integration.get_access_token()
+        auth["access_token"] = integration.sensitive_config.get("access_token")
     auth["manages_own_token"] = False
     # Strip any minting material so the engine structurally cannot re-mint mid-sync (belt-and-suspenders
     # to manages_own_token=False): the row is the only place a single-use refresh token may be rotated +

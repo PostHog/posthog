@@ -36,6 +36,32 @@ custom_oauth2_refresh_counter = Counter(
 _TOKEN_EXPIRY_BUFFER = timedelta(seconds=60)
 
 
+def custom_oauth2_token_expired(
+    token_expiry: Optional[str], refreshed_at: Optional[int], *, time_threshold: Optional[timedelta] = None
+) -> bool:
+    """Whether a token is due for a refresh. With `time_threshold`, also when the token ends within that time.
+
+    The connector gateway reads the same rule from a snapshot of the row, so both decide alike.
+    """
+    if not token_expiry:
+        return True
+    expiry = datetime.fromisoformat(token_expiry)
+    now = datetime.now(UTC)
+    if time_threshold is not None and now + time_threshold >= expiry:
+        return True
+    # Refresh proactively at the halfway point of the token's lifetime, mirroring
+    # OauthIntegration.access_token_expired (`expires_in / 2`). The engine no longer refreshes
+    # mid-sync (integration-backed sources seed a static bearer with manages_own_token=False), so this
+    # up-front refresh is the only one — refreshing at the midpoint gives each sync ample runway
+    # instead of handing over a token that's seconds from expiry. lifetime is derived from the data
+    # we already store: the absolute expiry and the mint timestamp (`refreshed_at`, unix seconds).
+    # With no mint timestamp the lifetime is unknown, so fall back to a flat buffer before expiry.
+    if refreshed_at is None:
+        return now >= expiry - _TOKEN_EXPIRY_BUFFER
+    lifetime = expiry - datetime.fromtimestamp(refreshed_at, UTC)
+    return now >= expiry - max(lifetime / 2, timedelta(0))
+
+
 class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFields, UUIDTModel):
     """Encrypted token store for a Custom REST source's customer-owned OAuth2 client.
 
@@ -122,23 +148,10 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
         """Last-minted access token, mirroring `Integration.access_token`."""
         return self.sensitive_config.get("access_token")
 
-    def _access_token_expired(self) -> bool:
-        expiry = self.sensitive_config.get("token_expiry")
-        if not expiry:
-            return True
-        token_expiry = datetime.fromisoformat(expiry)
-        # Refresh proactively at the halfway point of the token's lifetime, mirroring
-        # OauthIntegration.access_token_expired (`expires_in / 2`). The engine no longer refreshes
-        # mid-sync (integration-backed sources seed a static bearer with manages_own_token=False), so this
-        # up-front refresh is the only one — refreshing at the midpoint gives each sync ample runway
-        # instead of handing over a token that's seconds from expiry. lifetime is derived from the data
-        # we already store: the absolute expiry and the mint timestamp (`refreshed_at`, unix seconds).
-        # With no mint timestamp the lifetime is unknown, so fall back to a flat buffer before expiry.
-        refreshed_at = self.config.get("refreshed_at")
-        if refreshed_at is None:
-            return datetime.now(UTC) >= token_expiry - _TOKEN_EXPIRY_BUFFER
-        lifetime = token_expiry - datetime.fromtimestamp(refreshed_at, UTC)
-        return datetime.now(UTC) >= token_expiry - max(lifetime / 2, timedelta(0))
+    def access_token_expired(self, time_threshold: Optional[timedelta] = None) -> bool:
+        return custom_oauth2_token_expired(
+            self.sensitive_config.get("token_expiry"), self.config.get("refreshed_at"), time_threshold=time_threshold
+        )
 
     def get_access_token(self) -> str:
         """Reuse the stored token while it's valid; refresh + persist only when expired.
@@ -148,11 +161,11 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
         tokens too.
         """
         token = self.access_token
-        if token and not self._access_token_expired():
+        if token and not self.access_token_expired():
             return token
         return self.refresh_and_persist()
 
-    def refresh_and_persist(self) -> str:
+    def refresh_and_persist(self, *, stale_access_token: Optional[str] = None) -> str:
         """Mint a fresh access token and persist it (plus any rotated refresh token) under a row lock.
 
         The config-driven twin of `OauthIntegration.refresh_access_token()`: it reads the credentials off
@@ -161,6 +174,9 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
         returned one) under `select_for_update()` so concurrent syncs can't lose an update. Returns the
         fresh access token. On a token-endpoint failure the row is marked with `ERROR_TOKEN_REFRESH_FAILED`
         and the original error is re-raised.
+
+        With `stale_access_token`, the mint runs only while the locked row still stores that token. A row
+        that another caller refreshed in the meantime returns that caller's token without a second mint.
         """
         from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.auth import (  # noqa: PLC0415 — see build_auth
             OAuth2AuthRequestError,
@@ -175,6 +191,11 @@ class CustomOAuth2Integration(TeamScopedRootMixin, CreatedMetaFields, UpdatedMet
                 # rotating provider on a stale single-use token.
                 with transaction.atomic():
                     row = CustomOAuth2Integration.objects.select_for_update().get(pk=self.pk)
+                    if stale_access_token is not None and row.access_token and row.access_token != stale_access_token:
+                        self.sensitive_config = row.sensitive_config
+                        self.config = row.config
+                        self.errors = row.errors
+                        return row.access_token
                     auth = row.build_auth()
                     try:
                         auth._obtain_token()

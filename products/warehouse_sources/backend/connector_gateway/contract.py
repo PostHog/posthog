@@ -64,7 +64,8 @@ class TokenRefreshRequired(Exception):
     row lock and sends the call again one time.
     """
 
-    def __init__(self, integration_id: int) -> None:
+    # An int names an `Integration` row. A str names a Custom source OAuth2 row, whose id is a UUID.
+    def __init__(self, integration_id: int | str) -> None:
         super().__init__(f"Integration {integration_id} needs an access token refresh")
         self.integration_id = integration_id
 
@@ -187,11 +188,41 @@ class IntegrationSnapshot:
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class CustomOAuth2RefreshError:
+    """A token refresh that failed in Django. The connector raises it as the refresh error it would get in Django."""
+
+    # The provider's `error_description` can repeat values from the token request.
+    message: str = field(repr=False)
+    error_code: str | None
+    is_permanent: bool
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class CustomOAuth2Snapshot:
+    """The values of one Custom source OAuth2 row that a connector reads, resolved by Django before the call.
+
+    The client secret and the refresh token stay in Django. Only Django mints a token, under the row lock,
+    so a rotated single-use refresh token is always saved before any connector uses the new access token.
+    """
+
+    id: str
+    external_data_source_id: str | None
+    created_by_id: int | None
+    # The non-secret client config and `refreshed_at`, the unix time of the last mint.
+    config: dict[str, Any]
+    access_token: str | None = field(repr=False)
+    # ISO 8601, as the row stores it.
+    token_expiry: str | None
+    refresh_error: CustomOAuth2RefreshError | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ResolvedConfig:
     source_type: str
     job_inputs: dict[str, Any] = field(repr=False)
     integrations: list[IntegrationSnapshot] = field(repr=False)
     api_version: str | None
+    custom_oauth2_integrations: list[CustomOAuth2Snapshot] = field(default_factory=list, repr=False)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -269,6 +300,9 @@ def decode_request(data: bytes) -> ActionRequest:
             job_inputs=_value(config, "job_inputs", dict),
             integrations=[_integration(item) for item in _value(config, "integrations", list)],
             api_version=_optional(config, "api_version", str),
+            custom_oauth2_integrations=[
+                _custom_oauth2(item) for item in _optional(config, "custom_oauth2_integrations", list) or []
+            ],
         ),
         args=_value(payload, "args", dict),
         deadline_seconds=_number(payload, "deadline_seconds"),
@@ -415,6 +449,27 @@ def _integration(item: Any) -> IntegrationSnapshot:
         config=_value(item, "config", dict),
         sensitive_config=_value(item, "sensitive_config", dict),
         errors=_value(item, "errors", str),
+    )
+
+
+def _custom_oauth2(item: Any) -> CustomOAuth2Snapshot:
+    if not isinstance(item, dict):
+        raise MalformedPayload("each custom OAuth2 integration must be a JSON object")
+    refresh_error = _optional(item, "refresh_error", dict)
+    return CustomOAuth2Snapshot(
+        id=_value(item, "id", str),
+        external_data_source_id=_optional(item, "external_data_source_id", str),
+        created_by_id=None if item.get("created_by_id") is None else _int(item, "created_by_id"),
+        config=_value(item, "config", dict),
+        access_token=_optional(item, "access_token", str),
+        token_expiry=_optional(item, "token_expiry", str),
+        refresh_error=None
+        if refresh_error is None
+        else CustomOAuth2RefreshError(
+            message=_value(refresh_error, "message", str),
+            error_code=_optional(refresh_error, "error_code", str),
+            is_permanent=_value(refresh_error, "is_permanent", bool),
+        ),
     )
 
 
