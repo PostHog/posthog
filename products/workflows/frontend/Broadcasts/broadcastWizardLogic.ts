@@ -2837,9 +2837,9 @@ export const broadcastWizardLogic = kea<broadcastWizardLogicType>([
             try {
                 // A fresh broadcast with this one's audience and email, so sending again goes through
                 // the wizard's review and launch like any other send. Broadcast email is marketing, so a copy
-                // drops a transactional category and the wizard asks for a marketing one.
+                // keeps only a category stored as marketing; the server refuses any other.
                 const emailSettings =
-                    values.channel === 'push' || values.emailSettings?.messageCategoryType !== 'transactional'
+                    values.channel === 'push' || values.emailSettings?.messageCategoryType === 'marketing'
                         ? values.emailSettings
                         : { ...values.emailSettings, messageCategoryId: null, messageCategoryType: null }
                 const copy = await hogFlowsCreate(

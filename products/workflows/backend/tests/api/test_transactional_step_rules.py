@@ -171,6 +171,29 @@ class TestTransactionalStepRules(APIBaseTest):
         if expected_status == 200:
             assert response.json()["actions"][1]["config"]["message_category_type"] == "transactional"
 
+    def test_a_stored_step_keeps_its_category_after_the_category_turns_marketing(self) -> None:
+        email = self._email(category_type="marketing", message_category_type="transactional")
+        flow = self._stored(ON_PAGEVIEW, email)
+
+        kept = self.client.patch(self._url(flow), {"actions": [ON_PAGEVIEW, email]}, format="json")
+        added = self.client.patch(
+            self._url(flow),
+            {"actions": [ON_PAGEVIEW, email, {**email, "id": "email_2", "name": "email_2"}]},
+            format="json",
+        )
+
+        assert kept.status_code == 200, kept.json()
+        assert added.status_code == 400, added.json()
+
+    def test_create_with_a_malformed_origin_returns_400(self) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows",
+            {"name": "Receipts", "actions": [ON_PAGEVIEW, self._email()], "origin_product": ["broadcasts"]},
+            format="json",
+        )
+
+        assert response.status_code == 400, response.json()
+
     def test_update_refuses_a_stored_transactional_step_in_a_broadcast(self) -> None:
         flow = self._stored(BATCH, self._email(), origin_product="broadcasts")
 

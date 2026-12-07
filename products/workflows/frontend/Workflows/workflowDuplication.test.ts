@@ -31,6 +31,12 @@ describe('prepareWorkflowDuplicate', () => {
                     type: 'function_push',
                     config: { message_category_id: 'c3', message_category_type: 'transactional' },
                 },
+                { id: 'transactional_push_copy', type: 'exit', config: {} },
+                {
+                    id: 'generic',
+                    type: 'function',
+                    config: { template_id: 'template-email', message_category_type: 'transactional' },
+                },
             ],
             edges: [{ from: 'receipt', to: 'transactional_push', type: 'continue' }],
         } as unknown as HogFlow
@@ -46,12 +52,14 @@ describe('prepareWorkflowDuplicate', () => {
                     config: { message_category_id: 'c2', message_category_type: 'marketing' },
                 },
                 {
-                    id: 'transactional_push_copy',
+                    id: 'transactional_push_copy_2',
                     type: 'function_push',
                     config: { message_category_id: 'c3', message_category_type: 'transactional' },
                 },
+                { id: 'transactional_push_copy', type: 'exit', config: {} },
+                { id: 'generic', type: 'function', config: { template_id: 'template-email' } },
             ],
-            edges: [{ from: 'receipt', to: 'transactional_push_copy', type: 'continue' }],
+            edges: [{ from: 'receipt', to: 'transactional_push_copy_2', type: 'continue' }],
         })
     })
 })

@@ -8,18 +8,33 @@ const RESERVED_STEP_IDS = new Set(['transactional_email', 'transactional_push'])
 // A copy is a new workflow, and only the transactional email API makes new transactional email.
 function withoutTransactionalCategory(action: HogFlowAction): HogFlowAction {
     const config = action.config as Record<string, unknown> | undefined
-    if (!isEmailStep(action) || config?.message_category_type !== 'transactional') {
+    const sendsEmail = isEmailStep(action) || (action.type === 'function' && config?.template_id === 'template-email')
+    if (!sendsEmail || config?.message_category_type !== 'transactional') {
         return action
     }
     const { message_category_id: _id, message_category_type: _type, ...rest } = config
     return { ...action, config: rest } as HogFlowAction
 }
 
-function copiedStepId(id: string): string {
-    return RESERVED_STEP_IDS.has(id) ? `${id}_copy` : id
+function copiedStepIds(actions: HogFlowAction[]): Map<string, string> {
+    const taken = new Set(actions.map((action) => action.id))
+    const renamed = new Map<string, string>()
+    for (const id of taken) {
+        if (RESERVED_STEP_IDS.has(id)) {
+            let copy = `${id}_copy`
+            for (let n = 2; taken.has(copy); n++) {
+                copy = `${id}_copy_${n}`
+            }
+            taken.add(copy)
+            renamed.set(id, copy)
+        }
+    }
+    return renamed
 }
 
 export function prepareWorkflowDuplicate(workflow: HogFlow): Partial<HogFlow> {
+    const renamed = copiedStepIds(workflow.actions)
+    const copiedStepId = (id: string): string => renamed.get(id) ?? id
     const duplicate: Partial<HogFlow> & { origin_product?: unknown } = {
         ...workflow,
         name: `${workflow.name} (copy)`,

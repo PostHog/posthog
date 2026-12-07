@@ -2583,9 +2583,14 @@ class HogFlowActionSerializer(serializers.Serializer):
                     known[str(category_id)] = None
             stored_type = known[str(category_id)]
         claimed = config.get("message_category_type")
-        if claimed == "transactional" and stored_type != "marketing" and self._may_claim_transactional(flow, step):
-            # Support replies and older workflows set the type with or without a category. The workflow-level rule
-            # refuses an older step once the workflow becomes a broadcast or gets a batch or schedule trigger.
+        if (
+            claimed == "transactional"
+            and self._may_claim_transactional(flow, step)
+            and (stored_type != "marketing" or self._stored_claim_unchanged(flow, step))
+        ):
+            # Support replies and older workflows set the type with or without a category, and a category can turn
+            # marketing after the step was saved. The workflow-level rule refuses an older step once the workflow
+            # becomes a broadcast or gets a batch or schedule trigger.
             return
         category_type = stored_type or "marketing"
         if claimed in (None, category_type):
@@ -2603,13 +2608,26 @@ class HogFlowActionSerializer(serializers.Serializer):
             error = "Must be 'marketing' or 'transactional'."
         raise serializers.ValidationError({"config": {"message_category_type": error}})
 
+    def _stored_claim_unchanged(self, flow: HogFlow | None, step: dict[str, Any]) -> bool:
+        config = step.get("config") or {}
+        return any(
+            isinstance(stored, dict)
+            and stored.get("id") == step.get("id")
+            and isinstance(stored.get("config"), dict)
+            and stored["config"].get("message_category_type") == "transactional"
+            and stored["config"].get("message_category_id") == config.get("message_category_id")
+            for steps in _stored_step_lists(self.context, flow)
+            for stored in steps or []
+        )
+
     def _may_claim_transactional(self, flow: HogFlow | None, step: dict[str, Any]) -> bool:
         submitted = getattr(self.root, "initial_data", None)
         actions = submitted.get("actions") if isinstance(submitted, dict) else submitted
         if flow is not None:
-            origin_product = flow.origin_product
+            origin = flow.origin_product
         else:
-            origin_product = submitted.get("origin_product") if isinstance(submitted, dict) else None
+            origin = submitted.get("origin_product") if isinstance(submitted, dict) else None
+        origin_product = origin if isinstance(origin, str) else None
         if "_grandfathered_step_ids" not in self.context:
             self.context["_grandfathered_step_ids"] = grandfathered_step_ids(
                 origin_product, _stored_step_lists(self.context, flow)
