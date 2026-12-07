@@ -16,6 +16,9 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
             ("custom_attribute", "{{contact.COMPANY|upper}}", "{{ person.properties.COMPANY | upcase }}"),
             ("param", '<a href="{{ params.URL }}">x</a>', '<a href="{{ variables.URL }}">x</a>'),
             ("nested_param", "{{ params.order.id }}", "{{ variables.order.id }}"),
+            ("safe_param", "{{ params.BODY | safe }}", "{{ variables.BODY | raw }}"),
+            # A person can set their own properties, so a value marked safe in Brevo is still escaped.
+            ("safe_contact_attribute", "{{ contact.BIO | safe }}", "{{ person.properties.BIO }}"),
             ("unsubscribe", '<a href="{{ unsubscribe }}">u</a>', '<a href="{{ unsubscribe_url }}">u</a>'),
             (
                 "condition",

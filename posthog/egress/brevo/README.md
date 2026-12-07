@@ -41,6 +41,7 @@ The endpoint label templates numeric ids out of the path, such as a list id.
 ## Auth
 
 An `api-key` header holding the customer's API key. The key never reaches a label.
+`brevo_request` takes a path and adds the header itself, so the key only goes to Brevo's API host, and it never follows a redirect.
 
 ## Sources
 

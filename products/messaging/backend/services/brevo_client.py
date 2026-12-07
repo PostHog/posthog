@@ -6,11 +6,12 @@ response says none of the limit is left. Brevo limits each group of endpoints se
 hour, so a long wait is normal. See https://developers.brevo.com/docs/api-limits.
 """
 
+import re
+import json
+import math
 import time
 from collections.abc import Iterator
 from typing import Any
-
-from django.conf import settings
 
 import requests
 
@@ -26,9 +27,14 @@ MAX_RATE_LIMIT_WAIT_SECONDS = 60 * 60
 MAX_TRANSIENT_RETRIES = 3
 TRANSIENT_RETRY_BASE_SECONDS = 2
 DEFAULT_TIMEOUT_SECONDS = 60
+# A page holds at most a few thousand records, so a response this large is not one PostHog can import.
+MAX_RESPONSE_BYTES = 100 * 1024 * 1024
+RESPONSE_CHUNK_BYTES = 1024 * 1024
 EGRESS_SOURCE = "messaging_provider_import"
 USER_AGENT = "posthog-messaging-import/1.0"
 CONSENT_GROUPS_OFF_CODE = "CONSENT_GROUP_NOT_ENABLED"
+# Brevo's error codes are short names such as `document_not_found`. Anything else stays out of the message.
+_ERROR_CODE = re.compile(r"[A-Za-z_]{1,64}")
 
 
 class BrevoAPIError(Exception):
@@ -52,6 +58,10 @@ class BrevoFeatureOff(BrevoAPIError):
 
 class BrevoRateLimited(BrevoAPIError):
     """Brevo kept answering 429 after the client waited."""
+
+
+class BrevoResponseTooLarge(BrevoAPIError):
+    """A response past MAX_RESPONSE_BYTES. Reading it again finds the same size."""
 
 
 @frozen
@@ -89,6 +99,7 @@ class BrevoClient:
         """Yields each page of an offset-paged list, oldest first where the endpoint sorts, so a record added during
         the read lands at the end."""
         sort: dict[str, str | int] = {"sort": "asc"} if sortable else {}
+        first = True
         while True:
             body = self.get(path, {**sort, **(params or {}), "limit": limit, "offset": offset})
             items = body.get(items_key, [])
@@ -98,6 +109,9 @@ class BrevoClient:
             if not isinstance(items, list):
                 raise BrevoAPIError(f"Brevo sent an unexpected response for {path}.")
             total = body.get(total_key)
+            if first and not items and isinstance(total, int) and total > offset:
+                raise BrevoAPIError(f"Brevo sent no records for {path} while counting {total}.")
+            first = False
             next_offset = offset + len(items)
             # An empty page ends the list even when the total says otherwise, so a wrong total can't loop forever.
             done = not items or (next_offset >= total if isinstance(total, int) else len(items) < limit)
@@ -115,19 +129,25 @@ class BrevoClient:
             try:
                 response = brevo_request(
                     "GET",
-                    f"{settings.MESSAGING_BREVO_API_URL}{path}",
+                    path,
+                    api_key=self._api_key,
                     source=EGRESS_SOURCE,
                     params=params,
-                    headers={"api-key": self._api_key, "User-Agent": USER_AGENT},
+                    headers={"User-Agent": USER_AGENT},
                     timeout=self._timeout,
+                    stream=True,
                 )
             except requests.RequestException as e:
-                if retries_left:
+                # An error that carries a response, such as a refused redirect, gets the same answer every time.
+                if retries_left and e.response is None:
                     time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (MAX_TRANSIENT_RETRIES - retries_left + 1))
                     retries_left -= 1
                     continue
                 # The exception text can hold the request's details, so only its type leaves this function.
                 raise BrevoAPIError(f"Couldn't reach Brevo ({type(e).__name__}).") from None
+            if response.status_code == 429 or (response.status_code >= 500 and retries_left):
+                # A response that is retried is never read, so its connection goes back now.
+                response.close()
             if response.status_code == 429:
                 if waits >= self._max_rate_limit_waits:
                     raise BrevoRateLimited("Brevo asked PostHog to slow down.", status_code=429)
@@ -141,7 +161,8 @@ class BrevoClient:
             if self._max_rate_limit_waits and _header_number(response, "x-sib-ratelimit-remaining") == 0:
                 # The next request in this window would get a 429, so it waits for the reset instead.
                 self._next_request_at = max(self._next_request_at, time.monotonic() + _reset_seconds(response, 0))
-            return _parse(response)
+            with response:
+                return _parse(response, path)
 
     def _pace(self) -> None:
         now = time.monotonic()
@@ -152,9 +173,10 @@ class BrevoClient:
 
 def _header_number(response: requests.Response, name: str) -> float | None:
     try:
-        return float(response.headers[name])
+        number = float(response.headers[name])
     except (KeyError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def _reset_seconds(response: requests.Response, waits: int) -> float:
@@ -167,20 +189,34 @@ def _reset_seconds(response: requests.Response, waits: int) -> float:
     return min(max(seconds, 1.0), MAX_RATE_LIMIT_WAIT_SECONDS)
 
 
-def _parse(response: requests.Response) -> dict[str, Any]:
+def _read(response: requests.Response, path: str) -> bytes:
+    body = bytearray()
     try:
-        body = response.json()
+        for chunk in response.iter_content(RESPONSE_CHUNK_BYTES):
+            body += chunk
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise BrevoResponseTooLarge(f"Brevo's response for {path} is larger than one import takes.")
+    except requests.RequestException as e:
+        raise BrevoAPIError(f"Couldn't read Brevo's response ({type(e).__name__}).") from None
+    return bytes(body)
+
+
+def _parse(response: requests.Response, path: str) -> dict[str, Any]:
+    try:
+        body = json.loads(_read(response, path))
     except ValueError:
         body = None
     status = response.status_code
-    if response.ok:
+    # A redirect isn't followed, and its body isn't the data.
+    if 200 <= status < 300:
         # Brevo answers 204 with no body for some empty results.
         if body is None and status == 204:
             return {}
         if not isinstance(body, dict):
             raise BrevoAPIError("Brevo sent a response PostHog couldn't read.", status_code=status)
         return body
-    code = str(body.get("code")) if isinstance(body, dict) and body.get("code") is not None else None
+    raw_code = body.get("code") if isinstance(body, dict) else None
+    code = raw_code if isinstance(raw_code, str) and _ERROR_CODE.fullmatch(raw_code) else None
     if status == 401:
         raise BrevoKeyRejected("Brevo rejected the API key.", status_code=status, code=code)
     if status == 403 and code == CONSENT_GROUPS_OFF_CODE:

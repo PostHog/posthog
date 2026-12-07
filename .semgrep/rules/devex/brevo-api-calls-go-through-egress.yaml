@@ -1,23 +1,30 @@
 rules:
     - id: brevo-api-calls-go-through-egress
       message: |
-          Outbound Brevo API calls must go through the recorded egress client.
+          Outbound Brevo API calls must go through the recorded egress transport,
+          `posthog.egress.brevo.brevo_request`, so every call is recorded and the customer's key only
+          goes to Brevo's API. See `posthog/egress/brevo/README.md`.
 
-          Use `posthog.egress.brevo.transport.brevo_request` for direct HTTP. See `posthog/egress/brevo/README.md`.
-          Data warehouse sources keep their own client and are outside this rule.
-
-          This rule only catches literal and f-string URLs on the `requests` module. The other shapes are caught by
+          The Brevo data warehouse source keeps its own client and is outside this rule.
+          This rule only catches a URL written into a `requests` call. The other shapes are caught by
           `brevo-api-calls-go-through-egress-wide`. Suppress a legitimate exception with
           `# nosemgrep: brevo-api-calls-go-through-egress -- <reason>`.
       languages: [python]
       severity: ERROR
       patterns:
           - pattern-either:
-                - pattern: requests.$METHOD($URL, ...)
-                - pattern: requests.request($METHOD, $URL, ...)
+                - patterns:
+                      - pattern-either:
+                            - pattern: requests.$METHOD($URL, ...)
+                            - pattern: requests.$METHOD(..., url=$URL, ...)
+                      - metavariable-regex:
+                            metavariable: $METHOD
+                            regex: ^(get|post|put|patch|delete|head|options)$
+                - pattern: requests.request($M, $URL, ...)
+                - pattern: requests.request(..., url=$URL, ...)
           - metavariable-regex:
                 metavariable: $URL
-                regex: .*(api\.brevo\.com|MESSAGING_BREVO_API_URL).*
+                regex: .*api\.brevo\.com.*
       paths:
           include:
               - common/**/*.py
@@ -32,61 +39,83 @@ rules:
 
     - id: brevo-api-calls-go-through-egress-wide
       message: |
-          Outbound Brevo API calls must go through the recorded egress client. This rule catches the shapes that
-          `brevo-api-calls-go-through-egress` misses: an `api.brevo.com` URL called through `requests.Session`,
-          `httpx`, `aiohttp` or `urllib.request`.
+          Outbound Brevo API calls must go through the recorded egress transport. This rule catches the
+          shapes that `brevo-api-calls-go-through-egress` misses: a URL bound to a variable or constant
+          first, a URL built from such a value, and a call through a `requests.Session`, `httpx`,
+          `aiohttp`, `urllib.request` or any other client.
 
-          Use `posthog.egress.brevo.transport.brevo_request` for direct HTTP. See `posthog/egress/brevo/README.md`.
-          Suppress a legitimate exception with `# nosemgrep: brevo-api-calls-go-through-egress-wide -- <reason>`.
+          Use `posthog.egress.brevo.brevo_request`. See `posthog/egress/brevo/README.md`.
+          Suppress a legitimate exception with
+          `# nosemgrep: brevo-api-calls-go-through-egress-wide -- <reason>`.
       languages: [python]
       severity: ERROR
       patterns:
           - pattern-either:
+                # Any receiver, so a session or client passed in as an argument is caught too. The URL
+                # checks below keep this to calls that name Brevo's API.
                 - patterns:
                       - pattern-either:
-                            - pattern: requests.Session().$METHOD($URL, ...)
-                            - pattern: httpx.$METHOD($URL, ...)
-                            - pattern: httpx.Client(...).$METHOD($URL, ...)
-                            - pattern: httpx.AsyncClient(...).$METHOD($URL, ...)
-                            - pattern: aiohttp.ClientSession(...).$METHOD($URL, ...)
-                            - patterns:
-                                  - pattern: $S.$METHOD($URL, ...)
-                                  - pattern-either:
-                                        - pattern-inside: |
-                                              $S = requests.Session()
-                                              ...
-                                        - pattern-inside: |
-                                              $S = httpx.Client(...)
-                                              ...
-                                        - pattern-inside: |
-                                              with requests.Session() as $S:
-                                                  ...
-                                        - pattern-inside: |
-                                              with httpx.Client(...) as $S:
-                                                  ...
-                                        - pattern-inside: |
-                                              async with httpx.AsyncClient(...) as $S:
-                                                  ...
-                                        - pattern-inside: |
-                                              async with aiohttp.ClientSession(...) as $S:
-                                                  ...
+                            - pattern: $X.$METHOD($URL, ...)
+                            - pattern: $X.$METHOD(..., url=$URL, ...)
+                      # Only the HTTP verbs send a request. `httpx.URL(...)` and `Session().mount(...)`
+                      # take a URL and send nothing.
                       - metavariable-regex:
                             metavariable: $METHOD
-                            regex: ^(get|post|put|patch|delete|head|options|request)$
-                - pattern: httpx.request($M, $URL, ...)
-                - pattern: aiohttp.request($M, $URL, ...)
+                            regex: ^(get|post|put|patch|delete|head|options)$
+                - pattern: $X.request($M, $URL, ...)
+                - pattern: $X.request(..., url=$URL, ...)
                 - pattern: urllib.request.urlopen($URL, ...)
-          - metavariable-pattern:
-                metavariable: $URL
-                pattern-either:
-                    - pattern: |
-                          "=~/.*api\.brevo\.com.*/"
-                    - pattern: |
-                          "=~/.*api\.brevo\.com.*/" + ...
-                    - pattern: |
-                          f"=~/.*api\.brevo\.com.*/"
-                    - pattern: |
-                          f"...{settings.MESSAGING_BREVO_API_URL}..."
+                - pattern: urlopen($URL, ...)
+          # Skip what `brevo-api-calls-go-through-egress` already reports: a `requests` call whose argument text names the API.
+          - pattern-not:
+                patterns:
+                    - pattern-either:
+                          - pattern: requests.$METHOD($URL, ...)
+                          - pattern: requests.$METHOD(..., url=$URL, ...)
+                    - metavariable-regex:
+                          metavariable: $METHOD
+                          regex: ^(get|post|put|patch|delete|head|options)$
+                    - metavariable-regex:
+                          metavariable: $URL
+                          regex: .*api\.brevo\.com.*
+          - pattern-not:
+                patterns:
+                    - pattern-either:
+                          - pattern: requests.request($M, $URL, ...)
+                          - pattern: requests.request(..., url=$URL, ...)
+                    - metavariable-regex:
+                          metavariable: $URL
+                          regex: .*api\.brevo\.com.*
+          - pattern-either:
+                # A URL bound to a constant is matched through constant propagation, so the string
+                # pattern sees the value. The call is matched again here to bind `$URL` in this branch.
+                - patterns:
+                      - pattern-either:
+                            - pattern: $CALL($URL, ...)
+                            - pattern: $CALL($FIRST, $URL, ...)
+                            - pattern: $CALL(..., url=$URL, ...)
+                      - metavariable-pattern:
+                            metavariable: $URL
+                            pattern-either:
+                                - pattern: |
+                                      "=~/.*api\.brevo\.com.*/"
+                                - pattern: |
+                                      "=~/.*api\.brevo\.com.*/" + ...
+                                - pattern: |
+                                      f"=~/.*api\.brevo\.com.*/"
+                # A URL that joins the host with a value known only at run time isn't a constant, so the
+                # variable holding the host is matched where it's assigned.
+                - patterns:
+                      - pattern-either:
+                            - pattern: $CALL($URL, ...)
+                            - pattern: $CALL($FIRST, $URL, ...)
+                            - pattern: $CALL(..., url=$URL, ...)
+                      - pattern-inside: |
+                            $BASE = <... "=~/.*api\.brevo\.com.*/" ...>
+                            ...
+                      - metavariable-pattern:
+                            metavariable: $URL
+                            pattern: <... $BASE ...>
       paths:
           include:
               - common/**/*.py

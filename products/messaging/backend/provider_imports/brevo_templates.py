@@ -160,7 +160,8 @@ class _Converter:
         value = self._value(head)
         if value is None:
             return None
-        converted_filters = _filters(filters)
+        # Anyone with the project token can set their own person properties, so their HTML never goes into an email.
+        converted_filters = _filters(filters, allows_raw=value.contact_attribute is None)
         if converted_filters is None:
             return None
         self._record(value)
@@ -275,7 +276,7 @@ def _split_filters(body: str) -> list[str]:
     return parts
 
 
-def _filters(filters: list[str]) -> str | None:
+def _filters(filters: list[str], *, allows_raw: bool) -> str | None:
     out = ""
     for source in filters:
         match = _FILTER.fullmatch(source)
@@ -292,7 +293,8 @@ def _filters(filters: list[str]) -> str | None:
             out += " | upcase" if name == "upper" else " | downcase"
         elif name == "safe" and argument is None:
             # Brevo escapes a value for HTML unless it's marked safe.
-            out += " | raw"
+            if allows_raw:
+                out += " | raw"
         else:
             return None
     return out

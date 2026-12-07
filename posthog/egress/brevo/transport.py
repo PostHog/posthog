@@ -21,25 +21,36 @@ class BrevoClient(RecordedEgressClient):
 
 _brevo_client = BrevoClient()
 
+_API_URL = "https://api.brevo.com/v3"
+
 
 def brevo_request(
     method: str,
-    url: str,
+    path: str,
     *,
+    api_key: str,
     source: str,
+    timeout: float | tuple[float, float],
     headers: dict[str, str] | None = None,
     params: dict[str, str | int] | None = None,
     priority: Priority = Priority.BATCH,
-    timeout: float | tuple[float, float] | None = None,
+    stream: bool = False,
 ) -> requests.Response:
-    # A redirect would send the customer's key to whatever host it names.
+    """Send one recorded request to Brevo's API base plus `path`, for example `/contacts`.
+
+    The key only goes to Brevo's API host, and the request never follows a redirect, because the key header would go to
+    the redirect target. Response handling, including a 429, stays with the caller.
+    """
+    if not path.startswith("/"):
+        raise ValueError(f"Brevo API path must start with /, got {path!r}")
     return _brevo_client.request(
         method,
-        url,
+        f"{_API_URL}{path}",
         source=source,
-        headers=headers,
+        headers={**(headers or {}), "api-key": api_key},
         priority=priority,
         timeout=timeout,
         params=params,
         allow_redirects=False,
+        stream=stream,
     )
