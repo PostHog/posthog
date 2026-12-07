@@ -94,7 +94,8 @@ ON CONFLICT (message_id) DO UPDATE
        expires_at = GREATEST(d.expires_at, EXCLUDED.expires_at)
  WHERE ${OWNER_GONE}
     OR (d.attempts < $8
-        AND (d.state = 'not_sent' OR (d.state = 'attempt_started' AND d.attempt_token = ANY($7::uuid[]))))
+        AND ((d.state = 'not_sent' AND d.settled_at < EXCLUDED.attempt_started_at)
+             OR (d.state = 'attempt_started' AND d.attempt_token = ANY($7::uuid[]))))
 RETURNING message_id`
 
 const READ_SQL = `

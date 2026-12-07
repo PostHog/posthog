@@ -116,24 +116,46 @@ describe('MessageDelivery', () => {
     const ageRow = (messageId: string, set: string): Promise<unknown> =>
         db.query(`UPDATE cyclotron_email_deliveries SET ${set} WHERE message_id = $1`, [messageId])
 
-    const faultyPool = (
-        connectionTimeoutMillis = 1_000
-    ): { pool: Pool; faults: { dropNextReply: boolean; holdNext?: Promise<void> } } => {
+    type Faults = {
+        dropNextReply: boolean
+        holdNext?: Promise<void>
+        lateClaim?: Promise<void>
+        landed?: Promise<void>
+    }
+
+    const faultyPool = (connectionTimeoutMillis = 1_000): { pool: Pool; faults: Faults } => {
         const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis })
         const connect = pool.connect.bind(pool) as () => Promise<PoolClient>
-        const faults: { dropNextReply: boolean; holdNext?: Promise<void> } = { dropNextReply: false }
+        const faults: Faults = { dropNextReply: false }
         const wrapped = new WeakSet<PoolClient>()
+        const pending = new WeakMap<PoolClient, Promise<void>>()
         Object.assign(pool, {
             connect: async (): Promise<PoolClient> => {
                 const held = faults.holdNext
                 faults.holdNext = undefined
                 await held
                 const client = await connect()
+                const release = client.release.bind(client)
+                client.release = (error?: Error | boolean): void => {
+                    const late = pending.get(client)
+                    pending.delete(client)
+                    void (late ? late.finally(() => release(true)) : release(error))
+                }
                 if (!wrapped.has(client)) {
                     wrapped.add(client)
                     const query = client.query.bind(client) as (config: QueryConfig) => Promise<unknown>
                     Object.assign(client, {
                         query: async (config: QueryConfig): Promise<unknown> => {
+                            const gate = config.text.includes('INSERT INTO') ? faults.lateClaim : undefined
+                            if (gate) {
+                                faults.lateClaim = undefined
+                                faults.landed = gate.then(async () => {
+                                    await query(config)
+                                    await query({ text: 'COMMIT' })
+                                })
+                                pending.set(client, faults.landed)
+                                throw new Error('Query read timeout')
+                            }
                             const result = await query(config)
                             if (config.text === 'COMMIT' && faults.dropNextReply) {
                                 faults.dropNextReply = false
@@ -302,21 +324,30 @@ describe('MessageDelivery', () => {
             return { messageId, job, answer: (outcome) => answer(outcome), owner }
         }
 
-        it('waits until the attempt can be observed', async () => {
+        it.each([
+            ['its own margin', {}],
+            ['a shorter margin', { observerMarginMs: 2_000, statementTimeoutMs: 1_500 }],
+        ])("waits for the owner's observation cutoff when the observer runs with %s", async (_, observer) => {
             const { messageId, job, answer, owner } = await startedElsewhere()
             const ses = provider(ACCEPTED)
 
-            const result = await delivery().deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
+            const result = await delivery(observer).deliverOnce(
+                attemptOf(messageId, await resetByJanitor(job)),
+                ses.call
+            )
             answer(ACCEPTED)
             await owner
 
-            const { observable_at } = (
-                await db.query<{ observable_at: string }>(
-                    'SELECT deadline_at AS observable_at FROM cyclotron_email_deliveries WHERE message_id = $1',
+            const { cutoff, window_ms } = (
+                await db.query<{ cutoff: Date; window_ms: number }>(
+                    `SELECT deadline_at AS cutoff,
+                            EXTRACT(EPOCH FROM deadline_at - attempt_started_at)::float8 * 1000 AS window_ms
+                       FROM cyclotron_email_deliveries WHERE message_id = $1`,
                     [messageId]
                 )
             ).rows[0]
-            expect(result).toEqual({ kind: 'not_attempted', reason: 'in_flight', retryAt: new Date(observable_at) })
+            expect(window_ms).toBe(15_000)
+            expect(result).toEqual({ kind: 'not_attempted', reason: 'in_flight', retryAt: new Date(cutoff) })
             expect(ses.calls).toHaveLength(0)
         })
 
@@ -338,20 +369,6 @@ describe('MessageDelivery', () => {
                 unknown_by: null,
                 provider_message_id: 'ses-message-1',
             })
-        })
-
-        it("keeps to the owner's observation cutoff when the observer runs with a shorter margin", async () => {
-            const { messageId, job, answer, owner } = await startedElsewhere()
-            await ageRow(messageId, `deadline_at = deadline_at - interval '13 seconds'`)
-            const ses = provider(ACCEPTED)
-            const shortMargin = delivery({ observerMarginMs: 2_000, statementTimeoutMs: 1_500 })
-
-            const result = await shortMargin.deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
-            answer(ACCEPTED)
-            await owner
-
-            expect(result).toMatchObject({ kind: 'not_attempted', reason: 'in_flight' })
-            expect(ses.calls).toHaveLength(0)
         })
     })
 
@@ -377,6 +394,29 @@ describe('MessageDelivery', () => {
             expect(next).toEqual({ kind: 'attempted', outcome: ACCEPTED })
             expect(ses.calls).toHaveLength(1)
             expect(await rowOf(messageId)).toMatchObject({ state: 'sent', attempts: 2 })
+        })
+
+        it('ignores a claim that reaches Postgres after a newer attempt settled not_sent', async () => {
+            const messageId = uuidv4()
+            const job = await runningJob()
+            const ses = provider(THROTTLED, ACCEPTED)
+            const { pool, faults } = faultyPool()
+            let deliverLate: () => void = () => undefined
+            faults.lateClaim = new Promise<void>((resolve) => (deliverLate = resolve))
+
+            const timedOut = await delivery({ pool }).deliverOnce(attemptOf(messageId, job), ses.call)
+            const lateCarry =
+                timedOut.kind === 'not_attempted' && timedOut.reason === 'claim_failed' ? timedOut.carry : undefined
+            const throttled = await delivery().deliverOnce({ ...attemptOf(messageId, job), carry: lateCarry }, ses.call)
+            deliverLate()
+            await faults.landed
+            await pool.end()
+            const carry = throttled.kind === 'attempted' ? throttled.carry : undefined
+            const next = await delivery().deliverOnce({ ...attemptOf(messageId, job), carry }, ses.call)
+
+            expect(throttled).toMatchObject({ kind: 'attempted', outcome: THROTTLED })
+            expect(next).toEqual({ kind: 'attempted', outcome: ACCEPTED })
+            expect(ses.calls).toEqual([THROTTLED, ACCEPTED])
         })
 
         it('does not send when the database cannot be reached', async () => {
