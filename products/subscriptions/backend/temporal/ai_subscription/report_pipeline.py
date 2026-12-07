@@ -70,6 +70,7 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     SlotBinding,
     StepChart,
     parse_slot_token,
+    slot_markdown_contexts,
 )
 from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
     AI_QUERY_PLAN_VERSION,
@@ -280,6 +281,7 @@ class StepValues:
     columns: tuple[str, ...] = ()
     # Column values by alias when the step returned at most one row; no rows reads as NULLs.
     single_row: Optional[dict[str, Any]] = None
+    rewritten: bool = False
 
 
 @dataclass(frozen=True)
@@ -640,6 +642,7 @@ _LIST_MARKER = re.compile(r"[-+*]|\d+[.)]")
 _URL_START = re.compile(r"https?://|www\.", re.IGNORECASE)
 # Slack autolinks a bare domain such as `123.com`. A top-level domain starts with a letter, so `1.5` stays plain.
 _DOTTED_WORD = re.compile(r"[^\W_]\.[^\W\d_]")
+_IPV4_HOST = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])")
 
 
 def _slot_text(
@@ -699,6 +702,7 @@ def _is_plain_slot_text(text: str, *, beside_dot: bool) -> bool:
         bool(_PLAIN_SLOT_TEXT.fullmatch(text))
         and not _LIST_MARKER.fullmatch(text.split(" ", 1)[0])
         and not _DOTTED_WORD.search(text)
+        and not _IPV4_HOST.search(text)
         # The text beside a slot can complete a domain, such as `evil` + `.com/login`.
         and not (beside_dot or text.startswith(".") or text.endswith("."))
     )
@@ -706,6 +710,7 @@ def _is_plain_slot_text(text: str, *, beside_dot: bool) -> bool:
 
 def _fill_report_template(template: ReportTemplate, step_values: Sequence[StepValues]) -> str:
     layout = template.layout
+    in_code = slot_markdown_contexts(layout).in_code
 
     def slot(match: re.Match[str]) -> str:
         slot_id, decimal_places = parse_slot_token(match)
@@ -719,17 +724,14 @@ def _fill_report_template(template: ReportTemplate, step_values: Sequence[StepVa
         if line_end == -1:
             line_end = len(layout)
         line = layout[line_start:line_end]
-        # A second pair of backticks inside the template's own code span would close it early.
-        in_code_span = (
-            layout.count("`", line_start, match.start()) % 2 == 1 and layout.count("`", match.end(), line_end) % 2 == 1
-        )
         in_table = "|" in TEMPLATE_SLOT_TOKEN.sub("", line)
         beside_dot = layout[match.start() - 1 : match.start()] == "." or layout[match.end() : match.end() + 1] == "."
         return (
             _slot_text(
                 row[binding.column],
                 decimal_places,
-                in_code_span=in_code_span,
+                # A second pair of backticks inside the template's own code span would close it early.
+                in_code_span=match.start() in in_code,
                 in_table=in_table,
                 beside_dot=beside_dot,
             )
@@ -743,8 +745,7 @@ def _fill_report_template(template: ReportTemplate, step_values: Sequence[StepVa
 class TemplateBinding:
     template: Optional[ReportTemplate] = None
     retry: bool = False
-    # Only the query fixer changes a frozen step, so a successful step that lost its slot column or its
-    # single row was rewritten.
+    # The query fixer rewrote a frozen step and the new query lost a slot column or its single row.
     stale: bool = False
 
 
@@ -753,8 +754,10 @@ def _bound_template(spec: EnrichedPromptSpec, execution: PlanExecution, *, fresh
         return TemplateBinding()
     if not freshly_planned:
         # A frozen template stays in use when a query fails, so the layout does not change between deliveries.
+        # An unchanged query that returns several rows only shows the slot as not computed: event data
+        # decides the row count, and must not force a billable re-plan.
         stale = any(
-            execution.diagnostics[binding.step_index].ok
+            execution.step_values[binding.step_index].rewritten
             and (
                 binding.column not in execution.step_values[binding.step_index].columns
                 or execution.step_values[binding.step_index].single_row is None
@@ -1013,6 +1016,7 @@ async def _run_steps(
                 # Write the succeeding query (post any fix-LLM rewrite, still window-agnostic) back onto
                 # the step so `_plan_to_freeze` freezes what actually ran — a no-op unless the fix LLM
                 # rewrote it. A failed step keeps the planner's original, never a broken rewrite.
+                rewritten = current_hogql != step.hogql
                 step.hogql = current_hogql
                 try:
                     chart, chart_dropped_reason = _validate_step_chart(
@@ -1064,6 +1068,7 @@ async def _run_steps(
                             if not results
                             else None
                         ),
+                        rewritten=rewritten,
                     ),
                     source_urls=tuple(
                         dict.fromkeys(

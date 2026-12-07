@@ -1258,6 +1258,20 @@ class TestValidatedReportTemplate:
                 "Use exactly this format:\n\nSignups: [N]\n___\nSee [docs](https://example.com)",
             ),
             (
+                "a_gap_in_a_link_destination",
+                True,
+                "Signups: {{signups}}\n[Open page]({{page}})",
+                False,
+                "Use exactly this format:\n\nSignups: {signups}\n[Open page]({page})",
+            ),
+            (
+                "a_gap_in_a_bare_url",
+                True,
+                "Signups: {{signups}}\nServer: https://{{host}}/login",
+                False,
+                "Use exactly this format:\n\nSignups: {signups}\nServer: https://{host}/login",
+            ),
+            (
                 "a_dropped_line_that_reuses_a_gap_name",
                 True,
                 "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",

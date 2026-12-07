@@ -74,6 +74,7 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     RelevantEvents,
     ReportTemplate,
     parse_slot_token,
+    slot_markdown_contexts,
 )
 
 from ee.hogai.core.ai_event_truncation import ai_event_truncator
@@ -138,9 +139,10 @@ _SILENT_ON_FAILURE_SUFFIXES = ("OrNull", "OrZero")
 _PLACEHOLDER_TOKEN = re.compile(r"\{\{[^{}]*\}\}|[{<][^{}<>A-Za-z_]*[A-Za-z_][^{}<>]*[}>]")
 # The gap forms a user writes in a template line. `[N]` is not followed by `(`, which would make it a link.
 _TEMPLATE_GAP = re.compile(
-    rf"{_PLACEHOLDER_TOKEN.pattern}|\[[^\[\]\n]*[^\W_][^\[\]\n]*\](?!\()|_{{3,}}|\b(?:X{{2,}}|x{{2,}})\b"
+    rf"{_PLACEHOLDER_TOKEN.pattern}|\[(?:[^\w\[\]\n]|_)*[^\W_][^\[\]\n]*\](?!\()|_{{3,}}|\b(?:X{{2,}}|x{{2,}})\b"
 )
 _MARKDOWN_RULE = re.compile(r"_{3,}")
+_BARE_URL = re.compile(r"(?:https?://|www\.)\S*", re.IGNORECASE)
 # Bumping invalidates every frozen plan (they lazily re-plan on next delivery), so prompt/harness
 # improvements reach existing subscriptions instead of only new ones.
 AI_QUERY_PLAN_VERSION = 10
@@ -975,6 +977,11 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
     slot_ids = template.slot_ids()
     # A reused id would show one value in two gaps the user may have meant as different values.
     if not slot_ids or len(slot_ids) > MAX_TEMPLATE_SLOTS or len(set(slot_ids)) != len(slot_ids):
+        return None
+    # Event values fill slots, so a slot in a URL would let anyone who can send events choose where a link goes.
+    if slot_markdown_contexts(template.layout).in_link_destination or any(
+        TEMPLATE_SLOT_TOKEN.search(url) for url in _BARE_URL.findall(template.layout)
+    ):
         return None
     prompt_lines = [line.strip() for line in cleaned_prompt.splitlines()]
     matched = _matched_prompt_lines(template.layout, prompt_lines)

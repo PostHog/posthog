@@ -1,6 +1,8 @@
 import re
+from dataclasses import dataclass
 from typing import Literal, Optional
 
+from markdown_it import MarkdownIt
 from pydantic import BaseModel, Field
 
 from posthog.schema import ChartDisplayType
@@ -90,6 +92,42 @@ TEMPLATE_SLOT_TOKEN = re.compile(r"\{\{(?P<id>[a-z][a-z0-9_]{0,59})(?::(?P<place
 def parse_slot_token(match: re.Match[str]) -> tuple[str, Optional[int]]:
     places = match.group("places")
     return match.group("id"), int(places) if places else None
+
+
+_SLOT_SENTINEL = re.compile(r"qslotq(\d+)q")
+
+
+@dataclass(frozen=True)
+class SlotMarkdownContext:
+    """Start offsets of the slot tokens that Markdown reads as code, or as part of a link destination."""
+
+    in_code: frozenset[int]
+    in_link_destination: frozenset[int]
+
+
+def slot_markdown_contexts(layout: str) -> SlotMarkdownContext:
+    # A code span can run across lines, so only a parse of the whole layout knows where one is.
+    starts = [match.start() for match in TEMPLATE_SLOT_TOKEN.finditer(layout)]
+    counter = iter(range(len(starts)))
+    marked = TEMPLATE_SLOT_TOKEN.sub(lambda _: f"qslotq{next(counter)}q", layout)
+    env: dict = {}
+    tokens = MarkdownIt("commonmark", {"html": False}).enable("table").parse(marked, env)
+    code: list[str] = []
+    destinations: list[str] = [str(reference.get("href", "")) for reference in env.get("references", {}).values()]
+    for token in tokens:
+        if token.type in ("fence", "code_block"):
+            code.append(token.content)
+        for child in token.children or ():
+            if child.type == "code_inline":
+                code.append(child.content)
+            elif child.type in ("link_open", "image"):
+                destinations.append(str(child.attrs.get("href") or child.attrs.get("src") or ""))
+
+    def offsets(texts: list[str]) -> frozenset[int]:
+        indexes = {int(index) for text in texts for index in _SLOT_SENTINEL.findall(text)}
+        return frozenset(starts[index] for index in indexes if index < len(starts))
+
+    return SlotMarkdownContext(in_code=offsets(code), in_link_destination=offsets(destinations))
 
 
 MAX_TEMPLATE_SLOTS = 40

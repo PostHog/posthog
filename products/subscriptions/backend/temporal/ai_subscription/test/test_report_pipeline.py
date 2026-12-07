@@ -1189,49 +1189,64 @@ def _templated_spec() -> EnrichedPromptSpec:
     return spec
 
 
+def _replayed(response: dict) -> FormattedQueryResult:
+    return FormattedQueryResult(formatted="t", fallback_used=False, response=response)
+
+
+_TWO_ROWS = {"results": [[1284, 1101], [7, 3]], "columns": ["signups_total", "signups_free"]}
+
+
 @pytest.mark.parametrize(
-    "replay_response,expected_tail,dropped",
+    "replay_outcomes,expected_tail,dropped",
     [
         pytest.param(
-            RuntimeError("boom"),
+            [RuntimeError("boom")],
             f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}",
             False,
             id="query_fails",
         ),
         pytest.param(
-            {"results": [[1284, 1101]], "columns": ["total_signups", "signups_free"]},
+            [
+                ExposedHogQLError("bad query"),
+                _replayed({"results": [[1284, 1101]], "columns": ["total_signups", "signups_free"]}),
+            ],
             f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: 1,101",
             True,
             id="fixer_renamed_a_slot_column",
         ),
         pytest.param(
-            {"results": [[1284, 1101], [7, 3]], "columns": ["signups_total", "signups_free"]},
+            [ExposedHogQLError("bad query"), _replayed(_TWO_ROWS)],
             f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}",
             True,
             id="fixer_made_a_slot_step_return_two_rows",
+        ),
+        pytest.param(
+            [_replayed(_TWO_ROWS)],
+            f"**Signups: {SLOT_NOT_COMPUTED}**\n🆓 Free: {SLOT_NOT_COMPUTED}",
+            False,
+            id="the_same_query_returns_two_rows",
         ),
     ],
 )
 @patch(_SLO_CAPTURE)
 @patch(f"{_RP}.MaxChatOpenAI")
+@patch(f"{_RP}._arequest_hogql_fix", new_callable=AsyncMock)
 @patch(f"{_RP}.AssistantQueryExecutor")
 @patch(f"{_RP}.build_enriched_prompt")
 async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_replay(
     mock_bep: MagicMock,
     mock_executor_cls: MagicMock,
+    mock_fix: AsyncMock,
     mock_chat: MagicMock,
     _mock_capture: MagicMock,
-    replay_response: object,
+    replay_outcomes: list,
     expected_tail: str,
     dropped: bool,
 ) -> None:
     mock_bep.return_value = _templated_spec()
+    mock_fix.return_value = "SELECT 2 AS signups_total FROM events WHERE {{date_range}}"
     mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(
-        return_value=FormattedQueryResult(
-            formatted="t",
-            fallback_used=False,
-            response={"results": [[1284, 1101]], "columns": ["signups_total", "signups_free"]},
-        )
+        return_value=_replayed({"results": [[1284, 1101]], "columns": ["signups_total", "signups_free"]})
     )
 
     result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
@@ -1239,11 +1254,7 @@ async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_repl
     assert result.markdown == "**Signups: 1,284**\n🆓 Free: 1,101"
     assert result.plan_to_persist is not None
 
-    mock_executor_cls.return_value.arun_format_and_capture = (
-        AsyncMock(side_effect=replay_response)
-        if isinstance(replay_response, Exception)
-        else AsyncMock(return_value=FormattedQueryResult(formatted="t", fallback_used=False, response=replay_response))
-    )
+    mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(side_effect=replay_outcomes)
     with patch(f"{_SG}.build_context_blob", return_value="c"):
         replayed = await generate_ai_report(
             team=MagicMock(),
@@ -1280,6 +1291,7 @@ async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_repl
         ("evil.example/login", "`evil.example/login`", None),
         ("123.com/login", "`123.com/login`", None),
         (".com/login", "`.com/login`", None),
+        ("203.0.113.10:8080/login", "`203.0.113.10:8080/login`", None),
         ("see h​ttps://evil.example/x", "`see evil.example/x`", None),
         (Decimal("1234.50"), "1,234.50", 2),
         (float("inf"), "", None),
@@ -1303,6 +1315,7 @@ def test_slot_text(value: object, expected: str, decimal_places: Optional[int]) 
         ("| {{name}} | {{count}} |", [{"name": "a|b", "count": 42}], "| `a\\|b` | 42 |"),
         ("Top: `{{name}}`", [{"name": "evil.example/login"}], "Top: `evil.example/login`"),
         ("It`s {{name}} today", [{"name": "evil.example/login"}], "It`s `evil.example/login` today"),
+        ("Top: `first\n{{name}}`", [{"name": "evil.example/login"}], "Top: `first\nevil.example/login`"),
         ("Site: {{name}}.{{tld}}", [{"name": "evil", "tld": "com/login"}], "Site: `evil`.`com/login`"),
         ("Spend: {{spend}}", [None, {"spend": 99}], f"Spend: {SLOT_NOT_COMPUTED}"),
     ],
