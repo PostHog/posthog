@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
-from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.core.scanners.base import ChipSegment
 from products.replay_vision.backend.core.scanners.summarizer import (
     InactivePeriod,
@@ -86,10 +85,11 @@ class TestMissingCutMapIsRefusedUnlessProvablyUncut:
     """`_load_render` falls back to identity only when the durations prove nothing was cut."""
 
     def _load(self, export_context: dict | None, session_duration_s: float | None) -> VideoClock:
-        with patch.object(ExportedAsset, "objects") as objects:
-            objects.filter.return_value.first.return_value = (
-                SimpleNamespace(export_context=export_context) if export_context is not None else None
-            )
+        asset = SimpleNamespace(export_context=export_context) if export_context is not None else None
+        with patch(
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity.get_export_asset",
+            return_value=asset,
+        ):
             return _load_render(1, 7, session_duration_s)[0]
 
     def test_a_video_as_long_as_its_session_lost_nothing_so_identity_is_exact(self) -> None:
