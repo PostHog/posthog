@@ -4,6 +4,7 @@ import sys
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1339,3 +1340,90 @@ def test_an_admitted_bot_is_reviewed_only_when_every_file_is_proven(
         assert result["classification"]["admitted_bot"] == "renovate[bot]"
     elif expect_verdict == "REFUSED":
         assert "bot" in result["reviewer"]["reasoning"].lower()
+
+
+_BOT_FINDING_HINT = "If a reviewer bot's finding is wrong, reply in its thread to say why and resolve the thread."
+
+
+def _answer_with_concern(concern: str) -> SimpleNamespace:
+    facts = {
+        "risky_areas": [],
+        "reviews_on_current_head": [],
+        "owning_team_author": False,
+        "strong_familiarity": False,
+        "unresolved_substantive_concerns": [concern],
+        "other_refusal_grounds": [],
+        "reasoning": "An open review concern on src/app.py is not fixed in the current code.",
+        "change_summary": "The handler retries failed sends.",
+    }
+    usage = SimpleNamespace(
+        input_tokens=1,
+        input_tokens_details=SimpleNamespace(cached_tokens=0),
+        output_tokens=1,
+        output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+    )
+    return SimpleNamespace(
+        status="completed", output=[SimpleNamespace(type="message")], output_text=json.dumps(facts), usage=usage
+    )
+
+
+@pytest.mark.parametrize(
+    "commenter, is_bot, concern, expect_hint",
+    [
+        pytest.param(
+            "posthog", True, "@posthog on src/app.py: the retry loop never stops on a 4xx.", True, id="bot-finding"
+        ),
+        pytest.param(
+            "coderabbitai",
+            True,
+            "@coderabbitai on src/app.py: the retry loop never stops on a 4xx.",
+            True,
+            id="other-bot-finding",
+        ),
+        pytest.param(
+            "posthog",
+            True,
+            "@posthog on src/app.py: the token check lets one team read another team's data.",
+            False,
+            id="bot-security-finding",
+        ),
+        pytest.param(
+            "posthog",
+            True,
+            "@posthog on src/app.py: the new migration locks the events table.",
+            False,
+            id="bot-migration-finding",
+        ),
+        pytest.param(
+            "maintainer", False, "@maintainer on src/app.py: the retry loop never stops on a 4xx.", False, id="person"
+        ),
+    ],
+)
+def test_refusal_over_a_bot_finding_tells_the_author_how_to_settle_a_wrong_one(
+    monkeypatch, tmp_path, commenter: str, is_bot: bool, concern: str, expect_hint: bool
+) -> None:
+    monkeypatch.setattr(review_pr, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(review_local, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(review_pr, "_POSTHOG_AVAILABLE", False)
+    monkeypatch.setattr(review_local, "_git_diff_files", lambda *a, **k: [])
+    monkeypatch.setattr(review_local, "pr_provenance", lambda *a, **k: None)
+    diff_path = tmp_path / "change.diff"
+    diff_path.write_text("+change\n")
+    monkeypatch.setattr(review_pr, "write_pr_diff", lambda *a, **k: diff_path)
+    responses = SimpleNamespace(create=lambda **kwargs: _answer_with_concern(concern))
+    monkeypatch.setattr(openai_reviewer.OpenAIReviewer, "_new_client", lambda *a: SimpleNamespace(responses=responses))
+    context = _run_context([_api_file("src/app.py", status="modified")])
+    context["review_threads"] = [
+        {
+            "is_resolved": False,
+            "is_outdated": False,
+            "path": "src/app.py",
+            "line": 3,
+            "comments": [_thread_comment(commenter, "The retry loop never stops on a 4xx.", is_bot=is_bot)],
+        }
+    ]
+
+    result = review_local.run(context)
+
+    assert result["final_verdict"] == "REFUSED"
+    assert (_BOT_FINDING_HINT in result["review_body"]) is expect_hint

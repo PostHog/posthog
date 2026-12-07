@@ -46,6 +46,7 @@ from attestations import (
     pending_entry,
     pinned_files,
 )
+from bot_findings import bot_finding_hint
 from familiarity import AuthorFamiliarity, compute_familiarity, familiarity_evidence
 from gates import (
     DENY_EXEMPT_AUTHOR_TEAMS,
@@ -1419,9 +1420,14 @@ class Pipeline:
             "| Gate |  | Result |\n|---|---|---|\n" + "\n".join(rows) + "\n\n</details>"
         )
 
-        parts = [part for part in (reasoning, "\n".join(f"- {b}" for b in bullets) if bullets else "") if part]
+        hint = bot_finding_hint(self._reported_concerns(), self.pr.review_comments)
+        parts = [part for part in (reasoning, hint, "\n".join(f"- {b}" for b in bullets) if bullets else "") if part]
         parts.append(details)
         return "\n\n".join(parts)
+
+    def _reported_concerns(self) -> list[str]:
+        concerns = ((self.reviewer_output or {}).get("facts") or {}).get("unresolved_substantive_concerns")
+        return [c for c in concerns if isinstance(c, str)] if isinstance(concerns, list) else []
 
     def to_dict(self) -> dict:
         return {
