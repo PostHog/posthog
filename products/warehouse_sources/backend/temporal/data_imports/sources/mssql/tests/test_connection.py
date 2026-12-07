@@ -14,6 +14,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.conn
     MSSQL_UNSUPPORTED_LOGIN_CHARACTER_ERROR,
     _BoundedWriter,
     open_connection,
+    restart_deadline,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source import (
     _CONNECTION_DROPPED_ERROR,
@@ -321,3 +322,25 @@ def test_unsupported_query_reply_is_refused(query_reply, expected_error):
     if expected_error is pytds.OperationalError:
         assert next(text for key, text in MSSQLErrors.items() if key in str(error.value)) == _RESPONSE_TOO_LARGE_MESSAGE
         assert error_message_matches(str(error.value), MSSQLSource().get_non_retryable_errors())
+
+
+def test_restart_deadline_lifts_the_size_limits():
+    server = _FakeSqlServer(_login_reply(_DONE), query_reply=_null_rows(6, 2))
+    with _loopback_peer(server) as port:
+        connection = open_connection(
+            "127.0.0.1",
+            port,
+            server_name="db.example.com",
+            database="d",
+            user="u",
+            password="p",
+            login_timeout_seconds=5,
+            work_timeout_seconds=5,
+            work_max_bytes=1,
+            work_max_values=1,
+            require_encryption=False,
+        )
+        restart_deadline(connection, 5)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+            assert len(cursor.fetchall()) == 6

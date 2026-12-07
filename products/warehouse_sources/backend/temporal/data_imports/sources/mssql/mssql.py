@@ -84,6 +84,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mssql import MSSQLSourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.connection import (
+    MSSQL_RESPONSE_TOO_LARGE_ERROR,
     MSSQL_SERVER_UNREACHABLE_ERROR,
     MSSQLRedirectError,
     close_connection,
@@ -175,7 +176,8 @@ MSSQL_NEXT_BATCH_SOCKET_TIMEOUT_SECONDS = MSSQL_NEXT_BATCH_DEADLINE_SECONDS + MS
 
 # The most bytes a metadata connection may receive, and the most column values it may read. Schema
 # discovery reads the whole catalog with `fetchall`, and both limits are far above the catalog of a
-# large database. The connection that reads rows has neither limit, because it streams in batches.
+# large database. The connection that reads rows lifts both after its catalog read, because it streams
+# in batches.
 MSSQL_METADATA_MAX_BYTES = 256 * 1024 * 1024
 MSSQL_METADATA_MAX_VALUES = 10_000_000
 
@@ -291,6 +293,11 @@ _NAMED_INSTANCE_ERROR = "SQL Server named instances are not supported"
 # `MSSQLSource.get_non_retryable_errors`). Kept as a stable prefix so the match stays clear of the
 # volatile schema/table name that follows it.
 _TABLE_NOT_FOUND_ERROR = "Table not found when reading column metadata"
+
+
+def _is_response_too_large_error(error: BaseException) -> bool:
+    """True when the server sent more than the size limits of the connection allow."""
+    return isinstance(error, pytds.OperationalError) and MSSQL_RESPONSE_TOO_LARGE_ERROR in str(error)
 
 
 def _is_transient_connection_error(error: BaseException) -> bool:
@@ -1105,8 +1112,6 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
         team_id: int | None = None,
         lock_timeout_ms: int = MSSQL_METADATA_LOCK_TIMEOUT_MS,
         socket_timeout_seconds: float = MSSQL_METADATA_SOCKET_TIMEOUT_SECONDS,
-        max_bytes: int | None = MSSQL_METADATA_MAX_BYTES,
-        max_values: int | None = MSSQL_METADATA_MAX_VALUES,
     ) -> Iterator[pytds.Connection]:
         """Open a python-tds connection for the duration of the context.
 
@@ -1117,10 +1122,11 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
         transaction would only stay open on the customer's server for as long as the read takes.
 
         `lock_timeout_ms` limits how long each statement on this connection waits for a lock.
-        `socket_timeout_seconds`, `max_bytes` and `max_values` limit all the work on this connection, see
-        `open_connection`. The defaults suit metadata work. The connection that reads the rows passes
-        `MSSQL_ROW_READ_LOCK_TIMEOUT_MS`, `MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS` and no size limits,
-        and restarts the time limit for each batch.
+        `socket_timeout_seconds`, `MSSQL_METADATA_MAX_BYTES` and `MSSQL_METADATA_MAX_VALUES` limit all the
+        work on this connection, see `open_connection`. The defaults suit metadata work. The connection that
+        reads the rows passes `MSSQL_ROW_READ_LOCK_TIMEOUT_MS` and `MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS`.
+        It lifts the size limits with `restart_deadline` after its catalog read, and restarts the time
+        limit for each batch.
 
         A direct connection dials only the addresses the host check approved, see `_pinned_addresses`.
         """
@@ -1142,8 +1148,8 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                     password=config.password,
                     login_timeout_seconds=MSSQL_LOGIN_TIMEOUT_SECONDS,
                     work_timeout_seconds=socket_timeout_seconds,
-                    work_max_bytes=max_bytes,
-                    work_max_values=max_values,
+                    work_max_bytes=MSSQL_METADATA_MAX_BYTES,
+                    work_max_values=MSSQL_METADATA_MAX_VALUES,
                     # Without it the driver still encrypts when the server requires encryption.
                     require_encryption=bool(config.require_encryption),
                 )
@@ -1302,6 +1308,10 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 if display in result:
                     pks[display].append(column_name)
         except Exception as e:
+            # Without a detected key, discovery guesses `id` as the merge key, so a catalog that is cut
+            # short must fail discovery.
+            if _is_response_too_large_error(e):
+                raise
             structlog.get_logger().warning("Failed to detect primary keys for MSSQL schemas", exc_info=e)
             return result
 
@@ -1867,9 +1877,13 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 with connection.cursor() as cursor:
                     fresh_table = self.get_table_metadata(cursor, schema, table_name)
             except Exception as e:
-                if _is_transient_connection_error(e):
+                if _is_transient_connection_error(e) or _is_response_too_large_error(e):
                     raise
                 logger.debug(f"Could not re-read the catalog before streaming: {e}", exc_info=e)
+                fresh_table = None
+            # The catalog read runs under the size limits of `connect`, and the rows stream without them.
+            restart_deadline(connection, MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS)
+            if fresh_table is None:
                 return setup_projection, setup.column_types
             return _resolve_projection(fresh_table, primary_keys), _column_types(fresh_table)
 
@@ -1913,8 +1927,6 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 team_id=inputs.team_id,
                 lock_timeout_ms=MSSQL_ROW_READ_LOCK_TIMEOUT_MS,
                 socket_timeout_seconds=MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS,
-                max_bytes=None,
-                max_values=None,
             ) as streaming_connection:
                 projection, column_types = _refreshed_projection(streaming_connection)
                 arrow_schema = projection.table.to_arrow_schema()
@@ -1980,8 +1992,6 @@ class MSSQLImplementation(SQLSourceImplementation[MSSQLSourceConfig, pytds.Conne
                 team_id=inputs.team_id,
                 lock_timeout_ms=MSSQL_ROW_READ_LOCK_TIMEOUT_MS,
                 socket_timeout_seconds=MSSQL_ROW_READ_SOCKET_TIMEOUT_SECONDS,
-                max_bytes=None,
-                max_values=None,
             ) as connection:
                 projection, column_types = _refreshed_projection(connection)
                 arrow_schema = projection.table.to_arrow_schema()

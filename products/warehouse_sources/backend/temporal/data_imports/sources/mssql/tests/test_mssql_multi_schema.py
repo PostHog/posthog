@@ -6,6 +6,9 @@ import pytds
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql import Table
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mssql import MSSQLSourceConfig
+from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.connection import (
+    MSSQL_RESPONSE_TOO_LARGE_ERROR,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.mssql import (
     MSSQLColumn,
     MSSQLImplementation,
@@ -156,6 +159,12 @@ class TestGetPrimaryKeys:
         conn, _cursor = _conn_with_rows(rows)
         result = impl.get_primary_keys(conn, _make_config(schema=schema), tables)
         assert result == dict.fromkeys(tables)
+
+    def test_response_size_limit_fails_discovery(self, impl):
+        conn, cursor = _conn_with_rows([])
+        cursor.execute.side_effect = pytds.OperationalError(f"{MSSQL_RESPONSE_TOO_LARGE_ERROR} (10 values)")
+        with pytest.raises(pytds.OperationalError, match=MSSQL_RESPONSE_TOO_LARGE_ERROR):
+            impl.get_primary_keys(conn, _make_config(schema="dbo"), ["users"])
 
 
 class TestGetLeadingIndexColumns:

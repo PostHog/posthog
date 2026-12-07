@@ -254,7 +254,7 @@ _deadline_sockets: weakref.WeakKeyDictionary[pytds.Connection, _DeadlineSocket] 
 
 
 def restart_deadline(connection: pytds.Connection, timeout_seconds: float) -> None:
-    """Give `connection` `timeout_seconds` for its next unit of work, such as one batch of rows."""
+    """Give `connection` `timeout_seconds` and no size limits for its next unit of work, such as one batch of rows."""
     _deadline_sockets[connection].restart(timeout_seconds)
 
 
