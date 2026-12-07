@@ -68,6 +68,10 @@ export class TurnController {
     return id;
   }
 
+  isInterrupted(id: string): boolean {
+    return this.cancelled.has(id);
+  }
+
   /** True (once) if this completion is for an interrupted turn we should drop. */
   shouldDropCompletion(id: string | undefined): boolean {
     return id ? this.cancelled.delete(id) : false;

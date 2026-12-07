@@ -1556,6 +1556,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
         }
         return steerDeclined("cancelled");
       }
+      this.turns.onSteered(started?.turn?.id);
       this.broadcastUserInput(prompt);
       return { stopReason: "end_turn", _meta: { steer: true } };
     } finally {
@@ -1596,7 +1597,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       ) {
         this.turns.markInterrupted(startedId);
         await this.interruptTurn(startedId, "late turn/interrupt failed");
-      } else if (!this.turns.activeTurnId) {
+      } else if (!this.turns.activeTurnId && !this.nativeGoalTurnId) {
         this.turns.onStarted(startedId);
       }
       return await completion;
@@ -2038,7 +2039,11 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     if (method === APP_SERVER_NOTIFICATIONS.TURN_STARTED) {
       // Capture the active turn id (steer precondition / interrupt target).
       const turnId = (params as { turn?: { id?: string } })?.turn?.id;
-      if (!this.turns.isPending && turnId) {
+      if (
+        !this.turns.isPending &&
+        turnId &&
+        !this.turns.isInterrupted(turnId)
+      ) {
         this.nativeGoalTurnId = turnId;
         void this.client
           .extNotification(POSTHOG_NOTIFICATIONS.BACKGROUND_TURN_STARTED, {
