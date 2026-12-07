@@ -151,15 +151,44 @@ def test_a_retried_create_destroys_the_sandbox_an_earlier_attempt_left_open(
 
 
 @pytest.mark.django_db(transaction=True)
+def test_a_retry_whose_cleanup_outlives_its_timeout_creates_no_sandbox(
+    mocker: MockerFixture, activity_environment, task_context: TaskProcessingContext, test_task_run: TaskRun
+) -> None:
+    now = timezone.now()
+    abandoned = _open_session(test_task_run, "sb-abandoned-attempt", now - timedelta(minutes=1))
+    abandoned_sandbox = _provider_sandbox(mocker, abandoned.sandbox_id)
+    create = mocker.Mock()
+
+    with time_machine.travel(now, tick=False) as traveller:
+        abandoned_sandbox.destroy.side_effect = lambda: traveller.shift(timedelta(minutes=6))
+        with pytest.raises(SandboxCreationAttemptTimedOutError):
+            _run_create_attempt(
+                mocker,
+                activity_environment,
+                task_context,
+                _provider_sandbox(mocker, "sb-never-created"),
+                create=create,
+                existing=(abandoned_sandbox,),
+                attempt=2,
+                scheduled_time=now - timedelta(minutes=6),
+                started_time=now,
+            )
+
+    create.assert_not_called()
+
+
+@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    "slow_step,retry_persisted_first,destroy_fails",
+    "slow_step,during_stall,destroy_fails",
     [
-        ("create", True, False),
-        ("run_post_create_housekeeping", True, False),
-        ("launch_dev_stack_bootstrap", True, False),
-        ("get_primary_sandbox_jwt_kid", True, False),
-        ("read_cpu_usage_usec", False, False),
-        ("read_cpu_usage_usec", False, True),
+        ("create", "retry_publishes", False),
+        ("run_post_create_housekeeping", "retry_publishes", False),
+        ("launch_dev_stack_bootstrap", "retry_publishes", False),
+        ("get_primary_sandbox_jwt_kid", "retry_publishes", False),
+        ("get_primary_sandbox_jwt_kid", "retry_claims_the_run", False),
+        ("read_cpu_usage_usec", "retry_claims_the_run", False),
+        ("read_cpu_usage_usec", "nothing", False),
+        ("read_cpu_usage_usec", "nothing", True),
     ],
 )
 def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
@@ -168,7 +197,7 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
     task_context: TaskProcessingContext,
     test_task_run: TaskRun,
     slow_step: str,
-    retry_persisted_first: bool,
+    during_stall: str,
     destroy_fails: bool,
 ) -> None:
     late_sandbox = _provider_sandbox(mocker, "sb-late-attempt")
@@ -177,13 +206,28 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
     late_sandbox.run_post_create_housekeeping.return_value = dataclasses.replace(
         late_sandbox.run_post_create_housekeeping.return_value, cpu_usage_usec=None
     )
-    retry_routing = {"sandbox_id": "sb-retried-attempt", "sandbox_url": "https://sb-retried-attempt.example.com"}
+    live_state = {
+        "sandbox_id": "sb-live",
+        "sandbox_url": "https://sb-live.example.com",
+        "agent_version": "live-agent-version",
+    }
+    retry_state = {
+        "sandbox_id": "sb-retried-attempt",
+        "sandbox_url": "https://sb-retried-attempt.example.com",
+        "agent_version": "retry-agent-version",
+    }
+    TaskRun.update_state_atomic(test_task_run.id, updates=live_state)
     with time_machine.travel(timezone.now(), tick=False) as traveller:
 
-        def outlive_the_timeout(result: object) -> object:
+        def stall(result: object) -> object:
+            info = activity_environment.info
+            if during_stall == "retry_claims_the_run":
+                claim = {"workflow_run_id": info.workflow_run_id, "activity_id": info.activity_id, "attempt": 2}
+                TaskRun.update_state_atomic(test_task_run.id, updates={"sandbox_creation_attempt": claim})
+                return result
             traveller.shift(timedelta(minutes=6))
-            if retry_persisted_first:
-                TaskRun.update_state_atomic(test_task_run.id, updates=retry_routing)
+            if during_stall == "retry_publishes":
+                TaskRun.update_state_atomic(test_task_run.id, updates=retry_state)
             return result
 
         create = mocker.Mock(return_value=late_sandbox)
@@ -197,7 +241,7 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
             )
         else:
             slow_call = getattr(late_sandbox, slow_step)
-        slow_call.side_effect = lambda *_: outlive_the_timeout(slow_call.return_value)
+        slow_call.side_effect = lambda *_: stall(slow_call.return_value)
 
         with pytest.raises(SandboxCreationAttemptTimedOutError):
             _run_create_attempt(
@@ -211,7 +255,7 @@ def test_a_create_attempt_that_outlives_its_timeout_destroys_its_sandbox(
             )
 
     test_task_run.refresh_from_db()
-    routing = {key: test_task_run.state.get(key) for key in retry_routing}
+    expected_state = retry_state if during_stall == "retry_publishes" else live_state
     assert _open_sandbox_ids(test_task_run) == set()
-    assert routing == (retry_routing if retry_persisted_first else dict.fromkeys(retry_routing))
+    assert {key: test_task_run.state.get(key) for key in expected_state} == expected_state
     late_sandbox.destroy.assert_called_once_with()

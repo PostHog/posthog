@@ -9,7 +9,6 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from unittest.mock import MagicMock
 
 from django.test import override_settings
 
@@ -1288,17 +1287,15 @@ def test_active_session_cap_refuses_a_cold_start_before_create(mocker, warm: boo
 
 
 @pytest.mark.parametrize(
-    "failing_step,destroy_fails,agent_version_persisted",
+    "failing_step,destroy_fails",
     [
-        ("get_connect_credentials", False, False),
-        ("get_connect_credentials", True, False),
-        ("run_post_create_housekeeping", False, False),
-        ("persist_sandbox_connection", False, True),
+        ("get_connect_credentials", False),
+        ("get_connect_credentials", True),
+        ("run_post_create_housekeeping", False),
+        ("persist_sandbox_connection", False),
     ],
 )
-def test_a_failure_after_create_destroys_the_fresh_sandbox(
-    mocker, failing_step: str, destroy_fails: bool, agent_version_persisted: bool
-):
+def test_a_failure_after_create_destroys_the_fresh_sandbox(mocker, failing_step: str, destroy_fails: bool):
     context = TaskProcessingContext(
         task_id="task-id",
         run_id="run-id",
@@ -1349,13 +1346,8 @@ def test_a_failure_after_create_destroys_the_fresh_sandbox(
         )
 
     sandbox.destroy.assert_called_once_with()
-    expected_state_writes = (
-        [mocker.call("run-id", updates={"agent_version": "1.2.3", "agent_version_expected": "1.2.3"}, remove_keys=[])]
-        if agent_version_persisted
-        else []
-    )
-    assert task_run.update_state_atomic.call_args_list == expected_state_writes
-    task_run.clear_sandbox_connection_state_atomic.assert_called_once_with("run-id", "sandbox-id")
+    task_run.update_state_atomic.assert_not_called()
+    task_run.clear_sandbox_connection_state_atomic.assert_called_once_with("run-id", "sandbox-id", restore={})
 
 
 def _housekeeping(agent_version: str | None) -> SandboxHousekeeping:
@@ -1378,7 +1370,7 @@ def _create_and_record_agent_version(
     snapshot_restored: bool = False,
     extra_state: dict[str, str] | None = None,
     image_fallback: str | None = None,
-) -> tuple[MagicMock, list[dict[str, str]], CreateSandboxForRepositoryOutput]:
+) -> tuple[dict[str, str], list[dict[str, str]], CreateSandboxForRepositoryOutput]:
     context = context or _context_for_desktop_bootstrap()
     context.state = {"await_user_message": True, **(extra_state or {})}
     sandbox = mocker.Mock(id="sandbox-id")
@@ -1399,12 +1391,11 @@ def _create_and_record_agent_version(
         "record_sandbox_created",
         "increment_snapshot_usage",
         "increment_snapshot_restore",
-        "persist_sandbox_connection",
     ):
         mocker.patch.object(provision_sandbox_module, name)
+    persist = mocker.patch.object(provision_sandbox_module, "persist_sandbox_connection")
     mocker.patch.object(provision_sandbox_module, "_build_sandbox_tags", return_value={})
     mocker.patch.object(provision_sandbox_module, "pinned_agent_version", return_value=pinned)
-    update_state = mocker.patch.object(provision_sandbox_module.TaskRun, "update_state_atomic")
     warning = mocker.spy(provision_sandbox_module.logger, "warning")
 
     result = async_to_sync(provision_sandbox_module._create_sandbox_for_repository)(
@@ -1412,12 +1403,18 @@ def _create_and_record_agent_version(
     )
 
     assert result.sandbox_id == "sandbox-id"
+    published_state = dict(context.state)
+    persist.call_args.kwargs["before_publish"](published_state)
     mismatch_extras = [
         call.kwargs["extra"]
         for call in warning.call_args_list
         if call.args[0] == "Sandbox agent version differs from the pinned version"
     ]
-    return update_state, mismatch_extras, result
+    return published_state, mismatch_extras, result
+
+
+def _agent_version_keys(state: dict[str, str]) -> dict[str, str]:
+    return {key: value for key, value in state.items() if key.startswith("agent_version")}
 
 
 @pytest.mark.parametrize(
@@ -1438,9 +1435,12 @@ def test_create_sandbox_records_installed_agent_version(
     remove_keys: list[str],
     warns: bool,
 ) -> None:
-    update_state, mismatch_extras, _ = _create_and_record_agent_version(mocker, agent_version, pinned)
+    stale_versions = {"agent_version": "0.0.1", "agent_version_expected": "0.0.1"}
+    state, mismatch_extras, _ = _create_and_record_agent_version(
+        mocker, agent_version, pinned, extra_state=stale_versions
+    )
 
-    update_state.assert_called_once_with("run-id", updates=updates, remove_keys=remove_keys)
+    assert _agent_version_keys(state) == updates
     expected_extras = (
         [{"run_id": "run-id", "sandbox_id": "sandbox-id", "agent_version": "1.2.3", "agent_version_expected": "1.2.4"}]
         if warns
@@ -1474,19 +1474,15 @@ def test_create_sandbox_compares_the_agent_with_the_pin_only_for_pinned_images(
             used_snapshot=True,
         )
 
-    update_state, mismatch_extras, _ = _create_and_record_agent_version(
+    state, mismatch_extras, _ = _create_and_record_agent_version(
         mocker, "1.2.3", "1.2.4", context=context, prepared=prepared, snapshot_restored=restored
     )
 
     if compared:
-        update_state.assert_called_once_with(
-            "run-id", updates={"agent_version": "1.2.3", "agent_version_expected": "1.2.4"}, remove_keys=[]
-        )
+        assert _agent_version_keys(state) == {"agent_version": "1.2.3", "agent_version_expected": "1.2.4"}
         assert len(mismatch_extras) == 1
     else:
-        update_state.assert_called_once_with(
-            "run-id", updates={"agent_version": "1.2.3"}, remove_keys=["agent_version_expected"]
-        )
+        assert _agent_version_keys(state) == {"agent_version": "1.2.3"}
         assert mismatch_extras == []
 
 
@@ -1510,16 +1506,11 @@ def test_create_records_a_per_run_custom_image_boot_fallback(
     context = _context_for_desktop_bootstrap(image_name="custom:latest")
     context.use_modal_vm_sandbox = True
 
-    update_state, _, result = _create_and_record_agent_version(
+    state, _, result = _create_and_record_agent_version(
         mocker, "1.2.3", "1.2.3", context=context, extra_state=extra_state, image_fallback=image_fallback
     )
 
-    reason_writes = [
-        call.kwargs["updates"]
-        for call in update_state.call_args_list
-        if CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY in call.kwargs.get("updates", {})
-    ]
-    assert reason_writes == ([{CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY: expected_reason}] if expected_reason else [])
+    assert state.get(CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY) == expected_reason
     assert result.custom_image_fallback_reason == expected_reason
 
 

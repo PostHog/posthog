@@ -3,7 +3,7 @@ import re
 import copy
 import json
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 
@@ -2741,6 +2741,15 @@ class ChannelStar(TeamScopedRootMixin):
         ]
 
 
+SANDBOX_CONNECTION_STATE_KEYS = (
+    "sandbox_id",
+    "sandbox_url",
+    "sandbox_connect_token",
+    "sandbox_jwt_kid",
+    "sandbox_backend",
+)
+
+
 class TaskRun(models.Model):
     class Status(models.TextChoices):
         NOT_STARTED = "not_started", "Not Started"
@@ -3172,13 +3181,18 @@ class TaskRun(models.Model):
         cls,
         run_id: str | uuid.UUID,
         sandbox_id: str,
+        *,
+        restore: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        restore = restore or {}
+
         def _mutator(state: dict[str, Any]) -> None:
             if state.get("sandbox_id") != sandbox_id:
                 return
 
-            for key in ("sandbox_id", "sandbox_url", "sandbox_connect_token", "sandbox_jwt_kid", "sandbox_backend"):
+            for key in {*SANDBOX_CONNECTION_STATE_KEYS, *restore}:
                 state.pop(key, None)
+            state.update({key: value for key, value in restore.items() if value is not None})
 
         return cls.mutate_state_atomic(run_id, _mutator)
 

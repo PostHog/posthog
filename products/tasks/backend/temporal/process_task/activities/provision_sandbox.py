@@ -72,7 +72,7 @@ from products.tasks.backend.logic.services.sandbox import (
     workload_for_origin_product,
 )
 from products.tasks.backend.logic.services.sandbox_usage import close_sandbox_session, enforce_active_session_cap
-from products.tasks.backend.models import SandboxSession, SandboxSnapshot, Task, TaskRun
+from products.tasks.backend.models import SANDBOX_CONNECTION_STATE_KEYS, SandboxSession, SandboxSnapshot, Task, TaskRun
 from products.tasks.backend.state_accessors import OwnershipVersion
 from products.tasks.backend.temporal.metrics import (
     StepTimer,
@@ -953,10 +953,9 @@ def _pin_governs_sandbox_agent(ctx: TaskProcessingContext, config: SandboxConfig
     return not used_snapshot or config.resume_snapshot_external_id is not None
 
 
-@StepTimer("sandbox_agent_version")
-def _persist_sandbox_agent_version(
+def _sandbox_agent_version_state(
     run_id: str, sandbox: SandboxBase, version: str | None, *, compare_with_pin: bool
-) -> None:
+) -> dict[str, str | None]:
     expected = pinned_agent_version() if compare_with_pin else None
     if version is not None and expected is not None and version != expected:
         logger.warning(
@@ -969,23 +968,21 @@ def _persist_sandbox_agent_version(
             },
         )
 
-    updates: dict[str, str] = {}
-    remove_keys: list[str] = []
-    for key, value in (("agent_version", version), ("agent_version_expected", expected)):
-        if value is None:
-            remove_keys.append(key)
-        else:
-            updates[key] = value
-    try:
-        TaskRun.update_state_atomic(run_id, updates=updates, remove_keys=remove_keys)
-    except Exception:
-        logger.warning("Failed to persist sandbox agent version", extra={"run_id": run_id}, exc_info=True)
+    return {"agent_version": version, "agent_version_expected": expected}
 
 
-def _discard_sandboxes_from_earlier_attempts(ctx: TaskProcessingContext) -> None:
+SANDBOX_CREATION_ATTEMPT_STATE_KEY = "sandbox_creation_attempt"
+
+
+def _creation_attempt(info: activity.Info) -> dict[str, Any]:
+    return {"workflow_run_id": info.workflow_run_id, "activity_id": info.activity_id, "attempt": info.attempt}
+
+
+def _take_over_from_earlier_attempts(ctx: TaskProcessingContext) -> None:
     if not activity.in_activity() or activity.info().attempt == 1:
         return
     info = activity.info()
+    TaskRun.update_state_atomic(ctx.run_id, updates={SANDBOX_CREATION_ATTEMPT_STATE_KEY: _creation_attempt(info)})
     abandoned = SandboxSession.objects.for_team(ctx.team_id).filter(
         task_run_id=UUID(ctx.run_id),
         ended_at__isnull=True,
@@ -999,14 +996,28 @@ def _discard_sandboxes_from_earlier_attempts(ctx: TaskProcessingContext) -> None
         cleanup_sandbox_now(CleanupSandboxInput(sandbox_id=sandbox_id, run_id=ctx.run_id))
 
 
-def _raise_if_attempt_timed_out(ctx: TaskProcessingContext, sandbox: SandboxBase) -> None:
+def _raise_if_attempt_stale(
+    ctx: TaskProcessingContext, sandbox_id: str | None, state: dict[str, Any] | None = None
+) -> None:
     if not activity.in_activity():
         return
     info = activity.info()
-    if info.start_to_close_timeout is None or timezone.now() < info.started_time + info.start_to_close_timeout:
+    if state is None:
+        state = TaskRun.objects.only("state").get(id=ctx.run_id).state or {}
+    latest = state.get(SANDBOX_CREATION_ATTEMPT_STATE_KEY) or {}
+    superseded = (
+        latest.get("workflow_run_id") == info.workflow_run_id
+        and latest.get("activity_id") == info.activity_id
+        and latest.get("attempt", 0) > info.attempt
+    )
+    timed_out = (
+        info.start_to_close_timeout is not None and timezone.now() >= info.started_time + info.start_to_close_timeout
+    )
+    if not (superseded or timed_out):
         return
-    logger.info("sandbox_creation_attempt_timed_out", extra={"run_id": ctx.run_id, "sandbox_id": sandbox.id})
-    raise SandboxCreationAttemptTimedOutError({"run_id": ctx.run_id, "sandbox_id": sandbox.id})
+    context = {"run_id": ctx.run_id, **({"sandbox_id": sandbox_id} if sandbox_id else {})}
+    logger.info("sandbox_creation_attempt_timed_out", extra={**context, "superseded": superseded})
+    raise SandboxCreationAttemptTimedOutError(context)
 
 
 @asyncify
@@ -1020,7 +1031,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
         image_source=prepared.image_source,
         **ctx.to_log_context(),
     ):
-        _discard_sandboxes_from_earlier_attempts(ctx)
+        _take_over_from_earlier_attempts(ctx)
         with StepTimer("organization_execution_check"):
             check_organization_execution(ctx.team_id)
         if not (ctx.state or {}).get("await_user_message"):
@@ -1101,6 +1112,8 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
             )
 
         sandbox_class = get_sandbox_class_for_run_backend(ctx.sandbox_backend)
+        _raise_if_attempt_stale(ctx, None)
+        replaced_state: dict[str, Any] = {}
         try:
             with StepTimer(
                 "sandbox_creation",
@@ -1180,7 +1193,6 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                 sandbox_backend=sandbox_backend,
             )
 
-            _raise_if_attempt_timed_out(ctx, sandbox)
             if (
                 config.custom_image_name
                 and (ctx.state or {}).get("custom_image_id")
@@ -1188,18 +1200,29 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                 and (sandbox.config.image_fallback or "").endswith("-> base image")
             ):
                 custom_image_fallback_reason = "boot_failed"
-                try:
-                    TaskRun.update_state_atomic(
-                        ctx.run_id, updates={CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY: custom_image_fallback_reason}
-                    )
-                except Exception:
-                    logger.warning("Failed to persist custom image fallback reason", extra={"run_id": ctx.run_id})
-            _persist_sandbox_agent_version(
-                ctx.run_id,
-                sandbox,
-                connection.housekeeping.agent_version,
-                compare_with_pin=_pin_governs_sandbox_agent(ctx, config, used_snapshot=actual_used_snapshot),
-            )
+            run_metadata = {
+                **_sandbox_agent_version_state(
+                    ctx.run_id,
+                    sandbox,
+                    connection.housekeeping.agent_version,
+                    compare_with_pin=_pin_governs_sandbox_agent(ctx, config, used_snapshot=actual_used_snapshot),
+                ),
+                **(
+                    {CUSTOM_IMAGE_FALLBACK_REASON_STATE_KEY: custom_image_fallback_reason}
+                    if custom_image_fallback_reason
+                    else {}
+                ),
+            }
+
+            def publish_attempt(state: dict[str, Any]) -> None:
+                _raise_if_attempt_stale(ctx, sandbox.id, state)
+                replaced_state.update({key: state.get(key) for key in (*SANDBOX_CONNECTION_STATE_KEYS, *run_metadata)})
+                for key, value in run_metadata.items():
+                    if value is None:
+                        state.pop(key, None)
+                    else:
+                        state[key] = value
+
             credentials = connection.credentials
             with StepTimer(
                 "persist_sandbox_connection",
@@ -1215,7 +1238,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                     task_runtime=ctx.task_runtime,
                     sandbox_backend=ctx.sandbox_backend if ctx.sandbox_backend != "modal" else None,
                     housekeeping=connection.housekeeping,
-                    check_attempt_current=lambda: _raise_if_attempt_timed_out(ctx, sandbox),
+                    before_publish=publish_attempt,
                 )
 
             # Every agent-server launch path runs after this activity returns, so the agent cannot
@@ -1231,7 +1254,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                             distinct_id=ctx.distinct_id, organization_id=ctx.organization_id, team_uuid=ctx.team_uuid
                         ),
                     )
-            _raise_if_attempt_timed_out(ctx, sandbox)
+            _raise_if_attempt_stale(ctx, sandbox.id)
         except Exception:
             try:
                 sandbox.destroy()
@@ -1241,7 +1264,7 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
                 )
             finally:
                 close_sandbox_session(sandbox.id, reason=SandboxSession.EndedReason.CLEANUP)
-                TaskRun.clear_sandbox_connection_state_atomic(ctx.run_id, sandbox.id)
+                TaskRun.clear_sandbox_connection_state_atomic(ctx.run_id, sandbox.id, restore=replaced_state)
             raise
 
         log_with_activity_context(f"Sandbox provisioned: {sandbox.id}", run_id=ctx.run_id)

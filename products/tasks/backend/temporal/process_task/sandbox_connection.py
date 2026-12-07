@@ -49,7 +49,7 @@ def persist_sandbox_connection(
     task_runtime: str | None,
     sandbox_backend: str | None = None,
     housekeeping: SandboxHousekeeping | None = None,
-    check_attempt_current: Callable[[], None] | None = None,
+    before_publish: Callable[[dict[str, Any]], None] | None = None,
 ) -> str:
     with StepTimer("sandbox_jwt_key"):
         jwt_kid = get_primary_sandbox_jwt_kid()
@@ -64,8 +64,8 @@ def persist_sandbox_connection(
         sandbox_state["sandbox_connect_token"] = credentials.token
 
     def publish(state: dict[str, Any]) -> None:
-        if check_attempt_current is not None:
-            check_attempt_current()
+        if before_publish is not None:
+            before_publish(state)
         state.update(sandbox_state)
 
     with StepTimer("persist_connection_state"):
