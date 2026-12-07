@@ -14,7 +14,7 @@ import pytest_asyncio
 from asgiref.sync import sync_to_async
 from parameterized import parameterized
 from rest_framework import status
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.response import Response
 
 from posthog.hogql.errors import QueryError
@@ -2919,6 +2919,29 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         self.assertFalse(
             DataWarehouseSavedQuery.objects.filter(team=self.team, name="denied-source-endpoint_v1").exists()
         )
+
+    def test_query_change_denied_on_enable_is_refused_without_a_new_version(self):
+        endpoint = create_endpoint_with_version(
+            name="denied-on-enable-endpoint",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            created_by=self.user,
+            is_active=True,
+        )
+
+        with mock.patch(
+            "products.endpoints.backend.logic.materialization.assert_user_can_read_saved_query",
+            side_effect=PermissionDenied("denied"),
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/",
+                {"query": {"kind": "HogQLQuery", "query": "SELECT 2"}, "is_materialized": True},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.json())
+        self.assertEqual(endpoint.versions.count(), 1)
+        self.assertEqual(endpoint.get_version().query["query"], "SELECT 1")
 
 
 @pytest.mark.asyncio

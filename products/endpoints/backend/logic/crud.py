@@ -12,7 +12,7 @@ from typing import Union, cast
 from django.db import transaction
 
 import structlog
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.request import Request
 
 from posthog.schema import EndpointRequest, HogQLQuery
@@ -245,13 +245,13 @@ class EndpointCrudService:
                 # Activation affects throttle classification — force a lazy re-check.
                 clear_endpoint_materialization_cache(self.team.pk, endpoint.name)
 
-            step = "versioning"
-            target_version, version_was_created, old_bucket_overrides = self._apply_query_change(
-                endpoint, data, target_version, was_materialized
-            )
-
             # A rejected enable must also roll back changes to the direct query cache duration.
             with transaction.atomic():
+                step = "versioning"
+                target_version, version_was_created, old_bucket_overrides = self._apply_query_change(
+                    endpoint, data, target_version, was_materialized
+                )
+
                 step = "version_fields"
                 self._apply_version_field_updates(endpoint, target_version, data, raw_data, version_targeted)
 
@@ -487,9 +487,9 @@ class EndpointCrudService:
 
                 transaction.on_commit(refresh_materialization)
         except Exception as e:
-            if not version_was_created:
+            if not version_was_created or isinstance(e, PermissionDenied):
                 raise
-            # The new version was already committed — don't fail the whole update.
+            # The new version is kept — don't fail the whole update.
             # Materialization can be retried via a subsequent update.
             logger.exception(
                 "Materialization failed after version creation",
