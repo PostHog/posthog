@@ -18,7 +18,7 @@ from posthog.models.team import Team
 
 from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, answer_markdown, build_engine, post_live, source_urls
 from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
-from products.aeo.backend.engines import CHATGPT_APP, MAX_ANSWER_TEXT_LENGTH, _ThreadSessions
+from products.aeo.backend.engines import CHATGPT_APP, GEMINI_APP, MAX_ANSWER_TEXT_LENGTH, _ThreadSessions
 from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
 from products.aeo.backend.models import AEOCitationCheck
 from products.aeo.backend.runner import revoke_closed_engines, run_citation_checks
@@ -254,6 +254,7 @@ KEYWORD_TASK = {"keyword": ENCODED_PRIVACY_PROMPT, "location_code": 2840, "langu
             "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced",
             {**KEYWORD_TASK, "force_web_search": True},
         ),
+        (GEMINI_APP, "/v3/ai_optimization/gemini/llm_scraper/live/advanced", KEYWORD_TASK),
     ]
 )
 def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, path: str, task: dict[str, Any]) -> None:

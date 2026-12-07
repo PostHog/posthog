@@ -148,6 +148,7 @@ Each project may send `DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET` requests a day (d
 | Engine        | Surface                                          | DataForSEO endpoint                                                          | Live price |
 | ------------- | ------------------------------------------------ | ---------------------------------------------------------------------------- | ---------- |
 | `chatgpt-app` | The ChatGPT app with search (`force_web_search`) | `ai_optimization/chat_gpt/llm_scraper/live/advanced`, up to 2,000 characters | \$0.004    |
+| `gemini-app`  | The Gemini app                                   | `ai_optimization/gemini/llm_scraper/live/advanced`, up to 2,000 characters   | \$0.004    |
 
 ChatGPT cites nothing on some answers even with search forced, so such an answer is stored as an answer without citations, not as a failure.
 
