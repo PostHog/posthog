@@ -28,6 +28,7 @@ caller cannot surface a 409/change request), so ``ApprovalRequired`` is never ra
 """
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from django.db import OperationalError, router
@@ -53,6 +54,7 @@ from products.feature_flags.backend.facade.filters import set_feature_enrollment
 from products.feature_flags.backend.flag_status import ROLLOUT_PARTIAL, FeatureFlagStatusChecker
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import MINTED_OWNER_CONTEXT_KEY, flag_owner_kind
+from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
 from products.feature_flags.backend.request_usage import (
     FeatureFlagRequestType as FeatureFlagRequestType,
     FeatureFlagRequestUsage as FeatureFlagRequestUsage,
@@ -544,3 +546,9 @@ def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> lis
         if len(found) == limit:
             break
     return found
+
+
+def realtime_cohorts_shown(*, team: Team, user: User | None) -> bool:
+    """Whether the user sees realtime cohorts in this project, as the cohort and flag editors do."""
+    # The check reads only the request's user. Local evaluation matches what the editors show.
+    return is_realtime_cohort_flag_targeting_enabled(SimpleNamespace(user=user), team=team, only_evaluate_locally=True)

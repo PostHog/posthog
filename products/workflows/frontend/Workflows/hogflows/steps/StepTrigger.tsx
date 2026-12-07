@@ -725,6 +725,7 @@ function StepTriggerConfigurationBatch({
     const { workflow } = useValues(workflowLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const { currentTeam } = useValues(teamLogic)
+    const realtimeCohortsServing = useRealtimeCohortsServing()
     const logicProps: BatchTriggerLogicProps = {
         ...batchTriggerLogicProps(action.id, config.filters, workflow),
         // A realtime cohort has to be the only condition, so picking one replaces the others.
@@ -777,7 +778,7 @@ function StepTriggerConfigurationBatch({
                         orFiltering
                         sendAllKeyUpdates
                         allowRelativeDateOptions
-                        hideBehavioralCohorts={currentTeam?.realtime_cohorts?.access !== 'serving'}
+                        hideBehavioralCohorts={!realtimeCohortsServing}
                         logicalRowDivider
                         onChange={(properties) =>
                             partialSetWorkflowActionConfig(action.id, {

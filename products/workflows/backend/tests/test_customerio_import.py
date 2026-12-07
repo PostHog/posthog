@@ -1147,7 +1147,7 @@ class TestWorkflowImportAPI(APIBaseTest):
         assert response.json()["segment_cohorts"] == []
         assert self._imported_cohorts() == []
 
-    def _segment_import(self, key: str | None = None, **overrides: Any) -> dict[str, Any]:
+    def _segment_import(self, key: str | None = None, in_beta: bool = True, **overrides: Any) -> dict[str, Any]:
         source = _onboarding_campaign()
         segment_trigger = {
             **source.campaign,
@@ -1179,7 +1179,7 @@ class TestWorkflowImportAPI(APIBaseTest):
             **overrides,
         }
         headers = {"authorization": f"Bearer {key}"} if key else {}
-        with self.settings(REALTIME_COHORT_TEAM_ALLOWLIST=str(self.team.id)):
+        with self.settings(REALTIME_COHORT_TEAM_ALLOWLIST=str(self.team.id) if in_beta else "none"):
             response = self.client.post(
                 f"/api/projects/{self.team.id}/workflow_imports/", body, format="json", headers=headers
             )
@@ -1343,11 +1343,7 @@ class TestWorkflowImportAPI(APIBaseTest):
             overrides["segments"] = [{"id": "16", "name": "Active trials", "type": "dynamic", "conditions": rules}]
         if not case.get("cohort_access", True):
             self._limit_import_access("cohort")
-        with patch(
-            "products.workflows.backend.presentation.views.workflow_import_drafts.realtime_cohorts_shown",
-            return_value=case.get("realtime", True),
-        ):
-            response = self._segment_import(key=key, **overrides)
+        response = self._segment_import(key=key, in_beta=case.get("realtime", True), **overrides)
 
         assert [item["status"] for item in response["segment_cohorts"]] == ["not_converted"]
         assert reason in response["segment_cohorts"][0]["reason"]

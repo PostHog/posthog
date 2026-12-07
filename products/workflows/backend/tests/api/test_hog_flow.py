@@ -4639,8 +4639,7 @@ class TestHogFlowAPI(APIBaseTest):
         [
             ("cohort_condition_without_person_read", ["hog_flow:write", "group:read"], True, True, 403),
             ("cohort_condition_with_person_read", ["hog_flow:write", "group:read", "person:read"], True, True, 200),
-            ("in_beta_without_person_read", ["hog_flow:write", "group:read"], False, True, 403),
-            ("outside_beta_without_person_read", ["hog_flow:write", "group:read"], False, False, 200),
+            ("no_cohort_condition_in_beta_without_person_read", ["hog_flow:write", "group:read"], False, True, 200),
             ("stored_cohort_condition_after_leaving_the_beta", ["hog_flow:write", "group:read"], True, False, 403),
         ]
     )
@@ -5789,7 +5788,7 @@ class TestHogFlowAPI(APIBaseTest):
             # The realtime pipeline has no filter of its own to key this cohort's membership on, so it never
             # becomes ready.
             ("realtime_reference_only", "batch", "reference_only", None, 400, "can't evaluate"),
-            # The realtime pipeline doesn't run for the team, so the cohort never becomes ready.
+            # Outside the realtime cohorts beta, a realtime audience is refused.
             ("team_off_realtime_pipeline", "batch", "off_pipeline", None, 400, "can't evaluate"),
             # A load-test team runs the pipeline, but its users must not see a realtime audience start.
             ("team_granted_processing_only", "batch", "processing_only", None, 400, "can't evaluate"),

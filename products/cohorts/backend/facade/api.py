@@ -11,8 +11,7 @@ import copy
 import json
 from collections.abc import Collection, Sequence
 from datetime import datetime
-from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 from django.db import connection, router
 
@@ -23,9 +22,6 @@ from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_st
 
 from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
 from products.cohorts.backend.models.util import list_cohort_member_ids, remove_static_cohort_members
-
-if TYPE_CHECKING:
-    from posthog.models.user import User
 
 _MEMBER_LOOKUP_CHUNK_SIZE = 1000
 
@@ -301,21 +297,6 @@ class CohortSummary:
     # Whether the cohort updates in real time, which workflow triggers need: its filters allow it, it is not static,
     # and realtime is on for it.
     is_realtime: bool
-
-
-def realtime_cohorts_available(*, team_id: int) -> bool:
-    """Whether the team's users can use realtime cohorts, in workflows and flags."""
-    from products.cohorts.backend.realtime_teams import is_serving_team
-
-    return is_serving_team(team_id)
-
-
-def realtime_cohorts_shown(*, team: Team, user: User | None) -> bool:
-    """Whether the user sees realtime cohorts in this project, as the cohort and flag editors do."""
-    from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
-
-    # The check reads only the request's user.
-    return is_realtime_cohort_flag_targeting_enabled(SimpleNamespace(user=user), team=team)
 
 
 def find_cohort_by_description_prefix(*, team_id: int, prefix: str) -> CohortSummary | None:

@@ -143,7 +143,8 @@ from products.cdp.backend.presentation.serializers import (
     reject_new_non_email_senders,
     require_viewer_access_to_added_actions,
 )
-from products.cohorts.backend.facade.api import get_cohort_ref, realtime_cohorts_shown
+from products.cohorts.backend.facade.api import get_cohort_ref
+from products.feature_flags.backend.facade.api import realtime_cohorts_shown
 from products.messaging.backend.facade.categories import MessageCategoryMissing, get_category
 from products.messaging.backend.facade.contracts import MarketingTemplate, TemplateNotSendable
 from products.messaging.backend.facade.templates import (
@@ -6536,8 +6537,6 @@ class HogFlowViewSet(
         workflow_id = self.kwargs.get("pk")
         if workflow_id is None:
             return False
-        if realtime_cohorts_shown(team=self.team, user=getattr(request, "user", None)):
-            return True
         data = request.data if isinstance(request.data, dict) else {}
         configuration = data.get("configuration")
         if _actions_reference_cohorts(configuration.get("actions") if isinstance(configuration, dict) else None):

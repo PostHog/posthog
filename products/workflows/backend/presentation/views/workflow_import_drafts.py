@@ -24,11 +24,8 @@ from posthog.scopes.checks import scopes_not_covered
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
-from products.cohorts.backend.facade.api import (
-    create_cohort_from_filters,
-    find_cohort_by_description_prefix,
-    realtime_cohorts_shown,
-)
+from products.cohorts.backend.facade.api import create_cohort_from_filters, find_cohort_by_description_prefix
+from products.feature_flags.backend.facade.api import realtime_cohorts_shown
 from products.workflows.backend.facade.activity import log_workflow_activity
 from products.workflows.backend.facade.contracts import (
     BroadcastLocked,
