@@ -132,9 +132,9 @@ _NO_PRODUCT_ACCESS = OpenApiResponse(description="The document adds or changes a
 _READ_ONLY = OpenApiResponse(description="The board is built in or managed from code, so it cannot change here.")
 
 
-def _can_access(team_id: int, user_id: int) -> Callable[[str], bool]:
-    return lambda resource: authorization.check(
-        resource=Resource(type=ResourceType(resource), project_id=team_id),
+def _can_access(team_id: int, user_id: int) -> Callable[[str, int | None], bool]:
+    return lambda resource, project: authorization.check(
+        resource=Resource(type=ResourceType(resource), project_id=project or team_id),
         action=Action.VIEW,
         subject=Subject(user_id=user_id),
     )

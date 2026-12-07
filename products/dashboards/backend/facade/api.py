@@ -1595,11 +1595,11 @@ def check_board_spec(spec: dict[str, JsonValue]) -> None:
 
 
 def create_board(
-    team_id: int, user_id: int, spec: dict[str, JsonValue], *, can_access: Callable[[str], bool]
+    team_id: int, user_id: int, spec: dict[str, JsonValue], *, can_access: Callable[[str, int | None], bool]
 ) -> contracts.BoardDetail:
     """Save a document as a new native board at version 1, upgraded to the current schema. Raises `BoardSpecInvalid`.
 
-    `can_access(resource)` says whether the user may view a product, such as `session_recording`. A save that
+    `can_access(resource, project)` says whether the user may view a product in a project. A save that
     adds or changes a tile of a product they can't view raises `BoardPanelAccessDenied`.
     """
     return v2_boards.create_board(team_id, user_id, spec, can_access=can_access)
@@ -1613,7 +1613,7 @@ def update_board(
     base_version: int | None,
     message: str = "",
     *,
-    can_access: Callable[[str], bool],
+    can_access: Callable[[str, int | None], bool],
 ) -> contracts.BoardDetail:
     """Replace a board's document and add 1 to its version.
 
@@ -1635,7 +1635,7 @@ def restore_board(
     version: int,
     base_version: int | None,
     *,
-    can_access: Callable[[str], bool],
+    can_access: Callable[[str, int | None], bool],
 ) -> contracts.BoardDetail:
     """Save an earlier version's document as the board's next version. History is never rewritten.
 

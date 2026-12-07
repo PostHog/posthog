@@ -102,7 +102,7 @@ class TestDashboardV2Boards(APIBaseTest):
     def test_a_save_outside_a_request_is_logged(self) -> None:
         uid = self._create(_board("First")).json()["uid"]
 
-        api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1, can_access=lambda _: True)
+        api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1, can_access=lambda *_: True)
 
         rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard", activity="updated")
         assert [row.user for row in rows] == [self.user]
@@ -264,7 +264,15 @@ class TestDashboardV2Boards(APIBaseTest):
     @patch(
         "products.dashboards.backend.v2.panel_access.PANEL_ACCESS_RULES",
         (
-            PanelAccessRule(resource="logs", panel_types=frozenset({"gated"}), query_kinds=frozenset({"GatedQuery"})),
+            PanelAccessRule(
+                resource="logs",
+                panel_types=frozenset({"gated"}),
+                query_kinds=frozenset({"GatedQuery"}),
+                languages=frozenset({"logql"}),
+            ),
+            PanelAccessRule(
+                resource="error_tracking", panel_types=frozenset(), query_kinds=frozenset({"OtherProjectQuery"})
+            ),
             PanelAccessRule(resource="error_tracking", panel_types=frozenset({"allowed"}), query_kinds=frozenset()),
         ),
     )
@@ -315,6 +323,28 @@ class TestDashboardV2Boards(APIBaseTest):
         two_products = self._create(
             _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {**gated, "type": "allowed"}}]}])
         )
+        native = self._create(
+            _board(
+                tabs=[
+                    {
+                        "id": "main",
+                        "title": "Main",
+                        "tiles": [{**tile, "panel": {"type": "chart", "config": {"targets": [{"language": "logql"}]}}}],
+                    }
+                ]
+            )
+        )
+        other_project = Team.objects.create(organization=self.organization)
+        AccessControl.objects.create(team=other_project, resource="error_tracking", access_level="none")
+        other_query = {"kind": "OtherProjectQuery"}
+        own_target = {"type": "chart", "config": {"targets": [{"query": other_query}]}}
+        cross_target = {"type": "chart", "config": {"targets": [{"query": other_query, "project": other_project.pk}]}}
+        own_project_target = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": own_target}]}])
+        )
+        cross_project_target = self._create(
+            _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": cross_target}]}])
+        )
         odd_type = self._create(
             _board(tabs=[{"id": "main", "title": "Main", "tiles": [{**tile, "panel": {"type": []}}]}])
         )
@@ -328,6 +358,9 @@ class TestDashboardV2Boards(APIBaseTest):
         assert odd_ref.status_code == status.HTTP_201_CREATED
         assert renamed_type.status_code == status.HTTP_403_FORBIDDEN
         assert two_products.status_code == status.HTTP_403_FORBIDDEN
+        assert native.status_code == status.HTTP_403_FORBIDDEN
+        assert own_project_target.status_code == status.HTTP_201_CREATED
+        assert cross_project_target.status_code == status.HTTP_403_FORBIDDEN
         assert odd_type.status_code == status.HTTP_201_CREATED
 
     def test_endpoints_are_not_found_without_the_flag(self) -> None:

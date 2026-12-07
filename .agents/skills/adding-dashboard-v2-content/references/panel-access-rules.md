@@ -1,7 +1,7 @@
 # Panel access rules
 
 A panel access rule says which panels show data from a product with its own access level, such as logs, and so must refuse that data to a member whose level for the product is "none".
-The rules live in `PANEL_ACCESS_RULES` in `products/dashboards/backend/v2/panel_access.py`. Each rule names the access resource, the panel types that show the product, and the query kinds that read it.
+The rules live in `PANEL_ACCESS_RULES` in `products/dashboards/backend/v2/panel_access.py`. Each rule names the access resource, the panel types that show the product, the query kinds that read it, and the native target languages (such as `logql`) that read it.
 The v1 widget registry does the same through `required_product_access`.
 
 To gate a new panel, add a rule, give the panel a `canView` placeholder in the frontend, and extend the tests below.
@@ -29,6 +29,8 @@ Check each route for a new rule. Each one is a way a member without access could
 
 - **The API directly.** Anything the UI hides can be sent by hand. Test the gate through the endpoint, not the UI.
 - **Another `type`.** The server doesn't validate a panel's shape, so a client can put a gated query under any panel `type`. Gate on the query kind as well as the type.
+- **Native targets.** PromQL and LogQL targets carry a `language` and query text, with no `kind`. Name those languages in the rule.
+- **Another project.** A chart target or its `config` can name a `project`. The save checks product access in that project, not only in the board's.
 - **Shared panels.** A saved tile can carry `panel: {"ref": ...}` and keep its content in the document's `panels`, with its own `type` beside the `ref` or a chain of refs. Check every entry in `panels` on its own, not only through the tiles that point at it.
 - **Old documents.** A board saved in an older schema, or with legacy `widget`/`widgets` names, must be compared after `upgrade`, or untouched tiles read as changed and the board can't be saved.
 - **Restore and import.** Restoring an old version or importing a dashboard writes a document too. Every write path calls the same check.
@@ -56,6 +58,6 @@ Before adding a product's tables there, find the queries that other products run
 
 Extend the existing cases rather than adding files:
 
-- `test_saving_a_gated_panel_needs_product_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_boards.py`: add, change, untouched, shared `ref`, a masked or chained `ref`, another `type`, malformed `type` and `ref`.
+- `test_saving_a_gated_panel_needs_product_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_boards.py`: add, change, untouched, shared `ref`, a masked or chained `ref`, another `type`, malformed `type` and `ref`, a native `language` target, and a target in another project.
 
 Run each new case against the code without the gate and watch it fail.
