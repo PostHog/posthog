@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta
 from typing import Any, Final
+from uuid import UUID
 
 from django.db.models import Q
 from django.utils import timezone
@@ -17,9 +18,10 @@ from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models import Team, User
 from posthog.plugins.plugin_server_api import resume_hog_flow_batch_job
 
+from products.workflows.backend.facade.contracts import BroadcastABTestArm, BroadcastABTestResults
 from products.workflows.backend.facade.enums import HogFlowBatchJobState
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
-from products.workflows.backend.services.ab_tests import ab_tests_enabled
+from products.workflows.backend.services.ab_tests import ab_tests_enabled, broadcast_deadline_hours
 from products.workflows.backend.services.batch_run_outcome import fetch_batch_run_send_counts
 
 logger = structlog.get_logger(__name__)
@@ -96,6 +98,92 @@ def read_ab_test(team: Team, experiment_id: int) -> ABTestRead:
             for guardrail in guardrails
         ),
     )
+
+
+def read_broadcast_ab_test(*, team_id: int, hog_flow_id: str, batch_job_id: str) -> BroadcastABTestResults | None:
+    """A send's results: frozen once judged, else a fresh read. None for a send without an A/B test."""
+    try:
+        UUID(batch_job_id)
+    except ValueError:
+        return None
+    job = (
+        HogFlowBatchJob.objects.filter(team_id=team_id, hog_flow_id=hog_flow_id, id=batch_job_id)
+        .select_related("team")
+        .first()
+    )
+    if job is None or not job.ab_test:
+        return None
+    decision = job.ab_test_decision or {}
+    read_failed = False
+    if "samples" in decision:
+        read = ABTestRead(
+            control_samples=decision["samples"]["control"],
+            control_rate=decision["rates"]["control"],
+            test_samples=decision["samples"]["test"],
+            test_rate=decision["rates"]["test"],
+            test_chance_to_win=decision.get("test_chance_to_win"),
+            test_worse_on_a_guardrail=bool(decision.get("test_worse_on_a_guardrail")),
+        )
+    else:
+        try:
+            read = read_ab_test(job.team, job.ab_test["experiment_id"])
+        except Exception as error:
+            capture_exception(error, {"team_id": team_id, "batch_job_id": batch_job_id})
+            read_failed = True
+            read = ABTestRead(
+                control_samples=0,
+                control_rate=0.0,
+                test_samples=0,
+                test_rate=0.0,
+                test_chance_to_win=None,
+                test_worse_on_a_guardrail=False,
+            )
+    deadline_hours = broadcast_deadline_hours(job.ab_test)
+    ended = job.ab_test_pilot_ended_at
+    return BroadcastABTestResults(
+        mode=job.ab_test.get("mode") or "split",
+        metric=job.ab_test.get("metric") or "clicks",
+        deadline_hours=deadline_hours,
+        experiment_id=job.ab_test["experiment_id"],
+        pilot_ended_at=ended,
+        deadline=ended + timedelta(hours=deadline_hours) if ended else None,
+        decided_arm=decision.get("arm"),
+        decision_reason=decision.get("reason"),
+        decided_at=_parse_time(decision.get("decided_at")),
+        released_at=_parse_time(decision.get("released_at")),
+        control=BroadcastABTestArm(samples=read.control_samples, rate=read.control_rate),
+        test=BroadcastABTestArm(samples=read.test_samples, rate=read.test_rate),
+        lift=(read.test_rate - read.control_rate) / read.control_rate if read.control_rate else None,
+        test_chance_to_win=read.test_chance_to_win,
+        verdict=_verdict(read, decision, read_failed),
+    )
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+def _verdict(read: ABTestRead, decision: dict[str, Any], read_failed: bool) -> str:
+    if decision.get("arm") == "test":
+        return "Variant B won, so the rest of the audience gets variant B."
+    if decision.get("reason") == "judge_failed":
+        return "The results couldn't be read in time, so the rest of the audience gets variant A."
+    if decision.get("reason") == "tests_off":
+        return "A/B tests were turned off, so the rest of the audience gets variant A."
+    if decision:
+        return "Variant B didn't clearly win, so the rest of the audience gets variant A."
+    if read_failed:
+        return "The results couldn't be read just now. Try again in a few minutes."
+    chance = read.test_chance_to_win
+    if not read.control_samples and not read.test_samples:
+        return "No results yet."
+    if chance is None:
+        return "Too early to tell which variant does better."
+    if chance >= LEADER_CHANCE:
+        return f"Variant B is ahead, with a {chance:.0%} chance to beat variant A."
+    if chance <= 1 - LEADER_CHANCE:
+        return f"Variant A is ahead, with a {1 - chance:.0%} chance to beat variant B."
+    return f"No clear winner yet: variant B has a {chance:.0%} chance to beat variant A."
 
 
 def record_pilot_enqueued(*, team_id: int, batch_job_id: str) -> None:

@@ -125,6 +125,17 @@ class HogFlowABTestMode(LabeledStrEnum):
     PILOT = "pilot"
 
 
+class HogFlowABTestDecidedArm(LabeledStrEnum):
+    CONTROL = "control"
+    TEST = "test"
+
+
+class HogFlowABTestDecisionReason(LabeledStrEnum):
+    JUDGED = "judged"
+    JUDGE_FAILED = "judge_failed"
+    TESTS_OFF = "tests_off"
+
+
 class HogFlowWarningCode(LabeledStrEnum):
     TEST_SENDER_LIVE = "test_sender_live", "Test sender live"
 

@@ -3,7 +3,13 @@ from rest_framework import serializers
 
 from posthog.api.shared import UserBasicSerializer
 
-from products.workflows.backend.facade.enums import HogFlowBatchJobState
+from products.workflows.backend.facade.enums import (
+    HogFlowABTestDecidedArm,
+    HogFlowABTestDecisionReason,
+    HogFlowABTestMetric,
+    HogFlowABTestMode,
+    HogFlowBatchJobState,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -62,3 +68,61 @@ class HogFlowBatchJobCancelResponseSerializer(serializers.Serializer):
         help_text="In-flight runs of this batch not yet flagged. Non-zero on very large runs; call again."
     )
     done = serializers.BooleanField(help_text="True when no in-flight runs of this batch remain unflagged.")
+
+
+class BroadcastABTestArmSerializer(serializers.Serializer):
+    samples = serializers.IntegerField(help_text="People in this arm the test counted.")
+    rate = serializers.FloatField(help_text="Share of those people who reached the metric, from 0 to 1.")
+
+
+class BroadcastABTestResultsSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(
+        choices=HogFlowABTestMode.choices,
+        help_text="split: each variant went to half the audience. pilot: each went to 10%, and the rest of the "
+        "audience gets the decided variant at the deadline.",
+    )
+    metric = serializers.ChoiceField(
+        choices=HogFlowABTestMetric.choices, help_text="clicks: link clicks. conversion: the broadcast's goal."
+    )
+    deadline_hours = serializers.IntegerField(help_text="Hours from the pilot's end to judging it.")
+    experiment_id = serializers.IntegerField(help_text="The experiment that counts this send's results.")
+    pilot_ended_at = serializers.DateTimeField(
+        allow_null=True, help_text="Pilot only. When every pilot email had been sent, skipped or failed."
+    )
+    deadline = serializers.DateTimeField(allow_null=True, help_text="Pilot only. When the pilot is judged.")
+    decided_arm = serializers.ChoiceField(
+        choices=HogFlowABTestDecidedArm.choices,
+        allow_null=True,
+        help_text="Pilot only. The variant the rest of the audience gets: control is variant A, test is variant B.",
+    )
+    decision_reason = serializers.ChoiceField(
+        choices=HogFlowABTestDecisionReason.choices,
+        allow_null=True,
+        help_text="judged: read at the deadline. judge_failed: the results couldn't be read within an hour of the "
+        "deadline, so control was sent. tests_off: A/B tests were turned off for the project.",
+    )
+    decided_at = serializers.DateTimeField(allow_null=True, help_text="When the pilot was decided.")
+    released_at = serializers.DateTimeField(
+        allow_null=True, help_text="When the rest of the audience started getting the decided variant."
+    )
+    control = BroadcastABTestArmSerializer(help_text="Variant A.")
+    test = BroadcastABTestArmSerializer(help_text="Variant B.")
+    lift = serializers.FloatField(
+        allow_null=True, help_text="Variant B's rate relative to variant A's, as a fraction: 0.2 is 20% higher."
+    )
+    test_chance_to_win = serializers.FloatField(
+        allow_null=True,
+        help_text="The chance variant B beats variant A, from 0 to 1, or null before there's enough data.",
+    )
+    verdict = serializers.CharField(help_text="The result in one plain sentence, as the broadcast report shows it.")
+
+
+class BroadcastPilotEstimateSerializer(serializers.Serializer):
+    expected_outcomes_per_arm = serializers.IntegerField(
+        help_text="Link clicks or goal conversions one 10% pilot variant can expect by the deadline, from the "
+        "project's broadcasts of the last 30 days."
+    )
+    required_outcomes_per_arm = serializers.IntegerField(
+        help_text="The fewest expected outcomes per variant that a pilot send accepts."
+    )
+    deadline_hours = serializers.IntegerField(help_text="The deadline the estimate assumes, in hours.")

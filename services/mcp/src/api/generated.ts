@@ -25479,6 +25479,127 @@ export namespace Schemas {
       confidence: number;
     }
 
+    export interface BroadcastABTestArm {
+      /** People in this arm the test counted. */
+      samples: number;
+      /** Share of those people who reached the metric, from 0 to 1. */
+      rate: number;
+    }
+
+    /**
+     * * `split` - Split
+     * * `pilot` - Pilot
+     */
+    export type HogFlowABTestModeEnum = typeof HogFlowABTestModeEnum[keyof typeof HogFlowABTestModeEnum];
+
+
+    export const HogFlowABTestModeEnum = {
+      Split: 'split',
+      Pilot: 'pilot',
+    } as const;
+
+    /**
+     * * `conversion` - Conversion
+     * * `clicks` - Clicks
+     */
+    export type HogFlowABTestMetricEnum = typeof HogFlowABTestMetricEnum[keyof typeof HogFlowABTestMetricEnum];
+
+
+    export const HogFlowABTestMetricEnum = {
+      Conversion: 'conversion',
+      Clicks: 'clicks',
+    } as const;
+
+    /**
+     * * `control` - Control
+     * * `test` - Test
+     */
+    export type HogFlowABTestDecidedArmEnum = typeof HogFlowABTestDecidedArmEnum[keyof typeof HogFlowABTestDecidedArmEnum];
+
+
+    export const HogFlowABTestDecidedArmEnum = {
+      Control: 'control',
+      Test: 'test',
+    } as const;
+
+    /**
+     * * `judged` - Judged
+     * * `judge_failed` - Judge Failed
+     * * `tests_off` - Tests Off
+     */
+    export type HogFlowABTestDecisionReasonEnum = typeof HogFlowABTestDecisionReasonEnum[keyof typeof HogFlowABTestDecisionReasonEnum];
+
+
+    export const HogFlowABTestDecisionReasonEnum = {
+      Judged: 'judged',
+      JudgeFailed: 'judge_failed',
+      TestsOff: 'tests_off',
+    } as const;
+
+    export interface BroadcastABTestResults {
+      /** split: each variant went to half the audience. pilot: each went to 10%, and the rest of the audience gets the decided variant at the deadline.
+       *
+       * * `split` - Split
+       * * `pilot` - Pilot */
+      mode: HogFlowABTestModeEnum;
+      /** clicks: link clicks. conversion: the broadcast's goal.
+       *
+       * * `conversion` - Conversion
+       * * `clicks` - Clicks */
+      metric: HogFlowABTestMetricEnum;
+      /** Hours from the pilot's end to judging it. */
+      deadline_hours: number;
+      /** The experiment that counts this send's results. */
+      experiment_id: number;
+      /**
+         * Pilot only. When every pilot email had been sent, skipped or failed.
+         * @nullable
+         */
+      pilot_ended_at: string | null;
+      /**
+         * Pilot only. When the pilot is judged.
+         * @nullable
+         */
+      deadline: string | null;
+      /** Pilot only. The variant the rest of the audience gets: control is variant A, test is variant B.
+       *
+       * * `control` - Control
+       * * `test` - Test */
+      decided_arm: HogFlowABTestDecidedArmEnum | null;
+      /** judged: read at the deadline. judge_failed: the results couldn't be read within an hour of the deadline, so control was sent. tests_off: A/B tests were turned off for the project.
+       *
+       * * `judged` - Judged
+       * * `judge_failed` - Judge Failed
+       * * `tests_off` - Tests Off */
+      decision_reason: HogFlowABTestDecisionReasonEnum | null;
+      /**
+         * When the pilot was decided.
+         * @nullable
+         */
+      decided_at: string | null;
+      /**
+         * When the rest of the audience started getting the decided variant.
+         * @nullable
+         */
+      released_at: string | null;
+      /** Variant A. */
+      control: BroadcastABTestArm;
+      /** Variant B. */
+      test: BroadcastABTestArm;
+      /**
+         * Variant B's rate relative to variant A's, as a fraction: 0.2 is 20% higher.
+         * @nullable
+         */
+      lift: number | null;
+      /**
+         * The chance variant B beats variant A, from 0 to 1, or null before there's enough data.
+         * @nullable
+         */
+      test_chance_to_win: number | null;
+      /** The result in one plain sentence, as the broadcast report shows it. */
+      verdict: string;
+    }
+
     /**
      * * `draft` - Draft
      * * `active` - Active
@@ -25523,6 +25644,15 @@ export namespace Schemas {
       name: string;
       /** Status of the broadcast, such as draft or active. */
       status: string;
+    }
+
+    export interface BroadcastPilotEstimate {
+      /** Link clicks or goal conversions one 10% pilot variant can expect by the deadline, from the project's broadcasts of the last 30 days. */
+      expected_outcomes_per_arm: number;
+      /** The fewest expected outcomes per variant that a pilot send accepts. */
+      required_outcomes_per_arm: number;
+      /** The deadline the estimate assumes, in hours. */
+      deadline_hours: number;
     }
 
     /**

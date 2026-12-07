@@ -1,0 +1,15 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "batch_job_id": {
+            "description": "ID of the send.",
+            "type": "string"
+        },
+        "id": {
+            "description": "A UUID string identifying this hog flow.",
+            "type": "string"
+        }
+    },
+    "required": ["batch_job_id", "id"],
+    "type": "object"
+}

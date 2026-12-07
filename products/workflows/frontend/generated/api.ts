@@ -16,7 +16,9 @@ import type {
     AudienceSuggestionsResponseApi,
     BlastRadiusApi,
     BlastRadiusRequestApi,
+    BroadcastABTestResultsApi,
     BroadcastConversionCandidatesApi,
+    BroadcastPilotEstimateApi,
     BulkUpdateTagsUUIDRequestApi,
     BulkUpdateTagsUUIDResponseApi,
     DataSuggestionBuildRequestApi,
@@ -419,6 +421,24 @@ export const hogFlowsDestroy = async (projectId: string, id: string, options?: R
     })
 }
 
+export const getHogFlowsAbTestEstimateRetrieveUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hog_flows/${id}/ab_test_estimate/`
+}
+
+/**
+ * How many outcomes a pilot send of this broadcast's saved A/B test can expect per variant.
+ */
+export const hogFlowsAbTestEstimateRetrieve = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<BroadcastPilotEstimateApi> => {
+    return apiMutator<BroadcastPilotEstimateApi>(getHogFlowsAbTestEstimateRetrieveUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getHogFlowsActionsEmailPartialUpdateUrl = (projectId: string, id: string, actionId: string) => {
     return `/api/projects/${projectId}/hog_flows/${id}/actions/${actionId}/email/`
 }
@@ -528,6 +548,25 @@ export const hogFlowsBatchJobsCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(hogFlowBatchJobApi),
+    })
+}
+
+export const getHogFlowsBatchJobsAbTestRetrieveUrl = (projectId: string, id: string, batchJobId: string) => {
+    return `/api/projects/${projectId}/hog_flows/${id}/batch_jobs/${batchJobId}/ab_test/`
+}
+
+/**
+ * The A/B test results of one broadcast send: each variant's rate, the verdict, and any decision.
+ */
+export const hogFlowsBatchJobsAbTestRetrieve = async (
+    projectId: string,
+    id: string,
+    batchJobId: string,
+    options?: RequestInit
+): Promise<BroadcastABTestResultsApi> => {
+    return apiMutator<BroadcastABTestResultsApi>(getHogFlowsBatchJobsAbTestRetrieveUrl(projectId, id, batchJobId), {
+        ...options,
+        method: 'GET',
     })
 }
 

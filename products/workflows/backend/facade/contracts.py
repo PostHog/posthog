@@ -178,6 +178,40 @@ class WorkflowBatchJob:
     created_by: "User | None"
 
 
+@frozen
+class BroadcastABTestArm:
+    samples: int
+    rate: float
+
+
+@frozen
+class BroadcastABTestResults:
+    """Where one A/B broadcast send stands: its arms' results, the plain verdict, and any decision."""
+
+    mode: str
+    metric: str
+    deadline_hours: int
+    experiment_id: int
+    pilot_ended_at: datetime | None
+    deadline: datetime | None
+    decided_arm: str | None
+    decision_reason: str | None
+    decided_at: datetime | None
+    released_at: datetime | None
+    control: BroadcastABTestArm
+    test: BroadcastABTestArm
+    lift: float | None
+    test_chance_to_win: float | None
+    verdict: str
+
+
+@frozen
+class BroadcastPilotEstimate:
+    expected_outcomes_per_arm: int
+    required_outcomes_per_arm: int
+    deadline_hours: int
+
+
 class WorkflowBatchJobNotFound(Exception):
     pass
 

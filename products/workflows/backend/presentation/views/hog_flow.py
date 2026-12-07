@@ -175,6 +175,7 @@ from products.workflows.backend.facade.ab_tests import (
     AB_TEST_ACTION_TYPE,
     AB_TEST_DEFAULT_GOAL_WINDOW,
     ab_tests_enabled,
+    estimate_broadcast_pilot,
     refuse_empty_conversion_goal,
     validate_ab_test_flow,
     validate_ab_test_step,
@@ -206,6 +207,7 @@ from products.workflows.backend.facade.batch_jobs import (
     get_batch_job,
     list_batch_jobs,
     rate_limit_change_unpaces_batch,
+    read_broadcast_ab_test,
     record_pilot_enqueued,
     request_audience_snapshot,
     set_batch_job_status,
@@ -436,6 +438,8 @@ from products.workflows.backend.presentation.views.graph_operations import apply
 from products.workflows.backend.presentation.views.graph_validation import validate_graph
 from products.workflows.backend.presentation.views.hog_flow_batch_job import (
     BATCH_RUN_STATUS_HELP_TEXT,
+    BroadcastABTestResultsSerializer,
+    BroadcastPilotEstimateSerializer,
     HogFlowBatchJobCancelResponseSerializer,
     HogFlowBatchJobSerializer,
 )
@@ -6392,6 +6396,8 @@ class HogFlowViewSet(
     request_dependent_scope_actions = frozenset({"user_blast_radius"})
     scope_object_read_actions = [
         "list",
+        "ab_test_estimate",
+        "batch_job_ab_test",
         "retrieve",
         "logs",
         "metrics",
@@ -9226,6 +9232,41 @@ class HogFlowViewSet(
             {"batch_job_id": str(batch_job.id), "marked": data["marked"], "done": data["done"]},
         )
         return Response({"status": batch_job.status, **data})
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "batch_job_id", OpenApiTypes.UUID, location=OpenApiParameter.PATH, description="ID of the send."
+            ),
+        ],
+        responses={200: BroadcastABTestResultsSerializer},
+        extensions=_BROADCAST_DOCS,
+    )
+    @action(detail=True, methods=["GET"], url_path="batch_jobs/(?P<batch_job_id>[^/.]+)/ab_test", filter_backends=[])
+    def batch_job_ab_test(self, request: Request, *args, **kwargs) -> Response:
+        """The A/B test results of one broadcast send: each variant's rate, the verdict, and any decision."""
+        hog_flow = self._workflow_ref()
+        results = read_broadcast_ab_test(
+            team_id=self.team_id, hog_flow_id=str(hog_flow.id), batch_job_id=kwargs["batch_job_id"]
+        )
+        if results is None:
+            raise exceptions.NotFound("This send has no A/B test.")
+        return Response(BroadcastABTestResultsSerializer(results).data)
+
+    @extend_schema(responses={200: BroadcastPilotEstimateSerializer}, extensions=_BROADCAST_DOCS)
+    @action(detail=True, methods=["GET"], url_path="ab_test_estimate", filter_backends=[])
+    def ab_test_estimate(self, request: Request, *args, **kwargs) -> Response:
+        """How many outcomes a pilot send of this broadcast's saved A/B test can expect per variant."""
+        hog_flow = self._workflow_ref()
+        estimate = estimate_broadcast_pilot(
+            team_id=self.team_id,
+            user_id=cast(User, request.user).id,
+            actions=self._edit_state().actions,
+            audience_filters=hog_flow.trigger_filters,
+        )
+        if estimate is None:
+            raise exceptions.NotFound("This broadcast has no A/B test.")
+        return Response(BroadcastPilotEstimateSerializer(estimate).data)
 
     @extend_schema(methods=["GET"], responses=HogFlowScheduleSerializer(many=True), extensions=_BROADCAST_DOCS)
     @extend_schema(
