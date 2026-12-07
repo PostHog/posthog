@@ -104,6 +104,12 @@ TASK_CONTRACT_VIOLATION_TOTAL = Counter(
     labelnames=["check", "profile"],
 )
 
+TASK_RUN_STATE_PATCH_UNLISTED_KEYS_TOTAL = Counter(
+    "posthog_tasks_run_state_patch_unlisted_keys_total",
+    "Run state PATCH requests that set, remove or append a key outside the listed client and agent keys.",
+    labelnames=["caller"],
+)
+
 TASK_RUN_WORKFLOW_START_TOTAL = Counter(
     "posthog_tasks_task_run_workflow_start_total",
     "TaskRun workflow start lifecycle events",
@@ -717,6 +723,10 @@ def observe_task_wake_refused(*, profile: str, source: str) -> None:
 
 def observe_contract_violation(*, check: str, profile: str) -> None:
     TASK_CONTRACT_VIOLATION_TOTAL.labels(check=check, profile=profile).inc()
+
+
+def observe_run_state_patch_unlisted_keys(*, caller: str) -> None:
+    TASK_RUN_STATE_PATCH_UNLISTED_KEYS_TOTAL.labels(caller=caller).inc()
 
 
 def observe_sandbox_run_start(*, endpoint: str, outcome: str) -> None:

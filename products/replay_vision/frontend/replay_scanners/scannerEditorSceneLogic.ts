@@ -77,6 +77,7 @@ export function scannerStepperSteps(recordingsFirst: boolean): GuidedWizardStep<
 
 export interface ScannerFieldErrors {
     scanner_config?: unknown
+    scope?: unknown
     sampling_rate?: unknown
     credit_limit?: unknown
     duration?: unknown
@@ -108,7 +109,8 @@ export function scannerStepErrors(errors: ScannerFieldErrors): Record<ScannerEdi
         goal: [],
         overview: [],
         details: [],
-        configure: fieldErrorMessages(errors.scanner_config),
+        // The scope field renders beside the config, so its errors send the user to the same step.
+        configure: [...fieldErrorMessages(errors.scanner_config), ...fieldErrorMessages(errors.scope)],
         triggers: fieldErrorMessages(errors.duration),
         budget: [...fieldErrorMessages(errors.sampling_rate), ...fieldErrorMessages(errors.credit_limit)],
     }

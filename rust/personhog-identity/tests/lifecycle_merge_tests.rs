@@ -3681,7 +3681,7 @@ async fn a_move_limited_source_skips_while_the_rest_merge_through_the_rpc() {
     assert!(!big_deleted, "a move-limited source must stay untouched");
     assert!(
         h.warned().is_empty(),
-        "the caller's merge-mode policy decides whether a limit skip is a drop"
+        "the caller warns about a move-limit skip"
     );
 
     h.ctx.cleanup().await.expect("cleanup");

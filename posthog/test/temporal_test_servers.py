@@ -5,6 +5,8 @@ from the temp directory after that. The SDK sets no read timeout on that downloa
 test until the job timeout. Each attempt here starts one server in a child process group that is killed at the
 deadline. If every attempt fails, a test that needs that server's default download raises `TemporalServerDownloadError`,
 and other tests still run.
+
+CI jobs that provision verified binaries set POSTHOG_TEMPORAL_TEST_SERVER_DIR to disable SDK downloads.
 """
 
 import os
@@ -41,10 +43,9 @@ class TemporalServerDownloadError(RuntimeError):
     pass
 
 
-def _is_downloaded(method: str) -> bool:
-    # A rename in sdk-core only costs one child process per run.
+def _binary_path(method: str, directory: Path) -> Path:
     _, binary = SERVERS[method]
-    return (Path(tempfile.gettempdir()) / f"{binary}-sdk-python-{temporalio.service.__version__}").is_file()
+    return directory / f"{binary}-sdk-python-{temporalio.service.__version__}"
 
 
 def _prepare(method: str) -> bool:
@@ -69,11 +70,15 @@ def _prepare(method: str) -> bool:
     return False
 
 
-def _fail_default_downloads(method: str) -> None:
+def _configure_server_launch(method: str, verified_path: Path | None = None) -> None:
     prefix, _ = SERVERS[method]
     start = getattr(WorkflowEnvironment, method)
 
     async def guarded(cls: type[WorkflowEnvironment], **kwargs: object) -> WorkflowEnvironment:
+        if verified_path is not None:
+            kwargs[f"{prefix}_existing_path"] = str(verified_path)
+            return await start(**kwargs)
+
         downloads_default = (
             kwargs.get(f"{prefix}_existing_path") is None
             and kwargs.get(f"{prefix}_download_version", "default") == "default"
@@ -91,9 +96,19 @@ def install() -> None:
     # Every dev server that start_local() spawns inherits this environment. Without the variable, the server
     # reports to version-info.temporal.io on each start, and a test run starts many of them.
     os.environ.setdefault("TEMPORAL_VERSION_CHECK_DISABLED", "1")
+    if verified_directory := os.environ.get("POSTHOG_TEMPORAL_TEST_SERVER_DIR"):
+        paths = {method: _binary_path(method, Path(verified_directory)) for method in SERVERS}
+        for method, path in paths.items():
+            if not path.is_file() or not os.access(path, os.X_OK):
+                raise TemporalServerDownloadError(f"Missing verified Temporal executable for {method}: {path}")
+        for method, path in paths.items():
+            _configure_server_launch(method, path)
+        return
+
+    temp_directory = Path(tempfile.gettempdir())
     for method in SERVERS:
-        if not _is_downloaded(method) and not _prepare(method):
-            _fail_default_downloads(method)
+        if not _binary_path(method, temp_directory).is_file() and not _prepare(method):
+            _configure_server_launch(method)
 
 
 def _start_once(method: str) -> NoReturn:

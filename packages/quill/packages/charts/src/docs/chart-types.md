@@ -134,6 +134,21 @@ Each label takes light or dark text from the cell fill behind it, and is dropped
 `config.highlightedColumns` draws a band behind the named columns, for a column the consumer selected or is hovering.
 The consumer owns the column header, so it owns the click and hover that set those indices.
 
+## ChoroplethMap
+
+A world map with each area shaded by its value on one accent, using the same `colorScale` ramp as `Heatmap`.
+`geography: 'countries'` keys `data` by ISO 3166-1 alpha-2 code (`US`), and `'regions'` by ISO 3166-2 subdivision code (`US-CA`), the codes GeoIP returns.
+A code with no shape on the map is ignored. Antarctica is left out.
+An area with no entry, or a value of 0 or less, draws as plain land. Its tooltip says "No data" when it has no entry.
+An area too small to see at the chart's size, such as Singapore or a city region, draws as a dot when it has a value, and the dot is its hover and click target.
+The region map draws borders between countries over the region borders.
+The default tooltip is `DefaultTooltip` with one row: the area name and its value through `config.valueFormatter`. `datum.label` replaces the map's name for an area.
+`onAreaClick` fires for any area with a code, with `value: null` when `data` has no entry for it.
+
+The shapes load on mount as a separate chunk: about 200 KB for countries and 1 MB for regions, before compression.
+Until they arrive the canvas stays `pending` for snapshot runners.
+They come from Natural Earth's admin-1 file: `pnpm map:generate` merges each country from its regions, simplifies the borders and writes `charts/ChoroplethMap/geo/`.
+
 ## SankeyChart
 
 Flow between stages: `nodes: { id, label?, color?, meta? }[]` and `links: { source, target, value, color?, meta? }[]`, where `source` and `target` are node ids.

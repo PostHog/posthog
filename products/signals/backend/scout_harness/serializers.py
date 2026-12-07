@@ -4223,12 +4223,16 @@ _MAX_MESSAGES_PER_DAY_HELP = (
     "Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. "
     "At most the project ceiling. Changing it needs skill editor access."
 )
+_COMBINE_MESSAGES_HELP = (
+    "Whether a run's messages to the same Slack channel or member go out as one post, up to five messages "
+    "a post. Null uses the default, which is on. Each message still counts toward `max_messages_per_day`."
+)
 
 
 _SPEND_LIMIT_USD_HELP = (
     "The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is "
-    "checked before each run starts, so one run can take the scout over it. Set it together with "
-    "`spend_limit_window`, or set both to null."
+    "checked before each run starts and never during a run, so the scout can go over it by the cost of one "
+    "run. Set it together with `spend_limit_window`, or set both to null."
 )
 _SPEND_LIMIT_WINDOW_HELP = (
     "The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or "
@@ -4612,6 +4616,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
     max_messages_per_day = serializers.IntegerField(
         read_only=True, allow_null=True, help_text=_MAX_MESSAGES_PER_DAY_HELP
     )
+    combine_messages = serializers.BooleanField(read_only=True, allow_null=True, help_text=_COMBINE_MESSAGES_HELP)
     message_cap = serializers.SerializerMethodField(
         help_text=(
             "The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project "
@@ -4637,6 +4642,13 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "Whether this scout is at or over its spend limit. While it is, no new run starts, whether "
             "scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when "
             "earlier spend leaves the window, or when the limit is raised or removed."
+        )
+    )
+    spend_limit_resumes_at = serializers.SerializerMethodField(
+        help_text=(
+            "The earliest time this scout's spend in its window drops below its limit if it spends nothing "
+            "more, so runs can start again. An estimate, because a run in progress can still add cost. Null "
+            "when the scout is under its limit, has none, or spend limits are not available on this project."
         )
     )
     lifecycle_locked = serializers.BooleanField(read_only=True, help_text=_LIFECYCLE_LOCKED_HELP)
@@ -4699,7 +4711,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             batch = [obj]
             if isinstance(self.parent, serializers.ListSerializer) and self.parent.instance is not None:
                 batch += [row for row in self.parent.instance if row.pk != obj.pk and row.pk not in cache]
-            states = spend_limit_states(batch)
+            states = spend_limit_states(batch, include_resumes_at=True)
             cache.update({row.pk: states.get(row.pk) for row in batch})
         return cache.get(obj.pk)
 
@@ -4712,6 +4724,11 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
     def get_spend_limit_reached(self, obj: SignalScoutConfig) -> bool:
         state = self._spend_limit_state(obj)
         return state.reached if state else False
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_spend_limit_resumes_at(self, obj: SignalScoutConfig) -> datetime | None:
+        state = self._spend_limit_state(obj)
+        return state.resumes_at if state else None
 
     def _effective_precheck(self, obj: SignalScoutConfig) -> EffectivePrecheck:
         # Two fields read it, and the skill default reads the flag payload, so resolve it once per row.
@@ -4786,6 +4803,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "report_actions",
             "max_report_actions_per_day",
             "max_messages_per_day",
+            "combine_messages",
             "message_cap",
             "message_cap_default",
             "message_cap_ceiling",
@@ -4793,6 +4811,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "spend_limit_window",
             "spend_in_window_usd",
             "spend_limit_reached",
+            "spend_limit_resumes_at",
             "lifecycle_locked",
             "allowed_mcp_tools",
             "tool_preset",
@@ -4891,6 +4910,7 @@ class _ScoutConfigCapabilityFieldsMixin(serializers.Serializer):
     max_messages_per_day = serializers.IntegerField(
         required=False, allow_null=True, min_value=0, max_value=32767, help_text=_MAX_MESSAGES_PER_DAY_HELP
     )
+    combine_messages = serializers.BooleanField(required=False, allow_null=True, help_text=_COMBINE_MESSAGES_HELP)
     lifecycle_locked = serializers.BooleanField(required=False, help_text=_LIFECYCLE_LOCKED_HELP)
     allowed_mcp_tools = _allowed_mcp_tools_field()
     tool_preset = serializers.ChoiceField(
@@ -5220,6 +5240,7 @@ class SignalScoutConfigUpdateSerializer(_ScoutConfigCapabilityFieldsMixin, seria
             "report_actions",
             "max_report_actions_per_day",
             "max_messages_per_day",
+            "combine_messages",
             "spend_limit_usd",
             "spend_limit_window",
             "precheck_query",

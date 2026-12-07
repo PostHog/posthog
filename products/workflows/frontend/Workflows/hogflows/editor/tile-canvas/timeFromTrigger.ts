@@ -1,4 +1,5 @@
 import { getEdgeId } from '../../edgeId'
+import { MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT } from '../../steps/components/HogFlowDuration'
 import type { HogFlowAction, HogFlowEdge } from '../../types'
 import { isWindowDay } from './stepPresentation'
 import { ActionOf } from './stepValues'
@@ -37,7 +38,7 @@ const CLOCK_CHANGE_SECONDS = SECONDS_PER_UNIT.h
 const NO_WAIT: TimeFromTrigger = { minSeconds: 0, maxSeconds: 0 }
 const UNKNOWN_WAIT: TimeFromTrigger = { minSeconds: 0, maxSeconds: null }
 
-function durationSeconds(value: string | undefined | null, ceilings: Record<DurationUnit, number>): number | null {
+function durationSeconds(value: string | undefined | null, ceilings: Record<string, number>): number | null {
     const parts = DURATION_PATTERN.exec(value ?? '')
     if (!parts) {
         return null
@@ -216,6 +217,64 @@ export function timeFromTrigger(workflow: FlowGraph): TimesFromTrigger {
         })
     }
     return { steps, edges }
+}
+
+const CLICK_WINDOW = '1d'
+// A test judged on the workflow goal's 90 day default would take months, so its own goal waits a week at most.
+export const AB_TEST_GOAL_WINDOW = '7d'
+
+/** The window an A/B test's goal starts with: a week, or the workflow goal's window when that is shorter. */
+export function abTestGoalWindow(workflowWindow: string | null | undefined): string {
+    const workflowSeconds = durationSeconds(workflowWindow, MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT)
+    const weekSeconds = durationSeconds(AB_TEST_GOAL_WINDOW, MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT) as number
+    return workflowWindow && workflowSeconds !== null && workflowSeconds < weekSeconds
+        ? workflowWindow
+        : AB_TEST_GOAL_WINDOW
+}
+
+export interface ABTestJudgingWindow {
+    /** How long after entering the test each person is judged, or null when a wait on a branch has no end the editor can read. */
+    judgedAfterDays: number | null
+    /** One branch waits much longer than the other, so the arms differ in when they send as well as what. */
+    unevenWaits: boolean
+}
+
+/** The longest a person waits on one arm's branch, timed as if the test step were the trigger. */
+function branchWaitSeconds(workflow: FlowGraph, stepId: string, index: number): number | null {
+    const actions = workflow.actions.map((action) =>
+        action.id === stepId
+            ? ({ ...action, type: 'trigger' } as HogFlowAction)
+            : action.type === 'trigger'
+              ? ({ ...action, type: 'exit' } as HogFlowAction)
+              : action
+    )
+    const edges = workflow.edges.filter(
+        (edge) => edge.from !== stepId || (edge.type === 'branch' && edge.index === index)
+    )
+    let longest = 0
+    for (const time of timeFromTrigger({ actions, edges }).steps.values()) {
+        if (time.maxSeconds === null) {
+            return null
+        }
+        longest = Math.max(longest, time.maxSeconds)
+    }
+    return longest
+}
+
+/** The A/B test is judged once the longer branch's waits and the goal window have passed for each person. */
+export function abTestJudgingWindow(workflow: FlowGraph, step: ActionOf<'ab_test'>): ABTestJudgingWindow {
+    const armWaits = step.config.arms.map((_, index) => branchWaitSeconds(workflow, step.id, index))
+    const goalWindow = step.config.metric === 'clicks' ? CLICK_WINDOW : step.config.goal?.window
+    const goalSeconds = durationSeconds(goalWindow ?? AB_TEST_GOAL_WINDOW, MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT)
+    if (goalSeconds === null || armWaits.some((wait) => wait === null)) {
+        return { judgedAfterDays: null, unevenWaits: false }
+    }
+    const longest = Math.max(...(armWaits as number[]))
+    const shortest = Math.min(...(armWaits as number[]))
+    return {
+        judgedAfterDays: Math.ceil((longest + goalSeconds) / DAY_SECONDS),
+        unevenWaits: longest >= 2 * shortest && longest - shortest >= DAY_SECONDS,
+    }
 }
 
 const UNIT_NAMES: [seconds: number, one: string, many: string][] = [

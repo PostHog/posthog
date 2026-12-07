@@ -44,12 +44,15 @@ import { getHogFlowStep } from './steps/HogFlowSteps'
 import { CyclotronInputType } from './steps/types'
 import type { DropzoneNode, HogFlow, HogFlowAction, HogFlowActionEdge, HogFlowActionNode } from './types'
 import type { HogFlowEdge } from './types'
+import { isBranchingAction } from './workflowBranches'
 
 export function computeInsertEdges(
     edges: HogFlow['edges'],
     newActionId: string,
     branchEdges: number,
-    edgesToReplace: HogFlow['edges']
+    edgesToReplace: HogFlow['edges'],
+    // An A/B test routes every run down an arm, so it has no fall-through edge.
+    withContinueEdge = true
 ): HogFlow['edges'] | null {
     const edgeIdsToReplace = new Set(edgesToReplace.map(getEdgeId))
     const matchingEdges = edges.filter((edge) => edgeIdsToReplace.has(getEdgeId(edge)))
@@ -67,12 +70,9 @@ export function computeInsertEdges(
             type: 'branch' as const,
             from: newActionId,
         })),
-        {
-            ...matchingEdges[0],
-            index: undefined,
-            type: 'continue' as const,
-            from: newActionId,
-        },
+        ...(withContinueEdge
+            ? [{ ...matchingEdges[0], index: undefined, type: 'continue' as const, from: newActionId }]
+            : []),
     ]
 }
 
@@ -147,16 +147,10 @@ export function computeMoveEdges(
     return newEdges
 }
 
-const BRANCHING_STEP_TYPES: HogFlowAction['type'][] = [
-    'conditional_branch',
-    'random_cohort_branch',
-    'wait_until_condition',
-]
-
 /** A step moves on its own when it has one next step and no paths of its own to carry along. */
 export function canMoveStep(workflow: HogFlow, actionId: string): boolean {
     const action = workflow.actions.find((candidate) => candidate.id === actionId)
-    if (!action || action.type === 'trigger' || action.type === 'exit' || BRANCHING_STEP_TYPES.includes(action.type)) {
+    if (!action || action.type === 'trigger' || action.type === 'exit' || isBranchingAction(action)) {
         return false
     }
     return new Set(workflow.edges.filter((edge) => edge.from === actionId).map((edge) => edge.to)).size === 1
@@ -392,6 +386,53 @@ export interface hogFlowEditorLogicActions {
                                 | null
                                 | undefined
                             type: 'exit'
+                            updated_at?: number | undefined
+                        }
+                      | {
+                            config: {
+                                arms: [
+                                    {
+                                        key: 'control'
+                                        weight: number
+                                    },
+                                    {
+                                        holdout?: boolean | undefined
+                                        key: string
+                                        weight: number
+                                    },
+                                ]
+                                goal?: any
+                                metric: 'clicks' | 'conversion'
+                            }
+                            created_at?: number | undefined
+                            description: string
+                            filters?:
+                                | {
+                                      actions?: any[] | undefined
+                                      events?: any[] | undefined
+                                      properties?: any[] | undefined
+                                  }
+                                | null
+                                | undefined
+                            id: string
+                            name: string
+                            on_error?: 'abort' | 'continue' | null | undefined
+                            output_variable?:
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }[]
+                                | null
+                                | undefined
+                            type: 'ab_test'
                             updated_at?: number | undefined
                         }
                       | {
@@ -1350,6 +1391,53 @@ export interface hogFlowEditorLogicActions {
                                 | null
                                 | undefined
                             type: 'exit'
+                            updated_at?: number | undefined
+                        }
+                      | {
+                            config: {
+                                arms: [
+                                    {
+                                        key: 'control'
+                                        weight: number
+                                    },
+                                    {
+                                        holdout?: boolean | undefined
+                                        key: string
+                                        weight: number
+                                    },
+                                ]
+                                goal?: any
+                                metric: 'clicks' | 'conversion'
+                            }
+                            created_at?: number | undefined
+                            description: string
+                            filters?:
+                                | {
+                                      actions?: any[] | undefined
+                                      events?: any[] | undefined
+                                      properties?: any[] | undefined
+                                  }
+                                | null
+                                | undefined
+                            id: string
+                            name: string
+                            on_error?: 'abort' | 'continue' | null | undefined
+                            output_variable?:
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }
+                                | {
+                                      key: string
+                                      label?: string | null | undefined
+                                      result_path?: string | null | undefined
+                                      spread?: boolean | null | undefined
+                                  }[]
+                                | null
+                                | undefined
+                            type: 'ab_test'
                             updated_at?: number | undefined
                         }
                       | {
@@ -2566,7 +2654,7 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                     return false
                 }
 
-                return !!selectedNode && !BRANCHING_STEP_TYPES.includes(selectedNode.data.type)
+                return !!selectedNode && !isBranchingAction(selectedNode.data)
             },
         ],
     }),
@@ -2882,7 +2970,8 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                         values.workflow.edges,
                         newAction.id,
                         branchEdges,
-                        edgesToBeReplaced
+                        edgesToBeReplaced,
+                        newAction.type !== 'ab_test'
                     )
 
                     if (!newEdges) {

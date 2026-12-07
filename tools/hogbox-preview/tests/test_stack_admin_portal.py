@@ -37,7 +37,7 @@ class _RecordingBackend:
         self.files[remote_path] = content if isinstance(content, str) else content.decode()
 
     def exec(self, command, *, timeout: int = 120) -> ExecResult:
-        return ExecResult(1, "0\n", "")
+        return ExecResult(0, "1\n", "")
 
 
 @unittest.skipUnless(HAVE_SDK, "posthog-hogland SDK not installed")

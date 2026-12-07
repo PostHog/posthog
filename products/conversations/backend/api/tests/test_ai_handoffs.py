@@ -9,7 +9,7 @@ from parameterized import parameterized
 
 from posthog.models.comment import Comment
 
-from products.conversations.backend.models import Ticket
+from products.conversations.backend.models import Ticket, TicketAssignment
 from products.conversations.backend.models.constants import Channel, Status
 
 RUN_FINISHED_AT = datetime(2026, 5, 4, 12, 0, tzinfo=UTC)
@@ -108,6 +108,22 @@ class TestAiHandoffs(APIBaseTest):
             "question_ready": 1,
             "needs_answer": 1,
             "in_progress": 1,
+        }
+
+    def test_counts_follow_the_filters_of_the_list(self) -> None:
+        mine = self._ticket(_triage("suggested"))
+        TicketAssignment.objects.create(ticket=mine, user=self.user)
+        self._ticket(_triage("escalated_no_reply"))
+        self._ticket({"status": "in_progress"})
+
+        # The unfiltered call fills the cache, and the filtered call must not read it.
+        assert self.client.get(self.counts_url).json()["total"] == 2
+        assert self.client.get(self.counts_url, {"assignee": "me"}).json() == {
+            "total": 1,
+            "reply_ready": 1,
+            "question_ready": 0,
+            "needs_answer": 0,
+            "in_progress": 0,
         }
 
     def test_list_carries_the_latest_ai_note(self) -> None:

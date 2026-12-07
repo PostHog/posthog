@@ -674,14 +674,6 @@ export const VisionObservationsRetrieveQueryParams = () => zod.object({
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe('Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.'),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe('Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.'),
 })
 
 /**
@@ -1886,14 +1878,6 @@ export const VisionScannersObservationsListQueryParams = () => zod.object({
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe('Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.'),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe('Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.'),
 })
 
 /**
@@ -2008,14 +1992,6 @@ export const VisionScannersObservationsRetrieveQueryParams = () => zod.object({
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe('Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.'),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe('Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.'),
 })
 
 /**
@@ -2129,14 +2105,6 @@ export const VisionScannersObservationsStatsRetrieveQueryParams = () => zod.obje
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe('Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.'),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe('Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.'),
 })
 
 /**

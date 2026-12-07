@@ -37,7 +37,6 @@ import {
     observationFilterParams,
     observationListUrlParams,
     parseObservationListUrl,
-    RETIRED_FILTER_PARAM_NAMES,
 } from './observationListParams'
 import { replayScannerLogic } from './replayScannerLogic'
 import { ReplayScannerTab } from './replayScannerSceneLogic'
@@ -421,7 +420,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             const next = { ...router.values.searchParams } as Record<string, string | number | undefined>
             // Clear the table's keys, then re-add only the ones the current state sets, so a cleared
             // filter or a return to page 1 drops its param rather than lingering.
-            for (const key of [...OBSERVATION_LIST_URL_PARAM_KEYS, ...RETIRED_FILTER_PARAM_NAMES]) {
+            for (const key of OBSERVATION_LIST_URL_PARAM_KEYS) {
                 delete next[key]
             }
             Object.assign(

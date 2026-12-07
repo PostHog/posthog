@@ -37,7 +37,6 @@ from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.file_system.file_system_view_log import FileSystemViewLog
 from posthog.models.tag import Tag
 from posthog.models.tagged_item import TaggedItem
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
@@ -50,6 +49,7 @@ from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
+from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.surveys.backend.models import Survey
 
 
@@ -2086,6 +2086,23 @@ class TestFileSystemAPIAdvancedPermissions(APIBaseTest):
         refs = {item["ref"] for item in filtered.json()["results"]}
         self.assertNotIn(str(hidden.id), refs, "a withheld tag must not be inferable from the filter")
         self.assertIn(str(visible.id), refs, "the filter must still return tagged objects the user can see")
+
+    @parameterized.expand([("no_access_control", None, True), ("none_access", "none", False)])
+    @patch("posthoganalytics.feature_enabled", return_value=True)
+    def test_search_by_id_respects_access_control(
+        self, _name: str, access_level: str | None, visible: bool, mock_flag: MagicMock
+    ) -> None:
+        FileSystem.objects.create(
+            team=self.team, path="Unfiled/Checkout redesign", type="experiment", ref="4821", created_by=self.other_user
+        )
+        if access_level:
+            self._create_access_control(resource="experiment", resource_id="4821", access_level=access_level)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/file_system/search/", {"search": "4821"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        refs = [item["entry"]["ref"] for item in response.json()["results"]]
+        self.assertEqual(refs, ["4821"] if visible else [])
 
     @patch("posthoganalytics.feature_enabled", return_value=True)
     def test_list_excludes_items_with_none_access(self, mock_flag):

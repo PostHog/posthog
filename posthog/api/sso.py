@@ -35,6 +35,7 @@ from social_django.models import UserSocialAuth
 from social_django.strategy import DjangoStrategy
 from social_django.utils import load_backend, load_strategy
 
+from posthog.api.saml_signature_screen import install_signature_context_allowlist, screen_saml_response
 from posthog.api.scim.utils import mask_email
 from posthog.constants import AvailableFeature
 from posthog.helpers.email_utils import EmailLookupHandler
@@ -45,6 +46,8 @@ from posthog.models.organization_domain import OrganizationDomain
 from posthog.redis import get_client
 
 saml_logger = structlog.get_logger("posthog.auth.saml")
+
+install_signature_context_allowlist()
 
 
 def _saml_log_context(email: str, organization_id: UUID | None = None) -> dict[str, Any]:
@@ -135,8 +138,14 @@ class MultitenantSAMLAuth(SAMLAuth):
         validate_idp_partial(self, partial)
         return super().continue_pipeline(partial)
 
-    def auth_complete(self, *args, **kwargs):
+    def auth_complete(self, *args: Any, **kwargs: Any) -> Any:
         self.authentication_started_at = int(time.time())
+        saml_response = self.strategy.request_data().get("SAMLResponse")
+        if saml_response:
+            rejection = screen_saml_response(saml_response)
+            if rejection:
+                saml_logger.warning("saml_response_screen_rejected", reason=rejection)
+                raise AuthFailed(self, "SAML response is invalid.")
         # attempt to recover from missing relay state in idp-initiated SAML
         self._recover_idp_initiated_relay_state()
         data = self.strategy.request_data()

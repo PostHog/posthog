@@ -47,6 +47,8 @@ const OFFSET_DURATION_STRING = z.string().superRefine((v, ctx) => {
     }
 })
 
+const AB_TEST_ARM_WEIGHT = z.number().int().min(1, 'Each arm needs at least 1%').max(99, 'Each arm needs at least 1%')
+
 const _commonActionFields = {
     id: z.string(),
     name: z.string(),
@@ -253,6 +255,32 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
                 })
             ),
         }),
+    }),
+    z.object({
+        ..._commonActionFields,
+        type: z.literal('ab_test'),
+        // Keep in sync with ABTestConfigSerializer in products/workflows/backend/services/ab_tests.py.
+        config: z
+            .object({
+                arms: z
+                    .tuple([
+                        z.object({ key: z.literal('control'), weight: AB_TEST_ARM_WEIGHT }),
+                        z.object({
+                            key: z.string().regex(/^[a-z0-9_-]{1,64}$/),
+                            weight: AB_TEST_ARM_WEIGHT,
+                            holdout: z.boolean().optional(),
+                        }),
+                    ])
+                    .refine(([control, challenger]) => control.weight + challenger.weight === 100, {
+                        message: 'Arm weights must add up to 100',
+                    }),
+                metric: z.enum(['conversion', 'clicks']),
+                goal: z.any().optional().nullable(),
+            })
+            .refine(({ metric, goal }) => metric !== 'conversion' || goal?.events?.length || goal?.filters?.length, {
+                message: 'Add an event or a property to the goal',
+                path: ['goal'],
+            }),
     }),
     z.object({
         ..._commonActionFields,

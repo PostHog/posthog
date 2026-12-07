@@ -1,5 +1,6 @@
 import os
 import re
+import sys
 import json
 import shlex
 import base64
@@ -36,6 +37,7 @@ LINK_TARGET_PATTERN = re.compile(r"\]\([^)]*\)|https?://\S+")
 CODE_FENCE_PATTERN = re.compile(r"^\s*(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 SOURCE_DIFF_ATTACHMENT_NAME = "knowledge-writer-source.diff"
 HARNESS_FOLDER = ".posthog"
+START_ARGUMENT = "start"
 WRITER_QUOTES_PATH = ".git/writer-quotes.json"
 COMPANION_PATHS = frozenset({"vercel.json", "src/navs/index.js"})
 RULES_FILE_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"})
@@ -769,6 +771,12 @@ def is_docs_path(path: str, docs_paths: tuple[str, ...]) -> bool:
     return any(path == docs_path or path.startswith(f"{docs_path}/") for docs_path in docs_paths)
 
 
+def is_docs_page_or_companion(path: str, docs_folders: tuple[str, ...]) -> bool:
+    if is_rules_file(path) or any(segment.startswith(".") for segment in path.split("/")):
+        return False
+    return path in COMPANION_PATHS or (path.endswith(DOCS_SOURCE_EXTENSIONS) and is_docs_path(path, docs_folders))
+
+
 def changed_page_keys(
     changed_files: list[dict], docs_paths: tuple[str, ...], *, statuses: frozenset[str] = PAGE_CHANGING_STATUSES
 ) -> frozenset[str]:
@@ -1188,7 +1196,8 @@ def docs_folder_page_key(path: str, docs_folders: tuple[str, ...]) -> str | None
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SandboxChangeSettings:
-    base_sha: str
+    start_sha: str
+    default_sha: str
     docs_folders: tuple[str, ...]
     docs_url_path: str
     max_path_bytes: int
@@ -1201,6 +1210,7 @@ class SandboxChangeSettings:
 
 @dataclass(frozen=False, slots=True, kw_only=True)
 class SandboxChange:
+    base_tree: str
     problems: list[str]
     written: dict[str, str]
     deleted: list[str]
@@ -1210,15 +1220,110 @@ class SandboxChange:
     head_texts: dict[str, str | None]
 
 
+def run_sandbox_script(settings: SandboxChangeSettings) -> int:
+    if sys.argv[1:] == [START_ARGUMENT]:
+        return sandbox_start(settings)
+    return sandbox_change_check(settings)
+
+
+def sandbox_start(settings: SandboxChangeSettings) -> int:
+    shas = dict.fromkeys((settings.start_sha, settings.default_sha))
+    subprocess.run(["git", "fetch", "-q", "origin", *shas], check=True)
+    subprocess.run(["git", "checkout", "-q", "--detach", start_commit(settings)], check=True)
+    show_agent("Checked out the docs to edit")
+    return 0
+
+
+def start_commit(settings: SandboxChangeSettings) -> str:
+    if settings.start_sha == settings.default_sha:
+        return settings.default_sha
+    tree = start_tree(settings)
+    identity = ("-c", "user.name=knowledge-writer", "-c", "user.email=knowledge-writer@localhost")
+    return (
+        git_output(*identity, "commit-tree", tree, "-p", settings.start_sha, "-m", "Docs writer start").decode().strip()
+    )
+
+
+def start_tree(settings: SandboxChangeSettings) -> str:
+    default_pages = page_entries(settings.default_sha, settings.docs_folders)
+    start_pages = page_entries(settings.start_sha, settings.docs_folders)
+    removals = [b"0 " + b"0" * len(settings.default_sha) + b"\t" + path for path in default_pages]
+    additions = [entry + b"\t" + path for path, entry in start_pages.items()]
+    index_info = b"".join(line + b"\0" for line in [*removals, *additions])
+    with tempfile.TemporaryDirectory(prefix="writer-start-index-") as folder:
+        environment = {**os.environ, "GIT_INDEX_FILE": os.path.join(folder, "index")}
+        git_output("read-tree", settings.default_sha, environment=environment)
+        git_output("update-index", "-z", "--index-info", environment=environment, stdin=index_info)
+        return git_output("write-tree", environment=environment).decode().strip()
+
+
+def page_entries(commit_sha: str, docs_folders: tuple[str, ...]) -> dict[bytes, bytes]:
+    listed = (
+        entry.split(b"\t", 1)
+        for entry in git_output("ls-tree", "-r", "-z", "--full-tree", commit_sha).split(b"\0")
+        if entry
+    )
+    return {
+        path: entry
+        for entry, path in listed
+        if is_docs_page_or_companion(path.decode("utf-8", "replace"), docs_folders)
+    }
+
+
+def started_tree(settings: SandboxChangeSettings) -> str | None:
+    if not all(is_commit_present(sha) for sha in (settings.start_sha, settings.default_sha)):
+        return None
+    tree = start_tree(settings)
+    if git_output("rev-parse", "HEAD^{tree}").decode().strip() != tree:
+        return None
+    return tree
+
+
+def is_commit_present(sha: str) -> bool:
+    return subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode == 0
+
+
+def outside_pages_problem(edited_paths: frozenset[str], docs_folders: tuple[str, ...]) -> str | None:
+    outside_paths = sorted(
+        path for path in edited_paths if not is_docs_page_or_companion(path, docs_folders) and not is_rules_file(path)
+    )
+    if not outside_paths:
+        return None
+    return (
+        f"{len(outside_paths)} files that are not docs pages, navs, redirects or rules files differ from the files "
+        "you start from, so the repository's checks did not run. Undo your edits to them:\n"
+        + "\n".join(outside_paths[:ENFORCER_OUTPUT_TAIL_LINES])
+    )
+
+
 def sandbox_change_check(settings: SandboxChangeSettings) -> int:
     if os.path.lexists(settings.manifest_path):
         os.remove(settings.manifest_path)
-    edited_paths = paths_changed_since(settings.base_sha)
+    base_tree = started_tree(settings)
+    if base_tree is None:
+        show_agent(
+            "The last commit does not hold the files you start from, so the checks did not run. "
+            f"Keep a copy of your edits outside the repository, undo them, run this script with `{START_ARGUMENT}`, "
+            "redo your edits and do not commit them."
+        )
+        return 1
+    edited_paths = paths_changed_since(base_tree)
+    outside_problem = outside_pages_problem(edited_paths, settings.docs_folders)
+    if outside_problem is not None:
+        show_agent(outside_problem)
+        return 1
     stage_change()
-    enforcer_entries, enforcer_problems = run_enforcers(settings.base_sha, edited_paths)
-    listed = git_output("diff", "--cached", "--raw", "-z", "--no-renames", settings.base_sha).split(b"\0")
+    enforcer_entries, enforcer_problems = run_enforcers(base_tree, edited_paths)
+    listed = git_output("diff", "--cached", "--raw", "-z", "--no-renames", base_tree).split(b"\0")
     change = SandboxChange(
-        problems=enforcer_problems, written={}, deleted=[], patches={}, changed_files=[], base_texts={}, head_texts={}
+        base_tree=base_tree,
+        problems=enforcer_problems,
+        written={},
+        deleted=[],
+        patches={},
+        changed_files=[],
+        base_texts={},
+        head_texts={},
     )
     for raw_entry, path in zip(listed[0::2], listed[1::2]):
         read_staged_path(change, settings, raw_entry, path)
@@ -1276,14 +1381,14 @@ def stage_change() -> None:
     subprocess.run(["git", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", HARNESS_FOLDER], check=True)
 
 
-def run_enforcers(base_sha: str, edited_paths: frozenset[str]) -> tuple[list[dict], list[str]]:
+def run_enforcers(base_tree: str, edited_paths: frozenset[str]) -> tuple[list[dict], list[str]]:
     origin_url = remote_origin_url()
     credential_free_origin_url = url_without_credentials(origin_url) if origin_url else origin_url
     if origin_url == credential_free_origin_url:
-        return run_enforcer_runners(base_sha, edited_paths)
+        return run_enforcer_runners(base_tree, edited_paths)
     set_remote_origin_url(credential_free_origin_url)
     try:
-        return run_enforcer_runners(base_sha, edited_paths)
+        return run_enforcer_runners(base_tree, edited_paths)
     finally:
         set_remote_origin_url(origin_url)
 
@@ -1305,13 +1410,13 @@ def set_remote_origin_url(url: str | None) -> None:
     subprocess.run(["git", "remote", "set-url", "origin", str(url)], check=True)
 
 
-def run_enforcer_runners(base_sha: str, edited_paths: frozenset[str]) -> tuple[list[dict], list[str]]:
+def run_enforcer_runners(base_tree: str, edited_paths: frozenset[str]) -> tuple[list[dict], list[str]]:
     entries: list[dict] = []
     problems: list[str] = []
     for runner in (lint_staged_runner(), pre_commit_runner()):
         if runner is None:
             continue
-        entry, problem = run_enforcer(runner, base_sha, edited_paths)
+        entry, problem = run_enforcer(runner, base_tree, edited_paths)
         entries.append(entry)
         if problem is not None:
             problems.append(problem)
@@ -1386,16 +1491,16 @@ def pre_commit_runner() -> EnforcerRunner | None:
     )
 
 
-def run_enforcer(runner: EnforcerRunner, base_sha: str, edited_paths: frozenset[str]) -> tuple[dict, str | None]:
-    not_run_reason = runner.not_run_reason or install_runner(runner, base_sha, edited_paths)
+def run_enforcer(runner: EnforcerRunner, base_tree: str, edited_paths: frozenset[str]) -> tuple[dict, str | None]:
+    not_run_reason = runner.not_run_reason or install_runner(runner, base_tree, edited_paths)
     if not_run_reason is None and shutil.which(runner.run[0]) is None:
         not_run_reason = f"{runner.run[0]} is not installed"
     if not_run_reason is not None:
         show_agent(f"warning: the repository's {runner.name} could not run: {not_run_reason}")
         return enforcer_entry(runner, None, not_run_reason), None
-    exit_code, output = run_enforcer_once(runner, base_sha, edited_paths)
+    exit_code, output = run_enforcer_once(runner, base_tree, edited_paths)
     if exit_code:
-        exit_code, output = run_enforcer_once(runner, base_sha, edited_paths)
+        exit_code, output = run_enforcer_once(runner, base_tree, edited_paths)
     missing_tool = MISSING_TOOL_PATTERN.search(output) if exit_code else None
     if exit_code is None or missing_tool is not None:
         not_run_reason = (
@@ -1413,13 +1518,13 @@ def run_enforcer(runner: EnforcerRunner, base_sha: str, edited_paths: frozenset[
     return enforcer_entry(runner, 0, None), None
 
 
-def install_runner(runner: EnforcerRunner, base_sha: str, edited_paths: frozenset[str]) -> str | None:
+def install_runner(runner: EnforcerRunner, base_tree: str, edited_paths: frozenset[str]) -> str | None:
     marker = Path(f"{ENFORCER_INSTALL_MARKER_PREFIX}{runner.name}")
     lockfile_hash = hashlib.sha256(Path(runner.lockfile).read_bytes()).hexdigest()
     if marker.exists() and marker.read_text() == lockfile_hash:
         return None
     exit_code, output = run_with_timeout(runner.install)
-    restore_paths_formatted_outside_change(base_sha, edited_paths)
+    restore_paths_formatted_outside_change(base_tree, edited_paths)
     stage_change()
     if exit_code is None:
         return f"installing its tools did not finish within {ENFORCER_TIMEOUT_SECONDS} seconds"
@@ -1430,10 +1535,10 @@ def install_runner(runner: EnforcerRunner, base_sha: str, edited_paths: frozense
     return None
 
 
-def run_enforcer_once(runner: EnforcerRunner, base_sha: str, edited_paths: frozenset[str]) -> tuple[int | None, str]:
+def run_enforcer_once(runner: EnforcerRunner, base_tree: str, edited_paths: frozenset[str]) -> tuple[int | None, str]:
     changed_files = sorted(path for path in edited_paths if os.path.isfile(path))
     exit_code, output = run_with_timeout((*runner.run, *(changed_files if runner.is_given_changed_paths else [])))
-    restore_paths_formatted_outside_change(base_sha, edited_paths)
+    restore_paths_formatted_outside_change(base_tree, edited_paths)
     stage_change()
     return exit_code, output
 
@@ -1499,9 +1604,9 @@ def is_enforcer_inherited_name(name: str) -> bool:
     return name in ENFORCER_INHERITED_NAMES or name.startswith(ENFORCER_INHERITED_PREFIXES)
 
 
-def paths_changed_since(base_sha: str) -> frozenset[str]:
+def paths_changed_since(base_tree: str) -> frozenset[str]:
     tracked = git_output(
-        "diff", "--name-only", "--no-renames", "-z", base_sha, "--", ".", f":(exclude){HARNESS_FOLDER}"
+        "diff", "--name-only", "--no-renames", "-z", base_tree, "--", ".", f":(exclude){HARNESS_FOLDER}"
     )
     untracked = git_output("ls-files", "--others", "--exclude-standard", "-z", "--", ".", f":(exclude){HARNESS_FOLDER}")
     return frozenset(
@@ -1509,16 +1614,16 @@ def paths_changed_since(base_sha: str) -> frozenset[str]:
     )
 
 
-def restore_paths_formatted_outside_change(base_sha: str, edited_before: frozenset[str]) -> None:
-    formatted_outside_change = sorted(paths_changed_since(base_sha) - edited_before)
+def restore_paths_formatted_outside_change(base_tree: str, edited_before: frozenset[str]) -> None:
+    formatted_outside_change = sorted(paths_changed_since(base_tree) - edited_before)
     if not formatted_outside_change:
         return
     listed_in_base = git_output(
-        "--literal-pathspecs", "ls-tree", "-r", "--name-only", "-z", base_sha, "--", *formatted_outside_change
+        "--literal-pathspecs", "ls-tree", "-r", "--name-only", "-z", base_tree, "--", *formatted_outside_change
     )
     paths_in_base = sorted(path.decode("utf-8", "replace") for path in listed_in_base.split(b"\0") if path)
     if paths_in_base:
-        git_output("--literal-pathspecs", "checkout", base_sha, "--", *paths_in_base)
+        git_output("--literal-pathspecs", "checkout", base_tree, "--", *paths_in_base)
     for created_path in sorted(set(formatted_outside_change) - set(paths_in_base)):
         git_output("--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", created_path)
         if os.path.lexists(created_path):
@@ -1568,8 +1673,16 @@ def show_agent(line: str) -> None:
     print(line)  # noqa: T201 — the sandbox agent reads the check's stdout
 
 
-def git_output(*arguments: str) -> bytes:
-    return subprocess.run(["git", *arguments], check=True, capture_output=True).stdout
+def git_output(*arguments: str, environment: Mapping[str, str] | None = None, stdin: bytes | None = None) -> bytes:
+    return subprocess.run(["git", *arguments], check=True, capture_output=True, env=environment, input=stdin).stdout
+
+
+def is_entry_changed_at_start(settings: SandboxChangeSettings, base_tree: str, name: str) -> bool:
+    at_start, in_tree = (
+        git_output("--literal-pathspecs", "ls-tree", "-z", commit, "--", name)
+        for commit in (settings.start_sha, base_tree)
+    )
+    return at_start != in_tree
 
 
 def change_spread_problem(changed_paths: list[str], settings: SandboxChangeSettings) -> str | None:
@@ -1605,6 +1718,11 @@ def read_staged_path(change: SandboxChange, settings: SandboxChangeSettings, raw
             f"{name}: only {' and '.join(DOCS_SOURCE_EXTENSIONS)} files can change under the docs folders"
         )
         return
+    if is_entry_changed_at_start(settings, change.base_tree, name):
+        change.problems.append(
+            f"{name}: the pull request you build on has another version of this file, undo this change"
+        )
+        return
     if not is_editable_base_mode(base_mode):
         change.problems.append(
             f"{name}: at the base commit this path is a symlink, submodule or executable file, "
@@ -1627,7 +1745,7 @@ def read_staged_path(change: SandboxChange, settings: SandboxChangeSettings, raw
     if base_mode is not None:
         change.base_texts[name] = base_text
     status = changed_file_status(is_in_base=base_mode is not None, is_deleted=is_deleted)
-    shipped_patch = staged_patch(change, settings.base_sha, name) if status == "modified" else None
+    shipped_patch = staged_patch(change, change.base_tree, name) if status == "modified" else None
     try:
         change.changed_files.append(changed_file_entry(name, status, base_text, head_text, shipped_patch))
     except PatchMismatch:
@@ -1644,7 +1762,7 @@ def staged_head_text(change: SandboxChange, name: str, blob: str) -> str | None:
     return head_text
 
 
-def staged_patch(change: SandboxChange, base_sha: str, name: str) -> str | None:
+def staged_patch(change: SandboxChange, base_tree: str, name: str) -> str | None:
     diff_lines = git_output(
         "--literal-pathspecs",
         "diff",
@@ -1653,7 +1771,7 @@ def staged_patch(change: SandboxChange, base_sha: str, name: str) -> str | None:
         "--no-ext-diff",
         "--no-textconv",
         "--text",
-        base_sha,
+        base_tree,
         "--",
         name,
     ).splitlines(keepends=True)

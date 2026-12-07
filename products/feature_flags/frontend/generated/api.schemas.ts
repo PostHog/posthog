@@ -513,6 +513,29 @@ export interface EvaluationContextSuggestionResponseApi {
     hidden_from_suggestions: boolean
 }
 
+export interface ReplicationLinkProjectApi {
+    /** ID of the project. */
+    id: number
+    /** Name of the project. */
+    name: string
+}
+
+export interface FeatureFlagReplicationLinkApi {
+    /** ID of the link. */
+    readonly id: number
+    /** The project that sends flags. Null when you can't access it. */
+    source_project: ReplicationLinkProjectApi | null
+    /** The project that receives flags. Null when you can't access it. */
+    target_project: ReplicationLinkProjectApi | null
+    /** When the projects were linked. */
+    readonly created_at: string
+}
+
+export interface CreateFeatureFlagReplicationLinkApi {
+    /** ID of the project that receives flags from this project. It must be in the same organization, must not send flags, and must not receive flags from another project. */
+    target_project_id: number
+}
+
 /**
  * * `remote_evaluation` - remote_evaluation
  * * `local_evaluation` - local_evaluation
@@ -641,10 +664,9 @@ export interface FeatureFlagExperimentSetMetadataApi {
  * * `web_experiments` - web_experiments
  * * `product_tours` - product_tours
  */
-export type FeatureFlagCreationContextEnumApi =
-    (typeof FeatureFlagCreationContextEnumApi)[keyof typeof FeatureFlagCreationContextEnumApi]
+export type CreationContextEnumApi = (typeof CreationContextEnumApi)[keyof typeof CreationContextEnumApi]
 
-export const FeatureFlagCreationContextEnumApi = {
+export const CreationContextEnumApi = {
     FeatureFlags: 'feature_flags',
     Experiments: 'experiments',
     Surveys: 'surveys',
@@ -733,7 +755,7 @@ export interface FeatureFlagApi {
      * * `early_access_features` - early_access_features
      * * `web_experiments` - web_experiments
      * * `product_tours` - product_tours */
-    creation_context?: FeatureFlagCreationContextEnumApi
+    creation_context?: CreationContextEnumApi
     /** @nullable */
     is_remote_configuration?: boolean | null
     /** @nullable */

@@ -30,7 +30,7 @@ from posthog.hogql.database.models import (
     UnknownDatabaseField,
     VirtualTable,
 )
-from posthog.hogql.database.trino_locator import TRINO_EXPORTED_POSTHOG_TABLES, TrinoTableLocator
+from posthog.hogql.database.trino_locator import TRINO_EXPORTED_POSTHOG_TABLES, TrinoLocatorKey, TrinoTableLocator
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.placeholders import find_placeholders
 from posthog.hogql.printer.trino_hogql import TrinoHogQLPrinter
@@ -81,7 +81,7 @@ class PreparedTrinoCatalog:
 
     manifest: TrinoCatalogManifest
     _database: Database = field(repr=False, compare=False)
-    _table_locators: Mapping[str, TrinoTableLocator] = field(repr=False, compare=False)
+    _table_locators: Mapping[TrinoLocatorKey, TrinoTableLocator] = field(repr=False, compare=False)
 
     def transpile(
         self,
@@ -188,7 +188,9 @@ def _configure_events_for_trino(database: Database) -> None:
     poe.fields["id"] = events.fields["person_id"]
 
 
-def build_trino_manifest_database(manifest: TrinoCatalogManifest) -> tuple[Database, dict[str, TrinoTableLocator]]:
+def build_trino_manifest_database(
+    manifest: TrinoCatalogManifest,
+) -> tuple[Database, dict[TrinoLocatorKey, TrinoTableLocator]]:
     database = Database(
         timezone=manifest.timezone,
         week_start_day=manifest.week_start_day,
@@ -207,7 +209,7 @@ def build_trino_manifest_database(manifest: TrinoCatalogManifest) -> tuple[Datab
     if "events" in core_tables:
         _configure_events_for_trino(database)
 
-    locators: dict[str, TrinoTableLocator] = {}
+    locators: dict[TrinoLocatorKey, TrinoTableLocator] = {}
     for table in manifest.tables:
         chain = table.logical_name.split(".")
         if not table.logical_name or any(not part for part in chain):
@@ -350,7 +352,7 @@ def transpile_hogql_to_trino_with_database(
     query: str | ast.SelectQuery | ast.SelectSetQuery,
     *,
     database: Database,
-    locators: Mapping[str, TrinoTableLocator] | None = None,
+    locators: Mapping[TrinoLocatorKey, TrinoTableLocator] | None = None,
     values: Mapping[str, object] | None = None,
     filters: HogQLFilters | None = None,
     variables: Mapping[str, HogQLVariable] | None = None,

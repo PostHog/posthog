@@ -5,7 +5,6 @@ import { Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } 
 
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
 import { OrganizationMembershipLevel } from 'lib/constants'
-import { teamLogic } from 'scenes/teamLogic'
 
 import { warehouseLoginsLogic } from '../WarehouseAccessScene/warehouseLoginsLogic'
 
@@ -19,11 +18,10 @@ function WarehouseConnectLoginSelectInner({
     onChange: (username: string) => void
 }): JSX.Element | null {
     const { logins } = useValues(warehouseLoginsLogic)
-    const { currentTeamId } = useValues(teamLogic)
     // Logins come from an admin-only list. Until it loads, or when it fails, the snippets keep the root login.
-    // The snippets target this project's schema, so a login limited to another project is left out.
+    // Only a login that can sign in to Trino is offered. Project logins cannot yet, so they are left out.
     const usernames = (logins ?? [])
-        .filter((login) => !login.disabled && (login.team_id === null || login.team_id === currentTeamId))
+        .filter((login) => !login.disabled && login.works_with_trino)
         .map((login) => login.username)
 
     if (usernames.length < 2) {

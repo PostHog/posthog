@@ -86,8 +86,8 @@ export async function selectRoots(
 
 export async function select(ctx: Context, paths: string[], options: ErrorTrackingOptions): Promise<Selection> {
     const { roots, cwd } = await selectRoots(ctx, paths, options)
-    const artifacts = await discover(ctx, roots, cwd, { publicPathPrefix: options.publicPathPrefix })
-    return { artifacts, roots, cwd }
+    const { artifacts, skipped } = await discover(ctx, roots, cwd, { publicPathPrefix: options.publicPathPrefix })
+    return { artifacts, skipped, roots, cwd }
 }
 
 export interface UploadReport {
@@ -191,7 +191,7 @@ async function uploadFrom(
     folder: string | null
 ): Promise<UploadReport> {
     const worker = commandWorker(ctx)
-    const skipped: Skip[] = [...(injected?.skipped ?? [])]
+    const skipped: Skip[] = [...(injected?.skipped ?? selection.skipped)]
     const warnings: string[] = [...(injected?.warnings ?? [])]
     const releases = session.releases
     const fields = await releaseFields(ctx, options)

@@ -12,6 +12,7 @@ today, and the hour that holds the upper bound. A SELECT around the two sums `to
 the query around the rewrite still gets one row per bucket.
 """
 
+import json
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
@@ -30,6 +31,7 @@ from posthog.hogql.compilation import compilation_budget
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.modifiers import create_default_modifiers_for_team
+from posthog.hogql.property_metadata import load_property_metadata
 from posthog.hogql.query import hogql_select_rewrite
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import names_flag_called_event
 from posthog.hogql.utils import is_integer_timezone
@@ -127,11 +129,27 @@ class _Declined(Exception):
 class _ConditionReads(TraversingVisitor):
     def __init__(self) -> None:
         self.roots: set[str] = set()
+        self.properties: set[str] = set()
+        self.has_unnamed_property = False
         self.has_subquery = False
         self.calls: set[str] = set()
 
     def visit_field(self, node: ast.Field) -> None:
         self.roots.add(str(node.chain[0]))
+        if node.chain[0] != "properties":
+            return
+        if len(node.chain) > 1:
+            self.properties.add(str(node.chain[1]))
+        else:
+            self.has_unnamed_property = True
+
+    def visit_array_access(self, node: ast.ArrayAccess) -> None:
+        key = node.property.value if isinstance(node.property, ast.Constant) else None
+        if _is_field(node.array, "properties") and isinstance(key, str | int):
+            self.roots.add("properties")
+            self.properties.add(str(key))
+            return
+        super().visit_array_access(node)
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         self.has_subquery = True
@@ -186,7 +204,12 @@ class _EventPropertyFilters(_FilterFeature):
     def accepts(self, condition: ast.Expr) -> bool:
         reads = _ConditionReads()
         reads.visit(condition)
-        return not reads.has_subquery and reads.calls <= _PURE_FILTER_FUNCTIONS and reads.roots == {"properties"}
+        return (
+            not reads.has_subquery
+            and not reads.has_unnamed_property
+            and reads.calls <= _PURE_FILTER_FUNCTIONS
+            and reads.roots == {"properties"}
+        )
 
 
 _FILTER_FEATURES: tuple[_FilterFeature, ...] = (_EventName(), _EventPropertyFilters())
@@ -196,6 +219,12 @@ _FILTER_FEATURES: tuple[_FilterFeature, ...] = (_EventName(), _EventPropertyFilt
 class _JobRange:
     start: datetime
     end: datetime
+
+
+@frozen
+class _StoredHours:
+    job_ids: list[str]
+    until: datetime
 
 
 @frozen
@@ -387,9 +416,14 @@ class SeriesValuesRewrite:
     build_on_miss: bool = True
     features: set[Feature] = field(default_factory=set)
     declined: list[Blocker] = field(default_factory=list)
+    unstored: list[Blocker] = field(default_factory=list)
     # One entry per rewritten count query: whether its values were built for this call.
     built: list[bool] = field(default_factory=list)
     raised: bool = False
+
+    def __post_init__(self) -> None:
+        if self.settled_seconds is not None and self.build_on_miss:
+            raise ValueError("settled_seconds applies only to a rewrite that does not build")
 
     @property
     def reads_stored_values(self) -> bool:
@@ -433,13 +467,13 @@ class _Rewriter(CloningVisitor):
         blocker = self._blocker(query, team, stored_until)
         if blocker is not None:
             return self._decline(blocker, cloned)
-        jobs = self._build(query, team, stored_until)
-        if isinstance(jobs, Blocker):
-            return self._decline(jobs, cloned)
-        stored = query.stored_select(jobs, stored_until)
+        stored_hours = self._build(query, team, stored_until)
+        if isinstance(stored_hours, Blocker):
+            return self._decline(stored_hours, cloned)
+        stored = query.stored_select(stored_hours.job_ids, stored_hours.until)
         if self.request.mode == "stored_only":
             return stored
-        return query.union_with_live(stored, cloned, stored_until)
+        return query.union_with_live(stored, cloned, stored_hours.until)
 
     def _decline(self, blocker: Blocker, node: ast.SelectQuery) -> ast.SelectQuery:
         self.request.declined.append(blocker)
@@ -475,7 +509,23 @@ class _Rewriter(CloningVisitor):
         known = [deadline for deadline in deadlines if deadline is not None]
         return min(known) if known else None
 
-    def _build(self, query: _CountQuery, team: Team, stored_until: datetime) -> list[str] | Blocker:
+    def _job_identity(self, query: _CountQuery) -> dict[str, str]:
+        identity = {"engine": "series_values_v1"}
+        reads = _ConditionReads()
+        for condition in query.filters:
+            reads.visit(condition)
+        if reads.properties:
+            metadata = load_property_metadata(
+                self.context,
+                event_property_names=reads.properties,
+                person_property_names=set(),
+                group_property_names={},
+            )
+            types = {name: metadata.event_properties.get(name, {}).get("type") for name in reads.properties}
+            identity["property_types"] = json.dumps(types, sort_keys=True)
+        return identity
+
+    def _build(self, query: _CountQuery, team: Team, stored_until: datetime) -> _StoredHours | Blocker:
         """Makes sure the stored hours exist. Returns the jobs that hold them, or why they are not ready."""
         # The series of one query run in parallel. Once one of them is declined the whole call is, so the
         # others start no build.
@@ -504,7 +554,7 @@ class _Rewriter(CloningVisitor):
             query_type="series_values_insert",
             wait_timeout_seconds=seconds_left,
             read_after_write=True,
-            cache_key_context={"engine": "series_values_v1"},
+            cache_key_context=self._job_identity(query),
             # The wait only stops the next INSERT from starting. Each INSERT gets the time left until the
             # deadline as its own limit, so one that starts late cannot run past it.
             insert_deadline=deadline,
@@ -527,15 +577,24 @@ class _Rewriter(CloningVisitor):
             raise SeriesValuesBuildError("\n".join(result.errors))
         # A job can expire while the executor collects its result. A day that no returned job covers would
         # read as zero.
-        if not result.ready or not result.job_ids or not _covers(result.served_windows, jobs):
-            return Blocker.NOT_READY
-        settled_seconds = self.request.settled_seconds
-        if settled_seconds is not None and not _settled(result.served_windows, settled_seconds):
-            return Blocker.NOT_SETTLED
+        if self.request.build_on_miss:
+            if not result.ready or not result.job_ids or not _covers(result.served_windows, jobs):
+                return Blocker.NOT_READY
+            stored = _StoredHours(job_ids=[str(job_id) for job_id in result.job_ids], until=stored_until)
+        else:
+            prefix, stopped_by = _stored_prefix(
+                result.served_windows if result.ready else result.ready_windows, jobs, self.request.settled_seconds
+            )
+            until = min(stored_until, max((window.end for window in prefix), default=jobs.start))
+            if until <= query.lower:
+                return stopped_by or Blocker.NOT_READY
+            if until < stored_until and stopped_by is not None:
+                self.request.unstored.append(stopped_by)
+            stored = _StoredHours(job_ids=[str(window.job_id) for window in prefix], until=until)
         self.count_queries += 1
         self.request.features.update(query.features)
         self.request.built.append(result.freshly_built)
-        return [str(job_id) for job_id in result.job_ids]
+        return stored
 
 
 @contextmanager
@@ -667,11 +726,24 @@ def _covers(windows: tuple[ServedWindow, ...], jobs: _JobRange) -> bool:
     return covered_until >= jobs.end
 
 
-def _settled(windows: tuple[ServedWindow, ...], seconds: float) -> bool:
-    return all(
-        window.computed_at is not None and window.computed_at >= window.end + timedelta(seconds=seconds)
-        for window in windows
-    )
+def _stored_prefix(
+    windows: tuple[ServedWindow, ...], jobs: _JobRange, settled_seconds: float | None
+) -> tuple[list[ServedWindow], Blocker | None]:
+    prefix: list[ServedWindow] = []
+    covered_until = jobs.start
+    for window in sorted(windows, key=lambda window: window.start):
+        if covered_until >= jobs.end:
+            break
+        if window.start > covered_until:
+            return prefix, Blocker.NOT_READY
+        settled = settled_seconds is None or (
+            window.computed_at is not None and window.computed_at >= window.end + timedelta(seconds=settled_seconds)
+        )
+        if not settled:
+            return prefix, Blocker.NOT_SETTLED
+        prefix.append(window)
+        covered_until = max(covered_until, window.end)
+    return prefix, None if covered_until >= jobs.end else Blocker.NOT_READY
 
 
 def _insert_database(team: Team) -> Database:

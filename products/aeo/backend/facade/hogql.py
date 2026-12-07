@@ -51,7 +51,11 @@ aeo_citation_checks: PostgresTable = PostgresTable(
             description="Prompt version that ran; null for checks recorded before prompts had versions.",
         ),
         "engine": StringDatabaseField(
-            name="engine", description="Answer engine: claude-web-search, openai-web-search, or exa-answer."
+            name="engine",
+            description=(
+                "Answer engine: claude-web-search or openai-web-search. "
+                "Older checks may hold exa-answer or perplexity-web-search."
+            ),
         ),
         "model": StringDatabaseField(name="model", description="Engine model that answered."),
         "mode": StringDatabaseField(

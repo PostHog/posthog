@@ -146,9 +146,9 @@ function conditionalSplitFacts({ key, paths }: PresentationOf<'branch'>): StepFa
     }
 }
 
-function randomSplitFacts({ paths }: PresentationOf<'branch'>): StepFacts {
+function randomSplitFacts({ split, paths }: PresentationOf<'branch'>): StepFacts {
     return {
-        headline: 'Random split',
+        headline: split === 'ab' ? 'A/B test' : 'Random split',
         detail: paths.map((path) => `${path.share}%`).join(' / ') || undefined,
         fields: paths.map((path) => [path.name, path.rule]),
     }

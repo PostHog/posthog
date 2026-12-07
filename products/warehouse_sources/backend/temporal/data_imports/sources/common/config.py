@@ -227,14 +227,30 @@ def validate_config(
         field_flat_key = _get_flat_key(field, prefixes or (), d)
         field_nested_key = _get_nested_key(field, d)
 
+        is_required = field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING
+
         if field_flat_key not in d and field_nested_key not in d and field.name not in d:
             # Field not found in dict
-            if require_fields and field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING:
+            if require_fields and is_required:
                 errors.append(missing_field_error(field.name))
             continue
 
+        is_nested_config = is_config(field_type) or _is_union_of_config(field_type)
+
+        if (
+            require_fields
+            and is_required
+            and not is_nested_config
+            and not _accepts_none(field_type)
+            and _lookup_present_value(d, field_flat_key, field_nested_key, field.name) is None
+        ):
+            # An explicit null for a required field (e.g. `host: null` from an API caller) would
+            # otherwise pass and crash the credential check on the first string operation.
+            errors.append(missing_field_error(field.name))
+            continue
+
         # Validate nested configs
-        if is_config(field_type) or _is_union_of_config(field_type):
+        if is_nested_config:
             if is_config(field_type):
                 config_types = [field_type]
             else:
@@ -280,14 +296,12 @@ def validate_config(
             # Scalar field with a converter: presence is checked above, but a value that can't be
             # converted to the declared type (e.g. `port: "lakjsd"`) would otherwise slip through and
             # crash later in `to_config`. Run the converter now so it surfaces as a validation error.
-            if field_flat_key in d:
-                field_key = field_flat_key
-            elif field_nested_key in d:
-                field_key = field_nested_key
-            else:
-                field_key = field.name
             try:
-                _convert_value(field_meta.converter, d[field_key], field.name)
+                _convert_value(
+                    field_meta.converter,
+                    _lookup_present_value(d, field_flat_key, field_nested_key, field.name),
+                    field.name,
+                )
             except (ValueError, TypeError):
                 errors.append(f"Field '{field.name}' has an invalid value")
 
@@ -511,6 +525,21 @@ def _try_get_meta(t: type) -> MetaConfig | None:
     except AttributeError:
         field_type_meta = None
     return field_type_meta
+
+
+def _lookup_present_value(d: dict[str, typing.Any], flat_key: str, nested_key: str, name: str) -> typing.Any:
+    if flat_key in d:
+        return d[flat_key]
+    if nested_key in d:
+        return d[nested_key]
+    return d[name]
+
+
+def _accepts_none(t: typing.Any) -> bool:
+    if t is typing.Any or t is type(None):
+        return True
+    origin = typing.get_origin(t)
+    return (origin is typing.Union or origin is types.UnionType) and type(None) in typing.get_args(t)
 
 
 def _is_union_of_config(t: typing.Any) -> bool:
