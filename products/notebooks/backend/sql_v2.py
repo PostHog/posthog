@@ -555,7 +555,9 @@ def fetch_sql_v2_page(notebook: Notebook, user: User | None, run: NotebookNodeRu
 _INTERRUPT_ACK_MAX_BYTES = 4096
 
 
-def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNodeRun) -> bool:
+def interrupt_sql_v2_run(
+    notebook: Notebook, user: User | None, run: NotebookNodeRun, runtime: KernelRuntime | None = None
+) -> bool:
     """Ask the kernel-server to interrupt a run; return whether the kernel knew the run.
 
     False means the run never reached the kernel (dispatch still in flight) or already
@@ -563,7 +565,7 @@ def interrupt_sql_v2_run(notebook: Notebook, user: User | None, run: NotebookNod
     when no reachable kernel exists at all, in which case the run's callback can never
     arrive and the caller may mark the run terminal itself.
     """
-    runtime = find_running_runtime(notebook, user)
+    runtime = runtime or find_running_runtime(notebook, user)
     if runtime is None or not runtime.server_url:
         raise SQLV2KernelNotRunning()
 

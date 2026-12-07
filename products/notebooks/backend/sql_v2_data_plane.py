@@ -19,6 +19,7 @@ sends while it runs lives in presentation/views/sandbox_heartbeat.py.
 
 import json
 from typing import Any
+from uuid import UUID
 
 from django.conf import settings
 from django.core import signing
@@ -44,7 +45,7 @@ from posthog.models import Team, User
 from posthog.query_status_access import assert_read_scopes_readable, read_scopes_from_labels
 
 from products.notebooks.backend import frame_store
-from products.notebooks.backend.models import Notebook, NotebookNodeRun
+from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun
 from products.notebooks.backend.sql_v2 import (
     DELIVERY_INLINE,
     DELIVERY_OBJECT_RELAY,
@@ -115,43 +116,47 @@ def record_sandbox_heartbeat(token: str) -> bool:
     if claims.run_id:
         try:
             denied = run_credential_denied_scopes(claims.team_id, claims.run_id)
-            # Dispatch kept the kernel clear of what the key was denied then. A scope the key lost since is
-            # still in frames the kernel cached, which it can use without another fetch.
-            if _kernel_holds_newly_denied_data(claims.team_id, claims.run_id, denied):
-                raise PermissionDenied("The credential that started this run can't read data its kernel holds.")
+            _assert_kernel_data_still_readable(claims.team_id, claims.run_id, claims.runtime_id, denied)
         except PermissionDenied:
             # A refused run is never renewed, so the watchdog fails it and frees its slots even if the cell
             # ignores the interrupt; it can't read data meanwhile.
-            _interrupt_refused_run(claims.team_id, claims.run_id)
+            _interrupt_refused_run(claims.team_id, claims.run_id, claims.runtime_id)
             return True
         touch_run_progress(claims.team_id, claims.notebook_short_id, claims.run_id)
     return True
 
 
-def _kernel_holds_newly_denied_data(team_id: int, run_id: str, denied: frozenset[str]) -> bool:
-    row = (
-        NotebookNodeRun.objects.for_team(team_id)
-        .filter(id=run_id)
-        .values_list("credential_denied_scopes", "kernel_runtime_id")
-        .first()
-    )
-    if row is None:
-        return False
-    newly_denied = denied - stored_credential_denied_scopes(row[0])
-    return bool(newly_denied) and not newly_denied.isdisjoint(kernel_read_scopes(team_id, row[1]))
+def _assert_kernel_data_still_readable(
+    team_id: int, run_id: str, token_runtime_id: str | None, denied: frozenset[str]
+) -> None:
+    """Raise `PermissionDenied` when the kernel caches data the run may no longer read.
+
+    The kernel uses cached frames without another fetch, so a scope lost after dispatch is only
+    caught here. The token's kernel is the one running the cell, even after a retry repoints the run.
+    """
+    run = NotebookNodeRun.objects.for_team(team_id).filter(id=run_id).select_related("team", "user").first()
+    if run is None:
+        return
+    read_scopes = kernel_read_scopes(team_id, UUID(token_runtime_id) if token_runtime_id else run.kernel_runtime_id)
+    # Dispatch kept the kernel clear of what the key was denied then, and legacy runs have no snapshot.
+    newly_denied = denied - stored_credential_denied_scopes(run.credential_denied_scopes)
+    if not newly_denied.isdisjoint(read_scopes):
+        raise PermissionDenied("The credential that started this run can't read data its kernel holds.")
+    if run.user is not None and run.node_type in (NotebookNodeRun.NodeType.PYTHON, NotebookNodeRun.NodeType.DUCKDB):
+        assert_read_scopes_readable(read_scopes, run.team, run.user)
 
 
 _REFUSED_RUN_INTERRUPT_TTL_SECONDS = 60
 
 
-def _interrupt_refused_run(team_id: int, run_id: str) -> None:
+def _interrupt_refused_run(team_id: int, run_id: str, runtime_id: str | None) -> None:
     """Ask the kernel to stop a refused run, at most once a minute however many heartbeats arrive."""
-    claim = f"notebook_refused_run_interrupt:{team_id}:{run_id}"
+    claim = f"notebook_refused_run_interrupt:{team_id}:{run_id}:{runtime_id}"
     if cache.add(claim, 1, timeout=_REFUSED_RUN_INTERRUPT_TTL_SECONDS):
-        _send_refused_run_interrupt(team_id, run_id)
+        _send_refused_run_interrupt(team_id, run_id, runtime_id)
 
 
-def _send_refused_run_interrupt(team_id: int, run_id: str) -> bool:
+def _send_refused_run_interrupt(team_id: int, run_id: str, runtime_id: str | None) -> bool:
     run = (
         NotebookNodeRun.objects.for_team(team_id)
         .filter(id=run_id, status=NotebookNodeRun.Status.RUNNING)
@@ -160,8 +165,14 @@ def _send_refused_run_interrupt(team_id: int, run_id: str) -> bool:
     )
     if run is None or run.node_type == NotebookNodeRun.NodeType.HOGQL:
         return False
+    runtime = None
+    if runtime_id:
+        # nosemgrep: idor-lookup-without-user-and-team (internal data-plane path; the signed token names this kernel)
+        runtime = KernelRuntime.objects.filter(id=runtime_id, team_id=team_id).first()
+        if runtime is None:
+            return False
     try:
-        return bool(interrupt_sql_v2_run(run.notebook, run.user, run))
+        return bool(interrupt_sql_v2_run(run.notebook, run.user, run, runtime))
     except SQLV2KernelNotRunning:
         logger.warning("notebook_refused_run_interrupt_unreachable", run_id=run_id, team_id=team_id)
         return False

@@ -2547,10 +2547,20 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 NotebookNodeRun.Status.FAILED,
                 True,
             ),
+            # A retry repoints the run at a clean kernel, but the token's kernel still caches traces the owner lost.
+            (
+                "heartbeat_of_a_kernel_holding_data_its_owner_lost",
+                "heartbeat",
+                NotebookNodeRun.Status.RUNNING,
+                True,
+                NotebookNodeRun.Status.FAILED,
+                False,
+                True,
+            ),
         ]
     )
     def test_a_data_plane_request_resets_the_run_watchdog_clock(
-        self, _name, endpoint, initial_status, expect_expired, expected_status, user_removed=False
+        self, _name, endpoint, initial_status, expect_expired, expected_status, user_removed=False, lost_tracing=False
     ):
         with time_machine.travel("2026-07-01T00:00:00Z", tick=False), team_scope(self.team.id):
             run = NotebookNodeRun.objects.create(
@@ -2559,19 +2569,40 @@ class TestSQLV2DataPlaneEndpoint(APIBaseTest):
                 node_id="n1",
                 node_type=NotebookNodeRun.NodeType.PYTHON,
                 status=initial_status,
-                user=self.user if user_removed else None,
+                user=self.user if user_removed or lost_tracing else None,
+                credential_denied_scopes=[],
             )
         if user_removed:
             self.organization_membership.delete()
             self.client.logout()
-        token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, str(run.id))
+        runtime_id = None
+        if lost_tracing:
+            kernels = [
+                KernelRuntime.objects.create(
+                    team=self.team,
+                    notebook=self.notebook,
+                    notebook_short_id=self.notebook.short_id,
+                    user=self.user,
+                    status=KernelRuntime.Status.RUNNING,
+                    backend=KernelRuntime.Backend.DOCKER,
+                    read_scopes=read_scopes,
+                )
+                for read_scopes in (["tracing"], [])
+            ]
+            runtime_id = str(kernels[0].id)
+            NotebookNodeRun.objects.for_team(self.team.id).filter(id=run.id).update(kernel_runtime_id=kernels[1].id)
+            set_tracing_access(self, "none")
+        token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, str(run.id), runtime_id)
         if endpoint == "query":
             self.assertEqual(self._post({"query": "select 1"}, token=token).status_code, 202)
         else:
             with patch("products.notebooks.backend.sql_v2_data_plane.interrupt_sql_v2_run") as interrupt:
                 response = self.client.post("/api/notebooks/sandbox/heartbeat/", HTTP_AUTHORIZATION=f"Bearer {token}")
             self.assertEqual(response.status_code, 204)
-            self.assertEqual([c.args[2].id for c in interrupt.call_args_list], [run.id] if user_removed else [])
+            refused = user_removed or lost_tracing
+            self.assertEqual([c.args[2].id for c in interrupt.call_args_list], [run.id] if refused else [])
+            if lost_tracing:
+                self.assertEqual(str(interrupt.call_args.args[3].id), runtime_id)
 
         from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run
 
