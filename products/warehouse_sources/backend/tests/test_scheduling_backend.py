@@ -24,7 +24,7 @@ def _clear_cache() -> None:
 
 
 def _schema(schema_id: str = "schema-1") -> Any:
-    return SimpleNamespace(id=schema_id)
+    return SimpleNamespace(id=schema_id, team_id=1, source=SimpleNamespace(source_type="Postgres"))
 
 
 @pytest.mark.parametrize("flag_value", [True, False])
@@ -35,14 +35,13 @@ def test_uses_queue_scheduler_follows_flag(flag_value: bool) -> None:
 
 
 def test_uses_queue_scheduler_fails_closed_and_does_not_cache_errors() -> None:
-    schema = SimpleNamespace(id="schema-1", team_id=1, source=SimpleNamespace(source_type="Postgres"))
     team = SimpleNamespace(id=1, uuid="team-uuid", organization_id="org-id")
     with (
         patch(f"{SCHEMA_FLAGS}.retry_on_db_connection_drop", return_value=team),
         patch(f"{SCHEMA_FLAGS}.posthoganalytics.feature_enabled", side_effect=[RuntimeError("boom"), True]),
     ):
-        assert uses_queue_scheduler(schema) is False
-        assert uses_queue_scheduler(schema) is True
+        assert uses_queue_scheduler(_schema()) is False
+        assert uses_queue_scheduler(_schema()) is True
 
 
 def test_uses_queue_scheduler_caches_per_schema() -> None:
