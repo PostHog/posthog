@@ -797,12 +797,12 @@ class TestAsServedDecision(BaseTest):
                 "absolute_value",
             ),
             (
-                "partly_stored_bucket_could_fall_on_either_side_of_the_bounds",
+                "partly_stored_bucket_tried_both_ways_breaches_opposite_bounds",
                 _stored(
                     SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
                     {_EARLIER: 18.0, _LATER: 10.0},
                 ),
-                (None, "split_bucket_ambiguous", 2),
+                (True, None, 2),
                 _BETWEEN_20_AND_25,
                 "absolute_value",
             ),

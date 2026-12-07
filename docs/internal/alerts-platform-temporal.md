@@ -690,8 +690,7 @@ The event does not record the check's own decision.
 `as_served_buckets` counts the check's days that a served check would have read from stored values, and `as_served_settled_hours` is the `settled_hours` used.
 A day bucket in a project that is not on UTC can be read partly from stored values and partly from events.
 The comparison tries that bucket both ways, and `decision_changed` is true when either one changes the decision.
-Late events only add to a bucket, so the served value lies between the two tries.
-When one try breaches the lower bound and the other breaches the upper bound, the served value could fall anywhere between them, so the decision is not known.
+When one try breaches the lower bound and the other breaches the upper bound, at least one of them differs from the check's decision, so that counts as a change.
 That is an estimate, because the comparison has no hourly values for the bucket, so `as_served_split_bucket` marks those comparisons.
 When that bucket has no stored value yet and the alert compares it, the decision cannot be replayed.
 The replay does not ask whether the query's filter kinds are trusted, because its answer is what decides which kinds to trust.
@@ -700,7 +699,6 @@ A query with no filter kind is never served, whatever the flag trusts, so it rec
 When the comparison tried to replay the decision, `decision_unknown` says why it could not.
 `not_served` means a served check would have read none of the check's days from stored values.
 `split_bucket` means the alert compares a bucket that would be read partly from stored values and has no stored value.
-`split_bucket_ambiguous` means the two tries of that bucket breach opposite bounds.
 Any other value names the error that stopped the check's own decision from running again.
 No replay is tried, and `decision_unknown` is empty too, for a detector alert, a check that was partly served, a comparison that is unavailable, and the shapes below.
 A query with modifiers is never served, so its comparison records no decision.
