@@ -109,7 +109,7 @@ export async function resolveCodexSessionThread(
 ): Promise<string> {
   const dir = sessionThreadDir(home);
   if (!(await isRealDirectory(dir))) return sessionId;
-  const archived = path.join(home || codexHome(), "archived_sessions");
+  const sessions = path.join(home || codexHome(), "sessions");
   const budget = sessionScanBudget();
   const seen = new Set<string>();
   let threadId = sessionId;
@@ -121,20 +121,20 @@ export async function resolveCodexSessionThread(
     seen.add(threadId);
     const next = await readThreadId(path.join(dir, threadId));
     if (!THREAD_ID_PATTERN.test(next)) break;
-    if (await isArchived(archived, threadId, budget)) break;
+    if (!(await isLive(sessions, threadId, budget))) break;
     threadId = next;
   }
   return threadId;
 }
 
-async function isArchived(
-  archived: string,
+async function isLive(
+  sessions: string,
   threadId: string,
   budget: SessionScanBudget,
 ): Promise<boolean> {
-  return findCodexRollout(archived, threadId, budget).then(
+  return findCodexRollout(sessions, threadId, budget).then(
     (rollout) => rollout !== undefined,
-    () => true,
+    () => false,
   );
 }
 

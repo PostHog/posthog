@@ -51,8 +51,9 @@ describe("hasCodexThreadState", () => {
     await expect(hasCodexThreadState(queriedId)).resolves.toBe(expected);
   });
 
-  it("finds a recovered thread whose original rollout is gone", async () => {
+  it("finds the recovered thread of a live original", async () => {
     const forkId = "0199a5c3-2f60-7b21-9c39-1d2e3f4a5b6d";
+    await writeRollout(THREAD_ID);
     await writeRollout(forkId);
     await recordCodexSessionThread(undefined, THREAD_ID, forkId);
     await expect(hasCodexThreadState(THREAD_ID)).resolves.toBe(true);
@@ -104,10 +105,19 @@ describe("resolveCodexSessionThread", () => {
     await rm(codexHome, { recursive: true, force: true });
   });
 
+  const writeRollout = async (folder: string, threadId: string) => {
+    await mkdir(join(codexHome, folder), { recursive: true });
+    await writeFile(
+      join(codexHome, folder, `rollout-2026-07-07T10-00-00-${threadId}.jsonl`),
+      "",
+    );
+  };
+
   it.each<{
     scenario: string;
     links: [string, string][];
     archived?: string[];
+    deleted?: string[];
     expected: string;
   }>([
     { scenario: "no recovery", links: [], expected: "a" },
@@ -149,27 +159,44 @@ describe("resolveCodexSessionThread", () => {
       archived: ["b"],
       expected: "b",
     },
-  ])("resolves $scenario", async ({ links, archived = [], expected }) => {
-    for (const [session, thread] of links) {
-      await recordCodexSessionThread(codexHome, session, thread);
-    }
-    await mkdir(join(codexHome, "archived_sessions"), { recursive: true });
-    for (const thread of archived) {
-      await writeFile(
-        join(
-          codexHome,
-          "archived_sessions",
-          `rollout-2026-07-07T10-00-00-${thread}.jsonl`,
-        ),
-        "",
+    {
+      scenario: "a deleted original",
+      links: [["a", "b"]],
+      deleted: ["a"],
+      expected: "a",
+    },
+    {
+      scenario: "a deleted recovery fork",
+      links: [
+        ["a", "b"],
+        ["b", "c"],
+      ],
+      deleted: ["b"],
+      expected: "b",
+    },
+  ])(
+    "resolves $scenario",
+    async ({ links, archived = [], deleted = [], expected }) => {
+      for (const thread of new Set(["a", ...links.flat()])) {
+        if (deleted.includes(thread)) continue;
+        await writeRollout(
+          archived.includes(thread)
+            ? "archived_sessions"
+            : join("sessions", "2026", "07", "07"),
+          thread,
+        );
+      }
+      for (const [session, thread] of links) {
+        await recordCodexSessionThread(codexHome, session, thread);
+      }
+      await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe(
+        expected,
       );
-    }
-    await expect(resolveCodexSessionThread(codexHome, "a")).resolves.toBe(
-      expected,
-    );
-  });
+    },
+  );
 
   it("stops at a successor entry that is not a regular file", async () => {
+    await writeRollout("sessions", "a");
     await recordCodexSessionThread(codexHome, "a", "b");
     execFileSync("mkfifo", [
       join(codexHome, "sessions", "posthog-thread-successors", "b"),
