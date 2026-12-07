@@ -16,7 +16,7 @@ from posthog.schema import HogQLQueryResponse
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.constants import AvailableFeature
-from posthog.exceptions import ClickHouseAtCapacity
+from posthog.exceptions import ClickHouseAtCapacity, ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.models import OrganizationMembership, Team
 from posthog.test.persons import create_person
 
@@ -416,6 +416,29 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         earlier.refresh_from_db()
         later.refresh_from_db()
         assert (earlier.status, later.status) == (JoinCandidateStatus.PENDING, JoinCandidateStatus.DROPPED)
+
+    @parameterized.expand(
+        [("time limit", ClickHouseQueryTimeOut), ("memory limit", ClickHouseQueryMemoryLimitExceeded)]
+    )
+    def test_a_query_over_the_probe_limits_drops_the_join(self, _name: str, error: type[Exception]) -> None:
+        candidate = self._send()
+
+        with patch.object(join_probe, "execute_hogql_query", side_effect=error()):
+            assert self._probe() == ProbeSummary(dropped=1)
+
+        candidate.refresh_from_db()
+        assert candidate.drop_reason == JoinCandidateDropReason.PROBE_FAILED
+
+    def test_a_self_hosted_instance_reports_no_proposal(self) -> None:
+        self._send()
+
+        with (
+            patch.object(join_probe, "is_cloud", return_value=False),
+            patch.object(join_probe, "ph_scoped_capture") as capture,
+        ):
+            assert self._probe() == ProbeSummary(proposed=1)
+
+        assert not capture.called
 
     def test_a_temporary_error_keeps_the_join_for_the_next_run(self) -> None:
         self._identify(range(1, 31))

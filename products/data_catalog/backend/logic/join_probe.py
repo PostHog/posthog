@@ -29,9 +29,11 @@ from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.clickhouse.workload import Workload
+from posthog.cloud_utils import is_cloud
 from posthog.dataclasses import frozen
 from posthog.errors import ExposedCHQueryError
 from posthog.event_usage import groups
+from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 from posthog.models.scoping.manager import resolve_effective_team_id
@@ -350,8 +352,14 @@ class _SourceProber:
                 return self._store_failed(candidate, join, JoinCandidateDropReason.ALREADY_JOINED, measures)
             self._require_room()
             measures = self._measure(join)
-        except (ExposedHogQLError, ExposedCHQueryError) as error:
-            # The join or the query is wrong, so another try gives the same error.
+        except (
+            ExposedHogQLError,
+            ExposedCHQueryError,
+            ClickHouseQueryTimeOut,
+            ClickHouseQueryMemoryLimitExceeded,
+        ) as error:
+            # The join or the query is wrong, or it needs more than QUERY_SETTINGS allows. Another try gives the same
+            # error, so the candidate is dropped and the task does not retry it.
             return self._store_failed(
                 candidate, join, JoinCandidateDropReason.PROBE_FAILED, measures, error=str(error)[:500]
             )
@@ -418,7 +426,8 @@ class _SourceProber:
         }
 
     def report_proposals(self) -> None:
-        if not self._created:
+        # The capture client sends to PostHog Cloud, so a self-hosted instance sends no table names out.
+        if not self._created or not is_cloud():
             return
         with ph_scoped_capture() as capture:
             for proposal in self._created:

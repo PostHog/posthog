@@ -40,6 +40,9 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 from products.warehouse_sources.backend.facade.api import all_queryable_table_keys
 
@@ -347,7 +350,11 @@ def relationships_visible_to_user(
     """
     proposals = relationships_for_team(team)
     # Evidence comes from queries, so a person without query access sees no proposal.
-    if not user_access_control.check_access_level_for_resource("query", "viewer"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.QUERY, project_id=team.id),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.id),
+    ):
         return proposals.none()
     tables_by_id = {
         str(proposal_id): tables
