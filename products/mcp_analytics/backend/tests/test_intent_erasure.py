@@ -51,8 +51,18 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
                 raise self.drain_error
 
         self.enterContext(patch.object(intent_erasure, "get_cluster", return_value=self.cluster))
+
+        def nothing_to_purge(*, erasure: IntentErasure, cluster: object) -> None:
+            pass
+
         # Upper stack layers register real providers. Clearing them means each test sees only what it registers.
-        self.enterContext(patch.dict(intent_erasure._PROVIDERS, {"writers_drained": drained}, clear=True))
+        self.enterContext(
+            patch.dict(
+                intent_erasure._PROVIDERS,
+                {"writers_drained": drained, "storage_purge": nothing_to_purge, "rollups_purge": nothing_to_purge},
+                clear=True,
+            )
+        )
 
     def _prepare(self, token: UUID, *, team: Team | None = None, scope: str = "original") -> IntentErasure:
         return prepare_intent_erasure(
@@ -129,8 +139,13 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
         gone = self.other.pk + 1000
         self.addCleanup(self._delete_assignments, gone)
         _insert_assignment(gone, "a" * 64, "topic", intent_text="copied text")
+        _insert_assignment(self.other.pk, "a" * 64, "topic", intent_text="live project text")
+        stale = IntentErasure(project_id=gone, invalidation_id=uuid4(), source_team_ids=(gone, self.other.pk))
+        with self.assertRaisesMessage(IntentInvalidationConflict, "still exists"):
+            complete_intent_erasure(erasure=stale)
+        assert self.other.pk in self._assignment_teams()
         erasure = IntentErasure(project_id=gone, invalidation_id=uuid4(), source_team_ids=(gone,))
-        with self.assertRaisesMessage(IntentErasurePending, "derived intent data exists"):
+        with self.assertRaisesMessage(IntentErasurePending, "survived the purge"):
             complete_intent_erasure(erasure=erasure)
         with patch.dict(intent_erasure._PROVIDERS, self._providers([])):
             complete_intent_erasure(erasure=erasure)
@@ -146,6 +161,15 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
             self._prepare(uuid4())
         with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
             self.fail("reopened writers without proof that in-flight writers finished")
+
+    @parameterized.expand([("storage_purge",), ("rollups_purge",)])
+    def test_missing_purge_provider_keeps_an_empty_project_frozen(self, kind: intent_erasure.ProviderKind) -> None:
+        erasure = self._prepare(uuid4())
+        with patch.dict(intent_erasure._PROVIDERS), self.assertRaisesMessage(IntentErasurePending, "cannot purge"):
+            del intent_erasure._PROVIDERS[kind]
+            complete_intent_erasure(erasure=erasure)
+        with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
+            self.fail("reopened writers while a store could not be purged")
 
     def test_stale_fill_is_rejected_after_an_erasure_froze_and_reopened_the_project(self) -> None:
         stale = snapshot_barrier(self.sibling)
@@ -195,7 +219,7 @@ class TestMCPIntentErasure(ClickhouseTestMixin, APIBaseTest):
                     team=self.team, content_hash="a" * 64, model="example", embedding=b"example"
                 )
         erasure = self._prepare(uuid4())
-        with self.assertRaisesMessage(IntentErasurePending, "derived intent data exists"):
+        with self.assertRaisesMessage(IntentErasurePending, "survived the purge"):
             complete_intent_erasure(erasure=erasure)
         with self.assertRaises(IntentWritesFrozen), admit_writer(self.sibling):
             self.fail("a legacy intent store was treated as an empty project")

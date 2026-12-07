@@ -2,8 +2,8 @@
 
 The coordinator owns the write barrier, the durable erasure record and reopening. Physical drain and
 purge live in providers owned by the layers that write the data; each registers itself with
-``register_provider`` when its layer loads. A provider that is not registered is acceptable only while no
-derived state exists; otherwise erasure stays pending and the project stays frozen.
+``register_provider`` when its layer loads. Every provider is required: while one is not registered,
+erasure stays pending and the project stays frozen.
 """
 
 from collections.abc import Callable
@@ -67,12 +67,12 @@ def _handle(operation: MCPIntentErasure) -> IntentErasure:
     )
 
 
-def _run_provider(kind: ProviderKind, *, erasure: IntentErasure, cluster: ClickhouseCluster, has_state: bool) -> None:
+def _run_purge(kind: ProviderKind, *, erasure: IntentErasure, cluster: ClickhouseCluster) -> None:
+    # has_state reads only the stores this layer owns, not the embeddings or caches a provider owns, so an
+    # empty probe cannot excuse a missing provider.
     provider = _PROVIDERS.get(kind)
     if provider is None:
-        if has_state:
-            raise IntentErasurePending(f"The {kind} provider is unavailable while derived intent data exists")
-        return
+        raise IntentErasurePending(f"The {kind} provider cannot purge in this layer")
     provider(erasure=erasure, cluster=cluster)
 
 
@@ -194,10 +194,9 @@ def _require_source_verification(project: Team, erasure: IntentErasure) -> None:
 
 
 def _purge_and_verify(*, erasure: IntentErasure, cluster: ClickhouseCluster) -> None:
-    state = has_state(erasure=erasure, cluster=cluster)
     _assert_writers_drained(erasure=erasure, cluster=cluster)
-    _run_provider("storage_purge", erasure=erasure, cluster=cluster, has_state=state)
-    _run_provider("rollups_purge", erasure=erasure, cluster=cluster, has_state=state)
+    _run_purge("storage_purge", erasure=erasure, cluster=cluster)
+    _run_purge("rollups_purge", erasure=erasure, cluster=cluster)
     for team_id in erasure.source_team_ids:
         with team_scope(team_id, canonical=True):
             MCPIntentTopic.objects.filter(team_id=team_id).delete()
@@ -212,6 +211,10 @@ def complete(*, erasure: IntentErasure) -> None:
     project = Team.objects.filter(pk=erasure.project_id).first()
     if project is None:
         # No barrier row survives the team, but its ClickHouse copies do. Purge and verify them all the same.
+        # The erasure record was deleted with the team, so the handle's scope cannot be checked against it.
+        # Refuse a scope that names a live team, so a stale or malformed handle cannot purge another project.
+        if Team.objects.filter(pk__in=erasure.source_team_ids).exists():
+            raise IntentInvalidationConflict("The erasure scope names a team that still exists")
         _purge_and_verify(erasure=erasure, cluster=cluster)
         return
     failure: Exception | None = None
