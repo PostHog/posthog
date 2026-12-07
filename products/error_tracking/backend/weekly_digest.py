@@ -499,9 +499,12 @@ def build_team_digest_data(
     issue_lists_unavailable = False
     try:
         issue_rows = _query_issue_rows(team, filter_test_accounts)
-    except WeeklyDigestIssueStateError:
+        top_issues = get_top_issues_for_team(team, issue_rows)
+        new_issues = get_new_issues_for_team(team, issue_rows)
+    except Exception:
         logger.exception("et_weekly_digest.issue_lists_unavailable", team_id=team.pk)
-        issue_rows = []
+        top_issues = []
+        new_issues = []
         issue_lists_unavailable = True
 
     return {
@@ -512,8 +515,8 @@ def build_team_digest_data(
         ),
         "ingestion_failure_count": counts.ingestion_failure_count,
         "issue_lists_unavailable": issue_lists_unavailable,
-        "top_issues": get_top_issues_for_team(team, issue_rows),
-        "new_issues": get_new_issues_for_team(team, issue_rows),
+        "top_issues": top_issues,
+        "new_issues": new_issues,
         "daily_counts": get_daily_exception_counts(team, daily_rows),
         "crash_free": get_crash_free_sessions(team, filter_test_accounts),
         "source_maps_recommendation": get_source_maps_recommendation_for_team(team),

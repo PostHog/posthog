@@ -427,6 +427,8 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
             ("final_attempt_falls_back", _MAX_ATTEMPTS, 1, "filters"),
             ("second_to_last_attempt_read_failure", _MAX_ATTEMPTS - 1, 1, "read"),
             ("final_attempt_read_failure", _MAX_ATTEMPTS, 1, "read"),
+            ("second_to_last_attempt_detail_failure", _MAX_ATTEMPTS - 1, 1, "read_details"),
+            ("final_attempt_detail_failure", _MAX_ATTEMPTS, 1, "read_details"),
             ("second_to_last_attempt_overflow", _MAX_ATTEMPTS - 1, 1, "overflow"),
             ("final_attempt_overflow", _MAX_ATTEMPTS, 1, "overflow"),
             ("candidate_limit", _MAX_ATTEMPTS - 1, 1, "candidate_limit"),
@@ -447,7 +449,7 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
         )
         self.team.save()
         properties = {}
-        if failure_source in {"read", "candidate_limit"}:
+        if failure_source in {"read", "read_details", "candidate_limit"}:
             issue = ErrorTrackingIssue.objects.create(
                 team=self.team,
                 status=ErrorTrackingIssue.Status.RESOLVED
@@ -477,12 +479,13 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
             patch.object(
                 ErrorTrackingIssue.objects,
                 "using",
-                side_effect=[
-                    OperationalError("database unavailable"),
-                    ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS),
-                ],
+                side_effect=(
+                    [ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS)] if failure_source == "read_details" else []
+                )
+                + [OperationalError("database unavailable")]
+                + [ErrorTrackingIssue.objects.using(DEFAULT_DB_ALIAS)] * 5,
             )
-            if failure_source == "read"
+            if failure_source in {"read", "read_details"}
             else nullcontext()
         )
         candidate_limit = (
@@ -504,7 +507,7 @@ class TestSendOrgDigest(ClickhouseTestMixin, APIBaseTest):
         if expected_sends:
             section = mock_post.call_args.kwargs["json"]["digest"]["project_sections"][0]
             assert section["test_account_filters_skipped"] is (failure_source == "filters")
-            assert section["issue_lists_unavailable"] is (failure_source in {"read", "candidate_limit"})
+            assert section["issue_lists_unavailable"] is (failure_source in {"read", "read_details", "candidate_limit"})
             assert section["exception_count"] == "1"
 
     def test_first_time_user_auto_select_survives_broken_filter_team(self):
