@@ -102,6 +102,9 @@ class HogQLContext:
     output_format: str | None = None
     emit_top_level_settings: bool = True
     top_level_settings: dict[str, object] = field(default_factory=dict)
+    # ClickHouse settings that the query executor sends with the query and that are never printed into its SQL. The
+    # API returns the SQL to the caller, so a setting whose value the caller must not see goes here.
+    execution_only_settings: dict[str, str] = field(default_factory=dict)
     # Globals that will be resolved in the context of the query
     globals: Optional[dict] = None
     # Standard-library names the bytecode compiler accepts for a direct call. The Python and Node

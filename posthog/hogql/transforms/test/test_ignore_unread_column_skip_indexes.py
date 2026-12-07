@@ -1,3 +1,5 @@
+from posthog.test.base import APIBaseTest, ClickhouseTestMixin, cleanup_materialized_columns
+
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
@@ -10,14 +12,17 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer.utils import prepare_ast_for_printing, print_prepared_ast
 from posthog.hogql.property_metadata import PropertyMetadata
+from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.transforms.property_types import PropertySwapper
 
+from posthog.clickhouse.client.execute import sync_execute
 from posthog.property_columns import TableColumn
 
-from ee.clickhouse.materialized_columns.columns import MaterializedColumn, MaterializedColumnDetails
+from ee.clickhouse.materialized_columns.columns import MaterializedColumn, MaterializedColumnDetails, materialize
 
 BOT = "NOT isLikelyBot(properties.$raw_user_agent)"
-# `$host` and the person property have an index that no query below can use. `plain` has no index.
+# `$host` and the person property have an index that no query below can use. `plain` has no index, and ClickHouse
+# cannot read the name of `mat_odd-name` without quotes.
 UNREAD = ["minmax_mat_$host", "minmax_mat_pp_email"]
 
 
@@ -36,13 +41,14 @@ COLUMNS = dict(
         _column("mat_$host", "$host"),
         _column("mat_$pathname", "$pathname"),
         _column("mat_plain", "plain", indexed=False),
+        _column("mat_odd-name", "odd-name"),
         _column("mat_pp_email", "email", table_column="person_properties"),
     ]
 )
 
 
 class TestIgnoreUnreadColumnSkipIndexes(SimpleTestCase):
-    def _ignored(self, query: str, *, enabled: bool | None = True, native: bool = False) -> list[str] | None:
+    def _ignored(self, query: str, *, enabled: bool | None = True, native: bool = False) -> str | None:
         context = HogQLContext(
             enable_select_queries=True,
             use_new_events_schema=native,
@@ -58,11 +64,9 @@ class TestIgnoreUnreadColumnSkipIndexes(SimpleTestCase):
         # Set after preparation, which loads a project's property restrictions from Postgres when it has a team.
         context.team_id = 1
         sql = print_prepared_ast(prepared, context, "clickhouse", settings=settings)
-        if settings.ignore_data_skipping_indices is not None:
-            assert "ignore_data_skipping_indices='minmax_mat_$" in sql
-        else:
-            assert "ignore_data_skipping_indices" not in sql
-        return settings.ignore_data_skipping_indices
+        # The API returns this SQL, and the names in the setting belong to every project.
+        assert "ignore_data_skipping_indices" not in sql and "minmax_" not in sql
+        return context.execution_only_settings.get("ignore_data_skipping_indices")
 
     @parameterized.expand(
         [
@@ -89,10 +93,15 @@ class TestIgnoreUnreadColumnSkipIndexes(SimpleTestCase):
                 f"(SELECT distinct_id FROM events WHERE properties.$pathname = '/') AND {BOT}",
                 UNREAD,
             ),
+            (
+                "classification_only_in_the_select_of_a_filter_subquery",
+                f"SELECT count() FROM events WHERE distinct_id IN (SELECT if({BOT}, distinct_id, '') FROM events)",
+                None,
+            ),
         ]
     )
-    def test_ignores_indexes_of_columns_the_query_never_reads(self, _name: str, query: str, expected: list[str]):
-        assert self._ignored(query) == sorted(expected)
+    def test_ignores_indexes_of_columns_the_query_never_reads(self, _name: str, query: str, expected: list[str] | None):
+        assert self._ignored(query) == (expected and ", ".join(sorted(expected)))
 
     @parameterized.expand(
         [
@@ -104,3 +113,26 @@ class TestIgnoreUnreadColumnSkipIndexes(SimpleTestCase):
     )
     def test_leaves_the_setting_unset(self, _name: str, query: str, enabled: bool | None, native: bool):
         assert self._ignored(query, enabled=enabled, native=native) is None
+
+
+class TestIgnoreUnreadColumnSkipIndexesExecution(ClickhouseTestMixin, APIBaseTest):
+    def test_setting_reaches_clickhouse_and_stays_out_of_the_returned_sql(self):
+        self.addCleanup(cleanup_materialized_columns)
+        materialize("events", "unread_property", create_minmax_index=True)
+
+        response = execute_hogql_query(
+            f"SELECT count() FROM events WHERE {BOT}",
+            self.team,
+            modifiers=HogQLQueryModifiers(ignoreUnreadColumnSkipIndexes=True),
+        )
+
+        assert response.results == [(0,)]
+        assert response.clickhouse is not None and "unread_property" not in response.clickhouse
+        sync_execute("SYSTEM FLUSH LOGS")
+        rows = sync_execute(
+            "SELECT Settings['ignore_data_skipping_indices'] FROM system.query_log "
+            "WHERE JSONExtractInt(log_comment, 'team_id') = %(team_id)s AND type = 'QueryFinish' "
+            "AND query LIKE '%%multiMatchAnyIndex%%' ORDER BY event_time DESC LIMIT 1",
+            {"team_id": self.team.pk},
+        )
+        assert rows and "minmax_mat_unread_property" in rows[0][0]

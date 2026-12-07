@@ -6,75 +6,86 @@ filter never names. ``$virt_is_bot``, ``$virt_traffic_type`` and the related fie
 expression that carries the whole bot list as constants. With such a filter, those conditions cost more than the read
 itself on a small project.
 
-An index on a column can skip data only for a filter that reads the column. So this pass names, in
-``ignore_data_skipping_indices``, the minmax index of every materialized column that the query never reads. ClickHouse
-selects the same parts and granules as before, and returns the same rows.
+An index on a column can skip data only for a filter that reads the column. So this pass names, in the ClickHouse
+setting ``ignore_data_skipping_indices``, the minmax index of every materialized column that the query never reads.
+ClickHouse selects the same parts and granules as before, and returns the same rows.
+
+The names come from the registry of materialized columns, which holds the property names of every project. So the
+setting goes to ``HogQLContext.execution_only_settings``, which the query executor sends to ClickHouse with the query.
+It is never printed into the SQL, because the API returns the SQL to the caller.
 
 The setting applies to the whole query, so a column keeps its index when any part of the query reads it. The list of
-names makes the query text longer, which has a cost of its own, so the pass sets it only when a WHERE or PREWHERE in
-the query holds a classification. A classification is a filter that calls ``multiMatchAnyIndex``: every expansion in
+names has a cost of its own, so the pass sets it only when a WHERE or PREWHERE in the query holds a classification. A
+classification is a filter that calls ``multiMatchAnyIndex``: every expansion in
 ``posthog/hogql/functions/traffic_type.py`` matches the user agent against the built-in patterns with it. ClickHouse
 accepts the name of an index that the table no longer has, so a stale list of columns cannot fail a query.
 """
 
+import re
+
 from posthog.hogql import ast
-from posthog.hogql.constants import HogQLQuerySettings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.visitor import TraversingVisitor
 
+# ClickHouse reads these names without quotes. A column with any other character keeps its index.
+_UNQUOTED_NAME = re.compile(r"^[A-Za-z0-9_$]+$")
 
-class _ClassificationFilterFinder(TraversingVisitor):
+
+class _QueryReads(TraversingVisitor):
+    """The filters of every SELECT in the query, and the names of the columns it reads."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.filters: list[ast.Expr] = []
+        self.column_names: set[str] = set()
+
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        self.filters.extend(clause for clause in (node.where, node.prewhere) if clause is not None)
+        super().visit_select_query(node)
+
+    def visit_field(self, node: ast.Field) -> None:
+        self.column_names.add(str(node.chain[-1]))
+
+
+class _ClassificationFinder(TraversingVisitor):
     def __init__(self) -> None:
         super().__init__()
         self.found = False
-        self._inside_filter = False
-
-    def visit_select_query(self, node: ast.SelectQuery) -> None:
-        super().visit_select_query(node)
-        outer, self._inside_filter = self._inside_filter, True
-        self.visit(node.where)
-        self.visit(node.prewhere)
-        self._inside_filter = outer
 
     def visit_call(self, node: ast.Call) -> None:
-        if self._inside_filter and node.name == "multiMatchAnyIndex":
+        if node.name == "multiMatchAnyIndex":
             self.found = True
         super().visit_call(node)
 
-
-class _ColumnsRead(TraversingVisitor):
-    def __init__(self) -> None:
-        super().__init__()
-        self.names: set[str] = set()
-
-    def visit_field(self, node: ast.Field) -> None:
-        self.names.add(str(node.chain[-1]))
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        # The filters of a nested SELECT are in the list of their own.
+        pass
 
 
-def ignore_unread_column_skip_indexes(
-    node: ast.AST, context: HogQLContext, settings: HogQLQuerySettings | None
-) -> None:
-    """Set `ignore_data_skipping_indices` on `settings` when the query filters on a bot classification.
+def ignore_unread_column_skip_indexes(node: ast.AST, context: HogQLContext) -> None:
+    """Set `ignore_data_skipping_indices` for execution when the query filters on a bot classification.
 
     Runs after property resolution, when a read of a materialized property is a field named after its column. Does
     nothing unless the `ignoreUnreadColumnSkipIndexes` modifier is set.
     """
-    if settings is None or not context.modifiers.ignoreUnreadColumnSkipIndexes:
+    if not context.modifiers.ignoreUnreadColumnSkipIndexes:
         return
     # The native events table has no materialized columns, so the registry describes a table the query does not read.
     if context.property_metadata is None or context.uses_new_events_schema():
         return
-    finder = _ClassificationFilterFinder()
-    finder.visit(node)
+
+    reads = _QueryReads()
+    reads.visit(node)
+    finder = _ClassificationFinder()
+    for clause in reads.filters:
+        finder.visit(clause)
     if not finder.found:
         return
 
-    columns_read = _ColumnsRead()
-    columns_read.visit(node)
     unread = sorted(
         f"minmax_{column.name}"
         for column in context.property_metadata.materialized_columns().get("events", {}).values()
-        if column.has_minmax_index and column.name not in columns_read.names
+        if column.has_minmax_index and column.name not in reads.column_names and _UNQUOTED_NAME.match(column.name)
     )
     if unread:
-        settings.ignore_data_skipping_indices = unread
+        context.execution_only_settings["ignore_data_skipping_indices"] = ", ".join(unread)

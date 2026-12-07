@@ -185,7 +185,6 @@ class HogQLQuerySettings(BaseModel):
     join_algorithm: Optional[str] = None
     grace_hash_join_initial_buckets: Optional[int] = None
     force_data_skipping_indices: Optional[list[str]] = None
-    ignore_data_skipping_indices: Optional[list[str]] = None
     force_optimize_projection: Optional[bool] = None
     query_plan_max_limit_for_top_k_optimization: Optional[int] = None
     load_balancing: Optional[str] = None

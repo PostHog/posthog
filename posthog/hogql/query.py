@@ -1133,6 +1133,7 @@ class HogQLQueryExecutor:
                     return sync_execute(
                         sql,
                         clickhouse_context.values,
+                        settings=clickhouse_context.execution_only_settings or None,
                         with_column_types=with_column_types,
                         workload=workload,
                         team_id=self.team.pk,

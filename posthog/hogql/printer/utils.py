@@ -496,7 +496,7 @@ def prepare_ast_for_printing(
             node = clickhouse_property_resolution(node, context, settings)
 
         with context.timings.measure("ignore_unread_column_skip_indexes"):
-            ignore_unread_column_skip_indexes(node, context, settings)
+            ignore_unread_column_skip_indexes(node, context)
 
         if context.order_events_reads_by_sort_key:
             # After property resolution, so the timestamp column is already wrapped and every table type is final.
