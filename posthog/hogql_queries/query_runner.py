@@ -2793,9 +2793,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                 if tags.productKey:
                     product_key = tags.productKey
                     posthoganalytics.tag("product_key", product_key)
-                    # Client-supplied: an unknown product must not fail the query. A product that
-                    # server code already set, such as endpoint execution, wins because it routes the
-                    # ClickHouse user.
+                    # Client-supplied: an unknown product must not fail the query.
                     current_tags = get_query_tags()
                     if is_known_product_tag(product_key) and (
                         current_tags.product is None or current_tags.product_from_client
