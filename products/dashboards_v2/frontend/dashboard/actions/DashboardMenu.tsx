@@ -3,6 +3,8 @@ import { useMemo } from 'react'
 import { IconEllipsis } from '@posthog/icons'
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@posthog/quill'
 
+import { annotationMenuAction } from '../../annotations/annotationMenuAction'
+import { useAnnotationsContext } from '../../annotations/annotationsContext'
 import type { MenuAction } from '../../menu/menuAction'
 import { DROPDOWN_PARTS, MenuActionList } from '../../menu/MenuActionList'
 import { useAppearance } from '../../panels/core/appearance'
@@ -33,6 +35,7 @@ function useDashboardActions(): MenuAction[] {
         showLockFilters,
     } = useDashboard()
     const colorThemes = useAppearance().themes
+    const hasAnnotations = useAnnotationsContext() !== null
     const hasFilterKinds = !!filters && filters.kinds.length > 0
     const showFilterBar = !!dashboard.showFilterBar
     const hasFilters = (dashboard.filters ?? []).length > 0
@@ -90,6 +93,16 @@ function useDashboardActions(): MenuAction[] {
         })
         if (colorTheme) {
             actions.push(colorTheme)
+        }
+        if (hasAnnotations) {
+            actions.push(
+                annotationMenuAction({
+                    dataAttr: 'dashboard-v2-annotations',
+                    settings: dashboard.annotations,
+                    disabledReason: disabledReasonFor('setAnnotations'),
+                    onChange: (annotations) => onEdit({ edit: 'setAnnotations', annotations }),
+                })
+            )
         }
         const tooltipsReason = disabledReasonFor('setHoverTooltips')
         const hoverTooltips = dashboard.hoverTooltips ?? 'single'
@@ -160,6 +173,7 @@ function useDashboardActions(): MenuAction[] {
         showLockFilters,
         colorThemes,
         dashboard.colorTheme,
+        hasAnnotations,
     ])
 }
 
