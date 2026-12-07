@@ -4,9 +4,11 @@ import { IconGear, IconPlusSmall, IconReceipt } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
 import { newAccountMenuLogic } from 'lib/components/Account/newAccountMenuLogic'
+import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON } from 'lib/components/Account/OrgSwitcher'
 import { PendingInviteDot } from 'lib/components/Account/ProjectMenu'
 import { IconPersonAdd } from 'lib/lemon-ui/icons'
 import { organizationLogic } from 'scenes/organizationLogic'
+import { userLogic } from 'scenes/userLogic'
 
 import { TodayLogo } from './TodayLogo'
 import { OrgMenuActionKey, todayOrgMenuLogic } from './todayOrgMenuLogic'
@@ -28,6 +30,7 @@ const ACTION_ROWS: Record<OrgMenuActionKey, Pick<TodaySwitcherRow, 'label' | 'le
 /** The org switcher shortcut opens this menu too. */
 export function TodayOrgMenu(): JSX.Element {
     const { currentOrganization } = useValues(organizationLogic)
+    const { user } = useValues(userLogic)
     const { orgSeverity, orgProblems, billingSeverity, billingText } = useValues(todayRailStatusLogic)
     const { isOrgSwitcherOpen } = useValues(newAccountMenuLogic)
     const { openOrgSwitcher, closeOrgSwitcher } = useActions(newAccountMenuLogic)
@@ -102,6 +105,10 @@ export function TodayOrgMenu(): JSX.Element {
                     key === 'billing' && billingText ? (
                         <span className={SEVERITY_TEXT_CLASS[billingSeverity]}>{billingText}</span>
                     ) : undefined,
+                disabledReason:
+                    key === 'new-org' && user?.can_create_organization === false
+                        ? EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON
+                        : null,
                 onSelect: () => runOrgMenuAction(key),
             }))}
             selectedValue={currentOrganization?.id ?? null}

@@ -2781,13 +2781,13 @@ class TestInviteSignupAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("inviting_organization_is_exclusive", "inviting", False, "exclusive_membership"),
-            ("current_organization_is_exclusive", "current", False, "exclusive_membership"),
-            ("already_a_member_of_the_exclusive_organization", "inviting", True, "user_already_member"),
+            ("inviting_organization_is_exclusive", "inviting", False, "exclusive_membership", False),
+            ("current_organization_is_exclusive", "current", False, "exclusive_membership", True),
+            ("already_a_member_of_the_exclusive_organization", "inviting", True, "user_already_member", None),
         ]
     )
     def test_api_invite_sign_up_prevalidate_with_exclusive_membership(
-        self, _name, exclusive, already_member, expected_code
+        self, _name, exclusive, already_member, expected_code, detail_names_exclusive_org
     ):
         user = self._create_user("test+30@posthog.com", VALID_TEST_PASSWORD)
         inviting_org = Organization.objects.create(name="Test, Inc")
@@ -2806,8 +2806,10 @@ class TestInviteSignupAPI(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["code"], expected_code)
-        if expected_code == "exclusive_membership":
+        if detail_names_exclusive_org is True:
             self.assertIn(exclusive_org.name, response.json()["detail"])
+        elif detail_names_exclusive_org is False:
+            self.assertNotIn(exclusive_org.name, response.json()["detail"])
 
     def test_api_invite_sign_up_prevalidate_invalid_invite(self):
         for invalid_invite in [uuid.uuid4(), "abc", "1234"]:
