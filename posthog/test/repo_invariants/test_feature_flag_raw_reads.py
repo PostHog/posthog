@@ -35,7 +35,7 @@ SEAM_REASONS: dict[str, str] = {
     "products/feature_flags/backend/facade/references.py": "cohort and flag references, closed to other formats",
     "products/feature_flags/backend/facade/filters.py": "v1 transforms, closed to other formats",
     "products/feature_flags/backend/facade/rules.py": "the experiment-rule view, behind a format check",
-    "products/feature_flags/backend/models/feature_flag.py::FeatureFlag._v1_filters": (
+    "products/feature_flags/backend/models/feature_flag.py::FeatureFlag.v1_filters": (
         "the single read behind the model's guarded accessors"
     ),
 }
@@ -340,7 +340,7 @@ def test_scanner_detects_raw_reads(snippet: str, expected: int) -> None:
 def test_seam_scopes_are_exempt() -> None:
     tree = ast.parse(
         "class FeatureFlag:\n"
-        "    def _v1_filters(self):\n        return self.get_filters()\n"
+        "    def v1_filters(self):\n        return self.get_filters()\n"
         "    def other(self):\n        return self.get_filters()"
     )
     path = "products/feature_flags/backend/models/feature_flag.py"

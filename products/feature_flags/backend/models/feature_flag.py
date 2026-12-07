@@ -409,7 +409,7 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
 
     def get_analytics_metadata(self) -> dict:
         try:
-            self._v1_filters()
+            self.v1_filters()
         except ConfigFormatError as exc:
             return {
                 "feature_flag_id": self.id,
@@ -434,7 +434,7 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
             "payload_count": payload_count,
         }
 
-    def _v1_filters(self) -> dict:
+    def v1_filters(self) -> dict:
         """The stored document when it is config version 1; any other format raises ``ConfigFormatError``.
 
         The accessors below read v1 keys. A document in another format must never reach
@@ -446,31 +446,32 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
         require_v1_config(filters)
         return filters
 
-    def v1_filters(self) -> dict:
-        """The stored document when it is config version 1. Any other format raises ``ConfigFormatError``."""
-        return self._v1_filters()
+    @property
+    def is_replication_source(self) -> bool:
+        """Whether this flag replicates to other projects. Only a source has condition IDs and no source of its own."""
+        return self.condition_ids is not None and self.replica_of_id is None
 
     @property
-    def conditions(self):
+    def conditions(self) -> list[Any]:
         "Each feature flag can have multiple conditions to match, they are OR-ed together."
-        return self._v1_filters().get("groups", []) or []
+        return self.v1_filters().get("groups", []) or []
 
     @property
     def has_feature_enrollment(self) -> bool:
-        return bool(self._v1_filters().get("feature_enrollment", False))
+        return bool(self.v1_filters().get("feature_enrollment", False))
 
     @property
-    def holdout(self):
-        return self._v1_filters().get("holdout", None)
+    def holdout(self) -> Any:
+        return self.v1_filters().get("holdout", None)
 
     @property
     def early_exit(self) -> bool:
         "If True, evaluation stops at the first condition whose properties match, also when the user falls outside its rollout"
-        return bool(self._v1_filters().get("early_exit", False))
+        return bool(self.v1_filters().get("early_exit", False))
 
     @property
-    def _payloads(self):
-        return self._v1_filters().get("payloads", {}) or {}
+    def _payloads(self) -> dict[str, Any]:
+        return self.v1_filters().get("payloads", {}) or {}
 
     def get_payload(self, match_val: str) -> Optional[object]:
         return self._payloads.get(match_val, None)
@@ -478,12 +479,12 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
     @property
     def aggregation_group_type_index(self) -> Optional[GroupTypeIndex]:
         "If None, aggregating this feature flag by persons, otherwise by groups of given group_type_index"
-        return self._v1_filters().get("aggregation_group_type_index", None)
+        return self.v1_filters().get("aggregation_group_type_index", None)
 
     @property
-    def variants(self):
+    def variants(self) -> list[Any]:
         # :TRICKY: .get("multivariate", {}) returns "None" if the key is explicitly set to "null" inside json filters
-        multivariate = self._v1_filters().get("multivariate", None)
+        multivariate = self.v1_filters().get("multivariate", None)
         if isinstance(multivariate, dict):
             variants = multivariate.get("variants", None)
             if isinstance(variants, list):

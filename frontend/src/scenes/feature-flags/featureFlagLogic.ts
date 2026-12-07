@@ -1221,6 +1221,10 @@ function rollbackReasonFields(
 
 function cleanFlag(flag: Partial<FeatureFlagType>): Partial<FeatureFlagType> {
     const { created_at, id, created_by, last_modified_by, ...cleanedFlag } = flag
+    // The loaded flag carries its condition IDs in the stored order. Sent after a reorder in the editor, they would
+    // move rollouts between conditions in the projects the flag replicates to. Without them, the API matches the
+    // conditions by content.
+    delete (cleanedFlag as { condition_ids?: unknown }).condition_ids
     if (cleanedFlag.filters && !isV1FeatureFlagConfig(cleanedFlag.filters)) {
         return cleanedFlag
     }

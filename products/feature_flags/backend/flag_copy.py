@@ -4,11 +4,9 @@ from typing import Any
 
 from posthog.models import Team
 
+from products.feature_flags.backend.api.feature_flag import REPLICATION_SYNC_CONTEXT_KEY
 from products.feature_flags.backend.facade.api import create_flag, update_flag
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-
-# Serializer context for a write that the replication sync makes. It sets the replica's condition IDs itself.
-REPLICATION_SYNC_CONTEXT_KEY = "replication_sync"
 
 
 def write_flag_to_project(

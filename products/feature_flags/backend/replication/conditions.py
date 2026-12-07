@@ -79,6 +79,78 @@ def _match_by_definition(
     return ids, [(candidate_ids[index], candidate_groups[index]) for index in unclaimed]
 
 
+def _claim_edits(
+    groups: Sequence[Mapping[str, Any]],
+    ids: list[str | None],
+    unmatched: Sequence[int],
+    stored: Sequence[tuple[str, Mapping[str, Any]]],
+) -> None:
+    """Give an unmatched condition the ID of the stored condition it edits, when one side has a single condition
+    left. The edit is the condition on the other side that shares a property key or a variant with it. With none,
+    every condition left is new or removed."""
+    if not unmatched or not stored:
+        return
+    if len(unmatched) > 1 and len(stored) > 1:
+        raise AmbiguousConditionsError()
+    edits = [
+        (index, stored_id)
+        for index in unmatched
+        for stored_id, stored_group in stored
+        if _looks_like_an_edit(groups[index], stored_group)
+    ]
+    if len(edits) > 1:
+        raise AmbiguousConditionsError()
+    for index, stored_id in edits:
+        ids[index] = stored_id
+
+
+def _assign_sent_ids(
+    groups: Sequence[Mapping[str, Any]],
+    *,
+    stored_groups: Sequence[Mapping[str, Any]],
+    stored_ids: Sequence[str],
+    sent_ids: Sequence[str | None],
+) -> list[str | None]:
+    if len(stored_ids) != len(stored_groups):
+        raise ValueError("Each release condition needs one condition ID.")
+    stored_by_id = dict(zip(stored_ids, stored_groups))
+    ids: list[str | None] = [None] * len(groups)
+    claimed: set[str] = set()
+
+    def claim(index: int, condition_id: str) -> None:
+        ids[index] = condition_id
+        claimed.add(condition_id)
+
+    for index, sent_id in enumerate(sent_ids):
+        if sent_id in stored_by_id and _definition(stored_by_id[sent_id]) == _definition(groups[index]):
+            claim(index, sent_id)
+    # A client that reorders conditions can send the IDs in their old order. A condition identical to a stored
+    # one takes that condition's ID, so a stale ID can't move a rollout to another condition.
+    for index, group in enumerate(groups):
+        if ids[index] is None:
+            match = next(
+                (
+                    stored_id
+                    for stored_id, stored_group in zip(stored_ids, stored_groups)
+                    if stored_id not in claimed and _definition(stored_group) == _definition(group)
+                ),
+                None,
+            )
+            if match is not None:
+                claim(index, match)
+    stale: list[int] = []
+    for index, sent_id in enumerate(sent_ids):
+        if ids[index] is not None or sent_id not in stored_by_id:
+            continue
+        if sent_id in claimed:
+            stale.append(index)
+        else:
+            claim(index, sent_id)
+    left = [(stored_id, stored_by_id[stored_id]) for stored_id in stored_ids if stored_id not in claimed]
+    _claim_edits(groups, ids, stale, left)
+    return ids
+
+
 def assign_condition_ids(
     groups: Sequence[Mapping[str, Any]],
     *,
@@ -88,10 +160,11 @@ def assign_condition_ids(
 ) -> list[str]:
     """One ID per condition of ``groups``, in order.
 
-    ``sent_ids`` are the IDs a client sent with the conditions, ``None`` for a new one. Without them, a condition
-    takes the ID of the stored condition with the same properties and variant. When one side has a single condition
-    left, the condition on the other side that shares a property key or a variant with it is its edit and keeps the
-    ID. Raises AmbiguousConditionsError when that doesn't settle it, or when a save removes some of the stored
+    ``sent_ids`` are the IDs a client sent with the conditions, ``None`` for a new one. A sent ID is ignored when
+    another condition is identical to the stored condition with that ID. Without them, a condition takes the ID
+    of the stored condition with the same properties and variant. When one side has a single condition left, the
+    condition on the other side that shares a property key or a variant with it is its edit and keeps the ID.
+    Raises AmbiguousConditionsError when that doesn't settle it, or when a save removes some of the stored
     conditions that have the same properties and variant, because every per-project rollout of those conditions
     could drop to 0% or move to another of them.
     """
@@ -101,14 +174,13 @@ def assign_condition_ids(
     if sent_ids is not None:
         if len(sent_ids) != len(groups):
             raise ValueError("Send one condition ID for each release condition.")
-        known = set(stored_ids or [])
-        chosen = [
-            condition_id if condition_id is not None and condition_id in known else new_condition_id()
-            for condition_id in sent_ids
-        ]
-        if len(set(chosen)) != len(chosen):
+        if stored_ids is None:
+            return [new_condition_id() for _ in groups]
+        known = [condition_id for condition_id in sent_ids if condition_id in set(stored_ids)]
+        if len(set(known)) != len(known):
             raise ValueError("Each release condition needs its own condition ID.")
-        return chosen
+        ids = _assign_sent_ids(groups, stored_groups=stored_groups, stored_ids=stored_ids, sent_ids=sent_ids)
+        return [condition_id or new_condition_id() for condition_id in ids]
 
     if stored_ids is None:
         return [new_condition_id() for _ in groups]
@@ -117,23 +189,7 @@ def assign_condition_ids(
     if any(0 < new_counts[definition] < count for definition, count in stored_counts.items()):
         raise AmbiguousConditionsError()
     ids, stored = _match_by_definition(groups, stored_ids, stored_groups)
-
-    unmatched = [index for index, condition_id in enumerate(ids) if condition_id is None]
-    if unmatched and stored:
-        if len(unmatched) > 1 and len(stored) > 1:
-            raise AmbiguousConditionsError()
-        # One side has a single condition left. It is an edit of the one condition on the other side that shares
-        # a property key or a variant with it. With none, every condition left is new or removed.
-        edits = [
-            (index, stored_id)
-            for index in unmatched
-            for stored_id, stored_group in stored
-            if _looks_like_an_edit(groups[index], stored_group)
-        ]
-        if len(edits) > 1:
-            raise AmbiguousConditionsError()
-        for index, stored_id in edits:
-            ids[index] = stored_id
+    _claim_edits(groups, ids, [index for index, condition_id in enumerate(ids) if condition_id is None], stored)
     return [condition_id or new_condition_id() for condition_id in ids]
 
 
@@ -240,18 +296,27 @@ def replicated_definition(
     bucketing_identifier: str | None,
     filters: Mapping[str, Any],
     parts: Collection[str],
+    condition_ids: Sequence[str] | None,
+    is_remote_configuration: bool | None,
 ) -> dict[str, Any]:
     """The part of a flag that replicates with these ``parts``. A change to it starts a sync, and a change to
-    anything else doesn't."""
+    anything else doesn't.
+
+    It holds the condition IDs because a replica keeps each rollout on the condition with the same ID, so new IDs
+    alone change who gets the flag in a replica."""
     definition: dict[str, Any] = {
         "key": key,
         "name": name or "",
         "bucketing_identifier": bucketing_identifier,
         "multivariate": filters.get("multivariate"),
+        "condition_ids": list(condition_ids) if condition_ids is not None else None,
+        "is_remote_configuration": bool(is_remote_configuration),
     }
     if FeatureFlagReplicatedPart.CONDITIONS in parts:
+        # The serializer writes null keys, such as each condition's aggregation_group_type_index, that a stored
+        # document can lack, so a null key counts as a missing one. An empty variant means none.
         definition["groups"] = [
-            {k: v for k, v in group.items() if k != "rollout_percentage"}
+            {k: v for k, v in group.items() if k != "rollout_percentage" and v not in (None, "")}
             for group in filters.get("groups") or []
             if isinstance(group, Mapping)
         ]

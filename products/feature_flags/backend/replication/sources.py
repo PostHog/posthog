@@ -6,8 +6,7 @@ on every way of changing a flag (the UI, the API, a copy over it, a scheduled ch
 save.
 """
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
-from typing import Any
+from collections.abc import Collection, Iterable, Sequence
 
 from django.db import IntegrityError, transaction
 
@@ -34,7 +33,7 @@ from products.feature_flags.backend.replication.conditions import (
     new_condition_id,
     replicated_definition,
 )
-from products.feature_flags.backend.replication.links import replication_enabled
+from products.feature_flags.backend.replication.links import REPLICATION_UNAVAILABLE_ERROR, replication_enabled
 from products.feature_flags.backend.replication.replicas import detach_rows
 
 # The error code a client reads to offer the take over of an existing flag.
@@ -69,7 +68,7 @@ def _validate_new_targets(
     existing_rows: list[FeatureFlagReplica],
 ) -> dict[int, int | None]:
     if not replication_enabled(user, str(team.organization_id)):
-        raise PermissionDenied("Feature flag replication isn't available for this organization yet.")
+        raise PermissionDenied(REPLICATION_UNAVAILABLE_ERROR)
     blockers = replication_blockers(save.filters, used_by_experiment=flag is not None and flag_used_by_experiment(flag))
     if blockers:
         raise ValidationError({"replicate_to": blockers})
@@ -142,14 +141,6 @@ def replicated_parts_of(flag: FeatureFlag) -> list[str]:
     return _ordered_parts(row.replicated_parts if row is not None else ALL_REPLICATED_PARTS)
 
 
-def _definition(
-    key: str, name: str | None, bucketing_identifier: str | None, filters: Mapping[str, Any], parts: Collection[str]
-) -> dict:
-    return replicated_definition(
-        key=key, name=name, bucketing_identifier=bucketing_identifier, filters=filters, parts=parts
-    )
-
-
 def _validate_source_edit(
     flag: FeatureFlag,
     save: SourceSave,
@@ -162,14 +153,25 @@ def _validate_source_edit(
     if save.key != flag.key:
         raise ValidationError({"key": "A flag that replicates to other projects can't be renamed."})
     parts_before = {part for row in attached for part in row.replicated_parts}
-    before = _definition(flag.key, flag.name, flag.bucketing_identifier, flag.v1_filters(), parts_before)
-    after = _definition(save.key, save.name, save.bucketing_identifier, save.filters, parts)
-    # The sync matches each replica's rollouts by condition ID, so new IDs alone change the replicas.
-    if (
-        before == after
-        and save.is_remote_configuration == flag.is_remote_configuration
-        and condition_ids == flag.condition_ids
-    ):
+    before = replicated_definition(
+        key=flag.key,
+        name=flag.name,
+        bucketing_identifier=flag.bucketing_identifier,
+        filters=flag.v1_filters(),
+        parts=parts_before,
+        condition_ids=flag.condition_ids,
+        is_remote_configuration=flag.is_remote_configuration,
+    )
+    after = replicated_definition(
+        key=save.key,
+        name=save.name,
+        bucketing_identifier=save.bucketing_identifier,
+        filters=save.filters,
+        parts=parts,
+        condition_ids=condition_ids,
+        is_remote_configuration=save.is_remote_configuration,
+    )
+    if before == after:
         return
     # After the check above, so a source that got a blocker elsewhere, such as an experiment, can still change its
     # own on/off and rollout.

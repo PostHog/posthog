@@ -16,7 +16,8 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.feature_flags.backend.facade.replication import create_replication_link
-from products.feature_flags.backend.models.replication import FeatureFlagReplicationLink
+from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
 
 
 @patch("products.feature_flags.backend.replication.links.feature_enabled_or_false", return_value=True)
@@ -195,6 +196,11 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
         self, _flag_enabled: Any, _name: str, moved: str
     ) -> None:
         FeatureFlagReplicationLink.objects.unscoped().create(team=self.team, target_team=self.production)
+        source = FeatureFlag.objects.create(team=self.team, key="checkout", condition_ids=[])
+        replica = FeatureFlag.objects.create(team=self.production, key="checkout", replica_of=source, condition_ids=[])
+        FeatureFlagReplica.objects.unscoped().create(
+            team=self.team, source_flag=source, target_team=self.production, replica_flag=replica
+        )
         moved_team = self.team if moved == "sender" else self.production
         kept = FeatureFlagReplicationLink.objects.unscoped().create(
             team=self.eu, target_team=Team.objects.create(organization=self.organization)
@@ -211,3 +217,7 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert list(FeatureFlagReplicationLink.objects.unscoped().values_list("id", flat=True)) == [kept.id]
+        replica.refresh_from_db()
+        assert replica.replica_of_id is None
+        assert replica.condition_ids is None
+        assert not FeatureFlagReplica.objects.unscoped().exists()

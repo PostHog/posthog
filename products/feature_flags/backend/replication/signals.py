@@ -1,4 +1,5 @@
-"""Starts a sync when a save changes the replicated fields of a source flag.
+"""Starts a sync when a save changes the replicated fields of a source flag, and detaches its replicas when a save
+deletes it.
 
 The pre_save snapshot and post_save comparison follow flag_version_sync. They run only for a flag that replicates:
 a source has condition IDs and no source of its own, so every other flag save skips the extra read.
@@ -13,15 +14,12 @@ from django.dispatch import receiver
 from products.feature_flags.backend.field_snapshots import capture_fields_before_save
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.replication.conditions import ALL_REPLICATED_PARTS, replicated_definition
+from products.feature_flags.backend.replication.replicas import detach_replicas_of_sources
 
 _BEFORE_SAVE_ATTR = "_replicated_definition_before_save"
 _DEFINITION_FIELDS = frozenset(
     {"key", "name", "bucketing_identifier", "filters", "condition_ids", "deleted", "is_remote_configuration"}
 )
-
-
-def _is_source(flag: FeatureFlag) -> bool:
-    return flag.condition_ids is not None and flag.replica_of_id is None
 
 
 @receiver(pre_save, sender=FeatureFlag)
@@ -32,7 +30,7 @@ def capture_replicated_definition_before_save(
     update_fields: frozenset[str] | None = None,
     **kwargs: Any,
 ) -> None:
-    if not _is_source(instance):
+    if not instance.is_replication_source:
         instance.__dict__.pop(_BEFORE_SAVE_ATTR, None)
         return
     capture_fields_before_save(
@@ -46,19 +44,16 @@ def capture_replicated_definition_before_save(
 
 
 def _definition(values: dict[str, Any]) -> dict[str, Any]:
-    return {
-        **replicated_definition(
-            key=values["key"],
-            name=values["name"],
-            bucketing_identifier=values["bucketing_identifier"],
-            filters=values["filters"] or {},
-            # Every part: the sync skips each replica that the change doesn't reach.
-            parts=ALL_REPLICATED_PARTS,
-        ),
-        "condition_ids": values["condition_ids"],
-        # The sync writes it to every replica, so a change to it alone starts a sync too.
-        "is_remote_configuration": values["is_remote_configuration"],
-    }
+    return replicated_definition(
+        key=values["key"],
+        name=values["name"],
+        bucketing_identifier=values["bucketing_identifier"],
+        filters=values["filters"] or {},
+        # Every part: the sync skips each replica that the change doesn't reach.
+        parts=ALL_REPLICATED_PARTS,
+        condition_ids=values["condition_ids"],
+        is_remote_configuration=values["is_remote_configuration"],
+    )
 
 
 @receiver(post_save, sender=FeatureFlag)
@@ -66,7 +61,13 @@ def sync_replicas_on_source_change(
     sender: type[FeatureFlag], instance: FeatureFlag, created: bool = False, raw: bool = False, **kwargs: Any
 ) -> None:
     before = instance.__dict__.pop(_BEFORE_SAVE_ATTR, None)
-    if raw or created or before is None or instance.deleted or not _is_source(instance):
+    if raw or created or before is None or not instance.is_replication_source:
+        return
+    if instance.deleted:
+        detach_replicas_of_sources([instance.pk])
+        return
+    # The flag starts replicating in this save, and the save already syncs each project it adds.
+    if "condition_ids" in before and before["condition_ids"] is None:
         return
     after = {field: getattr(instance, field) for field in before}
     # A save of only some of the fields can't be compared, so it syncs.

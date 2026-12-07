@@ -96,6 +96,7 @@ class TestAssignConditionIds(SimpleTestCase):
         [
             ("several edits at once", [_group("email", "x"), _group("country", "US")], [EMAIL, COUNTRY]),
             ("one of two identical conditions removed", [EMAIL], [EMAIL, {**EMAIL, "rollout_percentage": 0}]),
+            ("one edit that matches two stored conditions", [_group("email", "c")], [EMAIL, _group("email", "b")]),
         ]
     )
     def test_rejects_ambiguous_saves(
@@ -103,6 +104,13 @@ class TestAssignConditionIds(SimpleTestCase):
     ) -> None:
         with pytest.raises(AmbiguousConditionsError):
             assign_condition_ids(groups, stored_groups=stored_groups, stored_ids=["a", "b"])
+
+    def test_an_edit_and_a_removal_in_one_save(self) -> None:
+        ids = assign_condition_ids(
+            [_group("email", "b@example.com")], stored_groups=[EMAIL, COUNTRY], stored_ids=["a", "b"]
+        )
+
+        assert ids == ["a"]
 
     def test_identical_conditions_keep_their_ids_in_order(self) -> None:
         ids = assign_condition_ids([EMAIL, EMAIL, PLAN], stored_groups=[EMAIL, EMAIL], stored_ids=["a", "b"])
@@ -125,6 +133,19 @@ class TestAssignConditionIds(SimpleTestCase):
         )
 
         assert ids == ["b", "a"]
+
+    @parameterized.expand(
+        [
+            ("a reorder", [COUNTRY, EMAIL], ["b", "a"]),
+            ("a reorder and an edit", [COUNTRY, _group("email", "b@example.com")], ["b", "a"]),
+        ]
+    )
+    def test_stale_sent_ids_from_a_reorder_follow_the_conditions(
+        self, _name: str, groups: list[dict[str, Any]], expected: list[str]
+    ) -> None:
+        ids = assign_condition_ids(groups, stored_groups=[EMAIL, COUNTRY], stored_ids=["a", "b"], sent_ids=["a", "b"])
+
+        assert ids == expected
 
     def test_sent_ids_win_and_unknown_ones_become_new(self) -> None:
         ids = assign_condition_ids(
@@ -240,11 +261,20 @@ class TestReplicatedDefinition(SimpleTestCase):
     def test_rollout_is_not_part_of_the_definition(self) -> None:
         def definition(filters: dict[str, Any]) -> dict[str, Any]:
             return replicated_definition(
-                key="k", name="n", bucketing_identifier=None, filters=filters, parts=ALL_REPLICATED_PARTS
+                key="k",
+                name="n",
+                bucketing_identifier=None,
+                filters=filters,
+                parts=ALL_REPLICATED_PARTS,
+                condition_ids=None,
+                is_remote_configuration=False,
             )
 
         assert definition({"groups": [EMAIL]}) == definition({"groups": [{**EMAIL, "rollout_percentage": 5}]})
         assert definition({"groups": [EMAIL]}) != definition({"groups": [COUNTRY]})
+        assert definition({"groups": [EMAIL]}) == definition(
+            {"groups": [{**EMAIL, "aggregation_group_type_index": None}]}
+        )
 
     @parameterized.expand(
         [
@@ -259,7 +289,15 @@ class TestReplicatedDefinition(SimpleTestCase):
         before = {"groups": [EMAIL], "payloads": {"true": '"x"'}}
 
         def definition(filters: dict[str, Any], parts: frozenset[str]) -> dict[str, Any]:
-            return replicated_definition(key="k", name="n", bucketing_identifier=None, filters=filters, parts=parts)
+            return replicated_definition(
+                key="k",
+                name="n",
+                bucketing_identifier=None,
+                filters=filters,
+                parts=parts,
+                condition_ids=None,
+                is_remote_configuration=False,
+            )
 
         assert definition(before, ALL_REPLICATED_PARTS) != definition({**before, **change}, ALL_REPLICATED_PARTS)
         parts_left = ALL_REPLICATED_PARTS - {part}

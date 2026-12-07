@@ -38,6 +38,7 @@ from products.feature_flags.backend.replication.access import (
 )
 from products.feature_flags.backend.replication.blockers import flag_replication_blockers
 from products.feature_flags.backend.replication.conditions import replicated_definition
+from products.feature_flags.backend.replication.links import REPLICATION_UNAVAILABLE_ERROR, replication_enabled
 from products.feature_flags.backend.replication.replica_data import replicated_flag_data
 
 logger = structlog.get_logger(__name__)
@@ -59,6 +60,8 @@ def _check_target(row: FeatureFlagReplica, user: User | None) -> FeatureFlag | N
         raise ReplicationError(f"{target.name} no longer receives flags from this project.")
     if user is None or not user.is_active:
         raise ReplicationError("Nobody can sync this project. Save the flag or use Sync now to sync it as yourself.")
+    if not replication_enabled(user, str(target.organization_id)):
+        raise ReplicationError(REPLICATION_UNAVAILABLE_ERROR)
     blockers = flag_replication_blockers(source)
     if blockers:
         raise ReplicationError(blockers[0])
@@ -87,25 +90,23 @@ def _check_target(row: FeatureFlagReplica, user: User | None) -> FeatureFlag | N
 
 def _is_current(replica: FeatureFlag, source: FeatureFlag, condition_ids: list[str], *, parts: Collection[str]) -> bool:
     # Encrypted payloads differ in ciphertext even when they match, so those replicas are always written.
-    if (
-        (source.has_encrypted_payloads and FeatureFlagReplicatedPart.PAYLOADS in parts)
-        or replica.replica_of_id != source.pk
-        or replica.condition_ids != condition_ids
+    if (source.has_encrypted_payloads and FeatureFlagReplicatedPart.PAYLOADS in parts) or (
+        replica.replica_of_id != source.pk
     ):
         return False
 
-    def definition(flag: FeatureFlag) -> dict:
+    def definition(flag: FeatureFlag, ids: list[str] | None) -> dict:
         return replicated_definition(
             key=flag.key,
             name=flag.name,
             bucketing_identifier=flag.bucketing_identifier,
             filters=flag.v1_filters(),
             parts=parts,
+            condition_ids=ids,
+            is_remote_configuration=flag.is_remote_configuration,
         )
 
-    return (
-        definition(replica) == definition(source) and replica.is_remote_configuration == source.is_remote_configuration
-    )
+    return definition(replica, replica.condition_ids) == definition(source, condition_ids)
 
 
 def _write_replica(row: FeatureFlagReplica, user: User | None) -> FeatureFlag:

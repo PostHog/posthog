@@ -18,8 +18,13 @@ from products.approvals.backend.models import ChangeRequest, ChangeRequestState
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.approvals.backend.scheduled_changes import gate_scheduled_change
 from products.approvals.backend.serializers import ChangeRequestSummarySerializer
-from products.feature_flags.backend.api.feature_flag import CanEditFeatureFlag, reject_unreadable_scheduled_change
+from products.feature_flags.backend.api.feature_flag import (
+    CanEditFeatureFlag,
+    reachable_project_ids,
+    reject_unreadable_scheduled_change,
+)
 from products.feature_flags.backend.facade.config import detect_config_format
+from products.feature_flags.backend.facade.replication import replication_targets
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
 
@@ -165,6 +170,17 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
                 {"payload": "This flag uses a configuration format that scheduled changes cannot modify."},
                 code="unsupported_config_version",
             )
+
+    def _reject_unreachable_replicas(self, feature_flag: FeatureFlag, payload: object) -> None:
+        # The change runs later without the request, so the scope of the credential that schedules it is checked
+        # now. On/off stays per project, and the other operations change what the replicas receive.
+        operation = payload.get("operation") if isinstance(payload, dict) else None
+        if operation == ScheduledChange.OperationType.UPDATE_STATUS or not feature_flag.is_replication_source:
+            return
+        target_ids = [target.project_id for target in replication_targets(feature_flag.pk)]
+        team = self.context["get_team"]()
+        if reachable_project_ids(self.context["request"], team.organization_id, target_ids) is not None:
+            raise PermissionDenied("This flag replicates to projects that your API key can't access.")
 
     def validate(self, data: dict) -> dict:
         instance = getattr(self, "instance", None)
@@ -326,6 +342,7 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
             validated_data["record_id"] = str(feature_flag.id)
             self._reject_unsupported_target(feature_flag, validated_data.get("payload", {}))
             reject_unreadable_scheduled_change(feature_flag, validated_data.get("payload", {}), request.user)
+            self._reject_unreachable_replicas(feature_flag, validated_data.get("payload", {}))
 
         # Capture the project's timezone at creation time so cron recurrence resolves
         # wall-clock fields in that timezone, independent of later team.timezone changes.
@@ -359,6 +376,7 @@ class ScheduledChangeSerializer(serializers.ModelSerializer):
         if feature_flag is not None:
             instance.record_id = str(feature_flag.id)
             self._reject_unsupported_target(feature_flag, validated_data.get("payload", instance.payload))
+            self._reject_unreachable_replicas(feature_flag, validated_data.get("payload", instance.payload))
 
         # Re-gate whenever the payload changes: create() only gates the payload the row is born with,
         # so without this an editor could create an ungated schedule and then PATCH its payload to a

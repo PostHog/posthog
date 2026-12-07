@@ -48,6 +48,11 @@ def remove_replication_links_of_teams(team_ids: Iterable[int], *, user: User | N
     _service.remove_replication_links_of_teams(team_ids, user=user, was_impersonated=was_impersonated)
 
 
+def detach_replicas_of_sources(source_flag_ids: Iterable[int]) -> None:
+    """Turn every replica of these source flags into a normal flag. Call it when the sources are deleted."""
+    _service.detach_replicas_of_sources(source_flag_ids)
+
+
 def replication_targets(flag_id: int) -> list[ReplicationTarget]:
     """The projects a source flag replicates to, with the state of each replica."""
     return _service.replication_targets(flag_id)

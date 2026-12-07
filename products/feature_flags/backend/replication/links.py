@@ -23,6 +23,7 @@ from products.feature_flags.backend.replication.replicas import detach_rows
 
 # pinned: feature flag key, rollout state lives server-side
 REPLICATION_FEATURE_FLAG = "feature-flag-replication"
+REPLICATION_UNAVAILABLE_ERROR = "Feature flag replication isn't available for this organization yet."
 
 
 def replication_enabled(user: User, organization_id: str) -> bool:

@@ -202,6 +202,7 @@ from products.feature_flags.backend.facade.replication import (
     CONFIG_VERSION_BLOCKER,
     apply_source_save,
     check_can_sync,
+    detach_replicas_of_sources,
     enqueue_sync,
     plan_source_save,
     replica_source,
@@ -2071,6 +2072,8 @@ class FeatureFlagExperimentSetMetadataSerializer(serializers.Serializer):
 
 
 CONDITION_COHORTS_CONTEXT_KEY = "feature_flag_condition_cohorts"
+# Serializer context for a write that the replication sync makes. It sets the replica's condition IDs itself.
+REPLICATION_SYNC_CONTEXT_KEY = "replication_sync"
 
 
 @frozen
@@ -2116,14 +2119,9 @@ def _attach_live_experiments(flags: Sequence[FeatureFlag]) -> None:
         flag._active_experiments = experiments.get(flag.id, ())
 
 
-def _replicates_to_projects(flag: FeatureFlag) -> bool:
-    # Only a source has condition IDs and no source of its own.
-    return flag.pk is not None and flag.condition_ids is not None and flag.replica_of_id is None
-
-
 def _attach_replication(flags: Sequence[FeatureFlag]) -> None:
     """Load the replication targets and replica sources that the serializer lists, one query each for the page."""
-    sources = [flag for flag in flags if _replicates_to_projects(flag)]
+    sources = [flag for flag in flags if flag.is_replication_source]
     replica_of_ids = [flag.replica_of_id for flag in flags if flag.replica_of_id is not None]
     targets = replication_targets_by_flag([flag.pk for flag in sources]) if sources else {}
     replica_sources = replica_sources_by_id(replica_of_ids) if replica_of_ids else {}
@@ -2196,8 +2194,9 @@ class FeatureFlagReplicationTargetSerializer(serializers.Serializer):
     status = serializers.ChoiceField(
         choices=FeatureFlagReplicaStatus.choices,
         help_text=(
-            "pending until the first sync, synced, failed (last_error says why), "
-            "or detached after someone edited the replica in that project."
+            "pending until the first sync, synced, or failed (last_error says why). An edit to the replica in "
+            "that project doesn't detach it: the next sync overwrites what replicates, and keeps that project's "
+            "on/off and rollout."
         ),
     )
     replica_flag_id = serializers.IntegerField(
@@ -2219,7 +2218,7 @@ class FeatureFlagReplicaSourceSerializer(serializers.Serializer):
 
 
 class FeatureFlagReplicationPreviewQuerySerializer(serializers.Serializer):
-    project_id = serializers.IntegerField(help_text="ID of the project to preview the replication to.")
+    target_project_id = serializers.IntegerField(help_text="ID of the project to preview the replication to.")
 
 
 class FeatureFlagReplicationPreviewFlagSerializer(serializers.Serializer):
@@ -2416,7 +2415,7 @@ class FeatureFlagSerializer(
 
     @extend_schema_field(FeatureFlagReplicationTargetSerializer(many=True))
     def get_replication(self, feature_flag: FeatureFlag) -> list[dict[str, Any]]:
-        if not _replicates_to_projects(feature_flag):
+        if not feature_flag.is_replication_source:
             return []
         targets = getattr(feature_flag, "_replication_targets", None)
         if targets is None:
@@ -2784,7 +2783,11 @@ class FeatureFlagSerializer(
         instance = self.instance
         # Only a flag that replicates has condition IDs, so other saves skip the replication reads.
         replicates = instance is not None and instance.condition_ids is not None
-        if self._v2_write or self.context.get("replication_sync") or (replicate_to is None and not replicates):
+        if (
+            self._v2_write
+            or self.context.get(REPLICATION_SYNC_CONTEXT_KEY)
+            or (replicate_to is None and not replicates)
+        ):
             _pop_replication_request(attrs)
             return
         if "get_filters" in attrs:
@@ -4361,6 +4364,15 @@ class FeatureFlagSerializer(
                     raise FeatureFlag.DoesNotExist
                 locked_version = locked_instance.version or 0
                 launch_before = None if self._v2_write else _describe_for_launch_check(locked_instance)
+                replication_plan = getattr(self, "_replication_plan", None)
+                if (
+                    replication_plan is not None
+                    and replication_plan.condition_ids is not None
+                    and locked_version != (instance.version or 0)
+                ):
+                    # validate() matched the condition IDs to the conditions it read before the lock. A save since
+                    # then can have changed those conditions, so the IDs could miss one or sit on the wrong one.
+                    raise Conflict(flag_version_conflict_message(instance.version or 0, locked_version))
 
                 # V1 cleanup must not strip unknown keys from a v2 document before validation.
                 if not self._v2_write:
@@ -6400,7 +6412,7 @@ class FeatureFlagViewSet(
     @action(methods=["POST"], detail=True, required_scopes=["feature_flag:write"], pagination_class=None)
     def sync_replicas(self, request: ValidatedRequest, **kwargs) -> Response:
         """
-        Write this flag again to every project it replicates to, except detached ones, as you.
+        Write this flag again to every project it replicates to, as you.
 
         The sync runs in the background. Read `replication` on the flag for the result: each project shows
         synced, or failed with the reason.
@@ -6437,7 +6449,7 @@ class FeatureFlagViewSet(
         if not replication_enabled(cast(User, request.user), str(self.team.organization_id)):
             raise exceptions.PermissionDenied("Feature flag replication isn't available for this organization yet.")
         target = Team.objects.filter(
-            pk=request.validated_query_data["project_id"], organization_id=self.team.organization_id
+            pk=request.validated_query_data["target_project_id"], organization_id=self.team.organization_id
         ).first()
         if target is None or not credential_admits_team(request, target.pk, target.organization_id):
             raise exceptions.NotFound("Project not found in this organization.")
@@ -7119,7 +7131,7 @@ class FeatureFlagViewSet(
         },
     )
     @action(methods=["POST"], detail=False, required_scopes=["feature_flag:write"])
-    def bulk_delete(self, request: request.Request, **kwargs):
+    def bulk_delete(self, request: request.Request, **kwargs: Any) -> Response:
         """
         Bulk delete feature flags by filter criteria or explicit IDs.
 
@@ -7368,6 +7380,12 @@ class FeatureFlagViewSet(
                         flags_to_delete_with_rename,
                         ["deleted", "last_modified_by", "updated_at", "key"],
                     )
+
+                detach_replicas_of_sources(
+                    flag.id
+                    for flag in [*flags_to_delete_normal, *flags_to_delete_with_rename]
+                    if flag.is_replication_source
+                )
 
                 if activity_log_entries:
                     bulk_log_activity(activity_log_entries)

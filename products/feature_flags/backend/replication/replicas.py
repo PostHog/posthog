@@ -1,6 +1,6 @@
 """Ending the replication of a flag to a project."""
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from django.db import transaction
 
@@ -29,3 +29,16 @@ def detach_rows(row_ids: Sequence[int]) -> None:
         FeatureFlag.objects_including_soft_deleted.filter(
             pk__in={row.source_flag_id for row in rows} - remaining_sources
         ).update(condition_ids=None)
+
+
+def detach_replicas_of_sources(source_flag_ids: Collection[int]) -> None:
+    """Turn every replica of these source flags into a normal flag, for example when the sources are deleted."""
+    if not source_flag_ids:
+        return
+    detach_rows(
+        list(
+            FeatureFlagReplica.objects.unscoped()
+            .filter(source_flag_id__in=list(source_flag_ids))
+            .values_list("id", flat=True)
+        )
+    )

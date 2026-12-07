@@ -24,6 +24,7 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
 from products.feature_flags.backend.replication import (
     links as _links,
+    replicas as _replicas,
     sources as _sources,
 )
 from products.feature_flags.backend.replication.access import (
@@ -76,6 +77,11 @@ def remove_replication_links_of_teams(team_ids: Iterable[int], *, user: User | N
     _links.remove_links_of_teams(team_ids, user=user, was_impersonated=was_impersonated)
 
 
+def detach_replicas_of_sources(source_flag_ids: Iterable[int]) -> None:
+    """Turn every replica of these source flags into a normal flag. Call it when the sources are deleted."""
+    _replicas.detach_replicas_of_sources(list(source_flag_ids))
+
+
 def replication_targets(flag_id: int) -> list[ReplicationTarget]:
     """The projects a source flag replicates to, with the state of each replica."""
     return replication_targets_by_flag([flag_id]).get(flag_id, [])
@@ -86,20 +92,29 @@ def replication_targets_by_flag(flag_ids: Iterable[int]) -> dict[int, list[Repli
     rows = (
         FeatureFlagReplica.objects.unscoped()
         .filter(source_flag_id__in=list(flag_ids))
-        .select_related("target_team")
         .order_by("id")
+        .values_list(
+            "source_flag_id",
+            "target_team_id",
+            "target_team__name",
+            "status",
+            "replica_flag_id",
+            "last_synced_at",
+            "last_error",
+            "replicated_parts",
+        )
     )
     targets: dict[int, list[ReplicationTarget]] = {}
-    for row in rows:
-        targets.setdefault(row.source_flag_id, []).append(
+    for source_flag_id, project_id, project_name, status, replica_flag_id, last_synced_at, last_error, parts in rows:
+        targets.setdefault(source_flag_id, []).append(
             ReplicationTarget(
-                project_id=row.target_team_id,
-                project_name=row.target_team.name,
-                status=row.status,
-                replica_flag_id=row.replica_flag_id,
-                last_synced_at=row.last_synced_at,
-                last_error=row.last_error,
-                replicated_parts=list(row.replicated_parts),
+                project_id=project_id,
+                project_name=project_name,
+                status=status,
+                replica_flag_id=replica_flag_id,
+                last_synced_at=last_synced_at,
+                last_error=last_error,
+                replicated_parts=list(parts),
             )
         )
     return targets
@@ -112,12 +127,12 @@ def replica_source(source_flag_id: int) -> ReplicaSource | None:
 
 def replica_sources_by_id(source_flag_ids: Iterable[int]) -> dict[int, ReplicaSource]:
     """``replica_source`` of several source flags, in one query. A source that no longer exists has no entry."""
-    sources = FeatureFlag.objects_including_soft_deleted.filter(pk__in=list(source_flag_ids)).select_related("team")
+    sources = FeatureFlag.objects_including_soft_deleted.filter(pk__in=list(source_flag_ids)).values_list(
+        "pk", "key", "team_id", "team__name"
+    )
     return {
-        source.pk: ReplicaSource(
-            flag_id=source.pk, flag_key=source.key, project_id=source.team_id, project_name=source.team.name
-        )
-        for source in sources
+        flag_id: ReplicaSource(flag_id=flag_id, flag_key=key, project_id=team_id, project_name=team_name)
+        for flag_id, key, team_id, team_name in sources
     }
 
 
