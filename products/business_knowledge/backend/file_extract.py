@@ -21,6 +21,7 @@ import io
 import csv
 import sys
 import json
+import ctypes
 import signal
 import logging
 import zipfile
@@ -38,6 +39,7 @@ MAX_PDF_PAGES = 2_000
 MAX_CSV_ROWS = 10_000
 CPU_LIMIT_SECONDS = 30
 MEMORY_LIMIT_BYTES = 1024 * 1024 * 1024
+_PR_SET_DUMPABLE = 4
 
 KIND_PDF = "pdf"
 KIND_DOCX = "docx"
@@ -71,7 +73,7 @@ def extract_pdf_pages(data: bytes, max_text_bytes: int) -> ExtractResult:
         if reader.is_encrypted:
             return {"error": ERROR_ENCRYPTED}
         page_count = len(reader.pages)
-    except LimitReachedError:
+    except (LimitReachedError, MemoryError):
         return {"error": ERROR_LIMIT_REACHED}
     except Exception as exc:
         return {"error": ERROR_UNREADABLE, "detail": type(exc).__name__}
@@ -212,6 +214,10 @@ def _limit_own_resources() -> None:
     # The CPU limit does not count time spent blocked, and the timeout in the web process ends with
     # that process. SIGALRM ends this one at a wall-clock deadline even when its parent is gone.
     signal.alarm(CPU_LIMIT_SECONDS)
+    if sys.platform == "linux":
+        # Linux ignores RLIMIT_CORE when it pipes core dumps to a handler, and a dump holds the upload.
+        if ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE) failed")
     # SIGXCPU at the CPU limit writes a core dump unless the core size limit is zero.
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_SECONDS, CPU_LIMIT_SECONDS))

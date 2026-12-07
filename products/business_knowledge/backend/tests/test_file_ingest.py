@@ -364,6 +364,21 @@ class TestParseFileSecurity:
         )
         assert process.returncode == -signal.SIGALRM
 
+    @pytest.mark.skipif(sys.platform != "linux", reason="prctl is a Linux system call")
+    def test_child_cannot_be_core_dumped(self) -> None:
+        script = (
+            "import sys, ctypes; sys.path.insert(0, sys.argv[1]); import file_extract; "
+            "file_extract._limit_own_resources(); sys.exit(ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))"
+        )
+        process = subprocess.run(
+            [sys.executable, "-I", "-c", script, os.path.dirname(file_extract.__file__)], timeout=20, check=False
+        )
+        assert process.returncode == 0
+
+    def test_pdf_open_out_of_memory_rejects_file(self) -> None:
+        with patch.object(file_extract, "PdfReader", side_effect=MemoryError()):
+            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024) == {"error": ERROR_LIMIT_REACHED}
+
     def test_unreadable_pdf_reports_exception_type_only(self) -> None:
         with patch.object(file_extract, "PdfReader", side_effect=ValueError("text quoted from the document")):
             assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024) == {

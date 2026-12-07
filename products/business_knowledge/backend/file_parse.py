@@ -34,8 +34,8 @@ from .constants import MAX_FILE_DECOMPRESSED_BYTES, MAX_FILE_SIZE_BYTES, MAX_PAR
 
 logger = structlog.get_logger(__name__)
 
-# Parser library exception text can embed object reprs from the parse, so it
-# goes to the server log and the uploader gets a fixed message.
+# Parser library exception text can quote the uploaded document, so the uploader gets a fixed
+# message and the server log gets only the exception class name.
 PDF_UNREADABLE_MESSAGE = "Couldn't read this PDF. Check that it opens in a PDF viewer, then upload it again."
 DOCX_UNREADABLE_MESSAGE = "Couldn't read this DOCX file. Check that it opens in Word, then upload it again."
 CSV_UNPARSEABLE_MESSAGE = "Couldn't parse this CSV. Check that it's a valid CSV file, then upload it again."
