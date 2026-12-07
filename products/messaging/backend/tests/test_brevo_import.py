@@ -239,7 +239,7 @@ class TestBrevoImport(BaseTest):
     def test_a_refused_key_points_to_posthogs_ip_addresses(
         self, _name: str, addresses: list[str], guidance: str
     ) -> None:
-        self.fake.fail(r"/account", 403, body={"code": "permission_denied", "message": "Invented refusal"})
+        self.fake.fail(r"/account", 401, body={"code": "unauthorized", "message": "Invented refusal"})
 
         with override_settings(PUBLIC_EGRESS_IP_ADDRESSES=addresses):
             with self.assertRaisesMessage(ImportCredentialsInvalid, guidance):
@@ -369,17 +369,18 @@ class TestBrevoImport(BaseTest):
 
     @parameterized.expand(
         [
-            ("suppressed_complaint", True),
-            ("soft_bounces_only", False),
+            ("suppressed_complaint", SuppressionSource.COMPLAINT, True),
+            ("added_by_hand", SuppressionSource.MANUAL, True),
+            ("soft_bounces_only", SuppressionSource.BOUNCE, False),
         ]
     )
     def test_an_address_posthog_already_lists_gains_brevos_transactional_block(
-        self, _name: str, suppressed: bool
+        self, _name: str, source: SuppressionSource, suppressed: bool
     ) -> None:
         MessageSuppression.objects.for_team(self.team.id).create(
             team_id=self.team.id,
             identifier="spam@example.com",
-            source=SuppressionSource.COMPLAINT if suppressed else SuppressionSource.BOUNCE,
+            source=source,
             reason="Recorded by PostHog",
             suppressed=suppressed,
             transient_bounce_count=0 if suppressed else 2,
@@ -389,6 +390,8 @@ class TestBrevoImport(BaseTest):
 
         row = MessageSuppression.objects.for_team(self.team.id).get(identifier="spam@example.com")
         assert (row.suppressed, row.hard_bounced_at is not None) == (True, True)
+        if suppressed:
+            assert (row.source, row.reason) == (source, "Recorded by PostHog")
 
     def test_a_hard_bounce_on_a_later_page_wins_over_an_earlier_block_by_the_team(self) -> None:
         data = invented_account()

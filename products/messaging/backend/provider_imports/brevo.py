@@ -1,7 +1,7 @@
 """Imports blocked contacts, unsubscribes, consent groups, sending domains, templates, campaigns and contacts from Brevo.
 
-Brevo has no read-only key, so the customer hands over one that can do anything in their account. The run keeps it
-only until it ends, and a new import asks for it again. Contacts become people only in the contacts step, matched by
+The customer creates a restricted key that can only read, and the run keeps it only until it ends. A new import asks
+for it again. Contacts become people only in the contacts step, matched by
 email. The other contact steps read only who opted out.
 
 Lists page by offset, oldest first, so a record added while a step runs lands at the end and a retried step continues
@@ -101,8 +101,11 @@ INVALID_KEY_MESSAGE = (
 SMTP_KEY_MESSAGE = (
     "This is a Brevo SMTP key, which can only send email. Create an API key on the API keys tab instead, and try again."
 )
-TOO_LITTLE_ACCESS_MESSAGE = "Brevo didn't let this API key read all of your data."
-STILL_REFUSED_MESSAGE = "If Brevo still refuses it, contact Brevo support to check what the key can read."
+READ_PERMISSIONS = "Account, Contacts, Email campaigns and Transactional email"
+TOO_LITTLE_ACCESS_MESSAGE = (
+    f"This Brevo API key can't read all of the data this import needs. Give it Read access to {READ_PERMISSIONS} on "
+    "your Brevo API keys page, and try again."
+)
 RATE_LIMITED_MESSAGE = "Brevo asked PostHog to slow down. Try again in a few minutes."
 SMTP_KEY_PREFIX = "xsmtpsib-"
 IMPORT_TAG = "imported-from-brevo"
@@ -153,8 +156,8 @@ class BrevoImportProvider(ImportProvider):
     resumes_after_failure = True
     api_key_label = "Brevo API key"
     api_key_help = (
-        "Brevo has no read-only keys. PostHog only reads from your account, deletes the key as soon as the import "
-        "ends, and asks for it again next time. Delete the key in Brevo afterward if you'd like."
+        f"Create a restricted key with Read access to {READ_PERMISSIONS}. PostHog only reads from your "
+        "account, deletes the key as soon as the import ends, and asks for it again next time."
     )
     api_key_url = "https://app.brevo.com/settings/keys/api"
     not_imported = (
@@ -206,7 +209,8 @@ class BrevoImportProvider(ImportProvider):
             label="Blocked contacts",
             description=(
                 "Adds every address Brevo blocks from transactional email to your PostHog suppression list, and opts "
-                "out the ones who unsubscribed."
+                "out the ones who unsubscribed. Brevo can block an address for one sender only, and PostHog blocks it "
+                "for all of them."
             ),
             count_labels=(
                 ("bounced", "Hard bounces, which block all email"),
@@ -379,7 +383,7 @@ def _translated_errors() -> Iterator[None]:
     except BrevoKeyRejected as e:
         raise ImportCredentialsInvalid(f"{INVALID_KEY_MESSAGE} {_ip_guidance()}") from e
     except BrevoKeyCannotRead as e:
-        raise ImportCredentialsInvalid(f"{TOO_LITTLE_ACCESS_MESSAGE} {_ip_guidance()} {STILL_REFUSED_MESSAGE}") from e
+        raise ImportCredentialsInvalid(TOO_LITTLE_ACCESS_MESSAGE) from e
     except BrevoRateLimited as e:
         raise ImportProviderUnavailable(RATE_LIMITED_MESSAGE) from e
     except BrevoResponseTooLarge as e:
