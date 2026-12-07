@@ -1,5 +1,5 @@
 import { Meta, StoryObj } from '@storybook/react'
-import { waitFor } from '@testing-library/dom'
+import { waitFor, within } from '@testing-library/dom'
 import { useValues } from 'kea'
 
 import { execHog } from 'lib/hog'
@@ -129,7 +129,7 @@ export const Scrolling: StoryObj<typeof BIPivotTable> = {
         ),
     ],
     play: async ({ canvasElement }) => {
-        const table = canvasElement.querySelector('[data-attr="bi-pivot-table"] table')!
+        const table = await within(canvasElement).findByRole('table')
         const scroll = canvasElement.querySelector('.ScrollableShadows__inner')!
         const widths = (): number[] =>
             Array.from(table.querySelectorAll('col')).map((col) => col.getBoundingClientRect().width)
