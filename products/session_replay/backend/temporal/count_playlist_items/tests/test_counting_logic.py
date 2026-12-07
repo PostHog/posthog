@@ -19,8 +19,8 @@ from posthog.schema import (
 
 from posthog.redis import get_client
 
-from products.session_replay.backend.api.session_recording_api import RecordingsListingResult
 from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
+from products.session_replay.backend.logic.recording_listing import RecordingsListingResult
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.session_replay.backend.models.session_recording_playlist_item import SessionRecordingPlaylistItem

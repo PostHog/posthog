@@ -1100,7 +1100,7 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
     @parameterized.expand(
         [("enforced", True, status.HTTP_429_TOO_MANY_REQUESTS), ("log_only", False, status.HTTP_200_OK)]
     )
-    @patch("products.session_replay.backend.api.session_recording_api.is_rate_limit_enabled", return_value=True)
+    @patch("products.session_replay.backend.presentation.rate_limits.is_rate_limit_enabled", return_value=True)
     @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
     @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     @patch(
