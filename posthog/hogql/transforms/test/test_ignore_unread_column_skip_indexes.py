@@ -125,6 +125,7 @@ class TestIgnoreUnreadColumnSkipIndexes(SimpleTestCase):
             ("no_classification", "SELECT count() FROM events WHERE event = 'a'", True, False),
             ("classification_only_in_select", f"SELECT {BOT} FROM events WHERE event = 'a'", True, False),
             ("native_table", f"SELECT count() FROM events WHERE {BOT}", True, True),
+            ("no_events_read", "SELECT 1 WHERE multiMatchAnyIndex('a', ['a']) > 0", True, False),
         ]
     )
     def test_leaves_the_setting_unset(self, _name: str, query: str, enabled: bool | None, native: bool) -> None:

@@ -25,6 +25,7 @@ import re
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.visitor import TraversingVisitor
 
 _SETTING = "ignore_data_skipping_indices"
@@ -33,12 +34,21 @@ _UNQUOTED_NAME = re.compile(r"^[A-Za-z0-9_$]+$")
 
 
 class _QueryReads(TraversingVisitor):
-    """The filters of every SELECT in the query, and the names of the columns it reads."""
+    """The filters of every SELECT in the query, the names of the columns it reads, and whether it reads events."""
 
     def __init__(self) -> None:
         super().__init__()
         self.filters: list[ast.Expr] = []
         self.column_names: set[str] = set()
+        self.reads_events = False
+
+    def visit_join_expr(self, node: ast.JoinExpr) -> None:
+        table_type = node.type
+        while isinstance(table_type, (ast.TableAliasType, ast.ColumnAliasedTableType)):
+            table_type = table_type.table_type
+        if isinstance(table_type, ast.TableType) and isinstance(table_type.table, EventsTable):
+            self.reads_events = True
+        super().visit_join_expr(node)
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         self.filters.extend(clause for clause in (node.where, node.prewhere) if clause is not None)
@@ -87,6 +97,9 @@ def _unread_column_indexes(node: ast.AST, context: HogQLContext) -> list[str]:
 
     reads = _QueryReads()
     reads.visit(node)
+    # The registry is loaded on its first use, so a query that reads no events must not ask for it.
+    if not reads.reads_events:
+        return []
     finder = _ClassificationFinder()
     for clause in reads.filters:
         finder.visit(clause)
