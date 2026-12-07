@@ -83,6 +83,9 @@ class TestBrevoTemplateLanguage(SimpleTestCase):
         assert converted.text == expected
         assert converted.params == ()
 
+    def test_text_the_send_puts_into_html_as_it_is_keeps_safe_values_escaped(self) -> None:
+        assert convert_text("{{ params.B | safe }}", allows_raw=False).text == "{{ variables.B }}"
+
     def test_a_template_with_too_many_tags_converts_none_of_them(self) -> None:
         with patch.object(brevo_templates, "MAX_TAGS", 3):
             converted = convert_email("Subject", "{{ params.A }} {{ params.B }} {{ params.C }} {{ params.D }}")

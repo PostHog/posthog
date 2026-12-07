@@ -116,10 +116,11 @@ class _Value:
     param: str | None = None
 
 
-def convert_text(text: str | None, *, is_html: bool = False) -> ConvertedText:
+def convert_text(text: str | None, *, is_html: bool = False, allows_raw: bool = True) -> ConvertedText:
+    """`allows_raw` False keeps `safe` values escaped, for text the send puts into HTML as it is, like a preheader."""
     if not text:
         return ConvertedText(text="")
-    return _Converter(text.replace("\x00", ""), is_html=is_html).convert()
+    return _Converter(text.replace("\x00", ""), is_html=is_html, allows_raw=allows_raw).convert()
 
 
 def convert_email(subject: str | None, html: str | None) -> ConvertedEmail:
@@ -177,7 +178,8 @@ def _shown(items: list[str]) -> str:
 
 
 class _Converter:
-    def __init__(self, text: str, *, is_html: bool) -> None:
+    def __init__(self, text: str, *, is_html: bool, allows_raw: bool = True) -> None:
+        self.allows_raw = allows_raw
         self.text = text
         self.html = HtmlContext() if is_html else None
         self._fed = 0
@@ -303,7 +305,9 @@ class _Converter:
             return None
         # Anyone with the project token can set their own person properties, so their HTML never goes into an email.
         # Unescaped HTML only goes into page text, where it can't end an attribute.
-        converted_filters = _filters(filters, allows_raw=value.contact_attribute is None and where in (None, "text"))
+        converted_filters = _filters(
+            filters, allows_raw=self.allows_raw and value.contact_attribute is None and where in (None, "text")
+        )
         if converted_filters is None:
             return None
         self._record(value)
