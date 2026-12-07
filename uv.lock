@@ -6619,9 +6619,9 @@ inbox-ranking = [
     { name = "onnxruntime", specifier = "~=1.31.1" },
     { name = "torch", specifier = "~=2.10.0", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "posthog", group = "inbox-ranking" } },
 ]
-postmono = [{ name = "postmono", git = "https://github.com/PostHog/postmono?rev=8e076415bc4bbd95759f1600cc605406c03bc0f0" }]
+postmono = [{ name = "postmono", git = "https://github.com/PostHog/postmono?rev=3717aea0dd0809c1ba997d40edff75b83699d8d9" }]
 postmono-test = [
-    { name = "postmono", git = "https://github.com/PostHog/postmono?rev=8e076415bc4bbd95759f1600cc605406c03bc0f0" },
+    { name = "postmono", git = "https://github.com/PostHog/postmono?rev=3717aea0dd0809c1ba997d40edff75b83699d8d9" },
     { name = "pytest", specifier = "~=9.1.1" },
 ]
 proto-codegen = [
@@ -6664,7 +6664,7 @@ wheels = [
 [[package]]
 name = "postmono"
 version = "0.1.0"
-source = { git = "https://github.com/PostHog/postmono?rev=8e076415bc4bbd95759f1600cc605406c03bc0f0#8e076415bc4bbd95759f1600cc605406c03bc0f0" }
+source = { git = "https://github.com/PostHog/postmono?rev=3717aea0dd0809c1ba997d40edff75b83699d8d9#3717aea0dd0809c1ba997d40edff75b83699d8d9" }
 
 [[package]]
 name = "pprintpp"

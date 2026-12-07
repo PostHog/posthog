@@ -19,7 +19,7 @@ builder = "uv run --no-project tools/postmono-posthog/run.py model --root . --ou
 # cascade untrusted, because `[units] tests_beside` judges every changed file.
 start_only = [
   ".depot/actions/**", "!.depot/actions/setup-uv/**",
-  "tools/hogli/**", "hogli.yaml", "tools/hogli-commands/**", "tools/owners/**",
+  "tools/hogli/**", "hogli.yaml", "tools/hogli-commands/**",
   "hoglint.ledger", "hoglint.exceptions.toml",
   # No test reads an owners file. The excluded trees count it as an input of their own directory.
   "**/owners.yaml", "!products/**", "!tools/hoglint/**",
@@ -35,16 +35,10 @@ joins = [
   "!**/*.md", "!products/desktop/**", "!products/mobile/**",
   # The owners-yaml lib's turbo.json input, so its Markdown fires the `libs` reach.
   "packages/owners-yaml/conformance/**",
-]
-# Beside a [shared] change, turbo-discover.js still runs the product of a changed file under backend/.
-# Over-run: any admitted file under backend/ also reaches its unit's importers. Narrowing it needs its own decision.
-joins_with_shared = ["products/*/backend/**"]
-# Turbo backend:test inputs that start no backend job. Turbo counts them whatever else changed, so they join
-# beside a [shared] change too.
-joins_always = [
+  # Turbo backend:test inputs that start no backend job.
   "common/**/*.py",
   "products/ai_observability/shared/**", "packages/llm-normalizer/src/normalizer/recipe/default_recipes/**",
-  "products/feature_flags/backend/test/fixtures/**", "products/managed_warehouse/backend/templates/**",
+  "products/feature_flags/backend/test/fixtures/**",
 ]
 
 [units]
