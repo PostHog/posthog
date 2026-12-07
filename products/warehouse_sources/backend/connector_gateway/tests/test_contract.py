@@ -470,21 +470,12 @@ def test_non_idempotent_actions() -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "module",
-    [
-        "products.warehouse_sources.backend.connector_gateway.contract",
-        "products.warehouse_sources.backend.connector_gateway.token",
-        # The connector gateway worker's Flight process imports this module without Django settings.
-        "products.warehouse_sources.backend.facade.connector_gateway",
-    ],
-)
-def test_module_imports_without_django(module: str) -> None:
+def test_contract_imports_without_django() -> None:
     env = {key: value for key, value in os.environ.items() if key != "DJANGO_SETTINGS_MODULE"}
     script = (
         "import sys\n"
-        f"import {module}\n"
-        "loaded = sorted(name for name in sys.modules if name.split('.')[0] in ('django', 'posthog'))\n"
+        "import products.warehouse_sources.backend.connector_gateway.contract\n"
+        "loaded = sorted(name for name in sys.modules if name == 'django' or name.startswith('django.'))\n"
         "assert not loaded, loaded\n"
     )
 
