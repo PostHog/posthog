@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 
+import io
 import json
 import tempfile
+import contextlib
 from collections import Counter
 from pathlib import Path
 
@@ -183,6 +185,12 @@ class TestSemgrepRatchet(unittest.TestCase):
             ("sdk_record_manager", "IntegrationRecord.objects.all()\n", 1),
             ("model_label", 'apps.get_model("posthog.integration")\n', 1),
             ("join", 'Team.objects.select_related("team_integration")\n', 1),
+            ("reverse_relation_lookup", 'Team.objects.select_related("integration_set__kind")\n', 1),
+            (
+                "relation_field_after_nested_call",
+                "ForeignKey(on_delete=models.SET(get_sentinel()), to=IntegrationRecord)\n",
+                1,
+            ),
             ("sdk_types_and_ids_only", "def f(record: IntegrationRecord, integration_id: int):\n", 0),
             ("cannot_contain_a_finding", "except ValueError, TypeError:\n    pass\n", 0),
         ]
@@ -211,6 +219,24 @@ class TestSemgrepRatchet(unittest.TestCase):
             )
 
         assert exit_code == expected
+
+    def test_main_prints_scan_errors_without_workflow_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source_file = Path(directory) / "unparsable.py"
+            source_file.write_text("from app.models import Integration\n")
+            findings_file = Path(directory) / "findings.json"
+            baseline_file = Path(directory) / "baseline.txt"
+            error = {"type": "Syntax error", "message": "bad token\n::error::forged", "path": str(source_file)}
+            findings_file.write_text(json.dumps(semgrep_output(errors=[error])))
+            baseline_file.write_text("")
+            output = io.StringIO()
+
+            with contextlib.redirect_stdout(output):
+                exit_code = main(["--findings", str(findings_file), "--baseline", str(baseline_file)])
+
+        assert exit_code == 1
+        assert "bad token" in output.getvalue()
+        assert "::error::" not in output.getvalue()
 
     def test_main_update_writes_a_baseline_that_then_passes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

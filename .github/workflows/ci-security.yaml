@@ -641,7 +641,7 @@ jobs:
                   # Every form integration-model-through-sdk.yaml matches, so an unparsable file fails
                   # whenever it could hold a finding. A plain IntegrationRecord type or an
                   # integration_id does not match.
-                  RATCHET_MENTIONS: '\bIntegration\b|IntegrationRecord\.(objects|_base_manager|_default_manager)\b|models\.integration\b|integration__|integration_set\b|integration\.save\b|(?i:[''"](posthog\.)?(\w+_)?integration(_set)?[''"])|(ForeignKey|OneToOneField|ManyToManyField)\b[^)]*IntegrationRecord'
+                  RATCHET_MENTIONS: '\bIntegration\b|IntegrationRecord\.(objects|_base_manager|_default_manager)\b|models\.integration\b|integration__|integration_set|integration\.save\b|(?i:[''"](posthog\.)?(\w+_)?integration(_set)?[''"])|(ForeignKey|OneToOneField|ManyToManyField)\b[\s\S]{0,300}?IntegrationRecord'
               run: |
                   if [ ! -f .semgrep/rules/devex/integration-model-through-sdk.yaml ]; then
                       echo "integration-model-through-sdk not present on this branch yet, skipping (rebase to pick it up)"

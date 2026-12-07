@@ -66,8 +66,14 @@ def error_messages(semgrep_output: dict, path: str) -> list[str]:
     for error in semgrep_output.get("errors", []):
         span_files = {span.get("file") for span in error.get("spans") or []}
         if error.get("path") == path or path in span_files:
-            messages.append(str(error.get("message") or error.get("type") or "unknown error").strip())
+            messages.append(as_log_text(str(error.get("message") or error.get("type") or "unknown error")))
     return messages
+
+
+def as_log_text(text: str) -> str:
+    # Semgrep quotes source text in parse errors, and the Actions runner reads `::name::` on any
+    # output line as a workflow command, so the text is flattened to one line with `::` broken up.
+    return " ".join(text.split()).replace("::", ": :")
 
 
 def mentioning(paths: tuple[str, ...], pattern: re.Pattern[str]) -> tuple[str, ...]:
@@ -190,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     if result.unscanned:
         print("semgrep could not scan these files, so their findings are unknown. Fix the error or the file:")
         for path in result.unscanned:
-            print(f"  {path}")
+            print(f"  {as_log_text(path)}")
             for message in error_messages(semgrep_output, path):
                 print(f"    {message}")
     if result.stale:
