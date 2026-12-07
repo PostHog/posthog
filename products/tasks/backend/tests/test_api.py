@@ -16590,6 +16590,65 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
 
     @parameterized.expand(
         [
+            (
+                "acp_config_rpc_error",
+                Task.Runtime.ACP,
+                "set_config_option",
+                {"configId": "effort", "value": "high"},
+                {"jsonrpc": "2.0", "id": "c1", "error": {"code": -32000, "message": "Unknown config option"}},
+            ),
+            (
+                "pi_stale_permission_rpc_error",
+                Task.Runtime.PI,
+                "pi/rpc",
+                {"command": {"id": "c1", "type": "mcp_permission_response", "requestId": "p1", "decision": "allow"}},
+                {"jsonrpc": "2.0", "id": "c1", "error": {"code": -32000, "message": "No pending request"}},
+            ),
+            (
+                "pi_command_not_applied",
+                Task.Runtime.PI,
+                "pi/rpc",
+                {"command": {"id": "c1", "type": "set_model", "provider": "example", "modelId": "missing"}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": "c1",
+                    "result": {"type": "response", "command": "set_model", "success": False, "error": "Unknown model"},
+                },
+            ),
+        ]
+    )
+    @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
+    @patch("posthog.temporal.common.client.sync_connect")
+    @patch("products.tasks.backend.presentation.views.api.http_requests.post")
+    def test_rejected_command_does_not_count_as_client_activity(
+        self,
+        _name: str,
+        runtime: Task.Runtime,
+        method: str,
+        params: dict,
+        agent_body: dict,
+        mock_post: MagicMock,
+        mock_connect: MagicMock,
+    ) -> None:
+        reset_sandbox_jwt_key_cache()
+        mock_connect.return_value.get_workflow_handle.return_value.signal = AsyncMock()
+        self._mock_agent_response(mock_post, agent_body)
+        task = self.create_task(runtime=runtime)
+        run = self._create_run_with_sandbox(task)
+
+        response = self.client.post(
+            self._command_url(task, run),
+            {"jsonrpc": "2.0", "method": method, "id": "c1", "params": params},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), agent_body)
+        run.refresh_from_db()
+        self.assertIsNone(run.last_heartbeat_at)
+
+    @parameterized.expand(
+        [
             ("signal_report_with_report", Task.OriginProduct.SIGNAL_REPORT),
             ("signals_chat", Task.OriginProduct.SIGNALS_CHAT),
         ]
