@@ -63,7 +63,7 @@ The experiment still lists bounces and complaints as secondary metrics, but the 
 
 - One event or action, or a set of person properties. Not both, and not more than one event.
 - A goal that matches every event is refused.
-- `window` is how long after entering a person can still convert: `7d`, `12h`. At most `365d`. It defaults to `7d` here, not to the workflow conversion's 90 days.
+- `window` is how long after entering a person can still convert: `7d`, `12h`. At most `365d`. It defaults to `7d` here, not to the workflow conversion's 90 days. The experiment adds the longer branch's waits to it.
 - A `clicks` test takes no goal.
 
 ## Refusals and their fixes

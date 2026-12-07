@@ -40,8 +40,9 @@ A holdout answers a different question from a two-email test. When the user asks
    - Edge `index` 0 goes to control's first step and `index` 1 to the challenger's. Each branch needs its own edge to a step, even an exit.
    - Only the challenger can be a holdout, and a holdout branch sends nothing: no email, SMS, push or webhook. It can wait or exit.
 3. **Check the trigger.** Every run must have a person to keep them on one branch: an event trigger, a cohort, or a batch of persons. Any other trigger, such as a webhook or a batch of groups, can't carry a test.
-4. **Publish.** For a draft workflow, enable it with `workflows-enable`. For a live workflow, `workflows-patch-graph` stages a draft, and `workflows-publish` previews and then confirms it. Both need the user's go-ahead: publishing starts the test for real people.
-5. **Confirm it started.** Read the workflow again with `workflows-get`. A started step's `config` holds an `experiment_id` in place of its arms and metric.
+4. **Test-run both branches.** `workflows-test-run` always sends a test run down control, so walk the challenger by starting at its first step with `current_action_id`.
+5. **Publish.** For a draft workflow, enable it with `workflows-enable`. For a live workflow, `workflows-patch-graph` stages a draft, and `workflows-publish` previews and then confirms it. Both need the user's go-ahead: publishing starts the test for real people.
+6. **Confirm it started.** Read the workflow again with `workflows-get`. A started step's `config` holds an `experiment_id` in place of its arms and metric.
 
 When publishing refuses, the message names the fix. [references/step-config.md](references/step-config.md) lists each refusal and what to change.
 
@@ -50,16 +51,16 @@ When publishing refuses, the message names the fix. [references/step-config.md](
 The test is judged on one metric, set in the step's `metric`.
 
 - **`conversion`, the default to recommend.** A product action within a window after the person enters, such as "upgraded within 7 days". It measures what the email is for. The goal is one event or action, or a set of person properties, never both. The window defaults to 7 days.
-- **`clicks`.** A click on any link in the workflow's emails, within 24 hours. Use it only when the user has no product action to measure, or for a quick read on copy. It needs an email with click tracking on in at least one branch.
+- **`clicks`.** A click on any link in the workflow's emails, within 24 hours. Use it only when the user has no product action to measure, or for a quick read on copy. Every email in both branches needs click tracking on, and none can use the PostHog test sender.
 - **Never opens.** Mail privacy features and security scanners open email without a person, so opens don't measure interest. The step has no opens metric. Explain this when the user asks for one.
 
-Bounces and spam complaints are guardrails on every two-email test: a winner is never shipped while either gets worse.
+Bounces and spam complaints are guardrails on every two-email test: a winner isn't shipped while the experiment detects that either got worse. One complaint against none isn't detected harm.
 
 ## Running it
 
 - **A running test is locked.** Its split, metric and goal live in its experiment, and the step refuses changes with "This test is running." To change the test, stop it and add a new `ab_test` step. Editing the experiment's metrics in Experiments also stops auto-ship, so don't do that either.
 - **The rest of the workflow stays editable.** Changing an email in one branch mid-test mixes two versions into one branch's results. Warn the user before you do it.
-- **People are judged after a fixed time.** Each person counts once their branch's waits plus the goal window have passed after they entered. A test with a 3-day delay and a 7-day goal judges each person 10 days after they enter.
+- **Both branches share one window.** It is the longer branch's waits plus the goal window, rounded up to whole days, counted from when a person enters the step. A 3-day delay on one branch and a 7-day goal give both branches a 10-day window, and a person counts once theirs has passed. Report the metric with that window, which the experiment's metric shows, not the goal's.
 
 ## When a winner can ship
 
@@ -67,18 +68,18 @@ The hourly check ships a winner only when all of these hold:
 
 - The result is significant at 95% confidence.
 - Either 7 days have passed with at least 100 people per branch, or 1 day with at least 1,000 per branch, and the judging time above has passed.
-- Neither bounces nor spam complaints got worse on the winning branch.
+- The experiment detects no rise in bounces or spam complaints on the winning branch. A holdout skips this check.
 
-So a test on a workflow that 50 people a week enter can't finish in a month. Before you publish, estimate how long the test takes from the workflow's weekly entries (`workflows-stats`), and tell the user. When it is months, suggest a broader trigger or a `clicks` metric, or say plainly that the test can't reach a result.
+So a test on a workflow that 50 people a week enter can't finish in a month. Before you publish, estimate how long the test takes from the workflow's weekly entries (`workflows-stats`; for a batch workflow, the size of its audience), and tell the user. When it is months, suggest a broader trigger or a `clicks` metric, or say plainly that the test can't reach a result.
 
 ## Read the results
 
 1. Take the `experiment_id` from the step's config in `workflows-get`.
 2. Read the results with `experiment-metrics-recalculation-latest-retrieve`. Read the experiment itself (status, start date, conclusion, split) with `experiment-get`.
-   A new test answers "No completed recalculation found": it has no results yet, so say so. `experiment-metrics-recalculation-create` asks for a fresh read.
+   "No completed recalculation found", or a result whose `query_to` is old, means no fresh results are stored. Run `experiment-metrics-recalculation-create`, wait for it to finish, and read again. A test with no entries yet has no results: say so.
 3. Report, in this order:
    - Whether it has a winner, or "no winner yet" and which condition above is still missing.
-   - People per branch, and the metric per branch as `numerator / denominator` with its unit ("people who upgraded within 7 days / people who entered").
+   - People per branch, and the metric per branch as `numerator / denominator` with its unit ("people who upgraded within 10 days / people who entered").
    - The difference and its interval, in plain words. "Not significant yet" means the test can't yet tell the branches apart, not that they perform the same.
    - Bounces and spam complaints per branch.
    - How long the test has run, and roughly how long it still needs at its current entry rate.
@@ -89,11 +90,11 @@ The experiment's name is the workflow's name and the step's name. Its variants a
 
 There is no workflow tool to promote or stop a test. Use the experiment tools, and ask the user first: each one changes who gets which branch.
 
-- **Ship a branch now:** `experiment-ship-variant` with `variant_key` `control` or `test`. New people all get that branch, and people already in the test finish theirs. Use it when the user wants to pick before the hourly check does, or after an auto-ship was refused.
+- **Ship a branch now:** `experiment-ship-variant` with `variant_key` `control` or `test`, and `release_to_everyone` true, as the hourly check does. Resume a paused test with `experiment-resume` first. New people all get that branch, and people already in the test finish theirs. Use it when the user wants to pick before the hourly check does, or after an auto-ship was refused.
 - **Stop the test:** ship `control` with `experiment-ship-variant`. That ends the test and keeps the current version for everyone.
 - **Don't stop it with `experiment-end` alone.** It ends the experiment but leaves people split between the branches, and the test never ships.
 - **Pause it:** `experiment-pause` sends every new person down control until it resumes, and the hourly check skips it.
 
 After a winner ships, the step keeps routing every new person to the winning branch. Leave the step and both branches in place.
 
-When the hourly check finds a winner it can't ship, such as when the experiment needs approval or its creator left the project, it notifies the workflow's creator. Ship it by hand with `experiment-ship-variant` once the user agrees.
+When the hourly check finds a winner it can't ship, such as when the experiment needs approval or its creator left the project, it notifies the workflow's creator. Ship it by hand with `experiment-ship-variant` once the user agrees. When the ship waits on an approval, tell the user it hasn't shipped until someone approves it.
