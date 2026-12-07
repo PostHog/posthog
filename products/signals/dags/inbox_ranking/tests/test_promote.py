@@ -349,7 +349,7 @@ def test_the_daily_publish_switches_to_a_listed_recipe_that_passed_the_online_ga
     else:
         new_key = f"{XGBOOST_MODEL_NAME}@{previous_day}"
         assert auto_promotion["recipe_switch"].startswith("not switched: ")
-        assert pointer["recipe_since"] == "2026-10-01T05:00:00+00:00"
+        assert pointer["recipe_since"] is None
     assert auto_promotion["result"] == f"promoted {new_key}"
     assert (pointer["model_key"], pointer["previous_key"], pointer["auto"]) == (new_key, served_key, True)
     assert manifest.served.key == new_key

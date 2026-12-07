@@ -123,6 +123,10 @@ class TestFanout:
             ("teammate_group_teams", "cir", "teammate_group_id", "/teammate_groups/{}/teams", None),
             ("teammate_group_inboxes", "cir", "teammate_group_id", "/teammate_groups/{}/inboxes", None),
             ("contact_list_contacts", "grp", "contact_list_id", "/contact_lists/{}/contacts", "100"),
+            ("knowledge_base_articles", "knb", "knowledge_base_id", "/knowledge_bases/{}/articles", "100"),
+            ("knowledge_base_categories", "knb", "knowledge_base_id", "/knowledge_bases/{}/categories", "100"),
+            ("link_conversations", "top", "link_id", "/links/{}/conversations", "100"),
+            ("shift_teammates", "shf", "shift_id", "/shifts/{}/teammates", None),
         ]
     )
     def test_membership_rows_carry_parent_id(
@@ -148,6 +152,18 @@ class TestFanout:
         assert result.params("limit")[1:] == [limit, limit]
         keys = [tuple(row[key] for key in primary_keys) for row in result.rows]
         assert keys == [(parent_1, "member_1"), (parent_2, "member_1")]
+
+    def test_link_conversations_sorts_parent_and_child(self) -> None:
+        result = _driver().run(
+            "link_conversations",
+            [
+                _page([{"id": "top_1"}]),
+                _page([{"id": "cnv_1"}]),
+            ],
+        )
+
+        assert result.params("sort_by") == ["id", "date"]
+        assert result.params("sort_order") == ["asc", "asc"]
 
     def test_contact_list_contacts_follows_next_page_within_list(self) -> None:
         next_url = "https://api2.frontapp.com/contact_lists/grp_1/contacts?page_token=p2&limit=100"
@@ -175,6 +191,8 @@ class TestFrontSourceResponse:
             ("conversation_messages", "created_at", "month", "asc"),
             # Front returns comments newest-first and offers no sort param.
             ("conversation_comments", "posted_at", "month", "desc"),
+            ("knowledge_bases", "created_at", "month", "asc"),
+            ("shifts", "created_at", "month", "asc"),
         ]
     )
     def test_partitioned_endpoints(
@@ -193,7 +211,15 @@ class TestFrontSourceResponse:
         assert response.sort_mode == sort_mode
 
     @parameterized.expand(
-        [("contacts",), ("teammates",), ("inboxes",), ("channels",), ("teams",), ("contact_custom_fields",)]
+        [
+            ("contacts",),
+            ("teammates",),
+            ("inboxes",),
+            ("channels",),
+            ("teams",),
+            ("contact_custom_fields",),
+            ("links",),
+        ]
     )
     def test_non_partitioned_endpoints(self, endpoint: str) -> None:
         result = _driver().run(endpoint, [_page([])])

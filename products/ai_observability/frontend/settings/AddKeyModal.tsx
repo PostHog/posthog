@@ -63,6 +63,7 @@ export function AddKeyModal(): JSX.Element {
     const [azureEndpoint, setAzureEndpoint] = useState('')
     const [apiVersion, setApiVersion] = useState(DEFAULT_AZURE_API_VERSION)
     const [baseUrl, setBaseUrl] = useState('')
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [pendingSubmit, setPendingSubmit] = useState(false)
 
     const isAzure = provider === 'azure_openai'

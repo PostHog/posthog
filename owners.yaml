@@ -45,10 +45,10 @@ teams:
     # PostHog Desktop's channel kept the name it was created under.
     team-posthog-desktop:
         slack: '#team-desktop'
-    # The derived '#team-replay' is right; the entry exists only to drop the daily
-    # stamphog digest, which the team reads on the PRs themselves.
+    # The daily stamphog digest is dropped because the team reads it on the PRs themselves.
     team-replay:
         notifications:
+            mcp_tool_health: '#team-replay-bots'
             stamphog: false
     team-managed-warehouse:
         notifications:
@@ -74,12 +74,12 @@ rules:
           - '/.coderabbit.yaml'
           - '/.greptile/'
       owners: team-devex
-    # Every owners.yaml routes to devex (unanchored: matches at any depth)
-    # unless a nearer file or rule claims it — ownership-policy edits must
-    # never go out for review unassigned. A one-line edit changes who reviews
-    # later PRs, so the path is sensitive. Sensitive stays on when a nearer file
-    # names other owners, so a product's own owners.yaml goes to that product team.
-    - match: owners.yaml
+    # Anchored to the root file only. It holds the repo-wide settings and the
+    # guard rules below, so a one-line edit here can change routing for every PR.
+    # A nested owners.yaml resolves like any other file: to the owners of its
+    # directory, or to nobody. Teams edit those files to add rules for their own
+    # code, and a devex review there checks nothing that the owners do not.
+    - match: '/owners.yaml'
       owners: team-devex
       sensitive: true
     # Anchored: bare 'bin/' also matches Cargo's src/bin/, a crate's own binaries.
@@ -115,9 +115,10 @@ rules:
           - '/frontend/src/lib/ui/'
           - '/frontend/src/lib/uiSounds/'
       owners: platform-ux
-    # Platform UX owns the nav rail and the UI rules file, so every change to them goes to that team, however small.
+    # Platform UX owns the nav rail and the UI rules files, so every change to them goes to that team, however small.
     - match:
           - '/frontend/src/platform-ux.md'
+          - '/frontend/src/design.md'
           - '/frontend/src/layout/today/TodayRail.tsx'
           - '/frontend/src/layout/today/TodayRailTile.tsx'
           - '/frontend/src/layout/today/todayRailItems.tsx'
@@ -196,6 +197,9 @@ rules:
           - '/tools/openapi-codegen/'
       owners: team-devex
       sensitive: true
+    # The UI rules enforce the designing-ui standards, so platform UX decides their exceptions.
+    - match: '/.semgrep/rules/devex/ui-*'
+      owners: [platform-ux, team-devex]
     - match: '/hoglint.ledger'
       owners: team-devex
     - match: '/posthog/management/commands/find_enum_collisions.py'
@@ -260,6 +264,7 @@ rules:
           - '/frontend/src/lib/hooks/*.test.*'
           - '/frontend/src/lib/logic/scenes/*.test.*'
           - '/frontend/src/lib/memory/*.test.*'
+          - '/frontend/src/lib/utils/safeStorageEngine.*'
           - '/frontend/src/taxonomy/*.test.*'
       owners: platform-ux
     - match:

@@ -4,20 +4,15 @@ import hashlib
 import datetime as dt
 import dataclasses
 from dataclasses import dataclass
-from typing import Any
-
-from django.utils import timezone
-
-from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.schema import FilterLogicalOperator, RecordingsQuery
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
-from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature, Product, tag_queries, tags_context
+from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.clickhouse.workload import Workload
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import (
     ClickHouseEstimatedQueryExecutionTimeTooLong,
@@ -28,13 +23,8 @@ from posthog.models import Team, User
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.replay_vision.backend.billing import ESTIMATE_MONTH_DAYS
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
-from products.replay_vision.backend.models.replay_scanner_sweep_state import (
-    ReplayScannerSweepState,
-    update_sweep_state_if_scanners_match,
-)
+from products.replay_vision.backend.queries.execution import run_query
 from products.replay_vision.backend.queries.scanner_candidate_query import eligibility_predicates
-from products.replay_vision.backend.scope.load import scope_for
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
 # The estimate always projects to a calendar month.
@@ -55,6 +45,8 @@ class EstimateBudget:
 
     # A pathological filter must not be able to hang the caller.
     max_execution_seconds: int
+    # DEFAULT for request paths, so API-key traffic still routes offline; OFFLINE for the background refresher.
+    workload: Workload
     # Scanning a slice and extrapolating: a 30-day scan of event-filtered queries reads billions of rows.
     scan_window_days: int
     # Used when the operand rules out sampling, which makes the scan full price. None keeps one window
@@ -73,14 +65,20 @@ class EstimateBudget:
 
 
 # The refresher recomputes at most daily per scanner, so it can afford the full window.
-BATCH_ESTIMATE_BUDGET = EstimateBudget(max_execution_seconds=30, scan_window_days=7)
+BATCH_ESTIMATE_BUDGET = EstimateBudget(max_execution_seconds=30, workload=Workload.OFFLINE, scan_window_days=7)
 # A save blocks the request, so it gets a tighter clock and fails soft. It still writes the persisted
 # number, so the window stays a whole week.
-SAVE_ESTIMATE_BUDGET = EstimateBudget(max_execution_seconds=10, scan_window_days=7, sampled_only=True)
+SAVE_ESTIMATE_BUDGET = EstimateBudget(
+    max_execution_seconds=10, workload=Workload.DEFAULT, scan_window_days=7, sampled_only=True
+)
 # The editor's cost preview and Max both re-estimate freely and neither result is persisted, so where
 # sampling is unavailable they take an order-of-magnitude answer from a shorter window.
 PREVIEW_ESTIMATE_BUDGET = EstimateBudget(
-    max_execution_seconds=10, scan_window_days=7, unsampled_scan_window_days=2, result_cache_seconds=300
+    max_execution_seconds=10,
+    workload=Workload.DEFAULT,
+    scan_window_days=7,
+    unsampled_scan_window_days=2,
+    result_cache_seconds=300,
 )
 
 # The exact count is the expensive half of the exact-then-sampled pair, and on a large team it reads terabytes in
@@ -166,7 +164,6 @@ def has_recent_matching_recording(
     windowed.offset = None
     windowed.after = None
     extra_having = eligibility_predicates()
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
     listing = SessionRecordingListFromQuery(
         team=team,
         query=windowed,
@@ -177,18 +174,21 @@ def has_recent_matching_recording(
         throw_on_timeout=True,
         resolve_group_properties=ClickHouseUser.APP,
     )
-    page = listing.run()
+    with tags_context(product=Product.REPLAY_VISION, feature=Feature.QUERY):
+        page = listing.run()
     session_ids = [row["session_id"] for row in page.results]
     excluded: set[str] = set()
     for exclusion in listing.excluded_sessions_queries(session_ids) if session_ids else []:
-        response = execute_hogql_query(
-            query=exclusion,
+        rows = run_query(
+            exclusion,
             team=team,
             user=user,
             query_type="ScannerMatchCheckExcludedSessions",
+            workload=budget.workload,
+            ch_user=ClickHouseUser.DEFAULT,
             settings=HogQLGlobalSettings(max_execution_time=seconds_left(), timeout_overflow_mode="throw"),
         )
-        excluded.update(row[0] for row in response.results or [])
+        excluded.update(row[0] for row in rows)
     if any(session_id not in excluded for session_id in session_ids):
         return True
     if page.has_more_recording:
@@ -230,6 +230,8 @@ def estimate_scanner_session_volume(
             return ScannerVolumeEstimate(**cached)
         except TypeError:
             pass  # Written before a deploy that changed the fields, so it is recomputed.
+    # Only the count queries carry the product tag: a planning group-key lookup tagged with the scanner would be
+    # metered as a fast-sweep read and throttle the scanner's sweep.
     estimate = _estimate_scanner_session_volume(
         team=team,
         query=query,
@@ -277,7 +279,6 @@ def _estimate_scanner_session_volume(
         ch_user=ch_user,
     )
 
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
     if (
         not sampled_plan.sampled
         or budget.sampled_only
@@ -296,6 +297,7 @@ def _estimate_scanner_session_volume(
             max_execution_seconds=budget.max_execution_seconds,
             scan_window_days=scan_window_days,
             ch_user=ch_user,
+            workload=budget.workload,
         )
 
     exact_plan = _plan_estimate_query(
@@ -316,6 +318,7 @@ def _estimate_scanner_session_volume(
             max_execution_seconds=exact_budget,
             scan_window_days=scan_window_days,
             ch_user=ch_user,
+            workload=budget.workload,
             max_bytes_to_read=EXACT_ESTIMATE_MAX_BYTES,
         )
     except (
@@ -335,6 +338,7 @@ def _estimate_scanner_session_volume(
             max_execution_seconds=budget.max_execution_seconds,
             scan_window_days=scan_window_days,
             ch_user=ch_user,
+            workload=budget.workload,
         )
 
 
@@ -417,12 +421,14 @@ def _execute_estimate_query(
     max_execution_seconds: int,
     scan_window_days: int,
     ch_user: ClickHouseUser,
+    workload: Workload,
     max_bytes_to_read: int | None = None,
 ) -> ScannerVolumeEstimate:
-    response = execute_hogql_query(
-        query=plan.combined_query,
+    results = run_query(
+        plan.combined_query,
         team=team,
         query_type=query_type,
+        workload=workload,
         # "throw" so a timeout or the byte cap raises instead of returning a partial count as exact.
         settings=HogQLGlobalSettings(
             max_execution_time=max_execution_seconds,
@@ -432,7 +438,6 @@ def _execute_estimate_query(
         ),
         ch_user=ch_user,
     )
-    results = response.results or []
     matched = int(results[0][0]) if results else 0
     if plan.sampled:
         matched = round(matched / _ESTIMATE_EVENTS_SAMPLE_FACTOR)
@@ -448,92 +453,6 @@ def _execute_estimate_query(
 def project_monthly_observations(estimate: ScannerVolumeEstimate, sampling_rate: float) -> int:
     """Scale matched sessions to a 30-day month and apply the sampling rate."""
     return round(estimate.matched_sessions / estimate.effective_window_days * ESTIMATE_WINDOW_DAYS * sampling_rate)
-
-
-def refresh_scanner_estimate(
-    scanner: ReplayScanner,
-    *,
-    budget: EstimateBudget = BATCH_ESTIMATE_BUDGET,
-    ch_user: ClickHouseUser = ClickHouseUser.APP,
-) -> None:
-    """Recompute and persist the scanner's projected monthly volume. Raises on failure; callers decide severity."""
-    # An attempt is the query starting, not how it ends: a worker killed mid-query must still back off.
-    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(estimate_attempted_at=timezone.now())
-    # Scoped, not tag_queries: a bare tag on the worker thread would leak onto later queries and
-    # charge other scanners' reads to this one in the meter. Previews stay untagged (no scanner yet).
-    with tags_context(scanner_id=str(scanner.pk)):
-        estimate = estimate_scanner_session_volume(
-            team=scanner.team,
-            query=scanner.targeted_recordings_query(),
-            # The refresher has no request; the creator is the same principal the sweep scans as.
-            user=scanner.created_by,
-            budget=budget,
-            ch_user=ch_user,
-        )
-    # Balanced sampling redistributes rather than shrinks the budget (VariantSamplingPlan.
-    # effective_rate always equals the configured rate), so the projection is the same with
-    # balancing on or off and needs no plan here.
-    projection = project_monthly_observations(estimate, scanner.sampling_rate)
-    estimated_at = timezone.now()
-    # Filtered write so a config edit racing the (slow) estimate query can't get stamped fresh with stale numbers.
-    # JSONField quirk: `field=None` filters for JSON null, not SQL NULL, so the no-targeting case needs isnull.
-    guard_fields: dict[str, Any] = (
-        {"experiment_targeting__isnull": True}
-        if scanner.experiment_targeting is None
-        else {"experiment_targeting": scanner.experiment_targeting}
-    )
-    if scanner.scanner_type == ScannerType.EXPERIMENT:
-        # The experiment type keeps its scope in scanner_config, so a racing config edit must
-        # invalidate the stamp the way an experiment_targeting edit does for the other types.
-        guard_fields["scanner_config"] = scanner.scanner_config
-    updated = update_sweep_state_if_scanners_match(
-        ReplayScanner.objects.filter(
-            pk=scanner.pk,
-            query=scanner.query,
-            sampling_rate=scanner.sampling_rate,
-            **guard_fields,
-        ),
-        estimated_monthly_observations=projection,
-        estimated_at=estimated_at,
-    )
-    if updated:
-        scanner.sweep_state.estimated_monthly_observations = projection
-        scanner.sweep_state.estimated_at = estimated_at
-
-
-def is_experiment_linkage_unresolved(scanner: ReplayScanner, error: Exception) -> bool:
-    """True when an estimate failure means the scanner's experiment targeting cannot resolve an
-    exposed population: a draft that has not launched, a deleted or group-aggregated experiment,
-    no variants, a renamed variant, exposures still computing, or lost creator access. False when
-    the scanner's own query is what fails to build, for example a deleted action or a bad cohort
-    reference; no launch heals that, so callers keep it on their error path. Both groups raise
-    the same DRF ValidationError type inside the recordings query, so this re-resolves the
-    linkage to tell them apart. The extra resolution runs on the failure path only."""
-    scope = scope_for(scanner)
-    if scope is None:
-        return False
-    experiment_id = scope.settings.experiment_id
-    if isinstance(error, PermissionDenied):
-        # Only the exposure access check raises PermissionDenied inside the recordings query.
-        return True
-    # Deferred: the experiments facade imports posthog.api on init, which circles back into the
-    # recordings query modules this package loads.
-    from products.experiments.backend.facade.replay import resolve_exposure_linkage  # noqa: PLC0415
-
-    try:
-        resolve_exposure_linkage(
-            scanner.team,
-            experiment_id=experiment_id,
-            # `scope_for` folds a legacy singular `variant` into the plural list.
-            variant=None,
-            variants=scope.settings.variants,
-        )
-    except ValidationError:
-        return True
-    except Exception:
-        # The re-resolution failed on infrastructure. Callers treat that as the loud path.
-        return False
-    return False
 
 
 def _filter_cache_key(team: Team, query: RecordingsQuery, scan_window_days: int) -> str:

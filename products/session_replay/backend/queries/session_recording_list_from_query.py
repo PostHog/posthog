@@ -1032,7 +1032,7 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
 
     def _bypass_date_window(self) -> bool:
         # the replay-page list opts in so explicitly selected sessions are not hidden by the
-        # default date range. comment-derived session_ids (see session_recording_api) stay windowed,
+        # default date range. comment-derived session_ids (see the recordings list view) stay windowed,
         # and event/person subqueries still scan within the date range either way.
         return (
             self._bypass_date_window_for_session_ids
