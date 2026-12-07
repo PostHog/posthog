@@ -1861,12 +1861,19 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         ):
             raise PermissionDenied("PromQL queries are not enabled for this project.")
         self._enforce_api_queries_budget()
+        step_hint = None
         try:
             if query_data.get("instant"):
                 series = run_promql_instant_query(team=self.team, expr=query_data["promql"], time=query_data["time"])
             else:
                 series = run_promql_query(
                     team=self.team,
+                    expr=query_data["promql"],
+                    date_from=query_data["dateFrom"],
+                    date_to=date_to,
+                    interval=query_data.get("interval"),
+                )
+                step_hint = promql_step_hint(
                     expr=query_data["promql"],
                     date_from=query_data["dateFrom"],
                     date_to=date_to,
@@ -1894,14 +1901,6 @@ class MetricsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             team=self.team,
             request=request,
         )
-        step_hint = None
-        if not query_data.get("instant"):
-            step_hint = promql_step_hint(
-                expr=query_data["promql"],
-                date_from=query_data["dateFrom"],
-                date_to=date_to,
-                interval=query_data.get("interval"),
-            )
         return _series_response(series, **_response_options(request, query_data, self.team), step_hint=step_hint)
 
     @extend_schema(request=_MetricSamplesRequestSerializer, responses={200: _MetricSamplesResponseSerializer})

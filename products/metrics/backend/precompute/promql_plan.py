@@ -35,7 +35,7 @@ from posthog.clickhouse.client.connection import Workload
 from posthog.dataclasses import frozen
 from posthog.models import Team
 
-from products.metrics.backend.dashboard_import.promql_text import Token, tokenize
+from products.metrics.backend.dashboard_import.promql_text import Token, _closing_index, _significant, tokenize
 from products.metrics.backend.facade.contracts import MAX_PROMQL_LENGTH
 from products.metrics.backend.facade.enums import AttributeScope, PrecomputedMetricKind
 from products.metrics.backend.metric_query_runner import (
@@ -199,23 +199,24 @@ def parse_duration(text: str) -> dt.timedelta | None:
 def step_skips_samples_hint(
     expr: str, date_from: dt.datetime, date_to: dt.datetime, interval: str | None
 ) -> str | None:
-    """Explain the samples a range query skips when its step is wider than the smallest `[range]` in `expr`."""
-    tokens = [token for token in tokenize(expr) if token.kind != "space"]
+    tokens = _significant(tokenize(expr))
     ranges: list[tuple[dt.timedelta, str]] = []
     for index, token in enumerate(tokens):
         if token.kind == "punct" and token.text == "[":
-            closing = next((i for i in range(index + 1, len(tokens)) if tokens[i].text == "]"), len(tokens))
+            closing = _closing_index(tokens, index, "[", "]")
             inner = "".join(t.text for t in tokens[index + 1 : closing])
             # A subquery sets its own step, so the query step says nothing about the ranges inside it.
             if ":" in inner:
                 return None
             if (duration := parse_duration(inner)) is not None:
                 ranges.append((duration, inner))
-    resolved = _resolve_interval(date_from, date_to, interval)
-    step_text = next(text for text, name in _DURATION_INTERVALS.items() if name == resolved)
-    if not ranges or min(ranges)[0] >= _interval_step(resolved):
+    if not ranges:
         return None
     smallest, range_text = min(ranges)
+    resolved = _resolve_interval(date_from, date_to, interval)
+    if smallest >= _interval_step(resolved):
+        return None
+    step_text = next(text for text, name in _DURATION_INTERVALS.items() if name == resolved)
     fitting = [name for name, width, _ in _INTERVAL_LADDER if width <= smallest]
     # The window can be too wide for a finer interval, which then coarsens back to this step.
     finer = fitting[-1] if fitting and _resolve_interval(date_from, date_to, fitting[-1]) == fitting[-1] else None
