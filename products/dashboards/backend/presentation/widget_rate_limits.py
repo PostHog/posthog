@@ -8,7 +8,7 @@ from rest_framework.views import APIView
 
 from posthog.products import load_product_modules
 
-from products.dashboards.backend.facade.widgets import EXPECTED_WIDGET_TYPES
+from products.dashboards.backend.facade.widgets import widget_catalog
 
 WidgetRateLimit = Callable[[Request, APIView], str | None]
 
@@ -25,17 +25,20 @@ def _load_rate_limits() -> Mapping[str, WidgetRateLimit]:
     """Every rate limit a product declares in `backend/widget_rate_limits.py`, keyed by widget type.
 
     Dashboards imports no product by name, so a product's throttles stay out of its facade.
+    A product may only limit the widget types it owns, so one product can't throttle another's widgets.
     A broken declaration raises instead of letting the widget run unthrottled.
     """
+    owners = {entry.widget_type: entry.group_id for entry in widget_catalog()}
     rate_limits: dict[str, WidgetRateLimit] = {}
     for module in load_product_modules(RATE_LIMITS_MODULE):
+        product = module.__name__.split(".")[1]
         declared = getattr(module, RATE_LIMITS_ATTRIBUTE, None)
         if not isinstance(declared, Mapping):
             raise WidgetRateLimitRegistryError(f"{module.__name__}.{RATE_LIMITS_ATTRIBUTE} must map widget types")
         for widget_type, rate_limit in declared.items():
-            if widget_type not in EXPECTED_WIDGET_TYPES or not callable(rate_limit):
+            if owners.get(widget_type) != product or not callable(rate_limit):
                 raise WidgetRateLimitRegistryError(
-                    f"{module.__name__} declares {widget_type!r}, which is not a registered widget type with a callable"
+                    f"{module.__name__} declares {widget_type!r}, which is not a widget type {product} owns, with a callable"
                 )
             if widget_type in rate_limits:
                 raise WidgetRateLimitRegistryError(
