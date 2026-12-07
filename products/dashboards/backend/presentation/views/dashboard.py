@@ -130,6 +130,9 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.ai_observability.backend.facade import api as ai_observability_api
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.dashboards.backend.facade.access import (
     dashboard_access_method,
     record_dashboard_access,
@@ -3946,7 +3949,13 @@ class DashboardsViewSet(
                         raise exceptions.ValidationError("Widget tile is missing its widget.")
                     DashboardSerializer._check_widget_tile_product_access(tile.widget, user_access_control)
                 if tile.insight is not None:
-                    if not user_access_control.check_access_level_for_object(tile.insight, "viewer"):
+                    insight_resource = Resource(
+                        type=ResourceType.INSIGHT,
+                        id=str(tile.insight.pk),
+                        project_id=tile.insight.team_id,
+                        created_by_id=tile.insight.created_by_id,
+                    )
+                    if not authorization.check(resource=insight_resource, action=Action.VIEW):
                         raise exceptions.PermissionDenied("You don't have permission to view this insight.")
                     _lock_insight_query(tile.insight)
                     # The destination's public link must not expose a query the editor can't run.
