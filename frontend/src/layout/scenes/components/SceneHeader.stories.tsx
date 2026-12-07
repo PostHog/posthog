@@ -1,4 +1,6 @@
 import { Meta, StoryObj } from '@storybook/react'
+import { within } from '@testing-library/dom'
+import userEvent from '@testing-library/user-event'
 import { Fragment, ReactNode, useLayoutEffect, useRef, useState } from 'react'
 
 import { IconChevronDown } from '@posthog/icons'
@@ -1098,6 +1100,21 @@ export const SurveysMinimal: Story = {
     name: 'Surveys list, minimal',
     ...widthArg,
     render: ({ width }) => <VariationPage key={width} variation={VARIATIONS.surveys} width={WIDTHS[width]} />,
+}
+
+/**
+ * Every menu opens with a search across all of the page's menus. Results group by menu, the open menu first, and a
+ * nested item shows its path. The folded Menu of a narrow scene searches the same way.
+ */
+export const MenuSearch: Story = {
+    name: 'Menu search',
+    render: () => <VariationPage variation={VARIATIONS.flag} />,
+    play: async ({ canvasElement }) => {
+        const page = within(canvasElement.ownerDocument.body)
+        await userEvent.click(await page.findByRole('menuitem', { name: 'File' }))
+        await userEvent.type(await page.findByLabelText('Search all menus'), 're')
+        await page.findByRole('menuitem', { name: 'View recordings' })
+    },
 }
 
 /**
