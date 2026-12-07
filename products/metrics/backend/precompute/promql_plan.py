@@ -341,7 +341,6 @@ def _histogram_quantile(parser: _Parser) -> PromQLLeafQuery:
 
 def parse_promql(text: str) -> PromQLLeafQuery | str:
     """The planned shape of a query, or why it runs raw."""
-    # The tokenizer is quadratic on repeated unclosed `${`, so bound the text before it runs.
     if len(text) > MAX_PROMQL_LENGTH:
         return "the PromQL query is too long to precompute"
     parser = _Parser(text)

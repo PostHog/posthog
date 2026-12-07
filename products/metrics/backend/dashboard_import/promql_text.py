@@ -21,12 +21,12 @@ _TOKEN_RE = re.compile(
     r"""
     (?P<space>\s+|\#[^\n]*)
   | (?P<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)
-    # A quote that never closes takes the rest of the text as one token, so the scan stays linear
-    # and no parser reads it as a string.
-  | (?P<unclosed>["'`].*)
   | (?P<number>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?(?:[a-zA-Z]+\d*)*)
   | (?P<ident>[a-zA-Z_:][a-zA-Z0-9_:]*)
   | (?P<variable>\$\{[^}]*\}|\$[a-zA-Z_][a-zA-Z0-9_]*)
+    # A quote or `${` that never closes takes the rest of the text as one token, which no parser
+    # reads. Without it, every later quote or `${` rescans to the end, which is quadratic.
+  | (?P<unclosed>["'`].*|\$\{.*)
   | (?P<punct>=~|!~|!=|==|>=|<=|.)
     """,
     re.VERBOSE | re.DOTALL,

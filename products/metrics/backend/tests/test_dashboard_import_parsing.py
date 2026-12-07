@@ -482,10 +482,19 @@ def test_finds_the_metric_names_of_an_expression(expr: str, expected: list[str])
     [
         ('\\"' * 4096, ["punct", "unclosed"]),
         ('up{job="api', ["ident", "punct", "ident", "punct", "unclosed"]),
+        ("${" * 4096, ["unclosed"]),
+        ("${" * 4096 + " $v", ["unclosed"]),
+        ("a[${__interval}] + $v", ["ident", "punct", "variable", "punct", "space", "punct", "space", "variable"]),
     ],
-    ids=["escaped_quotes", "unclosed_matcher"],
+    ids=[
+        "escaped_quotes",
+        "unclosed_matcher",
+        "unclosed_variables",
+        "unclosed_variables_then_variable",
+        "closed_variables",
+    ],
 )
-def test_an_unclosed_string_is_one_token_to_the_end(expr: str, kinds: list[str]) -> None:
+def test_an_unclosed_string_or_variable_is_one_token_to_the_end(expr: str, kinds: list[str]) -> None:
     assert [token.kind for token in tokenize(expr)] == kinds
 
 
