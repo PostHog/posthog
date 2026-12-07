@@ -8,6 +8,7 @@ from products.warehouse_sources.sources.sdk import (
     APIKeyAuth,
     ClientConfig,
     EndpointResource,
+    PaginatorConfig,
     RESTClient,
     RESTClientRetryableError,
     ResumableSourceManager,
@@ -27,7 +28,10 @@ from products.warehouse_sources.sources.semantic_scholar.settings import (
     ENDPOINTS,
     LIMIT_ERROR,
     MAX_PAPERS,
+    MAX_PATENT_RESULTS,
     PAPER_FIELDS,
+    PATENT_FIELDS,
+    PATENT_PAGE_SIZE,
     PRIMARY_KEYS,
     QUERY_ERROR,
     RELATED_PAPER_FIELDS,
@@ -121,30 +125,55 @@ def semantic_scholar_source(
             },
         },
     }
-    resources: list[str | EndpointResource] = [papers]
-    if inputs.schema_name != "papers":
-        resources.append(
+    patent_paginator: PaginatorConfig = {
+        "type": "offset",
+        "limit": PATENT_PAGE_SIZE,
+        "maximum_offset": MAX_PATENT_RESULTS,
+    }
+    child_paginator: PaginatorConfig = {
+        "type": "cursor",
+        "cursor_path": "next",
+        "cursor_param": "offset",
+        "raise_on_repeated_cursor": True,
+    }
+    resources: list[str | EndpointResource]
+    if inputs.schema_name == "patents":
+        resources = [
+            {
+                "name": "patents",
+                "endpoint": {
+                    "path": "patent/search",
+                    "params": {"query": config.query, "fields": PATENT_FIELDS},
+                    "data_selector": "data",
+                    "data_selector_required": True,
+                    "paginator": patent_paginator,
+                },
+            }
+        ]
+    elif inputs.schema_name == "papers":
+        resources = [papers]
+    else:
+        is_patent_child = inputs.schema_name == "patent_citations"
+        child_params: dict[str, Any] = {
+            "paper_id": {"type": "resolve", "resource": "papers", "field": "paperId"},
+            "fields": CHILD_FIELDS[inputs.schema_name],
+        }
+        if not is_patent_child:
+            child_params["limit"] = 1000
+        resources = [
+            papers,
             {
                 "name": inputs.schema_name,
                 "include_from_parent": ["paperId"],
                 "endpoint": {
-                    "path": f"paper/{{paper_id}}/{CHILD_PATHS[inputs.schema_name]}",
-                    "params": {
-                        "paper_id": {"type": "resolve", "resource": "papers", "field": "paperId"},
-                        "limit": 1000,
-                        "fields": CHILD_FIELDS[inputs.schema_name],
-                    },
+                    "path": CHILD_PATHS[inputs.schema_name],
+                    "params": child_params,
                     "data_selector": "data",
                     "data_selector_required": True,
-                    "paginator": {
-                        "type": "cursor",
-                        "cursor_path": "next",
-                        "cursor_param": "offset",
-                        "raise_on_repeated_cursor": True,
-                    },
+                    "paginator": patent_paginator if is_patent_child else child_paginator,
                 },
-            }
-        )
+            },
+        ]
     resume = manager.load_state() if manager.can_resume() else None
 
     def save_checkpoint(state: dict[str, Any] | None) -> None:
@@ -160,15 +189,16 @@ def semantic_scholar_source(
         initial_paginator_state=resume.paginator_state if resume else None,
     )
     resource = next(resource for resource in built if resource.name == inputs.schema_name)
-    if inputs.schema_name == "paper_authors":
+    if inputs.schema_name in ("paper_authors", "patent_citations"):
 
-        def normalize_author(row: dict[str, Any]) -> dict[str, Any]:
+        def normalize_parent(row: dict[str, Any]) -> dict[str, Any]:
             row["paper_id"] = row.pop("_papers_paperId")
             return row
 
-        resource.add_filter(lambda row: bool(row.get("authorId")))
-        resource.add_map(normalize_author)
-    elif inputs.schema_name != "papers":
+        if inputs.schema_name == "paper_authors":
+            resource.add_filter(lambda row: bool(row.get("authorId")))
+        resource.add_map(normalize_parent)
+    elif inputs.schema_name in RELATED_PAPER_FIELDS:
         related_field = RELATED_PAPER_FIELDS[inputs.schema_name]
 
         def normalize_edge(row: dict[str, Any]) -> dict[str, Any]:

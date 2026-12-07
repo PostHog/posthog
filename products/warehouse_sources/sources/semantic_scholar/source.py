@@ -57,7 +57,9 @@ class SemanticScholarSource(ResumableSource[SemanticScholarSourceConfig, Semanti
             caption=(
                 "Request an API key from the [Semantic Scholar API page]"
                 "(https://www.semanticscholar.org/product/api#api-key-form). "
-                "Enter a specific query to select papers. Citations, references, and paper authors make additional requests for each matching paper. "
+                "Enter a specific query to select papers. The patents table uses the same query and syncs the 1,100 most relevant patents. "
+                "Citations, references, paper authors, and patent citations make additional requests for each matching paper. "
+                "Patent citations include up to 1,100 patents for each paper. "
                 "Each sync refreshes all results. Links without a related paper ID and authors without an author ID are excluded."
             ),
             fields=cast(

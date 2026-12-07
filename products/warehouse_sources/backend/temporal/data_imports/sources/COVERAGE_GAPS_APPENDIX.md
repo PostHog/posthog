@@ -13186,8 +13186,8 @@ Note: Parsed every GET operation in the official Graph Swagger spec. Paper rows 
 
 Re-audited 2026-11-19 against: <https://api.semanticscholar.org/graph/v1/swagger.json>
 
-- [ ] `Patents citing a paper (GET /patent/outbound-citations/{paper_id})` — Patents that cite each paper we sync, a fan-out under papers that measures commercial impact (low)
-- [ ] `Patent search (GET /patent/search)` — Query-driven patent list, same shape as our papers search (low)
+- [x] `Patents citing a paper (GET /patent/outbound-citations/{paper_id})` — Patents that cite each paper we sync, a fan-out under papers that measures commercial impact (low) → `patent_citations` (full refresh, fan-out over `papers`, up to 1,100 patents per paper)
+- [x] `Patent search (GET /patent/search)` — Query-driven patent list, same shape as our papers search (low) → `patents` (full refresh, the 1,100 most relevant results for the source query)
 
 Note (2026-11-19): Parsed every operation in the current Graph swagger.json. The two patent routes are new since the last audit. Author search and the author papers fan-out were already judged out of scope or skipped. Alternate paper searches, autocomplete, snippet search and batch POSTs are duplicates of what we sync. Coverage is proportionate to the API.
 
