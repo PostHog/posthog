@@ -162,6 +162,7 @@ export function SnapshotDiffViewer({
         clusterSummary.items.length === 1 &&
         snapshot.diff_percentage != null &&
         snapshot.diff_percentage >= DOMINANT_CLUSTER_PCT_THRESHOLD
+    // oxlint-disable-next-line react-doctor/no-usememo-simple-expression
     const visibleClusterSummary = useMemo(
         () => (isClusterDominant ? null : clusterSummary),
         [clusterSummary, isClusterDominant]

@@ -14,6 +14,8 @@ from django.utils.timezone import now
 from dateutil.relativedelta import relativedelta
 from parameterized import parameterized
 
+from posthog.hogql.editor_assist_metrics import HOGQL_DATABASE_BUILD_TOTAL
+
 from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
@@ -286,6 +288,15 @@ def test_breakdown_query_date_range(
     _name: str, date_range: dict[str, object], expected: dict[str, object], expected_limited: bool
 ) -> None:
     assert breakdown_query_date_range(date_range, ZoneInfo("UTC"), BREAKDOWN_NOW) == (expected, expected_limited)
+
+
+def _database_builds() -> float:
+    return sum(
+        sample.value
+        for metric in HOGQL_DATABASE_BUILD_TOTAL.collect()
+        for sample in metric.samples
+        if sample.name.endswith("_total")
+    )
 
 
 class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
@@ -635,6 +646,23 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
         assert row["aggregations"]["occurrences"] == 3
         assert ("volumeRange" in row["aggregations"]) is expect_volume
         assert ("volume_buckets" in row["aggregations"]) is expect_volume
+
+    @parameterized.expand([("without_breakdown", False), ("with_breakdown", True)])
+    def test_issue_detail_builds_one_database_per_principal(self, _name: str, include_breakdown: bool) -> None:
+        self.create_issue()
+        self.create_exception_event(properties={"$lib": "web"})
+        flush_persons_and_events()
+        builds_before = _database_builds()
+
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/query/issue",
+            data={"issueId": self.issue_id, "includeBreakdown": include_breakdown},
+            format="json",
+        )
+
+        assert response.status_code == 200
+        # One for the issue query, which runs without a user, and one for the queries that run as the user.
+        assert _database_builds() - builds_before == 2
 
     def test_issue_detail_tags_clickhouse_queries(self) -> None:
         self.create_issue()
