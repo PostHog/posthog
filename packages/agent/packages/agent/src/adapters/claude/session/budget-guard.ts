@@ -89,6 +89,10 @@ export const DEFAULT_MODEL_PRICES: readonly ModelPriceRule[] = [
     match: /fable|mythos/i,
     price: { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
   },
+  {
+    match: /opus-5-5/i,
+    price: { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  },
   { match: /opus/i, price: OPUS_PRICE },
   {
     match: /sonnet-5/i,
