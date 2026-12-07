@@ -6449,7 +6449,7 @@ class FeatureFlagViewSet(
         flag_keys = request.validated_query_data.get("flag_keys") or None
 
         flags_qs = (
-            self._visible_flags_queryset(flag_keys)
+            self._flags_the_list_shows(flag_keys)
             .exclude(Q(id__in=survey_flag_ids))
             .exclude(Q(id__in=product_tour_internal_targeting_flags))
         )
@@ -6578,8 +6578,11 @@ class FeatureFlagViewSet(
 
         return Response(response_data)
 
-    def _visible_flags_queryset(self, flag_keys: builtins.list[str] | None) -> QuerySet[FeatureFlag]:
-        """The project's undeleted flags that this user's access controls let them see."""
+    def _flags_the_list_shows(self, flag_keys: builtins.list[str] | None) -> QuerySet[FeatureFlag]:
+        """The project's undeleted flags that the list endpoint shows this caller, narrowed to `flag_keys` when given.
+
+        This applies the list endpoint's access filter, which `_visible_flags` does not use.
+        """
         queryset = self._filter_queryset_by_parents_lookups(FeatureFlag.objects.filter(deleted=False))
         if flag_keys:
             queryset = queryset.filter(key__in=flag_keys)
@@ -7158,7 +7161,7 @@ class FeatureFlagViewSet(
         flags_data = result.get("flags", {})
         flags_with_evaluation_reasons = {}
 
-        visible_flags = dict(self._visible_flags_queryset(flag_keys).values_list("key", "active"))
+        visible_flags = dict(self._flags_the_list_shows(flag_keys).values_list("key", "active"))
 
         for flag_key, flag_data in flags_data.items():
             if flag_key not in visible_flags:
