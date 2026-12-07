@@ -45,12 +45,8 @@ from products.alerts.backend.logic.insight_alert_destinations import SLACK_TEMPL
 from products.alerts.backend.models.alert import AlertCheck, AlertConfiguration, AlertSubscription, Threshold
 from products.alerts.backend.platform_native_cleanup import NativeCleanupInputs, delete_native_alert, native_alert_ids
 from products.alerts.backend.platform_source_config_schema import INSIGHT_SOURCE_CONFIG
-from products.alerts.backend.presentation.views.alert import (
-    FORECAST_PREVIEW_UNAVAILABLE_MESSAGE,
-    AlertSerializer,
-    _validate_detector_config,
-)
-from products.alerts.backend.test.insight_alerts import create_insight_alert
+from products.alerts.backend.presentation.views.alert import FORECAST_PREVIEW_UNAVAILABLE_MESSAGE, AlertSerializer
+from products.alerts.backend.test.insight_alerts import create_insight_alert, create_insight_owned_alert
 from products.alerts_platform.backend.facade import (
     api as platform_api,
     testing as platform_testing,
@@ -98,47 +94,7 @@ class TrendsInsightAPITest(APIBaseTest):
         ).json()
 
     def create_insight_owned_alert(self, request: dict[str, Any]) -> dict[str, Any]:
-        # The API creates every alert on the platform, so the insight-owned paths need their row built here.
-        insight = Insight.objects.get(team=self.team, id=request["insight"])
-        threshold_data = request.get("threshold")
-        threshold = (
-            Threshold.objects.create(
-                team=self.team,
-                insight=insight,
-                created_by=self.user,
-                name=threshold_data.get("name", ""),
-                configuration=threshold_data["configuration"],
-            )
-            if threshold_data
-            else None
-        )
-        if request.get("detector_config") is not None:
-            request = {**request, "detector_config": _validate_detector_config(request["detector_config"])}
-        alert = AlertConfiguration.objects.create(
-            team=self.team,
-            insight=insight,
-            created_by=self.user,
-            threshold=threshold,
-            **{
-                field: request[field]
-                for field in (
-                    "name",
-                    "condition",
-                    "config",
-                    "calculation_interval",
-                    "detector_config",
-                    "evaluation_delay_intervals",
-                    "enabled",
-                    "skip_weekend",
-                )
-                if field in request
-            },
-        )
-        for user_id in request.get("subscribed_users", []):
-            AlertSubscription.objects.create(user_id=user_id, alert_configuration=alert, created_by=self.user)
-        response = self.client.get(f"/api/projects/{self.team.id}/alerts/{alert.id}")
-        assert response.status_code == status.HTTP_200_OK, response.content
-        return response.json()
+        return create_insight_owned_alert(self.client, team=self.team, user=self.user, request=request)
 
 
 class TestAlert(TrendsInsightAPITest, QueryMatchingTest):

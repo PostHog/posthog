@@ -28,8 +28,9 @@ from posthog.schema import (
 
 from posthog.api.test.dashboards import DashboardAPI
 from posthog.caching.calculate_results import calculate_for_query_based_insight
-from posthog.tasks.alerts.test.alert_check_helpers import keep_team_alerts_on_insight, run_alert_check
+from posthog.tasks.alerts.test.alert_check_helpers import run_alert_check
 
+from products.alerts.backend.facade.testing import create_insight_owned_alert
 from products.alerts.backend.models.alert import AlertCheck, AlertConfiguration
 from products.alerts_platform.backend.facade.contracts import AlertDelivery
 
@@ -49,7 +50,6 @@ FROZEN_TIME = dateutil.parser.parse("2024-06-04T08:55:00.000Z")
 class TestTimeSeriesTrendsRelativeAlerts(APIBaseTest, ClickhouseDestroyTablesMixin):
     def setUp(self) -> None:
         super().setUp()
-        keep_team_alerts_on_insight(self.team)
 
         self.enterContext(override_settings(EMAIL_HOST="fake_host", EMAIL_ENABLED=True))
 
@@ -66,9 +66,11 @@ class TestTimeSeriesTrendsRelativeAlerts(APIBaseTest, ClickhouseDestroyTablesMix
         check_ongoing_interval: bool = False,
         calculation_interval: AlertCalculationInterval = AlertCalculationInterval.DAILY,
     ) -> dict:
-        alert = self.client.post(
-            f"/api/projects/{self.team.id}/alerts",
-            data={
+        alert = create_insight_owned_alert(
+            self.client,
+            team=self.team,
+            user=self.user,
+            request={
                 "name": "alert name",
                 "insight": insight["id"],
                 "subscribed_users": [self.user.id],
@@ -81,7 +83,7 @@ class TestTimeSeriesTrendsRelativeAlerts(APIBaseTest, ClickhouseDestroyTablesMix
                 "calculation_interval": calculation_interval,
                 "threshold": {"configuration": {"type": threshold_type, "bounds": {"lower": lower, "upper": upper}}},
             },
-        ).json()
+        )
 
         return alert
 

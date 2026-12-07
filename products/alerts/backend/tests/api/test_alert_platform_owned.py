@@ -27,6 +27,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.scoping import team_scope
 from posthog.models.sharing_configuration import SharingConfiguration
+from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.schema_enums import AlertCalculationInterval, AlertState
@@ -51,6 +52,7 @@ from products.alerts.backend.facade.api import (
 )
 from products.alerts.backend.facade.contracts import PlatformCannotOwn
 from products.alerts.backend.facade.destinations import MAX_DESTINATIONS_PER_ALERT
+from products.alerts.backend.facade.platform import create_native_alert
 from products.alerts.backend.judge import (
     LLM_DETECTOR_UNAVAILABLE_ERROR_CODE,
     LLM_DETECTOR_UNAVAILABLE_MESSAGE,
@@ -1926,6 +1928,23 @@ class TestPlatformOwnedInsightAlertWrites(APIBaseTest):
         assert subscriber_user_ids_by_public_id(team_id=self.team.id, public_ids=[created_id]) == {
             created_id: (self.user.id,)
         }
+
+    def test_a_create_in_an_environment_is_refused(self) -> None:
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="env")
+
+        with pytest.raises(PlatformCannotOwn, match="environment"):
+            create_native_alert(
+                team_id=environment.id,
+                insight_id=self.alert.insight_id,
+                created_by_id=self.user.id,
+                fields={
+                    "name": "A new alert",
+                    "calculation_interval": "daily",
+                    "condition": {"type": "absolute_value"},
+                    "config": {"type": "TrendsAlertConfig", "series_index": 0},
+                    "threshold": {"type": "absolute", "bounds": {"upper": 100}},
+                },
+            )
 
     def test_the_insight_api_embeds_alerts_insight_keeps_no_row_for_in_one_read_per_page(self) -> None:
         def create_native_alert(insight: Insight | None = None) -> tuple[int, str]:

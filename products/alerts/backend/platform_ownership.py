@@ -69,8 +69,13 @@ def create_native_alert(
     `snoozed_until` parsed.
     Its subscribers are the caller's to write.
 
-    Raises `PlatformCannotOwn` for an alert the platform cannot evaluate, and like `create_configuration`.
+    Raises `PlatformCannotOwn` for an alert the platform cannot evaluate or store, and like
+    `create_configuration`.
     """
+    # The platform stores an environment's alerts on its project, so the alert would watch the
+    # project's data rather than the environment's.
+    if Team.objects.filter(id=team_id, parent_team_id__isnull=False).exists():
+        raise PlatformCannotOwn("Alerts can't be created in an environment. Create the alert in its project.")
     alert = AlertConfiguration(team_id=team_id, insight_id=insight_id, created_by_id=created_by_id)
     _apply_changes(alert, fields)
     if alert.schedule_start_time is not None:

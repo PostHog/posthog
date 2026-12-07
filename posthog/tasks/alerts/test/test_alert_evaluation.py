@@ -9,8 +9,9 @@ from django.test import override_settings
 from posthog.schema import AlertState, ChartDisplayType, EventsNode, TrendsFilter, TrendsFormulaNode, TrendsQuery
 
 from posthog.api.test.dashboards import DashboardAPI
-from posthog.tasks.alerts.test.alert_check_helpers import keep_team_alerts_on_insight, run_alert_check
+from posthog.tasks.alerts.test.alert_check_helpers import run_alert_check
 
+from products.alerts.backend.facade.testing import create_insight_owned_alert
 from products.alerts.backend.models import AlertCheck, AlertConfiguration
 from products.product_analytics.backend.facade.models import Insight
 
@@ -21,7 +22,6 @@ from products.product_analytics.backend.facade.models import Insight
 class TestAlertEvaluation(APIBaseTest, ClickhouseDestroyTablesMixin):
     def setUp(self) -> None:
         super().setUp()
-        keep_team_alerts_on_insight(self.team)
 
         self.enterContext(override_settings(EMAIL_HOST="fake_host", EMAIL_ENABLED=True))
 
@@ -34,9 +34,11 @@ class TestAlertEvaluation(APIBaseTest, ClickhouseDestroyTablesMixin):
 
         self.insight = self.dashboard_api.create_insight(data={"name": "insight", "query": query_dict})[1]
 
-        self.alert = self.client.post(
-            f"/api/projects/{self.team.id}/alerts",
-            data={
+        self.alert = create_insight_owned_alert(
+            self.client,
+            team=self.team,
+            user=self.user,
+            request={
                 "name": "alert name",
                 "insight": self.insight["id"],
                 "subscribed_users": [self.user.id],
@@ -45,7 +47,7 @@ class TestAlertEvaluation(APIBaseTest, ClickhouseDestroyTablesMixin):
                 "condition": {"type": "absolute_value"},
                 "threshold": {"configuration": {"type": "absolute", "bounds": {"lower": 0}}},
             },
-        ).json()
+        )
 
     def set_thresholds(self, lower: Optional[int] = None, upper: Optional[int] = None) -> None:
         self.client.patch(
@@ -58,9 +60,11 @@ class TestAlertEvaluation(APIBaseTest, ClickhouseDestroyTablesMixin):
 
     def _create_formula_alert(self, query_dict: dict, series_index: int = 0) -> dict:
         insight = self.dashboard_api.create_insight(data={"name": "formula insight", "query": query_dict})[1]
-        return self.client.post(
-            f"/api/projects/{self.team.id}/alerts",
-            data={
+        return create_insight_owned_alert(
+            self.client,
+            team=self.team,
+            user=self.user,
+            request={
                 "name": "formula alert",
                 "insight": insight["id"],
                 "subscribed_users": [self.user.id],
@@ -69,7 +73,7 @@ class TestAlertEvaluation(APIBaseTest, ClickhouseDestroyTablesMixin):
                 "condition": {"type": "absolute_value"},
                 "threshold": {"configuration": {"type": "absolute", "bounds": {"upper": 1}}},
             },
-        ).json()
+        )
 
     def test_alert_is_set_to_not_firing_when_threshold_changes(
         self, mock_send_notifications_for_breaches: MagicMock, mock_send_errors: MagicMock
