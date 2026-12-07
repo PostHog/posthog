@@ -19,6 +19,10 @@ rules:
       owners: team-billing
     - match: '/test/test_ai_observability_usage_report.py'
       owners: team-ai-observability
+    - match: '/test/test_exporter.py'
+      owners: team-analytics
+    - match: '/test/test_process_scheduled_changes.py'
+      owners: team-feature-flags
     - match:
           - '/test/test_stop_surveys_reached_target.py'
           - '/test/test_update_survey_adaptive_sampling.py'

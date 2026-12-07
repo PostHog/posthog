@@ -112,6 +112,7 @@ rules:
           - '/AddToDashboard/*.test.*'
           - '/Cards/ButtonTileCard/*.test.*'
           - '/Cards/InsightCard/*.test.*'
+          - '/Cards/InsightCard/InsightCard.stories.tsx'
           - '/Cards/TextCard/*.test.*'
           - '/ChartLegendSeriesMenu/*.test.*'
           - '/ChartOptions/*.test.*'

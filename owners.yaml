@@ -256,6 +256,7 @@ rules:
           - '/frontend/src/layout/panel-layout/ProjectTree/menus/*.test.*'
           - '/frontend/src/layout/panel-layout/navbar/*.test.*'
           - '/frontend/src/layout/scenes/components/QuillSceneName.test.tsx'
+          - '/frontend/src/layout/scenes/components/QuillSceneStaticName.test.tsx'
           - '/frontend/src/layout/today/TodayPhoneHeader.test.tsx'
           - '/frontend/src/layout/today/TodayPreviewCardProvider.test.tsx'
           - '/frontend/src/layout/today/todayPaneIntroLogic.test.ts'
@@ -304,6 +305,7 @@ rules:
           - '/frontend/src/layout/navigation-3000/sidepanel/panels/activity/*.test.*'
           - '/frontend/src/layout/navigation/ImpersonationNotice/*.test.*'
           - '/frontend/src/layout/today/TodayProjectMenu.test.tsx'
+          - '/playwright/e2e/auth.spec.ts'
       owners: team-platform-features
     - match:
           - '/frontend/src/exporter/ExportedInsight/*.test.*'
@@ -320,10 +322,15 @@ rules:
           - '/frontend/src/queries/nodes/InsightViz/*.test.*'
           - '/playwright/e2e/persons/*.spec.*'
           - '/playwright/e2e/product-analytics/insights/*.spec.*'
+          - '/playwright/e2e/product-analytics/retention.spec.ts'
       owners: team-analytics
     - match:
           - '/frontend/src/queries/nodes/DataVisualization/Components/Charts/*.test.*'
+          - '/playwright/e2e/product-analytics/dashboards.spec.ts'
       owners: team-dashboards-and-charts
+    - match:
+          - '/playwright/e2e/toolbar.spec.ts'
+      owners: team-growth
     - match:
           - '/common/replay-headless/src/__tests__/*.test.*'
           - '/common/replay-shared/src/*.test.*'

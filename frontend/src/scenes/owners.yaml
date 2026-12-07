@@ -129,9 +129,11 @@ rules:
           - '/settings/organization/Approvals/*.test.*'
           - '/settings/user/passkeys/*.test.*'
           - '/settings/user/PersonalAPIKeys.test.tsx'
+          - '/settings/user/personalAPIKeysLogic.test.ts'
       owners: team-platform-features
     - match:
           - '/analytics/*.test.*'
+          - '/analytics/Analytics.stories.tsx'
       owners: team-analytics
     - match:
           - '/integrations/components/*.test.*'
