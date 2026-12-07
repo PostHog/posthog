@@ -1,3 +1,5 @@
+import tracemalloc
+
 import pytest
 
 from parameterized import parameterized
@@ -150,11 +152,27 @@ def test_a_template_outside_the_subset_does_not_parse(_name: str, template: str)
             "replacement_that_searches_long_text_per_match",
             '{{ reReplaceAll "." "" (printf "' + "%1000s" * 48 + '"' + ' ""' * 48 + ") }}",
         ),
+        (
+            "replacement_of_groups_the_pattern_lacks",
+            '{{ reReplaceAll "." "' + "$9" * 5000 + '" (printf "%1000s%1000s%1000s%1000s" "" "" "" "") }}',
+        ),
+        (
+            "printf_that_repeats_a_long_argument",
+            '{{ printf "' + "%[1]x" * 600 + '" (printf "' + "%1000s" * 60 + '"' + ' ""' * 60 + ") }}",
+        ),
     ]
 )
 def test_a_render_is_bounded(_name: str, template: str) -> None:
-    with pytest.raises(TemplateError):
-        render(parse(template).nodes, data=LabelsData(labels={}, value=None))
+    nodes = parse(template).nodes
+    tracemalloc.start()
+    try:
+        with pytest.raises(TemplateError):
+            render(nodes, data=LabelsData(labels={}, value=None))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < 8 * 1024 * 1024
 
 
 def test_a_check_with_no_value_prints_nothing_where_the_value_goes() -> None:

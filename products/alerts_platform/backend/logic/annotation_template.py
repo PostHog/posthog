@@ -8,7 +8,8 @@ The subset has `if`, `else if`, `else` and `with`, pipelines, parentheses, and t
 `_FUNCTIONS`. It has no `range`, no variable assignment and no `define` or `template`. So a render
 visits each node of the parse tree at most once, and the tree is no larger than the annotation. Patterns
 run on RE2, so one search is linear in its text, but `reReplaceAll` searches once per match. `_Budget`
-stops a render that writes more than `_MAX_RENDER_CHARS` or scans more than `_MAX_SCAN_CHARS`.
+stops a render that writes more than `_MAX_RENDER_CHARS`, scans more than `_MAX_SCAN_CHARS`, or expands
+more than `_MAX_EXPANSION_PIECES` replacement pieces.
 """
 
 import enum
@@ -26,6 +27,7 @@ from posthog.dataclasses import frozen
 
 _MAX_RENDER_CHARS: Final = 64 * 1024
 _MAX_SCAN_CHARS: Final = 16 * 1024 * 1024
+_MAX_EXPANSION_PIECES: Final = 256 * 1024
 # RE2's memory for one pattern, its lazily built DFA included. Past it RE2 falls back to a slower linear matcher.
 _MAX_PATTERN_MEMORY: Final = 256 * 1024
 _MAX_NESTING: Final = 32
@@ -268,7 +270,6 @@ class _Item:
     tokens: tuple[_Token, ...]
 
 
-@functools.lru_cache(maxsize=2048)
 def parse(source: str) -> Template:
     items = _lex(source)
     parsed = _parse_nodes(items, 0, depth=0)
@@ -607,6 +608,7 @@ class _Budget:
     def __init__(self) -> None:
         self.remaining = _MAX_RENDER_CHARS
         self.scan_remaining = _MAX_SCAN_CHARS
+        self.expansion_remaining = _MAX_EXPANSION_PIECES
 
     def spend(self, text: str) -> str:
         self.remaining -= len(text)
@@ -619,6 +621,12 @@ class _Budget:
         self.scan_remaining -= length
         if self.scan_remaining < 0:
             raise TemplateError("A template's patterns search too much text.")
+
+    def expand(self, pieces: int) -> None:
+        # Pieces are expanded in Python, a step far slower than RE2 scanning a character, so they get their own limit.
+        self.expansion_remaining -= pieces
+        if self.expansion_remaining < 0:
+            raise TemplateError("A template's replacements expand too many times.")
 
 
 def render(
@@ -860,14 +868,14 @@ def _digits(template: str, position: int) -> int:
     return position
 
 
-def sprintf(template: str, arguments: Sequence[Value]) -> str:
+def sprintf(template: str, arguments: Sequence[Value], budget: _Budget) -> str:
     """Go's fmt.Sprintf for the verbs b, c, d, e, f, g, o, q, s, t, v and x, with `[n]` argument indexes and Go's `%!` markers for misuse."""
     parts: list[str] = []
     position = 0
     argument_number = 0
     reordered = False
     while (start := template.find("%", position)) != -1:
-        parts.append(template[position:start])
+        parts.append(budget.spend(template[position:start]))
         position = start + 1
         flags_end = position
         while flags_end < len(template) and template[flags_end] in _FLAGS:
@@ -905,30 +913,30 @@ def sprintf(template: str, arguments: Sequence[Value]) -> str:
                 position = index_before_verb.end
 
         if position >= len(template):
-            parts.append("%!(NOVERB)")
+            parts.append(budget.spend("%!(NOVERB)"))
             break
         # Go reads whatever character comes next as the verb, known or not, and carries on after it.
         verb = template[position]
         position += 1
         if verb == "%":
-            parts.append("%")
+            parts.append(budget.spend("%"))
             continue
         if (width or 0) > _MAX_FORMAT_WIDTH or (precision or 0) > _MAX_FORMAT_WIDTH:
             raise TemplateError(f"`printf` allows a width or precision of at most {_MAX_FORMAT_WIDTH}.")
         if not good_index:
-            parts.append(f"%!{verb}(BADINDEX)")
+            parts.append(budget.spend(f"%!{verb}(BADINDEX)"))
             continue
         if argument_number >= len(arguments):
-            parts.append(f"%!{verb}(MISSING)")
+            parts.append(budget.spend(f"%!{verb}(MISSING)"))
             continue
         argument = arguments[argument_number]
         argument_number += 1
-        parts.append(_format_one(argument, verb, flags, width, precision))
+        parts.append(budget.spend(_format_one(argument, verb, flags, width, precision)))
     else:
-        parts.append(template[position:])
+        parts.append(budget.spend(template[position:]))
     if not reordered and argument_number < len(arguments):
         extra = ", ".join(f"{_go_type(value)}={_sprint_one(value)}" for value in arguments[argument_number:])
-        parts.append(f"%!(EXTRA {extra})")
+        parts.append(budget.spend(f"%!(EXTRA {extra})"))
     return "".join(parts)
 
 
@@ -1172,29 +1180,46 @@ def compile_pattern(pattern: str) -> re2._Regexp:
 _GROUP_REFERENCE: Final = re2.compile(r"\$(?:\{([a-zA-Z0-9_]+)\}|([a-zA-Z0-9_]+)|(\$))")
 
 
-def _expand(replacement: str, match: re2._Match, budget: _Budget, parts: list[str]) -> None:
+@frozen
+class _GroupReference:
+    group: int | str
+
+
+def _replacement_pieces(replacement: str) -> tuple[str | _GroupReference, ...]:
     # Go's Regexp.Expand: $1, ${1}, $name and ${name}, with $$ for a dollar. A reference to no group is empty.
+    pieces: list[str | _GroupReference] = []
     position = 0
     for reference in _GROUP_REFERENCE.finditer(replacement):
-        parts.append(budget.spend(replacement[position : reference.start()]))
+        pieces.append(replacement[position : reference.start()])
         name = reference.group(1) or reference.group(2)
         if reference.group(3):
-            parts.append(budget.spend("$"))
+            pieces.append("$")
         else:
             assert name is not None
-            group: int | str = int(name) if name.isdigit() else name
-            try:
-                parts.append(budget.spend(match.group(group) or ""))
-            except (IndexError, KeyError):
-                pass
+            pieces.append(_GroupReference(group=int(name) if name.isdigit() else name))
         position = reference.end()
-    parts.append(budget.spend(replacement[position:]))
+    pieces.append(replacement[position:])
+    return tuple(piece for piece in pieces if piece != "")
+
+
+def _expand(pieces: Sequence[str | _GroupReference], match: re2._Match, budget: _Budget, parts: list[str]) -> None:
+    # A reference that prints nothing still costs a step, so a long run of them is bounded too.
+    budget.expand(len(pieces))
+    for piece in pieces:
+        if isinstance(piece, str):
+            parts.append(budget.spend(piece))
+            continue
+        try:
+            parts.append(budget.spend(match.group(piece.group) or ""))
+        except (IndexError, KeyError):
+            pass
 
 
 def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
     _arity("reReplaceAll", arguments, 3)
     pattern, replacement, text = (_string_argument("reReplaceAll", argument) for argument in arguments)
     regex = compile_pattern(pattern)
+    pieces = _replacement_pieces(replacement)
     # finditer finds the matches Go's ReplaceAllString finds. Go does not replace an empty match that
     # starts where the previous match ended, unless it is at the start of the text.
     parts: list[str] = []
@@ -1205,7 +1230,7 @@ def _re_replace_all(arguments: list[Value], budget: _Budget) -> Value:
         budget.scan(len(text) - end)
         parts.append(budget.spend(text[last_match_end:start]))
         if end > last_match_end or start == 0:
-            _expand(replacement, match, budget, parts)
+            _expand(pieces, match, budget, parts)
         last_match_end = end
     parts.append(budget.spend(text[last_match_end:]))
     return "".join(parts)
@@ -1221,7 +1246,7 @@ def _match(arguments: list[Value], budget: _Budget) -> Value:
 def _printf(arguments: list[Value], budget: _Budget) -> Value:
     if not arguments:
         raise TemplateError("`printf` needs a format.")
-    return budget.spend(sprintf(_string_argument("printf", arguments[0]), arguments[1:]))
+    return sprintf(_string_argument("printf", arguments[0]), arguments[1:], budget)
 
 
 def _print(arguments: list[Value], budget: _Budget) -> Value:
