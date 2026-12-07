@@ -542,9 +542,10 @@ def _retry_on_transient_api_error(execute: Callable[[], T], budget: _RetryBudget
             # as a `RefreshError` instead, never as a `TransportError` — so it can't represent a
             # persistent problem with our key and is always a transient blip, like the raw
             # `requests` network errors above. `RefreshError` can mean either, so gate it on the
-            # frontend-error signature (see `_is_transient_refresh_error`) rather than treating
-            # every auth failure as transient, since a persistent problem (e.g. a rotated/invalid
-            # key) should still fail fast instead of spending the whole retry budget first.
+            # frontend-error signature or a network failure in its cause chain (see
+            # `_is_transient_refresh_error`) rather than treating every auth failure as transient,
+            # since a persistent problem (e.g. a rotated/invalid key) should still fail fast instead
+            # of spending the whole retry budget first.
             if isinstance(e, gspread.exceptions.APIError):
                 is_retryable = _is_retryable_api_error(e)
             elif isinstance(e, google_auth_exceptions.TransportError):
