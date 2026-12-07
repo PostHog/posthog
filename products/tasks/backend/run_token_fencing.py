@@ -23,6 +23,7 @@ TOKEN_HASHES_STATE_KEY = "gateway_token_hashes"
 REVOKE_PENDING_STATE_KEY = "gateway_token_revoke_pending"
 ENDED_WITHIN = timedelta(hours=1)
 REVOKE_RETRY_WINDOW = timedelta(hours=24)
+CLOCK_SKEW_MARGIN = timedelta(minutes=5)
 MAX_HASHES_PER_REVOKE = 100
 _ENDED_STATUSES = (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED)
 _TOKEN_HASH = re.compile(r"[0-9a-f]{64}")
@@ -97,7 +98,7 @@ def ended_runs_with_tokens(run_id: UUID | None = None) -> list[EndedRunTokens]:
         return _cloud_runs_with_tokens(runs.filter(id=run_id))
     now = timezone.now()
     # Recording a token writes the row and none outlives this window. task_run_terminal_updated_idx serves the bound.
-    written_recently = runs.filter(updated_at__gte=now - REVOKE_RETRY_WINDOW)
+    written_recently = runs.filter(updated_at__gte=now - REVOKE_RETRY_WINDOW - CLOCK_SKEW_MARGIN)
     return _cloud_runs_with_tokens(
         written_recently.annotate(
             ended_at=Coalesce(F("completed_at"), F("updated_at"), output_field=DateTimeField())
