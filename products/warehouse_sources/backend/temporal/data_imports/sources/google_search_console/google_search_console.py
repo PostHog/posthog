@@ -444,13 +444,15 @@ def _query_search_analytics(
         _throttle(site_url)
         try:
             response = session.post(url, json=body)
-        except (requests.ConnectionError, requests.Timeout) as e:
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
             # A dropped connection (RemoteDisconnected / connection reset) or a read timeout is
             # raised before any response, so the quota/5xx handling below never sees it, and the
             # tracked adapter's retry skips it because searchAnalytics.query is a POST. `Timeout`
-            # covers `ReadTimeout`, which isn't a `ConnectionError` subclass. Both are transient,
-            # so retry inline like a 5xx; once the inline budget is spent, raise it marked so
-            # Temporal retries the activity (resuming from the last saved date).
+            # covers `ReadTimeout`, which isn't a `ConnectionError` subclass. `post()` also reads
+            # the whole body, so a chunked response cut short raises `ChunkedEncodingError` here,
+            # which subclasses neither. All are transient, so retry inline like a 5xx; once the
+            # inline budget is spent, raise it marked so Temporal retries the activity (resuming
+            # from the last saved date).
             if attempt == QUOTA_MAX_RETRIES:
                 raise _network_retries_exhausted(site_url, e) from e
             wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
@@ -503,11 +505,9 @@ def _query_search_analytics(
             try:
                 return response.json().get("rows", [])
             except requests.exceptions.ChunkedEncodingError as e:
-                # The body streams via chunked transfer-encoding and can still be cut off
-                # mid-read after a 200 with a good `response` object — a dropped connection
-                # after headers rather than before, so it lands here instead of the
-                # ConnectionError/Timeout handling above. Same transient class; retry inline,
-                # then let Temporal retry the activity once the inline budget is spent.
+                # Normally `post()` has read the body already, so a truncated body raises above.
+                # This covers a lazily read body. Same transient class; retry inline, then let
+                # Temporal retry the activity once the inline budget is spent.
                 if attempt == QUOTA_MAX_RETRIES:
                     raise _network_retries_exhausted(site_url, e) from e
                 wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
