@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 
-import { canonical } from '@/core/paths'
+import { canonical, isInside } from '@/core/paths'
 import type { Env, Runtime } from '@/core/runtime'
 
 // A port of posthog-cli's `utils/git.rs`. The repo name and commit become the default release name
@@ -326,6 +326,9 @@ function branchName(gitDir: string): string {
     if (head === undefined) {
         throw new GitError(`Failed to determine current branch: failed to open HEAD file at ${join(gitDir, 'HEAD')}`)
     }
+    if (!staysIn(gitDir, join(gitDir, 'HEAD'))) {
+        throw new GitError('Failed to determine current branch: HEAD links outside the git directory')
+    }
     if (head.startsWith('ref: refs/heads/')) {
         const branch = head.replace(/^(ref: refs\/heads\/)+/, '').trim()
         if (branch.split(/[/\\]/).some((part) => part === '' || part.startsWith('.'))) {
@@ -340,6 +343,10 @@ function branchName(gitDir: string): string {
     throw new GitError('Failed to determine current branch: unrecognized HEAD format')
 }
 
+function staysIn(dir: string, path: string): boolean {
+    return isInside(canonical(dir), canonical(path))
+}
+
 function commitSha(paths: RepositoryPaths, branch: string): string {
     if (branch === 'HEAD-detached') {
         return (readText(join(paths.gitDir, 'HEAD')) ?? '').trim()
@@ -350,6 +357,11 @@ function commitSha(paths: RepositoryPaths, branch: string): string {
     }
     for (const path of loose) {
         if (existsSync(path)) {
+            if (![paths.gitDir, paths.commonDir].some((dir) => staysIn(dir, path))) {
+                throw new GitError(
+                    'Failed to determine commit sha: the branch reference links outside the git directory'
+                )
+            }
             const sha = readText(path)?.trim()
             if (sha === undefined) {
                 throw new GitError(`Failed to determine commit sha: failed to read branch reference at ${path}`)
@@ -404,7 +416,7 @@ export function gitInfo(runtime: Pick<Runtime, 'env' | 'cwd'>, start: string): G
     info.branch = branchName(paths.gitDir)
     info.commit_id = commitSha(paths, info.branch)
     if (!COMMIT_ID.test(info.commit_id)) {
-        throw new GitError(`Failed to determine commit sha: branch ${info.branch} points to no commit ID`)
+        throw new GitError('Failed to determine commit sha: the current branch points to no commit ID')
     }
     return info
 }

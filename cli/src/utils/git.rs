@@ -38,7 +38,7 @@ pub fn get_git_info(dir: Option<PathBuf>) -> Result<Option<GitInfo>> {
     let commit =
         get_commit_sha(&repository_paths, &branch).context("Failed to determine commit sha")?;
     if !is_commit_id(&commit) {
-        anyhow::bail!("Failed to determine commit sha: branch {branch} points to no commit ID");
+        anyhow::bail!("Failed to determine commit sha: the current branch points to no commit ID");
     }
 
     Ok(Some(GitInfo {
@@ -490,6 +490,9 @@ fn get_branch_name(git_dir: &Path) -> Result<String> {
         .with_context(|| format!("Failed to open HEAD file at {head_path:?}"))?
         .read_to_string(&mut head_content)
         .context("Failed to read HEAD file")?;
+    if !stays_in(git_dir, &head_path) {
+        anyhow::bail!("HEAD links outside the git directory")
+    }
 
     // Parse HEAD content
     if head_content.starts_with("ref: refs/heads/") {
@@ -529,6 +532,12 @@ fn get_commit_sha(paths: &GitRepositoryPaths, branch: &str) -> Result<String> {
         if !ref_path.exists() {
             continue;
         }
+        if ![&paths.git_dir, &paths.common_dir]
+            .iter()
+            .any(|dir| stays_in(dir, &ref_path))
+        {
+            anyhow::bail!("The branch reference links outside the git directory");
+        }
 
         let mut commit_id = String::new();
         fs::File::open(&ref_path)
@@ -546,6 +555,13 @@ fn get_commit_sha(paths: &GitRepositoryPaths, branch: &str) -> Result<String> {
     }
 
     anyhow::bail!("Could not determine commit ID")
+}
+
+fn stays_in(dir: &Path, path: &Path) -> bool {
+    match (dir.canonicalize(), path.canonicalize()) {
+        (Ok(dir), Ok(path)) => path.starts_with(dir),
+        _ => false,
+    }
 }
 
 fn is_commit_id(value: &str) -> bool {

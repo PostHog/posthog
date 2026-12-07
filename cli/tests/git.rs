@@ -197,6 +197,36 @@ fn test_get_git_info_fails_when_head_leads_to_a_file_without_a_commit_id() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn test_get_git_info_fails_when_a_git_file_links_outside_the_git_directory() {
+    let _env_lock = lock_env();
+    let _env_guard = EnvVarGuard::clear(GIT_INFO_ENV_VARS);
+    let hex_notes = "feedface".repeat(5);
+
+    let mut accepted = Vec::new();
+    for link in ["HEAD", "refs/heads/main"] {
+        let temp_root =
+            std::env::temp_dir().join(format!("posthog_cli_git_link_test_{}", Uuid::now_v7()));
+        let git_dir = temp_root.join(".git");
+        fs::create_dir_all(&git_dir).expect("failed to create git directory");
+        write_head(&git_dir, "main");
+        write_loose_ref(&git_dir, "main", "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00");
+        fs::write(temp_root.join("hex-notes.txt"), format!("{hex_notes}\n"))
+            .expect("failed to write notes");
+        fs::remove_file(git_dir.join(link)).expect("failed to remove git file");
+        std::os::unix::fs::symlink(temp_root.join("hex-notes.txt"), git_dir.join(link))
+            .expect("failed to link git file");
+
+        let result = get_git_info(Some(temp_root.clone()));
+        let _ = fs::remove_dir_all(&temp_root);
+        if result.is_ok() {
+            accepted.push(format!("{link}: {result:?}"));
+        }
+    }
+    assert!(accepted.is_empty(), "{accepted:#?}");
+}
+
 #[test]
 fn test_get_commit_sha_loose_ref_takes_precedence_over_packed_refs() {
     let _env_lock = lock_env();
