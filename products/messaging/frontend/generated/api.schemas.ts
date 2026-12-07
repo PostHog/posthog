@@ -1122,12 +1122,12 @@ export type EmailTemplateApiDesignEmailDocumentDocAttrs = { [key: string]: unkno
 export type EmailTemplateApiDesignEmailDocumentDocContentItem = { [key: string]: unknown }
 
 /**
- * A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}.
+ * A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is.
  */
 export type EmailTemplateApiDesignEmailDocumentDoc = {
-    type: EmailTemplateApiDesignEmailDocumentDocType
+    type?: EmailTemplateApiDesignEmailDocumentDocType
     attrs?: EmailTemplateApiDesignEmailDocumentDocAttrs
-    content: EmailTemplateApiDesignEmailDocumentDocContentItem[]
+    content?: EmailTemplateApiDesignEmailDocumentDocContentItem[]
     [key: string]: unknown
 }
 
@@ -1135,7 +1135,7 @@ export type EmailTemplateApiDesignEmailDocumentDoc = {
  * The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design.
  */
 export type EmailTemplateApiDesignEmailDocument = {
-    /** A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}. */
+    /** A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is. */
     doc: EmailTemplateApiDesignEmailDocumentDoc
     /** Set by the server. */
     version?: number

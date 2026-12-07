@@ -888,12 +888,12 @@ export const MessagingTemplatesCreateBody = /* @__PURE__ */ zod.object({
                                     .object({
                                         doc: zod
                                             .object({
-                                                type: zod.enum(['doc']),
+                                                type: zod.enum(['doc']).optional(),
                                                 attrs: zod.record(zod.string(), zod.unknown()).optional(),
-                                                content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                                content: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
                                             })
                                             .describe(
-                                                'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                                'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is.'
                                             ),
                                         version: zod.number().optional().describe('Set by the server.'),
                                         html: zod
@@ -1072,12 +1072,14 @@ export const MessagingTemplatesCreateBody = /* @__PURE__ */ zod.object({
                                         .object({
                                             doc: zod
                                                 .object({
-                                                    type: zod.enum(['doc']),
+                                                    type: zod.enum(['doc']).optional(),
                                                     attrs: zod.record(zod.string(), zod.unknown()).optional(),
-                                                    content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                                    content: zod
+                                                        .array(zod.record(zod.string(), zod.unknown()))
+                                                        .optional(),
                                                 })
                                                 .describe(
-                                                    'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                                    'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is.'
                                                 ),
                                             version: zod.number().optional().describe('Set by the server.'),
                                             html: zod
@@ -1290,12 +1292,12 @@ export const MessagingTemplatesUpdateBody = /* @__PURE__ */ zod.object({
                                     .object({
                                         doc: zod
                                             .object({
-                                                type: zod.enum(['doc']),
+                                                type: zod.enum(['doc']).optional(),
                                                 attrs: zod.record(zod.string(), zod.unknown()).optional(),
-                                                content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                                content: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
                                             })
                                             .describe(
-                                                'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                                'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is.'
                                             ),
                                         version: zod.number().optional().describe('Set by the server.'),
                                         html: zod
@@ -1474,12 +1476,14 @@ export const MessagingTemplatesUpdateBody = /* @__PURE__ */ zod.object({
                                         .object({
                                             doc: zod
                                                 .object({
-                                                    type: zod.enum(['doc']),
+                                                    type: zod.enum(['doc']).optional(),
                                                     attrs: zod.record(zod.string(), zod.unknown()).optional(),
-                                                    content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                                    content: zod
+                                                        .array(zod.record(zod.string(), zod.unknown()))
+                                                        .optional(),
                                                 })
                                                 .describe(
-                                                    'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                                    'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is.'
                                                 ),
                                             version: zod.number().optional().describe('Set by the server.'),
                                             html: zod
@@ -1693,12 +1697,12 @@ export const MessagingTemplatesPartialUpdateBody = /* @__PURE__ */ zod.object({
                                     .object({
                                         doc: zod
                                             .object({
-                                                type: zod.enum(['doc']),
+                                                type: zod.enum(['doc']).optional(),
                                                 attrs: zod.record(zod.string(), zod.unknown()).optional(),
-                                                content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                                content: zod.array(zod.record(zod.string(), zod.unknown())).optional(),
                                             })
                                             .describe(
-                                                'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                                'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is.'
                                             ),
                                         version: zod.number().optional().describe('Set by the server.'),
                                         html: zod
@@ -1877,12 +1881,14 @@ export const MessagingTemplatesPartialUpdateBody = /* @__PURE__ */ zod.object({
                                         .object({
                                             doc: zod
                                                 .object({
-                                                    type: zod.enum(['doc']),
+                                                    type: zod.enum(['doc']).optional(),
                                                     attrs: zod.record(zod.string(), zod.unknown()).optional(),
-                                                    content: zod.array(zod.record(zod.string(), zod.unknown())),
+                                                    content: zod
+                                                        .array(zod.record(zod.string(), zod.unknown()))
+                                                        .optional(),
                                                 })
                                                 .describe(
-                                                    'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.'
+                                                    'A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is.'
                                                 ),
                                             version: zod.number().optional().describe('Set by the server.'),
                                             html: zod

@@ -46051,12 +46051,12 @@ export namespace Schemas {
     export type EmailTemplateDesignEmailDocumentDocContentItem = { [key: string]: unknown };
 
     /**
-     * A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}.
+     * A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is.
      */
     export type EmailTemplateDesignEmailDocumentDoc = {
-      type: EmailTemplateDesignEmailDocumentDocType;
+      type?: EmailTemplateDesignEmailDocumentDocType;
       attrs?: EmailTemplateDesignEmailDocumentDocAttrs;
-      content: EmailTemplateDesignEmailDocumentDocContentItem[];
+      content?: EmailTemplateDesignEmailDocumentDocContentItem[];
       [key: string]: unknown;
      };
 
@@ -46064,7 +46064,7 @@ export namespace Schemas {
      * The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design.
      */
     export type EmailTemplateDesignEmailDocument = {
-      /** A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}. */
+      /** A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is. */
       doc: EmailTemplateDesignEmailDocumentDoc;
       /** Set by the server. */
       version?: number;

@@ -178,13 +178,13 @@ logger = structlog.get_logger(__name__)
                         "type": "object",
                         "additionalProperties": True,
                         "description": 'A TipTap document: {"type": "doc", "attrs": {"page": {...}}, "content": '
-                        "[blocks]}.",
+                        "[blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is "
+                        "sent back as it is.",
                         "properties": {
                             "type": {"type": "string", "enum": ["doc"]},
                             "attrs": {"type": "object", "additionalProperties": True},
                             "content": {"type": "array", "items": {"type": "object", "additionalProperties": True}},
                         },
-                        "required": ["type", "content"],
                     },
                     "version": {"type": "integer", "description": "Set by the server."},
                     "html": {"type": "string", "description": "Set by the server: the html the document rendered."},

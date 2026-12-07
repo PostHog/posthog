@@ -40,7 +40,7 @@
                                             "properties": {
                                                 "doc": {
                                                     "additionalProperties": {},
-                                                    "description": "A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.",
+                                                    "description": "A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}. After an old-editor edit it can hold only {attrs: {ownPlainText: true}}, which is sent back as it is.",
                                                     "properties": {
                                                         "attrs": {
                                                             "additionalProperties": {},
@@ -64,7 +64,6 @@
                                                             "type": "string"
                                                         }
                                                     },
-                                                    "required": ["type", "content"],
                                                     "type": "object"
                                                 },
                                                 "html": {
