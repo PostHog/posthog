@@ -11,6 +11,7 @@ import requests
 from parameterized import parameterized
 from requests.auth import HTTPBasicAuth
 from rest_framework import status
+from structlog.testing import capture_logs
 
 from posthog.api.snuffle_proxy import snuffle_request
 from posthog.clickhouse.client import connection
@@ -35,12 +36,13 @@ _SNUFFLE = ClickHouseUser.SNUFFLE
 
 
 @pytest.mark.parametrize(
-    "registered,ch_user,workload,expected",
+    "registered,ch_user,workload,fallback_file,expected",
     [
         (
             {_ALERTS},
             _ALERTS,
             Workload.METRICS,
+            False,
             [("alerts_platform_metrics", "token-1"), ("alerts_platform_metrics", "token-2")],
         ),
         # A caller's own user wins over the Snuffle default.
@@ -48,18 +50,21 @@ _SNUFFLE = ClickHouseUser.SNUFFLE
             {_ALERTS, _SNUFFLE},
             _ALERTS,
             Workload.METRICS,
+            False,
             [("alerts_platform_metrics", "token-1"), ("alerts_platform_metrics", "token-2")],
         ),
-        (set(), _ALERTS, Workload.METRICS, [("reader", "secret"), ("reader", "secret")]),
+        (set(), _ALERTS, Workload.METRICS, False, [("reader", "secret"), ("reader", "secret")]),
         # Without a caller's user, requests go as snuffle once the deployment registers it.
-        ({_SNUFFLE}, None, Workload.METRICS, [("snuffle", "token-1"), ("snuffle", "token-2")]),
-        ({_SNUFFLE}, None, Workload.LOGS, [("snuffle", "token-1"), ("snuffle", "token-2")]),
-        (set(), None, Workload.METRICS, [("reader", "secret"), ("reader", "secret")]),
-        (set(), None, Workload.LOGS, [("logs-reader", "logs-secret"), ("logs-reader", "logs-secret")]),
+        ({_SNUFFLE}, None, Workload.METRICS, False, [("snuffle", "token-1"), ("snuffle", "token-2")]),
+        ({_SNUFFLE}, None, Workload.LOGS, False, [("snuffle", "token-1"), ("snuffle", "token-2")]),
+        (set(), None, Workload.METRICS, False, [("reader", "secret"), ("reader", "secret")]),
+        (set(), None, Workload.LOGS, False, [("logs-reader", "logs-secret"), ("logs-reader", "logs-secret")]),
+        (set(), None, Workload.METRICS, True, [("reader", "token-1"), ("reader", "token-2")]),
+        (set(), None, Workload.LOGS, True, [("logs-reader", "token-1"), ("logs-reader", "token-2")]),
     ],
 )
 def test_snuffle_request_authenticates_as_the_registered_user_with_its_current_token(
-    settings, monkeypatch, tmp_path, registered, ch_user, workload, expected
+    settings, monkeypatch, tmp_path, registered, ch_user, workload, fallback_file, expected
 ):
     settings.SNUFFLE_METRICS_URL = "http://snuffle.test:9091"
     settings.SNUFFLE_METRICS_USER = "reader"
@@ -68,6 +73,8 @@ def test_snuffle_request_authenticates_as_the_registered_user_with_its_current_t
     settings.SNUFFLE_APM_USER = "logs-reader"
     settings.SNUFFLE_APM_PASSWORD = "logs-secret"
     token = tmp_path / "token"
+    if fallback_file:
+        settings.SNUFFLE_METRICS_PASSWORD_FILE = settings.SNUFFLE_APM_PASSWORD_FILE = str(token)
     users = {ClickHouseUser.DEFAULT: ClickHouseCredentials(user="default", password="x")}
     for user in registered:
         users[user] = ClickHouseCredentials(user=user.value, password="", password_file=str(token))
@@ -86,7 +93,11 @@ def test_snuffle_request_authenticates_as_the_registered_user_with_its_current_t
 
 
 @override_settings(
-    SNUFFLE_METRICS_URL="http://snuffle.test:9091", SNUFFLE_METRICS_USER="reader", SNUFFLE_METRICS_PASSWORD="secret"
+    SNUFFLE_METRICS_URL="http://snuffle.test:9091",
+    SNUFFLE_METRICS_USER="reader",
+    SNUFFLE_METRICS_PASSWORD="secret",
+    SNUFFLE_APM_TIMEOUT_SECONDS=60,
+    SNUFFLE_METRICS_TIMEOUT_SECONDS=7,
 )
 class TestPrometheusQueryApi(APIBaseTest):
     def setUp(self):
@@ -110,6 +121,29 @@ class TestPrometheusQueryApi(APIBaseTest):
         assert kwargs["params"] == {"query": ["sum(rate(http_requests_total[5m]))"]}
         assert kwargs["headers"]["X-Team-ID"] == str(self.team.pk)
         assert kwargs["auth"] == HTTPBasicAuth("reader", "secret")
+        assert kwargs["timeout"] == 7
+
+    def test_forwarded_request_logs_team_path_status_and_timings(self):
+        upstream = _upstream()
+        upstream.headers["X-Snuffle-ClickHouse-Read-Bytes"] = "4096"
+        self.request_mock.return_value = upstream
+
+        with capture_logs() as logs:
+            response = self.client.get(f"{self.base}/query_range", {"query": "up"})
+
+        assert response.status_code == status.HTTP_200_OK
+        forwarded = [log for log in logs if log["event"] == "snuffle_proxy_forwarded"]
+        assert len(forwarded) == 1
+        timings = {key: forwarded[0].pop(key) for key in ("pre_forward_ms", "upstream_ms")}
+        assert forwarded[0] == {
+            "event": "snuffle_proxy_forwarded",
+            "log_level": "info",
+            "team_id": self.team.pk,
+            "path": "query_range",
+            "status": 200,
+            "read_bytes": 4096,
+        }
+        assert all(isinstance(ms, int) and ms >= 0 for ms in timings.values())
 
     @parameterized.expand(
         [

@@ -304,6 +304,11 @@ def test_retry_on_transient_api_error_does_not_retry_non_transient():
         requests.exceptions.ConnectionError("Connection aborted."),
         requests.exceptions.ReadTimeout("Read timed out. (read timeout=120.0)"),
         requests.exceptions.ChunkedEncodingError("Connection broken: ConnectionResetError(104, ...)"),
+        # google-auth wraps a read timeout fetching our own service-account token the same way,
+        # as a `TransportError` rather than a raw `requests` exception.
+        google_auth_exceptions.TransportError(
+            "HTTPSConnectionPool(host='oauth2.googleapis.com', port=443): Read timed out. (read timeout=30.0)"
+        ),
     ],
 )
 def test_retry_on_transient_api_error_bubbles_network_error_after_max_retries(error):
@@ -330,6 +335,130 @@ def test_retry_on_transient_api_error_does_not_retry_persistent_refresh_error():
             _retry_on_transient_api_error(fn)
 
         assert fn.call_count == 1
+
+
+def _chained(outer: BaseException, *causes: BaseException) -> BaseException:
+    """Chain `causes` under `outer` the way google-auth's `raise ... from` does."""
+    current = outer
+    for cause in causes:
+        current.__cause__ = cause
+        current = cause
+    return outer
+
+
+_TOKEN_READ_TIMEOUT = "HTTPSConnectionPool(host='oauth2.googleapis.com', port=443): Read timed out. (read timeout=120)"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(
+            google_auth_exceptions.RefreshError("<title>Error 502 (Server Error)!!1</title>"),
+            id="refresh_error_frontend_502_page",
+        ),
+        pytest.param(
+            _chained(
+                google_auth_exceptions.TransportError(_TOKEN_READ_TIMEOUT),
+                requests.exceptions.ReadTimeout(_TOKEN_READ_TIMEOUT),
+            ),
+            id="transport_error_from_read_timeout",
+        ),
+        pytest.param(
+            _chained(
+                google_auth_exceptions.TransportError("Connection aborted."),
+                requests.exceptions.ConnectionError("Connection aborted."),
+            ),
+            id="transport_error_from_connection_error",
+        ),
+        pytest.param(
+            _chained(
+                google_auth_exceptions.TransportError("Connect timed out."),
+                requests.exceptions.ConnectTimeout("Connect timed out."),
+            ),
+            id="transport_error_from_connect_timeout",
+        ),
+        pytest.param(
+            _chained(
+                google_auth_exceptions.TransportError("Connection broken."),
+                requests.exceptions.ChunkedEncodingError("Connection broken."),
+            ),
+            id="transport_error_from_chunked_encoding_error",
+        ),
+        pytest.param(
+            _chained(
+                google_auth_exceptions.RefreshError(_TOKEN_READ_TIMEOUT),
+                google_auth_exceptions.TransportError(_TOKEN_READ_TIMEOUT),
+                requests.exceptions.ReadTimeout(_TOKEN_READ_TIMEOUT),
+            ),
+            id="refresh_error_from_transport_error_from_read_timeout",
+        ),
+    ],
+)
+def test_retry_on_transient_api_error_retries_transient_token_refresh_error(error):
+    """A token refresh that fails on Google's frontend outage page or on a network blip (a timeout
+    or dropped connection while google-auth talks to the token endpoint) is transient. It must be
+    retried inline and re-raised only once the budget is spent, so Temporal retries the activity."""
+    with mock.patch("products.warehouse_sources.sources.google_sheets.google_sheets.time"):
+        fn = mock.MagicMock(side_effect=error)
+
+        with pytest.raises(type(error)):
+            _retry_on_transient_api_error(fn)
+
+        assert fn.call_count == 10
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(
+            google_auth_exceptions.RefreshError("invalid_grant: Invalid JWT Signature.", retryable=False),
+            id="refresh_error_invalid_grant",
+        ),
+        pytest.param(
+            _chained(
+                google_auth_exceptions.RefreshError("invalid_grant: Invalid JWT Signature."),
+                ValueError("bad key"),
+            ),
+            id="refresh_error_from_non_network_cause",
+        ),
+        pytest.param(
+            _chained(
+                google_auth_exceptions.RefreshError("invalid_grant: account not found"),
+                requests.exceptions.InvalidURL("bad token uri"),
+            ),
+            id="refresh_error_from_non_transient_requests_error",
+        ),
+    ],
+)
+def test_retry_on_transient_api_error_does_not_retry_non_transient_token_refresh_error(error):
+    """A `RefreshError` that is neither a Google frontend outage nor wrapping a network blip (e.g. a
+    rotated or invalid service-account key) can't recover, so it must fail on the first attempt."""
+    with mock.patch("products.warehouse_sources.sources.google_sheets.google_sheets.time"):
+        fn = mock.MagicMock(side_effect=error)
+
+        with pytest.raises(type(error)):
+            _retry_on_transient_api_error(fn)
+
+        assert fn.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(google_auth_exceptions.TransportError(_TOKEN_READ_TIMEOUT), id="token_refresh_read_timeout"),
+        pytest.param(requests.exceptions.ReadTimeout(_TOKEN_READ_TIMEOUT), id="bare_read_timeout"),
+        pytest.param(
+            google_auth_exceptions.RefreshError("<title>Error 503 (Server Error)!!1</title>"),
+            id="refresh_error_frontend_503_page",
+        ),
+    ],
+)
+def test_exhausted_transient_token_refresh_error_matches_a_retryable_key(error):
+    """Once the inline retries are spent, the re-raised error must match `get_retryable_errors()`
+    so discovery and syncs raise it as non-reportable instead of minting an error tracking issue."""
+    retryable_errors = GoogleSheetsSource().get_retryable_errors()
+
+    assert any(key in str(error) for key in retryable_errors)
 
 
 def test_google_sheets_source_retries_transient_error_on_data_reads():

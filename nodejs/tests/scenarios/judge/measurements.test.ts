@@ -2,7 +2,7 @@ import http from 'http'
 import { AddressInfo } from 'net'
 import { Registry, collectDefaultMetrics } from 'prom-client'
 
-import type { RoleTermination } from '../environment/supervisor'
+import type { RoleExit, RoleTermination } from '../environment/supervisor'
 import type { VacuumRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { TruthRecord } from '../provider-edge'
@@ -214,6 +214,73 @@ describe('measurements', () => {
     ])('keeps the largest resident set of each role across its replicas over %s', (_story, samples) => {
         expect(measure([{ name: 'role_rss_max_bytes', params: {} }], evidence({ samples }))).toEqual([
             { name: 'role_rss_max_bytes', key: ROLE, value: 900, unit: 'bytes' },
+        ])
+    })
+
+    it('counts the restarts of each sampled role, its liveness kills and valve kills alike', () => {
+        const exit = (role: RoleExit['role'], byLiveness?: true): RoleExit => ({
+            role,
+            replica: 0,
+            at: new Date(FROM).toISOString(),
+            code: null,
+            signal: 'SIGKILL',
+            byValve: !byLiveness,
+            ...(byLiveness && { byLiveness }),
+        })
+        const samples = [sample(0, -60, 1), { ...sample(0, -60, 1), role: 'cdp-processed-events' }]
+
+        expect(
+            measure(
+                [{ name: 'role_restarts', params: {} }],
+                evidence({
+                    samples,
+                    exits: [exit('cdp-processed-events', true), exit('cdp-processed-events', true), exit(ROLE)],
+                })
+            )
+        ).toEqual([
+            { name: 'role_restarts', key: ROLE, value: 1, unit: 'restarts' },
+            { name: 'role_restarts', key: 'cdp-processed-events', value: 2, unit: 'restarts' },
+        ])
+    })
+
+    it.each<[string, MeasureEvidence['reads'], object]>([
+        [
+            'counts only the bytes read during the drive',
+            [
+                { at: FROM - 5000, bytes: 100 },
+                { at: FROM, bytes: 400 },
+                { at: FROM + 30_000, bytes: 900 },
+                { at: FROM + 60_000, bytes: 1400 },
+                { at: FROM + 65_000, bytes: 9000 },
+            ],
+            { value: 1000 },
+        ],
+        [
+            'counts the reads between the samples on either side of the drive',
+            [
+                { at: FROM - 3000, bytes: 100 },
+                { at: FROM + 2000, bytes: 5100 },
+                { at: FROM + 30_000, bytes: 5600 },
+                { at: FROM + 62_000, bytes: 6100 },
+            ],
+            { value: 6000 },
+        ],
+        [
+            'reports no value when no sample came after the drive',
+            [
+                { at: FROM - 3000, bytes: 100 },
+                { at: FROM + 30_000, bytes: 5600 },
+            ],
+            { value: null, censored: true, unmeasured: expect.stringContaining('read proxy') },
+        ],
+        [
+            'reports no value when the events consumer read past the edge',
+            undefined,
+            { value: null, censored: true, unmeasured: expect.stringContaining('read proxy') },
+        ],
+    ])('pg_read_bytes %s', (_story, reads, measured) => {
+        expect(measure([{ name: 'pg_read_bytes', params: {} }], evidence({ reads }))).toEqual([
+            { name: 'pg_read_bytes', unit: 'bytes', ...measured },
         ])
     })
 

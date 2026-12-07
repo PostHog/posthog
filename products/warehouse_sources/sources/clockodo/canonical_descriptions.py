@@ -232,4 +232,39 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "year": "Year, for type DISTINCT_ONCE only.",
         },
     },
+    "work_time_change_requests": {
+        "description": "Requests by co-workers to correct the attendance (work times) of a day, and their approval state. Holds pending and declined requests.",
+        "docs_url": "https://docs.clockodo.com/#tag/WorkTime",
+        "columns": {
+            "id": "Unique identifier of the change request.",
+            "date": "Day the requested change applies to (YYYY-MM-DD).",
+            "users_id": "Identifier of the co-worker whose attendance the request changes.",
+            "status": "State of the request: 1 (requested) or 2 (declined).",
+            "created_at": "Time the request was made.",
+            "declined_at": "Time the request was declined, or null.",
+            "declined_by": "Identifier of the user who declined the request, or null.",
+            "changes": "Intervals the request adds (type 1) or removes (type 2), each with time_since and time_until.",
+        },
+    },
+    "user_customer_project_access": {
+        "description": "Customers and projects that each co-worker can access. One row per co-worker per access type.",
+        "docs_url": "https://docs.clockodo.com/#tag/User",
+        "columns": {
+            "users_id": "Identifier of the co-worker.",
+            "access_type": "What the access permits: add (book time), report (see reports) or edit (change entries).",
+            "general_access": "Whether the co-worker has access to all customers and projects for this access type.",
+            "customers_ids": "Customers to which the co-worker has access, with all of their projects.",
+            "projects_ids": "Projects to which the co-worker has access, when only some projects of a customer are selected.",
+        },
+    },
+    "user_service_access": {
+        "description": "Services that each co-worker can book time to. One row per co-worker per access type.",
+        "docs_url": "https://docs.clockodo.com/#tag/User",
+        "columns": {
+            "users_id": "Identifier of the co-worker.",
+            "access_type": "What the access permits: add (book time to the service).",
+            "general_access": "Whether the co-worker has access to all services.",
+            "services_ids": "Services to which the co-worker has access, when only some services are selected.",
+        },
+    },
 }

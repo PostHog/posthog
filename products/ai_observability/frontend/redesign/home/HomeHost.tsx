@@ -1,11 +1,11 @@
 import { useActions, useValues } from 'kea'
 
-import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { instrumentationChecklistLogic } from '../../instrumentationChecklist/instrumentationChecklistLogic'
 import { ListErrorState } from '../lists/components/ListErrorState'
+import { ShellDateRangeHost } from '../shell/ShellDateRangeHost'
 import { shellDocsUrl } from '../shell/shellNavigation'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { ExpensivePeopleSection } from './components/ExpensivePeopleSection'
@@ -50,7 +50,7 @@ export function HomeHost(): JSX.Element {
         useValues(instrumentationChecklistLogic)
     const { dismissCheck, restoreCheck, loadInstrumentationChecklist } = useActions(instrumentationChecklistLogic)
     const { dateFrom, dateTo, filterTestAccounts } = useValues(shellScopeLogic)
-    const { setDateRange, setFilterTestAccounts } = useActions(shellScopeLogic)
+    const { setFilterTestAccounts } = useActions(shellScopeLogic)
 
     const failed = metrics === null && !metricsLoading
     const tiles = !failed ? (
@@ -91,7 +91,7 @@ export function HomeHost(): JSX.Element {
         <HomeLayout
             filters={
                 <div className="flex flex-wrap items-center gap-2">
-                    <DateFilter dateFrom={dateFrom} dateTo={dateTo} onChange={setDateRange} size="small" />
+                    <ShellDateRangeHost />
                     <TestAccountFilterSwitch
                         checked={filterTestAccounts}
                         onChange={setFilterTestAccounts}

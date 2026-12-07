@@ -19,7 +19,7 @@ from unittest.mock import ANY, MagicMock, patch
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.test.client import Client as HttpClient
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -7590,6 +7590,57 @@ class TestSlackPostHogCodeKindDeprecated:
         assert "kind" in serializer.errors
 
 
+class TestIntegrationSerializerConfigValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("list", []),
+            ("string", "not-an-object"),
+            ("number", 123),
+        ]
+    )
+    def test_rejects_non_object_config(self, _name: str, invalid_config: Any) -> None:
+        serializer = IntegrationSerializer(data={"kind": "slack", "config": invalid_config})
+
+        assert not serializer.is_valid()
+        assert "config" in serializer.errors
+
+
+class TestOauthIntegrationCreateConfigValidation(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("slack_missing_config", {"kind": "slack"}, "Config must be provided."),
+            ("slack_empty_config", {"kind": "slack", "config": {}}, "Config must be provided."),
+            (
+                "slack_missing_code",
+                {"kind": "slack", "config": {"state": "state"}},
+                "OAuth authorization code must be provided.",
+            ),
+            ("stripe_missing_config", {"kind": "stripe"}, "Config must be provided."),
+            ("stripe_empty_config", {"kind": "stripe", "config": {}}, "Config must be provided."),
+            (
+                "stripe_missing_code",
+                {"kind": "stripe", "config": {"stripe_user_id": "acct_123"}},
+                "OAuth authorization code must be provided.",
+            ),
+            ("salesforce_missing_config", {"kind": "salesforce"}, "Config must be provided."),
+            ("slack_non_object_config", {"kind": "slack", "config": ["bad"]}, "Config must be a JSON object."),
+        ]
+    )
+    def test_create_oauth_integration_rejects_invalid_config(
+        self, _name: str, payload: dict[str, Any], expected_detail: str
+    ) -> None:
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/integrations/",
+            payload,
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "config"
+        assert expected_detail in response.json()["detail"]
+        assert not Integration.objects.filter(team=self.team, kind=payload["kind"]).exists()
+
+
 class TestLinearWebhookReconnectField:
     @pytest.fixture(autouse=True)
     def setup_integration(self, db):
@@ -7817,24 +7868,34 @@ class TestGitHubIntegrationUninstall:
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert not Integration.objects.filter(id=integration.id).exists()
 
+    @pytest.mark.parametrize(
+        "task_title,expected_runs",
+        [
+            ("Fix the login redirect", 'the in-progress background agent task "Fix the login redirect"'),
+            (
+                "[sandbox_prompt:signals_scout:signals-scout-first-report] Find a first report",
+                "an in-progress signals scout run",
+            ),
+            ("[sandbox_prompt:repo_selection] Select the repository", "an in-progress background agent task"),
+            (None, "an in-progress background agent task"),
+        ],
+    )
     @patch("posthog.api.integration.GitHubIntegration.uninstall_app_installation_status")
     @patch("posthog.api.integration.get_in_progress_runs_for_github_integration")
     def test_destroy_github_blocked_while_background_agent_runs_in_progress(
-        self, mock_count, _mock_uninstall, client: HttpClient
+        self, mock_count, _mock_uninstall, client: HttpClient, task_title: str | None, expected_runs: str
     ):
         integration = self._create_github_integration("12345")
         _mock_uninstall.return_value = "uninstalled"
         task_id = uuid4()
-        mock_count.return_value = InProgressGithubRunsDTO(
-            count=3, oldest_task_id=task_id, oldest_task_title="Fix the login redirect"
-        )
+        mock_count.return_value = InProgressGithubRunsDTO(count=3, oldest_task_id=task_id, oldest_task_title=task_title)
 
         client.force_login(self.user)
         response = client.delete(f"/api/environments/{self.team.pk}/integrations/{integration.id}/")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["detail"] == (
-            'This GitHub integration is being used by the in-progress background agent task "Fix the login redirect" '
+            f"This GitHub integration is being used by {expected_runs} "
             f"({settings.SITE_URL}/project/{self.team.pk}/ai?task={task_id}) and 2 other runs. "
             "Wait for them to finish or cancel them before disconnecting it."
         )
@@ -9079,6 +9140,44 @@ class TestOauthTokenRefreshFailedResponse(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["code"] == "integration_token_refresh_failed"
+
+
+@patch("posthog.models.integration.linkedin_ads.requests.request")
+class TestLinkedInAdsAccounts(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("without_elements", 200, {"paging": {"start": 0}}, 200, {"adAccounts": []}),
+            (
+                "rate_limited",
+                429,
+                {"status": 429, "message": "Resource level throttle limit reached"},
+                400,
+                {"detail": "LinkedIn didn't return your ad accounts. Try again in a few minutes."},
+            ),
+        ]
+    )
+    def test_lists_ad_accounts_from_an_unexpected_linkedin_response(
+        self,
+        mock_request: MagicMock,
+        _name: str,
+        linkedin_status: int,
+        linkedin_body: dict,
+        expected_status: int,
+        expected_body: dict,
+    ) -> None:
+        mock_request.return_value = MagicMock(status_code=linkedin_status, json=MagicMock(return_value=linkedin_body))
+        integration = Integration.objects.create(
+            team=self.team,
+            kind="linkedin-ads",
+            integration_id="linkedin-ads-1",
+            config={"expires_in": 3600, "refreshed_at": int(time.time())},
+            sensitive_config={"access_token": "access", "refresh_token": "refresh"},
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.pk}/integrations/{integration.id}/linkedin_ads_accounts/")
+
+        assert response.status_code == expected_status
+        assert response.json().items() >= expected_body.items()
 
 
 @override_settings(GOOGLE_ADS_DEVELOPER_TOKEN="dev_token")

@@ -458,8 +458,31 @@ def _records_from_grid(
 _GOOGLE_FRONTEND_ERROR_RE = re.compile(r"Error 5\d\d \(")
 
 
+# A `requests` failure that reached us without an HTTP response: a dropped connection, a read or
+# TLS-handshake timeout, or a reset mid-body. `ChunkedEncodingError` is a sibling of
+# `ConnectionError` in the `requests` hierarchy, not a subclass, so it is listed on its own.
+_TRANSIENT_NETWORK_ERRORS = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+)
+
+
+def _has_transient_network_cause(e: BaseException) -> bool:
+    # google-auth wraps the `requests` failure in a `TransportError` with `raise ... from`, and some
+    # refresh paths wrap that again in a `RefreshError`, so walk the whole cause chain.
+    seen: set[int] = set()
+    cause = e.__cause__
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, _TRANSIENT_NETWORK_ERRORS):
+            return True
+        seen.add(id(cause))
+        cause = cause.__cause__
+    return False
+
+
 def _is_transient_refresh_error(e: BaseException) -> bool:
-    return bool(_GOOGLE_FRONTEND_ERROR_RE.search(str(e)))
+    return bool(_GOOGLE_FRONTEND_ERROR_RE.search(str(e))) or _has_transient_network_cause(e)
 
 
 def _is_retryable_api_error(e: gspread.exceptions.APIError) -> bool:
@@ -504,9 +527,7 @@ def _retry_on_transient_api_error(execute: Callable[[], T], budget: _RetryBudget
             gspread.exceptions.APIError,
             google_auth_exceptions.RefreshError,
             google_auth_exceptions.TransportError,
-            requests.exceptions.ConnectionError,
-            requests.exceptions.Timeout,
-            requests.exceptions.ChunkedEncodingError,
+            *_TRANSIENT_NETWORK_ERRORS,
         ) as e:
             # A dropped connection or read timeout is raised by `requests` before gspread can wrap
             # it in an APIError, so the status-code check never sees it, and the tracked adapter's
@@ -514,20 +535,22 @@ def _retry_on_transient_api_error(execute: Callable[[], T], budget: _RetryBudget
             # network blip, so retry inline like a 5xx; APIErrors still gate on their status. Once
             # the budget is spent, let it bubble so Temporal retries the activity.
             #
-            # `ChunkedEncodingError` is listed separately because a connection reset mid-download
-            # surfaces as one: `requests` catches the underlying urllib3 `ProtocolError` while
-            # streaming the response body and re-raises it as `ChunkedEncodingError`, which is a
-            # sibling of `ConnectionError` in the `requests` hierarchy (not a subclass), so the
-            # `ConnectionError` entry above would not catch it.
-            #
             # `RefreshError`/`TransportError` come from `AuthorizedSession` refreshing our own
-            # service-account token as a side effect of this call (see `_is_transient_refresh_error`)
-            # — gate those on the frontend-error signature rather than treating every auth failure
-            # as transient, since a persistent problem (e.g. a rotated/invalid key) should still fail
-            # fast instead of spending the whole retry budget first.
+            # service-account token as a side effect of this call. `TransportError` only ever
+            # wraps a failure in the HTTP layer itself (a dropped connection, a read timeout, a
+            # TLS error) — google-auth reports an actual credential rejection (e.g. invalid_grant)
+            # as a `RefreshError` instead, never as a `TransportError` — so it can't represent a
+            # persistent problem with our key and is always a transient blip, like the raw
+            # `requests` network errors above. `RefreshError` can mean either, so gate it on the
+            # frontend-error signature or a network failure in its cause chain (see
+            # `_is_transient_refresh_error`) rather than treating every auth failure as transient,
+            # since a persistent problem (e.g. a rotated/invalid key) should still fail fast instead
+            # of spending the whole retry budget first.
             if isinstance(e, gspread.exceptions.APIError):
                 is_retryable = _is_retryable_api_error(e)
-            elif isinstance(e, google_auth_exceptions.RefreshError | google_auth_exceptions.TransportError):
+            elif isinstance(e, google_auth_exceptions.TransportError):
+                is_retryable = True
+            elif isinstance(e, google_auth_exceptions.RefreshError):
                 is_retryable = _is_transient_refresh_error(e)
             else:
                 is_retryable = True

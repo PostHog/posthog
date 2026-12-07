@@ -48,7 +48,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     DESTINATION_CONFIGURATION_ERROR_MARKER,
     DestinationDeliveryError,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor import (
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
     INCOMPLETE_RUN_ERROR,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
@@ -230,11 +230,12 @@ NON_RETRYABLE_ERROR_PATTERNS: tuple[str, ...] = (
     INCOMPLETE_RUN_ERROR,
 )
 
-# The specific upstream shapes of a destination connect exhausting its own internal retries
-# (PostgreSQLClient.connect, shared by the Postgres and Redshift writers) that are the
-# destination's own network or server being briefly unreachable — the same shapes
-# sources/postgres/postgres.py already treats as transient on the source side. Kept out of
-# NON_RETRYABLE_ERROR_PATTERNS so the next scheduled run still retries them.
+# The specific upstream shape of a destination connect failing with a dropped connection when an
+# earlier attempt or unrewritten PostgreSQLConnectionError surfaces without going through
+# DestinationConfigurationError. Kept out of NON_RETRYABLE_ERROR_PATTERNS for mid-handshake
+# drops that did not exhaust the connect wrapper's rewrite, while
+# writers/postgres.py promotes exhausted connect timeouts and closed handshakes to
+# DestinationConfigurationError.
 #
 # Deliberately not the client's generic "Failed to connect after {attempts} attempts..."
 # wrapper: that text also covers an OperationalError our own connect setup could raise (an
@@ -249,11 +250,6 @@ NON_RETRYABLE_ERROR_PATTERNS: tuple[str, ...] = (
 DESTINATION_CONNECT_EXHAUSTED_PATTERNS: tuple[str, ...] = (
     # libpq's wording for the destination dropping the connection mid-handshake or mid-query.
     "server closed the connection unexpectedly",
-    # writers/postgres.py's _client() rewrites a connect timeout and a connection closed during
-    # connect into these details (CONNECT_TIMEOUT_DETAIL, CONNECTION_CLOSED_DETAIL) before they
-    # reach DestinationDeliveryError, so the client's own text never survives to this point.
-    "The database did not answer on the host and port given",
-    "The database closed the connection before PostHog could connect",
 )
 
 # Errors that are expected upstream/customer conditions rather than pipeline bugs. The run still
@@ -1163,7 +1159,7 @@ class DeltaBatchConsumerAdapter:
           the table, so draining into the one this run gave up on is wasted either way.
 
         ``incremental`` is left because its next run continues from a staged cursor that
-        only promotes on a Completed job (``load/processor.py``). The job stays Failed here,
+        only promotes on a Completed job (``load/run_completion.py``). The job stays Failed here,
         so the cursor does not advance, the next run re-extracts the same window, and its
         primary key makes that merge idempotent. Loading is therefore strictly progress.
 

@@ -41,6 +41,8 @@ export const INGESTION_WARNING_TYPES = {
     group_upsert_message_size_too_large: { category: 'size', severity: 'error' },
     group_key_too_long: { category: 'size', severity: 'error' },
     group_type_too_long: { category: 'size', severity: 'error' },
+    // An AI event arrived with its heavy content removed because it was over the size cap.
+    ai_content_removed: { category: 'size', severity: 'warning' },
 
     // Person merges — rejected $identify / $create_alias / $merge_dangerously operations
     cannot_merge_already_identified: { category: 'merge', severity: 'warning' },
@@ -112,6 +114,9 @@ export const INGESTION_WARNING_TYPES = {
 
     // Error tracking — exception event processing
     error_tracking_exception_processing_errors: { category: 'event', severity: 'warning' },
+
+    // Metrics — 'info' because the metric is ingested unchanged.
+    metric_label_high_cardinality: { category: 'event', severity: 'info' },
 
     // Quota and rate limiting — platform-imposed limits, not team-configured ones.
     // Severity is 'warning' rather than 'error' because nothing is dropped: the

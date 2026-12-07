@@ -1,4 +1,4 @@
-"""The commands the Dependency proof, Dependency scan and Revert proof workflows run.
+"""The commands the Dependency proof, Dependency scan, Revert proof and Timing manifest proof workflows run.
 
 This is the only module that reads the environment. Each command turns it into one typed value
 and passes that down.
@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from change_prover import prove, prove_revert, scan
+from change_prover import prove, prove_revert, prove_timing, scan
 from change_prover.core import conclusion, identity
 from change_prover.core.policy import Refused
 
@@ -60,6 +60,15 @@ def revert_prove_request(env: Mapping[str, str]) -> prove_revert.RevertProveRequ
     identity.check_reverted_handover(reverted)
     return prove_revert.RevertProveRequest(
         head_sha=env["HEAD_SHA"], workflow_sha=env["WORKFLOW_SHA"], merge_base=merge_base, reverted=reverted
+    )
+
+
+def timing_prove_request(env: Mapping[str, str]) -> prove_timing.TimingProveRequest:
+    """The timing prove job's request, refused unless the identification job handed over well-formed values."""
+    merge_base = env["MERGE_BASE"]
+    identity.check_handover(env["PULL_REQUEST"], merge_base)
+    return prove_timing.TimingProveRequest(
+        head_sha=env["HEAD_SHA"], workflow_sha=env["WORKFLOW_SHA"], merge_base=merge_base
     )
 
 
@@ -185,6 +194,22 @@ def prove_reverted(env: Mapping[str, str]) -> StepAnswer:
     return f"Attested {', '.join(proof.files)}", {"files": json.dumps(proof.files), "blobs": json.dumps(proof.blobs)}
 
 
+def identify_timing(env: Mapping[str, str]) -> StepAnswer:
+    request = identify_request(env)
+    found = prove_timing.identify(request, prove.GitHub(request.repository, env["GITHUB_TOKEN"]))
+    if found is None:
+        return "No single open pull request has this head", NOT_IDENTIFIED
+    if isinstance(found, prove.Ineligible):
+        return f"Pull request {found.pr} gets no proof", {**NOT_IDENTIFIED, "pr": str(found.pr)}
+    outputs = {"pr": str(found.pr), "merge_base": found.merge_base, "eligible": "true"}
+    return f"Pull request {found.pr} is eligible for a proof", outputs
+
+
+def prove_timing_manifest(env: Mapping[str, str]) -> StepAnswer:
+    proof = prove_timing.prove(timing_prove_request(env), prove.Git(Path.cwd()))
+    return f"Attested {', '.join(proof.files)}", {"files": json.dumps(proof.files), "blobs": json.dumps(proof.blobs)}
+
+
 def main(argv: list[str], env: Mapping[str, str]) -> int:
     command = argv[0]
     if command == "scan-report":
@@ -203,4 +228,10 @@ def main(argv: list[str], env: Mapping[str, str]) -> int:
         return run_step("Revert proof", NOT_PROVED, lambda: prove_reverted(env), env)
     if command == "revert-conclude":
         return run_conclude(publish_inputs(env, scanned=False), conclusion.REVERT)
+    if command == "timing-identify":
+        return run_step("Timing manifest proof", NOT_IDENTIFIED, lambda: identify_timing(env), env)
+    if command == "timing-prove":
+        return run_step("Timing manifest proof", NOT_PROVED, lambda: prove_timing_manifest(env), env)
+    if command == "timing-conclude":
+        return run_conclude(publish_inputs(env, scanned=False), conclusion.TIMING_MANIFEST)
     raise SystemExit(f"unknown command: {command}")

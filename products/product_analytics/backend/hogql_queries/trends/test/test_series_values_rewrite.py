@@ -9,7 +9,7 @@ import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
@@ -312,6 +312,16 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
             ),
             (
                 Blocker.UNSUPPORTED_FILTER,
+                {"properties": [HogQLPropertyFilter(key="isNotNull(properties[properties.field])")]},
+                "UTC",
+            ),
+            (
+                Blocker.UNSUPPORTED_FILTER,
+                {"properties": [HogQLPropertyFilter(key="isNotNull(properties.1)")]},
+                "UTC",
+            ),
+            (
+                Blocker.UNSUPPORTED_FILTER,
                 {"series": [EventsNode(event="$feature_flag_called", math="total")]},
                 "UTC",
             ),
@@ -488,3 +498,9 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
 
         assert json.dumps(served_before_settling, default=str) == json.dumps(live_before_settling, default=str)
         assert json.dumps(served, default=str) == json.dumps(live, default=str)
+
+
+class TestSeriesValuesRewriteRequest(SimpleTestCase):
+    def test_a_building_rewrite_rejects_the_settled_guard(self) -> None:
+        with pytest.raises(ValueError):
+            SeriesValuesRewrite(mode="serve", settled_seconds=3600)

@@ -2299,6 +2299,7 @@ dependencies = [
  "redis",
  "reqwest 0.12.28",
  "rstest",
+ "rustls 0.23.46",
  "serde",
  "serde_json",
  "serde_urlencoded",
@@ -3152,6 +3153,8 @@ dependencies = [
  "arc-swap",
  "async-trait",
  "futures-timer",
+ "metrics",
+ "metrics-util",
  "redis",
  "serde-pickle",
  "testcontainers",
@@ -4075,6 +4078,7 @@ dependencies = [
  "object_store",
  "parquet",
  "percent-encoding",
+ "proptest",
  "serde_json",
  "sqlparser",
  "tempfile",
@@ -4088,7 +4092,7 @@ dependencies = [
 
 [[package]]
 name = "deltalite-python"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -4827,6 +4831,7 @@ dependencies = [
  "reqwest 0.12.28",
  "rstest",
  "rust_decimal",
+ "rustls 0.23.46",
  "semver",
  "serde",
  "serde-pickle",
@@ -6619,7 +6624,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ingestion-framework"
+name = "ingestion-framework-node-port"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -7718,7 +7723,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "hogvm",
- "ingestion-framework",
+ "ingestion-framework-node-port",
  "itoa",
  "lifecycle",
  "metrics",
@@ -9243,7 +9248,6 @@ dependencies = [
  "personhog-proto",
  "pin-project",
  "rstest",
- "serde",
  "serde_json",
  "sqlx",
  "thiserror 2.0.21",
@@ -9361,26 +9365,6 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "zstd 0.13.4",
-]
-
-[[package]]
-name = "personhog-parity-monitor"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum 0.7.9",
- "common-alloc",
- "common-metrics",
- "envconfig",
- "health",
- "metrics",
- "personhog-common",
- "rdkafka",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]
@@ -9968,9 +9952,9 @@ dependencies = [
 
 [[package]]
 name = "posthog"
-version = "1.15.1"
+version = "1.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52524806eee343964475b93c839716e83d125c98fb31be6eee361918d0b9283"
+checksum = "47cc530042e1231b17be344468d3026873e5ad24489600c9a2130012166cdf33"
 dependencies = [
  "backtrace",
  "brotli 9.1.1",
@@ -10017,7 +10001,7 @@ dependencies = [
 
 [[package]]
 name = "posthog-symbol-data"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",

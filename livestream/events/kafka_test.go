@@ -230,14 +230,19 @@ func TestParse_NumericDistinctId(t *testing.T) {
 }
 
 func TestParse_WrapperTimestampFallback(t *testing.T) {
-	mockGeoLocator := new(mocks.GeoLocator)
+	for name, data := range map[string]string{
+		"inner timestamp absent": `{\"event\":\"$pageview\",\"properties\":{}}`,
+		"inner timestamp null":   `{\"event\":\"$pageview\",\"properties\":{},\"timestamp\":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			input := `{"distinct_id":"user-123","uuid":"test-uuid","ip":"","data":"` + data + `","token":"test-token","timestamp":"2026-01-09T21:00:00.000Z"}`
 
-	input := `{"distinct_id":"user-123","uuid":"test-uuid","ip":"","data":"{\"event\":\"$pageview\",\"properties\":{}}","token":"test-token","timestamp":"2026-01-09T21:00:00.000Z"}`
+			got := parse(new(mocks.GeoLocator), nil, []byte(input))
 
-	got := parse(mockGeoLocator, nil, []byte(input))
-
-	assert.Equal(t, "2026-01-09T21:00:00.000Z", got.Timestamp)
-	assert.Equal(t, "$pageview", got.Event)
+			assert.Equal(t, "2026-01-09T21:00:00.000Z", got.Timestamp)
+			assert.Equal(t, "$pageview", got.Event)
+		})
+	}
 }
 
 func TestParse_InnerTimestampOverridesWrapper(t *testing.T) {

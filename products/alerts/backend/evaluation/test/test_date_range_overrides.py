@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
@@ -9,12 +11,14 @@ from posthog.schema import (
     AlertConditionType,
     ChartDisplayType,
     DateRange,
+    InsightThreshold,
     IntervalType,
     TrendsFilter,
     TrendsQuery,
 )
 
 from posthog.api.services.query import ExecutionMode
+from posthog.caching.insight_result import InsightResult
 from posthog.tasks.alerts.detector import _date_range_override_for_detector
 from posthog.tasks.alerts.trends import (
     _date_range_override_for_intervals,
@@ -22,12 +26,14 @@ from posthog.tasks.alerts.trends import (
     query_excludes_incomplete_periods,
 )
 
+from products.alerts.backend.evaluation.comparator import evaluate_threshold
 from products.alerts.backend.evaluation.contract import (
     INSIGHT_TYPE_CHANGED_MESSAGE,
     ONGOING_PERIOD_EXCLUDED_MESSAGE,
     AlertDataUnavailableError,
     AlertExtractionError,
 )
+from products.alerts.backend.evaluation.delay import DelayedEvaluationUnavailable
 from products.alerts.backend.evaluation.detector import detector_filters_override
 from products.alerts.backend.evaluation.funnels import _trailing_date_range_override
 from products.alerts.backend.evaluation.metrics import MetricsExtractor
@@ -117,15 +123,35 @@ def _trends_alert(
     check_ongoing: bool = False,
     threshold_configuration: dict | None = None,
     config_type: str = "TrendsAlertConfig",
+    evaluation_delay_intervals: int = 0,
 ) -> MagicMock:
     alert = MagicMock()
     alert.config = {"type": config_type, "series_index": 0, "check_ongoing_interval": check_ongoing}
     alert.condition = {"type": condition_type}
-    alert.evaluation_delay_intervals = 0
+    alert.evaluation_delay_intervals = evaluation_delay_intervals
+    alert.team.timezone = "UTC"
+    alert.team.base_currency = "USD"
     threshold = MagicMock()
     threshold.configuration = threshold_configuration or {"type": "absolute", "bounds": {"upper": 100}}
     alert.threshold = threshold
     return alert
+
+
+def _relative_alert(condition_type: AlertConditionType) -> MagicMock:
+    return _trends_alert(condition_type, threshold_configuration={"type": "absolute", "bounds": {"upper": 15}})
+
+
+def _alert_with_config(config: object) -> MagicMock:
+    alert = _trends_alert(AlertConditionType.ABSOLUTE_VALUE)
+    alert.config = config
+    return alert
+
+
+def _decision(decide: Callable[[], bool]) -> bool | str:
+    try:
+        return decide()
+    except (AlertExtractionError, DelayedEvaluationUnavailable) as err:
+        return str(err)
 
 
 def _ongoing_trends_query() -> dict:
@@ -191,18 +217,21 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 _trends_alert(AlertConditionType.ABSOLUTE_VALUE, check_ongoing=True),
                 _clipped_trends_query(),
                 ONGOING_PERIOD_EXCLUDED_MESSAGE,
+                False,
             ),
             (
                 "relative increase on a non time series insight",
                 _trends_alert(AlertConditionType.RELATIVE_INCREASE),
                 {**_clipped_trends_query(), "trendsFilter": {"display": "BoldNumber"}},
                 RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE,
+                False,
             ),
             (
                 "relative decrease on a non time series insight",
                 _trends_alert(AlertConditionType.RELATIVE_DECREASE),
                 {**_clipped_trends_query(), "trendsFilter": {"display": "ActionsPie"}},
                 RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE,
+                False,
             ),
             (
                 "absolute value with check ongoing period and no upper bound",
@@ -213,6 +242,7 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 ),
                 _ongoing_trends_query(),
                 ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE,
+                True,
             ),
             (
                 "relative increase with check ongoing period and no upper bound",
@@ -223,6 +253,7 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 ),
                 _ongoing_trends_query(),
                 ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE,
+                True,
             ),
             (
                 "absolute value with a percentage threshold",
@@ -232,16 +263,27 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 ),
                 _ongoing_trends_query(),
                 PERCENTAGE_THRESHOLD_ON_ABSOLUTE_VALUE_MESSAGE,
+                False,
             ),
             (
                 "funnel settings on an insight changed to trends",
                 _trends_alert(AlertConditionType.ABSOLUTE_VALUE, config_type="FunnelsAlertConfig"),
                 _ongoing_trends_query(),
                 INSIGHT_TYPE_CHANGED_MESSAGE,
+                False,
+            ),
+            (
+                "settings that are not an object",
+                _alert_with_config(["TrendsAlertConfig"]),
+                _ongoing_trends_query(),
+                INSIGHT_TYPE_CHANGED_MESSAGE,
+                False,
             ),
         ]
     )
-    def test_a_config_the_insight_no_longer_fits_is_a_broken_config(self, _name, alert, query, expected_message):
+    def test_a_config_the_insight_no_longer_fits_is_a_broken_config(
+        self, _name, alert, query, expected_message, queried
+    ):
         with patch(TRENDS_CALC_PATH) as calc:
             calc.return_value = MagicMock(result=[{"data": [1.0, 2.0], "days": ["d1", "d2"], "label": "series"}])
             with self.assertRaises(AlertExtractionError) as raised:
@@ -250,6 +292,98 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
                 )
         self.assertNotIsInstance(raised.exception, AlertDataUnavailableError)
         self.assertEqual(str(raised.exception), expected_message)
+        self.assertIs(calc.called, queried)
+
+    @parameterized.expand(
+        [
+            ("absolute value past its bound", _trends_alert(AlertConditionType.ABSOLUTE_VALUE), [1, 2, 300], True),
+            ("absolute value inside its bounds", _trends_alert(AlertConditionType.ABSOLUTE_VALUE), [1, 300, 3], False),
+            ("relative increase past its bound", _relative_alert(AlertConditionType.RELATIVE_INCREASE), [18, 40], True),
+            (
+                "relative increase inside its bound",
+                _relative_alert(AlertConditionType.RELATIVE_INCREASE),
+                [18, 30],
+                False,
+            ),
+            ("relative decrease past its bound", _relative_alert(AlertConditionType.RELATIVE_DECREASE), [40, 18], True),
+            (
+                "ongoing period checked",
+                _trends_alert(AlertConditionType.ABSOLUTE_VALUE, check_ongoing=True),
+                [1, 2, 300],
+                True,
+                _ongoing_trends_query(),
+            ),
+            (
+                "ongoing period left out",
+                _trends_alert(AlertConditionType.ABSOLUTE_VALUE),
+                [1, 2, 300],
+                False,
+                _ongoing_trends_query(),
+            ),
+            (
+                "evaluation delay",
+                _trends_alert(AlertConditionType.ABSOLUTE_VALUE, evaluation_delay_intervals=1),
+                [1, 300, 3],
+                True,
+            ),
+            (
+                "no rows count as zero",
+                _trends_alert(
+                    AlertConditionType.ABSOLUTE_VALUE,
+                    threshold_configuration={"type": "absolute", "bounds": {"lower": 1}},
+                ),
+                [],
+                True,
+            ),
+            (
+                "no rows with an ongoing period and no upper bound",
+                _trends_alert(
+                    AlertConditionType.ABSOLUTE_VALUE,
+                    check_ongoing=True,
+                    threshold_configuration={"type": "absolute", "bounds": {"lower": 1}},
+                ),
+                [],
+                True,
+                _ongoing_trends_query(),
+            ),
+            (
+                "ongoing period without an upper bound",
+                _trends_alert(
+                    AlertConditionType.ABSOLUTE_VALUE,
+                    check_ongoing=True,
+                    threshold_configuration={"type": "absolute", "bounds": {"lower": 1}},
+                ),
+                [1, 2, 300],
+                ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE,
+                _ongoing_trends_query(),
+            ),
+            (
+                "delay longer than the result",
+                _trends_alert(AlertConditionType.ABSOLUTE_VALUE, evaluation_delay_intervals=5),
+                [1, 2, 300],
+                "Not enough completed intervals after the evaluation delay. At least 1 eligible intervals are "
+                "required. Wait for more data or reduce the evaluation delay.",
+            ),
+        ]
+    )
+    def test_a_check_decides_on_the_result_it_fetched(
+        self, _name: str, alert: MagicMock, values: list[float], expected: bool | str, query: dict | None = None
+    ) -> None:
+        query = query or _clipped_trends_query()
+        days = [f"2026-01-{13 + position}" for position in range(len(values))]
+        rows = [{"data": values, "days": days, "label": "series"}] if values else []
+        result = InsightResult(result=rows, last_refresh=None, cache_key=None, is_cached=False, timezone=None)
+
+        def fetched() -> bool:
+            with patch(TRENDS_CALC_PATH, return_value=result):
+                extracted = TrendsExtractor().extract(
+                    alert, MagicMock(), query, ExecutionMode.CALCULATE_BLOCKING_ALWAYS
+                )
+            condition = AlertCondition.model_validate(alert.condition)
+            threshold = InsightThreshold.model_validate(alert.threshold.configuration)
+            return bool(evaluate_threshold(extracted, condition, threshold).breaches)
+
+        assert _decision(fetched) == expected
 
     def test_metrics_settings_mismatch_is_a_broken_config(self):
         with self.assertRaisesRegex(AlertExtractionError, INSIGHT_TYPE_CHANGED_MESSAGE):

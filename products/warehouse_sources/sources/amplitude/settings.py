@@ -48,6 +48,9 @@ LOOKUP_TABLES_ENDPOINT = "lookup_tables"
 EXPERIMENTS_ENDPOINT = "experiments"
 FLAGS_ENDPOINT = "flags"
 DEPLOYMENTS_ENDPOINT = "deployments"
+HOLDOUTS_ENDPOINT = "holdouts"
+USER_COUNTS_ENDPOINT = "user_counts"
+AVERAGE_SESSION_LENGTH_ENDPOINT = "average_session_length"
 
 TAXONOMY_EVENT_PATH = "/api/2/taxonomy/event"
 
@@ -84,6 +87,9 @@ REVENUE_LTV_METRICS: dict[int, str] = {
     2: "total_revenue",
     3: "paying_users",
 }
+
+# The `m` values of the active and new user counts endpoint.
+USER_COUNT_METRICS = ("active", "new")
 
 
 class AmplitudeApi(StrEnum):
@@ -220,6 +226,18 @@ AMPLITUDE_ENDPOINTS: dict[str, AmplitudeEndpointConfig] = {
         primary_keys=["date", "metric"],
         data_selector="data",
     ),
+    USER_COUNTS_ENDPOINT: AmplitudeEndpointConfig(
+        name=USER_COUNTS_ENDPOINT,
+        path="/api/2/users",
+        primary_keys=["date", "metric"],
+        data_selector="data",
+    ),
+    AVERAGE_SESSION_LENGTH_ENDPOINT: AmplitudeEndpointConfig(
+        name=AVERAGE_SESSION_LENGTH_ENDPOINT,
+        path="/api/2/sessions/average",
+        primary_keys=["date"],
+        data_selector="data",
+    ),
     # Lookup Table API 2 returns a bare list of table definitions, with no paging.
     LOOKUP_TABLES_ENDPOINT: AmplitudeEndpointConfig(
         name=LOOKUP_TABLES_ENDPOINT,
@@ -254,6 +272,13 @@ AMPLITUDE_ENDPOINTS: dict[str, AmplitudeEndpointConfig] = {
         # `key` is the deployment key that SDKs use to fetch variants. A server deployment key is a
         # secret, so it is not copied into the warehouse.
         excluded_fields=("key",),
+    ),
+    HOLDOUTS_ENDPOINT: AmplitudeEndpointConfig(
+        name=HOLDOUTS_ENDPOINT,
+        path="/api/1/holdouts",
+        primary_keys=["id"],
+        data_selector="holdouts",
+        api=AmplitudeApi.EXPERIMENT_MANAGEMENT,
     ),
 }
 

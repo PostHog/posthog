@@ -5,6 +5,7 @@ import { LemonButton, LemonInput, LemonModal, LemonSkeleton, LemonTag, Tooltip }
 
 import { BillingUpgradeCTA } from 'lib/components/BillingUpgradeCTA'
 import { LemonField } from 'lib/lemon-ui/LemonField'
+import { humanFriendlyCurrency } from 'lib/utils/numbers'
 import { billingProductLogic } from 'scenes/billing/billingProductLogic'
 import { paymentEntryLogic } from 'scenes/billing/paymentEntryLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -76,56 +77,82 @@ function UpgradeButton({ product }: { product: BillingProductV2Type }): JSX.Elem
     )
 }
 
+function prBreakdown(freePrs: number, billablePrs: number): string {
+    if (billablePrs === 0) {
+        return 'Within the free tier'
+    }
+    const billable = `${billablePrs.toLocaleString()} billable`
+    return freePrs > 0 ? `${freePrs} free + ${billable}` : billable
+}
+
 function EditLimitModal(): JSX.Element {
-    const { isModalOpen, freePrs, pricePerPrUsd, estimatedBudgetUsd, limitForm, isLimitFormSubmitting } =
-        useValues(inboxUsageLogic)
+    const {
+        isModalOpen,
+        freePrs,
+        pricePerPrUsd,
+        estimatedPrs,
+        usageBasedProduct,
+        usageBasedStartDate,
+        isLimitFormSubmitting,
+    } = useValues(inboxUsageLogic)
     const { closeModal, submitLimitForm } = useActions(inboxUsageLogic)
 
-    const billablePrs = Math.max(0, (limitForm.prs ?? 0) - freePrs)
+    const billablePrs = estimatedPrs != null ? estimatedPrs - freePrs : 0
+    const pricePerPr =
+        pricePerPrUsd != null ? humanFriendlyCurrency(pricePerPrUsd, Number.isInteger(pricePerPrUsd) ? 0 : 2) : null
 
     return (
         <LemonModal
             isOpen={isModalOpen}
             onClose={closeModal}
-            title="PR limit"
-            description="How many pull requests agents can open each month before pausing."
+            title="Billing limit"
+            description="Agents pause new work once spending this month reaches the limit."
             width={460}
             footer={
                 <>
                     <LemonButton type="secondary" onClick={closeModal}>
                         Cancel
                     </LemonButton>
-                    <LemonButton type="primary" onClick={submitLimitForm} loading={isLimitFormSubmitting}>
+                    <LemonButton
+                        type="primary"
+                        onClick={submitLimitForm}
+                        loading={isLimitFormSubmitting}
+                        data-attr="inbox-usage-save-limit"
+                    >
                         Save
                     </LemonButton>
                 </>
             }
         >
             <Form logic={inboxUsageLogic} formKey="limitForm" className="flex flex-col gap-3">
-                <LemonField name="prs" label="Monthly limit (PRs)">
-                    <LemonInput type="number" min={0} step={1} autoFocus />
+                <LemonField name="usd" label="Monthly limit">
+                    <LemonInput type="number" min={0} step={1} prefix={<b>$</b>} autoFocus />
                 </LemonField>
                 <div className="flex flex-col gap-2 text-xs">
-                    {freePrs > 0 && pricePerPrUsd != null && (
+                    {pricePerPr != null && (
                         <span className="text-secondary">
-                            The first {freePrs} PRs each month are free, then{' '}
-                            {formatCredits(usdToCredits(pricePerPrUsd))} per PR.
+                            {freePrs > 0
+                                ? `The first ${freePrs} PRs each month are free, then ${pricePerPr} per PR.`
+                                : `${pricePerPr} per PR.`}
                         </span>
                     )}
-                    {estimatedBudgetUsd != null && pricePerPrUsd != null && (
+                    {estimatedPrs != null && (
                         <div className="flex flex-col gap-0.5 rounded bg-surface-secondary px-2 py-1.5">
                             <div className="flex items-center justify-between">
-                                <span className="text-default">Estimated monthly credits</span>
+                                <span className="text-default">PRs before agents pause</span>
                                 <span className="font-semibold text-default tabular-nums">
-                                    {formatCredits(usdToCredits(estimatedBudgetUsd))}
+                                    {estimatedPrs.toLocaleString()}
                                 </span>
                             </div>
-                            <span className="text-tertiary">
-                                {billablePrs > 0
-                                    ? `${billablePrs} billable PRs × ${formatCredits(usdToCredits(pricePerPrUsd))}`
-                                    : 'Within the free tier'}
-                            </span>
+                            <span className="text-tertiary">{prBreakdown(freePrs, billablePrs)}</span>
                         </div>
+                    )}
+                    {usageBasedProduct && (
+                        <span className="text-secondary">
+                            {usageBasedStartDate
+                                ? `From ${usageBasedStartDate.format('MMMM D')}, usage-based pricing replaces per-PR pricing and keeps this limit.`
+                                : 'Usage-based pricing keeps this limit when it replaces per-PR pricing.'}
+                        </span>
                     )}
                 </div>
             </Form>
@@ -226,6 +253,7 @@ export function InboxUsageWidget(): JSX.Element | null {
                             type="button"
                             onClick={openModal}
                             className="text-xs text-link hover:underline cursor-pointer bg-transparent border-0 p-0"
+                            data-attr="inbox-usage-edit-limit"
                         >
                             Edit
                         </button>
@@ -272,7 +300,14 @@ export function InboxUsageWidget(): JSX.Element | null {
                         <UpgradeButton product={product} />
                     ) : (
                         atLimit && (
-                            <LemonButton type="primary" size="small" fullWidth center onClick={openModal}>
+                            <LemonButton
+                                type="primary"
+                                size="small"
+                                fullWidth
+                                center
+                                onClick={openModal}
+                                data-attr="inbox-usage-increase-limit"
+                            >
                                 Increase limit
                             </LemonButton>
                         )

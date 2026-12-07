@@ -5,7 +5,6 @@ import { LemonBanner, LemonButton, LemonSkeleton, LemonTable, LemonTag, Tooltip 
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
-import { IconKey } from 'lib/lemon-ui/icons'
 import { Link } from 'lib/lemon-ui/Link'
 import { detailedTime, humanFriendlyDetailedTime } from 'lib/utils/datetime'
 import { organizationLogic } from 'scenes/organizationLogic'
@@ -22,6 +21,7 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ServiceAccountKeyActions } from './ServiceAccountKeyActions'
 import { ServiceAccountKeyModal } from './ServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
+import { serviceAccountResourceType } from './serviceAccountResourceType'
 
 export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
@@ -40,7 +40,7 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
         <SceneContent className="pb-8">
             <SceneTitleSection
                 name={account?.name ?? 'Service account'}
-                resourceType={{ type: 'service_account', forceIcon: <IconKey /> }}
+                resourceType={serviceAccountResourceType(account)}
                 forceBackTo={{
                     key: 'service-accounts',
                     name: 'Service accounts',

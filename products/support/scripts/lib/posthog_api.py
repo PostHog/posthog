@@ -9,8 +9,10 @@ timer is resetting as expected.
 """
 
 import time
+import uuid
 import argparse
 import itertools
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any, Optional
 from urllib.parse import urlparse
@@ -24,6 +26,8 @@ MAX_RETRIES = 5
 BACKOFF_BASE_SECONDS = 2.0
 RETRY_AFTER_MAX_SECONDS = 60.0
 REGION_HOSTS = {"us": "https://us.posthog.com", "eu": "https://eu.posthog.com"}
+CAPTURE_PATH = "/i/v1/analytics/events"
+CAPTURE_SDK_INFO = "posthog-support-scripts/1.0"
 
 # Sequential id per request_with_retries() call, so "rate limited" log lines can be told
 # apart: a repeated id means the same request is still retrying, a new id means a different
@@ -34,6 +38,106 @@ _request_counter = itertools.count(1)
 def resolve_host(value: str) -> str:
     """Map a region shorthand ('us'/'eu', any case) to its Cloud host; pass explicit hosts through."""
     return REGION_HOSTS.get(value.strip().lower(), value).rstrip("/")
+
+
+def retry_wait_seconds(raw_retry_after: Optional[str], attempt: int) -> float:
+    """Seconds to wait before the next attempt: a numeric Retry-After, else exponential backoff, capped."""
+    default_wait = BACKOFF_BASE_SECONDS * 2**attempt
+    try:
+        # Retry-After may be seconds or an HTTP-date; only the numeric form is honored
+        retry_after = float(raw_retry_after) if raw_retry_after is not None else default_wait
+    except ValueError:
+        retry_after = default_wait
+    return min(max(retry_after, 0.0), RETRY_AFTER_MAX_SECONDS)
+
+
+def _sort_capture_results(
+    response: requests.Response, pending: list[dict[str, Any]], rejected: Counter[str]
+) -> list[dict[str, Any]]:
+    """Counts the events capture did not fully process into `rejected` and returns the ones it marked `retry`.
+
+    An event stored with person processing off (a `warning`, or `ok` with `person_processing_disabled`) counts as
+    not processed, because ingestion then skips person updates such as `$unset`.
+    """
+    try:
+        results = response.json()["results"]
+    except (ValueError, KeyError, TypeError):
+        rejected["unconfirmed (unreadable response)"] += len(pending)
+        return []
+    retry = []
+    for event in pending:
+        outcome = results.get(event["uuid"]) if isinstance(results, dict) else None
+        if not isinstance(outcome, dict):
+            rejected["unconfirmed (no result for the event)"] += 1
+        elif outcome.get("result") == "retry":
+            retry.append(event)
+        elif outcome.get("result") == "warning" or outcome.get("details") == "person_processing_disabled":
+            rejected["stored with person processing off"] += 1
+        elif outcome.get("result") != "ok":
+            rejected[printable(f"{outcome.get('result')} ({outcome.get('details') or 'no details'})")] += 1
+    return retry
+
+
+def send_capture_batch(
+    session: requests.Session,
+    host: str,
+    project_api_key: str,
+    events: list[dict[str, Any]],
+    max_retries: int = MAX_RETRIES,
+    capture_internal: bool = False,
+) -> Counter[str]:
+    """Send events (each with a uuid) to capture v1. Returns the events it did not fully process, counted by reason.
+
+    Capture v1 answers with one result per event (https://posthog.com/docs/api/capture-v1). This resends only the
+    events marked `retry`, keeping their uuids, the request id and `created_at`, with `PostHog-Attempt` raised and
+    `PostHog-Request-Timestamp` restamped, so it cannot use `request_with_retries`, which resends identical headers.
+    Set `capture_internal` for events sent on a customer's behalf, so capture records 127.0.0.1 instead of the sender's IP.
+    """
+    request_id = str(uuid.uuid4())
+    created_at = datetime.now(UTC).isoformat(timespec="milliseconds")
+    pending = list(events)
+    rejected: Counter[str] = Counter()
+    last_error = ""
+    retry_after: Optional[str] = None
+    for attempt in range(1, max_retries + 1):
+        if attempt > 1:
+            time.sleep(retry_wait_seconds(retry_after, attempt - 2))
+            retry_after = None
+        sent_at = datetime.now(UTC).isoformat(timespec="milliseconds")
+        try:
+            response = session.post(
+                f"{host}{CAPTURE_PATH}",
+                json={"created_at": created_at, "capture_internal": capture_internal, "batch": pending},
+                headers={
+                    "Authorization": f"Bearer {project_api_key}",
+                    "User-Agent": CAPTURE_SDK_INFO,
+                    "PostHog-Sdk-Info": CAPTURE_SDK_INFO,
+                    "PostHog-Attempt": str(attempt),
+                    "PostHog-Request-Id": request_id,
+                    "PostHog-Request-Timestamp": sent_at,
+                },
+                timeout=60,
+            )
+        except requests.RequestException as err:
+            last_error = str(err)
+            continue
+        # Capture never answers 429, but the network edge in front of it can.
+        if response.status_code in (408, 429) or response.status_code >= 500:
+            last_error = f"HTTP {response.status_code}"
+            retry_after = response.headers.get("Retry-After")
+            continue
+        if response.status_code >= 400:
+            raise PostHogScriptError(
+                f"Capture rejected the batch (HTTP {response.status_code}): {printable(response.text[:500])}"
+            )
+        retry = _sort_capture_results(response, pending, rejected)
+        if not retry:
+            return rejected
+        pending = retry
+        last_error = "capture asked to retry"
+        retry_after = response.headers.get("Retry-After")
+    rejected[printable(f"not stored after {max_retries} attempts ({last_error})")] += len(pending)
+    return rejected
 
 
 def request_with_retries(
@@ -53,14 +157,7 @@ def request_with_retries(
         if response.status_code == 429:
             was_rate_limited = True
             last_error = f"HTTP {response.status_code}: {response.text[:200]}"
-            default_wait = BACKOFF_BASE_SECONDS * 2**attempt
-            raw_retry_after = response.headers.get("Retry-After")
-            try:
-                # Retry-After may be seconds or an HTTP-date; only the numeric form is honored
-                retry_after = float(raw_retry_after) if raw_retry_after is not None else default_wait
-            except ValueError:
-                retry_after = default_wait
-            retry_after = min(max(retry_after, 0.0), RETRY_AFTER_MAX_SECONDS)
+            retry_after = retry_wait_seconds(response.headers.get("Retry-After"), attempt)
             log(f"  [req {request_id}] rate limited, retrying in {retry_after:.0f}s...")
             time.sleep(retry_after)
             continue

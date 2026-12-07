@@ -269,6 +269,7 @@ export function formatLocalizedTime(): string {
     if (format === undefined) {
         try {
             // Intl knows the hour cycle of every locale, so no locale list has to be maintained here
+            // oxlint-disable-next-line react-doctor/js-hoist-intl
             const { hourCycle } = new Intl.DateTimeFormat(localLang, { hour: 'numeric' }).resolvedOptions()
             format = hourCycle === 'h11' || hourCycle === 'h12' ? 'h:mm:ss A' : 'HH:mm:ss'
         } catch {

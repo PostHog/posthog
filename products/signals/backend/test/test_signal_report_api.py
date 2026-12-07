@@ -954,6 +954,41 @@ class TestSignalReportListAPI(APIBaseTest):
         row = next(r for r in self.client.get(self._list_url()).json()["results"] if r["id"] == str(step.id))
         assert row["plan"] is None
 
+    def test_open_checks_show_on_the_detail_and_not_in_the_list(self):
+        report = self._create_report()
+        other_report = self._create_report()
+        checks = {}
+        for title, status_, target in [
+            ("Pending check", SignalReportCheck.Status.PENDING, report),
+            ("Active check", SignalReportCheck.Status.ACTIVE, report),
+            ("Passed check", SignalReportCheck.Status.PASSED, report),
+            ("Other report's check", SignalReportCheck.Status.ACTIVE, other_report),
+        ]:
+            checks[title] = SignalReportCheck.objects.for_team(self.team.id).create(
+                team_id=self.team.id,
+                report=target,
+                title=title,
+                kind=SignalReportCheck.Kind.METRIC_THRESHOLD,
+                config={"metric_id": "errors", "comparison": {"operator": "lte", "value": 70}},
+                soak_minutes=1440,
+                status=status_,
+                next_run_at=timezone.now() + timedelta(hours=6),
+                expires_at=timezone.now() + timedelta(days=30),
+            )
+
+        detail = self.client.get(f"/api/projects/{self.team.id}/signals/reports/{report.id}/").json()
+        assert detail["open_checks"] == [
+            {
+                "id": str(checks[title].id),
+                "title": title,
+                "kind": "metric_threshold",
+                "status": status_,
+            }
+            for title, status_ in [("Active check", "active"), ("Pending check", "pending")]
+        ]
+        row = next(r for r in self.client.get(self._list_url()).json()["results"] if r["id"] == str(report.id))
+        assert row["open_checks"] is None
+
     def _link(self, source: SignalReport, target: SignalReport, kind: ReportLinkKind) -> None:
         SignalReportArtefact.add_log(
             team_id=self.team.id,
@@ -2311,6 +2346,7 @@ class TestSignalReportListAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         row = next(r for r in response.json()["results"] if r["id"] == str(report.id))
         assert row["is_suggested_reviewer"] is True
+        assert row["suggested_reviewer_count"] == 1
 
     @parameterized.expand(
         [
@@ -3168,6 +3204,21 @@ class TestSignalReportListAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"count": 1}
         assert list_count == 1
+
+    @parameterized.expand([("for_you_first", "true", ["mine", "newer"]), ("project_order", "false", ["newer", "mine"])])
+    def test_list_pages_for_you_reports_first_on_request(self, _name: str, for_you_first: str, expected: list) -> None:
+        mine = self._report_naming_me()
+        SignalReport.objects.filter(pk=mine.pk).update(created_at=timezone.now() - timedelta(days=1))
+        newer = self._create_report(title="Names nobody")
+        ids = {str(mine.id): "mine", str(newer.id): "newer"}
+
+        pages = [
+            self.client.get(self._list_url(sort="newest", for_you_first=for_you_first, limit=1, offset=offset))
+            for offset in (0, 1)
+        ]
+
+        assert [page.status_code for page in pages] == [status.HTTP_200_OK, status.HTTP_200_OK]
+        assert [ids[page.json()["results"][0]["id"]] for page in pages] == expected
 
     def test_for_you_count_is_cached_for_each_person(self) -> None:
         url = f"{self._list_url()}for_you_count/"

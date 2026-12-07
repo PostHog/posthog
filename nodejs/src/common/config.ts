@@ -73,7 +73,6 @@ export enum PluginServerMode {
     cdp_rerun_worker = 'cdp-rerun-worker',
     cdp_dlq_replay = 'cdp-dlq-replay',
     recording_api = 'recording-api',
-    ingestion_v2_combined = 'ingestion-v2-combined',
     ingestion_traces = 'ingestion-traces',
     cdp_hogflow_scheduler = 'cdp-hogflow-scheduler',
     ingestion_api = 'ingestion-api',
@@ -127,13 +126,6 @@ export type CommonConfig = BaseServerConfig & {
 
     // PersonHog gRPC
     PERSONHOG_ENABLED: boolean
-    /**
-     * Which world the ingestion persons store writes: 'pg' (default),
-     * 'personhog', or 'shadow' (pg authoritative, personhog best-effort).
-     * Until the merge saga lands, merge events fail loudly in personhog
-     * mode, so it is only safe for traffic that produces none.
-     */
-    PERSONS_STORE_MODE: string
     /** Host and port of the personhog identity server. */
     PERSONHOG_IDENTITY_ADDR: string
     PERSONHOG_ADDR: string
@@ -141,8 +133,6 @@ export type CommonConfig = BaseServerConfig & {
     PERSONHOG_LEADER_ADDR: string
     PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE: number
     PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS: string
-    PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE: number
-    PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS: string
     PERSONHOG_TLS: boolean
     PERSONHOG_TIMEOUT_MS: number
     /** Per-call deadline on the identity connection; it outlasts identity's own leader attempts. */
@@ -182,6 +172,9 @@ export type CommonConfig = BaseServerConfig & {
     POSTHOG_REDIS_PORT: number
     REDIS_POOL_MIN_SIZE: number
     REDIS_POOL_MAX_SIZE: number
+    QUOTA_LIMITING_REDIS_URL: string
+    /** `disabled`, `shadow` or `live`. Any other value acts as `disabled`. */
+    QUOTA_LIMITING_REDIS_READ_MODE: string
 
     // Kafka consumer base
     CONSUMER_BATCH_SIZE: number
@@ -227,6 +220,10 @@ export type CommonConfig = BaseServerConfig & {
     // Shared services
     SITE_URL: string
     ENCRYPTION_SALT_KEYS: string
+    // The credentials service and the path of the mounted Ed25519 private key that signs its integrations tokens.
+    // Both are empty unless the deployment has a key. The integration sources then read Postgres only.
+    CREDENTIALS_SERVICE_URL: string
+    CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH: string
     CAPTURE_INTERNAL_URL: string
     CAPTURE_AI_INTERNAL_URL: string
     CAPTURE_CONFIG_REDIS_HOST: string | null
@@ -428,12 +425,9 @@ export function getDefaultCommonConfig(): CommonConfig {
         PERSONHOG_ENABLED: false,
         PERSONHOG_ADDR: '',
         PERSONHOG_LEADER_ADDR: '',
-        PERSONS_STORE_MODE: 'pg',
         PERSONHOG_IDENTITY_ADDR: '',
         PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE: 0,
         PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS: '',
-        PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE: 0,
-        PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS: '',
         PERSONHOG_TLS: false,
         PERSONHOG_TIMEOUT_MS: 3000,
         PERSONHOG_IDENTITY_TIMEOUT_MS: 3000,
@@ -470,6 +464,8 @@ export function getDefaultCommonConfig(): CommonConfig {
         POSTHOG_REDIS_PORT: 6379,
         REDIS_POOL_MIN_SIZE: 1,
         REDIS_POOL_MAX_SIZE: 3,
+        QUOTA_LIMITING_REDIS_URL: '',
+        QUOTA_LIMITING_REDIS_READ_MODE: 'disabled',
 
         // Kafka consumer base
         CONSUMER_BATCH_SIZE: 500,
@@ -510,6 +506,8 @@ export function getDefaultCommonConfig(): CommonConfig {
         // Shared services
         SITE_URL: isDevEnv() ? 'http://localhost:8000' : '',
         ENCRYPTION_SALT_KEYS: isDevEnv() || isTestEnv() ? '00beef0000beef0000beef0000beef00' : '',
+        CREDENTIALS_SERVICE_URL: '',
+        CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH: '',
         CAPTURE_INTERNAL_URL: isProdEnv()
             ? 'http://capture.posthog.svc.cluster.local:3000/capture'
             : 'http://localhost:8010/capture',

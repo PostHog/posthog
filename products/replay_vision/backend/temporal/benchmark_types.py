@@ -4,12 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from posthog.temporal.session_replay.rasterize_recording.types import (
-    RasterizationActivityInput,
-    RasterizationActivityOutput,
-)
-
 from products.replay_vision.backend.benchmark.layout import BenchmarkCase
+from products.session_replay.backend.facade.contracts import RasterizationActivityInput, RasterizationActivityOutput
 
 # The prepare activity's error type for a session production would not scan, which the build skips.
 BENCHMARK_CASE_SKIPPED_ERROR_TYPE = "BenchmarkCaseSkipped"

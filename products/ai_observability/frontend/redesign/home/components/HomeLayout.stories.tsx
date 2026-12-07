@@ -51,6 +51,7 @@ const meta: Meta<typeof HomeLayout> = {
                 clusterHref={(id) => `/ai-observability/clusters/run-2026-11-30/${id}`}
                 viewAllHref="/ai-observability/clusters/run-2026-11-30"
                 setupHref="/ai-observability/clusters"
+                docsUrl="https://posthog.com/docs/ai-observability/clusters"
             />
         ),
         expensivePeople: (
@@ -86,6 +87,7 @@ const meta: Meta<typeof HomeLayout> = {
                 onRetry={() => {}}
                 viewAllHref="/ai-evals/evaluations"
                 createHref="/ai-evals/evaluations/templates"
+                docsUrl="https://posthog.com/docs/ai-evals/evaluations"
                 rowHref={(id) => `/ai-evals/evaluations/${id}`}
                 {...EVALS_PAGE_PIECES}
             />

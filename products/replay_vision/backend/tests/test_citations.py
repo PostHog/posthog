@@ -3,7 +3,7 @@ import pytest
 from products.replay_vision.backend.core.scanners.base import ChipSegment, Segment, TextSegment
 from products.replay_vision.backend.core.scanners.monitor import MonitorOutput, MonitorScanner
 from products.replay_vision.backend.core.scanners.summarizer import SummarizerOutput, SummarizerScanner
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import (
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.scan_result import (
     _extract_segments,
     _resolve_citations,
 )

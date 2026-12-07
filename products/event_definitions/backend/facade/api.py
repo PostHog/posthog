@@ -9,7 +9,14 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from uuid import UUID
 
-from ..logic import definition_metadata, event_definitions, event_property_purge, placeholder, property_definitions
+from ..logic import (
+    definition_listing,
+    definition_metadata,
+    event_definitions,
+    event_property_purge,
+    placeholder,
+    property_definitions,
+)
 from . import contracts
 from .enums import PropertyDefinitionType, PropertyType
 
@@ -114,26 +121,39 @@ def update_definition_metadata(
     )
 
 
-def copy_definition_metadata(kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str]) -> int:
-    return definition_metadata.copy_definition_metadata(kind, definition_ids)
+def definition_list_columns(kind: contracts.DefinitionKind, metadata_fields: Sequence[str]) -> list[str]:
+    """The columns a definition list selects, qualified by table and sorted: every column of the definition, and these of its metadata.
+
+    Sorted, so every caller emits the same statement text and pg_stat_statements keeps the list's load
+    under one fingerprint.
+    """
+    return definition_listing.list_select_columns(kind, metadata_fields)
 
 
-def copy_definition_metadata_on_commit(kind: contracts.DefinitionKind, definition_id: UUID | str) -> None:
-    definition_metadata.copy_definition_metadata_on_commit(kind, definition_id)
+def definition_list_db_alias(kind: contracts.DefinitionKind, replica_opt_in: str | None = None) -> str:
+    """The connection a definition list reads from.
+
+    `replica_opt_in` is a name in READ_REPLICA_OPT_IN that sends the list to the replica without opting in
+    every read of the definitions.
+    """
+    return definition_listing.list_read_db_alias(kind, replica_opt_in)
 
 
-@contextmanager
-def batch_definition_metadata_copies() -> Iterator[None]:
-    with definition_metadata.batch_definition_metadata_copies():
-        yield
+def delete_retained_ee_rows(kind: contracts.DefinitionKind, definition_ids: Sequence[UUID | str]) -> None:
+    """Delete these definitions' rows in the retained ee table. Call it in the transaction that deletes them."""
+    definition_metadata.delete_retained_ee_rows(kind, definition_ids)
+
+
+def delete_retained_ee_rows_for_teams(team_ids: Sequence[int]) -> None:
+    """Delete the teams' rows in the retained ee definition tables. Call it before the team's definitions are deleted."""
+    definition_metadata.delete_retained_ee_rows_for_teams(team_ids)
 
 
 @contextmanager
 def lock_definition_for_delete(kind: contracts.DefinitionKind, definition_id: UUID | str) -> Iterator[None]:
-    """A transaction to delete one definition in, which locks its rows in the order the metadata copy needs."""
+    """A transaction to delete one definition in, which locks its row in the order metadata writes need.
+
+    It also deletes the definition's row in the retained ee table.
+    """
     with definition_metadata.lock_definition_for_delete(kind, definition_id):
         yield
-
-
-def next_enterprise_definition_ids(kind: contracts.DefinitionKind, *, after: str | None, limit: int) -> list[str]:
-    return definition_metadata.next_enterprise_definition_ids(kind, after=after, limit=limit)

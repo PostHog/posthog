@@ -41,19 +41,33 @@ import {
     validateModernRequest,
 } from '@/lib/stateless-protocol'
 import { getServedSkillFeatureFlags } from '@/skills/served-skills'
+import type { SkillCatalog } from '@/skills/skill-catalog'
 
 import { trackInitEvent } from './analytics'
 import { OmnibusSkillsCache } from './cache/OmnibusSkillsCache'
 import type { RedisLike } from './cache/RedisCache'
-import { getEnv, MCP_EXEC_SKILLS_FEATURE_FLAG } from './constants'
+import {
+    getEnv,
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_SKILLS_EXTENSION_FLAG,
+} from './constants'
 import { GuidanceEngine } from './guidance/engine'
 import { InstructionsBuilder } from './instructions'
 import { InterviewRecruitment, InterviewRequestError } from './interview-recruitment'
 import { carriesContextHandle } from './mcp-context'
 import { initDurationSeconds, initStepDurationSeconds, initTotal } from './metrics'
+import { servedSkillFilter, type SkillPredicate } from './request-skill-filter'
 import { RequestStateResolver, type ResolvedState } from './request-state-resolver'
 import { ResourceCatalog } from './resource-catalog'
 import { SkillCatalogService } from './skill-catalog-service'
+import {
+    getSkill,
+    isSkillUri,
+    listSkills,
+    readSkillFile,
+    SKILLS_EXTENSION_ID,
+    UnknownSkillResourceError,
+} from './skills-extension'
 import { ToolCatalog } from './tool-catalog'
 import { ToolExecutor } from './tool-executor'
 
@@ -72,10 +86,27 @@ const Method = {
     ResourcesRead: 'resources/read' as ReadResourceRequest['method'],
     PromptsList: 'prompts/list' as ListPromptsRequest['method'],
     PromptsGet: 'prompts/get' as GetPromptRequest['method'],
+    SkillsList: 'skills/list',
+    SkillsGet: 'skills/get',
     Ping: 'ping' as PingRequest['method'],
 } as const
 
-const TRACKED_METHODS: Set<string> = new Set([Method.Initialize, Method.Discover, Method.ToolsList, Method.ToolsCall])
+const TRACKED_METHODS: Set<string> = new Set([
+    Method.Initialize,
+    Method.Discover,
+    Method.ToolsList,
+    Method.ToolsCall,
+    Method.SkillsList,
+    Method.SkillsGet,
+])
+
+// A skill:// read is gated by the same per-user flags as skills/list, so it needs them resolved.
+function needsResolvedState(request: { method: string; params?: Record<string, unknown> }): boolean {
+    return (
+        TRACKED_METHODS.has(request.method) ||
+        (request.method === Method.ResourcesRead && isSkillUri(request.params?.uri))
+    )
+}
 
 // Results the 2026-07-28 spec types as CacheableResult (required ttlMs +
 // cacheScope). Everything here varies per token (scopes, flags, staff gating)
@@ -105,6 +136,13 @@ const SERVER_CAPABILITIES = {
         'io.modelcontextprotocol/enterprise-managed-authorization': {},
     },
 } as const
+
+// The skills extension requires these fields on every list and get result, whichever dialect asked.
+function skillsResult<T extends object>(
+    result: T
+): T & { resultType: 'complete'; ttlMs: number; cacheScope: 'private' } {
+    return { ...result, resultType: 'complete', ttlMs: CACHEABLE_RESULT_TTL_MS, cacheScope: 'private' }
+}
 
 function isRequest(msg: JSONRPCMessage): msg is JSONRPCRequest {
     return (
@@ -305,7 +343,7 @@ class McpDispatcher {
         const carriedContextHandle = carriesContextHandle(props)
         const sessionlessBatch = wasArray && !props.mcpSessionId
         const lookups = sessionlessBatch ? new StateLookupCache() : undefined
-        const needsState = !sessionlessBatch && requests.some((r) => TRACKED_METHODS.has(r.method))
+        const needsState = !sessionlessBatch && requests.some(needsResolvedState)
         let state: ResolvedState | undefined
         try {
             state = needsState ? await this.stateResolver.resolve(props) : undefined
@@ -396,7 +434,7 @@ class McpDispatcher {
                 }
                 let itemState: ResolvedState | undefined
                 try {
-                    itemState = TRACKED_METHODS.has(request.method)
+                    itemState = needsResolvedState(request)
                         ? await this.stateResolver.resolve(itemProps, lookups)
                         : undefined
                 } catch (error) {
@@ -450,7 +488,7 @@ class McpDispatcher {
             }
             return jsonRpcResult(id, stateless ? this.decorateStatelessResult(method, result) : result)
         } catch (error) {
-            if (error instanceof InterviewRequestError) {
+            if (error instanceof InterviewRequestError || error instanceof UnknownSkillResourceError) {
                 return jsonRpcMethodError(id, ErrorCode.InvalidParams, error.message)
             }
             // A step-up client needs the HTTP 403 and its challenge, not a JSON-RPC error.
@@ -537,7 +575,19 @@ class McpDispatcher {
             case Method.ResourcesList:
                 return this.resourceCatalog.getResourcesList(props.resources)
             case Method.ResourcesRead:
+                if (isSkillUri(params?.uri)) {
+                    const served = this.servedSkillsFor(state!)
+                    return readSkillFile(served?.catalog, params.uri, served?.isServed)
+                }
                 return await this.resourceCatalog.readResource(params)
+            case Method.SkillsList: {
+                const served = this.servedSkillsFor(state!)
+                return skillsResult(listSkills(served?.catalog, params?.cursor, served?.isServed))
+            }
+            case Method.SkillsGet: {
+                const served = this.servedSkillsFor(state!)
+                return skillsResult(getSkill(served?.catalog, params?.uri, served?.isServed))
+            }
             case Method.PromptsList:
                 return this.resourceCatalog.getPromptsList()
             case Method.PromptsGet:
@@ -546,6 +596,30 @@ class McpDispatcher {
                 return {}
             default:
                 return METHOD_NOT_FOUND
+        }
+    }
+
+    // On top of its own flag, the extension keeps the `learn` gate, so both surfaces serve one set of skills to one audience.
+    private skillsExtensionEnabled(state: ResolvedState): boolean {
+        return (
+            state.toolFeatureFlags?.[MCP_SKILLS_EXTENSION_FLAG] === true &&
+            this.instructionsBuilder.execSkillsEnabled(state)
+        )
+    }
+
+    private servedSkillsFor(state: ResolvedState): { catalog: SkillCatalog; isServed: SkillPredicate } | undefined {
+        const catalog = this.skillCatalogService.getCatalog()
+        const isServed = servedSkillFilter(state, this.skillCatalogService.getServedSkills())
+        return catalog && this.skillsExtensionEnabled(state) ? { catalog, isServed } : undefined
+    }
+
+    private capabilitiesFor(state: ResolvedState): InitializeResult['capabilities'] {
+        if (!this.skillsExtensionEnabled(state)) {
+            return SERVER_CAPABILITIES
+        }
+        return {
+            ...SERVER_CAPABILITIES,
+            extensions: { ...SERVER_CAPABILITIES.extensions, [SKILLS_EXTENSION_ID]: {} },
         }
     }
 
@@ -587,7 +661,7 @@ class McpDispatcher {
 
         return {
             protocolVersion,
-            capabilities: SERVER_CAPABILITIES,
+            capabilities: this.capabilitiesFor(state),
             serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
             ...(instructions ? { instructions } : {}),
         }
@@ -605,7 +679,7 @@ class McpDispatcher {
             // Advertising legacy versions here would invite modern clients to
             // select one via `_meta`, which we reject.
             supportedVersions: [...MODERN_PROTOCOL_VERSIONS],
-            capabilities: SERVER_CAPABILITIES,
+            capabilities: this.capabilitiesFor(state),
             serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
             ...(instructions ? { instructions } : {}),
         }

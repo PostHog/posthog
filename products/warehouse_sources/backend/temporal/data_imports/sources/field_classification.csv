@@ -300,7 +300,7 @@ Codemagic,api_token,,,,,codemagic
 Codescene,api_token base_url,,,,,codescene
 Cody,instance_url access_token,,,,,cody
 Cohere,api_key,,,,,cohere
-CoinApi,api_key,,,exchange_rate_base_asset exchange_rate_quote_asset symbol_id period_id metric_id start_date,,coin-api
+CoinApi,api_key,,,exchange_rate_base_asset exchange_rate_quote_asset symbol_id period_id metric_id exchange_id asset_id start_date,,coin-api
 CoinGecko,plan api_key,,,coin_ids exchange_ids start_date,,coin-gecko
 CoinMarketCap,api_key,,,,,coin-market-cap
 Collibra,,,,,,collibra
@@ -425,6 +425,7 @@ Eloqua,,,,,,eloqua
 EmailOctopus,api_key,,,,,email-octopus
 Emarsys,,,,,,emarsys
 Embrace,api_token app_id region,,,,,embrace
+Emergent,,,,,,emergent
 Emplifi,,,,,,emplifi
 EmploymentHero,,,,,,employment-hero
 Encharge,,,,,,encharge
@@ -462,9 +463,9 @@ Fillout,api_key api_base_url,,,,,fillout
 Finage,api_key,,,symbols forex_symbols crypto_symbols start_date,,finage
 FinancialModelling,api_key,,,symbols,,financial-modelling
 Finnhub,api_key,,,symbols indices exchange,,finnhub
-Finnworlds,api_key,,,tickers countries currencies,,finnworlds
+Finnworlds,api_key,,,tickers countries currencies etf_tickers mutual_fund_tickers,,finnworlds
 Finout,,,,,,finout
-Fintoc,api_key link_tokens,,,,,fintoc
+Fintoc,api_key link_tokens fiscal_link_tokens,,,,,fintoc
 FireHydrant,api_key region,,,,,fire-hydrant
 Firebase,key_file database_id realtime_database_url realtime_database_paths,,,,,firebase
 Firebolt,,,,,,firebolt
@@ -537,6 +538,7 @@ GcpRecommender,,,,,,gcp-recommender
 GcpSecurityCommandCenter,,,,,,gcp-security-command-center
 Gdelt,,,,,,gdelt
 Gem,,,,,,gem
+Gemini,api_key,,,,,gemini
 GenesysCloud,region client_id client_secret,,,,,genesys-cloud
 Gerrit,host username http_password,,,,,gerrit
 GetStream,,,,,,get-stream
@@ -699,6 +701,7 @@ Kickscale,api_key client_id,,,,,kickscale
 Kickstarter,,,,,,kickstarter
 Kinde,,,,,,kinde
 Kion,,,,,,kion
+Kirora,api_key,,,,,kirora
 Kisi,api_key,,,,,kisi
 Kissmetrics,,,,,,kissmetrics
 Klar,,,,,,klar
@@ -776,9 +779,10 @@ Mailjet,api_key secret_key,,,,,mailjet
 Mailosaur,api_key,,,,,mailosaur
 Mailtrap,api_token,,,,,mailtrap
 Mantle,,,,,,mantle
+Manus,api_key,,,,,manus
 Manychat,,,,,,manychat
 Marketo,munchkin_id client_id client_secret,,,start_date,,marketo
-Marketstack,access_key,,,symbols cik_codes,,marketstack
+Marketstack,access_key,,,symbols cik_codes commodity_names,,marketstack
 Mastodon,,,,,,mastodon
 Matomo,host site_id api_token,,,,,matomo
 Maxio,subdomain api_key region,,,,,maxio
@@ -994,6 +998,7 @@ Plivo,auth_id auth_token,,,,,plivo
 Plunk,api_key base_url,,,,,plunk
 PluralsightFlow,workspace api_key,,,,,pluralsight-flow
 Pocket,,,,,,pocket
+PocketBase,instance_url auth_token,,,,,pocketbase
 Podbean,,,,,,podbean
 Podium,,,,,,podium
 Polar,polar_api_key,,,,,polar
@@ -1142,6 +1147,7 @@ Servicetrade,,,,,,servicetrade
 Sevalla,,,,,,sevalla
 Sevdesk,api_token,,,,,sevdesk
 SevenShifts,access_token company_id,,,,,seven-shifts
+ShapelessAI,api_key,,,,,shapelessai
 SharePoint,tenant_id client_id client_secret,,,site_urls import_files,,sharepoint
 Sharetribe,,,,,,sharetribe
 ShipStation,api_key api_secret,,,,,ship-station

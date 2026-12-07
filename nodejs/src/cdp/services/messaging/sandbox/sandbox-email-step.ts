@@ -5,6 +5,7 @@ import { buildWorkflowStepDispatchKey } from '../../../utils/workflow-step-dispa
 import { HogInputsService } from '../../hog-inputs.service'
 import { ActionHandlerOptions } from '../../hogflows/actions/action.interface'
 import { SandboxEmailSendDecision, SandboxEmailStep, SandboxSenderAction } from '../../hogflows/actions/email_sandbox'
+import { SesBucket } from '../../job-queue/job-queue-rate-limited-postgres-v2'
 import { TeamWorkflowsConfigService } from '../../managers/team-workflows-config.service'
 import { RecipientPreferencesService } from '../recipient-preferences.service'
 import { SandboxEmailEvents, sandboxAppMetric } from './sandbox-email-events'
@@ -16,7 +17,7 @@ import {
     logRenderFailure,
     renderSandboxEmail,
 } from './sandbox-render'
-import { SandboxSesBucket, claimSesSlot } from './sandbox-ses-bucket'
+import { claimSesSlot } from './sandbox-ses-bucket'
 
 export const MAX_SANDBOX_RETRIES = 8
 const FIRST_RETRY_DELAY_MS = 30_000
@@ -36,7 +37,7 @@ export type SandboxEmailSendStepDeps = {
     recipientPreferences: Pick<RecipientPreferencesService, 'checkMarketingFrequencyCap'>
     events: Pick<SandboxEmailEvents, 'capture'>
     teamWorkflowsConfig: Pick<TeamWorkflowsConfigService, 'getEmailSendingSuspension'>
-    sesBucket: SandboxSesBucket
+    sesBucket: SesBucket
 }
 
 export class SandboxEmailSendStep implements SandboxEmailStep {
