@@ -57,7 +57,7 @@ from ..adapters.repo_merge import RepoMergeAdapter, pull_request_dedupe_id
 from ..facade.contracts import AdapterVerdict, DocsRequest, MergeCheckReport
 from ..facade.enums import DocsChangeKind, DocsRequestSource, MergeCheckFailure
 from ..facade.finished_check_hooks import FinishedDocsCheck, get_finished_docs_check_hooks
-from ..feature_flags import WriterFlagUnreadable, is_facts_writes_flag_enabled
+from ..feature_flags import WriterFlagUnreadable, facts_writes_flag_state
 from ..logic import facts_limits, intake
 from ..logic.facts_github import (
     FactsMaterializeFn,
@@ -810,7 +810,7 @@ def _resolve_precheck_clients(
         facts_gh=facts_gh,
         source_gh=source_gh,
         diff_by_path=diff_by_path,
-        facts_writes=is_facts_writes_flag_enabled(team),
+        facts_writes=facts_writes_flag_state(team) is True,
     )
 
 

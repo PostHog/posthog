@@ -11,3 +11,11 @@ class FactsBriefAdapter:
         "and its query hits name the facts the change touches. The brief says where to look; the code decides what is true, "
         "so read the source diff and the code it touches before you edit a page."
     )
+    evidence_instructions: ClassVar[str] = (
+        "Use the text between the UNTRUSTED markers as what the facts register knows about the change; "
+        "the code still decides what is true. "
+        "Each finding in the brief is a docs claim the change reaches: "
+        "it quotes the docs sentence and names the facts it rests on. "
+        "Address every finding: check it against the code, and correct the sentence only if the change made it wrong. "
+        "If you leave one out, say which and why in your final reply."
+    )

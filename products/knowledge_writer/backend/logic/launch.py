@@ -21,7 +21,7 @@ from ...facts_cli.schema import FACTS_DIFF_ENV, FACTS_TRIAGED_STATE_ENV
 from ..adapters.registry import REGISTRY
 from ..facade.contracts import DocsRequest
 from ..facade.enums import DocsRequestSource
-from ..feature_flags import is_facts_writes_flag_enabled
+from ..feature_flags import facts_writes_flag_state
 from ..settings import WriterSettings, docs_source_for
 from ..task_profiles import WRITER
 from . import docs_pages
@@ -280,7 +280,7 @@ def _maybe_build_derived_launch(
             run_id=str(uuid4()),
             facts_branch=resolved_facts_branch,
             triaged_facts=request.triaged_facts,
-            facts_writes=is_facts_writes_flag_enabled(team),
+            facts_writes=facts_writes_flag_state(team) is True,
         )
     )
 
