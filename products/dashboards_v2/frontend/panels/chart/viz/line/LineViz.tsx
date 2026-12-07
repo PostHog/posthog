@@ -3,16 +3,21 @@ import { useMemo } from 'react'
 import { TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/quill-charts'
 
 import type { DataFrame } from '../../../../query/queryTypes'
+import { runningTotals } from '../../data/timeSeriesFrames'
 import { useTimeSeriesChart } from '../../data/useTimeSeriesChart'
 import { styledSeries } from '../../options/timeSeriesConfig'
 import type { LineOptions } from './lineSpec'
 
 export function LineViz({ frames, options }: { frames: DataFrame[]; options: LineOptions }): JSX.Element {
+    const shownFrames = useMemo(
+        () => (options.cumulative ? runningTotals(frames) : frames),
+        [frames, options.cumulative]
+    )
     const { labels, series, multiTarget, baseConfig, onDateRangeZoom, zoomClassName } = useTimeSeriesChart(
-        frames,
+        shownFrames,
         options
     )
-    const severalTargets = useMemo(() => new Set(frames.map((frame) => frame.refId)).size > 1, [frames])
+    const severalTargets = useMemo(() => new Set(shownFrames.map((frame) => frame.refId)).size > 1, [shownFrames])
     const config = useMemo(
         (): TimeSeriesLineChartConfig => ({
             ...baseConfig,
