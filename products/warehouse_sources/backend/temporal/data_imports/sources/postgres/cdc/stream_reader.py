@@ -95,6 +95,7 @@ class PgCDCStreamReader:
         self._effective_host: str = params.host
         self._effective_port: int = params.port
         self._last_rows_consumed: int = 0
+        self._reconnected: bool = False
 
     def connect(self) -> None:
         # If a source is provided, enter the SSH tunnel context (no-op if SSH is disabled).
@@ -241,6 +242,16 @@ class PgCDCStreamReader:
                 logger.warning("slot_read_dropped_retry", slot_name=self._params.slot_name, attempt=attempt + 1)
                 time.sleep(0.5 * 2**attempt)
                 self._conn = conn = self._open_streaming_connection()
+                self._reconnected = True
+
+    @property
+    def reconnected(self) -> bool:
+        """Whether a peek reconnected since ``connect()``.
+
+        The new connection can reach another server, such as a standby promoted after a failover, so
+        a position read before the reconnect does not bound the WAL that the peek examined.
+        """
+        return self._reconnected
 
     def current_position(self) -> str | None:
         """Read the source's flushed end-of-WAL LSN.

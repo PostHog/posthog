@@ -267,11 +267,13 @@ class TestPgCDCStreamReaderReadChangesConnectionDropped:
                 "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.stream_reader.time.sleep"
             ),
         ):
+            assert not reader.reconnected
             list(reader.read_changes(upto_nchanges=10))
 
         reconnect.assert_called_once()
         assert reader._conn is new_conn
         assert reader.last_rows_consumed == len(rows)
+        assert reader.reconnected
 
     def test_read_changes_reconnects_after_mid_peek_internal_error_drop_before_first_row(self, params):
         # Neon's walsender surfaces a lost connection to a safekeeper as a generic XX000

@@ -585,6 +585,11 @@ class CDCExtractActivity:
 
             self._load_pk_columns()
             self._read_changes_loop()
+            # After a failover the reconnected peek can read a promoted standby whose WAL ends below the
+            # pre-read position. A commit that lands there between the peek and the advance would
+            # then sit below the release target and be skipped, so release only what the read decoded.
+            if self.reader.reconnected:
+                self._pre_read_position = None
             # A read that got this far proves the slot is back, so a reset held for it can finish on
             # the next run even if recovery never runs again, and a marker that reports the slot lost is stale.
             for schema in self.cdc_schemas:
