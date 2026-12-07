@@ -641,6 +641,7 @@ class TestReopen:
         if finalized_again:
             finalize(run)
         reopened_at = BaselineApproval.objects.get(repo=repo, detail=baseline_approvals.DETAIL_REOPENED).resolved_at
+        assert reopened_at is not None
 
         offset = timedelta(minutes=5) if merged_after_reopen else -timedelta(seconds=1)
         git.merge(1, "m1", merged_at=reopened_at + offset)
