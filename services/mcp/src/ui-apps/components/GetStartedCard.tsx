@@ -202,7 +202,7 @@ export function GetStartedCard({
                     onClick={() => void askToRunHogSetup(hogSetupMessage)}
                 >
                     <Terminal className="h-3.5 w-3.5" />
-                    {hogSetupState === 'sent' ? 'Sent to the chat' : 'Ask Claude to run hog setup'}
+                    {hogSetupState === 'sent' ? 'Added to the chat' : 'Ask Claude to run hog setup'}
                 </Button>
             )
         }
