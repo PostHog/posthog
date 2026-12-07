@@ -1744,7 +1744,11 @@ class TestMarketingRecommendations(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("partners_cost_more", {"targets_search_partners": True}, (120.0, "estimated", 2)),
+            (
+                "partners_cost_more",
+                {"targets_search_partners": True},
+                (120.0, "estimated", "Include Google search partners"),
+            ),
             (
                 "partners_convert_almost_as_well",
                 {"targets_search_partners": True, "search_partners_spend": NetworkSpend(cost=200, conversions=4)},
@@ -1756,7 +1760,11 @@ class TestMarketingRecommendations(SimpleTestCase):
                 None,
             ),
             ("partners_off", {"targets_search_partners": False}, None),
-            ("display_without_conversions", {"targets_display": True}, (200.0, "measured", 2)),
+            (
+                "display_without_conversions",
+                {"targets_display": True},
+                (200.0, "measured", "Include Google Display Network"),
+            ),
             (
                 "display_below_the_cost_of_one_conversion",
                 {"targets_display": True, "display_spend": NetworkSpend(cost=55, conversions=0)},
@@ -1765,29 +1773,19 @@ class TestMarketingRecommendations(SimpleTestCase):
             (
                 "partners_and_display",
                 {"targets_search_partners": True, "targets_display": True},
-                (320.0, "estimated", 2),
+                (320.0, "estimated", "Include Google search partners and Include Google Display Network"),
             ),
             (
                 "too_few_google_search_conversions",
                 {"targets_search_partners": True, "google_search_spend": NetworkSpend(cost=400, conversions=10)},
                 None,
             ),
-            ("presence_or_interest", {"positive_geo_target_type": "PRESENCE_OR_INTEREST"}, (None, "measured", 2)),
-            (
-                "partners_and_presence_or_interest",
-                {"targets_search_partners": True, "positive_geo_target_type": "PRESENCE_OR_INTEREST"},
-                (120.0, "estimated", 3),
-            ),
-            ("paused", {"positive_geo_target_type": "PRESENCE_OR_INTEREST", "primary_status": "PAUSED"}, None),
-            (
-                "not_search",
-                {"positive_geo_target_type": "PRESENCE_OR_INTEREST", "channel_type": "PERFORMANCE_MAX"},
-                None,
-            ),
+            ("paused", {"targets_search_partners": True, "primary_status": "PAUSED"}, None),
+            ("not_search", {"targets_search_partners": True, "channel_type": "PERFORMANCE_MAX"}, None),
         ]
     )
     def test_search_settings_flag_defaults_that_spend_outside_google_search(
-        self, _name: str, settings: dict[str, object], expected: tuple[float | None, str, int] | None
+        self, _name: str, settings: dict[str, object], expected: tuple[float, str, str] | None
     ) -> None:
         campaign = _campaign(
             **{
@@ -1800,8 +1798,17 @@ class TestMarketingRecommendations(SimpleTestCase):
 
         rows = [rec for rec in recommend(_inputs((campaign,))) if rec.rule == "search_settings"]
 
-        assert [(rec.subject, rec.impact, rec.impactType, len(rec.steps or [])) for rec in rows] == (
-            [("Search", *expected)] if expected else []
+        assert [(rec.subject, rec.impact, rec.impactType, (rec.steps or [])[-1].text) for rec in rows] == (
+            [
+                (
+                    "Search",
+                    expected[0],
+                    expected[1],
+                    f"Open its settings, expand Networks, clear {expected[2]}, and save.",
+                )
+            ]
+            if expected
+            else []
         )
 
 

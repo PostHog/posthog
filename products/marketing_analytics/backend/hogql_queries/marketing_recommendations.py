@@ -168,7 +168,6 @@ GOOGLE_ADS_ACCOUNT_LABEL = "Google Ads account"
 # Below this share of a Search campaign's spend, the search partners or Display share costs too little to switch off.
 MIN_NETWORK_SPEND_SHARE = 0.05
 NETWORK_CPA_MULTIPLE = 1.5
-PRESENCE_OR_INTEREST = "PRESENCE_OR_INTEREST"
 CAMPAIGN_PARAMETERS = frozenset(CAMPAIGN_PROPERTIES)
 BENCHMARK_LABELS = {
     BenchmarkSource.TARGET_CPA: "the campaign's target CPA",
@@ -207,7 +206,6 @@ class CampaignStats:
     google_conversions: float | None = None
     targets_search_partners: bool | None = None
     targets_display: bool | None = None
-    positive_geo_target_type: str | None = None
     google_search_spend: NetworkSpend | None = None
     search_partners_spend: NetworkSpend | None = None
     display_spend: NetworkSpend | None = None
@@ -990,37 +988,22 @@ class _Recommender:
             checkboxes.append(checkbox)
             savings += spend.cost - spend.conversions * search_cpa
             estimated = estimated or spend.conversions > 0
-        presence_or_interest = campaign.positive_geo_target_type == PRESENCE_OR_INTEREST and (
-            bool(findings) or campaign.cost >= MINOR_IMPACT_SHARE * self.search_cost
-        )
-        if presence_or_interest:
-            actions.append("show ads only to people in your locations")
-            findings.append(
-                f"It can {'also ' if findings else ''}show ads to people outside its locations who search for "
-                "them or show interest in them."
-            )
         if not findings:
             return None
         action = " and ".join(actions)
-        steps = [self._open_campaign(campaign.name)]
-        if checkboxes:
-            steps.append(Step(text=f"Open its settings, expand Networks, clear {' and '.join(checkboxes)}, and save."))
-        if presence_or_interest:
-            steps.append(
-                Step(
-                    text="Open its settings, expand Locations, open Location options, under Include choose "
-                    "Presence: People in or regularly in your included locations, and save."
-                )
-            )
+        steps = (
+            self._open_campaign(campaign.name),
+            Step(text=f"Open its settings, expand Networks, clear {' and '.join(checkboxes)}, and save."),
+        )
         return self._campaign_recommendation(
             MarketingAnalyticsRecommendationRule.SEARCH_SETTINGS,
             campaign,
             action[0].upper() + action[1:],
             " ".join(findings),
-            savings * self.per_month if savings else None,
+            savings * self.per_month,
             "save",
             "estimated" if estimated else "measured",
-            steps=tuple(steps),
+            steps=steps,
         )
 
     def _budget_constrained(
