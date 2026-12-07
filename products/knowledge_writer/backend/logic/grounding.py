@@ -10,6 +10,7 @@ from ...merge_check.sources import GitHubReader, LandedChange, read_diff_by_path
 from .docs_pages import (
     SOURCE_FILE_HEADER,
     added_page_lines,
+    added_version_lines,
     diffs_before_file_texts,
     is_quoted,
     quotable_source,
@@ -57,13 +58,15 @@ def ground_draft(
     github_by_source: Mapping[SourceChange, GitHubReader | None], changed_files: list[dict]
 ) -> GroundingResult:
     page_lines = added_page_lines(changed_files)
-    if not page_lines:
+    if not page_lines and not added_version_lines(changed_files):
         return GroundingResult(ran=True, unsupported_lines=())
     source_text = read_source_diffs(github_by_source)
     commit_sha = next((source.commit_sha for source in github_by_source if source.commit_sha is not None), None)
     if source_text is None or commit_sha is None:
         return GROUNDING_NOT_RUN
-    lines_with_unstated_version = frozenset(unstated_version_lines(changed_files, source_text))
+    lines_with_unstated_version = unstated_version_lines(changed_files, source_text)
+    if not page_lines:
+        return GroundingResult(ran=True, unsupported_lines=tuple(lines_with_unstated_version))
     try:
         return grounded_lines(page_lines, source_text, commit_sha, lines_with_unstated_version)
     except Exception:
@@ -113,7 +116,7 @@ def modified_file_text(github: GitHubReader, repository: str, commit_sha: str, d
 
 
 def grounded_lines(
-    page_lines: list[str], source_text: str, commit_sha: str, lines_with_unstated_version: frozenset[str]
+    page_lines: list[str], source_text: str, commit_sha: str, lines_with_unstated_version: list[str]
 ) -> GroundingResult:
     from ...merge_check.judge import (  # noqa: PLC0415 - cycle via merge_check.gather
         JUDGE_AI_PRODUCT,
@@ -147,9 +150,8 @@ def grounded_lines(
         for line in reply.lines
         if line.line_id <= len(sent_lines) and is_quoted(line.quote or "", quotable)
     }
-    unsupported_lines = tuple(
-        line
-        for line_id, line in enumerate(page_lines, start=1)
-        if line_id not in supported_line_ids or line in lines_with_unstated_version
-    )
+    lines_without_quote = [
+        line for line_id, line in enumerate(page_lines, start=1) if line_id not in supported_line_ids
+    ]
+    unsupported_lines = tuple(dict.fromkeys([*lines_without_quote, *lines_with_unstated_version]))
     return GroundingResult(ran=True, unsupported_lines=unsupported_lines)

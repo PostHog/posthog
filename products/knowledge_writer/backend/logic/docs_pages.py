@@ -941,12 +941,21 @@ def diffs_before_file_texts(source_texts: list[str]) -> str:
     return "\n".join([*diffs, *(file_text for file_text in file_texts if file_text)])
 
 
+def added_version_lines(changed_files: list[dict]) -> list[str]:
+    added_lines = (
+        line[1:].strip() for patch in page_patches(changed_files) for line in patch.split("\n") if line.startswith("+")
+    )
+    return list(dict.fromkeys(line for line in added_lines if version_numbers(line)))
+
+
 def unstated_version_lines(changed_files: list[dict], source_text: str) -> list[str]:
     removed_text = "\n".join(
         line for patch in page_patches(changed_files) for line in patch.split("\n") if line.startswith("-")
     )
     stated_versions = version_numbers(source_diff_part(source_text)) | version_numbers(removed_text)
-    return [line for line in added_page_lines(changed_files) if not stated_versions.issuperset(version_numbers(line))]
+    return [
+        line for line in added_version_lines(changed_files) if not stated_versions.issuperset(version_numbers(line))
+    ]
 
 
 def added_body_lines(patch: str) -> list[str]:
@@ -1679,7 +1688,7 @@ def applicable_rules_files(changed_files: list[dict], docs_folders: tuple[str, .
 
 def source_warnings(changed_files: list[dict]) -> list[str]:
     page_lines = added_page_lines(changed_files)
-    if not page_lines:
+    if not page_lines and not added_version_lines(changed_files):
         return []
     source_paths = sorted(Path(HARNESS_FOLDER).glob(f"attachments/*/*/{SOURCE_DIFF_ATTACHMENT_NAME}"))
     if not source_paths:

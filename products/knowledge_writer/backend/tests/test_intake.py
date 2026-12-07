@@ -183,6 +183,7 @@ NUMBERED_HEADING = "## Keep recordings for 90 days"
 KEPT_VERSION_LINE = "Presets need v1.2.0 and keep recordings for 90 days."
 UNSTATED_VERSION_LINE = "From v1.3.0, presets keep recordings for 90 days."
 STABLE_VERSION_OF_A_PRERELEASE_LINE = "Since v1.4.0, presets keep recordings for 90 days."
+UNSTATED_VERSION_TITLE = "title: Retention presets from v1.3.0"
 SUPPORTED_QUOTES = {
     NEW_PAGE_LINE: "keep recordings for 90 days",
     UNCHANGED_SOURCE_LINE_CLAIM: "Presets apply to every project",
@@ -1306,6 +1307,11 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
             f"+{KEPT_VERSION_LINE}\n+{UNSTATED_VERSION_LINE}\n+{STABLE_VERSION_OF_A_PRERELEASE_LINE}",
             (UNSTATED_VERSION_LINE, STABLE_VERSION_OF_A_PRERELEASE_LINE),
             id="against_the_versions_the_source_diff_states",
+        ),
+        pytest.param(
+            f"@@ -0,0 +1,3 @@\n+---\n+{UNSTATED_VERSION_TITLE}\n+---",
+            (UNSTATED_VERSION_TITLE,),
+            id="against_a_version_in_the_frontmatter_of_a_page_with_no_other_line",
         ),
     ],
 )
