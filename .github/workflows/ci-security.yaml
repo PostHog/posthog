@@ -105,6 +105,8 @@ jobs:
                         - 'services/agent-proxy/**'
                         - 'services/credentials-service/**'
                         - 'services/mcp/**'
+                        - 'products/*/mcp/tools/**'
+                        - 'products/*/mcp/guidance/**'
                         - 'services/oauth-proxy/**'
                         - 'services/stripe-app/**'
                         - '.semgrep/rules/security/**'
@@ -401,6 +403,8 @@ jobs:
                       --include /services/agent-proxy
                       --include /services/credentials-service
                       --include /services/mcp
+                      --include /products/*/mcp/tools
+                      --include /products/*/mcp/guidance
                       --include /services/oauth-proxy
                       --include /services/stripe-app
 

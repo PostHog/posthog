@@ -199,6 +199,29 @@ To change a section:
 A new section, or a change to where or when a section appears, is a change to the formatter.
 Agree it in `#team-context-and-mcp` first, as `AGENTS.md` describes.
 
+## Product guidance rules
+
+A product owns its guidance rules in `products/<name>/mcp/guidance/`.
+Its own team reviews edits there, and a new file needs no change to core.
+Stamphog still sends a guidance change from outside the team-context-and-mcp team to a human reviewer, as it does for core guidance.
+
+1. Read [the guidance guide](src/hono/guidance/AGENTS.md) before you add a rule.
+2. Each `.ts` file there, apart from tests, default-exports a list of rules. Put shared helpers in `src/hono/guidance/`.
+3. After you add or remove a file, run `hogli build:openapi` and commit `src/tools/generated/guidance-rules.ts`. `tests/hono/guidance-engine.test.ts` fails until you do.
+4. Test each call shape in `tests/hono/guidance-<product>.test.ts`.
+
+The engine, the rule schema, the shared helpers and the core rules stay in `src/hono/guidance/`, and a change there is a core change.
+
+## Handwritten tools in a product
+
+A handwritten tool that belongs to one product lives in `products/<name>/mcp/tools/`, so a change to it needs no MCP review.
+Put the factory in `<tool-name>.ts` as a default export, and its definition in `definitions.json` next to it, in the shape of `schema/tool-definitions.json`.
+`generate-tools` registers each definition with its module and copies the definition into `schema/generated-tool-definitions.json`.
+A definition there cannot set `combines` or `always_available`, because both widen which tools a caller gets and need MCP review.
+[The hand-written tools guide](src/tools/README.md) has the steps.
+
+Hooks for a generated tool, input schemas in `src/schema/tool-inputs.ts`, and custom UI app entry points in `src/ui-apps/apps/` still live in this package.
+
 ## Combining query tools
 
 A query wrapper file, such as `products/product_analytics/mcp/query-wrappers.yaml`, can define a tool that runs several query kinds.
@@ -224,6 +247,13 @@ A call through it skips the gates of the wrappers it combines, so the generator 
 
 The combined wrappers stay registered.
 To compare layouts, put the combined tool behind a boolean `feature_flag`, and set `hidden_when_flag_on` to that flag on each wrapper it replaces.
+
+The `features` and `tools` URL filters and an API key's `mcp_allowed_tools` judge a combined tool by what it runs.
+It passes a filter that admits it by its own name or feature, or that admits every wrapper it combines.
+Excluding any wrapper it combines (`excludeTools`) drops it too.
+A wrapper hidden behind the combined tool's flag stays listed when the combined tool is filtered out for the caller, so the caller keeps that query kind.
+Every query tool lists the kinds it runs in `_meta`, and core code that sends an agent or a UI app to a query kind, such as guidance rules and `explain-chart` redraws, picks the tool from the caller's roster with `queryToolFor` in `src/tools/query-tools.ts`.
+Hiding or renaming a wrapper therefore keeps those features working, as long as some tool in the roster runs the kind.
 
 ## Client support
 

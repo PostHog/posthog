@@ -18,7 +18,7 @@ import { explainChartLogic } from './explainChartLogic'
 import { ExplainChartOutdatedNotice } from './ExplainChartOutdatedNotice'
 
 const EVIDENCE_CHARTS: StoryEvidenceCharts = {
-    canShow: (item) => !!item.chart || !!item.queryTool,
+    canShow: (item) => !!item.chart || !!item.redrawable,
     prefetch: () => {},
     render: (item) => <ExplainChartEvidenceChart item={item} />,
 }

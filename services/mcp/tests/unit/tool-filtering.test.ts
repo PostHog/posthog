@@ -8,10 +8,12 @@ import { getToolsFromContext } from '@/tools'
 import {
     getAdvertisedOAuthScopes,
     getFlagGatedTools,
+    getHeldTools,
     getToolDefinitions,
     getRequiredFeatureFlags,
     getToolsForFeatures,
     type ToolDefinition,
+    type ToolDefinitions,
     toolPassesEntitlementGate,
     toolPassesFlagGate,
 } from '@/tools/toolDefinitions'
@@ -1495,5 +1497,83 @@ describe('Tool Filtering - Entitlements (access control family)', () => {
         for (const tool of [...memberAndDefaultTools, ...roleTools]) {
             expect(unknown).toContain(tool)
         }
+    })
+})
+
+describe('Tool Filtering - Combined query tools', () => {
+    const queryTool = (feature: string, gates: Partial<ToolDefinition> = {}): ToolDefinition => ({
+        description: 'Run a query',
+        category: 'Query wrappers',
+        feature,
+        summary: 'Query',
+        title: 'Query',
+        required_scopes: ['query:read'],
+        annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: true, readOnlyHint: true },
+        ...gates,
+    })
+    const definitions: ToolDefinitions = {
+        'test-trends': queryTool('product_analytics', { hidden_when_flag_on: 'test-one-tool' }),
+        'test-web-overview': queryTool('web_analytics', { hidden_when_flag_on: 'test-one-tool' }),
+        'test-analytics': queryTool('test_query_bundle', {
+            feature_flag: 'test-one-tool',
+            combines: ['test-trends', 'test-web-overview'],
+            required_scopes: ['query:read', 'web_analytics:read'],
+        }),
+    }
+    const featureFlags = { 'test-one-tool': true }
+    const allowing = (filter: 'tools' | 'features' | 'heldTools', toolNames: string[]): Record<string, unknown> => {
+        switch (filter) {
+            case 'tools':
+                return { tools: toolNames }
+            case 'features':
+                return { features: toolNames.map((name) => definitions[name]!.feature) }
+            case 'heldTools':
+                return { heldTools: getHeldTools(toolNames, definitions) }
+        }
+    }
+    const roster = (options: Record<string, unknown>): string[] =>
+        getToolsForFeatures({ definitions, featureFlags, ...options })
+
+    it.each([
+        ['tools', ['test-trends', 'test-web-overview'], true],
+        ['tools', ['test-trends'], false],
+        ['features', ['test-trends', 'test-web-overview'], true],
+        ['features', ['test-trends'], false],
+        ['heldTools', ['test-trends', 'test-web-overview'], true],
+        ['heldTools', ['test-trends'], false],
+    ] as const)('a %s filter allowing %j admits the combined tool: %s', (filter, toolNames, admitted) => {
+        expect(roster(allowing(filter, [...toolNames])).includes('test-analytics')).toBe(admitted)
+    })
+
+    it.each(['tools', 'features', 'heldTools'] as const)(
+        'a %s filter that drops the combined tool keeps the wrapper it hides',
+        (filter) => {
+            expect(roster(allowing(filter, ['test-trends']))).toContain('test-trends')
+        }
+    )
+
+    it.each([
+        ['excludes the combined tool', { excludeTools: ['test-analytics'] }],
+        ['lacks a scope only the combined tool needs', { scopes: ['query:read'] }],
+    ])('a caller who %s keeps the wrapper it hides', (_label, options) => {
+        expect(roster(options)).toContain('test-trends')
+    })
+
+    it('drops a combined tool when the caller excludes a wrapper it runs', () => {
+        expect(roster({ excludeTools: ['test-web-overview'] })).not.toContain('test-analytics')
+    })
+
+    it('keeps the other wrappers when the caller excludes one a combined tool runs', () => {
+        expect(roster({ excludeTools: ['test-web-overview'] })).toContain('test-trends')
+    })
+
+    it('hides a wrapper while the combined tool that replaces it is listed', () => {
+        expect(roster({})).not.toContain('test-trends')
+    })
+
+    it('does not report a kept wrapper as flag-gated', () => {
+        const gated = getFlagGatedTools({ definitions, featureFlags, tools: ['test-trends'] })
+
+        expect(gated.map((tool) => tool.name)).not.toContain('test-trends')
     })
 })

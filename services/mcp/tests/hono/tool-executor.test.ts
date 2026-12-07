@@ -1538,6 +1538,30 @@ describe('ToolExecutor', () => {
             expect(result.isError).toBeFalsy()
             expect(received).toEqual([schema.parse(payload)])
         })
+
+        it("hands the handler the caller's roster", async () => {
+            let roster: string[] | undefined
+            const { schema } = GENERATED_TOOL_MAP['query-trends']!()
+            getToolByNameSpy = vi.spyOn(catalog, 'getToolByName').mockReturnValue({
+                build() {
+                    return this.base
+                },
+                base: {
+                    schema,
+                    handler: async (context: { tools?: { name: string }[] }) => {
+                        roster = context.tools?.map((tool) => tool.name)
+                        return { results: [] }
+                    },
+                },
+            } as any)
+
+            await executor.handleToolCall(
+                { name: 'query-trends', arguments: { query: { series: [] } } },
+                makeToolExecutorState([{ name: 'query-trends' }, { name: 'explain-chart' }], { useSingleExec: false })
+            )
+
+            expect(roster).toEqual(['query-trends', 'explain-chart'])
+        })
     })
 
     // A tools-mode client calls the metric-run tool directly, bypassing the exec

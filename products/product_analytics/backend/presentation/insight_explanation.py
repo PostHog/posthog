@@ -58,22 +58,13 @@ QUERY_KIND_BY_SHAPE = {
 }
 
 
-class StoryEvidenceQueryTool(models.TextChoices):
-    QUERY_TRENDS = "query-trends", "Trends"
-    QUERY_FUNNEL = "query-funnel", "Funnel"
-    QUERY_RETENTION = "query-retention", "Retention"
-    QUERY_STICKINESS = "query-stickiness", "Stickiness"
-    QUERY_PATHS = "query-paths", "Paths"
-    QUERY_LIFECYCLE = "query-lifecycle", "Lifecycle"
-
-
-QUERY_KIND_BY_TOOL = {
-    StoryEvidenceQueryTool.QUERY_TRENDS: "TrendsQuery",
-    StoryEvidenceQueryTool.QUERY_FUNNEL: "FunnelsQuery",
-    StoryEvidenceQueryTool.QUERY_RETENTION: "RetentionQuery",
-    StoryEvidenceQueryTool.QUERY_STICKINESS: "StickinessQuery",
-    StoryEvidenceQueryTool.QUERY_PATHS: "PathsQuery",
-    StoryEvidenceQueryTool.QUERY_LIFECYCLE: "LifecycleQuery",
+REDRAWABLE_QUERY_KINDS = {
+    "TrendsQuery",
+    "FunnelsQuery",
+    "RetentionQuery",
+    "StickinessQuery",
+    "PathsQuery",
+    "LifecycleQuery",
 }
 
 
@@ -129,11 +120,9 @@ class StoryEvidenceSerializer(serializers.Serializer):
         required=False,
         help_text="A link to the GitHub pull request or commit behind the fact. No other links are accepted.",
     )
-    queryTool = serializers.ChoiceField(
-        choices=StoryEvidenceQueryTool.choices,
-        allow_null=True,
+    redrawable = serializers.BooleanField(
         required=False,
-        help_text="The MCP query tool that can redraw `query`. The page redraws the query only when this is set.",
+        help_text="Whether the page can redraw `query` as an insight. The page redraws the query only when this is true.",
     )
     chart = StoryEvidenceChartSerializer(
         allow_null=True, required=False, help_text="The fact drawn as a chart, from its SQL."
@@ -149,12 +138,25 @@ class StoryEvidenceSerializer(serializers.Serializer):
             raise serializers.ValidationError("Only links to a GitHub pull request or commit are accepted.")
         return value
 
+    # Explanations saved before `redrawable` carry an MCP tool name in `queryTool`, and older MCP servers still send it.
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        attrs = super().to_internal_value(data)
+        if "redrawable" not in attrs and isinstance(data, dict) and data.get("queryTool"):
+            attrs["redrawable"] = True
+        return attrs
+
+    def to_representation(self, instance: Any) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        if "redrawable" not in data and isinstance(instance, dict) and instance.get("queryTool"):
+            data["redrawable"] = True
+        return data
+
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        tool = attrs.get("queryTool")
-        if tool is not None:
+        if attrs.get("redrawable"):
             query = attrs.get("query") or {}
-            if query.get("kind", "TrendsQuery") != QUERY_KIND_BY_TOOL[tool]:
-                raise serializers.ValidationError({"queryTool": "This tool cannot redraw a query of this kind."})
+            kind = query.get("kind", "TrendsQuery")
+            if not isinstance(kind, str) or kind not in REDRAWABLE_QUERY_KINDS:
+                raise serializers.ValidationError({"redrawable": "The page cannot redraw a query of this kind."})
         return attrs
 
 

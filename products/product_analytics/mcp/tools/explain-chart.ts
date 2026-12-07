@@ -4,14 +4,17 @@ import { MCPToolResultError, wrapError } from '@/lib/errors'
 import { withUiApp } from '@/resources/ui-apps'
 import { ExplainChartInputSchema } from '@/schema/tool-inputs'
 import { GENERATED_TOOLS } from '@/tools/generated/query-wrappers'
+import { queryToolArgs, queryToolFor } from '@/tools/query-tools'
 import { applyProjectTestAccountDefault } from '@/tools/query-wrapper-factory'
-import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type ToolBase } from '@/tools/types'
+import { analyzeQuery } from '@/tools/shared'
+import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type ToolBase, type ZodObjectAny } from '@/tools/types'
 
 import type {
     ExplainChartData,
     FunnelStepsExplainChartData,
     StoryChapter,
     StoryEvidenceChartData,
+    StoryEvidenceRedraw,
     StoryFunnelsQuery,
     StorySeriesResult,
     StoryTrendsQuery,
@@ -25,7 +28,6 @@ import {
 import { storyEvidenceNode } from 'products/product_analytics/mcp/apps/explainChart/storyEvidenceNode'
 import { funnelBreakdownLabel } from 'products/product_analytics/mcp/apps/explainChart/storySeries'
 
-import { analyzeQuery } from '../shared'
 import { findStepRange, findStoryRange, lastBucketInProgress } from './storyRanges'
 
 const schema = ExplainChartInputSchema
@@ -69,26 +71,34 @@ const NOT_OVER_TIME =
 const NOT_FUNNEL_STEPS =
     'This tool explains a funnel that shows steps, and this one shows conversion over time or time to convert. Write the explanation in the chat instead.'
 
-// The explanation redraws insight evidence through the query tool for its kind. A tool's schema is narrower than the
-// query's, so evidence the tool would refuse keeps its link and no chart.
-const REDRAW_TOOLS = new Map(
-    (
-        [
-            ['TrendsQuery', 'query-trends'],
-            ['FunnelsQuery', 'query-funnel'],
-            ['RetentionQuery', 'query-retention'],
-            ['StickinessQuery', 'query-stickiness'],
-            ['PathsQuery', 'query-paths'],
-            ['LifecycleQuery', 'query-lifecycle'],
-        ] as const
-    ).map(([kind, tool]) => [kind as string, { tool, schema: GENERATED_TOOLS[tool]!().schema }])
-)
+// A kind's wrapper schema is narrower than the query's, so evidence the wrapper would refuse keeps its link and no chart.
+const REDRAWABLE_KINDS = new Set([
+    'TrendsQuery',
+    'FunnelsQuery',
+    'RetentionQuery',
+    'StickinessQuery',
+    'PathsQuery',
+    'LifecycleQuery',
+])
 
-function redrawToolFor(query: Record<string, unknown> | undefined): string | null {
-    // A trends query may leave out `kind`, which the trends tool fills in.
+let generatedWrappers: ToolBase<ZodObjectAny>[] | undefined
+
+// A roster can rename or combine the query tools, so the redraw goes through whichever tool in it runs the kind.
+function redrawThrough(
+    tools: NonNullable<Context['tools']>,
+    query: Record<string, unknown> | undefined
+): StoryEvidenceRedraw | null {
+    // A trends query may leave out `kind`, which the trends wrapper fills in.
     const kind = query?.kind ?? 'TrendsQuery'
-    const redraw = query && typeof kind === 'string' ? REDRAW_TOOLS.get(kind) : undefined
-    return redraw && redraw.schema.safeParse(query).success ? redraw.tool : null
+    if (!query || typeof kind !== 'string' || !REDRAWABLE_KINDS.has(kind)) {
+        return null
+    }
+    const tool = queryToolFor(tools, kind)
+    if (!tool) {
+        return null
+    }
+    const args = queryToolArgs(tool, kind, query)
+    return tool.schema.safeParse(args).success ? { tool: tool.name, arguments: args } : null
 }
 
 type SqlEvidence = { chart: StoryEvidenceChartData | null } | { error: string }
@@ -128,6 +138,15 @@ async function runSqlEvidence(
         }
     }
     return results
+}
+
+type EvidenceInput = NonNullable<Params['chapters'][number]['evidence']>[number]
+
+function evidenceUrl(baseUrl: string, item: EvidenceInput): string | null {
+    if (item.query) {
+        return `${baseUrl}${newInsightPath(item.query)}`
+    }
+    return item.insightShortId ? `${baseUrl}/insights/${item.insightShortId}` : (item.url ?? null)
 }
 
 function sqlProblems(chapters: Params['chapters'], sqlEvidence: Map<string, SqlEvidence>): string[] {
@@ -370,18 +389,16 @@ export async function buildExplanation(context: Context, params: Params): Promis
             confidence: chapter.confidence ?? null,
             confidenceReason: chapter.confidence_reason ?? null,
             evidence: (chapter.evidence ?? []).map((item) => {
-                const queryTool = redrawToolFor(item.query)
+                generatedWrappers ??= Object.values(GENERATED_TOOLS).map((wrapper) => wrapper())
+                const redrawable = !!redrawThrough(generatedWrappers, item.query)
                 const sql = isSqlQuery(item.query) ? sqlEvidence.get(JSON.stringify(item.query)) : undefined
                 return {
                     text: item.text,
-                    url: item.query
-                        ? `${baseUrl}${newInsightPath(item.query)}`
-                        : item.insightShortId
-                          ? `${baseUrl}/insights/${item.insightShortId}`
-                          : (item.url ?? null),
+                    url: evidenceUrl(baseUrl, item),
                     query: item.query ?? null,
                     insightShortId: item.insightShortId ?? null,
-                    queryTool,
+                    redrawable,
+                    redraw: redrawable ? redrawThrough(context.tools ?? [], item.query) : null,
                     chart: sql && 'chart' in sql ? sql.chart : null,
                 }
             }),

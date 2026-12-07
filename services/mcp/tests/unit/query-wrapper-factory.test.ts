@@ -39,7 +39,7 @@ describe('createQueryWrapper _meta', () => {
         const tool = factory()
         expect(tool._meta).toEqual({
             ui: { resourceUri: 'ui://posthog/test.html' },
-            [POSTHOG_META_KEY]: { outputFormat: 'json' },
+            [POSTHOG_META_KEY]: { queryKinds: ['TestQuery'], outputFormat: 'json' },
         })
     })
 })

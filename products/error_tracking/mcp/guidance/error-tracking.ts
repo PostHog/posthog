@@ -1,6 +1,6 @@
-import { emptyResultRule, hasArg } from '../empty-result-rule'
-import type { GuidanceCall } from '../engine'
-import type { GuidanceRule } from '../rule-schema'
+import { emptyResultRule, hasArg } from '@/hono/guidance/empty-result-rule'
+import type { GuidanceCall } from '@/hono/guidance/engine'
+import type { GuidanceRule } from '@/hono/guidance/rule-schema'
 
 export const MCP_GUIDANCE_ERROR_TRACKING_EMPTY_SETUP_FLAG = 'mcp-guidance-error-tracking-empty-setup'
 export const MCP_GUIDANCE_ERROR_TRACKING_EMPTY_FILTERS_FLAG = 'mcp-guidance-error-tracking-empty-filters'

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 
 import { resolveScopePreset } from '@/lib/scope-preset'
+import { calledQueryKind, queryToolFor } from '@/tools/query-tools'
 
 import { placementState } from 'products/workflows/mcp/messagingPlacements'
 
@@ -111,8 +112,30 @@ function ruleApplies(rule: GuidanceRule, state: ResolvedState, preset: string): 
     const withheldForConsent = rule.requiresAiConsent === true && state.aiConsentGiven !== true
     return (
         rule.trigger.presets.includes(preset as GuidanceRule['trigger']['presets'][number]) &&
-        (withheldForConsent || rule.requiresTool.every((name) => state.allTools.some((tool) => tool.name === name)))
+        (withheldForConsent ||
+            (rule.requiresTool.every((name) => state.allTools.some((tool) => tool.name === name)) &&
+                (rule.requiresQueryKind ?? []).every((kind) => queryToolFor(state.allTools, kind))))
     )
+}
+
+function queryToolNames(rule: GuidanceRule, state: ResolvedState): Record<string, string> {
+    return Object.fromEntries(
+        (rule.requiresQueryKind ?? []).flatMap((kind) => {
+            const tool = queryToolFor(state.allTools, kind)
+            return tool ? [[kind, tool.name]] : []
+        })
+    )
+}
+
+function isSuppressingCall(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall): boolean {
+    if (rule.suppressIfCalled.some((pattern) => matchesToolPattern(pattern, call.toolName))) {
+        return true
+    }
+    const kind = calledQueryKind(
+        state.allTools.find(({ name }) => name === call.toolName),
+        call.args
+    )
+    return kind !== undefined && (rule.suppressIfQueryKindCalled ?? []).includes(kind)
 }
 
 // One script per rule, so a concurrent batch cannot reserve the same notice twice. The shown
@@ -211,7 +234,8 @@ export class GuidanceEngine {
             const scopes = countingScopes(state, firstSessionCall)
             let winner: GuidanceNotice | undefined
             for (const rule of rules) {
-                const result = await this.touchRule(rule, scopes, call, winner === undefined, productState)
+                const suppressing = isSuppressingCall(rule, state, call)
+                const result = await this.touchRule(rule, scopes, call, suppressing, winner === undefined, productState)
                 if (result === RuleResult.Fired) {
                     winner = await this.firedNotice(rule, state, call)
                 } else if (result === RuleResult.Suppressed && !winner) {
@@ -248,10 +272,10 @@ export class GuidanceEngine {
         rule: GuidanceRule,
         scopes: CountingScopes,
         call: GuidanceCall,
+        suppressing: boolean,
         canFire: boolean,
         productState: GuidanceProductState
     ): Promise<RuleResult> {
-        const suppressing = rule.suppressIfCalled.some((pattern) => matchesToolPattern(pattern, call.toolName))
         if (!suppressing && !triggerMatches(rule, call)) {
             return RuleResult.None
         }
@@ -374,7 +398,11 @@ function ruleNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall
     if (state.toolFeatureFlags?.[rule.flag] !== true) {
         return { ruleId: rule.id, outcome: 'flag_off' }
     }
-    return { ruleId: rule.id, outcome: 'shown', text: typeof rule.text === 'string' ? rule.text : rule.text(call) }
+    return {
+        ruleId: rule.id,
+        outcome: 'shown',
+        text: typeof rule.text === 'string' ? rule.text : rule.text(call, queryToolNames(rule, state)),
+    }
 }
 
 function experimentNotice(rule: ExperimentGuidanceRule, state: ResolvedState): GuidanceNotice {

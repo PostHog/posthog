@@ -1,6 +1,6 @@
-import { emptyResultRule, hasArg } from '../empty-result-rule'
-import type { GuidanceCall } from '../engine'
-import type { GuidanceRule, TextGuidanceRule } from '../rule-schema'
+import { emptyResultRule, hasArg } from '@/hono/guidance/empty-result-rule'
+import type { GuidanceCall } from '@/hono/guidance/engine'
+import type { GuidanceRule, TextGuidanceRule } from '@/hono/guidance/rule-schema'
 
 const SESSION_RECORDINGS_LIST_TOOL = 'query-session-recordings-list'
 

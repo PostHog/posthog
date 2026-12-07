@@ -26,6 +26,8 @@ from products.aeo.backend.facade.contracts import AI_VISIBILITY_ACCESS_FLAG
 from products.posthog_ai.eval_harness import long_lived_subprocess
 from products.posthog_ai.eval_harness.harness import services
 from products.posthog_ai.eval_harness.harness.services import (
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG,
     ensure_ai_gateway_binary,
     maintain_ai_gateway_mint_key,
     package_local_skills_archive,
@@ -259,6 +261,14 @@ def test_run_mcp_flag_overrides_rejects_a_malformed_value(monkeypatch: pytest.Mo
     monkeypatch.setenv("EVAL_MCP_FLAG_OVERRIDES", raw)
 
     with pytest.raises(ValueError, match="EVAL_MCP_FLAG_OVERRIDES"):
+        run_mcp_flag_overrides()
+
+
+@pytest.mark.parametrize("flag", [MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG])
+def test_run_mcp_flag_overrides_rejects_a_flag_the_harness_sets(monkeypatch: pytest.MonkeyPatch, flag: str) -> None:
+    monkeypatch.setenv("EVAL_MCP_FLAG_OVERRIDES", json.dumps({flag: False}))
+
+    with pytest.raises(ValueError, match=flag):
         run_mcp_flag_overrides()
 
 
