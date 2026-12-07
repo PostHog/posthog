@@ -586,10 +586,15 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
                 lookback_seconds=data.get("lookback_seconds", 0),
             )
 
+        connection_id = data.get("connection_id")
         result = check_incremental_eligibility(
             data["query"],
             config,
-            database=definition_database(self.team_id, user=cast(User, request.user)),
+            database=definition_database(
+                self.team_id,
+                user=cast(User, request.user),
+                connection_id=str(connection_id) if connection_id else None,
+            ),
         )
         return response.Response(
             incremental_config.IncrementalEligibilitySerializer(

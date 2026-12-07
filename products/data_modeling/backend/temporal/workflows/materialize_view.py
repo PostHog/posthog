@@ -96,6 +96,7 @@ NON_RETRYABLE_ERRORS = [
     "WindowCannotShrinkError",
     "UnstorableIntegerError",
     "EndpointMaterializationTurnedOffError",
+    "ConnectionModelError",
 ]
 
 

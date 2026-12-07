@@ -33,7 +33,11 @@ import {
     DataModelingNodesRetrieveLookup,
     type NodeFrequencyBoundsApi,
 } from 'products/data_modeling/frontend/generated/api.schemas'
-import { dataModelingJobsList, warehouseSavedQueriesResumeCreate } from 'products/data_warehouse/frontend/generated/api'
+import {
+    dataModelingJobsList,
+    warehouseSavedQueriesCheckIncrementalCreate,
+    warehouseSavedQueriesResumeCreate,
+} from 'products/data_warehouse/frontend/generated/api'
 import { DataModelingJobsListEngine } from 'products/data_warehouse/frontend/generated/api.schemas'
 import type {
     DataModelingJobApi,
@@ -487,15 +491,18 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
             INCREMENTAL_CHECK_LOADING as DataWarehouseSavedQueryIncrementalCheck | null,
             {
                 loadIncrementalCheck: async () => {
-                    const sql = values.savedQuery?.query?.query
-                    if (!sql) {
+                    const query = values.savedQuery?.query
+                    if (!query?.query) {
                         return null
                     }
                     // A rejected check is not the user's error, so never toast: the panel just omits the
                     // incremental option. A 4xx is a deterministic refusal, so it is not retried. Anything
                     // else is ours to look at, and the next savedQuery reload gets to try again.
                     try {
-                        return await api.dataWarehouseSavedQueries.checkIncremental({ query: sql })
+                        return await warehouseSavedQueriesCheckIncrementalCreate(String(ApiConfig.getCurrentTeamId()), {
+                            query: query.query,
+                            connection_id: query.connectionId,
+                        })
                     } catch (e) {
                         if (!(e instanceof ApiError && e.status && e.status >= 400 && e.status < 500)) {
                             posthog.captureException(e)

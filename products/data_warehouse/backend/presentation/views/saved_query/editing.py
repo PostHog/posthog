@@ -1144,7 +1144,11 @@ class DataWarehouseSavedQuerySerializer(
         # Without column types the nullable key check is skipped, and the runtime guard catches a
         # nullable key on the first incremental run instead.
         column_types = {name: clickhouse_type for name, clickhouse_type in output_columns or [] if clickhouse_type}
-        database = definition_database(self.context["team_id"], user=cast(User, self.context["request"].user))
+        database = definition_database(
+            self.context["team_id"],
+            user=cast(User, self.context["request"].user),
+            connection_id=ViewEngine.from_query(query).connection_id,
+        )
         result = check_incremental_eligibility(
             sql,
             IncrementalConfig(

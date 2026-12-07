@@ -79,7 +79,7 @@ describe('materializationJobsLogic', () => {
                 '/api/projects/:team_id/data_modeling_nodes/:id/': [404, { detail: 'Not found' }],
             },
             post: {
-                '/api/environments/:team_id/warehouse_saved_queries/check_incremental/': () => {
+                '/api/projects/:team_id/warehouse_saved_queries/check_incremental/': () => {
                     checkCalls += 1
                     return [200, ELIGIBLE_CHECK]
                 },
@@ -495,7 +495,7 @@ describe('materializationJobsLogic', () => {
             releaseCheck = resolve
         })
         const mocks = apiMocks({ isMaterialized: true })
-        mocks.post!['/api/environments/:team_id/warehouse_saved_queries/check_incremental/'] = async () => {
+        mocks.post!['/api/projects/:team_id/warehouse_saved_queries/check_incremental/'] = async () => {
             await heldCheck
             return [200, ELIGIBLE_CHECK]
         }
@@ -533,7 +533,7 @@ describe('materializationJobsLogic', () => {
             let checkCalls = 0
             const mocks = apiMocks({ isMaterialized: true })
             mocks.post = {
-                '/api/environments/:team_id/warehouse_saved_queries/check_incremental/': () => {
+                '/api/projects/:team_id/warehouse_saved_queries/check_incremental/': () => {
                     checkCalls += 1
                     return [status, body]
                 },
@@ -580,7 +580,7 @@ describe('materializationJobsLogic', () => {
                 },
             },
             post: {
-                '/api/environments/:team_id/warehouse_saved_queries/check_incremental/': ELIGIBLE_CHECK,
+                '/api/projects/:team_id/warehouse_saved_queries/check_incremental/': ELIGIBLE_CHECK,
                 '/api/projects/:team_id/warehouse_saved_queries/:id/materialize/': () => {
                     materializations++
                     return [200, {}]

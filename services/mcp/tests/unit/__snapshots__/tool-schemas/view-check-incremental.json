@@ -2,6 +2,17 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Body of the `check_incremental` action: a query and an optional config to check it against.",
     "properties": {
+        "connection_id": {
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "The direct connection the query runs on. Omit it for a query that runs on PostHog."
+        },
         "incremental_key": {
             "anyOf": [
                 {

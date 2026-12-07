@@ -2877,7 +2877,10 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                                                 <span className="text-muted cursor-pointer">&#9432;</span>
                                             </Tooltip>
                                         </div>
-                                        <IncrementalConfigFields queries={candidates.queries} />
+                                        <IncrementalConfigFields
+                                            queries={candidates.queries}
+                                            connectionId={values.sourceQuery.source.connectionId}
+                                        />
                                     </>
                                 )}
                             </LemonField>

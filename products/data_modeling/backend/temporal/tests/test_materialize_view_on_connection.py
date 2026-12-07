@@ -1,0 +1,225 @@
+import uuid
+from collections.abc import Iterator
+from datetime import timedelta
+
+import pytest
+from unittest.mock import patch
+
+from django.db import connection as django_connection
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+
+from posthog.sync import database_sync_to_async
+
+from products.data_modeling.backend.facade.flags import CONNECTION_MODELS_FEATURE_FLAG
+from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
+from products.data_modeling.backend.logic.connection_models import ConnectionModelError
+from products.data_modeling.backend.temporal.activities import MaterializeViewInputs, materialize_view_activity
+from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
+from products.data_warehouse.backend.facade.api import upsert_direct_postgres_table
+from products.warehouse_sources.backend.facade.models import (
+    DataWarehouseTable,
+    ExternalDataSource,
+    postgres_columns_to_dwh_columns,
+)
+from products.warehouse_sources.backend.facade.source_management import SSL_REQUIRED_AFTER_DATE
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.django_db]
+
+READER_ROLE = "posthog_models_test_reader"
+READER_PASSWORD = "posthog_models_test_reader"
+REVENUE_QUERY = "SELECT customer_id, sum(amount) AS revenue FROM orders GROUP BY customer_id"
+
+
+def _warehouse_dsn() -> dict[str, str]:
+    settings_dict = django_connection.settings_dict
+    return {
+        "host": settings_dict["HOST"],
+        "port": str(settings_dict["PORT"]),
+        "dbname": settings_dict["NAME"],
+        "user": settings_dict["USER"],
+        "password": settings_dict["PASSWORD"],
+    }
+
+
+def _run_in_warehouse(statement: sql.Composed) -> list[tuple]:
+    with psycopg.connect(make_conninfo(**_warehouse_dsn()), autocommit=True) as warehouse:
+        cursor = warehouse.execute(statement)
+        return cursor.fetchall() if cursor.description else []
+
+
+@pytest.fixture
+def shop_schema() -> Iterator[str]:
+    schema = f"shop_{uuid.uuid4().hex[:8]}"
+    orders = sql.Identifier(schema, "orders")
+    _run_in_warehouse(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+    _run_in_warehouse(
+        sql.SQL("CREATE TABLE {} (id integer, customer_id integer, amount integer, position numeric(10, 1))").format(
+            orders
+        )
+    )
+    _run_in_warehouse(sql.SQL("INSERT INTO {} VALUES (1, 1, 10, 1.5), (2, 1, 20, 2.5), (3, 2, 5, 3.5)").format(orders))
+    yield schema
+
+
+async def _connection_view(
+    ateam,
+    adag,
+    schema: str,
+    user: str,
+    password: str,
+    *,
+    query: str = REVENUE_QUERY,
+    incremental_config: dict | None = None,
+) -> tuple[Node, ExternalDataSource]:
+    def create() -> tuple[Node, ExternalDataSource]:
+        dsn = _warehouse_dsn()
+        source = ExternalDataSource.objects.create(
+            team=ateam,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            status=ExternalDataSource.Status.COMPLETED,
+            source_type="Postgres",
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            job_inputs={
+                "host": dsn["host"],
+                "port": int(dsn["port"]),
+                "database": dsn["dbname"],
+                "user": user,
+                "password": password,
+                "schema": schema,
+            },
+        )
+        ExternalDataSource.objects.filter(pk=source.pk).update(created_at=SSL_REQUIRED_AFTER_DATE - timedelta(days=1))
+        source.refresh_from_db()
+        upsert_direct_postgres_table(
+            None,
+            schema_name="orders",
+            source=source,
+            columns=postgres_columns_to_dwh_columns(
+                [
+                    ("id", "integer", True),
+                    ("customer_id", "integer", True),
+                    ("amount", "integer", True),
+                    ("position", "numeric", True),
+                ]
+            ),
+            source_schema=schema,
+            source_table_name="orders",
+        )
+        view = DataWarehouseSavedQuery.objects.create(
+            team=ateam,
+            name=f"customer_revenue_{uuid.uuid4().hex[:8]}",
+            query={"kind": "HogQLQuery", "query": query, "connectionId": str(source.pk)},
+            incremental_config=incremental_config,
+            is_materialized=True,
+        )
+        node = Node.objects.create(team=ateam, dag=adag, saved_query=view, name=view.name, type=NodeType.MAT_VIEW)
+        return node, source
+
+    return await database_sync_to_async(create)()
+
+
+async def _materialize(activity_environment, ateam, adag, ajob, node: Node):
+    inputs = MaterializeViewInputs(team_id=ateam.pk, dag_id=str(adag.id), node_id=str(node.id), job_id=str(ajob.id))
+    with patch(
+        "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+    ):
+        return await activity_environment.run(materialize_view_activity, inputs)
+
+
+def _built_rows(table_name: str, key: str, value: str) -> list[tuple]:
+    return _run_in_warehouse(
+        sql.SQL("SELECT {key}, {value} FROM {table} ORDER BY {key}").format(
+            key=sql.Identifier(key), value=sql.Identifier(value), table=sql.Identifier("posthog_models", table_name)
+        )
+    )
+
+
+async def test_builds_the_view_inside_its_connection_and_rebuilds_it_on_the_next_run(
+    activity_environment, ateam, adag, ajob, shop_schema
+):
+    settings_dict = django_connection.settings_dict
+    node, source = await _connection_view(ateam, adag, shop_schema, settings_dict["USER"], settings_dict["PASSWORD"])
+
+    first = await _materialize(activity_environment, ateam, adag, ajob, node)
+    _run_in_warehouse(sql.SQL("INSERT INTO {} VALUES (4, 3, 7, 4.5)").format(sql.Identifier(shop_schema, "orders")))
+    second = await _materialize(activity_environment, ateam, adag, ajob, node)
+
+    assert (first.row_count, second.row_count, first.file_uris) == (2, 3, [])
+    assert _built_rows(node.name, "customer_id", "revenue") == [(1, 30), (2, 5), (3, 7)]
+    registered = await database_sync_to_async(
+        lambda: list(
+            DataWarehouseTable.objects.filter(team_id=ateam.pk, external_data_source_id=source.pk)
+            .exclude(deleted=True)
+            .values_list("name", "url_pattern")
+        )
+    )()
+    assert sorted(registered) == sorted(
+        [("orders", "direct://postgres"), (f"posthog_models.{node.name}", "direct://postgres")]
+    )
+    view = await database_sync_to_async(DataWarehouseSavedQuery.objects.select_related("table").get)(
+        team_id=ateam.pk, name=node.name
+    )
+    assert view.table is not None
+    assert view.table.name == f"posthog_models.{node.name}"
+
+
+@pytest.mark.parametrize("incremental_key", ["id", "position"])
+async def test_an_incremental_view_merges_only_the_new_rows_into_the_built_table(
+    activity_environment, ateam, adag, ajob, shop_schema, incremental_key
+):
+    settings_dict = django_connection.settings_dict
+    node, _ = await _connection_view(
+        ateam,
+        adag,
+        shop_schema,
+        settings_dict["USER"],
+        settings_dict["PASSWORD"],
+        query="SELECT id, position, amount FROM orders",
+        incremental_config={
+            "enabled": True,
+            "incremental_key": incremental_key,
+            "unique_key": ["id"],
+            "lookback_seconds": 0,
+        },
+    )
+
+    first = await _materialize(activity_environment, ateam, adag, ajob, node)
+    _run_in_warehouse(
+        sql.SQL("UPDATE {} SET amount = 999 WHERE id = 1").format(sql.Identifier("posthog_models", node.name))
+    )
+    _run_in_warehouse(sql.SQL("INSERT INTO {} VALUES (4, 3, 7, 4.5)").format(sql.Identifier(shop_schema, "orders")))
+    second = await _materialize(activity_environment, ateam, adag, ajob, node)
+
+    assert (first.incremental, first.row_count, second.incremental, second.row_count) == (False, 3, True, 2)
+    assert _built_rows(node.name, "id", "amount") == [(1, 999), (2, 20), (3, 5), (4, 7)]
+    job = await database_sync_to_async(DataModelingJob.objects.get)(pk=ajob.pk)
+    assert job.run_mode == DataModelingJob.RunMode.INCREMENTAL
+
+
+async def test_a_connection_that_cannot_create_tables_fails_without_retrying(
+    activity_environment, ateam, adag, ajob, shop_schema
+):
+    _run_in_warehouse(
+        sql.SQL(
+            "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = {role}) "
+            "THEN CREATE ROLE {ident} LOGIN PASSWORD {password}; END IF; END $$"
+        ).format(
+            role=sql.Literal(READER_ROLE), ident=sql.Identifier(READER_ROLE), password=sql.Literal(READER_PASSWORD)
+        )
+    )
+    _run_in_warehouse(
+        sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(sql.Identifier(shop_schema), sql.Identifier(READER_ROLE))
+    )
+    _run_in_warehouse(
+        sql.SQL("GRANT SELECT ON {} TO {}").format(sql.Identifier(shop_schema, "orders"), sql.Identifier(READER_ROLE))
+    )
+    node, _ = await _connection_view(ateam, adag, shop_schema, READER_ROLE, READER_PASSWORD)
+
+    with pytest.raises(ConnectionModelError, match="Grant CREATE and USAGE on schema posthog_models"):
+        await _materialize(activity_environment, ateam, adag, ajob, node)
+
+    assert ConnectionModelError.__name__ in NON_RETRYABLE_ERRORS

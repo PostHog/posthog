@@ -30590,6 +30590,11 @@ export namespace Schemas {
          * @maximum 2592000
          */
       lookback_seconds?: number;
+      /**
+         * The direct connection the query runs on. Omit it for a query that runs on PostHog.
+         * @nullable
+         */
+      connection_id?: string | null;
     }
 
     export interface CheckSchemaNameResponse {

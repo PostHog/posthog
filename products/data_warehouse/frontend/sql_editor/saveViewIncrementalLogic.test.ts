@@ -58,6 +58,30 @@ describe('saveViewIncrementalLogic', () => {
         form.unmount()
     })
 
+    it('checks the query against the connection it runs on', async () => {
+        const checkRequest = jest
+            .spyOn(api, 'warehouseSavedQueriesCheckIncrementalCreate')
+            .mockResolvedValue(ELIGIBLE_CHECK)
+        const form = lemonDialogLogic({ dialogKey: 'save-view' })
+        form.mount()
+        const logic = saveViewIncrementalLogic({
+            dialogKey: 'save-view',
+            query: 'SELECT * FROM orders',
+            connectionId: 'connection-1',
+            enabled: true,
+        })
+        logic.mount()
+
+        await waitFor(() =>
+            expect(checkRequest).toHaveBeenCalledWith(expect.any(String), {
+                query: 'SELECT * FROM orders',
+                connection_id: 'connection-1',
+            })
+        )
+        logic.unmount()
+        form.unmount()
+    })
+
     it('discards an old response when the selected SQL changes', async () => {
         let finishOldCheck!: (check: IncrementalEligibilityApi) => void
         const checkRequest = jest

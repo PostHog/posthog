@@ -16,6 +16,8 @@ from products.data_modeling.backend.facade.api import (
     promote_view_nodes_to_matview,
     unlink_table,
 )
+from products.data_modeling.backend.facade.contracts import ViewEngine
+from products.data_modeling.backend.facade.enums import ViewEngineTarget
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.data_modeling.backend.temporal.activities.materialize_view import (
     LiveFiles,
@@ -200,6 +202,8 @@ async def prepare_queryable_table_activity(inputs: PrepareQueryableTableInputs) 
     logger = LOGGER.bind()
 
     saved_query = await _get_saved_query_with_table(inputs)
+    if ViewEngine.from_query(saved_query.query).target == ViewEngineTarget.CONNECTION:
+        return PrepareQueryableTableResult(storage_delta_mib=None, total_storage_mib=None)
     staged = await _stage_files(inputs, saved_query, logger)
     return await _publish_table(inputs, saved_query, staged, logger)
 

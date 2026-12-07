@@ -86,10 +86,17 @@ from products.data_modeling.backend.facade.api import (
     set_incremental_state,
     wrap_with_incremental_guard,
 )
-from products.data_modeling.backend.facade.contracts import IncrementalConfig, IncrementalKeyValue, IncrementalState
+from products.data_modeling.backend.facade.contracts import (
+    IncrementalConfig,
+    IncrementalKeyValue,
+    IncrementalState,
+    ViewEngine,
+)
+from products.data_modeling.backend.facade.enums import ViewEngineTarget
 from products.data_modeling.backend.facade.modeling import bounded_resolver_factory_for_view
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
+from products.data_modeling.backend.logic.connection_models import materialize_on_connection
 from products.data_modeling.backend.logic.incremental import (
     clear_window_span,
     finish_first_build,
@@ -2199,6 +2206,23 @@ def _watermark_table_uri(objects: MatviewInputObjects) -> str:
     return _build_model_table_uri(objects.team.pk, objects.saved_query.id.hex, objects.saved_query.normalized_name)
 
 
+async def _materialize_on_connection(
+    objects: MatviewInputObjects, logger: FilteringBoundLogger
+) -> MaterializeViewResult:
+    async with Heartbeater():
+        built = await database_sync_to_async_pool(materialize_on_connection)(objects.saved_query, objects.job)
+    await logger.ainfo(f"Built {built.table_name} on the view's connection with {built.row_count} rows")
+    return MaterializeViewResult(
+        node_id=str(objects.node.id),
+        node_name=objects.node.name,
+        row_count=built.row_count,
+        table_uri=built.table_name,
+        file_uris=[],
+        saved_query_id=str(objects.saved_query.id),
+        incremental=built.incremental,
+    )
+
+
 @activity.defn
 async def materialize_view_activity(inputs: MaterializeViewInputs) -> MaterializeViewResult:
     """Materialize a view by executing its query and writing to delta lake."""
@@ -2209,6 +2233,8 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
 
     objects = await _get_matview_input_objects(inputs)
     bind_data_modeling_log_context(inputs.team_id, objects.saved_query.id)
+    if ViewEngine.from_query(objects.saved_query.query).target == ViewEngineTarget.CONNECTION:
+        return await _materialize_on_connection(objects, logger)
     tag_queries(materialized_saved_query_id=str(objects.saved_query.id))
     activity_span = trace.get_current_span()
     activity_span.set_attributes({"team_id": inputs.team_id, "saved_query_id": str(objects.saved_query.id)})

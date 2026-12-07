@@ -130,12 +130,15 @@ _NON_KEY_TYPE_LABELS = {
 _NON_UNIQUE_KEY_TYPE_LABELS = {"array", "tuple", "map", "interval", "aggregate", "json", "struct"}
 
 
-def definition_database(team_id: int, *, user: Optional["User"] = None) -> Database:
+def definition_database(
+    team_id: int, *, user: Optional["User"] = None, connection_id: Optional[str] = None
+) -> Database:
     """The team's HogQL schema with every saved query read as its definition, never as its materialized table."""
     return Database.create_for(
         team_id=team_id,
         user=user,
         modifiers=HogQLQueryModifiers(useMaterializedViews=False),
+        connection_id=connection_id,
         bypass_warehouse_access_control=user is None,
     )
 

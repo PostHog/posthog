@@ -1,3 +1,5 @@
+import uuid
+
 from posthog.test.base import APIBaseTest
 from unittest.mock import AsyncMock, patch
 
@@ -9,7 +11,7 @@ from products.data_warehouse.backend.presentation.views.saved_query.incremental_
     CheckIncrementalThrottle,
 )
 from products.data_warehouse.backend.presentation.views.saved_query.viewset import DataWarehouseSavedQueryViewSet
-from products.warehouse_sources.backend.facade.models import DataWarehouseTable
+from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 
 GROUPED = "SELECT toStartOfDay(timestamp) AS day, count() AS c FROM events GROUP BY day"
 CONFIG = {"enabled": True, "incremental_key": "day", "unique_key": ["day"]}
@@ -243,6 +245,32 @@ class TestSavedQueryIncremental(APIBaseTest):
         assert response.status_code == 200, response.json()
         assert "timestamp" in response.json()["key_candidates"]
         assert "*" not in response.json()["key_candidates"]
+
+    def test_check_incremental_expands_star_against_the_querys_connection(self):
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            status=ExternalDataSource.Status.COMPLETED,
+            source_type="Postgres",
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            job_inputs={"host": "localhost", "port": 5432, "database": "shop", "user": "u", "schema": "shop"},
+        )
+        DataWarehouseTable.objects.create(
+            name="orders",
+            format="Parquet",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="",
+            columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
+        )
+
+        response = self.client.post(
+            self._url("check_incremental/"), {"query": "SELECT * FROM orders", "connection_id": str(source.pk)}
+        )
+
+        assert response.status_code == 200, response.json()
+        assert response.json()["key_candidates"] == ["id"]
 
     def test_a_star_query_saves_with_a_config_naming_an_expanded_column(self):
         response = self._create(

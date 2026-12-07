@@ -404,7 +404,7 @@ class TestSavedQuery(APIBaseTest):
             ("raw_flag_sent_as_a_string", str, {"sendRawQuery": "true"}),
         ]
     )
-    def test_a_hogql_view_on_a_direct_connection_saves_with_the_connection_models_flag(
+    def test_a_hogql_view_on_a_direct_connection_saves_and_materializes_with_the_connection_models_flag(
         self,
         _name: str,
         spell_connection_id: Callable[[uuid.UUID], str],
@@ -412,8 +412,12 @@ class TestSavedQuery(APIBaseTest):
     ) -> None:
         source = self._direct_postgres_source_with_orders()
 
-        with patch(
-            "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
+        with (
+            patch(
+                "posthoganalytics.feature_enabled",
+                side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG,
+            ),
+            patch.object(DataWarehouseSavedQuery, "schedule_materialization") as schedule_materialization,
         ):
             saved = self._save_view_on_connection(
                 source,
@@ -421,12 +425,17 @@ class TestSavedQuery(APIBaseTest):
                 connection_id=spell_connection_id(source.pk),
                 query_fields=query_fields,
             )
+            materialized = self.client.post(
+                f"/api/environments/{self.team.id}/warehouse_saved_queries/{saved.json()['id']}/materialize"
+            )
 
         self.assertEqual(saved.status_code, 201, saved.content)
         self.assertEqual(saved.json()["query"]["connectionId"], str(source.pk))
         self.assertIs(saved.json()["query"]["sendRawQuery"], False)
-        self.assertFalse(saved.json()["engine"]["capabilities"]["materialize"]["available"])
+        self.assertTrue(saved.json()["engine"]["capabilities"]["materialize"]["available"])
         self.assertTrue(Node.objects.filter(team=self.team, saved_query__name="paid_orders").exists())
+        self.assertEqual(materialized.status_code, 200, materialized.content)
+        schedule_materialization.assert_called_once()
 
     def test_a_catalog_build_checks_the_connection_models_flag_at_most_once(self) -> None:
         source = self._direct_postgres_source_with_orders()
@@ -451,13 +460,30 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual((clickhouse_catalog_checks, len(flag_checks)), (0, 1))
         self.assertTrue(connection_catalog.has_table("small_orders"))
 
-    def test_views_on_a_direct_connection_are_in_its_schema_autocomplete_and_lineage(self) -> None:
+    def _link_built_table(self, source: ExternalDataSource, view_id: str) -> None:
+        built_table = DataWarehouseTable.objects.create(
+            name="posthog_models.paid_orders",
+            format="Parquet",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="direct://postgres",
+            options={"direct_postgres_schema": "posthog_models", "direct_postgres_table": "paid_orders"},
+            columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "valid": True}},
+        )
+        DataWarehouseSavedQuery.objects.filter(id=view_id).update(table=built_table, is_materialized=True)
+
+    @parameterized.expand([("plain_upstream", False), ("built_upstream", True)])
+    def test_views_on_a_direct_connection_are_in_its_schema_autocomplete_and_lineage(
+        self, _name: str, upstream_built: bool
+    ) -> None:
         source = self._direct_postgres_source_with_orders()
 
         with patch(
             "posthoganalytics.feature_enabled", side_effect=lambda key, *_, **__: key == CONNECTION_MODELS_FEATURE_FLAG
         ):
             upstream = self._save_view_on_connection(source, "SELECT id FROM orders WHERE id > 1")
+            if upstream_built:
+                self._link_built_table(source, upstream.json()["id"])
             downstream = self._save_view_on_connection(source, "SELECT id FROM paid_orders", name="big_orders")
             schema = cast(
                 DatabaseSchemaQueryResponse,
@@ -483,6 +509,7 @@ class TestSavedQuery(APIBaseTest):
         self.assertEqual(
             (schema.tables["paid_orders"].type, list(schema.tables["paid_orders"].fields)), ("view", ["id"])
         )
+        self.assertNotIn("posthog_models.paid_orders", schema.tables)
         self.assertIn("paid_orders", [suggestion.label for suggestion in autocomplete.suggestions])
         self.assertEqual(
             {
@@ -4381,14 +4408,14 @@ class TestViewEngineFromQuery(SimpleTestCase):
         ]
     )
     def test_connection_models_flag_opens_hogql_connection_views_only(
-        self, _name: str, keys: dict, opens: bool
+        self, _name: str, keys: dict, materializes: bool
     ) -> None:
         engine = replace(
             ViewEngine.from_query({"kind": "HogQLQuery", "query": "SELECT 1", **keys}),
             connection_models_enabled=True,
         )
-        self.assertEqual(engine.has_lineage.available, opens)
-        self.assertFalse(engine.can_materialize.available)
+        self.assertEqual(engine.can_materialize.available, materializes)
+        self.assertEqual(engine.has_lineage.available, materializes)
         self.assertFalse(engine.referenceable_from_clickhouse.available)
 
 

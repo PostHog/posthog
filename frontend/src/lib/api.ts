@@ -105,7 +105,6 @@ import {
     DataModelingNode,
     DataWarehouseManagedViewsetSavedQuery,
     DataWarehouseSavedQuery,
-    DataWarehouseSavedQueryIncrementalCheck,
     DataWarehouseSavedQueryDependencies,
     DataWarehouseSavedQueryDraft,
     DataWarehouseSavedQueryFolder,
@@ -5516,14 +5515,6 @@ const api = {
                 .dataWarehouseSavedQuery(viewId)
                 .withAction('run')
                 .create({ data: { full_refresh: !!fullRefresh } })
-        },
-        async checkIncremental(data: {
-            query: string
-            incremental_key?: string
-            unique_key?: string[]
-            lookback_seconds?: number
-        }): Promise<DataWarehouseSavedQueryIncrementalCheck> {
-            return await new ApiRequest().dataWarehouseSavedQueries().withAction('check_incremental').create({ data })
         },
         async cancel(viewId: DataWarehouseSavedQuery['id']): Promise<void> {
             return await new ApiRequest().dataWarehouseSavedQuery(viewId).withAction('cancel').create()

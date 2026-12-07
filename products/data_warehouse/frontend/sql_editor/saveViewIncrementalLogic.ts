@@ -12,6 +12,7 @@ import type { IncrementalEligibilityApi } from '../generated/api.schemas'
 
 export interface SaveViewIncrementalLogicProps {
     query: string
+    connectionId?: string | null
     dialogKey: string
     enabled: boolean
 }
@@ -87,6 +88,7 @@ export const saveViewIncrementalLogic: LogicWrapper<saveViewIncrementalLogicType
                     try {
                         check = await api.warehouseSavedQueriesCheckIncrementalCreate(String(teamId), {
                             query: props.query,
+                            connection_id: props.connectionId,
                         })
                     } catch (error) {
                         if (!(error instanceof ApiError && error.status && error.status >= 400 && error.status < 500)) {

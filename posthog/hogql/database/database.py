@@ -2742,7 +2742,9 @@ class Database(BaseModel):
         backing_table_ids = {
             sq.table_id
             for sq in (*all_saved_queries, *endpoint_saved_queries)
-            if sq.table_id is not None and sq.table is not None and sq.folder_path in sq.table.url_pattern
+            if sq.table_id is not None
+            and sq.table is not None
+            and (is_direct_query or sq.folder_path in sq.table.url_pattern)
         }
 
         with timings.measure("data_warehouse_joins", emit_span=True):

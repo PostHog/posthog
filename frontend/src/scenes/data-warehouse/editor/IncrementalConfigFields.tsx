@@ -67,6 +67,7 @@ export function incrementalFieldErrorFromSave(error: unknown): { field: string; 
 
 interface IncrementalConfigFieldsProps {
     queries: string[]
+    connectionId?: string | null
 }
 
 /** What the user has picked so far, before it becomes a saved incremental config. */
@@ -314,12 +315,13 @@ export function IncrementalConfigOptions({
  * Rendered only when the view is being materialized, since incremental describes how a
  * materialized table is refreshed and means nothing without one.
  */
-export function IncrementalConfigFields({ queries }: IncrementalConfigFieldsProps): JSX.Element | null {
+export function IncrementalConfigFields({ queries, connectionId }: IncrementalConfigFieldsProps): JSX.Element | null {
     const formLogic = useMountedLogic(lemonDialogLogic)
     const { form } = useValues(formLogic)
     const { check, checkLoading } = useValues(
         saveViewIncrementalLogic({
             query: queries[Number(form.saveTarget)] ?? '',
+            connectionId,
             dialogKey: String(formLogic.key),
             enabled: Boolean(form.materializeAfterSave),
         })

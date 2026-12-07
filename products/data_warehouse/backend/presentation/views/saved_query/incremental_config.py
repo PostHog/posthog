@@ -128,3 +128,8 @@ class CheckIncrementalSerializer(serializers.Serializer):
         max_value=MAX_LOOKBACK_SECONDS,
         help_text="How far back before the watermark to re-read each run, to pick up late-arriving data.",
     )
+    connection_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        help_text="The direct connection the query runs on. Omit it for a query that runs on PostHog.",
+    )

@@ -315,6 +315,9 @@ const viewCheckIncremental = (): ToolBase<
         if (params.lookback_seconds !== undefined) {
             body['lookback_seconds'] = params.lookback_seconds
         }
+        if (params.connection_id !== undefined) {
+            body['connection_id'] = params.connection_id
+        }
         const result = await context.api.request<Schemas.IncrementalEligibility>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/warehouse_saved_queries/check_incremental/`,

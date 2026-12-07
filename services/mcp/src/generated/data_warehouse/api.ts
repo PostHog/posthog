@@ -930,6 +930,10 @@ export const WarehouseSavedQueriesCheckIncrementalCreateBody = () => zod
             .max(warehouseSavedQueriesCheckIncrementalCreateBodyLookbackSecondsMax)
             .optional()
             .describe('How far back before the watermark to re-read each run, to pick up late-arriving data.'),
+        connection_id: zod
+            .string()
+            .nullish()
+            .describe('The direct connection the query runs on. Omit it for a query that runs on PostHog.'),
     })
     .describe('Body of the `check_incremental` action: a query and an optional config to check it against.')
 
