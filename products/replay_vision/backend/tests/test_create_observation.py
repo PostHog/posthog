@@ -38,7 +38,9 @@ from products.replay_vision.backend.models.replay_observation import (
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.replay_vision_admission_budget import ReplayVisionAdmissionBudget
 from products.replay_vision.backend.quota import QuotaState, compute_scanner_budget
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
+    call_scanner_provider_activity,
+)
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
 from products.replay_vision.backend.temporal.activities.upload_video_to_gemini import upload_video_to_gemini_activity
@@ -1067,7 +1069,7 @@ class TestEgressConsentRecheck:
     async def test_provider_aborts_before_generation_when_consent_withdrawn(self) -> None:
         team = await sync_to_async(self._team_without_consent)()
         with patch(
-            "products.replay_vision.backend.temporal.activities.call_scanner_provider._run_mission"
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.mission._run_mission"
         ) as mock_run_mission:
             with pytest.raises(ConsentWithdrawnError) as exc_info:
                 await ActivityEnvironment().run(
