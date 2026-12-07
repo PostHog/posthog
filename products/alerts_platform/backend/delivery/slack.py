@@ -241,15 +241,20 @@ def _without_image_content(content: SlackMessageContent) -> SlackMessageContent:
 # creator is told about these. A code a platform bug can also cause, such as `missing_scope`, stays a
 # failure so the platform's alert still sees it. `channel_not_found` counts as the customer's, because
 # the destination sends to the channel id it stored, and Slack answers that code for a deleted channel
-# or a private channel the app is not in.
+# or a private channel the app is not in. `invalid_auth` and `token_revoked` also count, because the
+# transport sends the token stored on the integration as it is and never refreshes it, so Slack answers
+# these only when that token was revoked or uninstalled in the workspace.
 _MISCONFIGURED_ERRORS: Final = {
     "not_in_channel": (
         "The PostHog app is not in this channel.",
         "Invite it with /invite @PostHog in the channel, or pick another channel for the alert.",
     ),
-    "account_inactive": (
-        "The Slack connection is no longer active.",
-        "Reconnect Slack in the project's integrations, or pick another destination for the alert.",
+    **dict.fromkeys(
+        ("account_inactive", "invalid_auth", "token_revoked"),
+        (
+            "The Slack connection is no longer active.",
+            "Reconnect Slack in the project's integrations, or pick another destination for the alert.",
+        ),
     ),
     "is_archived": (
         "This channel is archived.",
