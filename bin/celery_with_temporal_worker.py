@@ -10,6 +10,11 @@ The parent only supervises, and it stays as it was after the imports. When a wor
 parent forks a new one from that clean state, waiting longer after each quick failure, and the other
 worker keeps running. So a Temporal server that is not ready yet does not take Celery down with it.
 
+The Temporal worker runs its activities as nobody, as bin/docker-server runs web. The activities
+fetch from hosts that users configure and parse what comes back, so they are the likelier way in.
+As nobody they cannot signal the Celery processes, which run as root, or change the app files that
+Celery imports later. This does not protect secrets: the worker needs the same settings as Celery.
+
 On SIGTERM or SIGINT the parent passes the signal to both workers, sends SIGTERM to the Temporal
 worker again until it exits, as bin/temporal-django-worker does, and exits when both have exited.
 bin/docker-worker-celery execs this as the container's main process, so it also reaps orphans.
@@ -33,6 +38,7 @@ MAX_RESTART_DELAY_SECONDS = 60.0
 HEALTHY_RUN_SECONDS = 60.0
 POLL_SECONDS = 0.1
 STOP_SIGNALS = {signal.SIGTERM, signal.SIGINT}
+UNPRIVILEGED_USER = "nobody"
 
 stop_requests: list[int] = []
 
@@ -85,6 +91,19 @@ def preload() -> set[str]:
     return preloaded
 
 
+def drop_privileges(writable_dirs: list[Path]) -> None:
+    if os.getuid() != 0:
+        return
+    import pwd
+
+    user = pwd.getpwnam(UNPRIVILEGED_USER)
+    for path in writable_dirs:
+        os.chown(path, user.pw_uid, user.pw_gid)
+    os.setgroups([])
+    os.setresgid(user.pw_gid, user.pw_gid, user.pw_gid)
+    os.setresuid(user.pw_uid, user.pw_uid, user.pw_uid)
+
+
 def configure_temporal_metrics(metrics_dir: Path) -> int:
     metrics_port = int(os.environ.get("EMBEDDED_TEMPORAL_WORKER_METRICS_PORT", DEFAULT_TEMPORAL_METRICS_PORT))
     if not 0 <= metrics_port <= 65535:
@@ -98,7 +117,10 @@ def configure_temporal_metrics(metrics_dir: Path) -> int:
     return metrics_port
 
 
-def run_temporal_worker(preloaded: bool, metrics_dir: Path) -> int:
+def run_temporal_worker(preloaded: bool, metrics_dir: Path, home_dir: Path) -> int:
+    # nobody's home directory does not exist, so libraries that cache under HOME get a private one.
+    drop_privileges([metrics_dir, home_dir])
+    os.environ["HOME"] = str(home_dir)
     metrics_port = configure_temporal_metrics(metrics_dir)
     if not preloaded:
         os.execv(sys.executable, [sys.executable, "manage.py", "start_temporal_worker"])
@@ -243,10 +265,13 @@ def main() -> int:
     # Without a handler, the container's main process ignores SIGTERM while the imports run.
     record_stop_signals()
     preloaded = preload()
-    with TemporaryDirectory(prefix="posthog-temporal-prometheus-") as metrics_dir:
+    with (
+        TemporaryDirectory(prefix="posthog-temporal-prometheus-") as metrics_dir,
+        TemporaryDirectory(prefix="posthog-temporal-home-") as home_dir,
+    ):
         return supervise(
             {
-                "temporal": lambda: run_temporal_worker("temporal" in preloaded, Path(metrics_dir)),
+                "temporal": lambda: run_temporal_worker("temporal" in preloaded, Path(metrics_dir), Path(home_dir)),
                 "celery": lambda: run_celery_worker(celery_args, "celery" in preloaded),
             },
             resend_sigterm_to="temporal",
