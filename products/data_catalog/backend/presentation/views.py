@@ -776,10 +776,12 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         main_id = self.team.parent_team_id
         if main_id is None:
             return True
-        main_access = self.user_access_control.for_team_ids([main_id])[main_id]
-        return main_access.check_access_level_for_resource("data_catalog", "editor") and self._may_query(
-            request, main_id
+        may_edit_catalog = authorization.check(
+            resource=Resource(type=ResourceType.DATA_CATALOG, project_id=main_id),
+            action=Action.EDIT,
+            subject=request_subject(request),
         )
+        return may_edit_catalog and self._may_query(request, main_id)
 
     @extend_schema(responses={200: MetricSuggestionListSerializer})
     def list(self, request: Request, **kwargs) -> Response:

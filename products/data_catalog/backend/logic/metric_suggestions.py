@@ -11,6 +11,8 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import connection, transaction
+from django.db.models import Func, Q, TextField
+from django.db.models.fields.json import KeyTransform
 
 import structlog
 import posthoganalytics
@@ -176,16 +178,18 @@ def store_suggestions(
 
     A reader sees the whole old list or the whole new list. A row from an earlier run keeps its draft for reuse.
     ``samples`` holds an example query of each measure. Each measure of a proposal stores the tables and the insights
-    of its query, not the query, because a read of the list checks them against the reader's access. A new draft
-    stores the tables of the query it came from, also when it makes no proposal, so a later run that reuses it keeps them.
+    of its query, not the query, because a read of the list checks them against the reader's access. Every stored draft
+    with a sample in this run adds the tables of that sample, also when it makes no proposal, so a later run that
+    reuses it keeps them.
     """
     canonical_team_id = resolve_effective_team_id(team_id)
     digests = {digest for proposal in proposals for digest in proposal.fingerprint_digests}
     # A missing sample reads as a query that did not parse, so the read fails closed.
     tables = {
-        digest: _tables_of(samples[digest].sql) if digest in samples else None for digest in digests | set(drafted)
+        digest: _tables_of(samples[digest].sql) if digest in samples else None
+        for digest in digests | set(drafted) | set(samples)
     }
-    insights = _sample_insights(canonical_team_id, {digest: samples[digest] for digest in digests if digest in samples})
+    insights = _sample_insights(canonical_team_id, {digest: samples[digest] for digest in tables if digest in samples})
     rows = MetricSuggestion.objects.for_team(canonical_team_id, canonical=True)
     new_rows = [
         MetricSuggestion(
@@ -218,7 +222,7 @@ def store_suggestions(
         rows.filter(proposal__isnull=False).update(proposal=None)
         # The first measure of a proposal ranks highest of its measures, so its row holds the proposal.
         leads = {proposal.fingerprint_digests[0]: proposal for proposal in proposals}
-        changed = list(rows.filter(fingerprint_digest__in=list(digests)))
+        changed = list(rows.filter(fingerprint_digest__in=list(tables)))
         for row in changed:
             digest = row.fingerprint_digest
             if lead := leads.get(digest):
@@ -259,12 +263,40 @@ def _sample_insights(team_id: int, samples: Mapping[str, StoredSample]) -> dict[
 
 def suggested_metrics(team_id: int) -> list[ListedSuggestion]:
     """The team's suggestions from the latest run, in list order, before any filter for the reader's access."""
-    rows = MetricSuggestion.objects.for_team(team_id).filter(proposal__isnull=False)
-    suggestions = [
-        ListedSuggestion(id=row_id, proposal=_PROPOSAL_ADAPTER.validate_python(payload))
-        for row_id, payload in rows.values_list("id", "proposal")
-    ]
-    return sorted(suggestions, key=lambda suggestion: proposal_rank(suggestion.proposal))
+    return _listed(team_id)[0]
+
+
+def _listed(team_id: int) -> tuple[list[ListedSuggestion], dict[str, MeasureSample]]:
+    """The listed suggestions, and what a read checks of their measures.
+
+    One statement reads both, so they come from the same run. Two reads could take the proposals of one run and the
+    access data of the next one.
+    """
+    rows = MetricSuggestion.objects.for_team(team_id)
+    listed_digests = (
+        rows.filter(proposal__isnull=False)
+        .annotate(
+            listed_digest=Func(
+                KeyTransform("fingerprint_digests", "proposal"),
+                function="jsonb_array_elements_text",
+                output_field=TextField(),
+            )
+        )
+        .values("listed_digest")
+    )
+    suggestions: list[ListedSuggestion] = []
+    measures: dict[str, MeasureSample] = {}
+    for row_id, digest, payload, tables, insights, definition in rows.filter(
+        Q(proposal__isnull=False) | Q(fingerprint_digest__in=listed_digests)
+    ).values_list("id", "fingerprint_digest", "proposal", "sample_tables", "sample_insights", "definition"):
+        if payload is not None:
+            suggestions.append(ListedSuggestion(id=row_id, proposal=_PROPOSAL_ADAPTER.validate_python(payload)))
+        measures[digest] = MeasureSample(
+            sample_tables=None if tables is None else tuple(tables),
+            sample_insights=None if insights is None else tuple(insights),
+            draft_definition=definition,
+        )
+    return sorted(suggestions, key=lambda suggestion: proposal_rank(suggestion.proposal)), measures
 
 
 def proposed_metrics_enabled(user: User, team: Team) -> bool:
@@ -324,21 +356,10 @@ def metric_suggestions_for_reader(team_id: int, reader: Callable[[], UsageReader
 
     ``reader`` builds the reader's access, which needs the team's HogQL database, so a team with no suggestions skips it.
     """
-    suggestions = suggested_metrics(team_id)
+    suggestions, measures = _listed(team_id)
     if not suggestions:
         return []
     access = reader()
-    digests = {digest for suggestion in suggestions for digest in suggestion.proposal.fingerprint_digests}
-    measures = {
-        digest: MeasureSample(
-            sample_tables=None if tables is None else tuple(tables),
-            sample_insights=None if insights is None else tuple(insights),
-            draft_definition=definition,
-        )
-        for digest, tables, insights, definition in MetricSuggestion.objects.for_team(team_id)
-        .filter(fingerprint_digest__in=digests)
-        .values_list("fingerprint_digest", "sample_tables", "sample_insights", "definition")
-    }
     viewable_insights = _viewable_insights(measures.values(), access)
     kept = [
         suggestion

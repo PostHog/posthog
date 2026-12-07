@@ -117,7 +117,6 @@ _AUTHORING_PRODUCTS = (
     Product.TODAY.value,
     "",
 )
-_NOTEBOOK_CHART = f"{Product.NOTEBOOKS.value}-"
 # Background reads, and the built-in scenes that product analytics tags as its own.
 _EXCLUDED_FEATURES = (
     "cache_warmup",
@@ -401,13 +400,14 @@ class MeasureFolder:
         return self._measures_by_sql[key]
 
     def sample_insights(self, digest: str) -> frozenset[int] | None:
-        """The saved insights that ran the measure's example query, when only insights and notebooks ran it. Else None.
+        """The saved insights that ran the measure's example query, when only saved surfaces ran it. Else None.
 
-        A notebook can be private, and the query log holds no notebook id, so a notebook query counts as a saved surface
-        that no reader can open. A query that only notebooks ran gives an empty set, and every reader is then denied.
+        A dashboard, a notebook or a canvas can be private, and only an insight id is checked against the reader's access.
+        So a saved surface that is not an insight counts as one that no reader can open, and a query that only such
+        surfaces ran gives an empty set, which denies every reader.
         """
         charts = self._groups[digest].sample_charts
-        if not charts or any(not chart.startswith(("insight-", _NOTEBOOK_CHART)) for chart in charts):
+        if not charts:
             return None
         return frozenset(int(chart.removeprefix("insight-")) for chart in charts if chart.startswith("insight-"))
 

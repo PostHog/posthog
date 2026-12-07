@@ -946,16 +946,19 @@ class MetricSearchSustainedRateThrottle(_TeamBucketRateThrottle):
 class MetricSuggestionListBurstRateThrottle(_UserBucketRateThrottle):
     scope = "metric_suggestion_list_burst"
     rate = "30/minute"
+    bucket_per_api_key = False
 
 
 class MetricSuggestionListSustainedRateThrottle(_UserBucketRateThrottle):
     scope = "metric_suggestion_list_sustained"
     rate = "300/hour"
+    bucket_per_api_key = False
 
 
 class MetricSuggestionRefreshRateThrottle(_UserBucketRateThrottle):
     scope = "metric_suggestion_refresh"
     rate = "20/hour"
+    bucket_per_api_key = False
 
 
 # A metric write that changes its name, description or unit schedules an embedding call, so writes get

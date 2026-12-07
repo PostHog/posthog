@@ -581,6 +581,23 @@ class TestMetricSuggestionAPI(APIBaseTest):
 
         assert [item["proposal"]["name"] for item in response.json()["results"]] == (["paidRevenue"] if shown else [])
 
+    @patch("products.data_catalog.backend.logic.usage_snapshots.Database.create_for")
+    def test_a_reused_draft_off_the_list_keeps_the_tables_of_its_new_sample(self, create_database: MagicMock) -> None:
+        create_database.return_value = MagicMock(_denied_tables={"billing"}, get_view_names=MagicMock(return_value=[]))
+        proposal = _proposal("paidRevenue", digests=["a"], definition="select count() from events")
+        draft = ProposalDraft(name="paidRevenue", description="d", definition=proposal.definition, merge_key="p")
+        events = {"a": StoredSample(sql="select count() from events", insight_ids=None)}
+        store_suggestions(self.team.id, {"a": draft}, [], events)
+        store_suggestions(
+            self.team.id, {}, [], {"a": StoredSample(sql="select sum(amount) from billing", insight_ids=None)}
+        )
+        store_suggestions(self.team.id, {}, [proposal], events)
+
+        with patch(_UI_FLAG, return_value=True):
+            response = self.client.get(self.url)
+
+        assert response.json()["results"] == []
+
     @parameterized.expand([("viewable", "none_for_another_member", True), ("private", "none", False)])
     def test_a_query_that_only_saved_insights_ran_shows_only_to_a_reader_who_can_open_one(
         self, _name: str, insight_rule: str, shown: bool
