@@ -29,7 +29,7 @@ class DataWarehouseSavedQueryDraftSerializer(serializers.ModelSerializer):
         team_id = self.context["get_team"]().id
         if value not in allowed_saved_query_ids_for(team_id, None, ids=[value]):
             raise serializers.ValidationError("Saved query not found.")
-        self._saved_query = DataWarehouseSavedQuery.objects.get(id=value, team_id=team_id)
+        self._saved_query = DataWarehouseSavedQuery.objects.only("id", "name").get(id=value, team_id=team_id)
         return value
 
     def create(self, validated_data: dict[str, Any]) -> DataWarehouseSavedQueryDraft:

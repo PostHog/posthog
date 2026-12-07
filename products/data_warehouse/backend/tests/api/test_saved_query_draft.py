@@ -170,9 +170,11 @@ class TestDataWarehouseSavedQueryDraft(APIBaseTest):
             ("create", "other_team"),
             ("create", "nonexistent"),
             ("create", "access_denied"),
+            ("create", "deleted"),
             ("update", "other_team"),
             ("update", "nonexistent"),
             ("update", "access_denied"),
+            ("update", "deleted"),
         ]
     )
     def test_rejects_saved_query_id_outside_team(self, method: str, id_kind: str):
@@ -201,9 +203,16 @@ class TestDataWarehouseSavedQueryDraft(APIBaseTest):
                 user=self.user, organization=self.organization
             ).id,
         )
+        deleted_saved_query = DataWarehouseSavedQuery.objects.create(
+            name="deleted_confidential_query",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "select 1"},
+            deleted=True,
+        )
         saved_query_id = {
             "other_team": str(foreign_saved_query.id),
             "access_denied": str(denied_saved_query.id),
+            "deleted": str(deleted_saved_query.id),
         }.get(id_kind, str(uuid.uuid4()))
         body = {"query": {"kind": "HogQLQuery", "query": "select 2"}, "saved_query_id": saved_query_id}
 
