@@ -54,17 +54,9 @@ from products.dashboards.backend.v2 import (
     query_batch as query_batch_module,
 )
 from products.dashboards.backend.v2.frames import MAX_PROMETHEUS_SERIES, frames_for
-from products.dashboards.backend.v2.query_batch import (
-    InvalidTarget,
-    QueryBatch,
-    _picked_ids,
-    _typed_pick,
-    resolve_query,
-    to_posthog_date,
-)
+from products.dashboards.backend.v2.query_batch import InvalidTarget, QueryBatch, resolve_query, to_posthog_date
 from products.dashboards.backend.v2.telemetry import Step, pick_step, returns_log_lines, time_range
 from products.event_definitions.backend.models import PropertyDefinition
-from products.product_analytics.backend.facade.api import create_insight_variable
 
 _LAST_7_DAYS = {"from": "now-7d", "to": "now"}
 
@@ -601,42 +593,6 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
         [line] = self._lines([query])
 
         self.assertEqual(line["result"]["result"]["results"], [["api'; drop table events --", 1, 1]])
-
-    def _declaring(self, sql: str, variable_id: str, code_name: str) -> dict:
-        declared = {variable_id: {"variableId": variable_id, "code_name": code_name}}
-        return {
-            "refId": "a",
-            "language": "query",
-            "query": json.dumps({"kind": "HogQLQuery", "query": sql, "variables": declared}),
-        }
-
-    def test_each_tile_binds_its_sql_variable_pick_as_that_variable_type(self) -> None:
-        number = create_insight_variable(team_id=self.team.pk, name="Count", type="Number", code_name="count")
-        flag = create_insight_variable(team_id=self.team.pk, name="Flag", type="Boolean", code_name="flag")
-        picks = {"count": {"values": ["10"]}, "flag": {"values": ["true"]}}
-        queries = [
-            {"target": self._declaring("select {variables.count} + 1", str(number.id), "count"), "variables": picks},
-            {"target": self._declaring("select {variables.flag} + 1", str(flag.id), "flag"), "variables": picks},
-            # A query node can declare a key that is not a UUID. That tile fails on its own, not the whole batch.
-            {"target": self._declaring("select {variables.count}", "count", "count"), "variables": picks},
-        ]
-
-        lines = self._lines(queries)
-
-        self.assertEqual([line["result"]["result"]["results"] for line in lines[:2]], [[[11]], [[2]]])
-        self.assertIn("error", lines[2])
-
-    def test_an_override_sent_by_sql_variable_id_keeps_its_text(self) -> None:
-        number = create_insight_variable(team_id=self.team.pk, name="Count", type="Number", code_name="count")
-        variable_id = str(number.id)
-        query = {
-            "target": self._declaring("select toTypeName({variables.count})", variable_id, "count"),
-            "variables": {variable_id: {"variableId": variable_id, "code_name": "count", "value": "10"}},
-        }
-
-        [line] = self._lines([query])
-
-        self.assertEqual(line["result"]["result"]["results"], [["String"]])
 
     @parameterized.expand(
         [
@@ -1506,42 +1462,6 @@ class TestQueryBatchTelemetryTargets(_QueryBatchMixin, NonAtomicAPIBaseTest):
 
 
 class TestResolveQuery(SimpleTestCase):
-    def test_only_a_named_pick_is_typed_never_a_variable_an_insight_target_saved(self) -> None:
-        variable_id = str(uuid4())
-        saved = {variable_id: {"variableId": variable_id, "code_name": "count", "value": "10"}}
-        node = {"kind": "HogQLQuery", "query": "select {variables.count}", "variables": saved}
-        target = QueryBatchTarget(
-            ref_id="a", language=QueryBatchLanguage.INSIGHT, query=json.dumps({"query": node, "variables": saved})
-        )
-        item = QueryBatchInput(target=target)
-
-        self.assertEqual(_picked_ids(item, resolve_query(item)), set())
-
-    @parameterized.expand(
-        [
-            ("whole_number", "Number", "10", 10),
-            ("negative_decimal", "Number", "-1.5", -1.5),
-            ("exponent", "Number", "1e-7", 1e-07),
-            ("leading_zero", "Number", "007", "007"),
-            ("underscored", "Number", "1_000", "1_000"),
-            ("not_a_number", "Number", "nan", "nan"),
-            ("padded", "Number", " 10", " 10"),
-            ("past_int64", "Number", "9999999999999999999", "9999999999999999999"),
-            ("true", "Boolean", "true", True),
-            ("false_capitalised", "Boolean", "False", False),
-            ("other_boolean_text", "Boolean", "yes", "yes"),
-            ("no_stored_variable", None, "10", "10"),
-            ("string_variable", "String", "10", "10"),
-            ("several_numbers", "Number", ["1", "2.5"], [1, 2.5]),
-        ]
-    )
-    def test_a_text_pick_becomes_its_variable_type_only_when_it_reads_as_one(
-        self, _name: str, variable_type: str | None, text: str | list[str], expected: object
-    ) -> None:
-        typed = _typed_pick(text, variable_type)
-
-        self.assertEqual((typed, type(typed)), (expected, type(expected)))
-
     @parameterized.expand(
         [
             ("now", "now", None),

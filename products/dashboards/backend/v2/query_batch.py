@@ -59,7 +59,6 @@ from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.query_cache.results import decoded_size, prefetched_size
 from posthog.renderers import SafeJSONRenderer
-from posthog.uuidt import UUIDT
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
 from products.dashboards.backend.facade.contracts import QueryBatchBusy, QueryBatchInput
@@ -79,8 +78,6 @@ from products.dashboards.backend.v2.telemetry import (
     promql_interval,
     run_logql,
 )
-from products.product_analytics.backend.facade.api import insight_variables_by_ids
-from products.product_analytics.backend.facade.enums import InsightVariableType
 
 logger = structlog.get_logger(__name__)
 
@@ -503,63 +500,6 @@ def sql_variable_overrides(query: dict[str, Any], variables: Optional[dict[str, 
                 continue
             overrides[variable_id] = {"variableId": variable_id, "code_name": code_name, "value": value}
     return overrides or None
-
-
-# A decimal, with the exponent JavaScript prints for a very small or large number. `int` and `float` also parse `007`,
-# `1_000`, ` 10`, `nan` and digits from other scripts, which must stay text. The digit caps keep a whole number inside
-# Int64.
-_PLAIN_NUMBER = re.compile(r"-?(0|[1-9][0-9]{0,17})(\.[0-9]{1,18})?(e[+-]?[0-9]{1,2})?", re.ASCII)
-
-
-def _typed_pick(value: str | list[str], variable_type: Optional[str]) -> Any:
-    if isinstance(value, list):
-        return [_typed_pick(text, variable_type) for text in value]
-    if variable_type == InsightVariableType.NUMBER and _PLAIN_NUMBER.fullmatch(value):
-        return float(value) if "." in value or "e" in value else int(value)
-    if variable_type == InsightVariableType.BOOLEAN and value.lower() in ("true", "false"):
-        return value.lower() == "true"
-    return value
-
-
-def _picked_ids(item: QueryBatchInput, query: ResolvedQuery) -> set[str]:
-    sent = item.variables or {}
-    named = named_variables(sent)
-    return {
-        variable_id
-        for variable_id, override in (query.variables or {}).items()
-        # Only a named pick changes type. An override sent keyed by SQL variable ID, or saved in an insight target,
-        # keeps its value.
-        if override is not sent.get(variable_id)
-        and isinstance(override, dict)
-        and override.get("code_name") in named
-        # The lookup raises on an ID that is not a UUID, and a query node can declare any key.
-        and UUIDT.is_valid_uuid(variable_id)
-    }
-
-
-def with_typed_picks(
-    team_id: int, inputs: Sequence[QueryBatchInput], resolved: dict[int, ResolvedQuery]
-) -> dict[int, ResolvedQuery]:
-    """A variable filter sends text, which a comparison would bind as a string, so a pick for a Number or Boolean SQL
-    variable becomes that type. It happens here and not in HogQL, where other callers rely on text staying text."""
-    picked = {index: _picked_ids(inputs[index], query) for index, query in resolved.items()}
-    ids = set().union(*picked.values())
-    if not ids:
-        return resolved
-    types = {str(variable.id): variable.type for variable in insight_variables_by_ids(team_id, ids)}
-
-    def typed(query: ResolvedQuery, variable_ids: set[str]) -> ResolvedQuery:
-        overrides = query.variables or {}
-        picks = {
-            variable_id: {
-                **overrides[variable_id],
-                "value": _typed_pick(overrides[variable_id]["value"], types.get(variable_id)),
-            }
-            for variable_id in variable_ids
-        }
-        return replace(query, variables={**overrides, **picks}) if picks else query
-
-    return {index: typed(query, picked[index]) for index, query in resolved.items()}
 
 
 def _with_interval(query: dict[str, Any], interval: str) -> dict[str, Any]:
@@ -1000,7 +940,6 @@ class QueryBatch:
                 self._add_ready({"i": index, "error": str(e)})
                 continue
             self._shapes[index] = _line_shape(item, resolved[index], self._result_format, self._team.timezone)
-        resolved = with_typed_picks(self._team.pk, inputs, resolved)
         user_access_control = UserAccessControl(user=self._user, team=self._team)
         if logql:
             try:
