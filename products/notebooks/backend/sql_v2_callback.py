@@ -9,6 +9,7 @@ import json
 from uuid import UUID
 
 from django.core import signing
+from django.db import transaction
 from django.db.models import Q
 from django.http import HttpRequest, JsonResponse
 from django.utils import timezone
@@ -101,36 +102,46 @@ def notebook_sql_v2_callback(request: HttpRequest, run_id: str) -> JsonResponse:
     # the result is gated on the kernel the token was minted for: the one that produced it.
     signed_runtime_id = UUID(claims.runtime_id) if claims.runtime_id else None
     producing_runtime_id = signed_runtime_id or run.kernel_runtime_id
-    # A later callback for the same run overwrites its envelope, while rows copied from the earlier
-    # one (widget snapshots) are still checked against it, so the stamped set only grows.
-    previous_scopes = (run.envelope or {}).get("read_scopes") or []
-    envelope["read_scopes"] = sorted(set(kernel_read_scopes(team_id, producing_runtime_id)) | set(previous_scopes))
+    produced_scopes = set(kernel_read_scopes(team_id, producing_runtime_id))
 
     status_by_envelope = {
         "ok": NotebookNodeRun.Status.DONE,
         "interrupted": NotebookNodeRun.Status.INTERRUPTED,
     }
     run.status = status_by_envelope.get(envelope.get("status"), NotebookNodeRun.Status.FAILED)
-    run.envelope = envelope
     run.result_id = envelope.get("result_id")
     run.error = envelope.get("error")
-    # Claim the RUNNING -> terminal transition with a status-guarded UPDATE so exactly one
-    # delivery wins it — concurrent re-deliveries must not each report the run's metrics.
-    # A loser still writes the row (the deliberate upsert: a late real result may overwrite
-    # an interrupt placeholder), it just doesn't report.
-    won_transition = bool(
-        NotebookNodeRun.objects.for_team(team_id)
-        .filter(id=run.id, status=NotebookNodeRun.Status.RUNNING)
-        .update(
-            status=run.status,
-            envelope=run.envelope,
-            result_id=run.result_id,
-            error=run.error,
-            updated_at=timezone.now(),
+    with transaction.atomic():
+        # A later callback for the same run overwrites its envelope, while rows copied from the earlier
+        # one (widget snapshots) are still checked against it, so the stamped set only grows. The row
+        # lock keeps two concurrent callbacks from each adding to the same old set.
+        stored_envelope = (
+            NotebookNodeRun.objects.for_team(team_id)
+            .select_for_update()
+            .filter(id=run.id)
+            .values_list("envelope", flat=True)
+            .first()
         )
-    )
-    if not won_transition:
-        run.save(update_fields=["status", "envelope", "result_id", "error", "updated_at"])
+        previous_scopes = (stored_envelope or {}).get("read_scopes") or []
+        envelope["read_scopes"] = sorted(produced_scopes | set(previous_scopes))
+        run.envelope = envelope
+        # Claim the RUNNING -> terminal transition with a status-guarded UPDATE so exactly one
+        # delivery wins it — concurrent re-deliveries must not each report the run's metrics.
+        # A loser still writes the row (the deliberate upsert: a late real result may overwrite
+        # an interrupt placeholder), it just doesn't report.
+        won_transition = bool(
+            NotebookNodeRun.objects.for_team(team_id)
+            .filter(id=run.id, status=NotebookNodeRun.Status.RUNNING)
+            .update(
+                status=run.status,
+                envelope=run.envelope,
+                result_id=run.result_id,
+                error=run.error,
+                updated_at=timezone.now(),
+            )
+        )
+        if not won_transition:
+            run.save(update_fields=["status", "envelope", "result_id", "error", "updated_at"])
 
     # Only a signed kernel id says which kernel's catalog this is; the next run repopulates it otherwise.
     _store_frame_snapshot(run, frames, team_id, signed_runtime_id)
