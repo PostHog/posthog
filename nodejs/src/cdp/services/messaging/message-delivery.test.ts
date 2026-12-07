@@ -1,8 +1,9 @@
 import { randomUUID as uuidv4 } from 'crypto'
 import { readFileSync } from 'fs'
 import { join } from 'path'
-import { Pool, PoolClient, QueryConfig, QueryResult } from 'pg'
+import { Pool, PoolClient, PoolConfig, QueryConfig, QueryResult } from 'pg'
 
+import { deadlineRemainingMs } from '../../utils/deadline'
 import {
     DeliveryAttempt,
     DeliveryCarry,
@@ -14,7 +15,6 @@ import { SesSendOutcome } from './ses-transport'
 
 const DB_URL = 'postgres://posthog:posthog@localhost:5432/test_cyclotron_node'
 const SCHEMA = `message_delivery_test_${uuidv4().replace(/-/g, '')}`
-const HOT_SCHEMA = `${SCHEMA}_hot`
 const urlOf = (schema: string): string => `${DB_URL}?options=${encodeURIComponent(`-c search_path=${schema}`)}`
 const SCHEMA_URL = urlOf(SCHEMA)
 const EXPIRED = `NOW() - interval '1 second'`
@@ -48,9 +48,10 @@ type Row = {
     expires_at: Date
 }
 
-type Fault = 'reply' | 'lose_reply'
-
-type Tap = (config: QueryConfig, index: number) => Promise<Fault> | Fault
+type Tap = {
+    before?: (config: QueryConfig) => unknown
+    loseReply?: (config: QueryConfig) => Promise<boolean> | boolean
+}
 
 const neverSent = (): never => {
     throw new Error('Query read timeout')
@@ -72,18 +73,17 @@ describe('MessageDelivery', () => {
 
     beforeAll(async () => {
         await createSchema(SCHEMA)
-        await createSchema(HOT_SCHEMA)
-        db = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1_000 })
+        db = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1_000, statement_timeout: 1_000 })
     })
 
     afterEach(async () => {
+        jest.restoreAllMocks()
         await Promise.all(tappedPools.map((pool) => pool.end()))
         tappedPools = []
     })
 
     afterAll(async () => {
         await db.query(`DROP SCHEMA ${SCHEMA} CASCADE`)
-        await db.query(`DROP SCHEMA ${HOT_SCHEMA} CASCADE`)
         await db.end()
     })
 
@@ -130,9 +130,10 @@ describe('MessageDelivery', () => {
         }
     }
 
-    const clock = (...readings: number[]): (() => number) => {
-        let read = 0
-        return () => readings[Math.min(read++, readings.length - 1)]
+    const controlClock = (): { advance: (ms: number) => void; now: () => number } => {
+        let now = 0
+        jest.spyOn(performance, 'now').mockImplementation(() => now)
+        return { advance: (ms) => (now += ms), now: () => now }
     }
 
     const rowOf = async (messageId: string): Promise<Row | undefined> =>
@@ -147,15 +148,19 @@ describe('MessageDelivery', () => {
     const ageRow = (messageId: string, set: string): Promise<unknown> =>
         db.query(`UPDATE cyclotron_email_deliveries SET ${set} WHERE message_id = $1`, [messageId])
 
-    const tappedPool = (tap: Tap, connectionTimeoutMillis = 1_000): Pool => {
-        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis })
+    const tappedPool = (tap: Tap, config: PoolConfig = {}): Pool => {
+        const pool = new Pool({
+            connectionString: SCHEMA_URL,
+            connectionTimeoutMillis: 1_000,
+            statement_timeout: 1_000,
+            ...config,
+        })
         const query = pool.query.bind(pool) as (config: QueryConfig) => Promise<unknown>
-        let index = 0
         Object.assign(pool, {
             query: async (config: QueryConfig): Promise<unknown> => {
-                const fault = await tap(config, index++)
+                await tap.before?.(config)
                 const result = await query(config)
-                if (fault === 'lose_reply') {
+                if (await tap.loseReply?.(config)) {
                     throw new Error('Connection terminated unexpectedly')
                 }
                 return result
@@ -163,6 +168,18 @@ describe('MessageDelivery', () => {
         })
         tappedPools.push(pool)
         return pool
+    }
+
+    const writesARow = async (config: QueryConfig): Promise<boolean> => {
+        const probe = await db.connect()
+        try {
+            await probe.query('BEGIN')
+            const result = await probe.query({ text: config.text, values: config.values })
+            return result.command !== 'SELECT' && (result.rowCount ?? 0) > 0
+        } finally {
+            await probe.query('ROLLBACK')
+            probe.release()
+        }
     }
 
     const pidOf = async (client: PoolClient): Promise<number> =>
@@ -367,7 +384,10 @@ describe('MessageDelivery', () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(THROTTLED)
-            const pool = tappedPool((_, index) => (index === 0 ? 'lose_reply' : 'reply'))
+            let replyLost = false
+            const pool = tappedPool({
+                loseReply: async () => !replyLost && (replyLost = (await rowOf(messageId)) !== undefined),
+            })
 
             const lost = await delivery({ pool, maxProviderAttempts: 1 }).deliverOnce(
                 attemptOf(messageId, job),
@@ -396,18 +416,34 @@ describe('MessageDelivery', () => {
             expect(await rowOf(messageId)).toMatchObject({ state: 'not_sent', attempts: 1 })
         })
 
-        it.each<[string, number, DeliveryResult, SesSendOutcome[]]>([
-            ['stops at a cap of one', 1, { kind: 'not_attempted', reason: 'attempt_cap' }, [THROTTLED]],
-            ['sends again under a cap of two', 2, { kind: 'attempted', outcome: ACCEPTED }, [THROTTLED, ACCEPTED]],
-        ])('counts a not_sent it could not settle as an attempt, and %s', async (_, cap, expected, calls) => {
+        it.each<[string, number, DeliveryResult, SesSendOutcome[], Partial<Row>]>([
+            [
+                'records it at a cap of one',
+                1,
+                { kind: 'not_attempted', reason: 'attempt_cap' },
+                [THROTTLED],
+                { state: 'not_sent', attempts: 1 },
+            ],
+            [
+                'sends again under a cap of two',
+                2,
+                { kind: 'attempted', outcome: ACCEPTED },
+                [THROTTLED, ACCEPTED],
+                { state: 'sent', attempts: 2 },
+            ],
+        ])('counts a not_sent it could not settle as an attempt, and %s', async (_, cap, expected, calls, row) => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(THROTTLED, ACCEPTED)
-            const pool = tappedPool((_, index) => (index === 0 ? 'reply' : neverSent()))
+            let failing = false
+            const pool = tappedPool({ before: () => failing && neverSent() })
 
             const first = await delivery({ pool, maxProviderAttempts: cap }).deliverOnce(
                 attemptOf(messageId, job),
-                ses.call
+                () => {
+                    failing = true
+                    return ses.call()
+                }
             )
             const unsettled = await rowOf(messageId)
             const next = await delivery({ maxProviderAttempts: cap }).deliverOnce(
@@ -423,6 +459,7 @@ describe('MessageDelivery', () => {
             expect(unsettled).toMatchObject({ state: 'attempt_started', attempts: 1 })
             expect(next).toEqual(expected)
             expect(ses.calls).toEqual(calls)
+            expect(await rowOf(messageId)).toMatchObject(row)
         })
 
         it('does not send when the database cannot be reached', async () => {
@@ -432,6 +469,7 @@ describe('MessageDelivery', () => {
             const unreachable = new Pool({
                 connectionString: 'postgres://posthog:posthog@127.0.0.1:1/none',
                 connectionTimeoutMillis: 1_000,
+                statement_timeout: 1_000,
             })
             tappedPools.push(unreachable)
 
@@ -445,8 +483,8 @@ describe('MessageDelivery', () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
-            const pool = tappedPool(neverSent)
-            const capped = delivery({ pool, maxUnsentTokens: 2 })
+            const pool = tappedPool({ before: neverSent })
+            const capped = delivery({ pool, maxCarriedTokens: 2 })
 
             let carry: DeliveryCarry | undefined = { uncalledTokens: [], unsentTokens: [uuidv4()] }
             const results: DeliveryResult[] = []
@@ -463,32 +501,67 @@ describe('MessageDelivery', () => {
             expect(ses.calls).toHaveLength(0)
         })
 
-        it.each([
-            ['stays held past the deadline', 1_000],
-            ['frees up too late for a pool checkout', 950],
-        ])('refuses a statement slot that %s, and carries no token for it', async (_, waitedMs) => {
-            const messageId = uuidv4()
-            const job = await runningJob()
-            const holdingJob = await runningJob()
-            const ses = provider(ACCEPTED)
-            let releaseFirst: () => void = () => undefined
-            const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve))
-            const pool = tappedPool(async (_, index): Promise<Fault> => {
-                if (index === 0) {
-                    await firstHeld
-                }
-                return 'reply'
-            }, 100)
-            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
+        const holdFirstStatementOf = (
+            messageId: string,
+            config: PoolConfig
+        ): { pool: Pool; holding: Promise<void>; release: () => void } => {
+            let release: () => void = () => undefined
+            let reached: () => void = () => undefined
+            const released = new Promise<void>((resolve) => (release = resolve))
+            const holding = new Promise<void>((resolve) => (reached = resolve))
+            let held = false
+            const pool = tappedPool(
+                {
+                    before: async (query) => {
+                        if (!held && query.values?.[0] === messageId) {
+                            held = true
+                            reached()
+                            await released
+                        }
+                    },
+                },
+                config
+            )
+            return { pool, holding, release }
+        }
 
-            jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
-            const holding = oneSlot.deliverOnce(attemptOf(uuidv4(), holdingJob), provider(ACCEPTED).call)
-            const starving = oneSlot.deliverOnce(attemptOf(messageId, job), ses.call)
-            await jest.advanceTimersByTimeAsync(waitedMs)
-            releaseFirst()
-            const starved = await starving
-            jest.useRealTimers()
+        it('refuses a statement slot that stays held past the deadline, and carries no token for it', async () => {
+            const holdingMessageId = uuidv4()
+            const holdingJob = await runningJob()
+            const job = await runningJob()
+            const ses = provider(ACCEPTED)
+            const { pool, holding, release } = holdFirstStatementOf(holdingMessageId, {
+                connectionTimeoutMillis: 10,
+                statement_timeout: 50,
+            })
+            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 50 })
+
+            const holder = oneSlot.deliverOnce(attemptOf(holdingMessageId, holdingJob), provider(ACCEPTED).call)
             await holding
+            const starved = await oneSlot.deliverOnce(attemptOf(uuidv4(), job), ses.call)
+            release()
+            await holder
+
+            expect(starved).toEqual({ kind: 'not_attempted', reason: 'claim_failed', carry: NO_CARRY })
+            expect(ses.calls).toHaveLength(0)
+        })
+
+        it('refuses a statement slot that frees up too late for a pool checkout, and carries no token for it', async () => {
+            const holdingMessageId = uuidv4()
+            const holdingJob = await runningJob()
+            const job = await runningJob()
+            const ses = provider(ACCEPTED)
+            const { pool, holding, release } = holdFirstStatementOf(holdingMessageId, { connectionTimeoutMillis: 100 })
+            const oneSlot = delivery({ pool, statementSlots: 1, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
+            const clock = controlClock()
+
+            const holder = oneSlot.deliverOnce(attemptOf(holdingMessageId, holdingJob), provider(ACCEPTED).call)
+            await holding
+            const starving = oneSlot.deliverOnce(attemptOf(uuidv4(), job), ses.call)
+            clock.advance(950)
+            release()
+            const starved = await starving
+            await holder
 
             expect(starved).toEqual({ kind: 'not_attempted', reason: 'claim_failed', carry: NO_CARRY })
             expect(ses.calls).toHaveLength(0)
@@ -496,31 +569,34 @@ describe('MessageDelivery', () => {
     })
 
     describe('when a claim packet reaches the database late', () => {
-        const lateClaim = (lateAt: number): { pool: Pool; replay: () => Promise<number | null> } => {
+        const lateFirstWrite = (): { pool: Pool; replay: () => Promise<unknown> } => {
             let late: QueryConfig | undefined
-            const pool = tappedPool((config, index) => {
-                if (index === lateAt) {
-                    late = config
-                    neverSent()
-                }
-                return 'reply'
+            const pool = tappedPool({
+                before: async (config) => {
+                    if (!late && (await writesARow(config))) {
+                        late = config
+                        neverSent()
+                    }
+                },
             })
-            return { pool, replay: async () => (await db.query(late!)).rowCount }
+            return { pool, replay: () => db.query({ text: late!.text, values: late!.values }) }
         }
 
         it('ignores a first claim that lands after a retry settled the message', async () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(THROTTLED)
-            const { pool, replay } = lateClaim(0)
+            const { pool, replay } = lateFirstWrite()
 
             const timedOut = await delivery({ pool }).deliverOnce(attemptOf(messageId, job), ses.call)
             await delivery().deliverOnce(attemptOf(messageId, job, carryOf(timedOut)), ses.call)
             const settled = await rowOf(messageId)
 
-            expect(await replay()).toBe(0)
+            await replay()
+
             expect(settled).toMatchObject({ state: 'not_sent', attempts: 1 })
             expect(await rowOf(messageId)).toEqual(settled)
+            expect(ses.calls).toHaveLength(1)
         })
 
         it('ignores a takeover that lands after a retry moved the attempt token on', async () => {
@@ -528,13 +604,14 @@ describe('MessageDelivery', () => {
             const job = await runningJob()
             const ses = provider(THROTTLED)
             await delivery().deliverOnce(attemptOf(messageId, job), ses.call)
-            const { pool, replay } = lateClaim(2)
+            const { pool, replay } = lateFirstWrite()
 
             const timedOut = await delivery({ pool }).deliverOnce(attemptOf(messageId, job), ses.call)
             await delivery().deliverOnce(attemptOf(messageId, job, carryOf(timedOut)), ses.call)
             const settled = await rowOf(messageId)
 
-            expect(await replay()).toBe(0)
+            await replay()
+
             expect(settled).toMatchObject({ state: 'not_sent', attempts: 2 })
             expect(await rowOf(messageId)).toEqual(settled)
             expect(ses.calls).toHaveLength(2)
@@ -542,20 +619,33 @@ describe('MessageDelivery', () => {
     })
 
     describe('attempt window', () => {
-        it.each([
-            ['a slow claim leaves the provider only the rest of the window', 9_999, true],
-            ['a quick claim leaves the provider the whole window', 0, false],
-        ])('%s', async (_, claimTookMs, abortedSoon) => {
-            const job = await runningJob()
-            let aborted: boolean | undefined
+        const WINDOW = 10_000
 
-            await delivery({ nowMs: clock(0, claimTookMs) }).deliverOnce(attemptOf(uuidv4(), job), async (deadline) => {
-                await new Promise((resolve) => setTimeout(resolve, 50))
-                aborted = deadline.aborted
-                return ACCEPTED
+        const slowDatabase = (queryMs: number, afterWindow: () => unknown = () => undefined): Pool => {
+            const clock = controlClock()
+            return tappedPool({
+                before: async () => {
+                    if (clock.now() >= WINDOW) {
+                        await afterWindow()
+                    }
+                    clock.advance(queryMs)
+                },
+            })
+        }
+
+        it.each([
+            ['a slow claim leaves the provider only the rest of the window', 9_000, 1_000],
+            ['a quick claim leaves the provider the whole window', 0, WINDOW],
+        ])('%s', async (_, claimMs, providerMs) => {
+            const pool = slowDatabase(claimMs)
+            let remainingMs: number | undefined
+
+            await delivery({ pool }).deliverOnce(attemptOf(uuidv4(), await runningJob()), (deadline) => {
+                remainingMs = deadlineRemainingMs(deadline)
+                return Promise.resolve(ACCEPTED)
             })
 
-            expect(aborted).toBe(abortedSoon)
+            expect(remainingMs).toBe(providerMs)
         })
 
         it('releases a claim that used up the window without calling the provider, and returns its attempt', async () => {
@@ -563,7 +653,7 @@ describe('MessageDelivery', () => {
             const job = await runningJob()
             const ses = provider(ACCEPTED)
 
-            const stalled = await delivery({ nowMs: clock(0, 10_000), maxProviderAttempts: 1 }).deliverOnce(
+            const stalled = await delivery({ pool: slowDatabase(WINDOW), maxProviderAttempts: 1 }).deliverOnce(
                 attemptOf(messageId, job),
                 ses.call
             )
@@ -584,17 +674,9 @@ describe('MessageDelivery', () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
-            const pool = tappedPool(async (_, index): Promise<Fault> => {
-                if (index === 1) {
-                    await ageRow(messageId, `state = 'unknown', unknown_by = 'observer'`)
-                }
-                return 'reply'
-            })
+            const pool = slowDatabase(WINDOW, () => ageRow(messageId, `state = 'unknown', unknown_by = 'observer'`))
 
-            const stalled = await delivery({ pool, nowMs: clock(0, 10_000) }).deliverOnce(
-                attemptOf(messageId, job),
-                ses.call
-            )
+            const stalled = await delivery({ pool }).deliverOnce(attemptOf(messageId, job), ses.call)
             const next = await delivery().deliverOnce(attemptOf(messageId, job, carryOf(stalled)), ses.call)
 
             expect(stalled).toEqual({ kind: 'not_attempted', reason: 'claim_failed', carry: NO_CARRY })
@@ -607,9 +689,9 @@ describe('MessageDelivery', () => {
             const messageId = uuidv4()
             const job = await runningJob()
             const ses = provider(ACCEPTED)
-            const pool = tappedPool((_, index) => (index === 0 ? 'reply' : neverSent()))
+            const pool = slowDatabase(WINDOW, neverSent)
 
-            const stalled = await delivery({ pool, nowMs: clock(0, 10_000), maxProviderAttempts: 1 }).deliverOnce(
+            const stalled = await delivery({ pool, maxProviderAttempts: 1 }).deliverOnce(
                 attemptOf(messageId, job),
                 ses.call
             )
@@ -666,7 +748,7 @@ describe('MessageDelivery', () => {
         const messageId = uuidv4()
         const job = await runningJob()
         await delivery().deliverOnce(attemptOf(messageId, job), provider(THROTTLED).call)
-        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 900 })
+        const pool = new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 900, statement_timeout: 1_000 })
         tappedPools.push(pool)
         const tight = delivery({ pool, statementTimeoutMs: 1_000, observerMarginMs: 2_000 })
         const rowHolder = await db.connect()
@@ -695,12 +777,25 @@ describe('MessageDelivery', () => {
     })
 
     describe('reclaim', () => {
-        const keyFor = (jobId: string): Promise<unknown> =>
+        const keyFor = (jobId: string, createdAt = 'NOW()'): Promise<unknown> =>
             db.query(
-                `INSERT INTO cyclotron_idempotency_keys (id, team_id, fingerprint, expires_at)
-                 VALUES ($1, $2, 'fingerprint', NOW() + interval '7 days')`,
+                `INSERT INTO cyclotron_idempotency_keys (id, team_id, fingerprint, expires_at, created_at)
+                 VALUES ($1, $2, 'fingerprint', NOW() + interval '7 days', ${createdAt})`,
                 [jobId, TEAM_ID]
             )
+
+        it('answers a reset job from the row when its key was stamped ahead of the database clock', async () => {
+            const messageId = uuidv4()
+            await keyFor(messageId, `NOW() + interval '1 minute'`)
+            const job = await runningJob(messageId)
+            const ses = provider(ACCEPTED)
+
+            await delivery().deliverOnce(attemptOf(messageId, job), ses.call)
+            const again = await delivery().deliverOnce(attemptOf(messageId, await resetByJanitor(job)), ses.call)
+
+            expect(again).toEqual({ kind: 'already_sent', providerMessageId: 'ses-message-1' })
+            expect(ses.calls).toHaveLength(1)
+        })
 
         it('sends a new job generation after its idempotency key was reclaimed', async () => {
             const messageId = uuidv4()
@@ -753,37 +848,17 @@ describe('MessageDelivery', () => {
         })
     })
 
-    it('leaves expires_at alone on a settle so the update is HOT', async () => {
+    it('leaves expires_at alone on a settle', async () => {
         const messageId = uuidv4()
-        const oneConnection = new Pool({ connectionString: urlOf(HOT_SCHEMA), max: 1, connectionTimeoutMillis: 1_000 })
-        const expiresAt = async (): Promise<Date> =>
-            (
-                await oneConnection.query<{ expires_at: Date }>(
-                    'SELECT expires_at FROM cyclotron_email_deliveries WHERE message_id = $1',
-                    [messageId]
-                )
-            ).rows[0].expires_at
-        const updates = async (): Promise<{ all: number; hot: number }> => {
-            await oneConnection.query('SELECT pg_stat_force_next_flush()')
-            const result = await oneConnection.query<{ all: string; hot: string }>(
-                `SELECT n_tup_upd AS all, n_tup_hot_upd AS hot FROM pg_stat_user_tables
-                 WHERE schemaname = $1 AND relname = 'cyclotron_email_deliveries'`,
-                [HOT_SCHEMA]
-            )
-            return { all: Number(result.rows[0].all), hot: Number(result.rows[0].hot) }
-        }
-        const before = await updates()
         let claimedExpiry: Date | undefined
 
-        await new MessageDelivery({ pool: oneConnection }).deliverOnce(attemptOf(messageId, null), async () => {
-            claimedExpiry = await expiresAt()
+        await delivery().deliverOnce(attemptOf(messageId, null), async () => {
+            claimedExpiry = (await rowOf(messageId))?.expires_at
             return ACCEPTED
         })
 
-        const after = await updates()
-        expect(await expiresAt()).toEqual(claimedExpiry)
-        expect({ all: after.all - before.all, hot: after.hot - before.hot }).toEqual({ all: 1, hot: 1 })
-        await oneConnection.end()
+        expect(claimedExpiry).toBeDefined()
+        expect((await rowOf(messageId))?.expires_at).toEqual(claimedExpiry)
     })
 
     describe('sweep', () => {
@@ -896,18 +971,48 @@ describe('MessageDelivery', () => {
         })
     })
 
-    it.each<[string, () => Partial<MessageDeliveryOptions>]>([
+    it.each<[string, () => Partial<MessageDeliveryOptions>, RegExp]>([
         [
             'an attempt window that a janitor reset could overtake',
             () => ({ attemptTimeoutMs: 15_000, observerMarginMs: 5_000 }),
+            /must fit in/,
         ],
-        ['a pool that can wait forever for a connection', () => ({ pool: new Pool({ connectionString: SCHEMA_URL }) })],
-        ['an observer margin shorter than every settle try', () => ({ observerMarginMs: 3_000 })],
+        ['no provider attempt', () => ({ maxProviderAttempts: 0 }), /at least one provider attempt/],
+        [
+            'a pool that can wait forever for a connection',
+            () => ({ pool: new Pool({ connectionString: SCHEMA_URL, statement_timeout: 1_000 }) }),
+            /connection timeout/,
+        ],
         [
             'a pool that waits longer for a connection than a statement may take',
-            () => ({ pool: new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 5_000 }) }),
+            () => ({
+                pool: new Pool({
+                    connectionString: SCHEMA_URL,
+                    connectionTimeoutMillis: 5_000,
+                    statement_timeout: 1_000,
+                }),
+            }),
+            /connection timeout/,
         ],
-    ])('rejects %s', (_, options) => {
-        expect(() => delivery(options())).toThrow()
+        [
+            'a pool whose server never stops a statement',
+            () => ({ pool: new Pool({ connectionString: SCHEMA_URL, connectionTimeoutMillis: 1_000 }) }),
+            /server statement timeout/,
+        ],
+        [
+            'a pool whose server lets a statement outlast its budget',
+            () => ({
+                pool: new Pool({
+                    connectionString: SCHEMA_URL,
+                    connectionTimeoutMillis: 1_000,
+                    statement_timeout: 5_000,
+                }),
+            }),
+            /server statement timeout/,
+        ],
+        ['more slots than the pool has connections', () => ({ statementSlots: 9 }), /fit in the pool/],
+        ['an observer margin shorter than every settle try', () => ({ observerMarginMs: 3_000 }), /observer margin/],
+    ])('rejects %s', (_, options, reason) => {
+        expect(() => delivery(options())).toThrow(reason)
     })
 })

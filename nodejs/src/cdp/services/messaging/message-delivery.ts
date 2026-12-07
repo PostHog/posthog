@@ -3,7 +3,8 @@ import { Pool, PoolConfig, QueryResult, QueryResultRow } from 'pg'
 
 import { logger } from '~/common/utils/logger'
 
-import { PoolSlots } from '../cyclotron-v2/pool-slots'
+import { deadlineAfter, deadlineRemainingMs } from '../../utils/deadline'
+import { Semaphore } from '../../utils/sempahore'
 import { SesSendOutcome, refusalLabelOf } from './ses-transport'
 
 export type DeliveryCarry = { uncalledTokens: string[]; unsentTokens: string[] }
@@ -32,10 +33,9 @@ export type MessageDeliveryOptions = {
     observerMarginMs?: number
     statementTimeoutMs?: number
     maxProviderAttempts?: number
-    maxUnsentTokens?: number
+    maxCarriedTokens?: number
     statementSlots?: number
     settleSlots?: number
-    nowMs?: () => number
 }
 
 export type SweepCursor = { expiresAt: string; messageId: string }
@@ -60,7 +60,11 @@ type Takeover = { expectedToken: string; from: 'owner_gone' | 'not_sent' | 'atte
 
 type ClaimAgain = { kind: 'claim_again'; takeover: Takeover | null }
 
-type NextStep = DeliveryResult | ClaimAgain | { kind: 'observe'; token: string }
+type NextStep =
+    | DeliveryResult
+    | ClaimAgain
+    | { kind: 'observe'; token: string }
+    | { kind: 'seal_not_sent'; token: string }
 
 class NoDeliverySlot extends Error {
     constructor() {
@@ -72,12 +76,15 @@ export const MAX_ATTEMPT_WINDOW_MS = 15_000
 
 const noCarry = (): DeliveryCarry => ({ uncalledTokens: [], unsentTokens: [] })
 const CLAIM_ROUNDS = 3
-const SETTLE_TRIES = 2
+const WRITE_TRIES = 2
 const TERMINAL_STATES = "('sent', 'failed', 'unknown')"
 
 const lockHeld = (job: string, lock: string): string =>
     `(${job}::uuid IS NULL OR EXISTS (SELECT 1 FROM cyclotron_jobs
         WHERE id = ${job}::uuid AND lock_id = ${lock}::uuid AND status = 'running' AND cancel_requested_at IS NULL))`
+
+const startedAtFor = (job: string): string =>
+    `GREATEST(NOW(), (SELECT created_at FROM cyclotron_idempotency_keys WHERE id = ${job}::uuid))`
 
 const expiryFor = (job: string): string =>
     `GREATEST((SELECT expires_at FROM cyclotron_idempotency_keys WHERE id = ${job}::uuid), NOW() + interval '8 days')`
@@ -89,18 +96,17 @@ const OWNER_GONE = `(EXISTS (SELECT 1 FROM cyclotron_idempotency_keys k
 const INSERT_CLAIM_SQL = `
 INSERT INTO cyclotron_email_deliveries
        (message_id, team_id, job_id, attempt_token, state, attempts, attempt_started_at, deadline_at, expires_at)
-SELECT $1, $6, $2::uuid, $4, 'attempt_started', 1, NOW(), NOW() + make_interval(secs => $5::float8 / 1000),
-       ${expiryFor('$2')}
+SELECT $1, $6, $2::uuid, $4, 'attempt_started', 1, ${startedAtFor('$2')},
+       NOW() + make_interval(secs => $5::float8 / 1000), ${expiryFor('$2')}
  WHERE ${lockHeld('$2', '$3')}
-ON CONFLICT (message_id) DO NOTHING
-RETURNING message_id`
+ON CONFLICT (message_id) DO NOTHING`
 
 const TAKEOVER_SQL = `
 UPDATE cyclotron_email_deliveries AS d
    SET state = 'attempt_started', attempt_token = $4, job_id = $2::uuid,
        unknown_by = NULL, failed_reason = NULL, settled_at = NULL, provider_message_id = NULL,
        attempts = CASE WHEN $7 = 'owner_gone' THEN 1 ELSE d.attempts + $8::int END,
-       attempt_started_at = NOW(), deadline_at = NOW() + make_interval(secs => $5::float8 / 1000),
+       attempt_started_at = ${startedAtFor('$2')}, deadline_at = NOW() + make_interval(secs => $5::float8 / 1000),
        expires_at = GREATEST(d.expires_at, ${expiryFor('$2')})
  WHERE d.message_id = $1 AND d.attempt_token = $6::uuid AND ${lockHeld('$2', '$3')}
    AND CASE WHEN $7 = 'owner_gone' THEN ${OWNER_GONE} ELSE d.state = $7 AND d.attempts + $8::int <= $9::int END`
@@ -197,7 +203,9 @@ function nextStepAfterLostClaim(row: ReadRow, carry: DeliveryCarry, maxProviderA
                 return takeover('attempt_started', 0)
             }
             if (carry.unsentTokens.includes(token)) {
-                return takeover('attempt_started', 1)
+                return (row.attempts ?? 0) >= maxProviderAttempts
+                    ? { kind: 'seal_not_sent', token }
+                    : takeover('attempt_started', 1)
             }
             return row.observable
                 ? { kind: 'observe', token }
@@ -211,11 +219,10 @@ export class MessageDelivery {
     private readonly observerMarginMs: number
     private readonly statementTimeoutMs: number
     private readonly maxProviderAttempts: number
-    private readonly maxUnsentTokens: number
+    private readonly maxCarriedTokens: number
     private readonly connectTimeoutMs: number
-    private readonly statementSlots: PoolSlots
-    private readonly settleSlots: PoolSlots
-    private readonly nowMs: () => number
+    private readonly statementSlots: Semaphore
+    private readonly settleSlots: Semaphore
 
     constructor(options: MessageDeliveryOptions) {
         this.pool = options.pool
@@ -223,31 +230,43 @@ export class MessageDelivery {
         this.observerMarginMs = options.observerMarginMs ?? 5_000
         this.statementTimeoutMs = options.statementTimeoutMs ?? 2_000
         this.maxProviderAttempts = options.maxProviderAttempts ?? 5
-        this.maxUnsentTokens = options.maxUnsentTokens ?? 5
-        this.statementSlots = new PoolSlots(options.statementSlots ?? 4)
-        this.settleSlots = new PoolSlots(options.settleSlots ?? 2)
-        this.nowMs = options.nowMs ?? (() => performance.now())
+        this.maxCarriedTokens = options.maxCarriedTokens ?? 5
+        const statementSlots = options.statementSlots ?? 4
+        const settleSlots = options.settleSlots ?? 2
+        this.statementSlots = new Semaphore(statementSlots)
+        this.settleSlots = new Semaphore(settleSlots)
         if (this.attemptTimeoutMs + this.observerMarginMs > MAX_ATTEMPT_WINDOW_MS) {
             throw new Error(`An email delivery attempt and its observer margin must fit in ${MAX_ATTEMPT_WINDOW_MS} ms`)
         }
-        this.connectTimeoutMs = (this.pool as Pool & { options: PoolConfig }).options.connectionTimeoutMillis ?? 0
+        if (this.maxProviderAttempts < 1) {
+            throw new Error('An email delivery needs at least one provider attempt')
+        }
+        const pool = (this.pool as Pool & { options: PoolConfig }).options
+        this.connectTimeoutMs = pool.connectionTimeoutMillis ?? 0
         if (this.connectTimeoutMs <= 0 || this.connectTimeoutMs >= this.statementTimeoutMs) {
             throw new Error('The email delivery pool needs a connection timeout shorter than the statement timeout')
         }
-        if (this.observerMarginMs < SETTLE_TRIES * this.statementTimeoutMs) {
+        const serverTimeoutMs = pool.statement_timeout || 0
+        if (serverTimeoutMs <= 0 || serverTimeoutMs > this.statementTimeoutMs) {
+            throw new Error('The email delivery pool needs a server statement timeout within the statement timeout')
+        }
+        if (statementSlots + settleSlots > (pool.max ?? 10)) {
+            throw new Error('The email delivery slots must fit in the pool, so a settle always finds a connection')
+        }
+        if (this.observerMarginMs < WRITE_TRIES * this.statementTimeoutMs) {
             throw new Error('The observer margin must cover every settle try, so an observer never races a settle')
         }
     }
 
     async deliverOnce(attempt: DeliveryAttempt, call: ProviderCall): Promise<DeliveryResult> {
         const carry = attempt.carry ?? noCarry()
-        if (carry.uncalledTokens.length + carry.unsentTokens.length >= this.maxUnsentTokens) {
+        if (carry.uncalledTokens.length + carry.unsentTokens.length >= this.maxCarriedTokens) {
             return { kind: 'not_attempted', reason: 'retries_exhausted' }
         }
         const token = randomUUID()
         let takeover: Takeover | null = null
         for (let round = 0; round < CLAIM_ROUNDS; round++) {
-            const claimStartedMs = this.nowMs()
+            const window = deadlineAfter(this.attemptTimeoutMs)
             let claimed: boolean
             try {
                 claimed = await this.claim(attempt, token, takeover)
@@ -257,7 +276,7 @@ export class MessageDelivery {
                 return this.claimFailed(attempt, error, { ...carry, uncalledTokens })
             }
             if (claimed) {
-                return await this.callWithin(attempt, token, claimStartedMs, call)
+                return await this.callWithin(attempt, token, window, call)
             }
             let next: DeliveryResult | ClaimAgain
             try {
@@ -274,13 +293,13 @@ export class MessageDelivery {
     }
 
     async sweepExpired(batchSize: number, after: SweepCursor | null = null): Promise<SweepResult> {
-        const { rows } = await this.pool.query<{
+        const { rows } = await this.statement<{
             purged: number
             resolved: number
             scanned: number
             expires_at: string | null
             message_id: string | null
-        }>(SWEEP_SQL, [batchSize, after?.expiresAt ?? null, after?.messageId ?? null])
+        }>(this.statementSlots, SWEEP_SQL, [batchSize, after?.expiresAt ?? null, after?.messageId ?? null])
         const { purged, resolved, scanned, expires_at, message_id } = rows[0]
         const next =
             scanned < batchSize || !expires_at || !message_id ? null : { expiresAt: expires_at, messageId: message_id }
@@ -311,6 +330,16 @@ export class MessageDelivery {
 
     private async afterLostClaim(attempt: DeliveryAttempt, carry: DeliveryCarry): Promise<DeliveryResult | ClaimAgain> {
         const next = await this.readNextStep(attempt, carry)
+        if (next.kind === 'seal_not_sent') {
+            await this.statement(this.statementSlots, SETTLE_SQL, [
+                attempt.messageId,
+                next.token,
+                'not_sent',
+                null,
+                null,
+            ])
+            return { kind: 'not_attempted', reason: 'attempt_cap' }
+        }
         if (next.kind !== 'observe') {
             return next
         }
@@ -319,7 +348,7 @@ export class MessageDelivery {
             return { kind: 'already_settled', state: 'unknown' }
         }
         const reread = await this.readNextStep(attempt, carry)
-        return reread.kind === 'observe' ? INSERT_AGAIN : reread
+        return reread.kind === 'observe' || reread.kind === 'seal_not_sent' ? INSERT_AGAIN : reread
     }
 
     private async readNextStep(attempt: DeliveryAttempt, carry: DeliveryCarry): Promise<NextStep> {
@@ -334,18 +363,17 @@ export class MessageDelivery {
     private async callWithin(
         attempt: DeliveryAttempt,
         token: string,
-        claimStartedMs: number,
+        window: AbortSignal,
         call: ProviderCall
     ): Promise<DeliveryResult> {
-        const remainingMs = Math.floor(claimStartedMs + this.attemptTimeoutMs - this.nowMs())
-        if (remainingMs <= 0) {
+        if (!deadlineRemainingMs(window)) {
             const released = await this.write(attempt, RELEASE_UNCALLED_SQL, [attempt.messageId, token])
             const carry = released ? noCarry() : { uncalledTokens: [token], unsentTokens: [] }
             return this.claimFailed(attempt, 'the claim outlasted the attempt window', carry)
         }
         let outcome: SesSendOutcome
         try {
-            outcome = await call(AbortSignal.timeout(remainingMs))
+            outcome = await call(window)
         } catch (error) {
             await this.settle(attempt, token, { kind: 'unknown', message: String(error) })
             throw error
@@ -372,7 +400,7 @@ export class MessageDelivery {
     }
 
     private async write(attempt: DeliveryAttempt, text: string, values: unknown[]): Promise<boolean> {
-        for (let tried = 0; tried < SETTLE_TRIES; tried++) {
+        for (let tried = 0; tried < WRITE_TRIES; tried++) {
             try {
                 await this.statement(this.settleSlots, text, values)
                 return true
@@ -388,22 +416,24 @@ export class MessageDelivery {
     }
 
     private async statement<R extends QueryResultRow = QueryResultRow>(
-        slots: PoolSlots,
+        slots: Semaphore,
         text: string,
         values: unknown[]
     ): Promise<QueryResult<R>> {
-        const deadline = Date.now() + this.statementTimeoutMs
-        const releaseSlot = await slots.acquire(this.statementTimeoutMs)
-        const queryTimeoutMs = deadline - Date.now() - this.connectTimeoutMs
-        if (!releaseSlot || queryTimeoutMs <= 0) {
-            releaseSlot?.()
-            throw new NoDeliverySlot()
-        }
+        const deadline = performance.now() + this.statementTimeoutMs
+        let admitted = false
         try {
-            const query = { text, values, query_timeout: queryTimeoutMs }
-            return await this.pool.query<R>(query)
-        } finally {
-            releaseSlot()
+            return await slots.run(() => {
+                admitted = true
+                const queryTimeoutMs = Math.floor(deadline - performance.now() - this.connectTimeoutMs)
+                if (queryTimeoutMs <= 0) {
+                    throw new NoDeliverySlot()
+                }
+                const query = { text, values, query_timeout: queryTimeoutMs }
+                return this.pool.query<R>(query)
+            }, AbortSignal.timeout(this.statementTimeoutMs))
+        } catch (error) {
+            throw admitted ? error : new NoDeliverySlot()
         }
     }
 }
