@@ -61,10 +61,15 @@ describe('QuillReportFactActions', () => {
     })
 
     it('renders Resolve rightmost with primary styling while keeping Dismiss inline on desktop', () => {
-        const onResolve = jest.fn()
+        let resolveClicks = 0
         const actions = [
             makeAction('takeover', 'Take over claim'),
-            makeAction('resolve', 'Resolve', { onClick: onResolve, tooltip: 'Mark this report as done' }),
+            makeAction('resolve', 'Resolve', {
+                onClick: () => {
+                    resolveClicks += 1
+                },
+                tooltip: 'Mark this report as done',
+            }),
             makeAction('dismiss', 'Dismiss'),
         ]
 
@@ -83,7 +88,7 @@ describe('QuillReportFactActions', () => {
         expect(container.querySelector('[data-attr="inbox-report-more-actions"]')).toBeNull()
 
         fireEvent.click(resolveButton)
-        expect(onResolve).toHaveBeenCalledTimes(1)
+        expect(resolveClicks).toBe(1)
     })
 
     it.each([
@@ -131,7 +136,10 @@ describe('QuillReportFactActions', () => {
     )
 
     it('preserves loading and disabledReason state on the primary Resolve button', () => {
-        const onResolve = jest.fn()
+        let resolveClicks = 0
+        const onResolve = (): void => {
+            resolveClicks += 1
+        }
         const { container, rerender } = render(
             <QuillReportFactActions
                 claim={makeClaim({ canClaim: false })}
@@ -159,7 +167,7 @@ describe('QuillReportFactActions', () => {
         const disabledButton = container.querySelector('[data-attr="inbox-report-action-resolve"]') as HTMLButtonElement
         expect(disabledButton).toHaveAttribute('aria-disabled', 'true')
         fireEvent.click(disabledButton)
-        expect(onResolve).not.toHaveBeenCalled()
+        expect(resolveClicks).toBe(0)
     })
 
     it('keeps Resolve and Claim inside the overflow menu on phone layout', () => {
