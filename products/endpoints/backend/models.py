@@ -479,7 +479,9 @@ class Endpoint(Taggable, CreatedMetaFields, UpdatedMetaFields, DeletedMetaFields
         new_normalized = json.loads(json.dumps(new_query, sort_keys=True))
         return current_normalized != new_normalized
 
-    def create_new_version(self, query: dict[str, Any], user: User) -> "EndpointVersion":
+    def create_new_version(
+        self, query: dict[str, Any], user: User, columns: list[dict] | None = None
+    ) -> "EndpointVersion":
         """Create a new version with the given query.
 
         This increments current_version and creates an EndpointVersion record.
@@ -504,10 +506,6 @@ class Endpoint(Taggable, CreatedMetaFields, UpdatedMetaFields, DeletedMetaFields
         self.save(update_fields=["current_version", "updated_at"])
 
         # Create new version, inheriting settings from previous version
-        try:
-            columns: list[dict] | None = EndpointVersion.extract_columns(query, team_id=self.team_id)
-        except Exception:
-            columns = None
         version = EndpointVersion.objects.create(
             endpoint=self,
             team=self.team,

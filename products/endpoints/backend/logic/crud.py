@@ -113,14 +113,7 @@ class EndpointCrudService:
             query_dict = cast(Union[HogQLQuery, InsightQueryNode], data.query).model_dump()
 
             # Column extraction hits ClickHouse — do it outside the transaction.
-            try:
-                columns: list[dict] | None = EndpointVersion.extract_columns(query_dict, team_id=self.team.pk)
-            except Exception as e:
-                capture_exception(
-                    e,
-                    {"product": Product.ENDPOINTS, "team_id": self.team.pk, "endpoint_name": data.name},
-                )
-                columns = None
+            columns = self._extract_columns(query_dict, data.name)
 
             # The endpoint and its initial version must exist together — a version-less
             # endpoint can't run and would squat on the name.
@@ -226,30 +219,35 @@ class EndpointCrudService:
             # Before any write, so a refused update leaves the endpoint as it was.
             self._check_disable_breaks_no_reader(endpoint, data, target_version, version_targeted)
 
-            step = "endpoint_activation"
-            # Endpoint-level activation only — deactivating a single version must never
-            # touch the endpoint or the current version's materialization.
-            if data.is_active is not None and not version_targeted:
-                endpoint.is_active = data.is_active
-            endpoint.save()
-            if not version_targeted and not endpoint.is_active:
-                # A deactivated endpoint serves no version, so none should keep a
-                # materialization schedule running — tear down every materialized
-                # version, not just the current one.
-                for materialized_version in endpoint.versions.filter(saved_query__isnull=False):
-                    self.materialization.disable_materialization(endpoint, materialized_version)
-                # target_version was loaded before the teardown and still points at the removed saved
-                # query, which would make the freshness write below skip the direct query cache duration.
-                target_version.refresh_from_db()
-            if data.is_active is not None and not version_targeted:
-                # Activation affects throttle classification — force a lazy re-check.
-                clear_endpoint_materialization_cache(self.team.pk, endpoint.name)
+            changed_query = self._changed_query(endpoint, data)
+            new_version_columns = (
+                self._extract_columns(changed_query, endpoint.name) if changed_query is not None else None
+            )
 
             # A rejected enable must also roll back changes to the direct query cache duration.
             with transaction.atomic():
+                step = "endpoint_activation"
+                # Endpoint-level activation only — deactivating a single version must never
+                # touch the endpoint or the current version's materialization.
+                if data.is_active is not None and not version_targeted:
+                    endpoint.is_active = data.is_active
+                endpoint.save()
+                if not version_targeted and not endpoint.is_active:
+                    # A deactivated endpoint serves no version, so none should keep a
+                    # materialization schedule running — tear down every materialized
+                    # version, not just the current one.
+                    for materialized_version in endpoint.versions.filter(saved_query__isnull=False):
+                        self.materialization.disable_materialization(endpoint, materialized_version)
+                    # target_version was loaded before the teardown and still points at the removed saved
+                    # query, which would make the freshness write below skip the direct query cache duration.
+                    target_version.refresh_from_db()
+                if data.is_active is not None and not version_targeted:
+                    # Activation affects throttle classification — force a lazy re-check.
+                    self._clear_materialization_cache_on_commit(endpoint)
+
                 step = "versioning"
                 target_version, version_was_created, old_bucket_overrides = self._apply_query_change(
-                    endpoint, data, target_version, was_materialized
+                    endpoint, changed_query, new_version_columns, target_version, was_materialized
                 )
 
                 step = "version_fields"
@@ -343,26 +341,46 @@ class EndpointCrudService:
         for version in versions_to_disable:
             self.materialization_dependencies.check_deletable(version)
 
+    def _extract_columns(self, query_dict: dict, endpoint_name: str | None) -> list[dict] | None:
+        try:
+            return EndpointVersion.extract_columns(query_dict, team_id=self.team.pk)
+        except Exception as e:
+            capture_exception(
+                e,
+                {"product": Product.ENDPOINTS, "team_id": self.team.pk, "endpoint_name": endpoint_name},
+            )
+            return None
+
+    def _changed_query(self, endpoint: Endpoint, data: EndpointRequest) -> dict | None:
+        if data.query is None:
+            return None
+        new_query_dict = data.query.model_dump()
+        return new_query_dict if endpoint.has_query_changed(new_query_dict) else None
+
+    def _clear_materialization_cache_on_commit(self, endpoint: Endpoint) -> None:
+        endpoint_name = endpoint.name
+        transaction.on_commit(
+            lambda: clear_endpoint_materialization_cache(self.team.pk, endpoint_name),
+            robust=True,
+        )
+
     def _apply_query_change(
         self,
         endpoint: Endpoint,
-        data: EndpointRequest,
+        changed_query: dict | None,
+        columns: list[dict] | None,
         target_version: EndpointVersion,
         was_materialized: bool,
     ) -> tuple[EndpointVersion, bool, dict[str, str] | None]:
         """Create a new version when the query changed. Returns (target_version, created, old_bucket_overrides)."""
-        if data.query is None:
-            return target_version, False, None
-
-        new_query_dict = data.query.model_dump()
-        if not endpoint.has_query_changed(new_query_dict):
+        if changed_query is None:
             return target_version, False, None
 
         # Preserve bucketing across the version bump so materialization transfers cleanly.
         old_bucket_overrides = target_version.bucket_overrides if was_materialized else None
-        new_version = endpoint.create_new_version(query=new_query_dict, user=self.user)
+        new_version = endpoint.create_new_version(query=changed_query, user=self.user, columns=columns)
         # The "current" version changed — its cached throttle readiness no longer applies.
-        clear_endpoint_materialization_cache(self.team.pk, endpoint.name)
+        self._clear_materialization_cache_on_commit(endpoint)
         return new_version, True, old_bucket_overrides
 
     def _apply_version_field_updates(

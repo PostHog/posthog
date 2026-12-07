@@ -2943,6 +2943,29 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(endpoint.versions.count(), 1)
         self.assertEqual(endpoint.get_version().query["query"], "SELECT 1")
 
+    def test_activation_denied_on_enable_leaves_the_endpoint_inactive(self):
+        endpoint = create_endpoint_with_version(
+            name="inactive-denied-endpoint",
+            team=self.team,
+            query={"kind": "HogQLQuery", "query": "SELECT 1"},
+            created_by=self.user,
+            is_active=False,
+        )
+
+        with mock.patch(
+            "products.endpoints.backend.logic.materialization.assert_user_can_read_saved_query",
+            side_effect=PermissionDenied("denied"),
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.id}/endpoints/{endpoint.name}/",
+                {"is_active": True, "is_materialized": True},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.json())
+        endpoint.refresh_from_db()
+        self.assertFalse(endpoint.is_active)
+
 
 @pytest.mark.asyncio
 class TestEndpointMaterializationTemporal:
