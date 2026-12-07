@@ -372,23 +372,8 @@ class HighlightRankConsumer:
 
     async def process_batch(self, consumer: BatchConsumer, messages: Sequence[Message]) -> None:
         """Rank a batch one team at a time, then store offsets in message order up to the first unhandled message."""
-        batch_deadline = time.monotonic() + _BATCH_BUDGET_S
         requests = [None if message.error() else parse_rank_request(message.value()) for message in messages]
-        by_team: dict[int, list[tuple[int, RankRequest]]] = defaultdict(list)
-        for index, request in enumerate(requests):
-            if request is not None:
-                by_team[request.team_id].append((index, request))
-        outcomes: dict[int, Outcome] = {}
-        if by_team:
-            await self._replace_connection()
-        for team_requests in by_team.values():
-            if self._stop.is_set():
-                break
-            team_outcomes = await self._handle_team([request for _, request in team_requests], batch_deadline)
-            self._liveness.record_heartbeat()
-            outcomes.update(zip((index for index, _ in team_requests), team_outcomes))
-            if team_outcomes[-1] in ("deferred", "interrupted"):
-                break
+        outcomes = await self._rank_batch(requests)
         for index, message in enumerate(messages):
             if message.error():
                 logger.warning("replay_vision.highlight_rank_consumer.kafka_error", error=str(message.error()))
@@ -412,6 +397,26 @@ class HighlightRankConsumer:
                 )
                 self._rewind(consumer, messages[index + 1 :])
                 return
+
+    async def _rank_batch(self, requests: Sequence[RankRequest | None]) -> dict[int, Outcome]:
+        """Outcomes by message index, one team at a time, stopping at shutdown or the first deferred team."""
+        batch_deadline = time.monotonic() + _BATCH_BUDGET_S
+        by_team: dict[int, list[tuple[int, RankRequest]]] = defaultdict(list)
+        for index, request in enumerate(requests):
+            if request is not None:
+                by_team[request.team_id].append((index, request))
+        outcomes: dict[int, Outcome] = {}
+        if by_team:
+            await self._replace_connection()
+        for team_requests in by_team.values():
+            if self._stop.is_set():
+                break
+            team_outcomes = await self._handle_team([request for _, request in team_requests], batch_deadline)
+            self._liveness.record_heartbeat()
+            outcomes.update(zip((index for index, _ in team_requests), team_outcomes))
+            if team_outcomes[-1] in ("deferred", "interrupted"):
+                break
+        return outcomes
 
     @staticmethod
     def _rewind(consumer: BatchConsumer, unhandled: Sequence[Message]) -> None:
