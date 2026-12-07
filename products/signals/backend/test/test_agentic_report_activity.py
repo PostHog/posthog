@@ -14,6 +14,7 @@ from django.db import OperationalError, transaction
 from django.utils import timezone
 
 import pytest_asyncio
+import posthoganalytics
 from asgiref.sync import sync_to_async
 from parameterized import parameterized
 from pydantic import ValidationError
@@ -71,6 +72,7 @@ from products.signals.backend.report_generation.research import (
 )
 from products.signals.backend.report_generation.select_repo import RepoSelectionResult
 from products.signals.backend.report_metrics import REPORT_METRIC_GOAL_FIELDS, ReportMetric
+from products.signals.backend.scout_experiments import ScoutExperimentAssignment
 from products.signals.backend.startup_failure import RESEARCH_STARTUP_FAILURE, research_startup_failure
 from products.signals.backend.supersession import ImplementationResearchContext
 from products.signals.backend.temporal.agentic.report import (
@@ -1572,7 +1574,9 @@ async def test_run_agentic_report_activity_keeps_decisions_a_person_set(monkeypa
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-async def test_run_agentic_report_activity_hands_fleet_steering_to_the_research_session(monkeypatch, ateam):
+async def test_run_agentic_report_activity_hands_steering_and_experiment_arms_to_the_research_session(
+    monkeypatch, ateam
+):
     # Resolving the team's steering and then not passing it to the session is the failure this
     # whole path exists to prevent, and nothing downstream would report it: the run still produces
     # a title, a summary, and both assessments, just without the feedback the team already gave.
@@ -1604,9 +1608,16 @@ async def test_run_agentic_report_activity_hands_fleet_steering_to_the_research_
         fake_run_multi_turn_research,
     )
 
+    real_flag = posthoganalytics.get_feature_flag
     with (
         patch("products.signals.backend.temporal.agentic.report.Heartbeater"),
         patch("products.signals.backend.temporal.agentic.report.posthoganalytics.capture") as mock_capture,
+        patch(
+            "posthoganalytics.get_feature_flag",
+            side_effect=lambda key, *args, **kwargs: (
+                "plain" if key == "scout-report-writing-style" else real_flag(key, *args, **kwargs)
+            ),
+        ),
     ):
         await run_agentic_report_activity(
             RunAgenticReportInput(
@@ -1617,6 +1628,9 @@ async def test_run_agentic_report_activity_hands_fleet_steering_to_the_research_
             )
         )
 
+    assert captured["scout_experiments"].exposed == (
+        ScoutExperimentAssignment(flag_key="scout-report-writing-style", variant="plain", exposed=True),
+    )
     assert "scout-notes-list" in captured["steering_section"]
     steering_events = [
         call.kwargs

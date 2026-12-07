@@ -6,6 +6,7 @@ from unittest.mock import patch
 from django.db import transaction
 from django.utils import timezone
 
+import posthoganalytics
 from parameterized import parameterized
 
 from posthog.models import Integration
@@ -265,7 +266,10 @@ class TestRequestedImplementation(BaseTest):
             attribution=ArtefactAttribution.system(),
         )
 
+        descriptions: list[object] = []
+
         def fake_create_and_run_task(**kwargs: object) -> SimpleNamespace:
+            descriptions.append(kwargs["description"])
             task = Task.objects.create(
                 team=self.team,
                 created_by=self.user,
@@ -278,8 +282,15 @@ class TestRequestedImplementation(BaseTest):
             run = TaskRun.objects.create(team=self.team, task=task, status=TaskRun.Status.NOT_STARTED)
             return SimpleNamespace(task_id=task.id, latest_run=SimpleNamespace(id=run.id))
 
+        real_flag = posthoganalytics.get_feature_flag
         with (
             patch("products.signals.backend.auto_start.task_run_usage_limited", return_value=False),
+            patch(
+                "posthoganalytics.get_feature_flag",
+                side_effect=lambda key, *args, **kwargs: (
+                    "plain" if key == "scout-report-writing-style" else real_flag(key, *args, **kwargs)
+                ),
+            ),
             patch.object(tasks_facade, "create_and_run_task", side_effect=fake_create_and_run_task),
             patch("products.signals.backend.auto_start.resolve_agent_runtime", return_value=AgentRuntime()),
             patch("products.signals.backend.auto_start.load_report_steering", return_value=NO_STEERING),
@@ -290,6 +301,9 @@ class TestRequestedImplementation(BaseTest):
         ):
             assert start_requested_implementation(self.request()) == "created"
 
+        (description,) = descriptions
+        assert "Write everything you produce in plain, direct language." in str(description)
+        assert "Simplified Technical English" not in str(description)
         self.report.refresh_from_db()
         assert self.report.implemented_at_run_count == 2
         assert (
