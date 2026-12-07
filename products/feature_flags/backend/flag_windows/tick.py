@@ -50,6 +50,9 @@ _WATCH_FLAG_DISTINCT_ID = "flag_rollback_windows"
 # An activity log entry gets its time when the request writes it, which can come before the commit. So each tick reads
 # again the end of the previous range, and the windows dedupe the entries that it read before.
 READ_OVERLAP = timedelta(minutes=10)
+# The stored size of the activity log details that one tick of a team reads at most, from the newest entry back. The
+# edits that don't fit open no window, so a backlog can't make every retry of the tick load more.
+MAX_READ_BYTES = 8 * 1024 * 1024
 
 
 @frozen
@@ -108,7 +111,7 @@ def tick_team(team_id: int, now: datetime) -> TeamTick:
     # for a team that left the watch and came back, or a team whose ticks kept failing, reads no further back than that.
     max_duration = WEB_WINDOW_PARAMETERS.max_duration
     since = max(cursor.read_until - READ_OVERLAP, now - max_duration)
-    histories = [settle(history) for history in flag_histories(team_id, since)]
+    histories = [settle(history) for history in flag_histories(team_id, since, max_detail_bytes=MAX_READ_BYTES)]
     rows = list(FlagObservationWindow.objects.for_team(team_id).exclude(state=FlagWindowState.CLOSED))
     flag_ids = {history.flag_id for history in histories} | {row.feature_flag_id for row in rows}
     plan = plan_tick(

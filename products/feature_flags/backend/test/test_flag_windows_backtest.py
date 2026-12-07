@@ -1,5 +1,6 @@
 import io
 import json
+import secrets
 import tempfile
 import itertools
 import dataclasses
@@ -587,6 +588,37 @@ class TestFlagHistories(BaseTest):
             (EDITED_AT + 2 * HOUR, ("new-checkout:deleted:1", True, filters_at[25])),
         ]
         assert [version.rollback_reason for version in history.versions] == [None, None, None, RollbackReason.PLANNED]
+
+    def test_a_byte_budget_leaves_out_the_oldest_entries(self) -> None:
+        filters_at: dict[int, dict[str, Any]] = {
+            rollout: {"groups": [{"properties": [], "rollout_percentage": rollout}]} for rollout in (10, 25, 50)
+        }
+        flag = FeatureFlag.objects.create(team=self.team, key="new-checkout", filters=filters_at[50], active=True)
+        # Creating the row logs an entry of its own, now.
+        ActivityLog.objects.filter(team_id=self.team.pk, item_id=str(flag.pk)).delete()
+        # Random hex compresses poorly, so the oldest entry stays over the budget as stored.
+        self._log(
+            flag,
+            "updated",
+            EDITED_AT,
+            {
+                "changes": [{"field": "filters", "before": filters_at[10], "after": filters_at[25]}],
+                "name": secrets.token_hex(32_000),
+            },
+        )
+        self._log(
+            flag,
+            "updated",
+            EDITED_AT + HOUR,
+            {"changes": [{"field": "filters", "before": filters_at[25], "after": filters_at[50]}]},
+        )
+
+        [history] = flag_histories(self.team.pk, EDITED_AT - HOUR, max_detail_bytes=10_000)
+
+        assert [(version.since, version.config and version.config.filters) for version in history.versions] == [
+            (None, filters_at[25]),
+            (EDITED_AT + HOUR, filters_at[50]),
+        ]
 
 
 class TestCountOnly(BaseTest):

@@ -10,6 +10,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
+from django.db.models import F, Func, IntegerField, QuerySet, Sum, Window
+
+import structlog
+
 from posthog.dataclasses import frozen
 from posthog.models.activity_logging.activity_log import ActivityLog
 
@@ -17,6 +21,8 @@ from products.feature_flags.backend import ownership
 from products.feature_flags.backend.exposure_change import ExposureDirection, FlagExposureConfig
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.rollback_reason import RollbackReason
+
+logger = structlog.get_logger(__name__)
 
 # The activity log fields of a flag save that `FlagExposureConfig` holds. Each has the name of its field there.
 _CONFIG_FIELDS = frozenset(
@@ -56,18 +62,37 @@ class FlagHistory:
         return config
 
 
-def flag_histories(team_id: int, since: datetime) -> list[FlagHistory]:
+def flag_histories(team_id: int, since: datetime, *, max_detail_bytes: int | None = None) -> list[FlagHistory]:
     """The history from `since` of each flag of the team that has an activity log entry since then, deleted flags
-    included."""
-    entries: dict[int, list[ActivityLog]] = {}
+    included. With `max_detail_bytes`, the read keeps only the newest entries whose details fit in that many stored
+    bytes, so a history can start after `since`."""
+    in_range = ActivityLog.objects.filter(team_id=team_id, scope="FeatureFlag", created_at__gte=since)
     # Bulk writes log several entries with the same time, so the id orders them as the flag's history page does.
-    for entry in ActivityLog.objects.filter(team_id=team_id, scope="FeatureFlag", created_at__gte=since).order_by(
-        "-created_at", "-id"
-    ):
+    newest_first = (F("created_at").desc(), F("id").desc())
+    if max_detail_bytes is not None:
+        in_range = _within_bytes(team_id, in_range, newest_first, max_detail_bytes)
+    entries: dict[int, list[ActivityLog]] = {}
+    for entry in in_range.order_by(*newest_first):
         if entry.item_id and entry.item_id.isdigit():
             entries.setdefault(int(entry.item_id), []).append(entry)
     flags = FeatureFlag.objects_including_soft_deleted.filter(team_id=team_id, id__in=entries)
     return [rebuild_history(flag.id, exposure_config(flag), entries[flag.id]) for flag in flags]
+
+
+def _within_bytes(
+    team_id: int, entries: QuerySet[ActivityLog], newest_first: tuple[Any, ...], max_bytes: int
+) -> QuerySet[ActivityLog]:
+    # A flag's filters can be large, and a script can save a flag many times in a row. The rebuild starts from the
+    # flag row and undoes entries from the newest, so leaving out the oldest entries keeps each history right. It
+    # only starts later. `pg_column_size` reads the stored size without loading the detail.
+    sized = entries.annotate(
+        read_bytes=Window(
+            Sum(Func(F("detail"), function="pg_column_size", output_field=IntegerField())), order_by=newest_first
+        )
+    )
+    if sized.filter(read_bytes__gt=max_bytes).exists():
+        logger.warning("flag_windows.history_over_budget", team_id=team_id, max_bytes=max_bytes)
+    return sized.filter(read_bytes__lte=max_bytes)
 
 
 def config_before(previous: FlagExposureConfig | None, after: FlagExposureConfig) -> FlagExposureConfig:
