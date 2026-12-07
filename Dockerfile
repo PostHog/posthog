@@ -279,7 +279,9 @@ ENV LANG=C.UTF-8
 # Install OS runtime dependencies.
 # Note: please add in this stage runtime dependences only!
 # libxml2 and libxmlsec1 are not installed here: the lxml and xmlsec wheels bundle their own copies.
-RUN apt-get update && \
+# --error-on=any fails the build when an index fetch fails transiently. Without it, a skipped
+# trixie-security index lets the series pins below install the unpatched build from trixie main.
+RUN apt-get update --error-on=any && \
     apt-get install -y --no-install-recommends --allow-downgrades \
     # Upgrades the CA bundle that the pinned base image freezes.
     "ca-certificates" \
