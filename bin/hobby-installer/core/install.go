@@ -37,14 +37,16 @@ func GetInstallSteps() []InstallStep {
 	// Read before the update steps replace the checkout and the image, so an upgrade event can
 	// report the commit it started from.
 	var previous Commits
+	var telemetryCfg InstallConfig
 	return []InstallStep{
 		{
 			Name: "Send telemetry",
 			Run: func(cfg InstallConfig) InstallResult {
-				if cfg.IsUpgrade {
+				telemetryCfg = telemetryConfig(cfg)
+				if telemetryCfg.IsUpgrade {
 					previous = ReadCommits()
 				}
-				SendStartEvent(cfg, previous)
+				SendStartEvent(telemetryCfg, previous)
 				return InstallResult{Detail: "sent"}
 			},
 			Hidden: true,
@@ -224,7 +226,7 @@ func GetInstallSteps() []InstallStep {
 		{
 			Name: "Send completion telemetry",
 			Run: func(cfg InstallConfig) InstallResult {
-				SendCompleteEvent(cfg, previous, ReadCommits())
+				SendCompleteEvent(telemetryCfg, previous, ReadCommits())
 				return InstallResult{Detail: "sent"}
 			},
 			Hidden: true,

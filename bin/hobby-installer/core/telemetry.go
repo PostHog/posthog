@@ -86,6 +86,13 @@ func appImage() string {
 	return registry + ":" + tag
 }
 
+// A first install that failed leaves the checkout behind, so a retry is still an install until an app
+// container exists.
+func telemetryConfig(cfg InstallConfig) InstallConfig {
+	cfg.IsUpgrade = cfg.IsUpgrade && webContainerImage() != ""
+	return cfg
+}
+
 func SendStartEvent(cfg InstallConfig, previous Commits) {
 	enqueue(buildEvent(cfg, "start", previous, Commits{}))
 }

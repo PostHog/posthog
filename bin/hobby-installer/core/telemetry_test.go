@@ -108,3 +108,30 @@ func TestReadImageCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestTelemetryCountsAnUpgradeOnlyWhenAnAppContainerExists(t *testing.T) {
+	compose, composeArgs := GetDockerComposeCommand()
+	psKey := ":" + compose + " " + strings.Join(append(composeArgs, "-f", "docker-compose.yml", "ps", "-aq", "web"), " ")
+
+	for _, tc := range []struct {
+		name      string
+		isUpgrade bool
+		container string
+		want      bool
+	}{
+		{name: "an upgrade of a running install", isUpgrade: true, container: "abc123\n", want: true},
+		{name: "a retry of a first install that left only the checkout", isUpgrade: true, container: "", want: false},
+		{name: "a fresh install", isUpgrade: false, container: "abc123\n", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMockRunner()
+			defer setupMock(t, m)()
+			m.on(psKey, tc.container, nil)
+			m.on(":docker inspect --format {{.Image}} abc123", "sha256:running\n", nil)
+
+			if got := telemetryConfig(InstallConfig{IsUpgrade: tc.isUpgrade}).IsUpgrade; got != tc.want {
+				t.Errorf("IsUpgrade = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
