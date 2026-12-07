@@ -227,9 +227,6 @@ const providerImportsCreate = (): ToolBase<
         if (params.steps !== undefined) {
             body['steps'] = params.steps
         }
-        if (params.api_key !== undefined) {
-            body['api_key'] = params.api_key
-        }
         if (params.settings !== undefined) {
             body['settings'] = params.settings
         }

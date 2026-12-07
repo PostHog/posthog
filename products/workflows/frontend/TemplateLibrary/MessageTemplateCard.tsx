@@ -1,11 +1,14 @@
 import './MessageTemplatesGrid.scss'
 
+import { useMemo } from 'react'
+
 import { LemonTag } from '@posthog/lemon-ui'
 
 import { FallbackCoverImage } from 'lib/components/FallbackCoverImage/FallbackCoverImage'
 import { ObjectTags } from 'lib/components/ObjectTags/ObjectTags'
 import { TZLabel } from 'lib/components/TZLabel'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
+import { emailPreviewDocument } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
 
 import { MessageTemplate } from './types'
 
@@ -23,6 +26,12 @@ export function MessageTemplateCard({
     onTagClick?: (tag: string) => void
 }): JSX.Element {
     const emailHtml = template.content?.email?.html
+    // A library page renders every template at once, so loading their images would contact each image host the
+    // moment the page opens. The card is too small to judge an image anyway, and the editor shows them.
+    const previewDocument = useMemo(
+        () => (emailHtml ? emailPreviewDocument(emailHtml, { loadRemote: false }) : null),
+        [emailHtml]
+    )
 
     return (
         <div className="cursor-pointer MessageTemplateItem" onClick={onClick} data-attr="message-template-item">
@@ -33,10 +42,11 @@ export function MessageTemplateCard({
                     </div>
                 )}
                 <div className="MessageTemplateItem__preview w-full overflow-hidden grow">
-                    {emailHtml ? (
+                    {previewDocument ? (
                         <iframe
-                            srcDoc={emailHtml}
-                            sandbox="allow-same-origin"
+                            srcDoc={previewDocument}
+                            sandbox=""
+                            referrerPolicy="no-referrer"
                             title="Message template preview"
                             className="MessageTemplateItem__preview-frame border-0 bg-white pointer-events-none"
                         />

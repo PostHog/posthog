@@ -2,7 +2,7 @@ import { useState } from 'react'
 
 import { LemonButton, LemonModal } from '@posthog/lemon-ui'
 
-import { emailPreviewDocument } from './suggestionEmailPreview'
+import { emailPreviewDocument } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
 
 function RenderedEmail({
     label,

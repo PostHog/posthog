@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 
-import { LemonSegmentedButton } from '@posthog/lemon-ui'
+import { IconImage } from '@posthog/icons'
+import { LemonButton, LemonSegmentedButton } from '@posthog/lemon-ui'
 
-import { withInertLinks } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
+import { emailPreviewDocument } from 'scenes/hog-functions/email-templater/emailPreviewHtml'
 import { EmailPreviewPerson, renderEmailPreview } from 'scenes/hog-functions/email-templater/preview/emailPreview'
 import { PreviewPerson } from 'scenes/hog-functions/email-templater/preview/emailPreviewPersonLogic'
 
@@ -56,7 +57,12 @@ export function EmailDocumentPreview({
     const [width, setWidth] = useState<keyof typeof WIDTHS>('desktop')
     const person = liquid ? pickedPerson : null
     const preview = useMemo(() => previewHtml(html, liquid, person ?? PREVIEW_PERSON), [html, liquid, person])
-    const srcDoc = useMemo(() => withInertLinks(withoutLiquidBetweenRows(preview.html)), [preview.html])
+    // An image URL can carry the person's values, so their data reaches the image host only after the viewer asks.
+    const [loadRemote, setLoadRemote] = useState(false)
+    const srcDoc = useMemo(
+        () => emailPreviewDocument(withoutLiquidBetweenRows(preview.html), { loadRemote }),
+        [preview.html, loadRemote]
+    )
     return (
         <div className="flex flex-col flex-1 min-h-0 gap-2 p-2 bg-surface-secondary">
             <div className="flex items-center gap-2 flex-wrap">
@@ -72,6 +78,22 @@ export function EmailDocumentPreview({
                     ]}
                 />
                 {liquid ? <EmailPreviewPersonPicker person={pickedPerson} onChange={onPersonChange} /> : null}
+                {html ? (
+                    <LemonButton
+                        size="xsmall"
+                        type="secondary"
+                        icon={<IconImage />}
+                        onClick={() => setLoadRemote(!loadRemote)}
+                        tooltip={
+                            loadRemote
+                                ? undefined
+                                : "Images hosted on other sites are blocked, so opening the preview doesn't send anyone's details to those sites."
+                        }
+                        data-attr="email-editor-preview-load-images"
+                    >
+                        {loadRemote ? 'Block images' : 'Load images'}
+                    </LemonButton>
+                ) : null}
                 <span className="text-xs text-secondary">
                     {!preview.rendered
                         ? 'Variables and conditions show as written. Send a test email to see them filled in.'
@@ -90,6 +112,7 @@ export function EmailDocumentPreview({
                     <iframe
                         title="Email preview"
                         sandbox=""
+                        referrerPolicy="no-referrer"
                         srcDoc={srcDoc}
                         // The recorder serializes `srcdoc`, and with a person picked it holds their values.
                         className="ph-no-capture h-full border bg-white"

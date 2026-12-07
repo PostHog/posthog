@@ -10,6 +10,7 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import BaseThrottle
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.documentation import _FallbackSerializer
@@ -18,6 +19,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
+from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
@@ -245,6 +247,24 @@ class ProviderUnavailable(APIException):
     default_code = "provider_unavailable"
 
 
+# Starting a run and checking domains both send the key to the provider while the request waits. The default throttles
+# skip browser sessions, so without these a session could make PostHog call a provider as fast as it can send requests.
+class ProviderKeyCheckUserThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "messaging_provider_key_check_user"
+    rate = "10/minute"
+
+    def get_cache_key(self, request: Any, view: Any) -> str:
+        return self.cache_format % {"scope": self.scope, "ident": f"user:{request.user.pk}"}
+
+
+class ProviderKeyCheckTeamThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "messaging_provider_key_check_team"
+    rate = "60/hour"
+
+    def get_cache_key(self, request: Any, view: Any) -> str:
+        return self.cache_format % {"scope": self.scope, "ident": f"team:{view.team_id}"}
+
+
 class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """
     Background imports from other messaging tools, such as Customer.io, Resend, SendGrid, Mailgun and Mailchimp
@@ -264,6 +284,12 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if self.action == "create":
             return ["hog_flow:write", "person:read"]
         return None
+
+    def get_throttles(self) -> list[BaseThrottle]:
+        throttles = super().get_throttles()
+        if self.action in ("create", "domain_setup_check"):
+            throttles += [ProviderKeyCheckUserThrottle(), ProviderKeyCheckTeamThrottle()]
+        return throttles
 
     @extend_schema(
         responses={200: ProviderImportRunSerializer(many=True)}, summary="List the most recent provider imports"
@@ -291,6 +317,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 description="The provider or a step is unknown, or the API key is missing or rejected."
             ),
             409: OpenApiResponse(description="An import from this provider is running, or a different key is stored."),
+            429: OpenApiResponse(description="Too many imports started or domains checked. Wait, then try again."),
             503: OpenApiResponse(description="The provider did not respond while checking the API key."),
         },
         summary="Start a background import from another messaging tool",
@@ -405,6 +432,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             400: OpenApiResponse(
                 description="The provider can't add sending domains, or the API key is missing or rejected."
             ),
+            429: OpenApiResponse(description="Too many imports started or domains checked. Wait, then try again."),
             503: OpenApiResponse(description="The provider did not respond."),
         },
         summary="Check which sending domains an import would add",

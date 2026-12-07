@@ -317,6 +317,23 @@ class TestProviderImportsAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
         assert "can't add sending domains" in response.json()["detail"]
 
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_a_browser_session_runs_out_of_key_checks_and_teammates_keep_theirs(
+        self, _rate_limit_enabled: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        check = {"provider": "customerio", "api_key": "app-key"}
+        for _ in range(10):
+            assert self.client.post(f"{self._url()}domain_setup_check/", check).status_code == 400
+
+        refused_check = self.client.post(f"{self._url()}domain_setup_check/", check)
+        refused_start = self.client.post(self._url(), {**check, "steps": ["suppressions"]})
+        self.client.force_login(self._create_user("teammate@example.com"))
+        teammate = self.client.post(f"{self._url()}domain_setup_check/", check)
+
+        assert refused_check.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert refused_start.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert teammate.status_code == status.HTTP_400_BAD_REQUEST
+
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock
     ) -> None:
