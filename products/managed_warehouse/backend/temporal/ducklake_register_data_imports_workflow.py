@@ -277,6 +277,9 @@ class DuckLakeRegisterDataImportsMetadata:
     # The columns of the table record. Histories recorded before this field have none, which registers the file
     # columns only.
     declared_columns: list[DeclaredColumn] = dataclasses.field(default_factory=list)
+    # When True, drop file columns absent from `declared_columns` before publishing to Trino so deselected columns
+    # carried by older incremental Parquet files are not exposed in Trino.
+    enforce_declared_columns: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -533,6 +536,7 @@ async def prepare_ducklake_data_imports_registration_activity(
             engine=engine,
             trino_canary=trino_canary,
             declared_columns=declared_columns(schema.table.columns),
+            enforce_declared_columns=schema.enabled_columns is not None,
         )
 
 
@@ -935,6 +939,7 @@ def _copy_and_register_through_trino(
                     deadline_monotonic=None if cancel_delay is None else time.monotonic() + cancel_delay,
                     canary=metadata.trino_canary,
                     declared_columns=metadata.declared_columns,
+                    enforce_declared_columns=metadata.enforce_declared_columns,
                 )
         except Exception:
             # No table can reference this execution's files before it adds them, and no other execution writes
@@ -1340,6 +1345,43 @@ def _add_declared_columns_missing_from_files(
             )
 
 
+def _drop_undeclared_columns_from_duckgres_shadow(
+    conn: psycopg.Connection,
+    schema_name: str,
+    table_name: str,
+    declared: Sequence[DeclaredColumn],
+    partition_columns: Sequence[str],
+    *,
+    cancel_requested: threading.Event | None,
+) -> None:
+    """Drop file columns absent from `declared` before publishing a projected table to DuckLake."""
+    if not declared:
+        return
+    _raise_if_duckgres_cancel_requested(cancel_requested)
+    cursor = conn.execute(
+        psql.SQL("SELECT * FROM {}.{} LIMIT 0").format(psql.Identifier(schema_name), psql.Identifier(table_name))
+    )
+    allowed = {column.name.lower() for column in declared}
+    partitions = {name.lower() for name in partition_columns}
+    to_drop = [
+        column.name
+        for column in (cursor.description or ())
+        if column.name.lower() not in allowed and column.name.lower() not in partitions
+    ]
+    if not to_drop:
+        return
+    with conn.transaction():
+        for column_name in to_drop:
+            _raise_if_duckgres_cancel_requested(cancel_requested)
+            conn.execute(
+                psql.SQL("ALTER TABLE {}.{} DROP COLUMN IF EXISTS {}").format(
+                    psql.Identifier(schema_name),
+                    psql.Identifier(table_name),
+                    psql.Identifier(column_name),
+                )
+            )
+
+
 def _register_prepared_parquet_files(
     inputs: DuckLakeRegisterDataImportsActivityInputs,
     conn: psycopg.Connection,
@@ -1436,6 +1478,15 @@ def _register_prepared_parquet_files(
             _raise_if_duckgres_cancel_requested(cancel_requested)
             if _should_publish_prepared_generation(inputs):
                 _raise_if_duckgres_cancel_requested(cancel_requested)
+                if inputs.metadata.enforce_declared_columns and inputs.metadata.declared_columns:
+                    _drop_undeclared_columns_from_duckgres_shadow(
+                        conn,
+                        schema_name,
+                        registration_names.shadow_name,
+                        inputs.metadata.declared_columns,
+                        partition_columns,
+                        cancel_requested=cancel_requested,
+                    )
                 publish_attempted = True
                 # Keep this transaction limited to publication. DuckLake flushes staged file
                 # metadata at commit, so including registration makes the catalog commit expensive.

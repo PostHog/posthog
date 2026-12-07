@@ -6808,6 +6808,29 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             table=unrelated_backing_table,
             last_run_at=timezone.now(),
         )
+        other_table = DataWarehouseTable.objects.create(
+            name="other_orders",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/other_orders/*",
+            columns={"customer": {"clickhouse": "String"}},
+        )
+        same_field_unrelated_backing_table = DataWarehouseTable.objects.create(
+            name="other_orders_customers",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/other_orders_customers/*",
+            columns={"customer": {"clickhouse": "String"}},
+        )
+        same_field_unrelated_model = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="other_orders_customers",
+            query={"kind": "HogQLQuery", "query": f"SELECT customer FROM {other_table.name}"},
+            external_tables=[other_table.name],
+            is_materialized=True,
+            table=same_field_unrelated_backing_table,
+            last_run_at=timezone.now(),
+        )
 
         assert "stripe.customer" in linked_model.get_s3_tables()
 
@@ -6824,10 +6847,38 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         linked_backing_table.refresh_from_db()
         unrelated_model.refresh_from_db()
         unrelated_backing_table.refresh_from_db()
+        same_field_unrelated_model.refresh_from_db()
+        same_field_unrelated_backing_table.refresh_from_db()
         assert linked_model.table_id is None
         assert linked_backing_table.deleted is True
         assert unrelated_model.table_id == unrelated_backing_table.id
         assert unrelated_backing_table.deleted is False
+        assert same_field_unrelated_model.table_id == same_field_unrelated_backing_table.id
+        assert same_field_unrelated_backing_table.deleted is False
+
+        # Also verify deselection invalidates a warehouse-link dependent model even after the deselected
+        # column has been removed from source_table.columns, without touching the unrelated model.
+        linked_rebuilt_table = DataWarehouseTable.objects.create(
+            name="events_with_customer_rebuilt",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/linked_rebuilt/*",
+            columns={"email": {"clickhouse": "Nullable(String)"}},
+        )
+        linked_model.table = linked_rebuilt_table
+        linked_model.save(update_fields=["table"])
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            deselect_response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"enabled_columns": ["id", "created"]},
+            )
+        assert deselect_response.status_code == 200, deselect_response.json()
+        linked_model.refresh_from_db()
+        same_field_unrelated_model.refresh_from_db()
+        assert linked_model.table_id is None
+        assert same_field_unrelated_model.table_id == same_field_unrelated_backing_table.id
 
     def test_trino_model_stays_blocked_until_masked_source_lands_in_trino(self) -> None:
         from datetime import timedelta
@@ -6886,6 +6937,13 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             external_tables=["stripe_customer"],
             is_materialized=True,
         )
+        child_query = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="stripe.customer_revenue_child",
+            query={"kind": "HogQLQuery", "query": "SELECT id, email FROM `stripe.customer_revenue_view`"},
+            external_tables=["stripe.customer_revenue_view"],
+            is_materialized=True,
+        )
 
         with mock.patch(
             "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
@@ -6900,12 +6958,18 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         pre_s3_job = DataModelingJob.objects.create(
             team=self.team, saved_query=saved_query, engine=DataModelingJobEngine.MANAGED_WAREHOUSE
         )
-        assert saved_query.id in trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id])
+        assert trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id, child_query.id]) == {
+            saved_query.id,
+            child_query.id,
+        }
         assert saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(pre_s3_job.id)) is True
 
         _invalidate_masked_materializations_for_schema(schema)
         schema.refresh_from_db()
-        assert saved_query.id in trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id])
+        assert trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id, child_query.id]) == {
+            saved_query.id,
+            child_query.id,
+        }
         assert saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(pre_s3_job.id)) is True
 
         trino_started_at = timezone.now() + timedelta(seconds=2)
@@ -6923,19 +6987,86 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
             )
         )
         assert saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(pre_s3_job.id)) is True
-        assert saved_query.id in trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id])
+        assert trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id, child_query.id]) == {
+            saved_query.id,
+            child_query.id,
+        }
 
+        # Child Trino build starting after the source landed, but before its materialized parent rebuilt in Trino,
+        # must stay blocked so it cannot copy the parent's unmasked Trino rows.
+        child_before_parent_job = DataModelingJob.objects.create(
+            team=self.team,
+            saved_query=child_query,
+            engine=DataModelingJobEngine.MANAGED_WAREHOUSE,
+        )
+        DataModelingJob.objects.filter(id=child_before_parent_job.id).update(
+            created_at=trino_finished_at + timedelta(seconds=1)
+        )
+        assert (
+            saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, child_query.id, str(child_before_parent_job.id))
+            is True
+        )
+
+        parent_finished_at = trino_finished_at + timedelta(seconds=4)
         post_trino_job = DataModelingJob.objects.create(
             team=self.team,
             saved_query=saved_query,
             engine=DataModelingJobEngine.MANAGED_WAREHOUSE,
             status=DataModelingJobStatus.COMPLETED,
         )
-        DataModelingJob.objects.filter(id=post_trino_job.id).update(created_at=trino_finished_at + timedelta(seconds=1))
+        DataModelingJob.objects.filter(id=post_trino_job.id).update(
+            created_at=trino_finished_at + timedelta(seconds=1),
+            last_run_at=parent_finished_at,
+        )
         assert (
             saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(post_trino_job.id)) is False
         )
-        assert trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id]) == set()
+        assert (
+            saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, child_query.id, str(child_before_parent_job.id))
+            is True
+        )
+        assert trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id, child_query.id]) == {child_query.id}
+
+        child_after_parent_job = DataModelingJob.objects.create(
+            team=self.team,
+            saved_query=child_query,
+            engine=DataModelingJobEngine.MANAGED_WAREHOUSE,
+            status=DataModelingJobStatus.COMPLETED,
+        )
+        DataModelingJob.objects.filter(id=child_after_parent_job.id).update(
+            created_at=parent_finished_at + timedelta(seconds=1),
+            last_run_at=parent_finished_at + timedelta(seconds=3),
+        )
+        assert (
+            saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, child_query.id, str(child_after_parent_job.id))
+            is False
+        )
+        assert trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id, child_query.id]) == set()
+
+        # Subsequent ordinary source syncs without mask/projection changes must not move the cutoff
+        # or drop already-sanitized downstream Trino models.
+        later_started_at = trino_finished_at + timedelta(hours=1)
+        later_finished_at = later_started_at + timedelta(seconds=10)
+        record_source_job_state(
+            ManagedWarehouseSourceJobUpdate(
+                team_id=self.team.pk,
+                schema_ids=[schema.id],
+                source_job_id="src-job-2",
+                attempt_id="attempt-2",
+                workflow_type=ManagedWarehouseSourceJobWorkflow.REGISTER,
+                status=ManagedWarehouseSourceJobStatus.COMPLETED,
+                started_at=later_started_at,
+                finished_at=later_finished_at,
+            )
+        )
+        assert trino_invalidated_saved_query_ids(self.team.pk, [saved_query.id, child_query.id]) == set()
+        assert (
+            saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, saved_query.id, str(post_trino_job.id)) is False
+        )
+        assert (
+            saved_query_blocked_for_trino_by_mask_rebuild(self.team.pk, child_query.id, str(child_after_parent_job.id))
+            is False
+        )
 
 
 class TestExternalDataSchemaRetrieveSource(APIBaseTest):

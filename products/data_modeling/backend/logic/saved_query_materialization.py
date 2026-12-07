@@ -1,11 +1,11 @@
 from collections.abc import Callable, Collection, Mapping
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Max, Q, QuerySet
+from django.db.models import Q, QuerySet
 
 import structlog
 
@@ -42,10 +42,14 @@ from products.data_modeling.backend.logic.saved_query_reads import (
     downstream_saved_query_ids,
     get_saved_query_columns,
     reachable_node_ids,
+    upstream_saved_query_ids,
 )
 from products.data_modeling.backend.logic.schedule_reconcile import check_saved_query_frequency_target
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.models.node import Node, NodeType
+
+if TYPE_CHECKING:
+    from posthog.hogql.database.database import Database
 
 logger = structlog.get_logger(__name__)
 
@@ -416,6 +420,57 @@ def _saved_query_references_field(sql: str | None, field_names: set[str]) -> boo
     return finder.matched
 
 
+def _saved_query_resolves_to_warehouse_tables(
+    team_id: int,
+    sql: str,
+    target_table_names: set[str],
+    join_field_names: set[str],
+    database_cache: list["Database"],
+) -> bool:
+    from posthog.hogql import ast
+    from posthog.hogql.context import HogQLContext
+    from posthog.hogql.database.database import Database
+    from posthog.hogql.parser import parse_select
+    from posthog.hogql.resolver import resolve_types
+    from posthog.hogql.visitor import TraversingVisitor
+
+    from posthog.models.property.util import S3TableVisitor
+
+    if not database_cache:
+        database_cache.append(Database.create_for(team_id, bypass_warehouse_access_control=True))
+
+    def _collect_s3_tables(expr: ast.SelectQuery | ast.SelectSetQuery) -> set[str]:
+        context = HogQLContext(team_id=team_id, enable_select_queries=True, database=database_cache[0])
+        resolved = resolve_types(expr, context, dialect="clickhouse")
+        visitor = S3TableVisitor(context)
+        visitor.visit(resolved)
+        return visitor.tables
+
+    try:
+        return bool(_collect_s3_tables(parse_select(sql)) & target_table_names)
+    except Exception:
+        pass
+
+    # If a column was just deselected from the target table, resolving `e.<join>.<removed_col>` fails
+    # on the leaf column even though `e.<join>` still resolves to the linked S3Table. Retry with join
+    # chains truncated at the join field so deselection still invalidates dependent models.
+    folded_fields = {name.lower() for name in join_field_names}
+
+    class _TruncateJoinChains(TraversingVisitor):
+        def visit_field(self, node: ast.Field) -> None:
+            for index, part in enumerate(node.chain):
+                if isinstance(part, str) and part.lower() in folded_fields and index + 1 < len(node.chain):
+                    node.chain = node.chain[: index + 1]
+                    break
+
+    try:
+        truncated = parse_select(sql)
+        _TruncateJoinChains().visit(truncated)
+        return bool(_collect_s3_tables(truncated) & target_table_names)
+    except Exception:
+        return False
+
+
 def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) -> set[UUID]:
     from products.warehouse_sources.backend.facade.api import warehouse_table_lookup_names
 
@@ -472,10 +527,17 @@ def _downstream_saved_queries_for_warehouse_table(team_id: int, table_id: UUID) 
             .select_related("table")
             .only("id", "name", "query", "table__name")
         )
+        database_cache: list[Database] = []
         for saved_query in candidate_queries:
             query_dict = saved_query.query or {}
             sql = query_dict.get("query") if isinstance(query_dict, dict) else None
-            if _saved_query_references_field(sql, join_sources.field_names):
+            if (
+                sql
+                and _saved_query_references_field(sql, join_sources.field_names)
+                and _saved_query_resolves_to_warehouse_tables(
+                    team_id, sql, table_names, join_sources.field_names, database_cache
+                )
+            ):
                 saved_query_ids.add(saved_query.id)
                 saved_query_ids.update(downstream_saved_query_ids(team_id, saved_query.id))
                 frontier_names.add(saved_query.name)
@@ -607,51 +669,148 @@ def saved_query_blocked_by_mask_rebuild(team_id: int, saved_query_id: UUID, job_
     return False
 
 
-def _trino_required_ready_at_by_saved_query(
-    team_id: int, target_saved_query_ids: set[UUID]
-) -> dict[UUID, datetime | None]:
-    """For each affected saved query, the earliest Trino source readiness timestamp required (None = still unavailable)."""
+@frozen
+class _TrinoDependencyState:
+    required_cutoff_by_sq: dict[UUID, datetime | None]
+    sanitized_at_by_sq: dict[UUID, datetime | None]
+
+
+def _affected_materialized_parents_by_saved_query(team_id: int, affected_ids: set[UUID]) -> dict[UUID, set[UUID]]:
+    if not affected_ids:
+        return {}
+    rows = list(
+        DataWarehouseSavedQuery.objects.filter(team_id=team_id, id__in=affected_ids)
+        .exclude(deleted=True)
+        .select_related("table")
+        .only("id", "name", "is_materialized", "external_tables", "table__name")
+    )
+    materialized_ids = {row.id for row in rows if row.is_materialized}
+    id_by_name: dict[str, UUID] = {}
+    for row in rows:
+        id_by_name[row.name] = row.id
+        if row.table is not None:
+            id_by_name[row.table.name] = row.id
+
+    direct_ext_parents: dict[UUID, set[UUID]] = {}
+    for row in rows:
+        direct_ext_parents[row.id] = {
+            parent_id
+            for name in (row.external_tables or [])
+            if isinstance(name, str) and (parent_id := id_by_name.get(name)) is not None and parent_id != row.id
+        }
+
+    parents_by_sq: dict[UUID, set[UUID]] = {sq_id: set() for sq_id in affected_ids}
+    for row in rows:
+        dag_parents = set(upstream_saved_query_ids(team_id, row.id)) & materialized_ids
+        ext_ancestors: set[UUID] = set()
+        frontier = set(direct_ext_parents.get(row.id, ()))
+        while frontier:
+            parent_id = frontier.pop()
+            if parent_id == row.id or parent_id in ext_ancestors:
+                continue
+            ext_ancestors.add(parent_id)
+            frontier.update(direct_ext_parents.get(parent_id, set()) - ext_ancestors)
+        parents_by_sq[row.id] = dag_parents | (ext_ancestors & materialized_ids)
+    return parents_by_sq
+
+
+def _trino_dependency_cutoff_and_sanitized_at(team_id: int, target_saved_query_ids: set[UUID]) -> _TrinoDependencyState:
+    """Compute per-saved-query Trino readiness cutoffs including materialized upstream dependencies."""
+    from products.data_modeling.backend.models.data_modeling_job import DataModelingJob
     from products.managed_warehouse.backend.facade.api import source_schema_trino_ready_at
     from products.warehouse_sources.backend.facade.api import warehouse_table_ids_with_mask_rebuild_state
 
     if not target_saved_query_ids:
-        return {}
+        return _TrinoDependencyState(required_cutoff_by_sq={}, sanitized_at_by_sq={})
     mask_states = warehouse_table_ids_with_mask_rebuild_state(team_id)
     if not mask_states:
-        return {}
+        return _TrinoDependencyState(required_cutoff_by_sq={}, sanitized_at_by_sq={})
 
-    required: dict[UUID, datetime | None] = {}
+    source_ready_by_sq: dict[UUID, datetime | None] = {}
     for state in mask_states:
         downstream = _downstream_saved_queries_for_warehouse_table(team_id, state.table_id)
-        affected = downstream & target_saved_query_ids
-        if not affected:
+        if not (downstream & target_saved_query_ids):
             continue
         trino_ready_at: datetime | None = None
         if not state.pending and state.rebuilt_at is not None:
             trino_ready_at = source_schema_trino_ready_at(
                 team_id=team_id, schema_id=state.schema_id, after=state.rebuilt_at
             )
-        for saved_query_id in affected:
-            if saved_query_id not in required:
-                required[saved_query_id] = trino_ready_at
-            elif trino_ready_at is None or required[saved_query_id] is None:
-                required[saved_query_id] = None
+        for saved_query_id in downstream:
+            if saved_query_id not in source_ready_by_sq:
+                source_ready_by_sq[saved_query_id] = trino_ready_at
+            elif trino_ready_at is None or source_ready_by_sq[saved_query_id] is None:
+                source_ready_by_sq[saved_query_id] = None
             else:
-                existing = required[saved_query_id]
+                existing = source_ready_by_sq[saved_query_id]
                 if existing is not None and trino_ready_at > existing:
-                    required[saved_query_id] = trino_ready_at
-    return required
+                    source_ready_by_sq[saved_query_id] = trino_ready_at
+
+    if not source_ready_by_sq:
+        return _TrinoDependencyState(required_cutoff_by_sq={}, sanitized_at_by_sq={})
+
+    affected_ids = set(source_ready_by_sq.keys())
+    parents_by_sq = _affected_materialized_parents_by_saved_query(team_id, affected_ids)
+
+    completed_jobs_by_sq: dict[UUID, list[tuple[datetime, datetime]]] = {}
+    for sq_id, created_at, last_run_at, updated_at in (
+        DataModelingJob.objects.filter(
+            team_id=team_id,
+            saved_query_id__in=affected_ids,
+            engine=DataModelingJob.Engine.MANAGED_WAREHOUSE,
+            status=DataModelingJob.Status.COMPLETED,
+        )
+        .order_by("created_at")
+        .values_list("saved_query_id", "created_at", "last_run_at", "updated_at")
+    ):
+        if sq_id is not None and created_at is not None:
+            finished_at = last_run_at or updated_at or created_at
+            completed_jobs_by_sq.setdefault(sq_id, []).append((created_at, finished_at))
+
+    sanitized_at_by_sq: dict[UUID, datetime | None] = dict.fromkeys(affected_ids)
+    required_cutoff_by_sq: dict[UUID, datetime | None] = dict.fromkeys(affected_ids)
+
+    for _ in range(len(affected_ids)):
+        changed = False
+        for sq_id in affected_ids:
+            cutoff = source_ready_by_sq[sq_id]
+            if cutoff is not None:
+                for parent_id in parents_by_sq.get(sq_id, ()):
+                    parent_sanitized = sanitized_at_by_sq.get(parent_id)
+                    if parent_sanitized is None:
+                        cutoff = None
+                        break
+                    if parent_sanitized > cutoff:
+                        cutoff = parent_sanitized
+            required_cutoff_by_sq[sq_id] = cutoff
+            if cutoff is None or sanitized_at_by_sq[sq_id] is not None:
+                continue
+            eligible_finishes = [
+                job_finished_at
+                for job_created_at, job_finished_at in completed_jobs_by_sq.get(sq_id, ())
+                if job_created_at >= cutoff
+            ]
+            if eligible_finishes:
+                sanitized_at_by_sq[sq_id] = min(eligible_finishes)
+                changed = True
+        if not changed:
+            break
+
+    return _TrinoDependencyState(
+        required_cutoff_by_sq=required_cutoff_by_sq,
+        sanitized_at_by_sq=sanitized_at_by_sq,
+    )
 
 
 def saved_query_blocked_for_trino_by_mask_rebuild(team_id: int, saved_query_id: UUID, job_id: str | None) -> bool:
-    """True when an upstream table's masked/narrowed generation is not yet ready in Trino for this job."""
+    """True when an upstream source or materialized dependency is not yet sanitized in Trino for this job."""
     from products.data_modeling.backend.models.data_modeling_job import DataModelingJob
 
-    required_map = _trino_required_ready_at_by_saved_query(team_id, {saved_query_id})
-    if saved_query_id not in required_map:
+    dependency_state = _trino_dependency_cutoff_and_sanitized_at(team_id, {saved_query_id})
+    if saved_query_id not in dependency_state.required_cutoff_by_sq:
         return False
-    trino_ready_at = required_map[saved_query_id]
-    if trino_ready_at is None:
+    required_cutoff = dependency_state.required_cutoff_by_sq[saved_query_id]
+    if required_cutoff is None:
         return True
 
     job_created_at: datetime | None = None
@@ -666,35 +825,15 @@ def saved_query_blocked_for_trino_by_mask_rebuild(team_id: int, saved_query_id: 
                 .values_list("created_at", flat=True)
                 .first()
             )
-    return job_created_at is None or job_created_at < trino_ready_at
+    return job_created_at is None or job_created_at < required_cutoff
 
 
 def trino_invalidated_saved_query_ids(team_id: int, saved_query_ids: Collection[UUID]) -> set[UUID]:
-    """Saved queries whose managed Trino copy must be unpublished until rebuilt from masked Trino source data."""
-    from products.data_modeling.backend.models.data_modeling_job import DataModelingJob
-
-    required_map = _trino_required_ready_at_by_saved_query(team_id, set(saved_query_ids))
-    if not required_map:
-        return set()
-
-    invalidated: set[UUID] = {sq_id for sq_id, ready_at in required_map.items() if ready_at is None}
-    ready_candidates = {sq_id: ready_at for sq_id, ready_at in required_map.items() if ready_at is not None}
-    if not ready_candidates:
-        return invalidated
-
-    latest_trino_job_created_by_sq = dict(
-        DataModelingJob.objects.filter(
-            team_id=team_id,
-            saved_query_id__in=ready_candidates.keys(),
-            engine=DataModelingJob.Engine.MANAGED_WAREHOUSE,
-            status=DataModelingJob.Status.COMPLETED,
-        )
-        .values("saved_query_id")
-        .annotate(latest_created_at=Max("created_at"))
-        .values_list("saved_query_id", "latest_created_at")
-    )
-    for sq_id, trino_ready_at in ready_candidates.items():
-        latest_created_at = latest_trino_job_created_by_sq.get(sq_id)
-        if latest_created_at is None or latest_created_at < trino_ready_at:
-            invalidated.add(sq_id)
-    return invalidated
+    """Saved queries whose managed Trino copy must be unpublished until rebuilt from sanitized Trino dependencies."""
+    target_ids = set(saved_query_ids)
+    dependency_state = _trino_dependency_cutoff_and_sanitized_at(team_id, target_ids)
+    return {
+        sq_id
+        for sq_id in target_ids
+        if sq_id in dependency_state.sanitized_at_by_sq and dependency_state.sanitized_at_by_sq[sq_id] is None
+    }

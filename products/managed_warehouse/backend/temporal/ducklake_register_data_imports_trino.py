@@ -379,6 +379,7 @@ def register_prepared_files_through_trino(
     deadline_monotonic: float | None = None,
     canary: bool = False,
     declared_columns: Sequence[DeclaredColumn] = (),
+    enforce_declared_columns: bool = False,
 ) -> TrinoRegistrationResult:
     """Create the shadow table, add the copied files to it, check its row count and publish it.
 
@@ -434,6 +435,16 @@ def register_prepared_files_through_trino(
 
         if not should_publish():
             return TrinoRegistrationResult(published=False, row_count=registered_count)
+        if enforce_declared_columns and declared_columns:
+            allowed = {column.name.lower() for column in declared_columns}
+            partitions = {name.lower() for name in staging_schema.partition_columns}
+            for column in staging_schema.columns:
+                lowered = column.name.lower()
+                if lowered not in allowed and lowered not in partitions:
+                    statements.run(
+                        f"ALTER TABLE {statements.qualified(ducklake_schema, shadow_name)} "
+                        f"DROP COLUMN IF EXISTS {escape_trino_identifier(column.name)}"
+                    )
         statements.publish(ducklake_schema, shadow_name, ducklake_table)
         return TrinoRegistrationResult(published=True, row_count=registered_count)
 

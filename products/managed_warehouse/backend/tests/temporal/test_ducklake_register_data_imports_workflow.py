@@ -1804,6 +1804,7 @@ def _register_through_trino(
     deadline_monotonic: float | None = None,
     canary: bool = False,
     declared_columns: tuple[DeclaredColumn, ...] = (),
+    enforce_declared_columns: bool = False,
 ) -> trino_module.TrinoRegistrationResult:
     connect = MagicMock(return_value=contextlib.nullcontext(fake))
     monkeypatch.setattr(trino_module, "connect_managed_warehouse_trino", connect)
@@ -1823,6 +1824,7 @@ def _register_through_trino(
         deadline_monotonic=deadline_monotonic,
         canary=canary,
         declared_columns=declared_columns,
+        enforce_declared_columns=enforce_declared_columns,
     )
 
 
@@ -1905,6 +1907,49 @@ def test_trino_registration_runs_the_expected_statements(
     assert fake.statements[-1] == (
         f'ALTER TABLE "lake"."schema_a"."{SHADOW_NAME}" EXECUTE publish_as(target => \'table_a\')'
     )
+
+
+def test_trino_registration_drops_deselected_file_columns_before_publish(monkeypatch, tmp_path) -> None:
+    historical_table = pa.table(
+        {
+            "id": pa.array([1, 2], pa.int64()),
+            "email": pa.array(["a@example.com", "b@example.com"]),
+            "created": pa.array([MINTED_AT] * 2, pa.timestamp("us", tz="UTC")),
+        }
+    )
+    declared = (
+        DeclaredColumn(name="id", clickhouse_type="Int64"),
+        DeclaredColumn(name="created", clickhouse_type="DateTime64(6, 'UTC')"),
+    )
+
+    enforced_fake = _FakeTrino(row_count=2)
+    result = _register_through_trino(
+        monkeypatch,
+        enforced_fake,
+        tmp_path / "enforced",
+        {"part-0.parquet": historical_table},
+        declared_columns=declared,
+        enforce_declared_columns=True,
+    )
+    assert result == trino_module.TrinoRegistrationResult(published=True, row_count=2)
+    drops = enforced_fake.statements_matching("DROP COLUMN")
+    assert drops == [f'ALTER TABLE "lake"."schema_a"."{SHADOW_NAME}" DROP COLUMN IF EXISTS "email"']
+    assert (
+        enforced_fake.statements.index(enforced_fake.statements_matching("SELECT count(*)")[0])
+        < enforced_fake.statements.index(drops[0])
+        < enforced_fake.statements.index(enforced_fake.statements_matching("publish_as")[0])
+    )
+
+    unenforced_fake = _FakeTrino(row_count=2)
+    _register_through_trino(
+        monkeypatch,
+        unenforced_fake,
+        tmp_path / "unenforced",
+        {"part-0.parquet": historical_table},
+        declared_columns=declared,
+        enforce_declared_columns=False,
+    )
+    assert unenforced_fake.statements_matching("DROP COLUMN") == []
 
 
 def test_trino_registration_replays_finished_batches_on_a_second_attempt(monkeypatch, tmp_path) -> None:
