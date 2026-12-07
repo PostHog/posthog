@@ -109,6 +109,16 @@ describe('customerAnalyticsSceneLogic', () => {
             expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(pathname)
         })
 
+        it('redirects the accounts URL when the flags load after it', () => {
+            router.actions.push(urls.customerAnalyticsAccounts())
+
+            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.CUSTOMER_ANALYTICS], {
+                [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: true,
+            })
+
+            expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(urls.customerAnalyticsDashboard())
+        })
+
         it('activates the Accounts tab for the account detail scene key', () => {
             sceneLogic.actions.setScene(Scene.CustomerAnalyticsAccount, 'customerAnalyticsAccount', emptySceneParams)
 
