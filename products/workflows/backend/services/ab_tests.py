@@ -597,7 +597,6 @@ def launch_ab_tests(
         }
         started = {
             "workflow_id": workflow_id,
-            "step_id": step["id"],
             "experiment_id": experiment.id,
             "metric": config["metric"],
             "holdout": bool(challenger.get("holdout")),

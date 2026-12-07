@@ -346,16 +346,12 @@ class TestABTestSteps(APIBaseTest):
         assert response.status_code == 200, response.json()
         experiment_id = HogFlow.objects.get(id=flow_id).actions[1]["config"]["experiment_id"]
         started = [
-            {
-                key: event.get(key)
-                for key in ("workflow_id", "step_id", "experiment_id", "metric", "holdout", "control_weight")
-            }
+            {key: event.get(key) for key in ("workflow_id", "experiment_id", "metric", "holdout", "control_weight")}
             for event in properties_of(events, "workflow ab test started")
         ]
         assert started == [
             {
                 "workflow_id": str(flow_id),
-                "step_id": STEP_ID,
                 "experiment_id": experiment_id,
                 "metric": "clicks",
                 "holdout": False,
