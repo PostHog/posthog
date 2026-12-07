@@ -3,7 +3,7 @@ import { randomUUID } from 'expo-crypto'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
 
-import { ApiError } from '@/api/client'
+import { ApiError, releaseStream } from '@/api/client'
 import { cancelConversation, getConversation, streamConversation } from '@/api/conversations'
 import { readSse } from '@/api/sse'
 import { requestWithDeadline } from '@/api/transport'
@@ -145,7 +145,10 @@ export function useClassicChat(
                             ),
                         signal
                     )
-                    if (!active()) return
+                    if (!active()) {
+                        releaseStream(response)
+                        return
+                    }
                     await readSse(
                         response,
                         (event) => {
@@ -206,21 +209,25 @@ export function useClassicChat(
                         ),
                     abort.signal
                 )
-                accepted = true
-                confirmConversation(conversation)
-                await onAccepted?.()
-                if (!active()) return true
-                idRef.current = conversation
-                setId(conversation)
-                if (resumePayload) setState((previous) => ({ ...previous, approval: null, form: null }))
-                await readSse(
-                    response,
-                    (event) => {
-                        if (active()) setState((previous) => reduceClassicEvent(previous, event))
-                    },
-                    abort.signal,
-                    60_000
-                )
+                try {
+                    accepted = true
+                    confirmConversation(conversation)
+                    await onAccepted?.()
+                    if (!active()) return true
+                    idRef.current = conversation
+                    setId(conversation)
+                    if (resumePayload) setState((previous) => ({ ...previous, approval: null, form: null }))
+                    await readSse(
+                        response,
+                        (event) => {
+                            if (active()) setState((previous) => reduceClassicEvent(previous, event))
+                        },
+                        abort.signal,
+                        60_000
+                    )
+                } finally {
+                    releaseStream(response)
+                }
                 if (active()) {
                     const saved = await getConversation(conversation, abort.signal)
                     if (active())
