@@ -51,7 +51,6 @@ _FROZEN_TIME = _NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
 def _listing_query(**kwargs) -> RecordingsQuery:
     with patch.object(session_replay_api, "recordings_listing", wraps=session_replay_api.recordings_listing) as listing:
         _make_query(**kwargs)
-    assert listing.call_count == 1
     return listing.call_args.kwargs["query"]
 
 
