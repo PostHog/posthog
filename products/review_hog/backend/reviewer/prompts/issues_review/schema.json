@@ -102,6 +102,16 @@
           "default": null,
           "description": "Issue's-related code end line. None if a single line issue",
           "title": "End"
+        },
+        "side": {
+          "default": "RIGHT",
+          "description": "Which file the line numbers belong to. RIGHT (the default): the PR's head file, as in new_start_line/new_end_line. LEFT: the base file, as in old_start_line/old_end_line of a deletion, only for a problem in code the PR removes",
+          "enum": [
+            "LEFT",
+            "RIGHT"
+          ],
+          "title": "Side",
+          "type": "string"
         }
       },
       "required": [

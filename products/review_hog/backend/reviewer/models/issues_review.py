@@ -25,9 +25,13 @@ class LineRange(BaseModel):
         description="Issue's-related code end line. None if a single line issue",
         default=None,
     )
-    # "LEFT" means base-file line numbers, for a finding on removed lines. The issue cleaner overwrites
-    # any value a model sends, and RIGHT is left out of dumps so the JSON every LLM stage reads stays the same.
-    side: SkipJsonSchema[Literal["LEFT", "RIGHT"]] = Field(
+    # RIGHT is left out of dumps, so the issue JSON the later LLM stages read stays the same for head-side findings.
+    side: Literal["LEFT", "RIGHT"] = Field(
+        description=(
+            "Which file the line numbers belong to. RIGHT (the default): the PR's head file, as in"
+            " new_start_line/new_end_line. LEFT: the base file, as in old_start_line/old_end_line of a"
+            " deletion, only for a problem in code the PR removes"
+        ),
         default="RIGHT",
         exclude_if=lambda value: value == "RIGHT",
     )

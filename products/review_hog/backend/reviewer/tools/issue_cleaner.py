@@ -4,30 +4,29 @@ import logging
 from typing import Literal
 
 from products.review_hog.backend.reviewer.models.github_meta import PRFile
-from products.review_hog.backend.reviewer.models.issues_review import Issue, LineRange
+from products.review_hog.backend.reviewer.models.issues_review import Issue
 
 logger = logging.getLogger(__name__)
+
+Side = Literal["LEFT", "RIGHT"]
 
 
 def clean_issues(issues: list[Issue], pr_files: list[PRFile]) -> list[Issue]:
     """Return only the issues whose file and lines overlap the PR's changed ranges.
 
     Filters out findings that don't relate to files/lines modified in the PR, so the review stays
-    scoped to the diff. An issue that overlaps an added line stays on the head side. An issue that
-    overlaps only a removed line is about code the PR deleted, so its ranges move to the base side
-    and publish anchors it there.
+    scoped to the diff. Each range is checked against the changes of its own side: a RIGHT range
+    against the added head lines, a LEFT range against the removed base lines. Only the model can
+    mark a range LEFT. The same number can name a removed base line and an unrelated head line, so
+    the side is never guessed from where the numbers happen to land.
     """
-    added_lines = _changed_ranges(pr_files, "addition")
-    removed_lines = _changed_ranges(pr_files, "deletion")
-    logger.info(f"Found {len(added_lines.keys() | removed_lines.keys())} modified files in PR")
+    changed: dict[Side, dict[str, list[tuple[int, int]]]] = {
+        "RIGHT": _changed_ranges(pr_files, "addition"),
+        "LEFT": _changed_ranges(pr_files, "deletion"),
+    }
+    logger.info(f"Found {len(changed['RIGHT'].keys() | changed['LEFT'].keys())} modified files in PR")
 
-    in_scope_issues = []
-    for issue in issues:
-        side = _issue_side(issue, added_lines, removed_lines)
-        if side is None:
-            continue
-        issue.lines = [LineRange(start=lr.start, end=lr.end, side=side) for lr in issue.lines]
-        in_scope_issues.append(issue)
+    in_scope_issues = [issue for issue in issues if _is_issue_in_scope(issue, changed)]
     logger.info(
         f"Issue cleaning completed: {len(issues)} total issues -> "
         f"{len(in_scope_issues)} in scope, {len(issues) - len(in_scope_issues)} out of scope"
@@ -58,42 +57,19 @@ def _changed_ranges(
     return changed
 
 
-def _parse_issue_lines(issue: Issue) -> list[tuple[int, int]]:
-    """Parse issue line ranges. Returns list of (start, end) tuples."""
-    return [(lr.start, lr.end if lr.end is not None else lr.start) for lr in issue.lines]
+def _overlaps(start: int, end: int, changed_ranges: list[tuple[int, int]]) -> bool:
+    return any(start <= changed_end and changed_start <= end for changed_start, changed_end in changed_ranges)
 
 
-def _overlaps(issue_ranges: list[tuple[int, int]], changed_ranges: list[tuple[int, int]]) -> bool:
-    return any(
-        issue_start <= changed_end and changed_start <= issue_end
-        for issue_start, issue_end in issue_ranges
-        for changed_start, changed_end in changed_ranges
-    )
-
-
-def _issue_side(
-    issue: Issue,
-    added_lines: dict[str, list[tuple[int, int]]],
-    removed_lines: dict[str, list[tuple[int, int]]],
-) -> Literal["LEFT", "RIGHT"] | None:
-    """The diff side an in-scope issue anchors to, or None when it is out of scope.
-
-    An added-line overlap wins, so a finding that also touches a removed line keeps its head-side
-    position. A finding's lines are head-side numbers unless they overlap only removed lines.
-    """
-    if issue.file not in added_lines and issue.file not in removed_lines:
+def _is_issue_in_scope(issue: Issue, changed: dict[Side, dict[str, list[tuple[int, int]]]]) -> bool:
+    if issue.file not in changed["RIGHT"] and issue.file not in changed["LEFT"]:
         logger.debug(f"Issue {issue.id} is out of scope: file {issue.file} not in PR")
-        return None
-
-    issue_ranges = _parse_issue_lines(issue)
-    if not issue_ranges:
+        return False
+    if not issue.lines:
         # If no line ranges, consider it in scope since the file matches
-        return "RIGHT"
-    if _overlaps(issue_ranges, added_lines.get(issue.file, [])):
-        return "RIGHT"
-    if _overlaps(issue_ranges, removed_lines.get(issue.file, [])):
-        logger.debug(f"Issue {issue.id} is in scope on removed lines")
-        return "LEFT"
-
-    logger.debug(f"Issue {issue.id} is out of scope: no line ranges overlap with changes")
-    return None
+        return True
+    for lr in issue.lines:
+        if _overlaps(lr.start, lr.end if lr.end is not None else lr.start, changed[lr.side].get(issue.file, [])):
+            return True
+    logger.debug(f"Issue {issue.id} is out of scope: no line ranges overlap with changes on their side")
+    return False

@@ -484,9 +484,9 @@ pr_metadata.head_branch` is threaded (as explicit kwargs, alongside `team_id` / 
 
 6. **Combine + scope-clean** — `combine_issues(perspective_results)` flattens every perspective×chunk `Issue`
    (stamping `source_perspective` from the ordinal), then `clean_issues(issues, pr_files)` drops issues whose
-   file/lines don't overlap the PR diff. An issue that overlaps only removed lines is kept with its ranges on the
-   base side (`LineRange.side = "LEFT"`), and publish posts it as a LEFT-side inline comment on those base lines.
-   Both pure, in-process.
+   file/lines don't overlap the PR diff. Each range is checked against the changes of its own side: head ranges
+   against added lines, ranges the model marked `LineRange.side = "LEFT"` against removed base lines. Publish posts a
+   LEFT range as a LEFT-side inline comment on those base lines. Both pure, in-process.
 7. **Deduplicate** — `deduplicate_issues(issues, pr_metadata, pr_comments, …)` first runs a **deterministic
    positional pre-filter** (`_select_dedup_candidates`): only issues sharing a file + overlapping lines with
    another issue or an earlier turn's finding, or sitting in a file **any PR comment** is on, can be duplicates

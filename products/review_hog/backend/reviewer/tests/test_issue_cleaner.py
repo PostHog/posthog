@@ -4,7 +4,7 @@ from parameterized import parameterized
 
 from products.review_hog.backend.reviewer.models.github_meta import PRFile, PRFileUpdate
 from products.review_hog.backend.reviewer.models.issues_review import Issue, IssuePriority, LineRange
-from products.review_hog.backend.reviewer.tools.issue_cleaner import _changed_ranges, _parse_issue_lines, clean_issues
+from products.review_hog.backend.reviewer.tools.issue_cleaner import _changed_ranges, clean_issues
 
 
 def _issue(file: str, lines: list[LineRange], issue_id: str = "1-1-1") -> Issue:
@@ -108,23 +108,29 @@ class TestCleanIssuesScope:
 
     @parameterized.expand(
         [
-            # (name, lines, expected_side); the PR adds head lines 10-20 and removes base lines 40-45.
-            ("added_lines_stay_on_head", [LineRange(start=15, end=18)], "RIGHT"),
-            ("removed_lines_anchor_on_base", [LineRange(start=41, end=43)], "LEFT"),
-            ("added_overlap_wins", [LineRange(start=15, end=18), LineRange(start=41, end=41)], "RIGHT"),
+            # (name, lines, kept sides); the PR adds head lines 10-20 and removes base lines 40-45.
+            ("added_lines_stay_on_head", [LineRange(start=15, end=18)], ["RIGHT"]),
+            ("single_line_on_added_line", [LineRange(start=20)], ["RIGHT"]),
+            ("removed_lines_marked_left", [LineRange(start=41, end=43, side="LEFT")], ["LEFT"]),
+            ("head_numbers_on_a_removed_range_are_dropped", [LineRange(start=41, end=43)], None),
+            ("left_on_head_only_lines_is_dropped", [LineRange(start=15, end=15, side="LEFT")], None),
+            (
+                "mixed_sides_keep_their_own",
+                [LineRange(start=15, end=18), LineRange(start=41, end=41, side="LEFT")],
+                ["RIGHT", "LEFT"],
+            ),
             ("neither", [LineRange(start=100, end=110)], None),
-            ("model_supplied_side_is_reset", [LineRange(start=15, end=15, side="LEFT")], "RIGHT"),
         ]
     )
-    def test_clean_issues_side(self, _name: str, lines: list[LineRange], expected_side: str | None) -> None:
+    def test_clean_issues_side(self, _name: str, lines: list[LineRange], kept_sides: list[str] | None) -> None:
         pr_file = _pr_file("app/main.py", [(10, 20)])
         pr_file.changes.append(PRFileUpdate(type="deletion", old_start_line=40, old_end_line=45, code="x"))
         result = clean_issues([_issue("app/main.py", lines)], [pr_file])
-        assert [{lr.side for lr in i.lines} for i in result] == ([] if expected_side is None else [{expected_side}])
+        assert [[lr.side for lr in i.lines] for i in result] == ([] if kept_sides is None else [kept_sides])
 
     def test_clean_issues_keeps_finding_in_removal_only_file(self) -> None:
         result = clean_issues(
-            [_issue("app/main.py", [LineRange(start=31, end=33)])],
+            [_issue("app/main.py", [LineRange(start=31, end=33, side="LEFT")])],
             [_removal_only_pr_file("app/main.py", base_start=30, base_end=35, head_line=30)],
         )
         assert [lr.side for i in result for lr in i.lines] == ["LEFT"]
@@ -166,20 +172,3 @@ class TestChangedRanges:
             changes=[PRFileUpdate(type="addition", code="x")],
         )
         assert _changed_ranges([pr_file], "addition") == {}
-
-
-class TestParseIssueLines:
-    @parameterized.expand(
-        [
-            ("single_line_collapses_to_pair", [LineRange(start=10, end=None)], [(10, 10)]),
-            ("multi_line_preserved", [LineRange(start=10, end=20)], [(10, 20)]),
-            ("empty", [], []),
-            (
-                "multiple_ranges",
-                [LineRange(start=1, end=2), LineRange(start=5, end=None)],
-                [(1, 2), (5, 5)],
-            ),
-        ]
-    )
-    def test_parse_issue_lines(self, _name: str, lines: list[LineRange], expected: list[tuple[int, int]]) -> None:
-        assert _parse_issue_lines(_issue("f.py", lines)) == expected

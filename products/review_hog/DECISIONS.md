@@ -200,10 +200,10 @@ read `FINAL_REPORT.md` there first (config glossary + coverage matrix + ranking)
 
 ### ✅ BUILT 2026-12-07: findings on removed lines post on the base side
 
-- **What.** Scope cleaning keeps a pipeline finding whose lines overlap only lines the PR removed, and marks its ranges `side="LEFT"`: the numbers are base-file lines, as the deletion changes in the review prompt give them. Publish posts it as an inline comment with `side: "LEFT"` on those base lines. A finding that overlaps an added line stays on the head side, as before.
+- **What.** The pipeline's issue schema lets the model mark a line range `side="LEFT"`: the numbers are base-file lines, as the deletion changes in the review prompt give them. Scope cleaning keeps a LEFT range that overlaps removed lines, and publish posts it as an inline comment with `side: "LEFT"` on those base lines. Head-side ranges must overlap an added line, as before.
 - **Why.** Scope cleaning dropped every finding that overlapped no added line, so a problem in removed code was never posted, while the turn still counted as a full review.
 - **Rejected.** Marking every file with a removal-only hunk as not read. Any PR that deletes a block anywhere would lose its full-coverage status.
-- **Sides never mix.** Positional dedup, prior-comment ranges (GitHub's `side` on a review comment) and the outcome line-proximity gate only compare ranges of the same side. A model cannot set the side: the cleaner overwrites it on every kept finding. The single-agent design shows removed lines without numbers, so its findings stay head-side.
+- **Sides never mix.** Positional dedup, prior-comment ranges (GitHub's `side` on a review comment) and the outcome line-proximity gate only compare ranges of the same side. Only the model sets the side. The cleaner never infers it from where the numbers land, because the same number can name a removed base line and an unrelated head line. The single-agent design shows removed lines without numbers and its schema has no side, so its findings stay head-side and a finding on removed code there is still dropped.
 
 ### ✅ BUILT 2026-11-30: reviews post no adverts
 
