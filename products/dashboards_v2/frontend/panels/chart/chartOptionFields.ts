@@ -97,21 +97,3 @@ export function optionSlug(key: string): string {
 export function choiceLabel(choice: string): string {
     return choice.charAt(0).toUpperCase() + choice.slice(1)
 }
-
-export function chartOptionsSummary(fields: ChartOptionField[], values: VizOptions): string {
-    return fields
-        .flatMap((field) => {
-            const value = optionAt(values, field.key)
-            if (value === undefined) {
-                return []
-            }
-            if (field.control === 'switch') {
-                return value === true ? [field.label] : []
-            }
-            if (field.control === 'choice') {
-                return typeof value === 'string' ? [choiceLabel(value)] : []
-            }
-            return field.control === 'custom' ? [field.label] : [`${field.label} ${String(value)}`]
-        })
-        .join(', ')
-}

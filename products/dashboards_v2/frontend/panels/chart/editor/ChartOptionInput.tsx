@@ -22,10 +22,11 @@ export function ChartOptionInput({
     accepts: (value: string | number | undefined) => boolean
     onChange: (value: string | number | undefined) => void
 }): JSX.Element {
-    const [draft, setDraft] = useState<string | null>(null)
-    const shown = draft ?? (value === undefined ? '' : String(value))
+    // A number field reports text it cannot read, such as `1e`, as empty, which would save as "unset".
+    const [draft, setDraft] = useState<{ text: string; unreadable: boolean } | null>(null)
+    const shown = draft?.text ?? (value === undefined ? '' : String(value))
     const typed = shown.trim() === '' ? undefined : type === 'number' ? Number(shown) : shown
-    const rejected = draft !== null && !accepts(typed)
+    const rejected = draft !== null && (draft.unreadable || !accepts(typed))
     const save = (): void => {
         if (draft !== null && !rejected) {
             onChange(typed)
@@ -42,7 +43,7 @@ export function ChartOptionInput({
             placeholder={type === 'number' ? 'Auto' : undefined}
             aria-invalid={rejected || undefined}
             value={shown}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => setDraft({ text: event.target.value, unreadable: event.target.validity.badInput })}
             onBlur={save}
             onKeyDown={(event) => event.key === 'Enter' && save()}
         />

@@ -5,6 +5,7 @@ import { Field, FieldLabel, FieldLegend, FieldSet, Switch } from '@posthog/quill
 import { type ChartOptionField, optionSlug } from '../chartOptionFields'
 import type { OptionEditorProps, OptionValue } from '../vizTypes'
 import { ChartOptionChoice } from './ChartOptionChoice'
+import { ChartOptionCustom } from './ChartOptionCustom'
 import { ChartOptionInput } from './ChartOptionInput'
 
 export function ChartOption({
@@ -25,7 +26,7 @@ export function ChartOption({
         return Editor ? (
             <FieldSet className="ChartOptions__group">
                 <FieldLegend variant="label">{field.label}</FieldLegend>
-                <Editor value={value} onChange={onChange} disabledReason={null} />
+                <ChartOptionCustom Editor={Editor} value={value} onChange={onChange} />
             </FieldSet>
         ) : null
     }

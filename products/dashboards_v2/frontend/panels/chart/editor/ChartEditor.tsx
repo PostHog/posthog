@@ -4,13 +4,7 @@ import { Accordion } from '@posthog/quill'
 
 import type { PanelEditorProps } from '../../core/panelDefinition'
 import { changeVizOption, changeVizType, vizOptionsOf } from '../chartConfigEdits'
-import {
-    DEFAULT_OPTION_GROUP,
-    chartOptionFields,
-    chartOptionsSummary,
-    optionSections,
-    withOption,
-} from '../chartOptionFields'
+import { DEFAULT_OPTION_GROUP, chartOptionFields, optionSections, withOption } from '../chartOptionFields'
 import type { ChartConfig } from '../chartSpec'
 import type { VizDefinition } from '../vizTypes'
 import { ChartOptions } from './ChartOptions'
@@ -40,12 +34,7 @@ export function ChartEditor({
                 />
             </EditorSection>
             {sections.map(({ group, fields }) => (
-                <EditorSection
-                    key={group}
-                    value={group.toLowerCase().replace(/\s+/g, '-')}
-                    title={group}
-                    summary={chartOptionsSummary(fields, options)}
-                >
+                <EditorSection key={group} value={group.toLowerCase().replace(/\s+/g, '-')} title={group}>
                     <ChartOptions
                         fields={fields}
                         values={options}
@@ -58,7 +47,7 @@ export function ChartEditor({
                 </EditorSection>
             ))}
             {sections.length === 0 && (
-                <EditorSection value="display-options" title={DEFAULT_OPTION_GROUP} summary="None">
+                <EditorSection value="display-options" title={DEFAULT_OPTION_GROUP}>
                     <p className="ChartEditor__note">This chart type has no options to change here.</p>
                 </EditorSection>
             )}
