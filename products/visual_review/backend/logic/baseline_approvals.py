@@ -8,6 +8,7 @@ later merge made stale.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from datetime import datetime
 from uuid import UUID
 
 from django.db import transaction
@@ -37,7 +38,7 @@ logger = structlog.get_logger(__name__)
 
 DETAIL_SUPERSEDED = "A later approval in the same pull request replaced this one"
 DETAIL_BACK_TO_BASELINE = "The pull request went back to the baseline picture"
-DETAIL_REOPENED = "Someone reopened the finalized run to change a decision"
+DETAIL_NO_LONGER_ACCEPTED = "The change was no longer accepted when the run was finalized again"
 
 
 def reproduces_by_hash(
@@ -587,6 +588,23 @@ def _republish_after_close(run: Run, closed: list[BaselineApproval]) -> None:
     commit_status.publish_after_approvals_close(run.repo, closed)
 
 
+def _close_rows_no_longer_accepted(run: Run, accepted_identifiers: set[str], now: datetime) -> list[BaselineApproval]:
+    """Close the run's own open rows for changes it no longer accepts. Returns the closed rows.
+
+    A reopened run is finalized again over the rows its earlier finalize wrote. A change tolerated or
+    rejected since then must not land, and no new row replaces its old one.
+    """
+    own_open = BaselineApproval.objects.using(WRITER_DB).filter(
+        team_id=run.team_id, source_run_id=run.id, state=BaselineApprovalState.OPEN
+    )
+    no_longer_accepted = own_open.exclude(identifier__in=accepted_identifiers)
+    closed = list(no_longer_accepted.only("id", "run_type"))
+    no_longer_accepted.update(
+        state=BaselineApprovalState.SUPERSEDED, detail=DETAIL_NO_LONGER_ACCEPTED, resolved_at=now, updated_at=now
+    )
+    return closed
+
+
 def record_approvals(run: Run, user_id: int, *, carried_commit_sha: str = "", name_deciders: bool = False) -> int:
     """Write one approval row per approved change of a finalized run. Returns the number written.
 
@@ -609,10 +627,14 @@ def record_approvals(run: Run, user_id: int, *, carried_commit_sha: str = "", na
             result__in=(SnapshotResult.NEW, SnapshotResult.CHANGED, SnapshotResult.REMOVED),
         )
     )
+    now = timezone.now()
+    no_longer_accepted = _close_rows_no_longer_accepted(
+        run, {snapshot.identifier for snapshot in approved_snapshots}, now
+    )
     if not approved_snapshots:
+        _republish_after_close(run, no_longer_accepted)
         return 0
     ledger_bases = _ledger_base_hashes(run, record, approved_snapshots)
-    now = timezone.now()
 
     new_approvals: list[BaselineApproval] = []
     back_to_baseline: list[str] = []
@@ -658,17 +680,7 @@ def record_approvals(run: Run, user_id: int, *, carried_commit_sha: str = "", na
         state=BaselineApprovalState.SUPERSEDED, detail=DETAIL_SUPERSEDED, resolved_at=now, updated_at=now
     )
     BaselineApproval.objects.using(WRITER_DB).bulk_create(new_approvals)
-    # A stack child made over a reopened row went red when the reopen closed it. The new rows carry
-    # the same pictures again, and nothing else publishes the child.
-    reopened = list(
-        BaselineApproval.objects.using(WRITER_DB).filter(
-            team_id=run.team_id,
-            source_run_id=run.id,
-            state=BaselineApprovalState.SUPERSEDED,
-            detail=DETAIL_REOPENED,
-        )
-    )
-    _republish_after_close(run, [*closed, *reopened])
+    _republish_after_close(run, [*closed, *no_longer_accepted])
     return len(new_approvals)
 
 
@@ -880,29 +892,6 @@ def _closed_approvals_the_run_rests_on(
     return uncovered
 
 
-def _without_reopened_rows(run: Run, rests_on: list[BaselineApproval]) -> list[BaselineApproval]:
-    """The approvals a reopened run rests on, without its own closed rows and the rows of its pull request they replaced.
-
-    A reopen closes the run's own rows. The next finalize writes them again for the changes that are
-    still accepted and exempts the rows they replaced, so until then neither kind says anything about
-    the baseline. A change tolerated instead gets no new row, so the earlier row it replaced still counts.
-    """
-    accepted = set(
-        run.snapshots.using(WRITER_DB).filter(review_state=ReviewState.APPROVED).values_list("identifier", flat=True)
-    )
-    own_identifiers = {approval.identifier for approval in rests_on if approval.source_run_id == run.id} & accepted
-    return [
-        approval
-        for approval in rests_on
-        if approval.source_run_id != run.id
-        and not (
-            approval.state == BaselineApprovalState.SUPERSEDED
-            and approval.pr_number == run.pr_number
-            and approval.identifier in own_identifiers
-        )
-    ]
-
-
 def stale_approvals(run: Run) -> list[BaselineApproval]:
     """The approvals the run's passing verdict rests on that cannot land the picture the run compared against.
 
@@ -930,16 +919,13 @@ def stale_approvals(run: Run) -> list[BaselineApproval]:
             run_type=run.run_type,
         )
     )
-    rests_on = [
-        approval for approval in related if approval.source_run_id == run.id or approval.id in overlay_approval_ids
-    ]
-    if not run.approved:
-        rests_on = _without_reopened_rows(run, rests_on)
-    # A reopen withdrew these, so a change tolerated after the reopen does not rest on them.
+    # A finalize after a reopen closes the run's own rows for changes it no longer accepts,
+    # so the run does not rest on them.
     rests_on = [
         approval
-        for approval in rests_on
-        if not (approval.source_run_id == run.id and approval.detail == DETAIL_REOPENED)
+        for approval in related
+        if (approval.source_run_id == run.id and approval.detail != DETAIL_NO_LONGER_ACCEPTED)
+        or approval.id in overlay_approval_ids
     ]
     if not rests_on:
         return []
@@ -1003,36 +989,6 @@ def finalize_replaces(run: Run, stale: list[BaselineApproval]) -> bool:
 
 def _is_evidence_candidate(run: Run) -> bool:
     return run.status != RunStatus.FAILED and not run.is_partial and run.purpose == RunPurpose.OBSERVE
-
-
-def applies_reopened_approval(run: Run) -> bool:
-    """Whether a merge-queue run counted an approval that a reopen closed after the run read it.
-
-    The merge would land without that approval, because landing takes open approvals only, so the
-    run's passing verdict would not hold for the tree that merges.
-    """
-    if not _is_evidence_candidate(run):
-        return False
-    # Under the ledger lock, so a reopen either commits first and is seen here, or waits and then
-    # refuses because this run's record already lists its approvals. The record is read from the
-    # writer inside the lock, because the caller's copy of the run may come from a replica.
-    with transaction.atomic(using=WRITER_DB):
-        ledger.lock_ledger(run.repo_id)
-        run.refresh_from_db(using=WRITER_DB, fields=["metadata"])
-        record = baseline_record.record_for_run(run)
-        if record is None or not record.candidate_approval_ids:
-            return False
-        return (
-            BaselineApproval.objects.using(WRITER_DB)
-            .filter(
-                team_id=run.team_id,
-                repo_id=run.repo_id,
-                id__in=record.candidate_approval_ids,
-                state=BaselineApprovalState.SUPERSEDED,
-                detail=DETAIL_REOPENED,
-            )
-            .exists()
-        )
 
 
 def record_evidence(run: Run) -> None:

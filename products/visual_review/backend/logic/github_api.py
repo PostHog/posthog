@@ -400,7 +400,6 @@ class MergedPullRequest:
     number: int
     base_ref: str
     head_sha: str | None
-    merged_at: datetime | None = None
 
 
 @frozen
@@ -531,7 +530,6 @@ def merged_pull_requests_for_commit(
             number=item["number"],
             base_ref=(item.get("base") or {}).get("ref") or "",
             head_sha=(item.get("head") or {}).get("sha"),
-            merged_at=parse_datetime(item["merged_at"]),
         )
         for item in items
         if item.get("merged_at") and item.get("merge_commit_sha") == sha

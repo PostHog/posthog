@@ -426,12 +426,6 @@ def _compare_shadow(run: Run) -> None:
         logger.warning("visual_review.shadow_comparison_failed", run_id=str(run.id), exc_info=True)
 
 
-REOPENED_APPROVAL_MESSAGE = (
-    "A pull request in this merge-queue test was reopened for review after the test started, "
-    "so the merge would leave out its approved pictures. Queue the pull request again once it is finalized."
-)
-
-
 def _mark_failed(run: Run, message: str) -> None:
     run.status = RunStatus.FAILED
     run.error_message = message
@@ -497,22 +491,6 @@ def finish_processing(run_id: UUID, error_message: str = "") -> Run:
         _mark_failed(run, f"Recount failed: {exc}")
         commit_status.publish_for_run(run)
         raise
-
-    try:
-        applies_reopened = (
-            run.repo.baseline_mode == BaselineMode.LEDGER and baseline_approvals.applies_reopened_approval(run)
-        )
-    except Exception:
-        # Terminalize before the exception leaves, for the same reason as the recount above.
-        logger.exception("visual_review.reopened_approval_check_failed", run_id=str(run_id))
-        _mark_failed(run, "Checking for reopened approvals failed. Re-run the CI job to try again.")
-        commit_status.publish_for_run(run)
-        raise
-    if applies_reopened:
-        _mark_failed(run, REOPENED_APPROVAL_MESSAGE)
-        run.save(update_fields=gating.COUNT_FIELDS)
-        gating._post_status(run, snapshots)
-        return run
 
     _record_ledger_writes(run)
 

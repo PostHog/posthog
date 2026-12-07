@@ -1,9 +1,6 @@
-from datetime import timedelta
-
 import pytest
 
 from products.visual_review.backend.db import WRITER_DB
-from products.visual_review.backend.facade import api
 from products.visual_review.backend.facade.enums import (
     BaselineApprovalState,
     BaselineMode,
@@ -11,21 +8,16 @@ from products.visual_review.backend.facade.enums import (
     DecisionChannel,
     ReviewState,
     RunPurpose,
-    RunStatus,
     RunType,
 )
 from products.visual_review.backend.logic import (
     approvals,
     baseline_approvals,
-    baseline_resolution,
-    ci_status,
     errors,
     gating,
-    github_api,
     ledger,
     ledger_advance,
     reopen as reopen_logic,
-    runs,
     toleration,
 )
 from products.visual_review.backend.logic.baseline_record import record_for_run
@@ -480,20 +472,33 @@ def reopen(user, django_capture_on_commit_callbacks):
     return reopen
 
 
+@pytest.fixture
+def tolerate(team, user, django_capture_on_commit_callbacks):
+    def tolerate(run: Run, identifier: str) -> None:
+        snapshot = run.snapshots.get(identifier=identifier)
+        with django_capture_on_commit_callbacks(using=WRITER_DB, execute=True):
+            toleration.mark_snapshot_as_tolerated(run.id, snapshot.id, user.id, team.id)
+
+    return tolerate
+
+
 def _decide(run: Run, user, action: DecisionAction, **fields) -> None:
     request = approvals.DecisionRequest(identifier="Button", **fields)
     approvals.decide(run.id, user.id, action, [request], via=DecisionChannel.WEB, team_id=run.team_id)
 
 
-def _stale(run: Run) -> tuple[int, bool]:
-    detail = api.get_run(run.id, team_id=run.team_id)
-    return detail.stale_approval_count, detail.stale_approvals_block_finalize
+def _rows(repo: Repo, pr_number: int = 1) -> list[tuple[str, str, str]]:
+    return list(
+        BaselineApproval.objects.filter(repo=repo, pr_number=pr_number)
+        .order_by("approved_at", "id")
+        .values_list("content_hash", "state", "detail")
+    )
 
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
 class TestReopen:
     @pytest.mark.parametrize("change_decision", [False, True], ids=["same_decisions", "reject_then_accept_again"])
-    def test_a_reopened_run_waits_for_a_finalize_and_records_the_approval_again(
+    def test_a_reopened_run_keeps_its_approval_until_the_next_finalize_rewrites_it(
         self, repo, git, flow, finalize, reopen, user, change_decision
     ) -> None:
         git.open_pull_request(1, git.commit("p1a", SEED))
@@ -504,11 +509,8 @@ class TestReopen:
 
         assert (reopened.approved, reopened.review_decision, reopened.approved_by_id) == (False, "pending", None)
         assert [(entry["by"], entry["via"]) for entry in reopened.metadata["reopened"]] == [(user.id, "web")]
-        assert list(BaselineApproval.objects.filter(repo=repo).values_list("state", "detail")) == [
-            (BaselineApprovalState.SUPERSEDED, baseline_approvals.DETAIL_REOPENED)
-        ]
+        assert _rows(repo) == [("b1", BaselineApprovalState.OPEN, "")]
         assert _last_status(flow, "p1a") == ("failure", "1 change accepted. Finalize the run to pass")
-        assert _stale(run) == (0, False)
 
         if change_decision:
             _decide(run, user, DecisionAction.REJECT, new_hash="b1", reason="Too blue")
@@ -517,56 +519,51 @@ class TestReopen:
             _decide(run, user, DecisionAction.ACCEPT, new_hash="b1")
         finalize(run)
 
-        assert _approvals(repo) == [
-            (1, "b1", "b0", "b0", BaselineApprovalState.SUPERSEDED, ""),
-            (1, "b1", "b0", "b0", BaselineApprovalState.OPEN, ""),
+        assert _rows(repo) == [
+            ("b1", BaselineApprovalState.SUPERSEDED, baseline_approvals.DETAIL_SUPERSEDED),
+            ("b1", BaselineApprovalState.OPEN, ""),
         ]
         assert _last_status(flow, "p1a") == ("success", "Visual changes approved")
 
-        reopen(run)
-        assert _last_status(flow, "p1a") == ("failure", "1 change accepted. Finalize the run to pass")
-
-    def test_a_reopened_run_over_an_earlier_approval_of_its_pull_request_stays_fresh_and_lands(
+    def test_a_merge_before_the_next_finalize_lands_the_last_finalized_approval(
         self, repo, git, flow, finalize, reopen
     ) -> None:
         git.open_pull_request(1, git.commit("p1a", SEED))
-        finalize(flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1))
-        git.open_pull_request(1, git.commit("p1b", "p1a"))
-        head = flow.run("p1b", {"Button": "b2", "Card": "c0"}, branch="feat-1", pr_number=1)
-        assert head.snapshots.get(identifier="Button").baseline_hash == "b1"
-        finalize(head)
+        run = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
+        finalize(run)
+        reopen(run)
 
-        reopen(head)
-
-        assert _stale(head) == (0, False)
-        finalize(head)
-        assert _stale(head) == (0, False)
-        assert _last_status(flow, "p1b") == ("success", "Visual changes approved")
-
-        _queue_run(flow, git, "q1", "p1b", {"Button": "b2", "Card": "c0"})
         git.merge(1, "m1")
         ledger_advance.advance(repo)
-        assert _ledger(repo)["Button"] == "b2"
 
-    def test_a_change_tolerated_after_a_reopen_still_rests_on_the_earlier_approval_it_replaced(
-        self, git, flow, finalize, reopen, team, user, django_capture_on_commit_callbacks
+        assert _ledger(repo)["Button"] == "b1"
+        assert [(content_hash, state) for content_hash, state, _detail in _rows(repo)] == [
+            ("b1", BaselineApprovalState.PROMOTED)
+        ]
+
+    def test_a_change_tolerated_after_a_reopen_loses_its_approval_on_the_next_finalize(
+        self, repo, git, flow, finalize, reopen, tolerate
     ) -> None:
         git.open_pull_request(1, git.commit("p1a", SEED))
-        finalize(flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1))
-        git.open_pull_request(1, git.commit("p1b", "p1a"))
-        head = flow.run("p1b", {"Button": "b2", "Card": "c0"}, branch="feat-1", pr_number=1)
-        finalize(head)
-        reopen(head)
+        run = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
+        finalize(run)
 
-        button = head.snapshots.get(identifier="Button")
-        with django_capture_on_commit_callbacks(using=WRITER_DB, execute=True):
-            toleration.mark_snapshot_as_tolerated(head.id, button.id, user.id, team.id)
+        with pytest.raises(errors.RunFinalizedError):
+            tolerate(run, "Button")
 
-        assert _stale(head)[0] == 1
-        assert _last_status(flow, "p1b")[0] == "failure"
+        reopen(run)
+        tolerate(run, "Button")
+        assert run.snapshots.get(identifier="Button").review_state == ReviewState.TOLERATED
+        finalize(run)
 
-    def test_a_stack_child_goes_red_on_a_reopen_of_its_parent_and_green_on_the_next_finalize(
-        self, git, flow, finalize, reopen
+        assert _rows(repo) == [("b1", BaselineApprovalState.SUPERSEDED, baseline_approvals.DETAIL_NO_LONGER_ACCEPTED)]
+        assert _last_status(flow, "p1a") == ("success", "Visual changes approved")
+        git.merge(1, "m1")
+        ledger_advance.advance(repo)
+        assert _ledger(repo)["Button"] == "b0"
+
+    def test_a_stack_child_stays_green_through_a_parent_reopen_until_the_parent_drops_the_approval(
+        self, git, flow, finalize, reopen, tolerate
     ) -> None:
         git.open_pull_request(1, git.commit("p1a", SEED))
         parent = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="parent", pr_number=1)
@@ -576,105 +573,11 @@ class TestReopen:
         assert _last_status(flow, "p2a") == ("success", "Visual changes approved")
 
         reopen(parent)
-        assert _last_status(flow, "p2a")[0] == "failure"
-
-        finalize(parent)
         assert _last_status(flow, "p2a") == ("success", "Visual changes approved")
 
-    def test_a_queue_run_that_counted_an_approval_reopened_under_it_fails(
-        self, repo, git, flow, finalize, mocker, django_capture_on_commit_callbacks
-    ) -> None:
-        git.open_pull_request(1, git.commit("p1a", SEED))
-        finalize(flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1))
-        resolve = baseline_resolution.resolve
-
-        def resolve_then_reopen(run, rendered):
-            resolved = resolve(run, rendered)
-            BaselineApproval.objects.filter(repo=repo, pr_number=1).update(
-                state=BaselineApprovalState.SUPERSEDED, detail=baseline_approvals.DETAIL_REOPENED
-            )
-            return resolved
-
-        mocker.patch.object(baseline_resolution, "resolve", side_effect=resolve_then_reopen)
-
-        with django_capture_on_commit_callbacks(using=WRITER_DB, execute=True):
-            queue = _queue_run(flow, git, "q1", "p1a", {"Button": "b1", "Card": "c0"})
-
-        assert (queue.status, queue.error_message) == (RunStatus.FAILED, runs.REOPENED_APPROVAL_MESSAGE)
-        assert _last_status(flow, "q1")[0] == "error"
-
-    def test_a_toleration_waits_for_a_reopen_of_the_finalized_head(
-        self, git, flow, finalize, reopen, team, user
-    ) -> None:
-        git.open_pull_request(1, git.commit("p1a", SEED))
-        run = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
-        finalize(run)
-        snapshot = run.snapshots.get(identifier="Button")
-
-        with pytest.raises(errors.RunFinalizedError):
-            toleration.mark_snapshot_as_tolerated(run.id, snapshot.id, user.id, team.id)
-
-        reopen(run)
-        toleration.mark_snapshot_as_tolerated(run.id, snapshot.id, user.id, team.id)
-        assert run.snapshots.get(identifier="Button").review_state == ReviewState.TOLERATED
-
-        finalize(run)
-        assert _last_status(flow, "p1a")[0] == "success"
-        assert _stale(run) == (0, False)
-
-    @pytest.mark.parametrize(
-        ("merged_after_reopen", "finalized_again", "ledger_button", "states"),
-        [
-            (False, False, "b1", [BaselineApprovalState.PROMOTED]),
-            (True, False, "b0", [BaselineApprovalState.SUPERSEDED]),
-            (True, True, "b1", [BaselineApprovalState.SUPERSEDED, BaselineApprovalState.PROMOTED]),
-        ],
-        ids=["reopen_committed_after_the_merge", "reopened_before_the_merge", "reopened_and_finalized_again"],
-    )
-    def test_a_merge_lands_the_approvals_that_were_valid_when_it_merged(
-        self, repo, git, flow, finalize, reopen, merged_after_reopen, finalized_again, ledger_button, states
-    ) -> None:
-        git.open_pull_request(1, git.commit("p1a", SEED))
-        run = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
-        finalize(run)
-        reopen(run)
-        if finalized_again:
-            finalize(run)
-        reopened_at = BaselineApproval.objects.get(repo=repo, detail=baseline_approvals.DETAIL_REOPENED).resolved_at
-        assert reopened_at is not None
-
-        offset = timedelta(minutes=5) if merged_after_reopen else -timedelta(seconds=1)
-        git.merge(1, "m1", merged_at=reopened_at + offset)
-        ledger_advance.advance(repo)
-
-        assert _ledger(repo)["Button"] == ledger_button
-        assert (
-            list(BaselineApproval.objects.filter(repo=repo).order_by("approved_at").values_list("state", flat=True))
-            == states
-        )
-
-    def test_a_merge_that_starts_before_the_fence_refuses_the_reopen_and_keeps_its_approvals(
-        self, repo, git, flow, finalize, reopen
-    ) -> None:
-        git.open_pull_request(1, git.commit("p1a", SEED))
-        run = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
-        finalize(run)
-
-        def merge_while_the_fence_posts(repo, commit_sha, *, context, state, description, target_url):
-            if description == reopen_logic.FENCE_DESCRIPTION:
-                assert (commit_sha, state) == ("p1a", "failure")
-                git.merge(1, "m1")
-            return ci_status.StatusPost.POSTED
-
-        flow.statuses.side_effect = merge_while_the_fence_posts
-
-        with pytest.raises(errors.DecisionRefusedError) as refused:
-            reopen(run)
-
-        assert refused.value.code == "pr_closed"
-        assert _last_status(flow, "p1a") == ("success", "Visual changes approved")
-        ledger_advance.advance(repo)
-        assert _ledger(repo)["Button"] == "b1"
+        tolerate(parent, "Button")
+        finalize(parent)
+        assert _last_status(flow, "p2a")[0] == "failure"
 
     @pytest.mark.parametrize(
         ("setup", "code"),
@@ -683,50 +586,40 @@ class TestReopen:
             ("pull_request_closed", "pr_closed"),
             ("pull_request_merged", "pr_closed"),
             ("newer_push", "not_head_run"),
-            ("queue_branch", "in_merge_queue"),
-            ("queue_run", "in_merge_queue"),
+            ("newer_run_github_has_not_shown", "not_head_run"),
             ("approval_landed", "already_landed"),
             ("ledger_has_the_merge", "already_landed"),
-            ("approval_voided", "approvals_closed"),
             ("shadow_mode", "not_ledger_mode"),
             ("ci_job_gate", "not_status_gate"),
             ("github_silent", "github_unavailable"),
-            ("fence_refused", "github_unavailable"),
         ],
     )
-    def test_reopen_refuses_where_the_approvals_may_already_be_landing(
+    def test_reopen_refuses_once_a_new_finalize_cannot_change_the_outcome(
         self, repo, git, flow, finalize, reopen, setup, code
     ) -> None:
         git.open_pull_request(1, git.commit("p1a", SEED))
         run = flow.run("p1a", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
         if setup != "not_finalized":
             finalize(run)
-        rows = BaselineApproval.objects.filter(repo=repo, pr_number=1)
         if setup == "pull_request_closed":
             git.close_pull_request(1)
         elif setup == "pull_request_merged":
             git.show_as_merged(1, "m1")
         elif setup == "newer_push":
             git.open_pull_request(1, git.commit("p1b", "p1a"))
-        elif setup == "queue_branch":
-            git.queue_heads = [github_api.BranchHead(commit_sha="q1", pr_number=1)]
-        elif setup == "queue_run":
-            _queue_run(flow, git, "q1", "p1a", {"Button": "b1", "Card": "c0"})
+        elif setup == "newer_run_github_has_not_shown":
+            git.commit("p1b", "p1a")
+            flow.run("p1b", {"Button": "b1", "Card": "c0"}, branch="feat-1", pr_number=1)
         elif setup == "approval_landed":
-            rows.update(state=BaselineApprovalState.PROMOTED)
+            BaselineApproval.objects.filter(repo=repo, pr_number=1).update(state=BaselineApprovalState.PROMOTED)
         elif setup == "ledger_has_the_merge":
             BaselineCommit.objects.create(repo=repo, team_id=repo.team_id, position=1, commit_sha="m1", pr_number=1)
-        elif setup == "approval_voided":
-            rows.update(state=BaselineApprovalState.VOIDED)
         elif setup == "shadow_mode":
             set_baseline_mode(repo, BaselineMode.SHADOW)
         elif setup == "ci_job_gate":
             set_baseline_mode(repo, BaselineMode.LEDGER, status_gate=False)
         elif setup == "github_silent":
             git.pull_requests.pop(1)
-        elif setup == "fence_refused":
-            flow.statuses.return_value = ci_status.StatusPost.REFUSED
-        states = list(rows.values_list("state", flat=True))
 
         with pytest.raises(errors.DecisionRefusedError) as refused:
             reopen(run)
@@ -734,4 +627,3 @@ class TestReopen:
         assert refused.value.code == code
         run.refresh_from_db()
         assert run.approved is (setup != "not_finalized")
-        assert list(rows.values_list("state", flat=True)) == states

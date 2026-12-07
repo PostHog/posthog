@@ -1312,7 +1312,6 @@ class TestReopenRun(VisualReviewTeamScopedTestMixin, APIBaseTest):
 
         with (
             patch.object(github_api, "pull_request_state", return_value=open_pull_request),
-            patch.object(github_api, "merge_queue_branch_heads", return_value=[]),
             patch.object(ci_status, "_send_commit_status", return_value=ci_status.StatusPost.POSTED),
         ):
             reopened = self.client.post(url, format="json")

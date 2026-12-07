@@ -795,15 +795,23 @@ def _check_against_current(
     return None
 
 
-def _keys_covered_by_approvals(run: Run, pr_number: int, identifiers: list[str]) -> set[DecisionKey]:
-    """The pairs an open or promoted approval row of the run's pull request holds. A finalize fixed them."""
-    rows = BaselineApproval.objects.using(WRITER_DB).filter(
-        team_id=run.team_id,
-        repo_id=run.repo_id,
-        run_type=run.run_type,
-        pr_number=pr_number,
-        identifier__in=identifiers,
-        state__in=(BaselineApprovalState.OPEN, BaselineApprovalState.PROMOTED),
+def _keys_covered_by_approvals(run: Run, head: Run, pr_number: int, identifiers: list[str]) -> set[DecisionKey]:
+    """The pairs an open or promoted approval row of the run's pull request holds. A finalize fixed them.
+
+    The rows of the unfinalized head run do not count. They exist only after a reopen, and the head's
+    next finalize rewrites them from the decisions made until then.
+    """
+    rows = (
+        BaselineApproval.objects.using(WRITER_DB)
+        .filter(
+            team_id=run.team_id,
+            repo_id=run.repo_id,
+            run_type=run.run_type,
+            pr_number=pr_number,
+            identifier__in=identifiers,
+            state__in=(BaselineApprovalState.OPEN, BaselineApprovalState.PROMOTED),
+        )
+        .exclude(source_run_id=head.id)
     )
     return {
         review_decisions.key_of(identifier, effective_base_hash, content_hash)
@@ -879,7 +887,7 @@ def _decide_on_pull_request(
     decisions = review_decisions.pull_request_decisions(run)
     identifiers = [request.identifier for request in requests]
     rows = {row.identifier: row for row in run.snapshots.using(WRITER_DB).filter(identifier__in=identifiers)}
-    covered = _keys_covered_by_approvals(run, pr_number, identifiers)
+    covered = _keys_covered_by_approvals(run, head, pr_number, identifiers)
     currents = {
         identifier: decisions.newest(review_decisions.key_of(identifier, row.baseline_hash, row.current_hash))
         for identifier, row in rows.items()

@@ -228,11 +228,8 @@ class _LedgerAdvancer:
         self.commits_unresolved_recently = 0
         self._default_branch: str | None = None
         self._pull_requests: dict[int, github_api.PullRequestState] = {}
-        # When GitHub says each pull request merged, from whichever read of it this call made.
-        self._merged_at: dict[int, datetime] = {}
         self._evidence_contains: dict[tuple[str, str], bool | None] = {}
         self._open_approvals: list[BaselineApproval] | None = None
-        self._reopened_approvals: dict[int, list[BaselineApproval]] = {}
         self._run_candidates: dict[int, set[UUID]] = {}
         # Identifiers per run type that the open transaction landed, for the publish after it commits.
         self._landed_identifiers: dict[str, set[str]] = {}
@@ -257,13 +254,8 @@ class _LedgerAdvancer:
             pull_request = github_api.pull_request_state(self.repo, pr_number, self.priority)
             if pull_request is None:
                 raise errors.BaselineAdvanceError(f"GitHub did not return pull request #{pr_number} of {self.repo}.")
-            self._remember_pull_request(pr_number, pull_request)
+            self._pull_requests[pr_number] = pull_request
         return self._pull_requests[pr_number]
-
-    def _remember_pull_request(self, pr_number: int, pull_request: github_api.PullRequestState) -> None:
-        self._pull_requests[pr_number] = pull_request
-        if pull_request.merged_at is not None:
-            self._merged_at[pr_number] = pull_request.merged_at
 
     def _read_open_approvals(self) -> list[BaselineApproval]:
         self._open_approvals = list(
@@ -271,8 +263,6 @@ class _LedgerAdvancer:
             .filter(repo_id=self.repo.id, state=BaselineApprovalState.OPEN)
             .order_by("approved_at", "id")
         )
-        # A reopen closes approvals under the same lock, so both reads have to come from the same moment.
-        self._reopened_approvals = {}
         return self._open_approvals
 
     def _known_open_approvals(self) -> list[BaselineApproval]:
@@ -299,60 +289,13 @@ class _LedgerAdvancer:
             if record is not None and run.pr_number is not None:
                 self._run_candidates[run.pr_number].update(record.candidate_approval_ids)
 
-    def _read_reopened_approvals(self, pr_numbers: set[int]) -> None:
-        """The approvals of each pull request that a reopen closed, in one query."""
-        missing = pr_numbers - set(self._reopened_approvals)
-        if not missing:
-            return
-        for pr_number in missing:
-            self._reopened_approvals[pr_number] = []
-        reopened = (
-            BaselineApproval.objects.using(WRITER_DB)
-            .filter(
-                repo_id=self.repo.id,
-                pr_number__in=missing,
-                state=BaselineApprovalState.SUPERSEDED,
-                detail=baseline_approvals.DETAIL_REOPENED,
-            )
-            .order_by("approved_at", "id")
-        )
-        for approval in reopened:
-            self._reopened_approvals[approval.pr_number].append(approval)
-
-    def _has_reopened_approvals(self, pr_number: int) -> bool:
-        self._read_reopened_approvals({pr_number})
-        return bool(self._reopened_approvals[pr_number])
-
-    def _reopened_at_or_after_merge(self, pr_number: int) -> list[BaselineApproval]:
-        """The approvals of the pull request that a reopen closed at or after its merge.
-
-        GitHub can merge a pull request between a reopen's last read of it and the reopen's commit.
-        Those approvals were valid when the pull request merged, so they land as if they were still open.
-        An approval reopened before the merge does not land, because the merge did not include it.
-        """
-        merged_at = self._merged_at.get(pr_number)
-        if merged_at is None:
-            return []
-        self._read_reopened_approvals({pr_number})
-        return [
-            approval
-            for approval in self._reopened_approvals[pr_number]
-            if approval.resolved_at is not None and approval.resolved_at >= merged_at
-        ]
-
     def landing_set(self, pr_number: int) -> list[BaselineApproval]:
-        """The open approvals of the pull request, those its newest completed runs counted as candidates,
-        and its approvals that a reopen closed at or after the merge."""
+        """The open approvals of the pull request, and those its newest completed runs counted as candidates."""
         self._read_run_candidates({pr_number})
         open_approvals = self._known_open_approvals()
         candidate_ids = self._run_candidates[pr_number]
         return [
-            *(
-                approval
-                for approval in open_approvals
-                if approval.pr_number == pr_number or approval.id in candidate_ids
-            ),
-            *self._reopened_at_or_after_merge(pr_number),
+            approval for approval in open_approvals if approval.pr_number == pr_number or approval.id in candidate_ids
         ]
 
     def _evidence_contains_head(self, merged_head_sha: str, evidence_commit_sha: str) -> bool | None:
@@ -425,8 +368,6 @@ class _LedgerAdvancer:
         if pull_requests is None:
             raise errors.BaselineAdvanceError(f"GitHub did not list the pull requests of commit {commit_sha}.")
         for pull_request in pull_requests:
-            if pull_request.merged_at is not None:
-                self._merged_at[pull_request.number] = pull_request.merged_at
             if pull_request.head_sha:
                 landing = self.plan_landing(pull_request.number, pull_request.head_sha)
                 return _CommitPlan(pr_number=pull_request.number, resolved=landing is not None, landing=landing)
@@ -441,8 +382,7 @@ class _LedgerAdvancer:
         if named_pr is None:
             return self._plan_from_commit_pulls(commit_sha, first_seen_at)
         # Most commits stop here: a pull request without approvals needs no proof that it is the one.
-        # Its reopened approvals only count once GitHub says when it merged, so they need the read too.
-        if not self.landing_set(named_pr) and not self._has_reopened_approvals(named_pr):
+        if not self.landing_set(named_pr):
             return _CommitPlan(pr_number=named_pr, resolved=True)
         pull_request = self._require_pull_request(named_pr)
         if self._merged_here(pull_request, commit_sha) and pull_request.head_sha:
@@ -455,10 +395,6 @@ class _LedgerAdvancer:
     def _forget(self, approval_ids: set[UUID]) -> None:
         if self._open_approvals is not None:
             self._open_approvals = [other for other in self._open_approvals if other.id not in approval_ids]
-        self._reopened_approvals = {
-            pr_number: [other for other in approvals if other.id not in approval_ids]
-            for pr_number, approvals in self._reopened_approvals.items()
-        }
 
     def _publish_for_landed_identifiers(self) -> None:
         """Publish again for the pull requests that hold or applied an open approval of a landed identifier.
@@ -652,9 +588,7 @@ class _LedgerAdvancer:
         )
         if not unresolved:
             return
-        unresolved_pr_numbers = {commit.pr_number for commit in unresolved if commit.pr_number is not None}
-        self._read_run_candidates(unresolved_pr_numbers)
-        self._read_reopened_approvals(unresolved_pr_numbers)
+        self._read_run_candidates({commit.pr_number for commit in unresolved if commit.pr_number is not None})
         plans = [
             (commit, self.plan_commit(commit.commit_sha, commit.pr_number, commit.created_at)) for commit in unresolved
         ]
@@ -686,9 +620,7 @@ class _LedgerAdvancer:
             commits = [
                 (commit, named_pull_request(commit.subject)) for commit in self._new_commits(cursor_sha, head_sha)
             ]
-            named_pr_numbers = {named_pr for _commit, named_pr in commits if named_pr is not None}
-            self._read_run_candidates(named_pr_numbers)
-            self._read_reopened_approvals(named_pr_numbers)
+            self._read_run_candidates({named_pr for _commit, named_pr in commits if named_pr is not None})
             plans = [(commit, self.plan_commit(commit.sha, named_pr, self.now)) for commit, named_pr in commits]
             self._write_new_commits(plans)
         self._retry_unresolved()
@@ -736,7 +668,6 @@ class _LedgerAdvancer:
             pull_request = github_api.pull_request_state(self.repo, pr_number, self.priority)
             if pull_request is None:
                 continue
-            self._remember_pull_request(pr_number, pull_request)
             if not pull_request.merged:
                 if pull_request.state == "closed":
                     closed.append(pr_number)

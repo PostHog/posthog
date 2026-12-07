@@ -534,20 +534,6 @@ def publish(repo: Repo, commit_sha: str, run_type: str) -> None:
         schedule_publish(repo, commit_sha, run_type)
 
 
-def post_blocking_status(run: Run, description: str) -> bool:
-    """Post a failing status under the run's gate context right away. True when GitHub accepted it.
-
-    The status holds the pull request out of a merge until the caller publishes the run's verdict again.
-    """
-    status = _Status(
-        context=gate_context(run.run_type),
-        state="failure",
-        description=description,
-        target_url=app_urls.run_url(run, run.repo),
-    )
-    return _send(run.repo, run.commit_sha, status) == ci_status.StatusPost.POSTED
-
-
 def publish_for_run(run: Run) -> None:
     """Publish the status of a run's commit once the caller's transaction commits. Does nothing with the gate off.
 
