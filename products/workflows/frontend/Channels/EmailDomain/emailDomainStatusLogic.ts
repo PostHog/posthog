@@ -344,7 +344,8 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
             if (
                 status?.status === 'verified' &&
                 !status.verified &&
-                recordAttempts < MAX_VERIFICATION_RECORD_ATTEMPTS
+                recordAttempts < MAX_VERIFICATION_RECORD_ATTEMPTS &&
+                Date.now() >= (cache.verifyNotBefore ?? 0)
             ) {
                 cache.verificationRecordAttempts = recordAttempts + 1
                 actions.recordVerification()
@@ -375,6 +376,9 @@ export const emailDomainStatusLogic = kea<emailDomainStatusLogicType>([
                 // A refused check never reached the provider, so it doesn't use up an attempt.
                 if (error?.status === 429) {
                     cache.verificationRecordAttempts = Math.max(0, (cache.verificationRecordAttempts ?? 1) - 1)
+                    const retryAfterSeconds = Number(error.headers?.get?.('Retry-After'))
+                    cache.verifyNotBefore =
+                        Date.now() + (retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : POLL_SLOW_MS)
                 }
                 if (values.pollingStartedAt === null) {
                     actions.startPolling()

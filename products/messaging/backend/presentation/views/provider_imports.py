@@ -430,9 +430,13 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         self._require_project_access("editor")
         data = request.validated_data
-        if data["provider"] not in {provider.key for provider in self._providers()}:
+        provider = next((option for option in self._providers() if option.key == data["provider"]), None)
+        if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
-        # After the access check and the default throttles, so a request they refuse spends none of the budget.
+        if DOMAIN_SETUP_STEP not in {step.key for step in provider.steps}:
+            raise ValidationError(f"{provider.label} can't add sending domains.")
+        # After the access check, the default throttles and the step check, so a request they refuse spends none of the
+        # budget.
         match consume(f"email_import_domain_check_rate:{self.team_id}", DOMAIN_CHECK_BUDGET):
             case BucketDecision(allowed=False, retry_after=retry_after):
                 raise DomainCheckThrottled(retry_after)

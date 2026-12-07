@@ -90,6 +90,7 @@ export type FakeEndpoint =
 export interface FakeFailure {
     status: number
     body?: Record<string, unknown>
+    headers?: Record<string, string>
 }
 
 export interface FakeRequest {
@@ -528,7 +529,13 @@ export class FakeEmailDomainBackend {
             await this.holds.get(endpoint)?.promise
             const failure = this.failureFor(endpoint)
             if (failure) {
-                return [failure.status, failure.body ?? { detail: 'The fake backend refused this request' }]
+                const failureBody = failure.body ?? { detail: 'The fake backend refused this request' }
+                return failure.headers
+                    ? new Response(JSON.stringify(failureBody), {
+                          status: failure.status,
+                          headers: { 'Content-Type': 'application/json', ...failure.headers },
+                      })
+                    : [failure.status, failureBody]
             }
             return respond(info, body)
         }

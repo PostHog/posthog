@@ -166,14 +166,17 @@ describe('emailDomainStatusLogic', () => {
         backend.fail('email_verify', {
             status: 429,
             body: { detail: 'This project checked its sending domains too many times. Try again in 60 seconds.' },
+            headers: { 'Retry-After': '60' },
         })
 
         await mountAndLoad()
+        await jest.advanceTimersByTimeAsync(MINUTE - 1000)
+        expect(backend.requestsTo('email_verify')).toHaveLength(1)
         await jest.advanceTimersByTimeAsync(MINUTE)
-        expect(backend.requestsTo('email_verify').length).toBeGreaterThan(3)
+        expect(backend.requestsTo('email_verify')).toHaveLength(2)
 
         backend.recover('email_verify')
-        await jest.advanceTimersByTimeAsync(MINUTE)
+        await jest.advanceTimersByTimeAsync(2 * MINUTE)
         expect(logic.values.status?.verified).toBe(true)
     })
 

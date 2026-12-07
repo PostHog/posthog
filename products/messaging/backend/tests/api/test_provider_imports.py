@@ -13,8 +13,13 @@ from posthog.token_bucket import Budget
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
+from products.messaging.backend.facade.provider_imports import DomainSetupCheckResult
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError
+
+DOMAIN_CHECK = DomainSetupCheckResult(
+    fits=("a.example.com",), wont_fit=(), unverified_slots_left=3, unverified_limit=3, checked_all=True
+)
 
 
 @patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow")
@@ -310,25 +315,42 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert response.status_code == expected, response.json()
 
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_BUDGET",
+        Budget(burst=1, per_hour=1),
+    )
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.check_domain_setup",
+        return_value=DOMAIN_CHECK,
+    )
     def test_checking_domains_for_a_provider_that_cannot_add_them_is_a_bad_request(
-        self, _mock_client_class: MagicMock, _start_workflow: MagicMock
+        self, check: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
     ) -> None:
-        response = self.client.post(
-            f"{self._url()}domain_setup_check/", {"provider": "customerio", "api_key": "app-key"}
-        )
+        TEST_clear_clients()
+        responses = [
+            self.client.post(f"{self._url()}domain_setup_check/", {"provider": "customerio", "api_key": "app-key"})
+            for _ in range(2)
+        ]
+        resend = self.client.post(f"{self._url()}domain_setup_check/", {"provider": "resend", "api_key": "re_key"})
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
-        assert "can't add sending domains" in response.json()["detail"]
+        assert [response.status_code for response in responses] == [status.HTTP_400_BAD_REQUEST] * 2
+        assert "can't add sending domains" in responses[0].json()["detail"]
+        assert resend.status_code == status.HTTP_200_OK, resend.content
+        assert check.call_count == 1
 
     @patch(
         "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_BUDGET",
         Budget(burst=2, per_hour=1),
     )
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.check_domain_setup",
+        return_value=DOMAIN_CHECK,
+    )
     def test_domain_checks_share_a_project_budget_that_is_on_by_default(
-        self, _mock_client_class: MagicMock, _start_workflow: MagicMock
+        self, _check: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
     ) -> None:
         TEST_clear_clients()
-        body = {"provider": "customerio", "api_key": "app-key"}
+        body = {"provider": "resend", "api_key": "re_key"}
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -342,7 +364,7 @@ class TestProviderImportsAPI(APIBaseTest):
             assert self.client.post(f"{self._url()}domain_setup_check/", body).status_code == 403
         viewer_only.delete()
         for _ in range(2):
-            assert self.client.post(f"{self._url()}domain_setup_check/", body).status_code == 400
+            assert self.client.post(f"{self._url()}domain_setup_check/", body).status_code == 200
         throttled = self.client.post(f"{self._url()}domain_setup_check/", body)
         other_actions = self.client.get(f"{self._url()}providers/")
 
@@ -358,13 +380,17 @@ class TestProviderImportsAPI(APIBaseTest):
         "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_BUDGET",
         Budget(burst=1, per_hour=1),
     )
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.check_domain_setup",
+        return_value=DOMAIN_CHECK,
+    )
     def test_a_per_key_limit_on_the_domain_check_does_not_spend_the_project_budget(
-        self, _enabled: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
+        self, _check: MagicMock, _enabled: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
     ) -> None:
         TEST_clear_clients()
         key = self.create_personal_api_key_with_scopes(["hog_flow:read"])
         self.client.logout()
-        body = {"provider": "customerio", "api_key": "app-key"}
+        body = {"provider": "resend", "api_key": "re_key"}
 
         with patch.object(BurstRateThrottle, "rate", "0/minute"):
             per_key = self.client.post(f"{self._url()}domain_setup_check/", body, HTTP_AUTHORIZATION=f"Bearer {key}")
@@ -372,7 +398,7 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert per_key.status_code == status.HTTP_429_TOO_MANY_REQUESTS
         assert per_key.json()["detail"].startswith("Request was throttled.")
-        assert allowed.status_code == status.HTTP_400_BAD_REQUEST
+        assert allowed.status_code == status.HTTP_200_OK
 
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock

@@ -13,6 +13,8 @@ from rest_framework import status
 
 from posthog.models.integration import EmailIntegration, Integration
 from posthog.models.team import Team
+from posthog.redis import TEST_clear_clients
+from posthog.token_bucket import Budget
 
 from products.workflows.backend.test.email_domain_api_test_case import (
     ALL_KINDS,
@@ -141,6 +143,21 @@ class TestOneClickEmailDomainSetup(EmailDomainConnectTestCase):
         )
         assert self.world.ses.writes == writes_before
         capture_exception.assert_not_called()
+
+    @patch("posthog.api.integration.EMAIL_DOMAIN_CHECK_BUDGET", Budget(burst=2, per_hour=1))
+    def test_apply_url_shares_the_verify_budget_and_an_unknown_sender_spends_none_of_it(self) -> None:
+        TEST_clear_clients()
+        sender = self.create_sender(f"hello@{DOMAIN}")
+
+        assert self.apply_url(999_999_999).status_code == status.HTTP_404_NOT_FOUND
+        assert self.apply_url(sender).status_code == status.HTTP_200_OK
+        self.verify_from_browser(sender)
+        writes_before = list(self.world.ses.writes)
+        refused = self.apply_url(sender)
+
+        assert refused.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert refused.headers["Retry-After"]
+        assert self.world.ses.writes == writes_before
 
     @parameterized.expand(
         [

@@ -178,7 +178,7 @@ from posthog.permissions import (
 )
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
-from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
+from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume, refund
 from posthog.utils import absolute_uri, is_relative_url
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
@@ -3210,7 +3210,10 @@ class IntegrationViewSet(
 
     @extend_schema(
         request=None,
-        responses={200: EmailDomainVerificationSerializer},
+        responses={
+            200: EmailDomainVerificationSerializer,
+            429: OpenApiResponse(description="The project checked its sending domains too many times."),
+        },
         summary="Verify an email sending domain",
         description="Ask SES to check the domain's DNS records again. When SES has verified the domain, mark "
         "the domain's senders as verified so they can send. Call it once email/status reports status verified.",
@@ -3218,11 +3221,7 @@ class IntegrationViewSet(
     @action(methods=["POST"], detail=True, url_path="email/verify")
     def email_verify(self, request: Request, **kwargs: Any) -> Response:
         email = self._get_email_integration()
-        match consume(f"email_domain_verify_rate:{self.team_id}", EMAIL_DOMAIN_CHECK_BUDGET):
-            case BucketDecision(allowed=False, retry_after=retry_after):
-                raise EmailDomainCheckThrottled(retry_after)
-            case BucketUnavailable(error=error):
-                logger.warning("email_domain_verify_budget_unavailable", team_id=self.team_id, error=error)
+        self._consume_email_verify_budget()
         verification_result = email.verify(
             on_domain_verified=lambda: self._report_email_domain_verified(request, email.integration)
         )
@@ -3255,6 +3254,16 @@ class IntegrationViewSet(
         except EmailProviderUnavailableError as error:
             raise EmailProviderUnavailable() from error
         return Response(EmailDomainStatusSerializer(report).data)
+
+    def _consume_email_verify_budget(self) -> None:
+        match consume(self._email_verify_budget_key(), EMAIL_DOMAIN_CHECK_BUDGET):
+            case BucketDecision(allowed=False, retry_after=retry_after):
+                raise EmailDomainCheckThrottled(retry_after)
+            case BucketUnavailable(error=error):
+                logger.warning("email_domain_verify_budget_unavailable", team_id=self.team_id, error=error)
+
+    def _email_verify_budget_key(self) -> str:
+        return f"email_domain_verify_rate:{self.team_id}"
 
     def _within_status_refresh_budget(self) -> bool:
         match consume(f"email_domain_status_refresh_rate:{self.team_id}", EMAIL_DOMAIN_CHECK_BUDGET):
@@ -3340,7 +3349,10 @@ class IntegrationViewSet(
 
     @validated_request(
         DomainConnectApplyUrlRequestSerializer,
-        responses={200: DomainConnectApplyUrlResponseSerializer},
+        responses={
+            200: DomainConnectApplyUrlResponseSerializer,
+            429: OpenApiResponse(description="The project checked its sending domains too many times."),
+        },
         summary="Generate a Domain Connect apply URL",
         description=(
             "Build the signed URL that sends a person to their DNS host to approve the records for an email "
@@ -3359,6 +3371,8 @@ class IntegrationViewSet(
 
         if context == "email":
             integration_id = data["integration_id"]
+            # Resolving the context runs the same SES verify as email/verify, so it spends the same budget.
+            self._consume_email_verify_budget()
             try:
                 resolved = resolve_email_context(
                     integration_id,
@@ -3366,6 +3380,8 @@ class IntegrationViewSet(
                     on_domain_verified=lambda instance: self._report_email_domain_verified(request, instance),
                 )
             except IntegrationNotFound:
+                # Raised before any SES call, so the check gives its token back.
+                refund(self._email_verify_budget_key(), EMAIL_DOMAIN_CHECK_BUDGET)
                 raise NotFound("Email integration not found.")
             except ValueError as e:
                 capture_exception(e, {"integration_id": integration_id, "team_id": self.team_id, "context": context})
