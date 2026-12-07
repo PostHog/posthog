@@ -111,6 +111,7 @@ Notices never name a cohort the user can't read or give its ID.
 The creator of a cohort keeps access to it, and org admins may query every cohort.
 Unlike system tables, cohort membership fails open: a query with no user (cohort calculation, or a caller that forgets to pass the user), a shared link (`SharedLinkUser`), or a project secret API key (`SyntheticUser`) reads every cohort.
 A static cohort filled from a query runs that query as the cohort's creator.
+Another member may save that query only when no access rule drops rows from it for them, so the fill reads nothing that member can't read.
 
 **Edge case:** object-level access does not override a resource-level deny in HogQL.
 In the app UI you can open a specific dashboard you were granted access to even if the dashboard resource is denied for you; in HogQL the resource-level deny removes `system.dashboards` entirely, so the object grant doesn't help.

@@ -40,7 +40,7 @@ from posthog.api.cohort import (
 )
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.constants import AvailableFeature
-from posthog.models import User
+from posthog.models import OrganizationMembership, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.async_deletion.async_deletion import AsyncDeletion, DeletionType
 from posthog.models.event.new_events_schema import use_new_events_schema
@@ -70,7 +70,13 @@ from products.cohorts.backend.models.team_access import (
     RealtimeCohortLevel,
     RealtimeCohortTeamAccess,
 )
-from products.cohorts.backend.models.util import CohortErrorCode, count_cohort_members, list_cohort_member_ids
+from products.cohorts.backend.models.util import (
+    CohortErrorCode,
+    count_cohort_members,
+    insert_static_cohort,
+    list_cohort_member_ids,
+)
+from products.dashboards.backend.facade.testing import create_dashboard
 from products.experiments.backend.facade.testing import create_experiment, create_saved_metric, link_saved_metric
 from products.exports.backend.api.test.test_exports import TestExportMixin
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
@@ -10352,3 +10358,94 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             {"access": "serving", "cohorts_used": 1, "max_cohorts": 3},
             {"access": "off", "cohorts_used": None, "max_cohorts": None},
         )
+
+
+class TestCohortMembershipAccessControl(ClickhouseTestMixin, APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        self.owner = self._create_user("cohort-owner@example.com")
+
+        tag = str(uuid4())
+        hidden_person = create_person(team=self.team, uuid=uuid4(), distinct_ids=[f"hidden-{tag}"])
+        visible_person = create_person(team=self.team, uuid=uuid4(), distinct_ids=[f"visible-{tag}"])
+        flush_persons_and_events()
+
+        self.hidden = Cohort.objects.create(team=self.team, name="Hidden", is_static=True, created_by=self.owner)
+        self.visible = Cohort.objects.create(team=self.team, name="Visible", is_static=True, created_by=self.owner)
+        insert_static_cohort([hidden_person.uuid], self.hidden.pk, team_id=self.team.pk)
+        insert_static_cohort([hidden_person.uuid, visible_person.uuid], self.visible.pk, team_id=self.team.pk)
+        self._restrict("cohort", self.hidden.pk, "none")
+
+    def _restrict(self, resource: str, resource_id: int | None, access_level: str, *, member: bool = True) -> None:
+        AccessControl.objects.create(
+            team=self.team,
+            resource=resource,
+            resource_id=None if resource_id is None else str(resource_id),
+            access_level=access_level,
+            organization_member=self.organization_membership if member else None,
+        )
+
+    def _persons(self, cohort: Cohort, properties: list[dict[str, Any]] | None = None) -> list[str]:
+        params = {"properties": json.dumps(properties)} if properties else {}
+        response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.pk}/persons", params)
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        return sorted(did for person in response.json()["results"] for did in person["distinct_ids"])
+
+    @parameterized.expand(
+        [
+            ("cohort_filter", lambda hidden_id: {"type": "cohort", "key": "id", "value": hidden_id}),
+            ("hogql_filter", lambda hidden_id: {"type": "hogql", "key": f"id IN COHORT {hidden_id}"}),
+        ]
+    )
+    def test_persons_filter_on_hidden_cohort_finds_nobody(
+        self, _name: str, hidden_filter: Callable[[int], dict[str, Any]]
+    ) -> None:
+        self.assertEqual(self._persons(self.visible, [hidden_filter(self.hidden.pk)]), [])
+
+    def test_persons_of_cohort_granted_by_object_rule(self) -> None:
+        AccessControl.objects.filter(team=self.team, resource="cohort").delete()
+        self._restrict("cohort", None, "none", member=False)
+        self._restrict("cohort", self.visible.pk, "viewer")
+
+        persons = self._persons(self.visible)
+        filtered = self._persons(self.visible, [{"type": "person", "key": "nonexistent", "operator": "is_not_set"}])
+
+        self.assertEqual(len(persons), 2)
+        self.assertEqual(filtered, persons)
+
+    @parameterized.expand(
+        [
+            ("hidden_cohort_by_editor", "SELECT id FROM persons WHERE id IN COHORT {hidden}", False, 400),
+            ("hidden_cohort_by_creator", "SELECT id FROM persons WHERE id IN COHORT {hidden}", True, 200),
+            (
+                "hidden_dashboard_by_editor",
+                "SELECT id FROM persons WHERE toString(id) IN (SELECT name FROM system.dashboards)",
+                False,
+                400,
+            ),
+            ("unrestricted_by_editor", "SELECT id FROM persons", False, 200),
+        ]
+    )
+    @patch("posthog.tasks.calculate_cohort.insert_cohort_from_query.delay")
+    def test_query_save_needs_access_to_everything_it_reads(
+        self, _name: str, sql: str, saver_is_creator: bool, expected_status: int, _mock_delay: MagicMock
+    ) -> None:
+        dashboard_id = create_dashboard(team_id=self.team.pk, name="Hidden dashboard", created_by_id=self.owner.pk)
+        self._restrict("dashboard", dashboard_id, "none")
+        target = Cohort.objects.create(
+            team=self.team, name="Target", is_static=True, created_by=self.user if saver_is_creator else self.owner
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{target.pk}",
+            data={"query": {"kind": "HogQLQuery", "query": sql.format(hidden=self.hidden.pk)}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)

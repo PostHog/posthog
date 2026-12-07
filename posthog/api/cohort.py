@@ -115,7 +115,7 @@ from posthog.storage.team_metadata_cache import load_cached_flag_settings
 from posthog.taxonomy.hidden_events import EVENTS_HIDDEN_IN_QUERY_BUILDERS, HIDDEN_EVENT_REASON
 from posthog.utils import format_query_params_absolute_url, safe_int, str_to_bool
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
@@ -153,6 +153,7 @@ from products.cohorts.backend.models.util import (
     get_all_cohort_dependencies,
     get_friendly_error_message,
     legacy_groups_to_filters,
+    print_cohort_hogql_query,
     validate_actors_query_for_cohort,
 )
 from products.cohorts.backend.models.validation import CohortTypeValidationSerializer
@@ -2196,6 +2197,37 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             # Only access denials gate saving; other compile problems surface elsewhere.
             return
 
+    def _validate_query_access(self, attrs: dict) -> None:
+        """A query fills a static cohort as the cohort's creator. A member who is not the creator may save a query only
+        when they can read everything it reads. Access rules usually drop rows rather than fail, so the check prints
+        the query as that member and refuses when any rule would drop rows."""
+        instance = cast(Optional[Cohort], self.instance)
+        query = attrs.get("query")
+        user = getattr(self.context.get("request"), "user", None)
+        if not query or instance is None or not isinstance(user, User) or instance.created_by_id == user.pk:
+            return
+        team = instance.team
+        context = HogQLContext(team_id=team.pk, team=team, user=user)
+        try:
+            print_cohort_hogql_query(Cohort(team=team, query=query), context, team=team)
+        except TableAccessDeniedError as e:
+            restricted: set[str] = {e.table_name}
+        except UserAccessControlError as e:
+            restricted = {e.resource}
+        except Exception:
+            # Only access rules gate saving. The fill reports other problems with the query.
+            return
+        else:
+            restricted = set(context.access_control_restricted_resources)
+        if restricted:
+            names = ", ".join(f"`{name}`" for name in sorted(restricted))
+            raise ValidationError(
+                {
+                    "query": f"Can't save this query: some of what it reads from {names} is hidden from you. "
+                    "Only this cohort's creator can save it."
+                }
+            )
+
     def _validate_cohort_references(self, attrs: dict) -> None:
         """Reject criteria that include a cohort that is deleted or does not exist.
 
@@ -2273,6 +2305,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             attrs["_parsed_csv"] = parsed_csv
         self._validate_cohort_references(attrs)
         self._validate_warehouse_access(attrs)
+        self._validate_query_access(attrs)
         self._validate_no_new_hidden_event_criteria(attrs)
 
         if self.context["request"].method not in ("PATCH", "PUT") or self.instance is None:
@@ -3290,7 +3323,9 @@ class CohortViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewsets.ModelVi
             limit=limit,
             offset=offset,
         )
-        actors_response = ActorsQueryRunner(team=team, query=actors_query).run(ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+        actors_response = ActorsQueryRunner(team=team, query=actors_query).run(
+            ExecutionMode.CALCULATE_BLOCKING_ALWAYS, user=cast(User, request.user)
+        )
         actor_ids = [row[0] for row in actors_response.results]
         with personhog_caller_tag("cohorts/persons"):
             serialized_actors = get_serialized_people(team, actor_ids, distinct_id_limit=10)
