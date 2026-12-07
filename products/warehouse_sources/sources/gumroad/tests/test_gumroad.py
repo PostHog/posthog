@@ -50,10 +50,13 @@ class TestGumroadTransport:
             ("payouts", JSONResponseCursorPaginator),
             ("subscribers", JSONResponseCursorPaginator),
             ("product_reviews", JSONResponseCursorPaginator),
+            ("store_offer_codes", JSONResponseCursorPaginator),
             # These return the whole collection in one response and never emit `next_page_key`.
             ("offer_codes", SinglePagePaginator),
             ("variant_categories", SinglePagePaginator),
             ("custom_fields", SinglePagePaginator),
+            ("categories", SinglePagePaginator),
+            ("tax_forms", SinglePagePaginator),
         ]
     )
     def test_paginator_matches_endpoint_pagination(self, endpoint, expected_type) -> None:
@@ -83,6 +86,10 @@ class TestGumroadTransport:
             ("sales", ["id"], "created_at"),
             ("products", ["id"], None),
             ("payouts", ["id"], "created_at"),
+            ("store_offer_codes", ["id"], None),
+            ("categories", ["id"], None),
+            # Tax forms have no id; Gumroad makes at most one form of each type per year.
+            ("tax_forms", ["tax_year", "tax_form_type"], None),
         ]
     )
     @patch("products.warehouse_sources.sources.gumroad.gumroad.rest_api_resource")
@@ -176,6 +183,82 @@ class TestGumroadTransport:
             assert result.raised is None
         else:
             assert expected_error in str(result.raised)
+
+    @parameterized.expand(
+        [
+            (
+                "store_offer_codes_walks_every_page",
+                "store_offer_codes",
+                [
+                    ScriptedResponse(
+                        json={"success": True, "offer_codes": [{"id": "oc-2"}, {"id": "oc-1"}], "next_page_key": "k-1"}
+                    ),
+                    ScriptedResponse(json={"success": True, "offer_codes": [{"id": "oc-0", "auto_apply": True}]}),
+                ],
+                ["/v2/offer_codes", "/v2/offer_codes"],
+                [None, "k-1"],
+                [{"id": "oc-2"}, {"id": "oc-1"}, {"id": "oc-0", "auto_apply": True}],
+            ),
+            (
+                "categories_single_read",
+                "categories",
+                [
+                    ScriptedResponse(
+                        json={
+                            "success": True,
+                            "categories": [{"id": 123, "name": "figma", "path": "design/figma", "parent_id": 122}],
+                        }
+                    )
+                ],
+                ["/v2/categories"],
+                [None],
+                [{"id": 123, "name": "figma", "path": "design/figma", "parent_id": 122}],
+            ),
+            (
+                "tax_forms_single_read",
+                "tax_forms",
+                [
+                    ScriptedResponse(
+                        json={
+                            "success": True,
+                            "tax_forms": [
+                                {"tax_year": 2025, "tax_form_type": "us_1099_k", "filed_at": "2026-01-31T00:00:00Z"},
+                                {"tax_year": 2025, "tax_form_type": "us_1099_misc", "filed_at": None},
+                            ],
+                        }
+                    )
+                ],
+                ["/v2/tax_forms"],
+                [None],
+                [
+                    {"tax_year": 2025, "tax_form_type": "us_1099_k", "filed_at": "2026-01-31T00:00:00Z"},
+                    {"tax_year": 2025, "tax_form_type": "us_1099_misc", "filed_at": None},
+                ],
+            ),
+        ]
+    )
+    def test_top_level_reads_rows_from_their_wrapper(
+        self, _name, endpoint, script, expected_paths, expected_page_keys, expected_rows
+    ) -> None:
+        result = self._driver().run(endpoint, script)
+
+        assert result.raised is None
+        assert result.paths == expected_paths
+        assert result.params("page_key") == expected_page_keys
+        assert result.rows == expected_rows
+
+    def test_tax_forms_tax_center_disabled_raises_forbidden(self) -> None:
+        result = self._driver().run(
+            "tax_forms",
+            [
+                ScriptedResponse(
+                    status=403, json={"success": False, "message": "Tax center is not enabled for this account."}
+                )
+            ],
+        )
+
+        assert "403 Client Error: Forbidden for url" in str(result.raised)
+        assert result.rows == []
 
     def test_workflow_emails_fan_out_reads_steps_from_each_workflow(self) -> None:
         result = self._driver().run(
