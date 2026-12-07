@@ -27,7 +27,7 @@ rules:
           - metavariable-regex:
                 metavariable: $TEXT
                 regex: >-
-                    (?is).*://(api\.notion\.com|slack\.com\.?(?::\d+)?/api|api\.firecrawl\.dev|api\.typesafe\.ai|api\.harmonic\.ai|api\.logo\.dev|img\.logo\.dev|api\.vercel\.com|api\.workos\.com\.?(?::\d+)?/radar|api\.pwnedpasswords\.com|auth\.openai\.com\.?(?::\d+)?/oauth|gmail\.googleapis\.com\.?(?::\d+)?/gmail|www\.googleapis\.com\.?(?::\d+)?/calendar)\.?(?=[/:?#"'{\s]|$)
+                    (?is).*://(api\.github\.com|uploads\.github\.com|api\.notion\.com|slack\.com\.?(?::\d+)?/api|api\.firecrawl\.dev|api\.typesafe\.ai|api\.harmonic\.ai|api\.logo\.dev|img\.logo\.dev|api\.vercel\.com|api\.workos\.com\.?(?::\d+)?/radar|api\.pwnedpasswords\.com|auth\.openai\.com\.?(?::\d+)?/oauth|gmail\.googleapis\.com\.?(?::\d+)?/gmail|www\.googleapis\.com\.?(?::\d+)?/calendar)\.?(?=[/:?#"'{\s]|$)
       paths:
           exclude:
               - posthog/egress/**
