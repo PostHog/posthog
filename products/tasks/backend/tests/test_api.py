@@ -17949,15 +17949,6 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
                 "side_question_oversized_question",
                 {"jsonrpc": "2.0", "method": "side_question", "params": {"question": "x" * 10_001}},
             ),
-            (
-                "id_in_the_thread_forward_namespace",
-                {
-                    "jsonrpc": "2.0",
-                    "method": "user_message",
-                    "params": {"content": "hello"},
-                    "id": "thread-forward:3f1c2a64-1a5e-4f7e-9d43-2b8f6c0e7a11",
-                },
-            ),
         ]
     )
     def test_command_rejects_invalid_payloads(self, _name, payload):

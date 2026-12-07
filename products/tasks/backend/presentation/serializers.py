@@ -4991,8 +4991,6 @@ class TaskRunCommandRequestSerializer(serializers.Serializer):
     def validate_id(self, value):
         if value is not None and not isinstance(value, str | int | float):
             raise serializers.ValidationError("id must be a string or number")
-        if isinstance(value, str) and value.startswith(tasks_facade.THREAD_FORWARD_ID_PREFIX):
-            raise serializers.ValidationError(f"id must not start with {tasks_facade.THREAD_FORWARD_ID_PREFIX}")
         return value
 
     @staticmethod

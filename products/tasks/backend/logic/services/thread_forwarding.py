@@ -1,6 +1,6 @@
 from datetime import timedelta
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.db import transaction
 from django.utils import timezone
@@ -17,6 +17,7 @@ ClaimOutcome = Literal["claimed", "not_found", "already_forwarded", "no_run"]
 
 UNCONFIRMED_CLAIM_TIMEOUT = timedelta(minutes=5)
 THREAD_FORWARD_ID_PREFIX = "thread-forward:"
+FORWARD_SIGNAL_ID_KEY = "forward_signal_id"
 
 
 @frozen
@@ -24,6 +25,7 @@ class ForwardClaim:
     outcome: ClaimOutcome
     message: TaskThreadMessage | None = None
     run: TaskRun | None = None
+    signal_id: str | None = None
 
 
 def claim_thread_message_forward(message_id: str | UUID, task: Task, team_id: int, user_id: int | None) -> ForwardClaim:
@@ -53,8 +55,15 @@ def claim_thread_message_forward(message_id: str | UUID, task: Task, team_id: in
         message.forwarded_to_agent_at = now
         message.forwarded_by_id = user_id
         message.forwarded_run = None
-        message.save(update_fields=["forwarded_to_agent_at", "forwarded_by", "forwarded_run"])
-    return ForwardClaim(outcome="claimed", message=message, run=run)
+        update_fields = ["forwarded_to_agent_at", "forwarded_by", "forwarded_run"]
+        signal_id = (message.payload or {}).get(FORWARD_SIGNAL_ID_KEY)
+        if not isinstance(signal_id, str) or not signal_id:
+            # Random and never serialized, so a caller can't pre-deliver the id and have the agent drop this forward.
+            signal_id = f"{THREAD_FORWARD_ID_PREFIX}{uuid4()}"
+            message.payload = {**(message.payload or {}), FORWARD_SIGNAL_ID_KEY: signal_id}
+            update_fields.append("payload")
+        message.save(update_fields=update_fields)
+    return ForwardClaim(outcome="claimed", message=message, run=run, signal_id=signal_id)
 
 
 def confirm_thread_message_forward(message: TaskThreadMessage, run: TaskRun) -> None:
@@ -84,5 +93,5 @@ def release_warm_activation_claim(run_id: UUID, team_id: int, message_id: str) -
         run.save(update_fields=["state", "updated_at"])
 
 
-def thread_forward_signal_id(message_id: UUID) -> str:
-    return f"{THREAD_FORWARD_ID_PREFIX}{message_id}"
+def visible_thread_message_payload(message: TaskThreadMessage) -> dict:
+    return {key: value for key, value in (message.payload or {}).items() if key != FORWARD_SIGNAL_ID_KEY}

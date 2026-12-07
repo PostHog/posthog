@@ -194,12 +194,11 @@ from products.tasks.backend.logic.services.space_setup import (
     space_setup_task_title,
 )
 from products.tasks.backend.logic.services.thread_forwarding import (
-    THREAD_FORWARD_ID_PREFIX as THREAD_FORWARD_ID_PREFIX,
     claim_thread_message_forward,
     confirm_thread_message_forward,
     release_thread_message_forward,
     release_warm_activation_claim,
-    thread_forward_signal_id,
+    visible_thread_message_payload,
 )
 from products.tasks.backend.logic.services.unattended_plan import (
     can_bill_plan_unattended as can_bill_plan_unattended,
@@ -12740,7 +12739,7 @@ def _thread_message_to_dto(message: TaskThreadMessage) -> contracts.TaskThreadMe
         task=message.task_id,
         author_kind=message.author_kind,
         event=message.event,
-        payload=message.payload or {},
+        payload=visible_thread_message_payload(message),
         content=message.content,
         created_at=message.created_at,
         author=_user_basic_info(message.author if message.author_id else None),
@@ -13357,8 +13356,8 @@ def forward_thread_message(
     claim = claim_thread_message_forward(message_id, task, team_id, user_id)
     if claim.outcome == "already_forwarded" and claim.message is not None:
         return claim.outcome, _thread_message_to_dto(claim.message)
-    message, run = claim.message, claim.run
-    if message is None or run is None:
+    message, run, forward_id = claim.message, claim.run, claim.signal_id
+    if message is None or run is None or forward_id is None:
         return claim.outcome, None
 
     author = message.author
@@ -13366,7 +13365,6 @@ def forward_thread_message(
     content = f"[Thread comment from {author_name}] {message.content}"
     # Signal outside the claim's transaction: a warm run's claim locks the task and run rows until commit.
     outcome = "signal_failed"
-    forward_id = thread_forward_signal_id(message.id)
     try:
         if signal_task_run_user_message(
             run.id,
