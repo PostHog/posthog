@@ -2343,7 +2343,7 @@ class TestExternalDataSource(APIBaseTest):
         baseline_savepoint_depth = len(connection.savepoint_ids)
         discovery_calls: list[tuple[list[str], int]] = []
 
-        def discover(_config, _team_id, names=None, api_version=None):
+        def discover(_config, _team_id, names=None, force_refresh=False, api_version=None):
             discovery_calls.append((sorted(names or []), len(connection.savepoint_ids)))
             return [
                 _SourceSchema(
