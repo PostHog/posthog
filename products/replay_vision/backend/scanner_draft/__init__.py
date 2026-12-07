@@ -1,1 +1,1 @@
-"""scanner_draft for backend. One module per concern."""
+"""Drafting a scanner from a person's goal."""

@@ -14,10 +14,10 @@ from products.replay_vision.backend.core.scanners.classifier import ClassifierOu
 from products.replay_vision.backend.core.scanners.monitor import MonitorScanner
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
-from products.replay_vision.backend.temporal.activities.call_scanner_provider.activity import (
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.mission import _MissionOutcome
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
     call_scanner_provider_activity,
 )
-from products.replay_vision.backend.temporal.activities.call_scanner_provider.mission import _MissionOutcome
 from products.replay_vision.backend.temporal.activities.call_scanner_provider.scan_context import (
     _inject_known_freeform_tags,
     _load_known_freeform_tags,
@@ -158,7 +158,7 @@ class TestKnownFreeformTags:
                 return_value=_MissionOutcome(finalized=model_output, signals=[]),
             ) as mock_run_mission,
             patch(
-                "products.replay_vision.backend.temporal.activities.call_scanner_provider.activity._load_llm_inputs",
+                "products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity._load_llm_inputs",
                 new_callable=AsyncMock,
                 return_value=llm_inputs,
             ),

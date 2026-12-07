@@ -15,7 +15,7 @@ from products.replay_vision.backend.core.scanners.summarizer import (
     SummaryChapterResponse,
     resolve_chapters,
 )
-from products.replay_vision.backend.temporal.activities.call_scanner_provider.activity import _load_render
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import _load_render
 from products.replay_vision.backend.temporal.activities.call_scanner_provider.scan_result import _extract_segments
 from products.replay_vision.backend.temporal.errors import ScannerFailureError
 from products.replay_vision.backend.temporal.video_clock import (

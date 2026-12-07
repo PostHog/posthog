@@ -38,7 +38,7 @@ from products.replay_vision.backend.models.replay_observation import (
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.models.replay_vision_admission_budget import ReplayVisionAdmissionBudget
 from products.replay_vision.backend.quota import QuotaSnapshot, compute_scanner_budget
-from products.replay_vision.backend.temporal.activities.call_scanner_provider.activity import (
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.provider_activity import (
     call_scanner_provider_activity,
 )
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies

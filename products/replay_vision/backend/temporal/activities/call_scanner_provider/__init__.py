@@ -1,1 +1,1 @@
-"""call_scanner_provider for activities. One module per concern."""
+"""The call_scanner_provider activity: running one scanner over a session's video."""

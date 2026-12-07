@@ -373,7 +373,6 @@ def readable_entity_kinds(user_access_control: UserAccessControl, allowed_scopes
     """
 
     def _readable(resource: APIScopeObject) -> bool:
-        # Moved unchanged from scanner_draft.py, so the grandfathered v1 calls look new to the baseline diff.
         return user_access_control.check_access_level_for_resource(  # nosemgrep: authorization-through-sdk
             resource, required_level="viewer"
         ) or user_access_control.has_any_specific_access_for_resource(  # nosemgrep: authorization-through-sdk

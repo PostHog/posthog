@@ -1,1 +1,1 @@
-"""highlight_rank for backend. One module per concern."""
+"""Ranking observations into highlight categories and choosing the highlight feed."""

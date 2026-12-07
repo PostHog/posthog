@@ -71,6 +71,25 @@ _T = TypeVar("_T")
 # a slow one, so raise the timeout with it if drafts start timing out instead.
 _MAX_OUTPUT_TOKENS = 16_384
 
+# Filters combine with AND on the recordings query, so a couple of well-chosen ones is the ceiling;
+# more just zeroes out the match set.
+_MAX_FILTER_EVENTS = 2
+
+# A draft can also OR its events (see `filter_events_match`), and a goal about "created or
+# edited" names the several events that each mean the same thing, which two of them cannot cover.
+# An AND filter still rarely wants more than one, so the extra room is for the OR case only.
+_MAX_ANY_FILTER_EVENTS = 3
+
+# Filter pages become ONE multi-value visited_page property, which ORs its values, so several are
+# safe. More than this and the filter stops describing one flow.
+_MAX_FILTER_PAGES = 5
+
+# Actions AND with the other filters like events do, so the same small ceiling applies.
+_MAX_FILTER_ACTIONS = 2
+
+# A cohort filter is a person-level property, and separate properties AND, so one is usually the point.
+_MAX_FILTER_COHORTS = 1
+
 
 def _finalize(
     parsed: llm_prompt._LlmDraft,
@@ -110,14 +129,10 @@ def _finalize(
     # would silently match zero sessions, so a hallucinated one must not survive. Events also accept
     # a definition-lookup match, because the briefing's events list is a sample and the goal can
     # name a real event the sample missed.
-    pages = goal_matching._grounded(proposed_pages, allowed_pages, recording_filters._MAX_FILTER_PAGES)
+    pages = goal_matching._grounded(proposed_pages, allowed_pages, _MAX_FILTER_PAGES)
     # The model's own operand, not the possibly-downgraded one below: the wider cap is what an
     # "any" draft asked for, while three ANDed events describe a flow almost no session has.
-    event_cap = (
-        recording_filters._MAX_ANY_FILTER_EVENTS
-        if parsed.filter_events_match == "any"
-        else recording_filters._MAX_FILTER_EVENTS
-    )
+    event_cap = _MAX_ANY_FILTER_EVENTS if parsed.filter_events_match == "any" else _MAX_FILTER_EVENTS
     events = goal_matching._grounded_events(
         proposed_events, allowed_events, event_cap, team_id, excluded=excluded_events
     )
@@ -129,13 +144,13 @@ def _finalize(
         actions_by_name[name]
         for name in dict.fromkeys(n.strip() for n in parsed.filter_actions)
         if name in actions_by_name
-    ][: recording_filters._MAX_FILTER_ACTIONS]
+    ][:_MAX_FILTER_ACTIONS]
     cohorts_by_name = {c.name: c for c in allowed_cohorts}
     kept_cohorts = [
         cohorts_by_name[name]
         for name in dict.fromkeys(n.strip() for n in parsed.filter_cohorts)
         if name in cohorts_by_name
-    ][: recording_filters._MAX_FILTER_COHORTS]
+    ][:_MAX_FILTER_COHORTS]
     # The user picked this experiment, so a draft that named another one, or none, still watches it.
     experiment_name, experiments = (
         (pinned_experiment.name, [pinned_experiment])

@@ -45,7 +45,6 @@ def _existing_scanners(team: Team, user_access_control: UserAccessControl) -> li
     out: list[_ExistingScanner] = []
     try:
         qs = ReplayScanner.objects.filter(team_id=team.id)
-        # Moved unchanged from scanner_draft.py, so the grandfathered v1 call looks new to the baseline diff.
         qs = user_access_control.filter_queryset_by_access_level(qs)  # nosemgrep: authorization-through-sdk
         rows = qs.order_by("-created_at").values_list("name", "scanner_type", "description", "scanner_config")
         for name, scanner_type, description, config in rows[:_MAX_EXISTING_SCANNERS]:
@@ -107,12 +106,3 @@ def _business_context(team: Team, user: User) -> str:
     except Exception:
         logger.warning("replay_vision.scanner_draft.business_context_failed", team_id=team.id, exc_info=True)
     return "\n\n".join(parts)
-
-
-def _scanner_context_line(s: _ExistingScanner) -> str:
-    line = f"- {s.name} ({s.scanner_type})"
-    if s.gist:
-        line += f": {s.gist}"
-    if s.tags:
-        line += f" [tags: {', '.join(s.tags)}]"
-    return line

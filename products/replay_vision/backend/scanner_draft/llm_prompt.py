@@ -14,6 +14,15 @@ from ee.hogai.utils.untrusted import as_untrusted_data
 from . import goal_matching, team_context
 
 
+def _scanner_context_line(s: team_context._ExistingScanner) -> str:
+    line = f"- {s.name} ({s.scanner_type})"
+    if s.gist:
+        line += f": {s.gist}"
+    if s.tags:
+        line += f" [tags: {', '.join(s.tags)}]"
+    return line
+
+
 class _LlmEventPropertyFilter(BaseModel):
     """One property condition narrowing an event the draft already filters on."""
 
@@ -353,7 +362,7 @@ def _build_user_content(
             "\n"
             + as_untrusted_data(
                 "existing-scanners",
-                [team_context._scanner_context_line(s) for s in scanners],
+                [_scanner_context_line(s) for s in scanners],
                 source="the scanners the team already has (the goal may reference these by name)",
             )
         )

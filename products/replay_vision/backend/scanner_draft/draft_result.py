@@ -79,8 +79,3 @@ class ScannerDraft:
     # The experiment the draft watches, as a `scope`. Only set with `vision-scanner-scope` on; a
     # draft for an unflagged team still carries its experiment in the experiment type's config.
     scope: dict[str, Any] | None = None
-
-
-def _rationale_with_note(rationale: str, note: str) -> str:
-    """Trims the model's own text rather than the note, so the note cannot be cut in half by the cap."""
-    return f"{rationale[: _MAX_RATIONALE_LENGTH - len(note) - 1].strip()} {note}".strip()

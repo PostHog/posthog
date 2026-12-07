@@ -6,33 +6,14 @@ from typing import Any, Literal
 
 from . import goal_matching, llm_prompt
 
-# Filters combine with AND on the recordings query, so a couple of well-chosen ones is the ceiling;
-# more just zeroes out the match set.
-_MAX_FILTER_EVENTS = 2
-
-# A draft can also OR its events (see `filter_events_match`), and a goal about "created or
-# edited" names the several events that each mean the same thing, which two of them cannot cover.
-# An AND filter still rarely wants more than one, so the extra room is for the OR case only.
-_MAX_ANY_FILTER_EVENTS = 3
-
 # Screens match via icontains, so a short pathname like "/" or "/en" matches nearly every URL:
 # it renders as a narrowing filter while narrowing nothing. Require this many non-slash
 # characters before a screen can ground a filter.
 _MIN_SCREEN_FILTER_CHARS = 3
 
-# Filter pages become ONE multi-value visited_page property, which ORs its values, so several are
-# safe. More than this and the filter stops describing one flow.
-_MAX_FILTER_PAGES = 5
-
 # Replaces a collapsed ":id" run when building the page regex. Matches one path segment, so the
 # literal segments on both sides of the id stay anchored to the real URL structure.
 _ID_WILDCARD = "[^/]+"
-
-# Actions AND with the other filters like events do, so the same small ceiling applies.
-_MAX_FILTER_ACTIONS = 2
-
-# A cohort filter is a person-level property, and separate properties AND, so one is usually the point.
-_MAX_FILTER_COHORTS = 1
 
 # Property filters the model may attach to its chosen events. Two is enough to name a thing and
 # qualify it; more usually means the filter is describing several flows at once.

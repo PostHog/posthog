@@ -126,9 +126,7 @@ def _settle_chosen_scope(
             refusal = NarrowingRefusal.MATCHED_NOTHING if matched is False else NarrowingRefusal.UNVERIFIED
     draft = replace(draft, query=query, query_additions=additions, narrowing_refusal=refusal.value if refusal else None)
     if refusal is not None:
-        draft = replace(
-            draft, rationale=draft_result._rationale_with_note(draft.rationale, _NARROWING_REFUSAL_NOTES[refusal])
-        )
+        draft = replace(draft, rationale=_rationale_with_note(draft.rationale, _NARROWING_REFUSAL_NOTES[refusal]))
     return _costed(draft, _solve_or_none(solve, query, team_id=team_id))
 
 
@@ -197,6 +195,11 @@ def _fallback_rationale(rationale: str, *, dropped_events: int, dropped_actions:
         filters = "event and action filters"
     else:
         filters = "event filter" if dropped_events else "action filter"
-    return draft_result._rationale_with_note(
+    return _rationale_with_note(
         rationale, f"The {filters} matched no recent recordings, so this scans the pages instead."
     )
+
+
+def _rationale_with_note(rationale: str, note: str) -> str:
+    """Trims the model's own text rather than the note, so the note cannot be cut in half by the cap."""
+    return f"{rationale[: draft_result._MAX_RATIONALE_LENGTH - len(note) - 1].strip()} {note}".strip()
