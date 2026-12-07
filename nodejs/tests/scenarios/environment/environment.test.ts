@@ -706,7 +706,6 @@ describe('scenario environment', () => {
 
         it.each([
             ['KAFKA_CONSUMER_GROUP_ID', 'so the events role joins the group a reset moves', 'dev-group'],
-            ['CDP_LINK_SIGNING_KEYS', 'so links sign with the salt keys the SES edge verifies with', 'link-key'],
             [
                 'CDP_RATE_LIMITER_REFILL_RATE',
                 "since a setting the loader's rate check reads comes from the profile or the server default only",
@@ -740,6 +739,20 @@ describe('scenario environment', () => {
             const specs = roleSpecs({ [name]: value }, { url: 'http://edge' }, secretsOf({}), STATE_DIR)
 
             expect(specs.filter(({ env }) => name in env)).toEqual([])
+        })
+
+        it('drops CDP_LINK_SIGNING_KEYS from the shell and the profile, so links sign with the salt keys the SES edge verifies with', () => {
+            const specs = roleSpecs(
+                { CDP_LINK_SIGNING_KEYS: 'shell-key' },
+                { url: 'http://edge' },
+                secretsOf({}),
+                STATE_DIR,
+                {
+                    CDP_LINK_SIGNING_KEYS: 'profile-key',
+                }
+            )
+
+            expect(specs.filter(({ env }) => 'CDP_LINK_SIGNING_KEYS' in env)).toEqual([])
         })
 
         it("shares the runner's secrets with the roles", () => {

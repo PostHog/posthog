@@ -142,13 +142,13 @@ export function roleSpecs(
         CDP_INTAKE_DLQ_DRAIN: _drain,
         CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC: _emailTopic,
         CDP_INTAKE_WORKFLOW_WEBHOOK_TOPIC: _webhookTopic,
-        CDP_LINK_SIGNING_KEYS: _linkKeys,
         ...inherited
     } = base
     const poolers = poolerUrls ? poolerUrls.split(',') : []
     const {
         KAFKA_CONSUMER_GROUP_ID: _group,
         EXTERNAL_REQUEST_PROXY_TEAMS: _proxyTeams,
+        CDP_LINK_SIGNING_KEYS: _linkKeys,
         ...configured
     }: NodeJS.ProcessEnv = {
         ...inherited,
