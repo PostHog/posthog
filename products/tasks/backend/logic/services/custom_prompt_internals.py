@@ -944,12 +944,6 @@ async def _drain_final_log(
             total_lines=final_state.total_lines,
             printed_lines=printed_lines,
         )
-    if final_state.refusal_category == "upstream_request_rejected":
-        raise AgentTurnRefused(
-            f"custom_prompt - drain_final_log: agent refused the turn (stopReason=refusal) for run={task_run.id}",
-            total_lines=final_state.total_lines,
-            printed_lines=printed_lines,
-        )
     # Prefer the agent's own classified error over the generic terminal-status message
     # (Temporal's "Activity task failed"). Only on FAILED — CANCELLED is a user action and
     # COMPLETED-with-no-message is the empty-turn path, neither of which we want to relabel.
@@ -964,6 +958,12 @@ async def _drain_final_log(
                 f"(cause: {cause_text})",
                 category=agent_error.category,
                 agent_message=agent_error.message,
+            )
+        if final_state.refusal_category == "upstream_request_rejected":
+            raise AgentTurnRefused(
+                f"custom_prompt - drain_final_log: agent refused the turn (stopReason=refusal) for run={task_run.id}",
+                total_lines=final_state.total_lines,
+                printed_lines=printed_lines,
             )
     reason = "end_turn with empty response" if final_state.empty_end_turn else "no agent message"
     cause = f" (cause: {error_message})" if error_message else ""
@@ -1084,7 +1084,7 @@ class TurnLogState:
 def _meta_error_category(result: object) -> str | None:
     meta = result.get("_meta") if isinstance(result, dict) else None
     category = meta.get("errorCategory") if isinstance(meta, dict) else None
-    return "upstream_request_rejected" if category == "upstream_request_rejected" else None
+    return category if isinstance(category, str) else None
 
 
 def _refused_turn_error(
