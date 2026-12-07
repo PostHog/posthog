@@ -155,6 +155,8 @@ def _extract_patches(source, schemas, events, store=None, lag_bytes=0):
     # Below CDC_MAX_CHANGES_PER_READ so the bounded read loop treats this as a single drained pass.
     reader.last_rows_consumed = len(events)
     reader.get_decoder_key_columns.return_value = []
+    # A real reader returns a serialized position or None (unreadable), never a mock.
+    reader.current_position.return_value = None
 
     adapter = MagicMock()
     adapter.create_reader.return_value = reader
