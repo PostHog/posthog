@@ -28,7 +28,12 @@ from psycopg import sql
 from sshtunnel import BaseSSHTunnelForwarderError
 
 from posthog.dataclasses import frozen
-from posthog.psycopg_helpers import HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
+from posthog.psycopg_helpers import (
+    BINARY_RESULT_ERROR,
+    HOST_RESOLUTION_TIMEOUT_ERROR,
+    TEMPORARY_HOST_RESOLUTION_ERROR,
+    UserServerCursor,
+)
 
 import products.warehouse_sources.backend.temporal.data_imports.sources.postgres.partitioned_tables as partitioned_tables_pkg
 from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
@@ -546,6 +551,7 @@ class TestPostgresSourceNonRetryableErrors:
             'connection to server at "203.0.113.21", port 5432 failed: FATAL:  (EAUTHQUERY) user not '
             "found in the database",
             'connection failed: connection to server at "203.0.113.20", port 5432 failed: FATAL:  (EAUTHQUERY) unsupported or invalid secret format',
+            str(psycopg.errors.ProtocolViolation(BINARY_RESULT_ERROR)),
         ],
     )
     def test_permanent_connection_errors_are_non_retryable(self, source, error_msg):
@@ -2659,7 +2665,7 @@ class TestSetupStatementTimeoutUnsupported:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=self._Connection()),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(is_setup=False)),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(is_setup=False)),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -2764,7 +2770,7 @@ class TestPostgresSourceSyncAllProjection:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=connection),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(setup_queries)),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(setup_queries)),
             # The source drops `nickname` between setup and the read. Naming it would fail the
             # read as a permanent error, which disables the schema.
             patch(
@@ -3820,6 +3826,28 @@ class TestPostgresSourceDialsOnlyValidatedAddresses:
         assert connect_mock.call_args.kwargs["hostaddr"] == "2600:1f18::1,52.1.2.3"
 
 
+class TestOpenConnectionCursorFactory:
+    @pytest.mark.parametrize(
+        "caller_kwargs,expected_cursor_factory",
+        [
+            ({}, UserServerCursor),
+            ({"cursor_factory": None}, UserServerCursor),
+            ({"cursor_factory": psycopg.ServerCursor}, psycopg.ServerCursor),
+        ],
+        ids=["omitted", "none", "explicit"],
+    )
+    def test_the_default_cursor_refuses_binary_results(self, caller_kwargs, expected_cursor_factory):
+        connect_mock = mock.MagicMock()
+
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.psycopg.connect",
+            connect_mock,
+        ):
+            _open_connection(host="db", **caller_kwargs)
+
+        assert connect_mock.call_args.kwargs["cursor_factory"] is expected_cursor_factory
+
+
 # Transaction-mode poolers (Supabase Supavisor on :6543, PgBouncer transaction mode, AWS RDS Proxy,
 # Neon's pooled endpoint) reject the libpq `options` startup parameter we send to pin
 # client_encoding=UTF8 and, on the CDC path, server-side timeouts. When they do, we drop `options`
@@ -4153,7 +4181,7 @@ class TestServerCursorStatementTimeout:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=self._Connection(fetch_error)),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(None)),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(None)),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -4286,7 +4314,7 @@ class TestServerCursorCloseStatementTimeout:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=connection),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(named=False)),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(named=False)),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -4401,7 +4429,7 @@ class TestGetRowsSkipsServerCursorForDuckDB:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=connection),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(rows=[(1,)])),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(rows=[(1,)])),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=True),
@@ -4543,7 +4571,7 @@ class TestOffsetChunkingConnectRecoveryConflict:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", side_effect=connect_side_effect) as connect_mock,
-            patch(f"{module}.psycopg.Cursor", side_effect=lambda _conn: self._OffsetCursor()),
+            patch(f"{module}.UserServerCursor", side_effect=lambda _conn: self._OffsetCursor()),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=True),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -4610,7 +4638,7 @@ class TestOffsetChunkingConnectTimeout:
         with (
             patch(f"{module}.psycopg.connect", side_effect=connect_side_effect) as connect_mock,
             patch(
-                f"{module}.psycopg.Cursor",
+                f"{module}.UserServerCursor",
                 side_effect=lambda _conn: TestOffsetChunkingConnectRecoveryConflict._OffsetCursor(),
             ),
             patch(f"{module}._get_table", return_value=fake_table),
@@ -4696,7 +4724,7 @@ class TestStreamingConnectionDeadlines:
                 "_estimated_row_count": 4321,
             }.items():
                 stack.enter_context(patch(f"{module}.{target}", return_value=value))
-            stack.enter_context(patch(f"{module}.psycopg.Cursor", side_effect=lambda _conn: page_cursor()))
+            stack.enter_context(patch(f"{module}.UserServerCursor", side_effect=lambda _conn: page_cursor()))
             response = postgres_source(
                 tunnel=lambda: fake_tunnel(),
                 user="u",
@@ -4923,7 +4951,7 @@ class TestChunkedRereadAfterRecoveryConflict:
         with (
             patch(f"{module}.psycopg.connect", return_value=connection),
             patch(
-                f"{module}.psycopg.Cursor",
+                f"{module}.UserServerCursor",
                 side_effect=lambda _conn: self._PageCursor(scan, column_names, column_type, page_error),
             ),
             patch(f"{module}._get_table", return_value=fake_table),
@@ -11105,7 +11133,7 @@ class TestGetRowsInitialReadDropRetry:
         with (
             patch(f"{module}.time.sleep"),
             patch(f"{module}.psycopg.connect", side_effect=connect_side_effect) as connect_mock,
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(batches=[], drop_on_execute=False)),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(batches=[], drop_on_execute=False)),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -11254,7 +11282,7 @@ class TestGetRowsInitialReadLockTimeoutRetry:
         with (
             patch(f"{module}.time.sleep"),
             patch(f"{module}.psycopg.connect", side_effect=connect_side_effect) as connect_mock,
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(batches=[], state={"declare_locks_left": 0})),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(batches=[], state={"declare_locks_left": 0})),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
@@ -11415,7 +11443,7 @@ class TestPartitionIterationConnectRetry:
         with (
             patch(f"{module}.psycopg.connect", side_effect=connect_side_effect) as connect_mock,
             patch(
-                f"{module}.psycopg.Cursor",
+                f"{module}.UserServerCursor",
                 side_effect=lambda _conn: TestPartitionIterationConnectRetry._BenignSetupCursor(),
             ),
             patch(f"{module}._get_table", return_value=fake_table),
@@ -11581,7 +11609,7 @@ class TestFetchPageCap:
         module = "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres"
         with (
             patch(f"{module}.psycopg.connect", return_value=self._Connection(rows, fetch_sizes)),
-            patch(f"{module}.psycopg.Cursor", return_value=self._Cursor(named=False, rows=[], fetch_sizes=[])),
+            patch(f"{module}.UserServerCursor", return_value=self._Cursor(named=False, rows=[], fetch_sizes=[])),
             patch(f"{module}._get_table", return_value=fake_table),
             patch(f"{module}._is_read_replica", return_value=False),
             patch(f"{module}._is_duckdb_connection", return_value=False),
