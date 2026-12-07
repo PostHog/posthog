@@ -23,6 +23,7 @@ from products.replay_vision.backend.models.replay_observation_usage import Repla
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.temporal.activities.emit_observation_event import _emit_event
 from products.replay_vision.backend.temporal.activities.observation_state import (
+    attempt_can_publish,
     mark_observation_failed_activity,
     mark_observation_ineligible_activity,
     mark_observation_running,
@@ -219,6 +220,8 @@ class TestObservationStateActivities:
         assert observation.status == ObservationStatus.FAILED
         assert observation.completed_at is not None
         assert observation.scanner_result == {}  # not overwritten
+        # Its finalize must not emit signals either, which run before the result write.
+        assert not attempt_can_publish(observation.id, None)
 
     def test_a_late_write_from_an_earlier_attempt_cannot_settle_the_retry(self) -> None:
         # A retry reuses the row, so an earlier attempt's activity that outlived its workflow would
@@ -247,6 +250,8 @@ class TestObservationStateActivities:
         observation.refresh_from_db()
         assert observation.status == ObservationStatus.RUNNING
         assert observation.scanner_result == {}
+        assert not attempt_can_publish(observation.id, earlier_attempt)
+        assert attempt_can_publish(observation.id, observation.created_at)
 
         mark_observation_succeeded(
             MarkObservationSucceededInputs(

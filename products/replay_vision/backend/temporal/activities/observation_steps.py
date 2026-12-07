@@ -22,7 +22,7 @@ from products.replay_vision.backend.temporal.activities.ensure_session_asset imp
 from products.replay_vision.backend.temporal.activities.fetch_session_events import fetch_session_events
 from products.replay_vision.backend.temporal.activities.fetch_session_network import fetch_session_network
 from products.replay_vision.backend.temporal.activities.observation_state import (
-    attempt_is_current,
+    attempt_can_publish,
     mark_observation_running,
     mark_observation_succeeded,
 )
@@ -154,8 +154,8 @@ async def finalize_observation_activity(inputs: FinalizeObservationInputs) -> No
     deterministic idempotency key) but never a delivery step that ran after the write.
     """
     call_output = inputs.call_output
-    # Signals and deliveries key on the observation id, so a superseded attempt's would shadow the retry's.
-    if not await _off_thread(attempt_is_current)(inputs.observation_id, inputs.attempt_created_at):
+    # Signals and deliveries key on the observation id, so an abandoned or superseded attempt's would shadow the retry's.
+    if not await _off_thread(attempt_can_publish)(inputs.observation_id, inputs.attempt_created_at):
         activity.logger.info("replay_vision.finalize.superseded_by_retry")
         return
     signal_summaries: list[EmittedSignal] = []

@@ -1,6 +1,7 @@
 import datetime as dt
 from collections.abc import Callable, Container
 from functools import partial
+from typing import Any
 from uuid import UUID, uuid5
 
 from django.db import transaction
@@ -65,7 +66,21 @@ _TERMINAL_SCAN_EVENTS: dict[str, str] = {
 }
 
 
-def _capture_terminal_scan(*, observation_id: UUID, status: ObservationStatus, scanner_type: str, kind: str) -> None:
+_TERMINAL_SCAN_FIELDS = (
+    "team_id",
+    "team__organization_id",
+    "team__uuid",
+    "scanner_id",
+    "triggered_by",
+    "created_at",
+    "scanner_snapshot__model",
+    "scanner_snapshot__scanner_version",
+)
+
+
+def _capture_terminal_scan(
+    *, observation_id: UUID, obs: dict[str, Any], status: ObservationStatus, scanner_type: str, kind: str
+) -> None:
     """Internal cross-customer telemetry for a scan that ended with no result.
 
     `replay_vision_scan_completed` fires only on success, so on its own it is a numerator with no
@@ -76,16 +91,6 @@ def _capture_terminal_scan(*, observation_id: UUID, status: ObservationStatus, s
     event = _TERMINAL_SCAN_EVENTS.get(status)
     if event is None:
         return
-    obs = ReplayObservation.objects.values(
-        "team_id",
-        "team__organization_id",
-        "team__uuid",
-        "scanner_id",
-        "triggered_by",
-        "created_at",
-        "scanner_snapshot__model",
-        "scanner_snapshot__scanner_version",
-    ).get(pk=observation_id)
     posthoganalytics.capture(
         distinct_id=replay_vision_distinct_id(obs["team_id"]),
         event=event,
@@ -119,11 +124,13 @@ def _this_attempt(attempt_created_at: dt.datetime | None) -> dict[str, dt.dateti
     return {} if attempt_created_at is None else {"created_at": attempt_created_at}
 
 
-def attempt_is_current(observation_id: UUID, attempt_created_at: dt.datetime | None) -> bool:
-    """False when a retry has retaken the row since this attempt began, so its results belong to no one."""
-    if attempt_created_at is None:
-        return True
-    return ReplayObservation.objects.filter(pk=observation_id, created_at=attempt_created_at).exists()
+def attempt_can_publish(observation_id: UUID, attempt_created_at: dt.datetime | None) -> bool:
+    """False once the row settled without this attempt's result, whether failed by its workflow or retaken by a retry."""
+    return ReplayObservation.objects.filter(
+        pk=observation_id,
+        status__in=[ObservationStatus.PENDING, ObservationStatus.RUNNING, ObservationStatus.SUCCEEDED],
+        **_this_attempt(attempt_created_at),
+    ).exists()
 
 
 def mark_observation_running(inputs: MarkObservationRunningInputs) -> None:
@@ -149,17 +156,17 @@ def mark_observation_terminal(
     attempt_created_at: dt.datetime | None = None,
 ) -> bool:
     """Flip pending/running → `status` and record metrics/logs; idempotent no-op against already-terminal rows."""
-    updated = ReplayObservation.objects.filter(
+    settling = ReplayObservation.objects.filter(
         pk=observation_id,
         status__in=[ObservationStatus.PENDING, ObservationStatus.RUNNING],
         **_this_attempt(attempt_created_at),
-    ).update(
-        status=status,
-        error_reason=error_reason,
-        completed_at=timezone.now(),
     )
-    if not updated:
-        return False  # No state transition — retry against an already-terminal row.
+    # Read under the row lock with the update, so a retry retaking the row after commit can't swap in its own attempt.
+    with transaction.atomic():
+        obs = settling.select_for_update(of=("self",)).values(*_TERMINAL_SCAN_FIELDS).first()
+        if obs is None:
+            return False  # No state transition — retry against an already-terminal row.
+        settling.update(status=status, error_reason=error_reason, completed_at=timezone.now())
     kind = _kind_from_error_reason(error_reason, valid_kinds)
     record_observation(status.value, scanner_type)
     count_kind(kind)
@@ -171,7 +178,9 @@ def mark_observation_terminal(
         error_reason=error_reason,
     )
     try:
-        _capture_terminal_scan(observation_id=observation_id, status=status, scanner_type=scanner_type, kind=kind)
+        _capture_terminal_scan(
+            observation_id=observation_id, obs=obs, status=status, scanner_type=scanner_type, kind=kind
+        )
     except Exception:
         # Fail-soft: the row is already settled, and the transition is sticky, so raising here would
         # retry an activity that has nothing left to do.

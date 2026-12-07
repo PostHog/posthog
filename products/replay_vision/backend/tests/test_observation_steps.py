@@ -115,7 +115,12 @@ async def test_prepare_observation_activity_only_absorbs_a_network_failure(
 @pytest.mark.parametrize("fail", ["mark_succeeded", "event"])
 async def test_finalize_observation_activity_only_raises_when_the_result_write_fails(fail: str) -> None:
     calls: list[str] = []
-    mark_succeeded = MagicMock(side_effect=lambda _: calls.append("mark_succeeded") or True)
+
+    def record_success(_: object) -> bool:
+        calls.append("mark_succeeded")
+        return True
+
+    mark_succeeded = MagicMock(side_effect=record_success)
     if fail == "mark_succeeded":
         mark_succeeded.side_effect = RuntimeError("db down")
 
@@ -138,6 +143,7 @@ async def test_finalize_observation_activity_only_raises_when_the_result_write_f
         gemini_file_name="files/x",
     )
     with (
+        patch(f"{_APPLY_STEPS}.attempt_can_publish", return_value=True),
         patch(f"{_APPLY_STEPS}.mark_observation_succeeded", mark_succeeded),
         patch(f"{_APPLY_STEPS}.emit_observation_event", emit_event),
         patch(f"{_APPLY_STEPS}.embed_observation", AsyncMock()),
@@ -376,6 +382,7 @@ async def test_finalize_observation_activity_dispatches_deliveries_by_output_typ
         return run
 
     with (
+        patch(f"{_APPLY_STEPS}.attempt_can_publish", return_value=True),
         patch(f"{_APPLY_STEPS}.mark_observation_succeeded"),
         patch(f"{_APPLY_STEPS}.emit_observation_event", record("event")),
         patch(f"{_APPLY_STEPS}.embed_observation", record("embed")),
@@ -413,7 +420,7 @@ async def test_finalize_observation_activity_publishes_nothing_for_an_attempt_a_
         ],
     )
     with (
-        patch(f"{_APPLY_STEPS}.attempt_is_current", return_value=superseded_at != "start"),
+        patch(f"{_APPLY_STEPS}.attempt_can_publish", return_value=superseded_at != "start"),
         patch(f"{_APPLY_STEPS}.mark_observation_succeeded", return_value=False) as mark_succeeded,
         patch(f"{_APPLY_STEPS}.emit_observation_signal_summaries", emit_signals),
         patch(f"{_APPLY_STEPS}.emit_observation_event", emit_event),
@@ -452,6 +459,7 @@ async def test_finalize_observation_activity_records_the_emitted_signals_on_the_
     )
 
     with (
+        patch(f"{_APPLY_STEPS}.attempt_can_publish", return_value=True),
         patch(f"{_APPLY_STEPS}.emit_observation_signal_summaries", emit),
         patch(f"{_APPLY_STEPS}.mark_observation_succeeded", mark_succeeded),
         patch(f"{_APPLY_STEPS}.emit_observation_event", AsyncMock()),
