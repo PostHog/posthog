@@ -33,22 +33,32 @@ import successHedgehog from '../images/hedgehogs/success.png?inline'
 import { AppErrorState } from './AppErrorState'
 
 const CHECK_TIMEOUT_MS = 15_000
+const ASK_AGAIN_AFTER_MS = 5_000
 
 type CheckState = { state: 'checking' } | { state: 'received' } | { state: 'stopped'; reason: CheckStopReason }
 
-type Scene = 'waiting' | 'arrived' | 'received' | 'stopped' | 'cant_check'
+type Scene = 'waiting' | 'arrived' | 'received' | 'stopped' | 'check_failed' | 'other_project' | 'cant_check'
 
 type ChatAction = 'run_hog_setup' | 'continue_in_chat' | 'ask_to_check'
 
 type SendState = 'ready' | 'sending' | 'sent'
 
-type Emphasis = 'lead' | 'other'
+type Emphasis = 'lead' | 'beside' | 'other'
+
+const STOPPED_SCENES: Record<CheckStopReason, Scene> = {
+    time_limit: 'stopped',
+    errors: 'check_failed',
+    other_project: 'other_project',
+    unsupported: 'cant_check',
+}
 
 const HEDGEHOGS: Record<Scene, string> = {
     waiting: mailboxHedgehog,
     arrived: successHedgehog,
     received: successHedgehog,
     stopped: sleepyHedgehog,
+    check_failed: sleepyHedgehog,
+    other_project: magnifyingGlassHedgehog,
     cant_check: magnifyingGlassHedgehog,
 }
 
@@ -62,6 +72,8 @@ const TITLES: Record<Scene, string> = {
     arrived: 'First event received',
     received: 'First event received',
     stopped: 'No event yet',
+    check_failed: "Couldn't check for your first event",
+    other_project: 'Waiting for your first event',
     cant_check: 'Waiting for your first event',
 }
 
@@ -108,7 +120,7 @@ function sceneFor(check: CheckState, detected: boolean): Scene {
     if (check.state === 'received') {
         return detected ? 'arrived' : 'received'
     }
-    return check.reason === 'unsupported' || check.reason === 'other_project' ? 'cant_check' : 'stopped'
+    return STOPPED_SCENES[check.reason]
 }
 
 export function GetStartedCard({
@@ -127,9 +139,22 @@ export function GetStartedCard({
     const [check, setCheck] = useState(initialCheck)
     const [detected, setDetected] = useState(false)
     const [chatSends, setChatSends] = useState<Partial<Record<ChatAction, SendState>>>({})
+    const [failedSend, setFailedSend] = useState<ChatAction | null>(null)
     const [copied, setCopied] = useState<CardAction | null>(null)
     const [manualCopy, setManualCopy] = useState<string | null>(null)
     const manualCopyId = useId()
+    const otherWaysTracked = useRef(false)
+
+    useEffect(() => {
+        if (chatSends.ask_to_check !== 'sent') {
+            return
+        }
+        const timer = window.setTimeout(
+            () => setChatSends((sends) => ({ ...sends, ask_to_check: 'ready' })),
+            ASK_AGAIN_AFTER_MS
+        )
+        return () => window.clearTimeout(timer)
+    }, [chatSends.ask_to_check])
 
     useEffect(() => {
         track('mcp_ui_app_get_started_viewed', {
@@ -196,9 +221,11 @@ export function GetStartedCard({
     }
 
     const sendInChat = async (action: ChatAction, text: string): Promise<void> => {
+        setFailedSend(null)
         setChatSends((sends) => ({ ...sends, [action]: 'sending' }))
         const sent = await sendToChat(app, text)
         setChatSends((sends) => ({ ...sends, [action]: sent ? 'sent' : 'ready' }))
+        setFailedSend(sent ? null : action)
         track('mcp_ui_app_get_started_action_clicked', { action, sent })
     }
 
@@ -210,6 +237,8 @@ export function GetStartedCard({
         arrived: `PostHog received the first event for ${initial.project_name}.`,
         received: `PostHog received the first event for ${initial.project_name}.`,
         stopped: 'This card stopped checking.',
+        check_failed: 'The last few checks failed.',
+        other_project: `This chat now uses another project. Switch back to ${initial.project_name} and check again.`,
         cant_check: canSendMessages
             ? "This card can't check for events here."
             : 'Ask Claude to check whether the first event arrived.',
@@ -224,14 +253,14 @@ export function GetStartedCard({
 
     const actionButton = (action: CardAction, emphasis: Emphasis): ReactNode => {
         const variant = emphasis === 'lead' ? 'primary' : 'outline'
-        const size = emphasis === 'lead' ? 'sm' : 'xs'
+        const size = emphasis === 'other' ? 'xs' : 'sm'
         if (action === 'run_hog_setup') {
             return (
                 <ChatButton
                     state={chatSends.run_hog_setup}
                     variant={variant}
                     size={size}
-                    icon={<Terminal className="h-3.5 w-3.5" />}
+                    icon={<Terminal />}
                     onClick={() => void sendInChat('run_hog_setup', initial.hog_setup_message)}
                 >
                     Ask Claude to run hog setup
@@ -244,6 +273,7 @@ export function GetStartedCard({
                 <Button
                     variant={variant}
                     size={size}
+                    className="no-underline"
                     render={<a href={url} target="_blank" rel="noreferrer" />}
                     onClick={(event) => {
                         event.preventDefault()
@@ -251,7 +281,7 @@ export function GetStartedCard({
                         track('mcp_ui_app_get_started_action_clicked', { action })
                     }}
                 >
-                    <ExternalLink className="h-3.5 w-3.5" />
+                    <ExternalLink />
                     Connect GitHub
                 </Button>
             )
@@ -263,16 +293,16 @@ export function GetStartedCard({
                 size={size}
                 onClick={() => void copy(action, isPrompt ? initial.hog_prompt : initial.snippet)}
             >
-                {copied === action ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                {copied === action ? <Check /> : <Copy />}
                 {copied === action ? 'Copied' : isPrompt ? 'Copy setup prompt' : 'Copy snippet'}
             </Button>
         )
     }
 
     const recovery =
-        scene === 'stopped' ? (
+        scene === 'stopped' || scene === 'check_failed' || scene === 'other_project' ? (
             <Button variant="outline" size="sm" onClick={checkAgain}>
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw />
                 Check again
             </Button>
         ) : scene === 'cant_check' && canSendMessages ? (
@@ -280,7 +310,7 @@ export function GetStartedCard({
                 state={chatSends.ask_to_check}
                 variant="outline"
                 size="sm"
-                icon={<MessageSquare className="h-3.5 w-3.5" />}
+                icon={<MessageSquare />}
                 onClick={() =>
                     void sendInChat(
                         'ask_to_check',
@@ -295,7 +325,7 @@ export function GetStartedCard({
     return (
         <div className="flex flex-col items-center gap-3 px-6 pt-5 pb-4 text-center">
             <Hedgehog scene={scene} />
-            <div role="status" className="flex flex-col items-center gap-1">
+            <div role="status" aria-live="polite" className="flex flex-col items-center gap-1">
                 <Text size="base" weight="semibold">
                     {TITLES[scene]}
                 </Text>
@@ -308,7 +338,7 @@ export function GetStartedCard({
                     state={chatSends.continue_in_chat}
                     variant="primary"
                     size="sm"
-                    icon={<MessageSquare className="h-3.5 w-3.5" />}
+                    icon={<MessageSquare />}
                     onClick={() =>
                         void sendInChat(
                             'continue_in_chat',
@@ -323,6 +353,7 @@ export function GetStartedCard({
                 <div className="flex flex-col items-center gap-1.5">
                     <div className="flex flex-wrap items-center justify-center gap-2">
                         {actionButton(lead, 'lead')}
+                        {failedSend === 'run_hog_setup' ? actionButton('copy_hog_prompt', 'beside') : null}
                         {recovery}
                     </div>
                     <Text size="xs" variant="muted">
@@ -330,12 +361,20 @@ export function GetStartedCard({
                     </Text>
                 </div>
             ) : null}
+            {failedSend ? (
+                <Text size="xs" role="alert" className="text-destructive-foreground">
+                    {failedSend === 'run_hog_setup'
+                        ? "Couldn't send it to the chat. Copy the setup prompt and paste it into the chat instead."
+                        : "Couldn't send it to the chat. Try again."}
+                </Text>
+            ) : null}
             {check.state !== 'received' && others.length > 0 ? (
                 <Collapsible
                     className="flex flex-col items-center bg-transparent"
                     onOpenChange={(open) => {
-                        if (open) {
-                            track('mcp_ui_app_get_started_action_clicked', { action: 'show_other_ways' })
+                        if (open && !otherWaysTracked.current) {
+                            otherWaysTracked.current = true
+                            track('mcp_ui_app_get_started_other_ways_opened')
                         }
                     }}
                 >
@@ -347,7 +386,7 @@ export function GetStartedCard({
                             {others.map((action) => (
                                 <Fragment key={action}>
                                     <div className="justify-self-end">{actionButton(action, 'other')}</div>
-                                    <Text size="xs" variant="muted">
+                                    <Text size="xs" variant="muted" render={<span />}>
                                         {captions[action]}
                                     </Text>
                                 </Fragment>
@@ -380,8 +419,8 @@ function Hedgehog({ scene }: { scene: Scene }): JSX.Element {
         <div aria-hidden className="relative flex h-24 w-24 shrink-0 items-center justify-center">
             {scene === 'waiting' ? (
                 <>
-                    <span className="absolute inset-1 rounded-full border border-info-foreground/50 motion-safe:animate-get-started-ring" />
-                    <span className="absolute inset-1 rounded-full border border-info-foreground/40 motion-safe:animate-get-started-ring-offset motion-reduce:hidden" />
+                    <span className="absolute inset-2.5 rounded-full border border-info-foreground/50 motion-safe:animate-radar" />
+                    <span className="absolute inset-2.5 rounded-full border border-info-foreground/40 motion-safe:animate-radar motion-safe:[animation-delay:-1s] motion-reduce:hidden" />
                 </>
             ) : (
                 <span
@@ -424,7 +463,7 @@ function ChatButton({
             disabled={sent}
             onClick={onClick}
         >
-            {sent ? <Check className="h-3.5 w-3.5" /> : icon}
+            {sent ? <Check /> : icon}
             {sent ? 'Sent to the chat' : children}
         </Button>
     )
