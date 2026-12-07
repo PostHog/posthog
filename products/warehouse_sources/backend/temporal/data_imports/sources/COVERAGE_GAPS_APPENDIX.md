@@ -5188,7 +5188,7 @@ Note (2026-11-19): Parsed every GET path in the official Swagger spec and diffed
 
 ## Easypost — gaps
 
-Today (17): `addresses`, `batches`, `carrier_accounts`, `carrier_types`, `carriers`, `child_users`, `claims`, `end_shippers`, `events`, `insurances`, `pickups`, `refunds`, `reports`, `scan_forms`, `shipments`, `trackers`, `usps_claims`
+Today (20): `addresses`, `batches`, `carrier_accounts`, `carrier_types`, `carriers`, `child_users`, `claim_messages`, `claim_payout_reports`, `claims`, `end_shippers`, `events`, `insurances`, `pickups`, `referral_customers`, `refunds`, `reports`, `scan_forms`, `shipments`, `trackers`, `usps_claims`
 
 Diffed against: <https://docs.easypost.com/docs/carrier-accounts>
 
@@ -5205,9 +5205,9 @@ Note: Diffed against the 45 /docs/\* pages in docs.easypost.com/sitemap.xml and 
 
 Re-audited 2026-11-19 against: <https://docs.easypost.com/llms.txt>
 
-- [ ] `Claim messages (GET /claims/{id}/messages)` — message thread on each insurance claim, for resolution time and status analysis (medium)
-- [ ] `Referral customers (GET /referral_customers)` — referral customer roster for Forge partner accounts (low)
-- [ ] `Claim payout report (GET /claim_payout_reports/{month})` — monthly USPS claim payout totals (low)
+- [x] `Claim messages (GET /claims/{id}/messages)` — message thread on each insurance claim, for resolution time and status analysis (medium) — added as `claim_messages`, full refresh only: one request per claim, and the thread list takes no time filter
+- [x] `Referral customers (GET /referral_customers)` — referral customer roster for Forge partner accounts (low) — added as `referral_customers`, full refresh only and unselected by default (partner production keys only)
+- [x] `Claim payout report (GET /claim_payout_reports/{month})` — monthly USPS claim payout totals (low) — added as `claim_payout_reports`, one row per closed month from 2024-07; months that answer 404 are skipped. The docs describe it as the insurance claim payout snapshot, not a USPS one
 
 Note (2026-11-19): No OpenAPI file is published, so I read the per-resource docs pages served as Markdown from the llms.txt index. Orders only have a single GET, fees are embedded in shipments, and payment methods and API keys were excluded. Referral customers need a partner API key. The payout report docs example is sloppy, so check the live shape.
 
@@ -5390,7 +5390,7 @@ Note: eppo.cloud/api/docs is a Swagger UI shell; the machine-readable spec is at
 
 ## Etsy — gaps
 
-Today (14): `ledger_entries`, `listing_inventory`, `listing_properties`, `listings`, `payments`, `readiness_state_definitions`, `receipts`, `return_policies`, `reviews`, `seller_taxonomy_nodes`, `shipping_profiles`, `shop`, `shop_sections`, `transactions`
+Today (18): `ledger_entries`, `listing_inventory`, `listing_properties`, `listings`, `payments`, `production_partners`, `readiness_state_definitions`, `receipts`, `return_policies`, `reviews`, `seller_taxonomy_node_properties`, `seller_taxonomy_nodes`, `shipping_profile_destinations`, `shipping_profile_upgrades`, `shipping_profiles`, `shop`, `shop_sections`, `transactions`
 
 Diffed against: <https://www.etsy.com/openapi/generated/oas/3.0.0.json>
 
@@ -5406,14 +5406,16 @@ Note: The official OpenAPI spec supplied GET paths, parameters, and listing and 
 
 Re-audited 2026-11-19 against: <https://www.etsy.com/openapi/generated/oas/3.0.0.json>
 
-- [ ] `Shipping profile destinations (GET /v3/application/shops/{shop_id}/shipping-profiles/{shipping_profile_id}/destinations)` — per-destination shipping costs and delivery times for each shipping profile we sync (medium)
-- [ ] `Shipping profile upgrades (GET /v3/application/shops/{shop_id}/shipping-profiles/{shipping_profile_id}/upgrades)` — paid shipping upgrade options and prices per shipping profile (low)
-- [ ] `Seller taxonomy node properties (GET /v3/application/seller-taxonomy/nodes/{taxonomy_id}/properties)` — property and value definitions per taxonomy node, to resolve property_id on listing_properties (medium)
-- [ ] `Production partners (GET /v3/application/shops/{shop_id}/production-partners)` — list of manufacturing partners the shop declares, for compliance and sourcing reports (low)
+- [x] `Shipping profile destinations (GET /v3/application/shops/{shop_id}/shipping-profiles/{shipping_profile_id}/destinations)` — per-destination shipping costs and delivery times for each shipping profile we sync (medium)
+- [x] `Shipping profile upgrades (GET /v3/application/shops/{shop_id}/shipping-profiles/{shipping_profile_id}/upgrades)` — paid shipping upgrade options and prices per shipping profile (low)
+- [x] `Seller taxonomy node properties (GET /v3/application/seller-taxonomy/nodes/{taxonomy_id}/properties)` — property and value definitions per taxonomy node, to resolve property_id on listing_properties (medium)
+- [x] `Production partners (GET /v3/application/shops/{shop_id}/production-partners)` — list of manufacturing partners the shop declares, for compliance and sourcing reports (low)
 - [ ] `Economic operators (GET /v3/application/shops/{shop_id}/economic-operators)` — EU product safety contacts for the shop (low)
 - [ ] `Featured listings (GET /v3/application/shops/{shop_id}/listings/featured)` — which listings the shop features on its page (low)
 
 Note (2026-11-19): Parsed the full Etsy OpenAPI 3.0 spec and diffed all GET routes under shops, listings, payment-account and seller-taxonomy against the 14 tables we sync. Earlier gaps are all built. Remaining ones are fan-outs under shipping profiles (need one call per profile) or small config lists. Excluded images, videos, files, translations, personalization, and single-record GETs.
+
+Note (2026-12-05): Built the four ticked gaps. Destinations and upgrades fan out over `shipping_profiles`. Taxonomy node properties fan out over the distinct `taxonomy_id` values of the shop's listings, not every taxonomy node, to stay inside Etsy's daily request quota.
 
 ## European Central Bank (ECB Data Portal) — **thin**
 
@@ -5722,7 +5724,7 @@ Note: The docs are a client-rendered playground, but the full endpoint catalog i
 
 ## FinancialModelling — **thin**
 
-Today (21): `available_exchanges`, `available_industries`, `available_sectors`, `balance_sheet_statements`, `cash_flow_statements`, `company_profiles`, `dividends`, `dividends_calendar`, `earnings`, `earnings_calendar`, `historical_market_capitalization`, `historical_prices`, `income_statements`, `institutional_positions_summary`, `key_metrics`, `key_metrics_ttm`, `market_capitalization`, `ratios`, `ratios_ttm`, `splits`, `stock_list`
+Today (28): `analyst_estimates`, `available_exchanges`, `available_industries`, `available_sectors`, `balance_sheet_statements`, `cash_flow_statements`, `company_profiles`, `dividends`, `dividends_calendar`, `earnings`, `earnings_calendar`, `historical_market_capitalization`, `historical_prices`, `income_statements`, `insider_trade_statistics`, `insider_trades`, `institutional_positions_summary`, `key_metrics`, `key_metrics_ttm`, `market_capitalization`, `price_target_consensus`, `quotes`, `ratios`, `ratios_ttm`, `revenue_geographic_segmentation`, `revenue_product_segmentation`, `splits`, `stock_list`
 
 Diffed against: <https://site.financialmodelingprep.com/developer/docs/stable>
 
@@ -5733,13 +5735,13 @@ Diffed against: <https://site.financialmodelingprep.com/developer/docs/stable>
 - [x] `/stable/splits` — split history, required to make historical_prices comparable across time (high). Added as `splits`.
 - [x] `/stable/available-exchanges, /stable/available-sectors, /stable/available-industries` — lookup tables resolving the exchange, sector and industry codes carried on stock_list and company_profiles (high). Added as `available_exchanges`, `available_sectors` and `available_industries`.
 - [x] `/stable/historical-market-capitalization (and /stable/market-capitalization)` — market cap time series, the standard size dimension for any equity analysis (medium). Added as `historical_market_capitalization` (incremental on `date`) and `market_capitalization` (current snapshot per symbol).
-- [ ] `/stable/analyst-estimates and /stable/price-target-consensus` — forward estimates and consensus targets to compare against reported results (medium)
-- [ ] `/stable/quote (and batch-quote)` — current price snapshot without pulling full historical series (medium)
+- [x] `/stable/analyst-estimates and /stable/price-target-consensus` — forward estimates and consensus targets to compare against reported results (medium). Added as `analyst_estimates` (annual, full refresh) and `price_target_consensus` (current snapshot per symbol).
+- [x] `/stable/quote (and batch-quote)` — current price snapshot without pulling full historical series (medium). Added as `quotes` from `/quote`, one request per symbol like the other snapshot tables; `/batch-quote` returns the same rows for a comma-separated list and was not needed.
 - [x] `/stable/institutional-ownership/extract and /symbol-positions-summary` — 13F institutional holdings per symbol and per holder (medium). Added as `institutional_positions_summary` from `/symbol-positions-summary`; `/institutional-ownership/extract` is keyed on a filer's `cik` with no `symbol` parameter, so it is not reachable from the ticker list the source is configured with and was skipped.
-- [ ] `/stable/insider-trading/search and /insider-trading/statistics` — insider transaction records, a widely used signal table (medium)
-- [ ] `/stable/revenue-product-segmentation and /stable/revenue-geographic-segmentation` — revenue breakdown dimensions that the income statement alone cannot provide (medium)
+- [x] `/stable/insider-trading/search and /insider-trading/statistics` — insider transaction records, a widely used signal table (medium). Added as `insider_trades` (pages with `page`/`limit`, off by default, keyed on a hashed `trade_key` because rows carry no id) and `insider_trade_statistics` (per symbol and quarter).
+- [x] `/stable/revenue-product-segmentation and /stable/revenue-geographic-segmentation` — revenue breakdown dimensions that the income statement alone cannot provide (medium). Added as `revenue_product_segmentation` and `revenue_geographic_segmentation` (annual, flat structure, breakdown kept in the `data` object).
 
-Note: The stable docs page lists ~230 endpoints; PostHog exposes 21. None of the key-metrics, ratios, dividends or earnings paths accept a `from`/`to` filter — they take `symbol`, `limit` (capped at 1000, no page cursor) and, on the non-TTM pair, `period` — so all six sync as full refresh. The TTM endpoints return a single always-current row per symbol with no fiscal date, so they are keyed on `symbol` alone and carry no partition key. Of the later additions, only `/historical-market-capitalization` takes `from`/`to`, so it is the one that syncs incrementally on `date`; `/splits`, `/market-capitalization` and the three `available-*` lookups are full refresh. `/symbol-positions-summary` requires `year` and `quarter`, so it is fetched once per symbol per quarter over the last eight completed quarters and ships off by default. Other sizeable untapped families: financial-growth and \*-growth, enterprise-values, DCF endpoints, financial-scores, grades/ratings-historical, SEC filings search, ETF and fund holdings, economic-indicators and treasury-rates, congressional trading, index constituents, news, technical indicators, and the \*-bulk endpoints that would make warehouse-scale loads far cheaper. financialmodelingprep.com/stable/openapi.json exists but returns 401 without a key, and the site 403s default curl user agents - a browser UA on the docs page returns the full endpoint list.
+Note: The stable docs page lists ~230 endpoints; PostHog exposes 28. None of the key-metrics, ratios, dividends or earnings paths accept a `from`/`to` filter — they take `symbol`, `limit` (capped at 1000, no page cursor) and, on the non-TTM pair, `period` — so all six sync as full refresh. The TTM endpoints return a single always-current row per symbol with no fiscal date, so they are keyed on `symbol` alone and carry no partition key. Of the later additions, only `/historical-market-capitalization` takes `from`/`to`, so it is the one that syncs incrementally on `date`; `/splits`, `/market-capitalization` and the three `available-*` lookups are full refresh. `/symbol-positions-summary` requires `year` and `quarter`, so it is fetched once per symbol per quarter over the last eight completed quarters and ships off by default. Other sizeable untapped families: financial-growth and \*-growth, enterprise-values, DCF endpoints, financial-scores, grades/ratings-historical, SEC filings search, ETF and fund holdings, economic-indicators and treasury-rates, congressional trading, index constituents, news, technical indicators, and the \*-bulk endpoints that would make warehouse-scale loads far cheaper. financialmodelingprep.com/stable/openapi.json exists but returns 401 without a key, and the site 403s default curl user agents - a browser UA on the docs page returns the full endpoint list.
 
 ## Finnhub — **thin**
 
@@ -5764,7 +5766,7 @@ Note: Finnhub's public swagger exposes ~115 GET resources; PostHog syncs 11. Own
 
 ## Finnworlds — gaps
 
-Today (14): `balance_sheets`, `bond_yields`, `cash_flows`, `company_identifiers`, `company_information`, `company_ratings`, `dividends`, `financial_ratios`, `income_statements`, `insider_transactions`, `macroeconomic_indicators`, `sec_filings`, `stock_prices`, `stock_splits`
+Today (20): `balance_sheets`, `bond_yields`, `cash_flows`, `company_identifiers`, `company_information`, `company_ratings`, `currency_exchange_rates`, `dividends`, `economic_calendar`, `etf_holdings`, `financial_ratios`, `historical_bond_yields`, `income_statements`, `insider_transactions`, `macroeconomic_indicators`, `mutual_fund_holdings`, `sec_filings`, `stock_market_indices`, `stock_prices`, `stock_splits`
 
 Diffed against: <https://finnworlds.com/documentation/>
 
@@ -5776,16 +5778,16 @@ Diffed against: <https://finnworlds.com/documentation/>
 - [x] `Macroeconomic Data` — macro indicator series, one of Finnworlds' headline datasets (medium) — added as `macroeconomic_indicators` (`/macroindicator`), fanned out over a new countries field
 - [x] `Economic Calendar` — scheduled macro releases; useful for event-study joins against price data (medium) — added as `economic_calendar` (`/macrocalendar`), fanned out over the countries field
 - [x] `Currency Exchange Rates` — FX rates required to normalize multi-currency financial statements (medium) — added as `currency_exchange_rates` (`/currencypairs`), latest quotes, fanned out over a new base currencies field
-- [ ] `ETF Holdings` — fund-to-holding breakdown rows linking funds to already-synced companies (medium)
-- [ ] `Mutual Fund Holdings` — same fund-to-holding join for mutual funds (medium)
-- [ ] `Historical Bond Yields` — bond_yields is synced but only current; the historical series is what yield-curve analysis needs (medium)
+- [x] `ETF Holdings` — fund-to-holding breakdown rows linking funds to already-synced companies (medium) — added as `etf_holdings` (`/etfholdings`), one row per holding, fanned out over a new ETF tickers field
+- [x] `Mutual Fund Holdings` — same fund-to-holding join for mutual funds (medium) — added as `mutual_fund_holdings` (`/mutualfundholdings`), one row per holding, fanned out over a new mutual fund tickers field
+- [x] `Historical Bond Yields` — bond_yields is synced but only current; the historical series is what yield-curve analysis needs (medium) — added as `historical_bond_yields` (`/bondshistorical`), daily since 2000 for each bond the `/bonds` listing shows in the configured countries
 - [ ] `Commodity Prices / Historical Commodity Prices` — commodity series completing the asset-class coverage of the API (low)
 
 Note: Finnworlds publishes no machine-readable spec; the resource list was read off the section headings of the single-page documentation. Technical Indicators, Options Chain, Available Bonds and Search Terms & Volumes are also unsynced but are lower value for a warehouse.
 
 ## Fintoc — gaps
 
-Today (16): `accounts`, `business_account_movements`, `business_accounts`, `charges`, `checkout_sessions`, `customers`, `disputes`, `invoices`, `links`, `movements`, `payment_intents`, `payment_methods`, `refunds`, `subscriptions`, `transfer_batches`, `transfers`
+Today (22): `accounts`, `business_account_movements`, `business_accounts`, `charges`, `checkout_sessions`, `customers`, `disputes`, `entities`, `events`, `fiscal_invoices`, `invoices`, `links`, `movements`, `payment_intents`, `payment_links`, `payment_methods`, `refunds`, `subscriptions`, `tax_returns`, `tax_statements`, `transfer_batches`, `transfers`
 
 Diffed against: <https://docs.fintoc.com/_llms/v2026-02-01/en/api-reference.txt>
 
@@ -5793,12 +5795,12 @@ Diffed against: <https://docs.fintoc.com/_llms/v2026-02-01/en/api-reference.txt>
 - [x] `Payment methods (GET /v2/payment_methods)` — resolve payment_method IDs on subscriptions and compare recurring payment instruments and mandate status (high)
 - [x] `Business account movements (GET /v2/accounts/{account_id}/movements)` — reconcile transfer activity and business account balances with the complete account ledger (high)
 - [x] `Disputes (GET /v1/disputes)` — measure disputed payment amounts, outcomes, and revenue losses (high)
-- [ ] `Events (GET /v2/events)` — analyze payment, subscription, invoice, and transfer state changes over time (medium)
+- [x] `Events (GET /v2/events)` — analyze payment, subscription, invoice, and transfer state changes over time (medium)
 - [ ] `Account numbers (GET /v2/account_numbers)` — analyze virtual collection accounts, including accounts without transfers and their recent activity (medium)
 - [ ] `Payout resources (GET /v1/payouts/{id}/resources)` — connect settlement payouts to the payments, charges, and refunds they include (medium)
-- [ ] `Entities (GET /v2/entities)` — group business accounts and transfer activity by legal account holder (medium)
-- [ ] `Fiscal invoices and tax filings (GET /v1/invoices; GET /v1/tax_returns; GET /v1/tax_statements)` — analyze fiscal sales records and tax filings separately from recurring payment invoices (medium)
-- [ ] `Payment links (GET /v1/payment_links)` — track requested payment amounts, link status, and collection activity across payment links (medium)
+- [x] `Entities (GET /v2/entities)` — group business accounts and transfer activity by legal account holder (medium)
+- [x] `Fiscal invoices and tax filings (GET /v1/invoices; GET /v1/tax_returns; GET /v1/tax_statements)` — analyze fiscal sales records and tax filings separately from recurring payment invoices (medium)
+- [x] `Payment links (GET /v1/payment_links)` — track requested payment amounts, link status, and collection activity across payment links (medium)
 - [x] `Transfer batches (GET /v2/transfer_batches)` — group outbound transfers by the Dashboard approval batch and track batch status and settled amounts (medium)
 
 Note: The versioned vendor index and linked pages supplied embedded OpenAPI operations and object fields. Current accounts and movements use v1 open banking routes; business accounts and fiscal invoices are separate resources. Movement and payout reads require parent IDs; fiscal records require suitable link tokens and represent three grouped operations. Webhook configuration, token refresh, and uploads are excluded; source webhook updates do not create an event history table.
@@ -12071,7 +12073,7 @@ Note (2026-11-19): Parsed the full OpenAPI spec. Most data is in POST report end
 
 ## Promptwatch — **thin**
 
-Today (10): `brands`, `grouped_citations`, `models`, `monitors`, `personas`, `prompts`, `responses`, `tags`, `topics`, `visitor_trends`
+Today (13): `actions`, `brands`, `grouped_citations`, `models`, `monitors`, `personas`, `prompts`, `query_fanouts`, `responses`, `tags`, `topics`, `tracked_pages`, `visitor_trends`
 
 Diffed against: <https://promptwatch.com/docs/v2/openapi.json>
 
@@ -12079,10 +12081,10 @@ Diffed against: <https://promptwatch.com/docs/v2/openapi.json>
 - [x] `Brands (GET /api/v2/brands)` — identify tracked brands and classify competitors for mention analysis (high)
 - [x] `Grouped citations (GET /api/v2/citations/grouped)` — analyze cited URLs, citation share, position, and source authority beyond response citation counts (high)
 - [x] `Visitor trends (GET /api/v2/analytics/visitors/trend)` — measure website traffic from AI referrers over time (high)
-- [ ] `Crawler activity events (GET /api/v2/analytics/crawlers/events)` — analyze AI crawler requests, failures, and requested pages (medium)
-- [ ] `Query fanouts (GET /api/v2/query-fanouts)` — analyze search queries generated by AI models when answering tracked prompts (medium)
-- [ ] `Tracked pages (GET /api/v2/page-tracker)` — measure citation performance for individual website pages (medium)
-- [ ] `Action items (GET /api/v2/actions)` — track optimization recommendations, completion, and resulting changes (medium)
+- [ ] `Crawler activity events (GET /api/v2/analytics/crawlers/events)` — analyze AI crawler requests, failures, and requested pages (medium) Skipped: raw request log with no row id, sort parameter or documented order, and its volume exceeds the source's per-sync page cap.
+- [x] `Query fanouts (GET /api/v2/query-fanouts)` — analyze search queries generated by AI models when answering tracked prompts (medium)
+- [x] `Tracked pages (GET /api/v2/page-tracker)` — measure citation performance for individual website pages (medium)
+- [x] `Action items (GET /api/v2/actions)` — track optimization recommendations, completion, and resulting changes (medium)
 - [ ] `Project events (GET /api/v2/events)` — connect prompt changes and completed actions with metric movements (medium)
 - [ ] `Organization usage (GET /api/v2/usage)` — monitor response consumption, credits, and limits across projects (medium)
 

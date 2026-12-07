@@ -26,8 +26,6 @@ if TYPE_CHECKING:
     from .registry import ProcessRegistry
     from .resolver import ResolvedEnvironment
 
-PERSONHOG_LEADER_PATH_UNITS = frozenset({"personhog-router-leader", "personhog-leader", "personhog-identity"})
-
 
 def _dev_sandbox_enabled() -> bool:
     """Dev filesystem sandbox is on by default; opt out with POSTHOG_DEV_SANDBOX=0 (strict)."""
@@ -101,10 +99,9 @@ def _build_docker_compose_shell(profiles: list[str]) -> str:
 
 # bin/mprocs.yaml has no intent resolution: every proc in it autostarts, so it
 # needs every profile those procs depend on (temporal-worker and
-# recording-rasterizer wait on `temporal`; personhog-etcd-init docker-execs
-# into `etcd`) — this reproduces master's unprofiled `docker-compose.dev.yml`
-# service set exactly.
-_STATIC_MPROCS_PROFILES = ["dev_tools", "dynamodb", "etcd", "observability", "temporal"]
+# recording-rasterizer wait on `temporal`) — this reproduces master's unprofiled
+# `docker-compose.dev.yml` service set exactly.
+_STATIC_MPROCS_PROFILES = ["dev_tools", "dynamodb", "observability", "temporal"]
 
 
 def build_static_docker_compose_shell() -> str:
@@ -114,9 +111,13 @@ def build_static_docker_compose_shell() -> str:
 
 def build_e2e_docker_compose_shell() -> str:
     """bin/mprocs-e2e.yaml's docker-compose shell: never sandboxed, plus an explicit
-    `up` for personhog-replica/router under the ingestion profile."""
+    `up` for the personhog services under the ingestion profile."""
     up_cmd = build_docker_compose_command([], "up --pull always -d")
-    personhog_cmd = build_docker_compose_command(["ingestion"], "up -d personhog-replica personhog-router")
+    personhog_cmd = build_docker_compose_command(
+        ["ingestion"],
+        "up -d personhog-replica personhog-router personhog-router-leader personhog-leader personhog-identity"
+        " personhog-writer personhog-publisher personhog-changelog-relay",
+    )
     logs_cmd = build_docker_compose_command([], "logs --tail=100 -f")
     return f'{up_cmd} && {personhog_cmd} && echo "{_READY_MARKER}" && {logs_cmd}'
 
@@ -302,8 +303,6 @@ class MprocsGenerator(ConfigGenerator):
                 proc_config = self._add_personhog_env(proc_config, resolved)
             if name == "nodejs":
                 proc_config = self._add_personhog_env(proc_config, resolved)
-            if name in ("backend", "celery-worker", "temporal-worker", "dagster"):
-                proc_config = self._add_personhog_leader_write_env(proc_config, resolved)
 
             # Special handling for temporal-worker - install uv groups when capabilities require them
             if name == "temporal-worker":
@@ -481,24 +480,6 @@ printf '  {gray}Run {reset}{blue}hogli dev:setup{reset}{gray} to tailor this to 
         original_shell = proc_config.get("shell", "")
         if original_shell:
             env_exports = "export PERSONHOG_ADDR='127.0.0.1:50052'"
-            proc_config["shell"] = f"{env_exports} && {original_shell}"
-
-        return proc_config
-
-    def _add_personhog_leader_write_env(
-        self, proc_config: dict[str, Any], resolved: ResolvedEnvironment
-    ) -> dict[str, Any]:
-        """Send Django's person deletes through the leader when the processes that serve that path run.
-
-        Ingestion writes persons through the leader then, and a delete that skips the leader is undone by the
-        leader's next write. With one of them excluded the path cannot answer, so Django keeps its default.
-        """
-        if not PERSONHOG_LEADER_PATH_UNITS <= resolved.units:
-            return proc_config
-
-        original_shell = proc_config.get("shell", "")
-        if original_shell:
-            env_exports = "export PERSONHOG_WRITE_PATH='leader' PERSONHOG_LIFECYCLE_ADDR='127.0.0.1:50054'"
             proc_config["shell"] = f"{env_exports} && {original_shell}"
 
         return proc_config
