@@ -323,10 +323,10 @@ class TestSlackTransport(APIBaseTest):
         [
             ("not_in_channel", True),
             ("account_inactive", True),
-            ("invalid_auth", True),
             ("token_revoked", True),
             ("is_archived", True),
             ("channel_not_found", True),
+            ("invalid_auth", False),
             ("missing_scope", False),
             ("ratelimited", False),
             ("internal_error", False),
