@@ -171,7 +171,8 @@ Response handling, such as what to do on a 403 or 429, stays with the caller.
 ### Callers that may wait
 
 `transport/patient.py` holds `PatientCaller`, exported from `posthog.egress.transport`, an opt-in loop around one `<domain>_request` call for a caller that may wait: a background job, an import step, or a Temporal activity.
-It waits and sends again when the budget sheds the call, retries connection errors and 5xx with a capped backoff, and waits for a 429 as long as the vendor asks, up to a cap.
+It waits and sends again when the budget sheds the call, retries connection errors and 5xx with a capped backoff, and waits for a 429 as long as the vendor asks.
+When a 429 or a 5xx asks for a wait over the policy's cap, the call fails at once with `RequestedWaitTooLong`, which carries the requested seconds, so the caller or its task retries later instead of sending inside the vendor's window.
 `read_retry_after` in `transport/retry_after.py` reads that wait from `Retry-After`, as seconds or an HTTP-date, or from a vendor reset header such as `X-RateLimit-Reset`.
 A domain with another header passes its own reader.
 A `PatiencePolicy` sets every count and cap, and the caller passes the `sleep` it may use, so a caller with a deadline passes a `sleep` that stops at it.

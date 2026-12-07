@@ -12,6 +12,7 @@ from posthog.egress.transport.patient import (
     PatientCaller,
     PatientCallFailed,
     RateLimitWaits,
+    RequestedWaitTooLong,
     ResponseTooLarge,
     TransientRetries,
     read_capped_body,
@@ -103,7 +104,7 @@ class TestPatientCaller(SimpleTestCase):
                 {"anthropic-ratelimit-requests-reset": "2026-03-06T13:00:00Z"},
                 45.0,
             ),
-            ("wait_over_the_cap", RateLimitWaits(max_wait_seconds=60.0), {"Retry-After": "9999"}, 60.0),
+            ("wait_at_the_cap", RateLimitWaits(max_wait_seconds=60.0), {"Retry-After": "60"}, 60.0),
             ("no_header_backs_off", RateLimitWaits(), {}, 1.0),
         ]
     )
@@ -118,6 +119,28 @@ class TestPatientCaller(SimpleTestCase):
 
         assert response.status_code == 200
         assert self.sleeps == [expected_wait]
+
+    @parameterized.expand(
+        [
+            ("rate_limited", 429, {"Retry-After": "61"}, 61.0),
+            ("server_error", 503, {"Retry-After": "120"}, 120.0),
+            ("far_reset_header", 429, {"X-RateLimit-Reset": "1772799000"}, 600.0),
+        ]
+    )
+    @responses.activate
+    def test_wait_over_the_cap_fails_at_once(
+        self, _name: str, status: int, headers: dict[str, str], requested_seconds: float
+    ) -> None:
+        responses.add(responses.GET, _URL, status=status, headers=headers)
+        caller = self._caller(PatiencePolicy(rate_limit=RateLimitWaits(max_wait_seconds=60.0)))
+
+        with self.assertRaises(RequestedWaitTooLong) as raised:
+            caller.send(_get)
+
+        assert raised.exception.status_code == status
+        assert raised.exception.requested_seconds == requested_seconds
+        assert len(responses.calls) == 1
+        assert self.sleeps == []
 
     @responses.activate
     def test_rate_limit_waits_run_out(self) -> None:

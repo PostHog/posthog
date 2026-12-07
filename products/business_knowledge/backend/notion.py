@@ -39,8 +39,9 @@ NOTION_MAX_BACKOFF_SECONDS = 60.0
 # at the deadline when it is nearer.
 NOTION_BUDGET_WAIT_SECONDS = 5.0
 NOTION_MAX_BUDGET_WAITS = 24
-# Notion can ask for a wait of several minutes. A retry inside that window fails again,
-# so the client waits the full time up to this bound, or stops when its deadline is nearer.
+# Notion can ask for a wait of several minutes. A retry inside that window fails again, so the
+# client waits the full time up to this bound, or stops when its deadline is nearer. A longer wait
+# fails the request at once, and the next refresh tries again.
 NOTION_MAX_RETRY_AFTER_SECONDS = 600.0
 # The token check runs inside an API request, so it gets one short attempt and never sleeps.
 NOTION_TOKEN_CHECK_TIMEOUT_SECONDS = 10

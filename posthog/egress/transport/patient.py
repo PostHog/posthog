@@ -11,7 +11,9 @@ client used to hand-roll:
 - it waits and sends again when the domain's budget sheds the call;
 - it retries a connection error, an allowed timeout, and a transient status (5xx by default) with
   a capped exponential backoff;
-- it waits for the vendor's 429, for the time the vendor asks for, up to a cap.
+- it waits for the vendor's 429, for the time the vendor asks for. When the vendor asks for more
+  than the cap, it raises :class:`RequestedWaitTooLong` at once, so the caller or its task retries
+  later instead of sending again inside the vendor's window.
 
 It never retries a refused redirect or any other 4xx, and it hands every other response back for
 the caller to handle. A request error that leaves it is a :class:`PatientCallFailed` that names
@@ -55,7 +57,8 @@ class TransientRetries:
 class RateLimitWaits:
     """Waits for a 429. The wait is the one the vendor asks for, read by
     :func:`~posthog.egress.transport.retry_after.read_retry_after` unless the domain passes its own
-    ``read_wait_seconds``. A wait over ``max_wait_seconds`` is cut to it."""
+    ``read_wait_seconds``. A wait over ``max_wait_seconds`` fails the call at once, and so does one
+    that a 5xx asks for."""
 
     max_waits: int = 3
     max_wait_seconds: float = 60.0
@@ -94,6 +97,16 @@ class PatientCallFailed(requests.RequestException):
         super().__init__(f"Egress call failed: {reason}")
         self.error_type = error_type
         self.status_code = status_code
+
+
+class RequestedWaitTooLong(PatientCallFailed):
+    """The vendor asked for a longer wait than ``RateLimitWaits.max_wait_seconds``. A send inside
+    that window fails again and spends a wait, so the call stops at once. ``requested_seconds`` is
+    the wait the vendor asked for, so the caller can schedule its retry after it."""
+
+    def __init__(self, *, status_code: int, requested_seconds: float) -> None:
+        super().__init__(status_code=status_code)
+        self.requested_seconds = requested_seconds
 
 
 class ResponseTooLarge(Exception):
@@ -181,13 +194,16 @@ class PatientCaller:
         asked = self._requested_wait_seconds(response)
         if asked is None:
             return fallback
-        return min(asked, rate_limit.max_wait_seconds)
+        if asked > rate_limit.max_wait_seconds:
+            raise RequestedWaitTooLong(status_code=response.status_code, requested_seconds=asked)
+        return asked
 
     def send(self, request: Callable[[], requests.Response]) -> requests.Response:
         """Send ``request`` until it gives a response the caller must handle, and return it.
 
         Raises :class:`PatientCallFailed` when a request error is not transient or when the
-        retries or rate-limit waits run out, and the domain's ``EgressBudgetExhausted`` when the
+        retries or rate-limit waits run out, its subclass :class:`RequestedWaitTooLong` when the
+        vendor asks for a wait over the cap, and the domain's ``EgressBudgetExhausted`` when the
         budget waits run out.
         """
         transient = self._policy.transient

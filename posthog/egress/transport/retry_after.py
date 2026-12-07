@@ -49,7 +49,8 @@ def _seconds_from_retry_after(value: str, *, now: float) -> float | None:
     epoch_wait = _seconds_until_epoch_in_retry_after(delay, now=now)
     if epoch_wait is None:
         return max(0.0, delay)
-    # A reset instant in the past says the window has cleared, so the caller backs off instead.
+    # A reset in the past says the window has cleared, so the caller backs off instead of sending
+    # again with no wait at all.
     return epoch_wait if epoch_wait > 0 else None
 
 
@@ -71,7 +72,6 @@ def _seconds_from_rfc3339_reset(value: str, now: float) -> float | None:
     return reset_at.timestamp() - now
 
 
-# Each reset header, paired with the parser that turns its value into seconds from now.
 _RESET_HEADERS: tuple[tuple[str, Callable[[str, float], float | None]], ...] = (
     # Sentry signals its rate-limit window with a UNIX epoch instead of ``Retry-After``.
     ("X-Sentry-Rate-Limit-Reset", _seconds_from_epoch_reset),
@@ -118,8 +118,6 @@ def read_retry_after(response: requests.Response, *, now: float, replenish_cap_s
         if not value:
             continue
         seconds = parse(value, now)
-        # A reset in the past says the window has cleared, so the caller backs off instead of
-        # sending again with no wait at all.
         return seconds if seconds is not None and seconds > 0 else None
 
     return None
