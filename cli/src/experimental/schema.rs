@@ -3,7 +3,7 @@ use inquire::{InquireError, Select, Text};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use tracing::info;
 
 use crate::api::client::PHClient;
@@ -296,6 +296,13 @@ pub fn pull(
         anyhow::bail!("--sdk only applies to TypeScript. Pass --language typescript too");
     }
 
+    let project_root = std::env::current_dir().context("Failed to read the current directory")?;
+    if !is_inside(&project_root, "posthog.json") {
+        anyhow::bail!(
+            "posthog.json links to a file outside the current directory, so posthog-cli won't write to it. \
+             Replace the link with the file it points to."
+        );
+    }
     let config = SchemaConfig::load();
     let saved = config.get_language(language);
     let module = Module {
@@ -317,7 +324,6 @@ pub fn pull(
     let client = &context().client;
 
     // Determine output path
-    let project_root = std::env::current_dir().context("Failed to read the current directory")?;
     let output_path = determine_output_path(module, output_override, &config, &project_root)?;
 
     // Fetch definitions from the server
@@ -391,14 +397,14 @@ fn determine_output_path(
 ) -> Result<String> {
     // If CLI override is provided, use it (and normalize it)
     if let Some(path) = output_override {
-        return Ok(normalize_output_path(&path, module));
+        return chosen_output_path(project_root, normalize_output_path(&path, module));
     }
 
     // Check if posthog.json exists and has an output_path for this language
     if let Some(path) = config.get_output_path(module.language) {
         if !is_inside(project_root, &path) {
             anyhow::bail!(
-                "posthog.json sets the {} module path to {path}, which is outside the current directory, \
+                "posthog.json sets the {} module path to {path:?}, which is outside the current directory, \
                  so posthog-cli won't write there. Change output_path in posthog.json to a path inside \
                  the current directory, or pass --output to choose where to write the module.",
                 module.display_name()
@@ -430,21 +436,49 @@ fn determine_output_path(
     .prompt()
     .unwrap_or(default_filename.to_string());
 
-    Ok(normalize_output_path(&path, module))
+    chosen_output_path(project_root, normalize_output_path(&path, module))
+}
+
+fn chosen_output_path(project_root: &Path, path: String) -> Result<String> {
+    if enters(project_root, &path) && !is_inside(project_root, &path) {
+        anyhow::bail!(
+            "posthog-cli can't confirm that {path:?} stays inside the current directory, because it goes \
+             through a link or `..`, so it won't write there. Remove the link, or pass --output with the \
+             path the link points to."
+        );
+    }
+    Ok(path)
+}
+
+fn enters(root: &Path, path: &str) -> bool {
+    let mut position = PathBuf::new();
+    for component in root.join(path).components() {
+        match component {
+            Component::ParentDir => {
+                position.pop();
+            }
+            Component::CurDir => {}
+            other => position.push(other),
+        }
+        if position != root && position.starts_with(root) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_inside(root: &Path, path: &str) -> bool {
-    let relative = Path::new(path);
-    if !relative
+    let path = Path::new(path);
+    if path
         .components()
-        .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+        .any(|component| component == Component::ParentDir)
     {
         return false;
     }
-    let Ok(root) = root.canonicalize() else {
+    let Ok(canonical_root) = root.canonicalize() else {
         return false;
     };
-    let mut existing = root.join(relative);
+    let mut existing = root.join(path);
     while fs::symlink_metadata(&existing).is_err() {
         if !existing.pop() {
             return false;
@@ -452,7 +486,7 @@ fn is_inside(root: &Path, path: &str) -> bool {
     }
     existing
         .canonicalize()
-        .is_ok_and(|resolved| resolved.starts_with(&root))
+        .is_ok_and(|resolved| resolved.starts_with(&canonical_root))
 }
 
 fn normalize_output_path(path: &str, module: Module) -> String {
@@ -627,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_output_path_must_stay_inside_the_project() {
+    fn output_path_must_not_lead_outside_the_project() {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
         let outside = dir.path().join("outside");
@@ -637,30 +671,47 @@ mod tests {
         symlink(&outside, project.join("linked_dir")).unwrap();
         symlink(outside.join("existing.py"), project.join("linked_file.py")).unwrap();
         symlink(outside.join("missing.py"), project.join("dangling.py")).unwrap();
+        let absolute_inside = project
+            .join("src/posthog_typed.py")
+            .to_string_lossy()
+            .into_owned();
         let absolute_outside = outside.join("new.py").to_string_lossy().into_owned();
 
         let cases = [
-            ("posthog_typed.py", true),
-            ("src/posthog_typed.py", true),
-            ("src/not_yet_created/posthog_typed.py", true),
-            ("../outside/new.py", false),
-            (absolute_outside.as_str(), false),
-            ("linked_dir/new.py", false),
-            ("linked_file.py", false),
-            ("dangling.py", false),
+            ("posthog_typed.py", true, true),
+            ("src/posthog_typed.py", true, true),
+            ("src/not_yet_created/posthog_typed.py", true, true),
+            (absolute_inside.as_str(), true, true),
+            ("../outside/new.py", false, true),
+            (absolute_outside.as_str(), false, true),
+            ("src/not_yet_created/../../../outside/new.py", false, false),
+            ("linked_dir/new.py", false, false),
+            ("linked_file.py", false, false),
+            ("dangling.py", false, false),
         ];
 
         let mismatches: Vec<String> = cases
             .iter()
-            .filter_map(|(saved_path, allowed)| {
-                let result = determine_output_path(
+            .flat_map(|(path, saved_allowed, chosen_allowed)| {
+                let saved = determine_output_path(
                     PYTHON,
                     None,
-                    &config_with_saved_output_path(saved_path),
+                    &config_with_saved_output_path(path),
                     &project,
                 );
-                (result.is_ok() != *allowed).then(|| format!("{saved_path} -> {result:?}"))
+                let chosen = determine_output_path(
+                    PYTHON,
+                    Some(path.to_string()),
+                    &SchemaConfig::default(),
+                    &project,
+                );
+                [
+                    (saved.is_ok() != *saved_allowed).then(|| format!("saved {path} -> {saved:?}")),
+                    (chosen.is_ok() != *chosen_allowed)
+                        .then(|| format!("chosen {path} -> {chosen:?}")),
+                ]
             })
+            .flatten()
             .collect();
         assert!(mismatches.is_empty(), "{mismatches:#?}");
     }
