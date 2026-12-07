@@ -661,7 +661,7 @@ class TestCustomerIOPushDevices(ClickhouseTestMixin, _CustomerIOTestCase):
             )
         )
 
-        with self.assertRaises(Exception):
+        with self.assertRaisesMessage(RuntimeError, "capture down"):
             self._run()
 
         preferences = self._preferences()
