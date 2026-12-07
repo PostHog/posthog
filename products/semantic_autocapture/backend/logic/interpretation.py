@@ -28,7 +28,6 @@ from posthog.llm.gateway_client import build_openai_client, team_distinct_id
 from ..facade.contracts import InteractionSignature, SignatureInterpretation
 from .rendering import render_signature
 
-# The gateway's product_analytics route allows this model and no other.
 MODEL = "gpt-4.1-mini"
 AI_PRODUCT = "semantic_autocapture"
 BATCH_SIZE = 25
@@ -115,7 +114,6 @@ def interpret_signatures(
     if not signatures:
         return []
     llm = client or build_openai_client(
-        "product_analytics",
         ai_product=AI_PRODUCT,
         properties={"team_id": str(team_id)},
         distinct_id=team_distinct_id(team_id),

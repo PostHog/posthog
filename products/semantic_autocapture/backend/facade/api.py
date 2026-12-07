@@ -75,7 +75,6 @@ def maintain_events(
 ) -> list[contracts.MaintenanceMatch]:
     team = Team.objects.get(id=team_id)
     llm = build_openai_client(
-        "product_analytics",
         ai_product=interpretation.AI_PRODUCT,
         properties={"team_id": str(team_id)},
         distinct_id=team_distinct_id(team_id),

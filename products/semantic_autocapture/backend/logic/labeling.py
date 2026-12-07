@@ -203,7 +203,6 @@ def label_clusters(
         with lock:
             if llm is None:
                 llm = build_openai_client(
-                    "product_analytics",
                     ai_product=AI_PRODUCT,
                     properties={"team_id": str(team_id)},
                     distinct_id=team_distinct_id(team_id),
