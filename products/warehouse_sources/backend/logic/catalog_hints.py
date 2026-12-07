@@ -78,7 +78,9 @@ _SEPARATOR = re.compile(r"[:=]")
 _LONG_VALUE = re.compile(r"\s*\\?['\"]?[A-Za-z0-9+/_\-]{12,}")
 _QUOTED_VALUE = re.compile(r"\s*\\?['\"][^'\"\s\\]{8,}")
 MAX_SECRET_NAME = 64
-_SECRET_NAME = re.compile(r"(?i)password|passwd|secret|token|(?:api|access|private|signing|encryption|master)[_-]?key")
+_SECRET_NAME = re.compile(
+    r"(?i)password|passwd|secret|token|(?:api|access|account|private|signing|encryption|master)[_-]?key"
+)
 
 
 @frozen
