@@ -190,6 +190,7 @@ describe('HogFunctionInvocationPipeline', () => {
         const recorded: unknown[] = []
         const withDeadLetters = new HogFunctionInvocationPipeline(config, {
             hogFunctionManager,
+            hiddenPropertiesManager: { getStrippers: jest.fn().mockResolvedValue({}) } as any,
             hogInputsService: {} as any,
             hogWatcher,
             hogWatcherMirror: hogWatcher,
