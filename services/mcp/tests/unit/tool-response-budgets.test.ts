@@ -762,9 +762,7 @@ describe('tool response budgets', () => {
                 toolName: 'query-logs',
                 params: format === 'json' ? { output_format: 'json' } : {},
             })
-            const text = capResponseToBudget(payload, maxTokens)
-                .content.map((part) => part.text)
-                .join('')
+            const text = capResponseToBudget(payload, maxTokens).content[0].text
             expect(byteLength(text)).toBeLessThanOrEqual(maxResponseBytes(maxTokens))
             return (format === 'json' ? JSON.parse(text) : decode(text)) as ReturnType<typeof capLogs>
         }
