@@ -103,6 +103,10 @@ class CommunitySkillPublishValidationError(CommunitySkillPublishError):
     """
 
 
+def community_skill_name_taken_message(slug: str) -> str:
+    return f"A community skill named '{slug}' already exists. Rename your skill to publish it as a new one."
+
+
 class _CommunitySkillsPublisher(GitHubIntegration):
     """Publisher client whose Integration row is transient and belongs to no team.
 
@@ -757,6 +761,11 @@ def _write_branch_and_pull_request(
     existing_pr = publisher.get_open_pull_request_for_head(repo, branch)
     if existing_pr is not None:
         _require_publishable_base(existing_pr, base=base)
+
+    # The catalog table is filled by a periodic sync, so it does not list a skill that merged after
+    # the last sync or an entry that sync skipped. The base branch is what this commit replaces.
+    if publisher.get_file_entry(repo, f"{SKILLS_DIR}/{slug}/SKILL.md", ref=base) is not None:
+        raise CommunitySkillPublishValidationError(community_skill_name_taken_message(slug))
 
     commit_result = publisher.commit_files_to_branch(
         repo,

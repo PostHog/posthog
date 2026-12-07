@@ -20,10 +20,11 @@ from .community_publish_services import (
     CommunitySkillPublishError,
     CommunitySkillPublishNotConfiguredError,
     CommunitySkillPublishValidationError,
+    community_skill_name_taken_message,
     publish_skill_to_community,
     publishable_tags,
 )
-from .community_skill_services import get_community_skill_by_slug
+from .community_skill_services import community_skill_slug_has_catalog_row
 from .skill_analytics import record_skill_event, skill_analytics_props
 from .skill_serializers import (
     CommunitySkillPublishResultSerializer,
@@ -81,13 +82,11 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
 
         # The publish commit replaces skills/{slug} and sync upserts the catalog row by slug, so a
         # merged publish onto a listed slug overwrites that entry. The catalog does not record who
-        # published a slug, so there is no owner to compare against and every listed slug is refused.
-        # A soft-deleted entry is not listed and stays publishable.
-        if get_community_skill_by_slug(skill.name) is not None:
+        # published a slug, so there is no owner to compare against and every slug with a row is
+        # refused, removed entries included.
+        if community_skill_slug_has_catalog_row(skill.name):
             return Response(
-                {
-                    "detail": f"A community skill named '{skill.name}' already exists. Rename your skill to publish it as a new one."
-                },
+                {"detail": community_skill_name_taken_message(skill.name)},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
