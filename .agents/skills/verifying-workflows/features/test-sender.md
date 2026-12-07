@@ -33,5 +33,5 @@ It sends from a PostHog address before the project has its own verified domain, 
 - The API answers 200 with status `success` even when the step did not send. The step's real result is in the response's `execResult` (`status`, `reason`) and its logs. Look for the mail, not the API status.
 - `reason: authorization_unavailable`: the worker could not read the organization in 2 seconds. In dev that means the Node process's libuv pool is busy with Kafka consumers, so Postgres logins wait. Start Node with `UV_THREADPOOL_SIZE=64`.
 - `reason: pause_state_unavailable`: the tenant mirror is missing or older than five minutes. A Celery beat task refreshes it each minute through SES `GetTenant`. Without SES the call fails, so a plain dev stack has no mirror.
-- `reason: not_member`: the recipient is not a verified member. The API verifies a member only through the emailed link, so a local proof marks its recipient verified in the database.
+- `reason: not_member`: the recipient is not a verified member. A member becomes verified through the normal email verification flow: the link in the verification email.
 - The email-sandbox worker listens on 6760, because push-api already takes 6750.

@@ -23,5 +23,5 @@ The user sends a one-time, scheduled or recurring message to an audience, throug
 
 ## Gotchas
 
-- A real send needs the `hogflow` worker and an email sender. On a local stack only the test sender or a maildev sender can send (see [email-channel-setup.md](email-channel-setup.md)).
+- A real send needs the `hogflow` worker and an email sender. The default dev setup has no working SES, so there only the test sender or a maildev sender can send (see [email-channel-setup.md](email-channel-setup.md)). A stack with real SES credentials sends a broadcast to its real audience.
 - "Send me a test" shows only when the project has no deliverable sender of its own.
