@@ -36,8 +36,8 @@ BATCH_SIZE = 25
 INTERPRET_CONCURRENCY = 4
 # Names already given, handed to every later batch so one control is not renamed per batch.
 MAX_VOCABULARY = 300
-# The model sometimes returns an empty reading for a control that carries a label or identifier, in one run for a
-# fifth of them. Those are asked once more, together, with the contradiction pointed out.
+# The model sometimes returns an empty reading for a control that carries a label or identifier. Those controls are
+# asked once more, together, with the contradiction pointed out.
 RETRY_NOTE = (
     "Every element below carries a label, an identifier, class words, a link target or a named container, so each "
     "one is nameable. Name every one.\n\n"

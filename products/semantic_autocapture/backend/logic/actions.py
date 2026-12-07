@@ -33,7 +33,6 @@ for _role, _phrase in ANCESTOR_ROLES.items():
     _ROLE_OF_PHRASE.setdefault(_phrase, _role)
 _EXTRAS = ("tag", "href", "label", "ancestor", "url")
 _SELECTOR_PART = re.compile(r'\[[^=\]]+="(?:[^"\\]|\\.)*"\]')
-# Every quoted value in a chain, whatever attribute it belongs to: an attribute's value, an element's text or its link.
 _CHAIN_VALUE = re.compile(r'="((?:[^"\\]|\\.)*)"')
 
 

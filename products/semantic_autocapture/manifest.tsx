@@ -7,16 +7,10 @@ import { ProductManifest } from '../../frontend/src/types'
 
 export const manifest: ProductManifest = {
     name: 'SemanticAutocapture',
-    scenes: {
-        // Define scenes here
-    },
-    routes: {
-        // Define routes here
-    },
+    scenes: {},
+    routes: {},
     redirects: {},
-    urls: {
-        // Define URL helpers here
-    },
+    urls: {},
     fileSystemTypes: {},
     treeItemsNew: [],
     treeItemsProducts: [],
