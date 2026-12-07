@@ -47,15 +47,9 @@ class SaveSummaryEventContext:
     focus_scope: str = ""
 
 
-def _save_trace_summary_event(
-    ctx: SaveSummaryEventContext,
-    event_count: int,
-) -> None:
+def _summary_event_properties(ctx: SaveSummaryEventContext) -> dict[str, object]:
     sr = ctx.summary_result
-    summary_bullets_json = [bullet.model_dump() for bullet in sr.summary_bullets]
-    summary_notes_json = [note.model_dump() for note in sr.interesting_notes]
-
-    properties = {
+    return {
         "$ai_trace_id": ctx.trace_id,
         "$ai_batch_run_id": ctx.batch_run_id,
         "$ai_clustering_job_id": ctx.job_id,
@@ -64,19 +58,23 @@ def _save_trace_summary_event(
         **({"$ai_pattern_focus_scope": ctx.focus_scope} if ctx.focus_scope else {}),
         "$ai_summary_title": sr.title,
         "$ai_summary_flow_diagram": sr.flow_diagram,
-        "$ai_summary_bullets": summary_bullets_json,
-        "$ai_summary_interesting_notes": summary_notes_json,
+        "$ai_summary_bullets": [bullet.model_dump() for bullet in sr.summary_bullets],
+        "$ai_summary_interesting_notes": [note.model_dump() for note in sr.interesting_notes],
         "$ai_text_repr_length": ctx.text_repr_length,
-        "$ai_event_count": event_count,
         "trace_timestamp": ctx.trace_first_timestamp,
     }
 
+
+def _save_trace_summary_event(
+    ctx: SaveSummaryEventContext,
+    event_count: int,
+) -> None:
     create_generated_ai_event(
         event_uuid=uuid4(),
         event=constants.EVENT_NAME_TRACE_SUMMARY,
         team=ctx.team,
         distinct_id=f"trace_summary_{ctx.team_id}",
-        properties=properties,
+        properties={**_summary_event_properties(ctx), "$ai_event_count": event_count},
     )
 
 
@@ -84,32 +82,12 @@ def _save_generation_summary_event(
     ctx: SaveSummaryEventContext,
     generation_id: str,
 ) -> None:
-    sr = ctx.summary_result
-    summary_bullets_json = [bullet.model_dump() for bullet in sr.summary_bullets]
-    summary_notes_json = [note.model_dump() for note in sr.interesting_notes]
-
-    properties = {
-        "$ai_generation_id": generation_id,
-        "$ai_trace_id": ctx.trace_id,
-        "$ai_batch_run_id": ctx.batch_run_id,
-        "$ai_clustering_job_id": ctx.job_id,
-        "$ai_clustering_job_name": ctx.job_name,
-        "$ai_summary_mode": ctx.mode,
-        **({"$ai_pattern_focus_scope": ctx.focus_scope} if ctx.focus_scope else {}),
-        "$ai_summary_title": sr.title,
-        "$ai_summary_flow_diagram": sr.flow_diagram,
-        "$ai_summary_bullets": summary_bullets_json,
-        "$ai_summary_interesting_notes": summary_notes_json,
-        "$ai_text_repr_length": ctx.text_repr_length,
-        "trace_timestamp": ctx.trace_first_timestamp,
-    }
-
     create_generated_ai_event(
         event_uuid=uuid4(),
         event=constants.EVENT_NAME_GENERATION_SUMMARY,
         team=ctx.team,
         distinct_id=f"generation_summary_{ctx.team_id}",
-        properties=properties,
+        properties={**_summary_event_properties(ctx), "$ai_generation_id": generation_id},
     )
 
 

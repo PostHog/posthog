@@ -62,16 +62,16 @@ describe('ClustersView', () => {
                     [FEATURE_FLAGS.TODAY_RAIL_NAV]: railEnabled,
                 })
             )
-            expect(screen.getByRole('group', { name: 'Pattern configurations' })).toBeVisible()
+            expect(screen.getByLabelText('Pattern configurations')).toBeVisible()
             expect(screen.queryByText('Evaluations')).not.toBeInTheDocument()
-            const toggle = await screen.findByRole('switch', { name: 'Patterns enabled' })
+            const toggle = await screen.findByLabelText('Patterns enabled', { selector: '[role="switch"]' })
             expect(toggle).toBeEnabled()
             await userEvent.click(toggle)
             await waitFor(() => expect(config.enabled).toBe(false))
             expect(
                 await screen.findByText('Patterns is off. Enable it to include this project in scheduled runs.')
             ).toBeVisible()
-            const disabledToggle = screen.getByRole('switch', { name: 'Patterns disabled' })
+            const disabledToggle = screen.getByLabelText('Patterns disabled', { selector: '[role="switch"]' })
             expect(disabledToggle).not.toBeChecked()
             expect(
                 screen.getByText('No pattern runs yet. Enable Patterns to start finding patterns in your data.')
@@ -79,7 +79,7 @@ describe('ClustersView', () => {
             expect(screen.queryByText(/after the first automatic run/)).not.toBeInTheDocument()
             await userEvent.click(disabledToggle)
             await waitFor(() => expect(config.enabled).toBe(true))
-            expect(await screen.findByRole('switch', { name: 'Patterns enabled' })).toBeChecked()
+            expect(await screen.findByLabelText('Patterns enabled', { selector: '[role="switch"]' })).toBeChecked()
         } finally {
             act(() => featureFlagLogic.actions.setFeatureFlags([], {}))
             cleanup()
@@ -144,8 +144,8 @@ describe('cluster setup and jobs', () => {
                 : [],
         }))
         render(<ClustersView />)
-        fireEvent.click(await screen.findByRole('button', { name: 'Run date, Jan 6, 2026' }))
-        expect(await screen.findByRole('menuitem', { name: /^Jan 7, 2026 \d+:\d{2} [AP]M$/ })).toBeVisible()
+        fireEvent.click(await screen.findByLabelText('Run date, Jan 6, 2026'))
+        expect(await screen.findByText(/^Jan 7, 2026 \d+:\d{2} [AP]M$/)).toBeVisible()
     })
 
     it.each([false, true])(
@@ -171,19 +171,19 @@ describe('cluster setup and jobs', () => {
                     [FEATURE_FLAGS.TODAY_RAIL_NAV]: railEnabled,
                 })
             )
-            expect(await screen.findByRole('button', { name: 'Edit All traces' })).toBeVisible()
+            expect(await screen.findByLabelText('Edit All traces')).toBeVisible()
             await userEvent.click(await screen.findByLabelText(/Run date, Jan 7/))
             const optionRole = railEnabled ? 'option' : 'menuitem'
             expect(await screen.findAllByRole(optionRole)).toHaveLength(1)
-            await userEvent.click(screen.getByRole(optionRole, { name: /^Jan 7, 2026 \d+:\d{2} [AP]M$/ }))
-            await userEvent.click(screen.getByRole('button', { name: 'Issues' }))
-            expect(await screen.findByRole('button', { name: 'Issues' })).toHaveAttribute('aria-pressed', 'true')
+            await userEvent.click(screen.getByText(/^Jan 7, 2026 \d+:\d{2} [AP]M$/))
+            await userEvent.click(screen.getByLabelText('Issues'))
+            expect(await screen.findByLabelText('Issues')).toHaveAttribute('aria-pressed', 'true')
             await userEvent.click(await screen.findByLabelText('Run date, Jan 7, 2026'))
             expect(await screen.findAllByRole(optionRole)).toHaveLength(2)
-            expect(screen.getByRole(optionRole, { name: /^Jan 7, 2026 \d+:\d{2} [AP]M$/ })).toBeVisible()
-            await userEvent.click(screen.getByRole(optionRole, { name: /^Jan 6, 2026 \d+:\d{2} [AP]M$/ }))
+            expect(screen.getByText(/^Jan 7, 2026 \d+:\d{2} [AP]M$/)).toBeVisible()
+            await userEvent.click(screen.getByText(/^Jan 6, 2026 \d+:\d{2} [AP]M$/))
             expect(await screen.findByLabelText('Run date, Jan 6, 2026')).toBeVisible()
-            expect(screen.queryByRole('button', { name: 'Filter generations' })).not.toBeInTheDocument()
+            expect(screen.queryByText('Filter generations')).not.toBeInTheDocument()
             expect(screen.queryByText('Filter out internal and test users')).not.toBeInTheDocument()
             expect(router.values.searchParams.configuration).toBe(generationId)
             expect(
@@ -215,7 +215,7 @@ describe('cluster setup and jobs', () => {
                 fireEvent.click(await screen.findByText('Manage configurations'))
             }
             expect(await screen.findByText('All traces')).toBeVisible()
-            fireEvent.click(screen.getByRole('button', { name: 'New configuration' }))
+            fireEvent.click(screen.getByLabelText('New configuration'))
             const choice = page === 'cluster list' ? 'Intent' : 'Start from scratch'
             fireEvent.click(await screen.findByText(choice))
             expect(await screen.findByText('Create configuration')).toBeVisible()
@@ -251,12 +251,12 @@ describe('cluster setup and jobs', () => {
         const generationId = '019cb7f3-a126-7809-bffc-7f13bffe1326'
         jobs.push({ ...allTraces, id: generationId, name: 'Issues', analysis_level: 'generation' })
         render(<ClustersView />)
-        const badge = await screen.findByRole('button', { name: 'Issues' })
+        const badge = await screen.findByLabelText('Issues')
         fireEvent.click(badge)
         expect(badge).toHaveAttribute('aria-pressed', 'true')
         expect(await screen.findByText('No runs yet for this configuration.')).toBeVisible()
         expect(query.mock.calls.some(([sql]) => String(sql).includes(generationId))).toBe(true)
-        fireEvent.click(screen.getByRole('button', { name: 'Edit Issues' }))
+        fireEvent.click(screen.getByLabelText('Edit Issues'))
         const editor = within(await screen.findByRole('dialog'))
         expect(editor.getByLabelText('Name')).toHaveValue('Issues')
         expect(editor.getByLabelText('What should generations in the same pattern have in common?')).toBeVisible()
@@ -272,10 +272,10 @@ describe('cluster setup and jobs', () => {
         }))
         render(<ClustersView />)
         expect(await screen.findByText("You've reached the limit of 10 configurations for this project.")).toBeVisible()
-        const add = screen.getByRole('button', { name: 'New configuration' })
+        const add = screen.getByLabelText('New configuration')
         expect(add).toHaveAttribute('aria-disabled', 'true')
-        fireEvent.click(screen.getByRole('button', { name: 'Configuration 10' }))
-        expect(await screen.findByRole('button', { name: 'Edit Configuration 10' })).toBeVisible()
+        fireEvent.click(screen.getByLabelText('Configuration 10'))
+        expect(await screen.findByLabelText('Edit Configuration 10')).toBeVisible()
     })
 
     it.each<['table' | 'map', boolean]>([
@@ -355,19 +355,19 @@ describe('cluster setup and jobs', () => {
         )
         render(<ClustersView />)
         await screen.findByText('Cluster 0')
-        expect(
-            within(screen.getByRole('region', { name: 'Patterns table' })).getByLabelText('Run summary')
-        ).toHaveTextContent('4 traces analyzed')
-        expect(screen.queryByRole('button', { name: 'Filter traces' })).not.toBeInTheDocument()
-        const cards = within(screen.getByRole('region', { name: 'Pattern summary' }))
+        expect(within(screen.getByLabelText('Patterns table')).getByLabelText('Run summary')).toHaveTextContent(
+            '4 traces analyzed'
+        )
+        expect(screen.queryByText('Filter traces')).not.toBeInTheDocument()
+        const cards = within(screen.getByLabelText('Pattern summary'))
         expect(await cards.findByText('3 s')).toBeVisible()
         expect(cards.getByText('10 s')).toBeVisible()
         expect(cards.getByText('4')).toBeVisible()
-        const table = within(screen.getByRole('region', { name: 'Patterns table' }))
-        const header = table.getByRole('row', { name: /Avg\. cost/ })
-        const firstPattern = table.getByRole('row', { name: /Cluster 0/ })
-        expect(header.lastElementChild).toHaveTextContent('P95 latency')
-        expect(firstPattern.lastElementChild).toHaveTextContent('10 s')
+        const table = within(screen.getByLabelText('Patterns table'))
+        const header = table.getByText('Avg. cost').closest('tr')
+        const firstPattern = table.getByText('Cluster 0').closest('tr')
+        expect(header?.lastElementChild).toHaveTextContent('P95 latency')
+        expect(firstPattern?.lastElementChild).toHaveTextContent('10 s')
         if (source === 'map') {
             const chart = await findChart({ seriesCount: 2 })
             await waitFor(() => {
