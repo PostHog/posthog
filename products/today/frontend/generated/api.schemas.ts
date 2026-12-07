@@ -393,6 +393,615 @@ export interface HighlightsApi {
     pins: HighlightPinApi[]
 }
 
+/**
+ * * `link` - Link
+ * * `section` - Section
+ */
+export type PlaceItemKindEnumApi = (typeof PlaceItemKindEnumApi)[keyof typeof PlaceItemKindEnumApi]
+
+export const PlaceItemKindEnumApi = {
+    Link: 'link',
+    Section: 'section',
+} as const
+
+export interface PlaceItemApi {
+    /** Id of the item, unique inside its place. */
+    id: string
+    /** link: a row that opens a page. section: a heading that groups the links after it, up to the next section.
+     *
+     * * `link` - Link
+     * * `section` - Section */
+    kind: PlaceItemKindEnumApi
+    /**
+     * Name of the page or the section.
+     * @maxLength 200
+     */
+    label: string
+    /**
+     * Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+     * @maxLength 2000
+     * @nullable
+     */
+    href?: string | null
+    /**
+     * Record type when the link opens one record, such as insight, dashboard or feature_flag. Empty for a product page.
+     * @maxLength 100
+     * @nullable
+     */
+    type?: string | null
+    /**
+     * Product icon the link shows. Set by the app.
+     * @maxLength 100
+     * @nullable
+     */
+    icon_type?: string | null
+    /**
+     * Colors of the product icon. Set by the app.
+     * @maxItems 2
+     * @nullable
+     * @items.maxLength 200
+     */
+    icon_color?: string[] | null
+    /**
+     * Name the person gave the link in this place. Shown in place of label when set.
+     * @maxLength 200
+     * @nullable
+     */
+    name?: string | null
+    /**
+     * Icon key. Leave out to show the icon of the product the link points to.
+     * @maxLength 40
+     * @nullable
+     */
+    icon?: string | null
+}
+
+export interface PlaceLinkTargetApi {
+    /**
+     * Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+     * @maxLength 2000
+     */
+    href: string
+    /**
+     * Name of the page.
+     * @maxLength 200
+     */
+    label: string
+    /**
+     * Record type, if any.
+     * @maxLength 100
+     * @nullable
+     */
+    type?: string | null
+    /**
+     * Product icon the tile shows. Set by the app.
+     * @maxLength 100
+     * @nullable
+     */
+    icon_type?: string | null
+    /**
+     * Colors of the product icon. Set by the app.
+     * @maxItems 2
+     * @nullable
+     * @items.maxLength 200
+     */
+    icon_color?: string[] | null
+}
+
+export interface PlaceApi {
+    /** Id of the place. */
+    id: string
+    /**
+     * Name under the place's tile on the rail.
+     * @maxLength 200
+     */
+    name: string
+    /**
+     * Icon key of the tile. Empty on a link tile shows the page's icon.
+     * @maxLength 40
+     */
+    icon: string
+    /** Links and section headings in the place's sidebar, in order. Empty for a link tile. */
+    items: PlaceItemApi[]
+    /** Whether the sidebar shows the person's pinned pages. */
+    show_pinned: boolean
+    /** Whether the sidebar shows the pages the person opened recently. */
+    show_recents: boolean
+    /** Whether Pinned and Recents list pages from every product, not only the products in this place. */
+    all_products: boolean
+    /**
+     * Key of the default place this one started from, if any.
+     * @nullable
+     */
+    builtin?: string | null
+    /**
+     * Page the place opens when it is a default place.
+     * @nullable
+     */
+    home_href?: string | null
+    /** Set for a link tile: the tile opens this page with no sidebar. */
+    link?: PlaceLinkTargetApi | null
+}
+
+/**
+ * * `icons-labels` - Icons and labels
+ * * `icons` - Icons only
+ */
+export type RailDisplayEnumApi = (typeof RailDisplayEnumApi)[keyof typeof RailDisplayEnumApi]
+
+export const RailDisplayEnumApi = {
+    IconsLabels: 'icons-labels',
+    Icons: 'icons',
+} as const
+
+export interface PlacesApi {
+    /**
+     * The person's rail, top to bottom. Null until the person opens the new navigation once, which saves the default places.
+     * @nullable
+     */
+    places: PlaceApi[] | null
+    /** Whether the rail shows icons with labels or icons only.
+     *
+     * * `icons-labels` - Icons and labels
+     * * `icons` - Icons only */
+    rail_display: RailDisplayEnumApi
+    /** Version of the stored places. Every change adds 1. */
+    version: number
+}
+
+export interface ReplacePlacesApi {
+    /**
+     * The whole rail, top to bottom. Null resets to defaults.
+     * @nullable
+     */
+    places: PlaceApi[] | null
+    /** Whether the rail shows icons with labels or icons only.
+     *
+     * * `icons-labels` - Icons and labels
+     * * `icons` - Icons only */
+    rail_display: RailDisplayEnumApi
+    /**
+     * The version the change starts from. The call fails with 409 and the current places when another change came first.
+     * @minimum 0
+     */
+    base_version: number
+}
+
+/**
+ * * `home` - Home
+ * * `chats` - Chats
+ * * `analytics` - Analytics
+ * * `people` - People
+ * * `release` - Release
+ * * `monitor` - Monitor
+ * * `automate` - Automate
+ * * `data` - Data
+ * * `star` - Star
+ * * `bolt` - Bolt
+ * * `bug` - Bug
+ * * `flask` - Flask
+ * * `rocket` - Rocket
+ * * `heart` - Heart
+ * * `target` - Target
+ * * `book` - Book
+ * * `globe` - Globe
+ * * `letter` - Letter
+ * * `sparkles` - Sparkles
+ * * `folder` - Folder
+ * * `bell` - Bell
+ * * `code` - Code
+ * * `shield` - Shield
+ * * `stack` - Stack
+ * * `dashboard` - Dashboard
+ * * `list` - List
+ * * `graph` - Graph
+ * * `pulse` - Pulse
+ * * `bulb` - Light bulb
+ * * `calendar` - Calendar
+ * * `cake` - Cake
+ * * `megaphone` - Megaphone
+ * * `wrench` - Wrench
+ * * `testtube` - Test tube
+ * * `notebook` - Notebook
+ * * `piggy` - Piggy bank
+ * * `coffee` - Coffee
+ * * `puzzle` - Puzzle
+ * * `lock` - Lock
+ * * `headset` - Headset
+ */
+export type PlaceIconEnumApi = (typeof PlaceIconEnumApi)[keyof typeof PlaceIconEnumApi]
+
+export const PlaceIconEnumApi = {
+    Home: 'home',
+    Chats: 'chats',
+    Analytics: 'analytics',
+    People: 'people',
+    Release: 'release',
+    Monitor: 'monitor',
+    Automate: 'automate',
+    Data: 'data',
+    Star: 'star',
+    Bolt: 'bolt',
+    Bug: 'bug',
+    Flask: 'flask',
+    Rocket: 'rocket',
+    Heart: 'heart',
+    Target: 'target',
+    Book: 'book',
+    Globe: 'globe',
+    Letter: 'letter',
+    Sparkles: 'sparkles',
+    Folder: 'folder',
+    Bell: 'bell',
+    Code: 'code',
+    Shield: 'shield',
+    Stack: 'stack',
+    Dashboard: 'dashboard',
+    List: 'list',
+    Graph: 'graph',
+    Pulse: 'pulse',
+    Bulb: 'bulb',
+    Calendar: 'calendar',
+    Cake: 'cake',
+    Megaphone: 'megaphone',
+    Wrench: 'wrench',
+    Testtube: 'testtube',
+    Notebook: 'notebook',
+    Piggy: 'piggy',
+    Coffee: 'coffee',
+    Puzzle: 'puzzle',
+    Lock: 'lock',
+    Headset: 'headset',
+} as const
+
+export interface PatchedUpdatePlaceApi {
+    /**
+     * New name under the tile.
+     * @maxLength 120
+     */
+    name?: string
+    /** New icon of the tile.
+     *
+     * * `home` - Home
+     * * `chats` - Chats
+     * * `analytics` - Analytics
+     * * `people` - People
+     * * `release` - Release
+     * * `monitor` - Monitor
+     * * `automate` - Automate
+     * * `data` - Data
+     * * `star` - Star
+     * * `bolt` - Bolt
+     * * `bug` - Bug
+     * * `flask` - Flask
+     * * `rocket` - Rocket
+     * * `heart` - Heart
+     * * `target` - Target
+     * * `book` - Book
+     * * `globe` - Globe
+     * * `letter` - Letter
+     * * `sparkles` - Sparkles
+     * * `folder` - Folder
+     * * `bell` - Bell
+     * * `code` - Code
+     * * `shield` - Shield
+     * * `stack` - Stack
+     * * `dashboard` - Dashboard
+     * * `list` - List
+     * * `graph` - Graph
+     * * `pulse` - Pulse
+     * * `bulb` - Light bulb
+     * * `calendar` - Calendar
+     * * `cake` - Cake
+     * * `megaphone` - Megaphone
+     * * `wrench` - Wrench
+     * * `testtube` - Test tube
+     * * `notebook` - Notebook
+     * * `piggy` - Piggy bank
+     * * `coffee` - Coffee
+     * * `puzzle` - Puzzle
+     * * `lock` - Lock
+     * * `headset` - Headset */
+    icon?: PlaceIconEnumApi
+    /** Whether the sidebar shows pinned pages. */
+    show_pinned?: boolean
+    /** Whether the sidebar shows recent pages. */
+    show_recents?: boolean
+    /** Whether Pinned and Recents list pages from every product. */
+    all_products?: boolean
+    /**
+     * New index on the rail, 0 for the top.
+     * @minimum 0
+     * @nullable
+     */
+    position?: number | null
+}
+
+export interface SetPlaceIconApi {
+    /**
+     * Id of a link inside the place. Leave out to change the icon of the place's tile on the rail.
+     * @maxLength 64
+     * @nullable
+     */
+    item_id?: string | null
+    /** Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.
+     *
+     * * `home` - Home
+     * * `chats` - Chats
+     * * `analytics` - Analytics
+     * * `people` - People
+     * * `release` - Release
+     * * `monitor` - Monitor
+     * * `automate` - Automate
+     * * `data` - Data
+     * * `star` - Star
+     * * `bolt` - Bolt
+     * * `bug` - Bug
+     * * `flask` - Flask
+     * * `rocket` - Rocket
+     * * `heart` - Heart
+     * * `target` - Target
+     * * `book` - Book
+     * * `globe` - Globe
+     * * `letter` - Letter
+     * * `sparkles` - Sparkles
+     * * `folder` - Folder
+     * * `bell` - Bell
+     * * `code` - Code
+     * * `shield` - Shield
+     * * `stack` - Stack
+     * * `dashboard` - Dashboard
+     * * `list` - List
+     * * `graph` - Graph
+     * * `pulse` - Pulse
+     * * `bulb` - Light bulb
+     * * `calendar` - Calendar
+     * * `cake` - Cake
+     * * `megaphone` - Megaphone
+     * * `wrench` - Wrench
+     * * `testtube` - Test tube
+     * * `notebook` - Notebook
+     * * `piggy` - Piggy bank
+     * * `coffee` - Coffee
+     * * `puzzle` - Puzzle
+     * * `lock` - Lock
+     * * `headset` - Headset */
+    icon?: PlaceIconEnumApi | null
+}
+
+export interface PlaceItemDraftApi {
+    /** link: a row that opens a page. section: a heading that groups the links after it.
+     *
+     * * `link` - Link
+     * * `section` - Section */
+    kind: PlaceItemKindEnumApi
+    /**
+     * Name of the page or the section.
+     * @maxLength 120
+     */
+    label: string
+    /**
+     * Required for a link. Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected.
+     * @maxLength 2000
+     * @nullable
+     */
+    href?: string | null
+    /**
+     * Record type when the link opens one record, such as insight, dashboard, feature_flag or cohort. Leave out for a product page.
+     * @maxLength 100
+     * @nullable
+     */
+    type?: string | null
+    /** Icon key. Leave out to show the icon of the product the link points to.
+     *
+     * * `home` - Home
+     * * `chats` - Chats
+     * * `analytics` - Analytics
+     * * `people` - People
+     * * `release` - Release
+     * * `monitor` - Monitor
+     * * `automate` - Automate
+     * * `data` - Data
+     * * `star` - Star
+     * * `bolt` - Bolt
+     * * `bug` - Bug
+     * * `flask` - Flask
+     * * `rocket` - Rocket
+     * * `heart` - Heart
+     * * `target` - Target
+     * * `book` - Book
+     * * `globe` - Globe
+     * * `letter` - Letter
+     * * `sparkles` - Sparkles
+     * * `folder` - Folder
+     * * `bell` - Bell
+     * * `code` - Code
+     * * `shield` - Shield
+     * * `stack` - Stack
+     * * `dashboard` - Dashboard
+     * * `list` - List
+     * * `graph` - Graph
+     * * `pulse` - Pulse
+     * * `bulb` - Light bulb
+     * * `calendar` - Calendar
+     * * `cake` - Cake
+     * * `megaphone` - Megaphone
+     * * `wrench` - Wrench
+     * * `testtube` - Test tube
+     * * `notebook` - Notebook
+     * * `piggy` - Piggy bank
+     * * `coffee` - Coffee
+     * * `puzzle` - Puzzle
+     * * `lock` - Lock
+     * * `headset` - Headset */
+    icon?: PlaceIconEnumApi | null
+}
+
+export interface AddPlaceItemsApi {
+    /** Links and section headings to add, in order. A section groups the links after it. */
+    items: PlaceItemDraftApi[]
+    /**
+     * Index in the place's item list where the new items go. Leave out to add them last.
+     * @minimum 0
+     * @nullable
+     */
+    position?: number | null
+}
+
+export interface PatchedUpdatePlaceItemApi {
+    /**
+     * New name. For a link, the name shown in this place; for a section, its heading.
+     * @maxLength 120
+     */
+    label?: string
+    /** New icon of a link. Null shows the page's own icon.
+     *
+     * * `home` - Home
+     * * `chats` - Chats
+     * * `analytics` - Analytics
+     * * `people` - People
+     * * `release` - Release
+     * * `monitor` - Monitor
+     * * `automate` - Automate
+     * * `data` - Data
+     * * `star` - Star
+     * * `bolt` - Bolt
+     * * `bug` - Bug
+     * * `flask` - Flask
+     * * `rocket` - Rocket
+     * * `heart` - Heart
+     * * `target` - Target
+     * * `book` - Book
+     * * `globe` - Globe
+     * * `letter` - Letter
+     * * `sparkles` - Sparkles
+     * * `folder` - Folder
+     * * `bell` - Bell
+     * * `code` - Code
+     * * `shield` - Shield
+     * * `stack` - Stack
+     * * `dashboard` - Dashboard
+     * * `list` - List
+     * * `graph` - Graph
+     * * `pulse` - Pulse
+     * * `bulb` - Light bulb
+     * * `calendar` - Calendar
+     * * `cake` - Cake
+     * * `megaphone` - Megaphone
+     * * `wrench` - Wrench
+     * * `testtube` - Test tube
+     * * `notebook` - Notebook
+     * * `piggy` - Piggy bank
+     * * `coffee` - Coffee
+     * * `puzzle` - Puzzle
+     * * `lock` - Lock
+     * * `headset` - Headset */
+    icon?: PlaceIconEnumApi | null
+}
+
+export interface MovePlaceItemApi {
+    /**
+     * Id of the place to move the item to. Leave out to reorder it inside its place.
+     * @nullable
+     */
+    to_place_id?: string | null
+    /**
+     * Index in the target place's item list. Leave out to put it last.
+     * @minimum 0
+     * @nullable
+     */
+    position?: number | null
+    /** Keep the item in its place and add a copy to the target. */
+    copy?: boolean
+}
+
+export interface CreatePlaceApi {
+    /**
+     * Name under the tile on the rail.
+     * @maxLength 120
+     */
+    name: string
+    /** Icon of the tile. Defaults to star, or to the page's icon for a link tile.
+     *
+     * * `home` - Home
+     * * `chats` - Chats
+     * * `analytics` - Analytics
+     * * `people` - People
+     * * `release` - Release
+     * * `monitor` - Monitor
+     * * `automate` - Automate
+     * * `data` - Data
+     * * `star` - Star
+     * * `bolt` - Bolt
+     * * `bug` - Bug
+     * * `flask` - Flask
+     * * `rocket` - Rocket
+     * * `heart` - Heart
+     * * `target` - Target
+     * * `book` - Book
+     * * `globe` - Globe
+     * * `letter` - Letter
+     * * `sparkles` - Sparkles
+     * * `folder` - Folder
+     * * `bell` - Bell
+     * * `code` - Code
+     * * `shield` - Shield
+     * * `stack` - Stack
+     * * `dashboard` - Dashboard
+     * * `list` - List
+     * * `graph` - Graph
+     * * `pulse` - Pulse
+     * * `bulb` - Light bulb
+     * * `calendar` - Calendar
+     * * `cake` - Cake
+     * * `megaphone` - Megaphone
+     * * `wrench` - Wrench
+     * * `testtube` - Test tube
+     * * `notebook` - Notebook
+     * * `piggy` - Piggy bank
+     * * `coffee` - Coffee
+     * * `puzzle` - Puzzle
+     * * `lock` - Lock
+     * * `headset` - Headset */
+    icon?: PlaceIconEnumApi | null
+    /** Links and section headings to fill the place with, in order. A section groups the links after it. */
+    items?: PlaceItemDraftApi[]
+    /** Makes a link tile instead of a place: the tile opens this page with no sidebar, and items are ignored. */
+    link?: PlaceLinkTargetApi | null
+    /**
+     * Index on the rail, 0 for the top. Leave out to add it last.
+     * @minimum 0
+     * @nullable
+     */
+    position?: number | null
+    /** Whether the sidebar shows pinned pages. */
+    show_pinned?: boolean
+    /** Whether the sidebar shows recent pages. */
+    show_recents?: boolean
+    /** Whether Pinned and Recents list pages from every product. */
+    all_products?: boolean
+}
+
+export interface RailDisplayApi {
+    /** icons-labels shows names under the icons. icons shows icons only, in a narrower rail.
+     *
+     * * `icons-labels` - Icons and labels
+     * * `icons` - Icons only */
+    rail_display: RailDisplayEnumApi
+}
+
+export interface PlaceIconOptionApi {
+    /** Icon key to pass to the icon tool. */
+    key: string
+    /** What the icon shows, for example Rocket. */
+    label: string
+}
+
+export interface PlaceIconsApi {
+    /** Every icon a place or a link can show. */
+    icons: PlaceIconOptionApi[]
+}
+
 export interface PulsePinApi {
     /**
      * Key of the number to keep: a key metric setting such as signup_event, or insight:<short_id>.

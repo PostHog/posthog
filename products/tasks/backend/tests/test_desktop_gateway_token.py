@@ -6,7 +6,7 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 import requests
@@ -16,7 +16,9 @@ from rest_framework.test import APIClient
 
 from posthog.constants import AvailableFeature
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
+from posthog.models.organization import Organization
 from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.temporal.oauth import ARRAY_APP_CLIENT_ID_DEV
 
@@ -25,6 +27,7 @@ from products.tasks.backend.logic.services.desktop_gateway_token import (
     DESKTOP_GATEWAY_MINTS,
     desktop_limit_tier,
     posthog_code_billing_synced,
+    posthog_code_plan,
     posthog_code_trusted,
 )
 from products.tasks.backend.logic.services.gateway_model_pin import DESKTOP_AGENT_MODELS, FREE_TIER_MODELS, gateway_pin
@@ -97,6 +100,7 @@ class _GatewayTestBase(APIBaseTest):
         return f"/api/projects/{self.team.id}/desktop/{path}/"
 
 
+@override_settings(DEBUG=False)
 class TestDesktopGatewayTokenMint(_GatewayTestBase):
     def setUp(self) -> None:
         super().setUp()
@@ -742,3 +746,23 @@ class TestPosthogCodeTrusted(APIBaseTest):
         self.organization.created_at = timezone.now() - timedelta(days=age_days)
         self.organization.customer_trust_scores = scores
         assert posthog_code_trusted(self.organization) is expected
+
+
+class TestPosthogCodePlan(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("debug without the entitlement", True, False, "paid"),
+            ("debug with the entitlement", True, True, "paid"),
+            ("billing without the entitlement", False, False, "free"),
+            ("billing with the entitlement", False, True, "paid"),
+        ]
+    )
+    def test_plan(self, _name, debug, entitled, expected) -> None:
+        organization = Organization(
+            name="org",
+            available_product_features=(
+                [{"key": AvailableFeature.POSTHOG_CODE_USAGE, "name": "PostHog Code usage"}] if entitled else []
+            ),
+        )
+        with override_settings(DEBUG=debug):
+            assert posthog_code_plan(Team(organization=organization)) == expected

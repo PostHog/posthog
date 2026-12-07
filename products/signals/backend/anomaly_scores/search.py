@@ -10,10 +10,7 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 from urllib.parse import quote
 
-from django.core.cache import cache
 from django.db import models
-
-import structlog
 
 from posthog.schema import IntervalType
 
@@ -47,7 +44,7 @@ from products.signals.backend.anomaly_scores.config import (
     parse_config,
     read_payload,
 )
-from products.signals.backend.anomaly_scores.queue import active_insights, turned_off_in_settings
+from products.signals.backend.anomaly_scores.queue import turned_off_in_settings
 from products.signals.backend.anomaly_scores.read import (
     MAX_BUCKETS,
     SCORED_HISTORY_READY_DAYS,
@@ -70,6 +67,7 @@ from products.signals.backend.anomaly_scores.read import (
 )
 from products.signals.backend.anomaly_scores.scoring import bucket_end
 from products.signals.backend.anomaly_scores.selection import insight_usage
+from products.signals.backend.anomaly_scores.watched import watched_insight_ids
 from products.signals.backend.facade.source_configs import analytics_source_enabled
 
 TOP_SERIES = 3
@@ -92,9 +90,6 @@ VIEWED_WITHIN_DAYS = (7, 14, 30, 45, 90)
 MAX_VIEWED_ITEMS = 1_000
 # The largest id a dashboard can have. A larger value in an `__in` lookup makes Postgres reject the whole query.
 MAX_DASHBOARD_ID = 2**31 - 1
-# The watched set changes when someone views, edits or alerts on an insight. A search reads it from a cache this old
-# at most, because recomputing it runs several project-wide Postgres lookups on each request.
-WATCHED_INSIGHTS_CACHE_TIMEOUT = datetime.timedelta(minutes=5)
 SCORING_DISABLED_MESSAGE = "Anomaly scoring is not enabled for this project, so no insight is scored."
 SCORING_SOURCE_OFF_MESSAGE = (
     "The Product analytics source is turned off in this project's self-driving settings, so no insight is scored. "
@@ -104,8 +99,6 @@ SCORING_TURNED_OFF_MESSAGE = (
     "Anomaly scoring is turned off in this project's Product analytics source, so no insight is scored. "
     "Scores written before it was turned off stay readable."
 )
-
-logger = structlog.get_logger(__name__)
 
 
 class AnomalyInterval(models.TextChoices):
@@ -271,8 +264,11 @@ def insight_url(
     flagged: Sequence[datetime.datetime],
     interval: IntervalType | None,
     query: Mapping[str, Any] | None,
+    now: datetime.datetime,
 ) -> str:
     """A link to the insight. With flagged buckets, its date range covers them and the buckets around them.
+
+    The range ends at ``now`` at the latest, so the insight shows no empty future buckets after a recent flag.
 
     The range goes in a copy of the saved query in the link, as in a shared insight link, so the link needs that
     query. A `filters_override` would open the insight as if a dashboard's filters were applied.
@@ -284,7 +280,7 @@ def insight_url(
     period = interval_spec(interval).period
     date_range = {
         "date_from": (min(flagged) - period * URL_BUCKETS_BEFORE).isoformat(),
-        "date_to": (bucket_end(max(flagged), interval) + period * URL_BUCKETS_AFTER).isoformat(),
+        "date_to": min(bucket_end(max(flagged), interval) + period * URL_BUCKETS_AFTER, now).isoformat(),
     }
     linked = {**query, "source": {**source, "dateRange": date_range}}
     return f"{url}#q={quote(json.dumps(linked, separators=(',', ':')))}"
@@ -421,32 +417,6 @@ def _empty_message(*, off_message: str | None, watched: int, scored_in_range: in
     )
 
 
-def _watched_insight_ids(
-    team: Team, intervals: tuple[IntervalType, ...], now: datetime.datetime, window_days: int
-) -> set[int]:
-    """The ids of the insights that scoring checks, cached for each team, interval set and window.
-
-    Only the search reads the cache. The tick and the due list call ``active_insights`` to get the newest set.
-    The ids do not depend on the user, because the search checks access to each insight after this.
-    A cache that fails acts as a miss, so the search still returns a result.
-    """
-    interval_key = ",".join(sorted(interval.value for interval in intervals))
-    cache_key = f"signals:anomaly_scores:watched_insights:v1:{team.id}:{window_days}:{interval_key}"
-    try:
-        cached = cache.get(cache_key)
-    except Exception:
-        logger.warning("anomaly_search_watched_cache_read_failed", team_id=team.id, exc_info=True)
-        cached = None
-    if cached is not None:
-        return set(cached)
-    watched = {insight.insight_id for insight in active_insights([team.id], intervals, now, window_days)}
-    try:
-        cache.set(cache_key, sorted(watched), timeout=int(WATCHED_INSIGHTS_CACHE_TIMEOUT.total_seconds()))
-    except Exception:
-        logger.warning("anomaly_search_watched_cache_write_failed", team_id=team.id, exc_info=True)
-    return watched
-
-
 def search(team: Team, user: User, filters: AnomalySearchFilters, now: datetime.datetime) -> AnomalySearchResult:
     """The anomaly rate of each series in the range, in the requested order, by series or by insight."""
     with BackgroundReads() as reads:
@@ -487,7 +457,7 @@ def _search(
     config = parse_config(read_payload())
     off_message = _scoring_off_message(config, team)
     intervals = (filters.interval,) if filters.interval is not None else config.intervals
-    watched = _watched_insight_ids(team, intervals, now, config.active_window_days)
+    watched = watched_insight_ids(team, config, intervals, now)
     if requested is not None:
         watched &= requested
     insights = {insight.id: insight for insight in viewable_insights(team=team, user=user, insight_ids=watched)}
@@ -545,6 +515,7 @@ def _search(
                     _flagged_starts([summary]),
                     summary.interval,
                     queries.get(insights[summary.insight_id].short_id),
+                    now,
                 ),
                 expected_buckets=_expected_buckets(
                     summary, range_from.get(summary.interval, filters.date_from), filters.date_to, now
@@ -576,6 +547,7 @@ def _search(
                     _flagged_starts(series),
                     series[0].interval,
                     queries.get(insights[insight_id].short_id),
+                    now,
                 ),
                 rollup=rollup(series),
                 top_series=[summary for summary in series if summary.flagged_buckets][:TOP_SERIES],
@@ -718,6 +690,7 @@ def insight_history(
             _flagged_starts(ranked),
             newest.interval if newest else None,
             _saved_queries(team, user, [insight]).get(insight.short_id),
+            now,
         ),
         interval=newest.interval if newest else None,
         profile=newest.profile if newest else None,

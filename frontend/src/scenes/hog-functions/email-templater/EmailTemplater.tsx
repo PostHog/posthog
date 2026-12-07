@@ -542,19 +542,17 @@ function NativeEmailTemplaterForm({
     // Unlayer tools panel starts collapsed to give the canvas room.
     const { sceneIntegrationEnabled } = useValues(sceneAgentPanelLogic)
 
-    const emailHeaderEnabled = useFeatureFlag('WORKFLOWS_EMAIL_HEADER')
     const isWorkflowEmail = logicProps.type === 'native_email' || logicProps.type === 'native_email_sandbox'
     const documentEditorActive = usesDocumentEditor && mode === 'full'
     // Each header field gets one short row to keep vertical space for the canvas. A transactional template adds its
     // sender as one summary line above, and a workflow email adds the sender and the recipients. A transactional
     // template in the new editor keeps the full header.
-    const workflowHeader = isWorkflowEmail && emailHeaderEnabled
     const compactHeader =
-        workflowHeader ||
+        isWorkflowEmail ||
         ((logicProps.type === 'native_email_template' || logicProps.type === 'native_email_transactional_template') &&
             mode === 'full' &&
             (!documentEditorActive || logicProps.type === 'native_email_template'))
-    const showSenderRow = workflowHeader || logicProps.type === 'native_email_transactional_template'
+    const showSenderRow = isWorkflowEmail || logicProps.type === 'native_email_transactional_template'
     // A modal shows the visual/plain-text switch in its own header, and a preview has no editor to switch.
     const showContentSwitch = mode === 'full' && logicProps.layout === 'inline' && !switchInHeader
     const preheaderVisible = isHeaderFieldShown(visibleFields, 'preheader')
@@ -573,7 +571,7 @@ function NativeEmailTemplaterForm({
                     ) : compactHeader ? (
                         <>
                             {showSenderRow && <EmailSenderRow />}
-                            {workflowHeader && <EmailRecipientFields />}
+                            {isWorkflowEmail && <EmailRecipientFields />}
                             <EmailHeaderRow
                                 label="Subject"
                                 error={logicProps.fieldErrors?.subject}

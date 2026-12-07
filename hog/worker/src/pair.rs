@@ -257,15 +257,33 @@ pub fn is_sourcemap(map: &SourceMapContent) -> bool {
     map.fields.contains_key("mappings") || map.fields.contains_key("sections")
 }
 
-pub fn has_sourcemap(path: &Path, public_path_prefix: Option<&str>) -> bool {
+#[derive(PartialEq, Eq)]
+pub enum SourcemapStatus {
+    Found,
+    Missing,
+    Unknown,
+}
+
+pub fn detect_sourcemap(path: &Path, public_path_prefix: Option<&str>) -> SourcemapStatus {
     let Ok(source) = node::read_text(path) else {
-        return false;
+        return SourcemapStatus::Unknown;
     };
 
-    matches!(
-        find_sourcemap(path, sourcemap_reference(&source), public_path_prefix),
-        Ok(Some(_))
-    )
+    if let Some(reference) = sourcemap_reference(&source) {
+        return match find_sourcemap(path, Some(reference), public_path_prefix) {
+            Ok(Some(_)) => SourcemapStatus::Found,
+            _ => SourcemapStatus::Unknown,
+        };
+    }
+
+    let adjacent = path.with_added_extension("map");
+    match adjacent.symlink_metadata() {
+        Ok(meta) if !meta.is_symlink() || matches!(adjacent.try_exists(), Ok(true)) => {
+            SourcemapStatus::Found
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => SourcemapStatus::Missing,
+        _ => SourcemapStatus::Unknown,
+    }
 }
 
 // posthog-cli refuses to upload a Hermes map without this key, so it is what tells the map the
@@ -552,9 +570,7 @@ pub fn find_sourcemap(
             }
         }
     }
-    let mut guessed = source_path.as_os_str().to_owned();
-    guessed.push(".map");
-    candidates.push(PathBuf::from(guessed));
+    candidates.push(source_path.with_added_extension("map"));
     Ok(candidates.into_iter().find(|candidate| candidate.exists()))
 }
 

@@ -2,7 +2,16 @@ import { useMountedLogic, useValues } from 'kea'
 import { useEffect, useMemo, useState } from 'react'
 
 import { IconPlus, IconTrash } from '@posthog/icons'
-import { LemonButton, LemonCollapse, LemonInput, LemonSelect, LemonTag, LemonTextArea, Link } from '@posthog/lemon-ui'
+import {
+    LemonButton,
+    LemonCollapse,
+    LemonInput,
+    LemonSelect,
+    LemonSwitch,
+    LemonTag,
+    LemonTextArea,
+    Link,
+} from '@posthog/lemon-ui'
 
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { SlackChannelPicker, SlackUserPicker } from 'lib/integrations/SlackIntegrationHelpers'
@@ -49,7 +58,8 @@ interface SubmittedMessages {
  * default, with the route count and the limit in the header.
  *
  * Saves on the button, like report actions. Each route's condition reaches the scout's run prompt,
- * so a half-typed condition must not become what the next run reads.
+ * so a half-typed condition must not become what the next run reads. The combine switch saves on its
+ * own, since it changes only how sent messages are posted.
  *
  * Setting routes or the limit needs skill editor access on the server, so the controls are disabled
  * for anyone below that bar rather than left to fail on save.
@@ -365,6 +375,24 @@ export function ScoutMessagesSection({
                                         disabledReason={disabledReason}
                                         onChange={(value) => setDraft({ ...current, limit: value ?? null })}
                                         aria-label="Daily message limit"
+                                    />
+                                </div>
+                                <div className="flex items-start justify-between gap-3">
+                                    <div className="flex min-w-0 flex-col">
+                                        <span className="text-xs text-default">Combine messages to the same place</span>
+                                        <span className="text-[11.5px] text-muted">
+                                            When a run sends more than one message to the same channel or person, send
+                                            them as one message. Each one still counts toward the daily limit.
+                                        </span>
+                                    </div>
+                                    <LemonSwitch
+                                        size="small"
+                                        className="shrink-0"
+                                        checked={config.combine_messages !== false}
+                                        onChange={(checked) => onUpdate(config.id, { combine_messages: checked })}
+                                        disabledReason={updating ? 'Saving scout settings' : undefined}
+                                        aria-label="Combine messages to the same place"
+                                        data-attr="scout-messages-combine"
                                     />
                                 </div>
                                 <div className="flex justify-end">

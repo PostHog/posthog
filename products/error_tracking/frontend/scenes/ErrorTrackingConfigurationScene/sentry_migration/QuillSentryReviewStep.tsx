@@ -10,7 +10,7 @@ import { importSummary, sentryMigrationLogic } from './sentryMigrationLogic'
 
 export function QuillSentryReviewStep(): JSX.Element {
     const { importPlan, importResult, importResultLoading, selectedItemIds } = useValues(sentryMigrationLogic)
-    const { applyImport, goToPreviousStep, resetWizard } = useActions(sentryMigrationLogic)
+    const { applyImport, goToPreviousStep, importAnotherProject } = useActions(sentryMigrationLogic)
     const editAccessDisabledReason = errorTrackingEditAccessDisabledReason()
     const changes = describeImportPlan(importPlan)
 
@@ -28,7 +28,7 @@ export function QuillSentryReviewStep(): JSX.Element {
                     <ItemActions>
                         <Button
                             variant="outline"
-                            onClick={resetWizard}
+                            onClick={importAnotherProject}
                             data-attr="error-tracking-import-another-project"
                         >
                             Import another project

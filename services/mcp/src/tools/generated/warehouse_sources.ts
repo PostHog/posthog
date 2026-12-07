@@ -11,7 +11,9 @@ import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 const DataWarehouseSourceConnectLinkSchema = () => {
     const ExternalDataSourcesConnectLinkRetrieveQueryParams =
         orvalSchemas.ExternalDataSourcesConnectLinkRetrieveQueryParams()
-    return ExternalDataSourcesConnectLinkRetrieveQueryParams.extend({ source_type: ExternalDataSourceTypeSchema })
+    return ExternalDataSourcesConnectLinkRetrieveQueryParams.omit({ return_to: true }).extend({
+        source_type: ExternalDataSourceTypeSchema,
+    })
 }
 
 const dataWarehouseSourceConnectLink = (): ToolBase<

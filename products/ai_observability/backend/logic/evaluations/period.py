@@ -1,7 +1,10 @@
+import re
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from posthog.dataclasses import frozen
+from posthog.utils import relative_date_parse
 
 Interval = Literal["hour", "day"]
 
@@ -10,6 +13,14 @@ MAX_HOURLY_SPAN = timedelta(days=2)
 DEFAULT_DAYS = 14
 # The longest preset, "Last 90 days", covers today and the 90 days before it.
 MAX_DAYS = 91
+# Pinned: clients map this code to their "period too long" message.
+PERIOD_TOO_LONG_CODE = "period_too_long"
+ALL_TIME = "all"
+# A relative date as the date control sends it, such as "-7d", "-24h", "mStart" or "-1wEnd". ASCII digits with a
+# bounded count keep the parser downstream from backtracking over a long or non-ASCII input.
+_RELATIVE_DATE = re.compile(r"\A-?[0-9]{0,6}[hdwmqy](Start|End)?\Z")
+# A relative start that runs up to now, such as "-24h" or "-7d".
+_ROLLING_START = re.compile(r"\A-(?P<count>[0-9]{1,6})(?P<unit>[hdwmqy])\Z")
 
 
 def _resolve_bound(value: date | datetime, tz: tzinfo, *, is_end: bool) -> datetime:
@@ -20,10 +31,11 @@ def _resolve_bound(value: date | datetime, tz: tzinfo, *, is_end: bool) -> datet
 
 
 class InvalidPeriodError(ValueError):
-    def __init__(self, message: str, *, field: str | None = None) -> None:
+    def __init__(self, message: str, *, field: str | None = None, code: str | None = None) -> None:
         super().__init__(message)
         # The request parameter at fault, or None when the period as a whole is out of range.
         self.field = field
+        self.code = code
 
 
 @frozen
@@ -52,7 +64,7 @@ class PeriodBounds:
             # The overview also reads the period of equal length before this one, so its start must exist too.
             start.astimezone(UTC) - length
         except OverflowError as error:
-            raise InvalidPeriodError("The period is outside the supported date range.") from error
+            raise _out_of_range() from error
         if length <= timedelta(0):
             raise InvalidPeriodError("Must be before date_to.", field="date_from")
         # Whole days count by the calendar, because a day across a daylight saving change is 23 or 25 hours long.
@@ -62,8 +74,67 @@ class PeriodBounds:
         else:
             too_long = length > timedelta(days=MAX_DAYS)
         if too_long:
-            raise InvalidPeriodError(f"The period can cover at most {MAX_DAYS} days.", field="date_from")
+            raise _too_long()
         return cls(start=start, end=end)
+
+    @classmethod
+    def resolve(
+        cls, date_from: str | None, date_to: str | None, tz: ZoneInfo, now: datetime, week_start_day: int
+    ) -> "PeriodBounds":
+        """Each bound is a date, an ISO 8601 datetime or a relative date such as `-7d` or `-1wStart`, which means the
+        whole day it falls on. A rolling start without an end runs up to now: `-24h` as exact instants up to the
+        current minute, and `-7d` as the 7 whole days up to and including today. All time is too long."""
+        if date_from == ALL_TIME:
+            raise _too_long()
+        today = now.astimezone(tz).date()
+        rolling = _ROLLING_START.fullmatch(date_from) if date_from is not None and date_to is None else None
+        if rolling and rolling["unit"] == "h":
+            # Whole minutes keep the period, and so the cache key, the same within a minute.
+            end = now.astimezone(UTC).replace(second=0, microsecond=0)
+            return cls.from_request(end - timedelta(hours=int(rolling["count"])), end, tz)
+        if rolling:
+            # Today counts as one of the days, so the period starts the day after the same day N units ago.
+            start = _relative_date(rolling.group(), tz, now, week_start_day, refusal=_too_long()) + timedelta(days=1)
+            return cls.from_request(start, today, tz)
+        return cls.from_request(
+            _parse_bound(date_from, "date_from", tz, now, week_start_day),
+            _parse_bound(date_to, "date_to", tz, now, week_start_day) or today,
+            tz,
+        )
+
+
+def _too_long() -> InvalidPeriodError:
+    return InvalidPeriodError(
+        f"The period can cover at most {MAX_DAYS} days.", field="date_from", code=PERIOD_TOO_LONG_CODE
+    )
+
+
+def _out_of_range(field: str | None = None) -> InvalidPeriodError:
+    return InvalidPeriodError("The period is outside the supported date range.", field=field)
+
+
+def _relative_date(
+    value: str, tz: ZoneInfo, now: datetime, week_start_day: int, *, refusal: InvalidPeriodError
+) -> date:
+    try:
+        return relative_date_parse(value, tz, now=now, team_week_start_day=week_start_day).date()
+    except (OverflowError, ValueError) as error:
+        raise refusal from error
+
+
+def _parse_bound(
+    value: str | None, field: str, tz: ZoneInfo, now: datetime, week_start_day: int
+) -> date | datetime | None:
+    if value is None:
+        return None
+    if _RELATIVE_DATE.fullmatch(value):
+        return _relative_date(value, tz, now, week_start_day, refusal=_out_of_range(field))
+    try:
+        return date.fromisoformat(value) if len(value) == 10 else datetime.fromisoformat(value)
+    except ValueError:
+        raise InvalidPeriodError(
+            "Enter a date (YYYY-MM-DD), an ISO 8601 datetime or a relative date such as -7d.", field=field
+        )
 
 
 @frozen

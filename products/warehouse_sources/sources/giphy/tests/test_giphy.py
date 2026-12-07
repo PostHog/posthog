@@ -11,27 +11,40 @@ def _driver(*, api_key: str = "KEY", search_query: str | None = None) -> SourceD
     return SourceDriver(GiphySource(), GiphySourceConfig(api_key=api_key, search_query=search_query))
 
 
-def _gif_page(ids: list[str], total_count: int) -> ScriptedResponse:
+def _gif_page(ids: list[str], total_count: int | None) -> ScriptedResponse:
+    pagination: dict[str, int] = {"count": len(ids)}
+    if total_count is not None:
+        pagination["total_count"] = total_count
     return ScriptedResponse(
         json={
             "data": [{"id": item_id, "type": "gif"} for item_id in ids],
-            "pagination": {"count": len(ids), "total_count": total_count},
+            "pagination": pagination,
             "meta": {"status": 200, "msg": "OK"},
         }
     )
 
 
 class TestPagination:
-    def test_paginates_until_total_count_reached(self) -> None:
+    @parameterized.expand(
+        [
+            ("gifs_trending_with_total", "gifs_trending", "/v1/gifs/trending", PAGE_SIZE + 2),
+            # The emoji endpoint lives under /v2, and its pagination object may omit total_count.
+            ("emoji_without_total", "emoji", "/v2/emoji", None),
+        ]
+    )
+    def test_paginates_to_last_page(
+        self, _name: str, endpoint: str, expected_path: str, total_count: int | None
+    ) -> None:
         full = [str(i) for i in range(PAGE_SIZE)]
         result = _driver().run(
-            "gifs_trending",
-            [_gif_page(full, total_count=PAGE_SIZE + 2), _gif_page(["x", "y"], total_count=PAGE_SIZE + 2)],
+            endpoint,
+            [_gif_page(full, total_count=total_count), _gif_page(["x", "y"], total_count=total_count)],
         )
 
         assert result.raised is None
         assert len(result.rows) == PAGE_SIZE + 2
         assert result.rows[-1] == {"id": "y", "type": "gif"}
+        assert result.paths == [expected_path, expected_path]
         assert result.params("offset") == ["0", str(PAGE_SIZE)]
         assert result.params("limit") == [str(PAGE_SIZE), str(PAGE_SIZE)]
 
@@ -49,14 +62,30 @@ class TestResume:
         assert result.params("offset") == [str(PAGE_SIZE)]
 
 
+SEARCH_ENDPOINTS = [
+    ("gifs_search", "/v1/gifs/search"),
+    ("stickers_search", "/v1/stickers/search"),
+    ("clips_search", "/v1/clips/search"),
+    ("channels_search", "/v1/channels/search"),
+]
+
+
 class TestSearch:
-    @parameterized.expand(["gifs_search", "stickers_search"])
-    def test_search_without_query_raises(self, endpoint: str) -> None:
+    @parameterized.expand(SEARCH_ENDPOINTS)
+    def test_search_without_query_raises(self, endpoint: str, _path: str) -> None:
         result = _driver(search_query="   ").run(endpoint, [])
 
         assert isinstance(result.raised, ValueError)
         assert "requires a search query" in str(result.raised)
         assert result.requests == []
+
+    @parameterized.expand(SEARCH_ENDPOINTS)
+    def test_search_sends_query(self, endpoint: str, expected_path: str) -> None:
+        result = _driver(search_query="cats").run(endpoint, [_gif_page(["a"], total_count=1)])
+
+        assert result.raised is None
+        assert result.paths == [expected_path]
+        assert result.params("q") == ["cats"]
 
 
 class TestTermList:

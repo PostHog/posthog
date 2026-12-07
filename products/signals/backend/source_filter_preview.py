@@ -1,5 +1,6 @@
 """Show which recent warehouse records pass a source filter. Creates no signals, calls no AI and moves no cursor."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import cast
@@ -46,7 +47,12 @@ PREVIEW_LOOKBACK_DAYS = 7
 PREVIEW_SAMPLE_LIMIT = 10
 PREVIEW_TIMEOUT_S = 20
 PREVIEW_MAX_CONDITIONS = 8
+PREVIEW_MAX_TABLES = 20
 
+_RECORD_ID = "__preview_id"
+_RECORD_IDENTIFIER = "__preview_identifier"
+_RECORD_TITLE = "__preview_title"
+_RECORD_URL = "__preview_url"
 _PASSES = "__preview_passes"
 _MALFORMED = "__preview_malformed"
 _CREATED_AT = "__preview_created_at"
@@ -87,6 +93,7 @@ class SourceFilterPreview:
     malformed_count: int = 0
     passing: tuple[PreviewRecord, ...] = ()
     excluded: tuple[PreviewRecord, ...] = ()
+    skipped_table_count: int = 0
 
     @property
     def excluded_count(self) -> int:
@@ -97,6 +104,7 @@ class SourceFilterPreview:
 class _EmittingSchema:
     table_id: UUID | None
     config: SignalSourceTableConfig
+    last_synced_at: datetime | None
 
 
 @frozen
@@ -104,6 +112,27 @@ class _PreviewTable:
     name: str
     config: SignalSourceTableConfig
     record: PreviewRecordDisplay
+    last_synced_at: datetime | None
+
+
+@frozen
+class _TableBranch:
+    table_chain: tuple[str, ...]
+    where: ast.Expr
+    passes: ast.Expr
+    malformed: ast.Expr
+    sample_columns: tuple[ast.Alias, ...]
+    field_names: tuple[str, ...]
+
+    def select(self, columns: Sequence[ast.Alias]) -> ast.SelectQuery:
+        return ast.SelectQuery(
+            select=[clone_expr(column) for column in columns],
+            select_from=ast.JoinExpr(table=ast.Field(chain=[*self.table_chain]), alias=FILTER_SOURCE_ALIAS),
+            where=clone_expr(self.where),
+        )
+
+    def counted_columns(self) -> list[ast.Alias]:
+        return [ast.Alias(alias=_PASSES, expr=self.passes), ast.Alias(alias=_MALFORMED, expr=self.malformed)]
 
 
 def preview_source_filter(
@@ -151,7 +180,12 @@ def preview_source_filter(
     table_keys = warehouse_sources.all_queryable_table_keys(team.pk)
     # `preview_supported` already checked that every emitting table has a display spec.
     tables = [
-        _PreviewTable(name=table_keys[schema.table_id].queryable_key, config=schema.config, record=record)
+        _PreviewTable(
+            name=table_keys[schema.table_id].queryable_key,
+            config=schema.config,
+            record=record,
+            last_synced_at=schema.last_synced_at,
+        )
         for schema in schemas
         if schema.table_id is not None
         and schema.table_id in table_keys
@@ -159,6 +193,9 @@ def preview_source_filter(
     ]
     if not tables:
         return outcome(SourceFilterPreviewStatus.NOT_SYNCED)
+    # The most recently synced tables hold the freshest records. The name sort breaks ties deterministically.
+    tables.sort(key=lambda table: table.name)
+    tables.sort(key=lambda table: table.last_synced_at or _OLDEST, reverse=True)
 
     source_config = (
         SignalSourceConfig.objects.filter(team_id=team.pk, source_product=source_product, source_type=source_type)
@@ -166,40 +203,34 @@ def preview_source_filter(
         .first()
     )
     database = Database.create_for(team=team, user=user)
-    previews: list[SourceFilterPreview] = []
-    for table in tables:
-        try:
-            previews.append(
-                _preview_table(
-                    team,
-                    user,
-                    database,
-                    source,
-                    table,
-                    expression,
-                    filter_conditions,
-                    source_config,
-                    scope_ids,
-                )
-            )
-        except TableAccessDeniedError:
-            return outcome(SourceFilterPreviewStatus.ACCESS_DENIED)
-        except FilterValidationError as error:
-            return outcome(SourceFilterPreviewStatus.INCOMPATIBLE_TABLE, str(error))
-        except Exception as error:
-            logger.warning(
-                "signals.source_filter_preview.query_failed",
-                team_id=team.pk,
-                source_product=source_product,
-                source_type=source_type,
-                error_type=type(error).__name__,
-            )
-            # Other errors can carry generated SQL, so only an exposed error reaches the caller as written.
-            exposed = isinstance(error, ExposedHogQLError | ExposedCHQueryError)
-            return outcome(
-                SourceFilterPreviewStatus.QUERY_FAILED, str(error) if exposed else "The preview could not run."
-            )
-    return _combine(source, previews)
+    try:
+        preview = _preview_tables(
+            team,
+            user,
+            database,
+            source,
+            tables[:PREVIEW_MAX_TABLES],
+            expression,
+            filter_conditions,
+            source_config,
+            scope_ids,
+        )
+    except TableAccessDeniedError:
+        return outcome(SourceFilterPreviewStatus.ACCESS_DENIED)
+    except FilterValidationError as error:
+        return outcome(SourceFilterPreviewStatus.INCOMPATIBLE_TABLE, str(error))
+    except Exception as error:
+        logger.warning(
+            "signals.source_filter_preview.query_failed",
+            team_id=team.pk,
+            source_product=source_product,
+            source_type=source_type,
+            error_type=type(error).__name__,
+        )
+        # Other errors can carry generated SQL, so only an exposed error reaches the caller as written.
+        exposed = isinstance(error, ExposedHogQLError | ExposedCHQueryError)
+        return outcome(SourceFilterPreviewStatus.QUERY_FAILED, str(error) if exposed else "The preview could not run.")
+    return replace(preview, skipped_table_count=max(len(tables) - PREVIEW_MAX_TABLES, 0))
 
 
 def _emitting_schemas(team_id: int, source_product: str, source_type: str) -> list[_EmittingSchema]:
@@ -216,13 +247,22 @@ def _emitting_schemas(team_id: int, source_product: str, source_type: str) -> li
                 and config is not None
                 and (config.source_product, config.source_type) == (source_product, source_type)
             ):
-                matched.append(_EmittingSchema(table_id=schema.table_id, config=config))
+                matched.append(
+                    _EmittingSchema(table_id=schema.table_id, config=config, last_synced_at=schema.last_synced_at)
+                )
     return matched
 
 
-def _preview_table(
-    team: Team,
-    user: User,
+def _record_selects(record: PreviewRecordDisplay) -> list[ast.Alias]:
+    return [
+        ast.Alias(alias=_RECORD_ID, expr=ast.Call(name="toString", args=[parse_expr(record.id)])),
+        ast.Alias(alias=_RECORD_IDENTIFIER, expr=parse_expr(record.identifier)),
+        ast.Alias(alias=_RECORD_TITLE, expr=parse_expr(record.title)),
+        ast.Alias(alias=_RECORD_URL, expr=parse_expr(record.url)),
+    ]
+
+
+def _table_branch(
     database: Database,
     source: WritableSource,
     table: _PreviewTable,
@@ -230,7 +270,7 @@ def _preview_table(
     filter_conditions: tuple[str, ...] | None,
     source_config: object,
     scope_ids_override: list[str] | None,
-) -> SourceFilterPreview:
+) -> _TableBranch:
     columns = {
         name: field for name, field in database.get_table(table.name).fields.items() if isinstance(field, DatabaseField)
     }
@@ -266,24 +306,6 @@ def _preview_table(
                 },
             )
         )
-    where = ast.And(exprs=conditions)
-
-    table_chain: list[str | int] = [*table.name.split(".")]
-
-    def source_table() -> ast.JoinExpr:
-        return ast.JoinExpr(table=ast.Field(chain=list(table_chain)), alias=FILTER_SOURCE_ALIAS)
-
-    counts_query = ast.SelectQuery(
-        select=[
-            ast.Call(name="count", args=[]),
-            ast.Call(name="countIf", args=[clone_expr(passes)]),
-            ast.Call(name="countIf", args=[clone_expr(malformed)]),
-        ],
-        select_from=source_table(),
-        where=clone_expr(where),
-    )
-    counts = _execute(team, user, database, counts_query)
-    total, passing, malformed_count = counts.results[0] if counts.results else (0, 0, 0)
 
     field_selects = [
         ast.Alias(
@@ -308,25 +330,65 @@ def _preview_table(
         )
         for index, condition in enumerate(condition_predicates)
     ]
-    samples_query = ast.SelectQuery(
-        select=[
-            ast.Call(name="toString", args=[parse_expr(table.record.id)]),
-            parse_expr(table.record.identifier),
-            parse_expr(table.record.title),
-            parse_expr(table.record.url),
+    return _TableBranch(
+        table_chain=tuple(table.name.split(".")),
+        where=ast.And(exprs=conditions),
+        passes=passes,
+        malformed=malformed,
+        sample_columns=(
+            *_record_selects(table.record),
             ast.Alias(alias=_CREATED_AT, expr=parse_expr(config.partition_expression)),
             ast.Alias(alias=_PASSES, expr=clone_expr(passes)),
             ast.Alias(alias=_MALFORMED, expr=clone_expr(malformed)),
             *condition_selects,
             *field_selects,
+        ),
+        field_names=tuple(bindings.projections),
+    )
+
+
+def _union(queries: list[ast.SelectQuery]) -> ast.JoinExpr:
+    # ClickHouse casts each UNION ALL column to the common supertype of its branches, so a column that is
+    # Nullable in one table and not in another still lines up. Every branch selects the same aliases in the same order.
+    return ast.JoinExpr(table=ast.SelectSetQuery.create_from_queries(queries, "UNION ALL"))
+
+
+def _preview_tables(
+    team: Team,
+    user: User,
+    database: Database,
+    source: WritableSource,
+    tables: list[_PreviewTable],
+    expression: str,
+    filter_conditions: tuple[str, ...] | None,
+    source_config: object,
+    scope_ids_override: list[str] | None,
+) -> SourceFilterPreview:
+    """Run one counts query and one samples query, each over a UNION ALL with one branch per table."""
+    branches = [
+        _table_branch(database, source, table, expression, filter_conditions, source_config, scope_ids_override)
+        for table in tables
+    ]
+
+    counts_query = ast.SelectQuery(
+        select=[
+            ast.Call(name="count", args=[]),
+            ast.Call(name="countIf", args=[ast.Field(chain=[_PASSES])]),
+            ast.Call(name="countIf", args=[ast.Field(chain=[_MALFORMED])]),
         ],
-        select_from=source_table(),
-        where=clone_expr(where),
+        select_from=_union([branch.select(branch.counted_columns()) for branch in branches]),
+    )
+    counts = _execute(team, user, database, counts_query)
+    total, passing, malformed_count = counts.results[0] if counts.results else (0, 0, 0)
+
+    samples_query = ast.SelectQuery(
+        select=[ast.Field(chain=[column.alias]) for column in branches[0].sample_columns],
+        select_from=_union([branch.select(branch.sample_columns) for branch in branches]),
         order_by=[ast.OrderExpr(expr=ast.Field(chain=[_CREATED_AT]), order="DESC")],
         limit_by=ast.LimitByExpr(n=ast.Constant(value=PREVIEW_SAMPLE_LIMIT), exprs=[ast.Field(chain=[_PASSES])]),
     )
     samples = _execute(team, user, database, samples_query)
-    field_names = list(bindings.projections)
+    field_names = list(branches[0].field_names)
     records = [_record(row, filter_conditions, field_names) for row in samples.results or []]
     return SourceFilterPreview(
         status=SourceFilterPreviewStatus.OK,
@@ -375,22 +437,4 @@ def _record(row: tuple[object, ...], conditions: tuple[str, ...] | None, field_n
         malformed=bool(malformed),
         fields={name: cast(JsonValue, value) for name, value in zip(field_names, field_values)},
         failed_conditions=failed_conditions,
-    )
-
-
-def _combine(source: WritableSource, previews: list[SourceFilterPreview]) -> SourceFilterPreview:
-    def newest(records: list[PreviewRecord]) -> tuple[PreviewRecord, ...]:
-        ordered = sorted(records, key=lambda record: record.created_at or _OLDEST, reverse=True)
-        return tuple(ordered[:PREVIEW_SAMPLE_LIMIT])
-
-    return SourceFilterPreview(
-        status=SourceFilterPreviewStatus.OK,
-        error=None,
-        catalog_version=source.catalog_version,
-        lookback_days=PREVIEW_LOOKBACK_DAYS,
-        total_count=sum(preview.total_count for preview in previews),
-        passing_count=sum(preview.passing_count for preview in previews),
-        malformed_count=sum(preview.malformed_count for preview in previews),
-        passing=newest([record for preview in previews for record in preview.passing]),
-        excluded=newest([record for preview in previews for record in preview.excluded]),
     )

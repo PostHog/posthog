@@ -118,9 +118,6 @@ HOSTED_IMAGES_NOTE = (
     "Mailchimp still hosts images in this email. Upload them to PostHog and replace them before you close your "
     "Mailchimp account."
 )
-HOSTED_IMAGES_NEXT_STEP = (
-    "Mailchimp keeps hosting the images in your emails. Upload them to PostHog before you close your Mailchimp account."
-)
 # Each audience becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_AUDIENCES = 500
 TOO_MANY_AUDIENCES_MESSAGE = (
@@ -206,8 +203,6 @@ class MailchimpImportProvider(ImportProvider):
     key = ImportProviderKey.MAILCHIMP.value
     label = ImportProviderKey.MAILCHIMP.label
     retains_credentials = False
-    feature_flag = "workflows-mailchimp-import"
-    hosted_images_next_step = HOSTED_IMAGES_NEXT_STEP
     image_source = EmailImageSource(
         key="mailchimp",
         label="Mailchimp",
@@ -231,7 +226,6 @@ class MailchimpImportProvider(ImportProvider):
         "Mailchimp fills merge tags such as *|COMPANY|* from the audience. PostHog reads *|FNAME|* and *|LNAME|* "
         "from the first_name and last_name person properties and every other tag from the property of the same "
         "name. The Contacts step fills these in from your merge fields. Send them to PostHog for people who join later.",
-        HOSTED_IMAGES_NEXT_STEP,
         "Recipients see the imported audience and group names on the email preferences page. Rename any you don't "
         "want them to see.",
         "Import once more right before you delete an audience or close your Mailchimp account. PostHog can't see who "
@@ -263,6 +257,7 @@ class MailchimpImportProvider(ImportProvider):
             ),
             count_labels=(
                 ("created", "New categories"),
+                ("matched", "Matched an existing category"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("empty_audiences", "Empty audiences, not imported"),
                 ("opted_out", "People with a new opt-out"),
@@ -284,6 +279,7 @@ class MailchimpImportProvider(ImportProvider):
             ),
             count_labels=(
                 ("created", "New categories"),
+                ("matched", "Matched an existing category"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("hidden_groups", "Hidden group categories, not imported"),
                 ("opted_out", "People with a new group opt-out"),
@@ -707,7 +703,7 @@ def _fetch_audiences(
 def _save_left_members(context: ImportContext, target: _Target, items: list[dict[str, Any]], first: bool) -> SavedPage:
     audience = target.details["audience"]
     category = _audience_category(audience)
-    result = import_categories(context.team_id, [category], context.created_by_id)
+    result = import_categories(context.team_id, [category], context.created_by_id, context.category_matches)
     category_id = result.ids_by_key.get(category.key)
     left: dict[str, list[str]] = {}
     invalid = 0
@@ -729,7 +725,7 @@ def _save_left_members(context: ImportContext, target: _Target, items: list[dict
     if first and target.details.get("first"):
         stats = _as_dict(audience.get("stats"))
         members = int(stats.get("member_count") or 0)
-        counts |= {"created": result.created, "already_present": result.already_present}
+        counts |= {"created": result.created, "matched": result.matched, "already_present": result.already_present}
         items_out = (
             ImportItem(
                 label=_audience_name(audience),
@@ -745,7 +741,7 @@ def _save_left_members(context: ImportContext, target: _Target, items: list[dict
                 ),
             ),
         )
-    return SavedPage(imported=changed, counts=counts, items=items_out)
+    return SavedPage(imported=changed, counts=counts, items=items_out, category_matches=result.matches)
 
 
 @frozen
@@ -827,7 +823,9 @@ def _fetch_groups(
 def _save_group_members(context: ImportContext, target: _Target, items: list[dict[str, Any]], first: bool) -> SavedPage:
     groups: tuple[_Group, ...] = target.details["groups"]
     left = target.details["status"] in LEFT_STATUSES
-    result = import_categories(context.team_id, [group.category for group in groups], context.created_by_id)
+    result = import_categories(
+        context.team_id, [group.category for group in groups], context.created_by_id, context.category_matches
+    )
     opt_outs: dict[str, list[str]] = {}
     invalid = 0
     for item in items:
@@ -853,7 +851,7 @@ def _save_group_members(context: ImportContext, target: _Target, items: list[dic
     }
     items_out: tuple[ImportItem, ...] = ()
     if first and target.details.get("first"):
-        counts |= {"created": result.created, "already_present": result.already_present}
+        counts |= {"created": result.created, "matched": result.matched, "already_present": result.already_present}
         audience = _audience_name(target.details["audience"])
         names = ", ".join(group.name for group in groups[:_MAX_NOTED_ITEMS])
         more = f" and {len(groups) - _MAX_NOTED_ITEMS} more" if len(groups) > _MAX_NOTED_ITEMS else ""
@@ -869,7 +867,7 @@ def _save_group_members(context: ImportContext, target: _Target, items: list[dic
                 ),
             ),
         )
-    return SavedPage(imported=changed, counts=counts, items=items_out)
+    return SavedPage(imported=changed, counts=counts, items=items_out, category_matches=result.matches)
 
 
 def _carry_to_every_spelling(context: ImportContext, addresses: Iterable[str]) -> None:

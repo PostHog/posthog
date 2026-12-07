@@ -17,12 +17,11 @@ from posthog.models.user import User
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
 from products.replay_vision.backend.facade.api import (
-    ObservationRequestRejected,
-    WorkflowInlineScan,
     fetch_page_session_observations,
     parse_workflow_scan_setup,
     start_workflow_observation_request,
 )
+from products.replay_vision.backend.facade.contracts import ObservationRequestRejected, WorkflowInlineScan
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,

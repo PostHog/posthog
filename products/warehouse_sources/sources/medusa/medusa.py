@@ -39,6 +39,7 @@ from products.warehouse_sources.sources.sdk import (
 HTTPS_REQUIRED_ERROR = "Medusa server URL must use HTTPS"
 INVALID_URL_ERROR = "Invalid Medusa server URL"
 PAGINATION_LIMIT_ERROR = "Medusa pagination did not terminate"
+RESPONSE_DEADLINE_ERROR = "Medusa response body was not fully delivered within"
 
 
 @frozen
@@ -139,7 +140,7 @@ def _read_capped(response: Response) -> bytes:
     if thread.is_alive():
         # Closing the response unblocks the raw read so the abandoned daemon thread can exit.
         response.close()
-        raise ValueError(f"Medusa response body was not fully delivered within {READ_DEADLINE_SECONDS}s")
+        raise ValueError(f"{RESPONSE_DEADLINE_ERROR} {READ_DEADLINE_SECONDS}s")
     if "error" in result:
         raise result["error"]
     return result.get("body", b"")

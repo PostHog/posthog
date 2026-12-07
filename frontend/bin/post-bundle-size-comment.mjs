@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { formatBytes, formatDelta, totalComparison } from './ci-report/format.mjs'
+import { formatBytes, formatDelta, markdownCell, totalComparison } from './ci-report/format.mjs'
 import { resolvePrAndBaseReport } from './ci-report/report-files.mjs'
 import { postSection } from './ci-report/update-ci-report.mjs'
 
@@ -42,7 +42,7 @@ if (baseReport && changed.length) {
     lines.push('| File | Size | Δ vs base |', '| --- | --- | --- |')
     for (const { identity, prBytes, base } of changed) {
         const size = prBytes === undefined ? '_removed_' : formatBytes(prBytes)
-        lines.push(`| \`${identity}\` | ${size} | ${formatDelta(prBytes ?? 0, base)} |`)
+        lines.push(`| \`${markdownCell(identity)}\` | ${size} | ${formatDelta(prBytes ?? 0, base)} |`)
     }
     lines.push('')
 } else if (baseReport) {

@@ -131,6 +131,33 @@ class TestSlackChannelScoutsAPI(APIBaseTest):
         assert all(part in skill.body for part in expected_in_body)
         assert "Never copy Slack user ids, names, emails, or other personal details into a report." in skill.body
 
+    def test_create_builds_the_scout_for_the_picked_goal(self) -> None:
+        source = _slack_source(self.team, {"C01": "help"})
+
+        blank_custom = self.client.post(
+            self._url(),
+            {"display_name": "Custom", "source_id": str(source.id), "channel_ids": ["C01"], "goal": "custom"},
+            format="json",
+        )
+        unanswered = self.client.post(
+            self._url(),
+            {
+                "display_name": "Unanswered",
+                "source_id": str(source.id),
+                "channel_ids": ["C01"],
+                "goal": "unanswered_questions",
+            },
+            format="json",
+        )
+
+        assert blank_custom.status_code == status.HTTP_400_BAD_REQUEST, blank_custom.json()
+        assert blank_custom.json()["attr"] == "steer"
+        assert unanswered.status_code == status.HTTP_201_CREATED, unanswered.json()
+        config = SignalScoutConfig.objects.get(team=self.team, skill_name=unanswered.json()["skill_name"])
+        assert config.precheck_query is not None and config.precheck_query.endswith("{since} - INTERVAL 1 DAY")
+        body = LLMSkill.objects.get(team=self.team, name=config.skill_name, is_latest=True).body
+        assert "Group the unanswered questions by topic." in body
+
     @parameterized.expand(
         [
             ("unsynced_channel", "own", ["C03"]),

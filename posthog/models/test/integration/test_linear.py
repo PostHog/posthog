@@ -3,6 +3,7 @@
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+import requests
 from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
@@ -61,7 +62,13 @@ class TestLinearIntegrationModel(BaseTest):
                 )
         assert mock_query.call_count == 1
 
-    def test_create_issue_succeeds_when_attachment_fails(self):
+    @parameterized.expand(
+        [
+            ("graphql_error", {"errors": [{"message": "rate limited"}]}),
+            ("timeout", requests.Timeout("read timed out")),
+        ]
+    )
+    def test_create_issue_succeeds_when_attachment_fails(self, _name, attachment_result):
         # The Linear issue already exists when the attachment fires, so a failed back-link
         # must not fail the create (retrying would duplicate the issue).
         linear = LinearIntegration(self.create_integration())
@@ -70,7 +77,7 @@ class TestLinearIntegrationModel(BaseTest):
             "query",
             side_effect=[
                 {"data": {"issueCreate": {"issue": {"identifier": "LIN-123"}}}},
-                {"errors": [{"message": "rate limited"}]},
+                attachment_result,
             ],
         ):
             result = linear.create_issue(

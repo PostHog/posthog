@@ -1,6 +1,6 @@
 from typing import Literal
 
-from posthog.api.personal_api_key import PersonalAPIKeySerializer
+from posthog.api.personal_api_key import roll_personal_api_key_and_notify
 from posthog.api.project_secret_api_key import roll_project_secret_api_key_and_notify
 from posthog.dataclasses import frozen
 from posthog.models.oauth import find_oauth_access_token, find_oauth_refresh_token, revoke_oauth_token_session
@@ -13,7 +13,7 @@ from posthog.models.utils import (
     SECRET_API_TOKEN_PREFIX,
     mask_key_value,
 )
-from posthog.tasks.email import send_oauth_token_exposed, send_personal_api_key_exposed
+from posthog.tasks.email import send_oauth_token_exposed
 
 CANONICAL_PERSONAL_API_KEY = "personal_api_key"
 CANONICAL_PROJECT_SECRET_API_KEY = "project_secret_api_key"
@@ -35,10 +35,7 @@ def _revoke_personal_api_key(token: str, more_info: str) -> str | None:
     if key_lookup is None:
         return None
     key, _ = key_lookup
-    old_mask_value = key.mask_value
-    serializer = PersonalAPIKeySerializer(instance=key)
-    serializer.roll(key)
-    send_personal_api_key_exposed(key.user.id, key.id, old_mask_value, more_info)
+    roll_personal_api_key_and_notify(key, more_info)
     return CANONICAL_PERSONAL_API_KEY
 
 

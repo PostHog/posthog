@@ -1,7 +1,7 @@
 
 import { Button, Text } from '@posthog/quill'
 
-import { useTimeFilter } from '../../filters/filtersContext'
+import { useTimeFilter } from '../../filters/time/timeFilterSpec'
 
 const DAYS = 7
 const HOURS = 24

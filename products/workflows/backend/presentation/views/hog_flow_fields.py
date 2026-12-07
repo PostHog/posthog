@@ -144,7 +144,12 @@ class PropertyFiltersOrGroupField(serializers.Field):
             raise serializers.ValidationError("A filter group needs a type of AND or OR and a list of values.")
 
 
-class HogFlowConditionFiltersSerializer(HogFunctionFiltersSerializer):
+class HogFlowFiltersSerializer(HogFunctionFiltersSerializer):
+    # filter_group is for log transformations only; dropping it keeps it out of the workflow schemas.
+    filter_group = None  # type: ignore[assignment]
+
+
+class HogFlowConditionFiltersSerializer(HogFlowFiltersSerializer):
     # DRF lets a subclass replace a declared field; mypy reads it as reassigning the base's ListField.
     properties = PropertyFiltersOrGroupField(  # type: ignore[assignment]
         required=False,

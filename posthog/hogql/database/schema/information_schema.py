@@ -62,6 +62,10 @@ if TYPE_CHECKING:
     from posthog.hogql.context import HogQLContext
     from posthog.hogql.database.database import Database
 
+    from posthog.models import Team
+
+    from products.authorization.backend.facade.contracts import Subject
+
 logger = structlog.get_logger(__name__)
 
 
@@ -1180,15 +1184,29 @@ def _can_read_data_quality(context: "HogQLContext") -> bool:
     from products.data_quality.backend.facade import api as data_quality  # noqa: PLC0415
 
     access_control = _access_control(context)
-    if access_control is None:
+    caller = _data_quality_caller(context)
+    if access_control is None or caller is None:
         return False
     # Resolved once per caller: for a member without resource-level warehouse access this falls
     # through to a scan of every warehouse object, and all three loaders below ask the same question.
     cached = getattr(access_control, _DATA_QUALITY_READ_ATTR, None)
     if cached is None:
-        cached = bool(data_quality.authorized_subject_types(access_control, None))
+        cached = bool(data_quality.authorized_subject_types(*caller, None))
         setattr(access_control, _DATA_QUALITY_READ_ATTR, cached)
     return cached
+
+
+def _data_quality_caller(context: "HogQLContext") -> tuple["Team", Optional["Subject"]] | None:
+    """The team and subject that data quality checks access for, or None without an access-control context."""
+    from posthog.models import User  # noqa: PLC0415
+
+    from products.authorization.backend.facade.contracts import Subject  # noqa: PLC0415
+
+    access_control = _access_control(context)
+    if access_control is None or access_control.team is None:
+        return None
+    user = access_control.user
+    return access_control.team, Subject(user_id=user.pk) if isinstance(user, User) else None
 
 
 def _access_control(context: "HogQLContext") -> Any:
@@ -1208,7 +1226,8 @@ def _denial_applies(context: "HogQLContext", denied: set[str]) -> bool:
     from products.data_quality.backend.facade import api as data_quality  # noqa: PLC0415
 
     has_warehouse_denial = any(not table_name.startswith("system.") for table_name in denied)
-    return has_warehouse_denial or data_quality.can_be_object_denied(_access_control(context))
+    caller = _data_quality_caller(context)
+    return has_warehouse_denial or (caller is not None and data_quality.can_be_object_denied(*caller))
 
 
 def _data_quality_checks(context: "HogQLContext", allowed: Optional[frozenset[str]]) -> list[list[Any]]:
@@ -1234,10 +1253,11 @@ def _data_quality_checks(context: "HogQLContext", allowed: Optional[frozenset[st
             queryset = queryset.filter(name__in=allowed)
         checks = list(queryset)
         if _denial_applies(context, denied):
-            if context.database is None:
+            caller = _data_quality_caller(context)
+            if context.database is None or caller is None:
                 return []
             checks = data_quality.visible_checks(
-                team_id, checks, data_quality.sql_denial_context(team_id, context.database)
+                team_id, checks, data_quality.sql_denial_context(*caller, context.database)
             )
         return [
             [
@@ -1289,9 +1309,10 @@ def _data_quality_check_runs(context: "HogQLContext", allowed: Optional[frozense
         # Never on the denied set alone: deleting the subject a caller was denied is what empties it,
         # which is the case this withholds runs for.
         if _denial_applies(context, denied):
-            if context.database is None:
+            caller = _data_quality_caller(context)
+            if context.database is None or caller is None:
                 return []
-            base = data_quality.without_denied_runs(base, data_quality.sql_denial_context(team_id, context.database))
+            base = data_quality.without_denied_runs(base, data_quality.sql_denial_context(*caller, context.database))
         return [
             [
                 str(run.id),
@@ -1339,10 +1360,11 @@ def _data_quality_health(context: "HogQLContext", allowed: Optional[frozenset[st
             checks_qs = checks_qs.filter(subject_name__in=allowed)
         checks = list(checks_qs)
         if _denial_applies(context, denied):
-            if context.database is None:
+            caller = _data_quality_caller(context)
+            if context.database is None or caller is None:
                 return []
             checks = data_quality.visible_checks(
-                team_id, checks, data_quality.sql_denial_context(team_id, context.database)
+                team_id, checks, data_quality.sql_denial_context(*caller, context.database)
             )
         by_subject: dict[tuple[str, str], list[Any]] = defaultdict(list)
         for check in checks:

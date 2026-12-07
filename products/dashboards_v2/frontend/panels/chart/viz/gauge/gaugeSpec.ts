@@ -13,6 +13,8 @@ export type GaugeOptions = z.infer<typeof gaugeOptionsSchema>
 export const gaugeSpec: VizSpec<GaugeOptions> = {
     type: 'gauge',
     label: 'Gauge',
+    section: 'Total value',
+    icon: 'number',
     size: { w: 6, h: 10, minW: 3, minH: 6 },
     optionsSchema: gaugeOptionsSchema,
     ignoredFilterTypes: [BREAKDOWN_FILTER_TYPE],

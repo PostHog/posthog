@@ -96,7 +96,7 @@ def turn_realtime_on_for_included_cohorts(
 
 def _turn_on(team_id: int, cohort_id: int, *, can_edit: Callable[[Cohort], bool], including_cohort: bool) -> list[int]:
     if not is_processing_team(team_id, fresh=True):
-        raise RealtimeTurnOnRefused("Realtime cohorts aren't available for this project.")
+        raise RealtimeTurnOnRefused("Real-time cohorts aren't available for this project.")
 
     with transaction.atomic():
         # Turn-ons of one team run one at a time, so an edit's turn-on of the cohorts it now includes reads the
@@ -121,8 +121,8 @@ def _turn_on(team_id: int, cohort_id: int, *, can_edit: Callable[[Cohort], bool]
         for each in turned_on:
             if not can_edit(each):
                 raise RealtimeTurnOnRefused(
-                    "Realtime can't be turned on, because this cohort includes a cohort you can't edit. "
-                    "Ask someone who can edit that cohort to turn realtime on for it first."
+                    "Real-time can't be turned on, because this cohort includes a cohort you can't edit. "
+                    "Ask someone who can edit that cohort to turn real-time on for it first."
                 )
             # Nothing maintained this cohort's membership while it was off, so any stamp on it is stale.
             for field in COHORT_REALTIME_SWITCH_FIELDS:
@@ -235,7 +235,7 @@ def _refuse_over_plan_limits(team: Team, *, taking_slots: Sequence[Cohort], hist
     for cohort in history_of:
         if behavioral_history_over_limit((cohort.filters or {}).get("properties"), limit_days=max_days, today=today):
             raise RealtimeLimitReached(
-                f"Realtime cohorts on your plan can look back at most {max_days} days, and the criteria of cohort "
+                f"Real-time cohorts on your plan can look back at most {max_days} days, and the criteria of cohort "
                 f"'{cohort.name}' look back further. Shorten its time range, then try again.",
                 limit="history_days",
                 allowed=max_days,
@@ -247,8 +247,8 @@ def _refuse_over_plan_limits(team: Team, *, taking_slots: Sequence[Cohort], hist
     used = realtime_cohorts_used(team.id)
     if used + len(taking_slots) > max_cohorts:
         raise RealtimeLimitReached(
-            f"Your plan allows realtime for {max_cohorts} cohorts in this project, and it is on for {used}. This "
-            f"needs {len(taking_slots)} more. Turn realtime off for cohorts you no longer need, then try again.",
+            f"Your plan allows real-time for {max_cohorts} cohorts in this project, and it is on for {used}. This "
+            f"needs {len(taking_slots)} more. Turn real-time off for cohorts you no longer need, then try again.",
             limit="cohorts",
             allowed=max_cohorts,
             used=used,
@@ -256,19 +256,19 @@ def _refuse_over_plan_limits(team: Team, *, taking_slots: Sequence[Cohort], hist
 
 
 def _refuse_unless_it_can_be_ready(cohort: Cohort) -> None:
-    refusal = f"Realtime can't be turned on for cohort '{cohort.name}'"
+    refusal = f"Real-time can't be turned on for cohort '{cohort.name}'"
     if cohort.is_static:
         raise RealtimeTurnOnRefused(f"{refusal}, because it is a static cohort.")
     if cohort.deleted:
         raise RealtimeTurnOnRefused(f"{refusal}, because it is deleted.")
     if cohort.cohort_type != CohortType.REALTIME:
-        raise RealtimeTurnOnRefused(f"{refusal}, because its criteria aren't supported in realtime.")
+        raise RealtimeTurnOnRefused(f"{refusal}, because its criteria aren't supported in real time.")
     reason = backfill_refusal(cohort)
     if reason is None and CohortBackfillKind.BEHAVIORAL.value in cohort._required_backfill_stamps():
         reason = flag_calls_table_refusal(cohort)
     if reason is not None:
         logger.info("cohort_realtime_turn_on_refused", cohort_id=cohort.id, team_id=cohort.team_id, reason=reason)
-        raise RealtimeTurnOnRefused(f"{refusal}, because PostHog can't prepare one of its criteria in realtime.")
+        raise RealtimeTurnOnRefused(f"{refusal}, because PostHog can't prepare one of its criteria in real time.")
 
 
 def backfill_refusal(cohort: Cohort) -> str | None:

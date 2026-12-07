@@ -78,4 +78,8 @@
         max-width: 15rem;
         white-space: nowrap;
     }
+
+    &.DataVisualizationTable--wrap-text td {
+        max-width: 30rem;
+    }
 }

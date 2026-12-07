@@ -113,6 +113,7 @@ export const exporterViewLogic = kea<exporterViewLogicType>([
                 const response = await fetch(heatmapUrl, heatmapScreenshotFetchOptions(heatmapUrl, props.exportToken))
                 if (response.ok) {
                     const blob = await response.blob()
+                    // oxlint-disable-next-line react-doctor/no-create-object-url-without-revoke
                     const objectUrl = URL.createObjectURL(blob)
                     actions.setScreenshotUrl(objectUrl)
                 } else {

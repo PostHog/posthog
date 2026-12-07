@@ -17,8 +17,10 @@ from django.utils import timezone
 
 import structlog
 from celery.exceptions import SoftTimeLimitExceeded
+from clickhouse_driver.errors import ServerException
 
 from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
 from posthog.clickhouse.query_tagging import Feature, tag_queries
 from posthog.constants import PropertyOperatorType
 from posthog.exceptions_capture import capture_exception
@@ -44,6 +46,7 @@ from products.cohorts.backend.models.leaf_shape import (
     extract_person_leaf_shape_hash,
 )
 from products.cohorts.backend.models.team_access import RealtimeCohortLevel
+from products.cohorts.backend.parity.eligibility import structural_exclusion
 from products.cohorts.backend.realtime_teams import is_processing_team, realtime_level, team_honors_readiness_stamps
 
 if TYPE_CHECKING:
@@ -404,6 +407,15 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             previous_person_shape_hash = stored_person_shape_hash
             previous_shape_hash = None
             previous_person_composition_hash = None
+            previously_excluded = False
+
+            holds_readiness_stamp = any(
+                (
+                    self.last_backfill_events_at,
+                    self.last_backfill_person_properties_at,
+                    self.last_realtime_cohort_calculation_at,
+                )
+            )
 
             if not self._state.adding:
                 persisted_query = Cohort.objects.filter(id=self.pk, team_id=self.team_id)
@@ -411,9 +423,12 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     stored_shape_hash is not None
                     and stored_behavioral_shape_hash is not None
                     and stored_person_shape_hash is not None
+                    and holds_readiness_stamp
                 ):
                     # Check equality in Postgres: a stale instance can overwrite a concurrent edit.
                     # Matching rows need no JSONB transfer or rehash; legacy hashes still fall through.
+                    # A cohort without a stamp always reads the old filters. It can be leaving a
+                    # structural exclusion that no shape hash records, such as a leaf missing its bytecode.
                     persisted_query = persisted_query.exclude(filters_shape_hash=new_shape_hash)
                 persisted = persisted_query.values(
                     "filters",
@@ -427,6 +442,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                     try:
                         previous_shape_hash = extract_leaf_shape_hash(persisted["filters"])
                         previous_person_composition_hash = extract_person_composition_hash(persisted["filters"])
+                        previously_excluded = structural_exclusion(persisted["filters"]) is not None
                     except Exception:
                         # A malformed baseline must not disable invalidation for a valid replacement.
                         previous_shape_hash = None
@@ -477,6 +493,21 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             repair_kinds = current_shape.composition_repair_kinds(previous_shape, self.filters)
             behavioral_shape_changed |= "behavioral" in repair_kinds
             person_shape_changed |= "person_property" in repair_kinds
+            excluded = (
+                not self._state.adding
+                and (previously_excluded or shape_hash_needs_update or holds_readiness_stamp)
+                and structural_exclusion(self.filters) is not None
+            )
+            if (previously_excluded and not excluded) or (
+                excluded and (shape_hash_needs_update or holds_readiness_stamp)
+            ):
+                # The stream processor does not maintain membership for a cohort that its own tree excludes.
+                # The repair kinds above can miss an edit into or out of that state. A person hash that moves in
+                # the same save suppresses the behavioral repair. An edit into it must null every stamp, because
+                # the flags service routes on the events stamp alone. An edit out of it must rebuild both kinds,
+                # because the exclusion cleared both stamps.
+                behavioral_shape_changed = True
+                person_shape_changed = True
 
             self.filters_shape_hash = new_shape_hash
             self.behavioral_filters_shape_hash = new_behavioral_shape_hash
@@ -762,7 +793,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         *,
         initiating_user_id: Optional[int] = None,
         will_retry: Optional[Callable[[Exception], bool]] = None,
-    ):
+    ) -> None:
         """
         Args:
             will_retry: Told the exception that just failed the recalculation, answers whether the
@@ -828,15 +859,13 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             raise
         finally:
             # Save fields modified during calculation, but exclude is_calculating to prevent race
-            # condition. `groups` is included because accessing self.properties during calculation
-            # normalizes deprecated inline group properties in place, and that normalization must be
-            # persisted. Persist resiliently: a Postgres connection dropped mid-recalculation would
+            # condition. Persist resiliently: a Postgres connection dropped mid-recalculation would
             # otherwise make this save fail with "connection is closed", masking the real error and
             # leaving the cohort stuck calculating (the reconnect also lets the is_calculating reset
             # below succeed).
             save_recovery_bookkeeping(
                 lambda: self.save(
-                    update_fields=["last_calculation", "errors_calculating", "last_error_at", "cohort_type", "groups"]
+                    update_fields=["last_calculation", "errors_calculating", "last_error_at", "cohort_type"]
                 ),
                 cohort_id=self.pk,
                 team_id=self.team_id,
@@ -1259,6 +1288,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             remove_person_from_static_cohort,
         )
         from products.cohorts.backend.static_reconciliation import record_static_cohort_member_removal
+        from products.cohorts.backend.tasks import remove_person_from_static_cohort_in_clickhouse
 
         try:
             # Only person.id/uuid are used (to resolve and remove the row), so skip the distinct-id fetch.
@@ -1288,7 +1318,16 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
             # Always attempt CH delete - it's idempotent and handles cases where
             # data exists in CH but not PG due to past sync issues
-            remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
+            try:
+                remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
+            except ServerException as err:
+                # The table refuses a mutation while another is unfinished, so removals in quick succession
+                # land here. Postgres no longer has the member, so retry the ClickHouse delete in the background.
+                if err.code != TOO_MANY_MUTATIONS:
+                    raise
+                remove_person_from_static_cohort_in_clickhouse.delay(
+                    team_id=team_id, cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid)
+                )
 
             try:
                 count = get_static_cohort_size(

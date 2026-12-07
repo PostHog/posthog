@@ -1,6 +1,8 @@
+import datetime as dt
 from collections.abc import Callable, Container
 from functools import partial
-from uuid import UUID
+from typing import Any
+from uuid import UUID, uuid5
 
 from django.db import transaction
 from django.utils import timezone
@@ -16,7 +18,11 @@ from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.error_kinds import INELIGIBLE_KINDS, ErrorKind, FailureKind, parse_error_reason
-from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
+from products.replay_vision.backend.models.replay_observation import (
+    GROUP_KEY_MAX_LENGTH,
+    ObservationStatus,
+    ReplayObservation,
+)
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.metrics import (
@@ -39,6 +45,13 @@ logger = structlog.get_logger(__name__)
 _FAILURE_KINDS: frozenset[ErrorKind] = frozenset(FailureKind)
 
 
+def _terminal_event_uuid(observation_id: UUID, attempt_created_at: dt.datetime) -> str:
+    """One dedup key per attempt: a retry re-runs the same row, and each attempt has one terminal transition.
+
+    `created_at` is reset on every retake, so it tells the attempts apart."""
+    return str(uuid5(observation_id, attempt_created_at.isoformat()))
+
+
 def _kind_from_error_reason(error_reason: str, valid_kinds: Container[ErrorKind]) -> str:
     """The kind as a metric label, or `"unknown"` when it is missing or not valid for this status."""
     kind = parse_error_reason(error_reason).kind
@@ -53,7 +66,21 @@ _TERMINAL_SCAN_EVENTS: dict[str, str] = {
 }
 
 
-def _capture_terminal_scan(*, observation_id: UUID, status: ObservationStatus, scanner_type: str, kind: str) -> None:
+_TERMINAL_SCAN_FIELDS = (
+    "team_id",
+    "team__organization_id",
+    "team__uuid",
+    "scanner_id",
+    "triggered_by",
+    "created_at",
+    "scanner_snapshot__model",
+    "scanner_snapshot__scanner_version",
+)
+
+
+def _capture_terminal_scan(
+    *, observation_id: UUID, obs: dict[str, Any], status: ObservationStatus, scanner_type: str, kind: str
+) -> None:
     """Internal cross-customer telemetry for a scan that ended with no result.
 
     `replay_vision_scan_completed` fires only on success, so on its own it is a numerator with no
@@ -64,22 +91,12 @@ def _capture_terminal_scan(*, observation_id: UUID, status: ObservationStatus, s
     event = _TERMINAL_SCAN_EVENTS.get(status)
     if event is None:
         return
-    obs = ReplayObservation.objects.values(
-        "team_id",
-        "team__organization_id",
-        "team__uuid",
-        "scanner_id",
-        "triggered_by",
-        "scanner_snapshot__model",
-        "scanner_snapshot__scanner_version",
-    ).get(pk=observation_id)
     posthoganalytics.capture(
         distinct_id=replay_vision_distinct_id(obs["team_id"]),
         event=event,
-        # Deterministic dedup key. Exactly one terminal transition ever lands per observation, so
-        # sharing the key with `replay_vision_scan_completed` also stops one scan being counted as
+        # Sharing the key with `replay_vision_scan_completed` also stops one attempt being counted as
         # both a success and a failure.
-        uuid=str(observation_id),
+        uuid=_terminal_event_uuid(observation_id, obs["created_at"]),
         properties={
             "observation_id": str(observation_id),
             "scanner_id": str(obs["scanner_id"]),
@@ -102,11 +119,26 @@ def _capture_terminal_scan(*, observation_id: UUID, status: ObservationStatus, s
     )
 
 
+def _this_attempt(attempt_created_at: dt.datetime | None) -> dict[str, dt.datetime]:
+    """Narrow a transition to the attempt that owns it; unfenced when the caller predates the field."""
+    return {} if attempt_created_at is None else {"created_at": attempt_created_at}
+
+
+def attempt_can_publish(observation_id: UUID, attempt_created_at: dt.datetime | None) -> bool:
+    """False once the row settled without this attempt's result, whether failed by its workflow or retaken by a retry."""
+    return ReplayObservation.objects.filter(
+        pk=observation_id,
+        status__in=[ObservationStatus.PENDING, ObservationStatus.RUNNING, ObservationStatus.SUCCEEDED],
+        **_this_attempt(attempt_created_at),
+    ).exists()
+
+
 def mark_observation_running(inputs: MarkObservationRunningInputs) -> None:
     """Flip pending → running. Idempotent: an at-least-once retry against the now-RUNNING row is a no-op."""
     ReplayObservation.objects.filter(
         pk=inputs.observation_id,
         status=ObservationStatus.PENDING,
+        **_this_attempt(inputs.attempt_created_at),
     ).update(
         status=ObservationStatus.RUNNING,
         started_at=timezone.now(),
@@ -121,18 +153,20 @@ def mark_observation_terminal(
     scanner_type: str,
     valid_kinds: Container[ErrorKind],
     count_kind: Callable[[str], None],
+    attempt_created_at: dt.datetime | None = None,
 ) -> bool:
     """Flip pending/running → `status` and record metrics/logs; idempotent no-op against already-terminal rows."""
-    updated = ReplayObservation.objects.filter(
+    settling = ReplayObservation.objects.filter(
         pk=observation_id,
         status__in=[ObservationStatus.PENDING, ObservationStatus.RUNNING],
-    ).update(
-        status=status,
-        error_reason=error_reason,
-        completed_at=timezone.now(),
+        **_this_attempt(attempt_created_at),
     )
-    if not updated:
-        return False  # No state transition — retry against an already-terminal row.
+    # Read under the row lock with the update, so a retry retaking the row after commit can't swap in its own attempt.
+    with transaction.atomic():
+        obs = settling.select_for_update(of=("self",)).values(*_TERMINAL_SCAN_FIELDS).first()
+        if obs is None:
+            return False  # No state transition — retry against an already-terminal row.
+        settling.update(status=status, error_reason=error_reason, completed_at=timezone.now())
     kind = _kind_from_error_reason(error_reason, valid_kinds)
     record_observation(status.value, scanner_type)
     count_kind(kind)
@@ -144,7 +178,9 @@ def mark_observation_terminal(
         error_reason=error_reason,
     )
     try:
-        _capture_terminal_scan(observation_id=observation_id, status=status, scanner_type=scanner_type, kind=kind)
+        _capture_terminal_scan(
+            observation_id=observation_id, obs=obs, status=status, scanner_type=scanner_type, kind=kind
+        )
     except Exception:
         # Fail-soft: the row is already settled, and the transition is sticky, so raising here would
         # retry an activity that has nothing left to do.
@@ -163,6 +199,7 @@ def mark_observation_failed_activity(inputs: MarkObservationFailedInputs) -> Non
         scanner_type=inputs.scanner_type,
         valid_kinds=_FAILURE_KINDS,
         count_kind=lambda kind: record_failure_kind(kind, inputs.scanner_type),
+        attempt_created_at=inputs.attempt_created_at,
     )
 
 
@@ -177,26 +214,54 @@ def mark_observation_ineligible_activity(inputs: MarkObservationIneligibleInputs
         scanner_type=inputs.scanner_type,
         valid_kinds=INELIGIBLE_KINDS,
         count_kind=lambda kind: record_ineligible_kind(kind),
+        attempt_created_at=inputs.attempt_created_at,
     )
 
 
-def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
-    """Flip pending/running → succeeded and persist the scanner result. Idempotent: SUCCEEDED is not in the source filter."""
+def _fits_group_key(variant: str | None) -> str | None:
+    """The label, or None when it cannot be stored.
+
+    Variant keys live in a flag's JSONB filters, so nothing bounds their length, while `group_key`
+    is a varchar. An oversized one would raise inside the transaction below and roll back the
+    result and its usage receipt, failing a scan that otherwise succeeded. The result still carries
+    the full key, so the readout reads it through the fallback instead.
+    """
+    if variant is None:
+        return None
+    return variant if len(variant) <= GROUP_KEY_MAX_LENGTH else None
+
+
+def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> bool:
+    """Flip pending/running → succeeded and persist the scanner result. Idempotent: SUCCEEDED is not in the source filter.
+
+    Returns False when the row did not settle as this attempt's success, so the caller must not publish its result."""
     with transaction.atomic():
         updated = ReplayObservation.objects.filter(
             pk=inputs.observation_id,
             status__in=[ObservationStatus.PENDING, ObservationStatus.RUNNING],
+            **_this_attempt(inputs.attempt_created_at),
         ).update(
             status=ObservationStatus.SUCCEEDED,
             completed_at=timezone.now(),
             scanner_result=inputs.scanner_result.model_dump(mode="json"),
+            # Written in the same update as the result it labels, so the indexed column and the
+            # frozen result can never disagree about which group a session fell in.
+            group_key=_fits_group_key(inputs.scanner_result.experiment_variant),
         )
         if not updated:
+            # Only this attempt's own earlier success makes this a retry; a row failed or retaken since means the
+            # result belongs to no one, and publishing it would dedup the next attempt's deliveries away.
+            if not ReplayObservation.objects.filter(
+                pk=inputs.observation_id,
+                status=ObservationStatus.SUCCEEDED,
+                **_this_attempt(inputs.attempt_created_at),
+            ).exists():
+                return False
             # A retry of a scan that already succeeded resends its usage, because a worker lost after the commit never sent it.
             receipt = ReplayObservationUsage.objects.filter(observation_id=inputs.observation_id).first()
             if receipt is not None:
                 transaction.on_commit(partial(_report_credits, receipt))
-            return
+            return True
         # Write the usage receipt in the same transaction as the transition so a crash can't undercount.
         obs = ReplayObservation.objects.values(
             "team_id",
@@ -248,7 +313,7 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
         distinct_id=replay_vision_distinct_id(obs["team_id"]),
         event="replay_vision_scan_completed",
         # Deterministic event uuid (dedup key) so an ingestion-side retry can't produce a duplicate row.
-        uuid=str(inputs.observation_id),
+        uuid=_terminal_event_uuid(inputs.observation_id, obs["created_at"]),
         properties={
             "observation_id": str(inputs.observation_id),
             "scanner_id": str(obs["scanner_id"]),
@@ -273,6 +338,7 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
     )
     # Last, and off the receipt rather than the receipt being new, so everything a scan needs happens before it.
     _report_credits(receipt)
+    return True
 
 
 def _report_credits(receipt: ReplayObservationUsage) -> None:

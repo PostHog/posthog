@@ -51,18 +51,18 @@ jobs:
                 runner: [ubuntu-24.04, depot-ubuntu-24.04]
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
 
             - name: Install pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.8
+              uses: pnpm/action-setup@v6.1.1
 
             - name: Fix node-gyp permissions
               run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +
 
             - name: Set up Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.2.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ github.token }}
@@ -74,7 +74,7 @@ jobs:
             - name: Check for an existing entry
               id: lookup
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -89,7 +89,7 @@ jobs:
             - name: Check for an existing lockfile verdict
               id: verdict-lookup
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
                   key: pnpm-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
@@ -108,7 +108,7 @@ jobs:
             - name: Save pnpm store
               if: github.ref == 'refs/heads/master' && steps.lookup.outputs.cache-hit != 'true'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/save@v5.0.3
+              uses: actions/cache/save@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -118,7 +118,7 @@ jobs:
             - name: Save lockfile verdict
               if: github.ref == 'refs/heads/master' && steps.verdict-lookup.outputs.cache-hit != 'true'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/save@v5.0.3
+              uses: actions/cache/save@v5.1.0
               with:
                   path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
                   key: pnpm-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
@@ -130,18 +130,18 @@ jobs:
         timeout-minutes: 15
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
 
             - name: Install pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.8
+              uses: pnpm/action-setup@v6.1.1
 
             - name: Fix node-gyp permissions
               run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +
 
             - name: Set up Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.2.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ github.token }}
@@ -153,7 +153,7 @@ jobs:
             - name: Check for an existing entry
               id: lookup
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: pnpm-root-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -169,7 +169,7 @@ jobs:
             - name: Save pnpm root store
               if: github.ref == 'refs/heads/master' && steps.lookup.outputs.cache-hit != 'true'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/save@v5.0.3
+              uses: actions/cache/save@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: pnpm-root-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}

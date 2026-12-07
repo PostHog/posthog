@@ -92,7 +92,20 @@ export const FIRST_START_TIMEOUT_S = 3600
 
 const STACK_UNITS = {
     intents: ['product_analytics', 'workflows'],
-    exclude_units: ['nodejs', 'frontend', 'ingestion', 'ngrok'],
+    exclude_units: [
+        'nodejs',
+        'frontend',
+        'ingestion-analytics-processor',
+        'ingestion-heatmaps-processor',
+        'ingestion-clientwarnings-processor',
+        'ingestion-analytics-main-consumer',
+        'ingestion-analytics-historical-consumer',
+        'ingestion-analytics-overflow-consumer',
+        'ingestion-heatmaps-consumer',
+        'ingestion-clientwarnings-consumer',
+        'ingestion-ai',
+        'ngrok',
+    ],
 }
 
 const COMPOSE_BASE = String.raw`docker compose -p (?<project>[\w.-]+) -f docker-compose\.dev\.yml -f docker-compose\.profiles\.yml(?: --profile [\w-]+)*`
@@ -557,6 +570,11 @@ const settingsOf = (spec: RoleSpec): PluginsServerConfig =>
 
 export const postgresUrlOf = (spec: RoleSpec): string => settingsOf(spec).DATABASE_URL
 
+export const readUrlOf = (spec: RoleSpec): string => {
+    const { DATABASE_READONLY_URL, DATABASE_URL } = settingsOf(spec)
+    return DATABASE_READONLY_URL || DATABASE_URL
+}
+
 const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]']
 const POSTGRES_URL = /^postgres(ql)?:\/\//
 
@@ -566,11 +584,15 @@ function serverOf(url: string): string {
 }
 
 export function postgresServersOf(spec: RoleSpec, postgresUrl: string): string[] {
-    // A role that reaches Cyclotron through the edge's proxy still holds its sessions on the database behind it.
-    const direct =
-        spec.cyclotronUrl === undefined
-            ? spec
-            : { ...spec, env: { ...spec.env, CYCLOTRON_NODE_DATABASE_URL: spec.cyclotronUrl } }
+    // A role that reaches a database through the edge's proxy still holds its sessions on the database behind it.
+    const direct = {
+        ...spec,
+        env: {
+            ...spec.env,
+            ...(spec.cyclotronUrl === undefined ? {} : { CYCLOTRON_NODE_DATABASE_URL: spec.cyclotronUrl }),
+            ...(spec.readUrl === undefined ? {} : { DATABASE_READONLY_URL: spec.readUrl }),
+        },
+    }
     const urls = [
         postgresUrl,
         ...Object.values(settingsOf(direct)).filter(

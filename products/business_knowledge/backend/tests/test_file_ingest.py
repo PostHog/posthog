@@ -1,15 +1,28 @@
 import io
+import os
+import sys
+import signal
+import struct
 import zipfile
+import subprocess
 
 import pytest
 from posthog.test.base import APIBaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from parameterized import parameterized
+from pypdf import PageObject
+from pypdf.errors import LimitReachedError
 from rest_framework import status as http_status
 
+from posthog.redis import get_client
+
+from products.business_knowledge.backend import file_extract, file_parse
 from products.business_knowledge.backend.constants import CHUNK_HARD_MAX_CHARS, MAX_FILE_SIZE_BYTES, MAX_TEXT_SIZE_BYTES
+from products.business_knowledge.backend.file_extract import ERROR_LIMIT_REACHED, ERROR_UNREADABLE, extract_pdf_pages
 from products.business_knowledge.backend.file_parse import (
+    DOCX_UNREADABLE_MESSAGE,
+    PDF_UNREADABLE_MESSAGE,
     EncryptedPDFError,
     FileParseError,
     FileTooLargeError,
@@ -19,7 +32,7 @@ from products.business_knowledge.backend.file_parse import (
     parse_file,
     sanitize_filename,
 )
-from products.business_knowledge.backend.logic import create_file_source
+from products.business_knowledge.backend.logic import create_file_source, file_parse_lock_key
 from products.business_knowledge.backend.models import KnowledgeChunk, KnowledgeDocument, KnowledgeSource
 
 # ---------------------------------------------------------------------------
@@ -57,6 +70,14 @@ def _make_minimal_pdf(pages: tuple[str | None, ...] = ("Hello from page 1",), en
     if encrypted:
         writer.encrypt("secret")
     writer.write(buf)
+    return buf.getvalue()
+
+
+def _make_zip(files: dict[str, str]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, content in files.items():
+            zf.writestr(name, content)
     return buf.getvalue()
 
 
@@ -158,22 +179,24 @@ class TestDetectContentType:
         data = b"PK stands for something in this context."
         assert detect_content_type(data, "noext") == "text/plain"
 
-    def test_valid_non_docx_zip_rejected(self) -> None:
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("data.txt", "Hello from a zip")
+    @parameterized.expand(
+        [
+            ("plain_zip", _make_zip({"data.txt": "Hello from a zip"}), "archive.csv"),
+            (
+                "xlsx",
+                _make_zip(
+                    {
+                        "[Content_Types].xml": '<Types><Default Extension="xml" ContentType="application/xml"/></Types>',
+                        "xl/workbook.xml": "<workbook/>",
+                    }
+                ),
+                "sheet.xlsx",
+            ),
+        ]
+    )
+    def test_non_docx_zip_rejected(self, _name: str, data: bytes, filename: str) -> None:
         with pytest.raises(UnsupportedFileTypeError):
-            detect_content_type(buf.getvalue(), "archive.csv")
-
-    def test_xlsx_zip_rejected(self) -> None:
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr(
-                "[Content_Types].xml", '<Types><Default Extension="xml" ContentType="application/xml"/></Types>'
-            )
-            zf.writestr("xl/workbook.xml", "<workbook/>")
-        with pytest.raises(UnsupportedFileTypeError):
-            detect_content_type(buf.getvalue(), "sheet.xlsx")
+            parse_file(data, filename)
 
     def test_utf8_multibyte_boundary_split(self) -> None:
         prefix = b"A" * 8190
@@ -272,6 +295,32 @@ class TestParseFileHappyPaths:
         assert result.metadata["row_count"] == 10_000
 
 
+def _make_docx_with_main_part_type(main_part_content_type: str) -> bytes:
+    content_types_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Override PartName="/docProps/app.xml"'
+        ' ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.extended+xml"/>'
+        f'<Override PartName="/word/document.xml" ContentType="{main_part_content_type}"/>'
+        "</Types>"
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1"'
+        ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"'
+        ' Target="word/document.xml"/>'
+        "</Relationships>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types_xml)
+        zf.writestr("_rels/.rels", rels_xml)
+        zf.writestr("word/document.xml", "<w:document/>")
+    return buf.getvalue()
+
+
 # ---------------------------------------------------------------------------
 # parse_file — security rejections
 # ---------------------------------------------------------------------------
@@ -287,6 +336,77 @@ class TestParseFileSecurity:
         data = _make_minimal_pdf(encrypted=True)
         with pytest.raises(EncryptedPDFError, match="Encrypted"):
             parse_file(data, "secret.pdf")
+
+    @parameterized.expand(
+        [
+            ("pdf", _make_minimal_pdf(), "slow.pdf"),
+            ("docx", _make_minimal_docx(), "slow.docx"),
+            ("zip_that_is_not_docx", _make_zip({"data.txt": "Hello from a zip"}), "slow.zip"),
+            ("csv", b"name,value\nfoo,1\n", "slow.csv"),
+        ]
+    )
+    def test_parse_over_time_budget_rejected(self, _name: str, data: bytes, filename: str) -> None:
+        with patch.object(file_parse, "PARSE_TIMEOUT_SECONDS", 0.001):
+            with pytest.raises(FileTooLargeError, match="too complex"):
+                parse_file(data, filename)
+
+    @parameterized.expand([("decompression_cap", LimitReachedError("limit")), ("memory", MemoryError())])
+    def test_pdf_page_over_resource_limit_rejects_file(self, _name: str, error: Exception) -> None:
+        with patch.object(PageObject, "extract_text", side_effect=error):
+            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024) == {"error": ERROR_LIMIT_REACHED}
+
+    def test_child_ends_at_wall_clock_deadline_without_parent_timeout(self) -> None:
+        script = (
+            "import sys, signal; sys.path.insert(0, sys.argv[1]); import file_extract; "
+            "file_extract.CPU_LIMIT_SECONDS = 1; file_extract._limit_own_resources(); signal.pause()"
+        )
+        process = subprocess.run(
+            [sys.executable, "-I", "-c", script, os.path.dirname(file_extract.__file__)], timeout=20, check=False
+        )
+        assert process.returncode == -signal.SIGALRM
+
+    @pytest.mark.skipif(sys.platform != "linux", reason="prctl is a Linux system call")
+    def test_child_cannot_be_core_dumped(self) -> None:
+        script = (
+            "import sys, ctypes; sys.path.insert(0, sys.argv[1]); import file_extract; "
+            "file_extract._limit_own_resources(); sys.exit(ctypes.CDLL(None).prctl(3, 0, 0, 0, 0))"
+        )
+        process = subprocess.run(
+            [sys.executable, "-I", "-c", script, os.path.dirname(file_extract.__file__)], timeout=20, check=False
+        )
+        assert process.returncode == 0
+
+    def test_pdf_open_out_of_memory_rejects_file(self) -> None:
+        with patch.object(file_extract, "PdfReader", side_effect=MemoryError()):
+            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024) == {"error": ERROR_LIMIT_REACHED}
+
+    def test_unreadable_pdf_reports_exception_type_only(self) -> None:
+        with patch.object(file_extract, "PdfReader", side_effect=ValueError("text quoted from the document")):
+            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024) == {
+                "error": ERROR_UNREADABLE,
+                "detail": "ValueError",
+            }
+
+    def test_pdf_lone_surrogate_replaced(self) -> None:
+        with patch.object(PageObject, "extract_text", return_value="a\ud800b"):
+            assert extract_pdf_pages(_make_minimal_pdf(), max_text_bytes=1024)["content"] == "[Page 1]\na?b"
+
+    def test_pdf_text_over_cap_rejected(self) -> None:
+        with patch.object(file_parse, "MAX_PARSED_FILE_TEXT_BYTES", 5):
+            with pytest.raises(FileTooLargeError, match="text is over"):
+                parse_file(_make_minimal_pdf(), "long.pdf")
+
+    def test_csv_whose_rendered_text_passes_the_cap_rejected(self) -> None:
+        header = ",".join(f"column_{i}" for i in range(50))
+        data = "\n".join([header, *[",".join("x" * 50)] * 100]).encode()
+        with patch("products.business_knowledge.backend.file_parse.MAX_PARSED_FILE_TEXT_BYTES", 2 * len(data)):
+            with pytest.raises(FileTooLargeError, match="CSV"):
+                parse_file(data, "wide.csv")
+
+    def test_zip_with_false_directory_size_rejected(self) -> None:
+        end_record = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 1, 1, 0xFFFFFFF0, 0, 0)
+        with pytest.raises(FileParseError, match="corrupt"):
+            parse_file(b"PK\x03\x04" + b"x" * 20 + end_record, "forged.docx")
 
     def test_zip_bomb_docx_rejected(self) -> None:
         content_types_xml = (
@@ -305,10 +425,26 @@ class TestParseFileSecurity:
             with pytest.raises(ZipBombError):
                 parse_file(data, "bomb.docx")
 
-    def test_malformed_pdf_raises_file_parse_error(self) -> None:
-        data = b"%PDF-1.4 this is not a real PDF structure at all"
-        with pytest.raises(FileParseError):
-            parse_file(data, "broken.pdf")
+    @parameterized.expand(
+        [
+            (
+                "malformed_pdf",
+                b"%PDF-1.4 this is not a real PDF structure at all",
+                "broken.pdf",
+                PDF_UNREADABLE_MESSAGE,
+            ),
+            (
+                "docx_with_non_word_main_part",
+                _make_docx_with_main_part_type("application/octet-stream"),
+                "odd.docx",
+                DOCX_UNREADABLE_MESSAGE,
+            ),
+        ]
+    )
+    def test_unreadable_file_returns_fixed_message(self, _name, data, filename, expected_message) -> None:
+        with pytest.raises(FileParseError) as excinfo:
+            parse_file(data, filename)
+        assert str(excinfo.value) == expected_message
 
     def test_unsupported_binary_rejected(self) -> None:
         with pytest.raises(UnsupportedFileTypeError):
@@ -335,13 +471,12 @@ class TestParseFileSecurity:
 # ---------------------------------------------------------------------------
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 class TestFileSourceAPIIntegration(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.url = f"/api/projects/{self.team.id}/business_knowledge/sources/"
 
-    def test_upload_txt_file(self, _ff: MagicMock) -> None:
+    def test_upload_txt_file(self) -> None:
         content = b"Hello world\n\nSecond paragraph about pricing."
         uploaded = io.BytesIO(content)
         uploaded.name = "notes.txt"
@@ -362,7 +497,49 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         assert KnowledgeDocument.objects.unscoped().filter(source=source, team=self.team).count() == 1
         assert KnowledgeChunk.objects.unscoped().filter(source=source, team=self.team).count() >= 1
 
-    def test_upload_csv_file(self, _ff: MagicMock) -> None:
+    def _upload_txt(self) -> int:
+        uploaded = io.BytesIO(b"Hello world")
+        uploaded.name = "notes.txt"
+        response = self.client.post(
+            self.url, {"name": "My notes", "file": uploaded, "source_type": "file"}, format="multipart"
+        )
+        return response.status_code
+
+    def test_upload_rejected_while_another_file_parses_for_the_team(self) -> None:
+        key = file_parse_lock_key(self.team.id)
+        get_client().set(key, "another-request", ex=60)
+        self.addCleanup(get_client().delete, key)
+        assert self._upload_txt() == http_status.HTTP_409_CONFLICT
+
+    def test_upload_releases_the_team_parse_lock(self) -> None:
+        assert self._upload_txt() == http_status.HTTP_201_CREATED
+        assert self._upload_txt() == http_status.HTTP_201_CREATED
+
+    def test_upload_that_outlives_its_parse_lock_keeps_a_newer_lock(self) -> None:
+        key = file_parse_lock_key(self.team.id)
+        self.addCleanup(get_client().delete, key)
+
+        def parse_while_a_newer_request_takes_the_lock(data: bytes, filename: str) -> file_parse.ParsedFile:
+            get_client().set(key, "newer-request", ex=60)
+            return parse_file(data, filename)
+
+        with patch.object(file_parse, "parse_file", side_effect=parse_while_a_newer_request_takes_the_lock):
+            assert self._upload_txt() == http_status.HTTP_201_CREATED
+        assert get_client().get(key) == b"newer-request"
+
+    def test_upload_parse_lock_expires_soon_after_the_parse_deadline(self) -> None:
+        key = file_parse_lock_key(self.team.id)
+        lock_seconds_during_parse: list[int] = []
+
+        def parse_and_read_the_lock(data: bytes, filename: str) -> file_parse.ParsedFile:
+            lock_seconds_during_parse.append(get_client().ttl(key))
+            return parse_file(data, filename)
+
+        with patch.object(file_parse, "parse_file", side_effect=parse_and_read_the_lock):
+            assert self._upload_txt() == http_status.HTTP_201_CREATED
+        assert 0 < lock_seconds_during_parse[0] <= file_parse.PARSE_TIMEOUT_SECONDS + 10
+
+    def test_upload_csv_file(self) -> None:
         content = b"name,role\nAlice,Engineer\nBob,Designer"
         uploaded = io.BytesIO(content)
         uploaded.name = "team.csv"
@@ -376,7 +553,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         assert body["file_content_type"] == "text/csv"
         assert body["chunk_count"] >= 1
 
-    def test_upload_markdown_file(self, _ff: MagicMock) -> None:
+    def test_upload_markdown_file(self) -> None:
         content = b"# FAQ\n\n## What is PostHog?\n\nPostHog is a product analytics platform."
         uploaded = io.BytesIO(content)
         uploaded.name = "faq.md"
@@ -389,7 +566,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         body = response.json()
         assert body["file_content_type"] == "text/markdown"
 
-    def test_upload_markdown_above_pasted_text_cap(self, _ff: MagicMock) -> None:
+    def test_upload_markdown_above_pasted_text_cap(self) -> None:
         uploaded = io.BytesIO(b"a" * (MAX_TEXT_SIZE_BYTES + 1))
         uploaded.name = "handbook.md"
         response = self.client.post(
@@ -399,7 +576,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         )
         assert response.status_code == http_status.HTTP_201_CREATED, response.content
 
-    def test_long_markdown_inserts_past_the_postgres_parameter_limit(self, _ff: MagicMock) -> None:
+    def test_long_markdown_inserts_past_the_postgres_parameter_limit(self) -> None:
         # One unbatched INSERT binds every column of every row. Postgres rejects
         # more than 65535 parameters. No-space text is one chunk per hard max.
         source = create_file_source(
@@ -411,7 +588,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         )
         assert KnowledgeChunk.objects.unscoped().filter(source_id=source.id).count() > 6_000
 
-    def test_parsed_text_over_cap_names_the_real_limit(self, _ff: MagicMock) -> None:
+    def test_parsed_text_over_cap_names_the_real_limit(self) -> None:
         with patch("products.business_knowledge.backend.logic.MAX_PARSED_FILE_TEXT_BYTES", 100):
             uploaded = io.BytesIO(b"a" * 200)
             uploaded.name = "notes.md"
@@ -425,7 +602,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         assert "0 MB" not in body
         assert "100 bytes" in body
 
-    def test_upload_docx_file(self, _ff: MagicMock) -> None:
+    def test_upload_docx_file(self) -> None:
         data = _make_minimal_docx("DOCX test content")
         uploaded = io.BytesIO(data)
         uploaded.name = "document.docx"
@@ -439,7 +616,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         assert body["file_content_type"] == "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         assert body["chunk_count"] >= 1
 
-    def test_upload_rejects_unsupported_type(self, _ff: MagicMock) -> None:
+    def test_upload_rejects_unsupported_type(self) -> None:
         uploaded = io.BytesIO(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
         uploaded.name = "image.png"
         response = self.client.post(
@@ -449,7 +626,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         )
         assert response.status_code == http_status.HTTP_400_BAD_REQUEST
 
-    def test_upload_rejects_oversized_file(self, _ff: MagicMock) -> None:
+    def test_upload_rejects_oversized_file(self) -> None:
         # The serializer checks UploadedFile.size which Django sets from the
         # actual content length. We can't send 50 MB in a unit test, but the
         # parse_file size guard is tested separately in TestParseFileSecurity.
@@ -465,7 +642,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
             )
         assert response.status_code == http_status.HTTP_400_BAD_REQUEST
 
-    def test_upload_missing_file_field(self, _ff: MagicMock) -> None:
+    def test_upload_missing_file_field(self) -> None:
         response = self.client.post(
             self.url,
             {"name": "No file", "source_type": "file"},
@@ -473,7 +650,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         )
         assert response.status_code == http_status.HTTP_400_BAD_REQUEST
 
-    def test_upload_missing_name(self, _ff: MagicMock) -> None:
+    def test_upload_missing_name(self) -> None:
         uploaded = io.BytesIO(b"content")
         uploaded.name = "data.txt"
         response = self.client.post(
@@ -483,7 +660,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         )
         assert response.status_code == http_status.HTTP_400_BAD_REQUEST
 
-    def test_file_source_appears_in_list(self, _ff: MagicMock) -> None:
+    def test_file_source_appears_in_list(self) -> None:
         uploaded = io.BytesIO(b"test content")
         uploaded.name = "test.txt"
         self.client.post(
@@ -495,7 +672,7 @@ class TestFileSourceAPIIntegration(APIBaseTest):
         names = [r["name"] for r in response.json()["results"]]
         assert "Listed file" in names
 
-    def test_file_source_cross_team_isolation(self, _ff: MagicMock) -> None:
+    def test_file_source_cross_team_isolation(self) -> None:
         from posthog.models.team import Team
 
         uploaded = io.BytesIO(b"secret data")

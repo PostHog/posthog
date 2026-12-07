@@ -3,7 +3,6 @@ import { useActions, useValues } from 'kea'
 import { LemonBanner, LemonButton, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { NotFound } from 'lib/components/NotFound'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { SceneExport } from 'scenes/sceneTypes'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
@@ -29,15 +28,11 @@ export const scene: SceneExport<TransactionalEmailLogEntryLogicProps> = {
 }
 
 export function TransactionalEmailLogEntryScene(): JSX.Element {
-    const showTransactional = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
     // The scene binds the logic to the message ID in the URL.
     const { email, emailLoading, emailFailed, emailPageUrl, clicksShown, clickRows, clickLinks, moreClicks } =
         useValues(transactionalEmailLogEntryLogic)
     const { loadEmail, loadActivity } = useActions(transactionalEmailLogEntryLogic)
 
-    if (!showTransactional) {
-        return <NotFound object="page" />
-    }
     if (emailFailed && !emailLoading) {
         return (
             <SceneContent>
