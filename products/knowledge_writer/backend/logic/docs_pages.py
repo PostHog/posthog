@@ -925,7 +925,7 @@ def added_page_lines(changed_files: list[dict]) -> list[str]:
 
 
 def version_numbers(text: str) -> set[str]:
-    return set(STATED_VERSION_PATTERN.findall(text))
+    return {match.group(1) for match in STATED_VERSION_PATTERN.finditer(text)}
 
 
 def source_diff_part(source_text: str) -> str:
