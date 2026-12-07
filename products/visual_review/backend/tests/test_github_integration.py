@@ -119,7 +119,9 @@ def mock_github_api(local_git_repo):
 
         def pr_callback(request):
             """Return PR info with current branch and SHA."""
-            repo_full_name = re.search(r"/repos/(.+)/pulls/", request.url).group(1)
+            match = re.search(r"/repos/(.+)/pulls/", request.url)
+            assert match is not None
+            repo_full_name = match.group(1)
             return (
                 200,
                 {},

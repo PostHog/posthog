@@ -559,7 +559,7 @@ class TestFinalizeByBaselineMode:
 
         run.refresh_from_db()
         assert run.approved is False
-        integration.update_file.assert_not_called()
+        assert "baseline_commit_sha" not in run.metadata
 
 
 GREEN = (0, 255, 0, 255)

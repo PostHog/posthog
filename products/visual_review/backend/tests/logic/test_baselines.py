@@ -28,6 +28,9 @@ from products.visual_review.backend.tests.conftest import PRODUCT_DATABASES
         ("frontend\\snapshots.yml", False),
         (".github/workflows/snapshots.yml", False),
         ("frontend/src/index.ts", False),
+        ("%2egithub/workflows/snapshots.yml", False),
+        ("package.json#.yml", False),
+        ("snapshots.yml?ref=main.yml", False),
     ],
 )
 def test_is_valid_baseline_file_path(path, valid):

@@ -19,7 +19,7 @@ No sync problems, no "baseline service went down", no mystery diffs from someone
 ## Concepts
 
 **Repo** — a visual review project within a PostHog team. Usually maps 1:1 to a GitHub repository. Holds configuration like which baseline file paths to use per run type.
-Each baseline file path is relative to the repo root, ends in `.yml` or `.yaml`, and stays outside `.github/`.
+Each baseline file path is relative to the repo root, uses only letters, digits, `.`, `_`, `-` and `/`, ends in `.yml` or `.yaml`, and stays outside `.github/`.
 Finalize never commits a baseline to a pull request whose head lives in a fork.
 
 **Artifact** — a PNG stored by the SHA-256 hash of its RGBA bitmap data. Content-addressed: identical pixels produce identical hashes, regardless of PNG compression or metadata. Two runs producing the same screenshot share one artifact. Storage is S3, scoped per repo.

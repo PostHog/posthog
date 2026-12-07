@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -386,6 +387,9 @@ def _get_coauthor_trailer(user_id: int, installation_id: str) -> str | None:
 
 
 _BASELINE_FILE_SUFFIXES = (".yml", ".yaml")
+# The GitHub contents calls put the path into the URL as it is. A `%` is decoded there and a `?` or
+# `#` ends the path, so the path GitHub writes would differ from the path checked here.
+_BASELINE_FILE_PATH_CHARACTERS = re.compile(r"[A-Za-z0-9._/-]+")
 
 
 def is_valid_baseline_file_path(path: str) -> bool:
@@ -394,7 +398,7 @@ def is_valid_baseline_file_path(path: str) -> bool:
     The GitHub App writes this file, so the path must not climb out of the repo or name the
     repository's own GitHub configuration.
     """
-    if not path or path.startswith("/") or "\\" in path:
+    if not _BASELINE_FILE_PATH_CHARACTERS.fullmatch(path) or path.startswith("/"):
         return False
     segments = path.split("/")
     if any(segment in ("", ".", "..") for segment in segments) or segments[0] == ".github":
