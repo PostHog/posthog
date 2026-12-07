@@ -57,6 +57,9 @@ export function QuillNewMetricSqlDefinition({ onAddUnit }: { onAddUnit: () => vo
                         onMetadataLoading={setSqlMetadataLoading}
                         metadataDebounceMs={SQL_VALIDATION_DEBOUNCE_MS}
                         metadataFreshSources
+                        // A suggested metric opens here with SQL that a model drafted from the project's queries. Query
+                        // telemetry sends the query text, so the validation requests send none.
+                        captureQueryTelemetry={false}
                         onPressCmdEnter={testSqlQuery}
                         options={{ placeholder: SQL_PLACEHOLDER }}
                         minHeight="10rem"

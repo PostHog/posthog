@@ -361,7 +361,8 @@ export const dataCatalogNewMetricSceneLogic = kea<dataCatalogNewMetricSceneLogic
                     }
                     const response = await performQuery<HogQLQuery>(
                         { kind: NodeKind.HogQLQuery, query: sql, tags: SQL_PREVIEW_QUERY_TAGS },
-                        undefined,
+                        // The query can be a suggested metric's drafted SQL, so the telemetry event leaves the text out.
+                        { queryTelemetry: 'metadata' },
                         'force_blocking'
                     )
                     breakpoint()
