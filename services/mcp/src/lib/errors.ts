@@ -562,7 +562,7 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
             '',
             `${billingStopInstruction} The tool descriptions say which access each tool needs. Call these tools again only after a switch to another organization, or if the user says that their access changed.`,
             '',
-            'Tell the user that someone with billing access in this organization, such as an owner, can run this request or change their role. You can ask the user one time if they can give you the billing figures they need.',
+            'Tell the user that someone with billing access in this organization, such as an owner, can run this request or change their role.',
         ].join('\n')
     }
 
