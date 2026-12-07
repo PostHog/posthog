@@ -556,26 +556,50 @@ describe('sqlEditorLogic', () => {
         })
 
         it.each([
-            ['new query', {}, 'SELECT unfinished'],
-            ['view', { open_view: MOCK_VIEW.id }, 'SELECT unfinished'],
-            ['insight', { open_insight: MOCK_INSIGHT_SHORT_ID }, 'SELECT unfinished'],
-            ['cleared view', { open_view: MOCK_VIEW.id }, ''],
-        ])('restores a %s after leaving before the URL debounce', async (_, searchParams, editedQuery) => {
-            mountEditor()
-            await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), searchParams))
-                .toDispatchActions(['createTab', 'setQueryInput'])
-                .toFinishAllListeners()
+            ['new query', {}, 'SELECT unfinished', 'SELECT unfinished'],
+            ['view', { open_view: MOCK_VIEW.id }, 'SELECT unfinished', 'SELECT unfinished'],
+            ['insight', { open_insight: MOCK_INSIGHT_SHORT_ID }, 'SELECT unfinished', 'SELECT unfinished'],
+            ['cleared view', { open_view: MOCK_VIEW.id }, '', MOCK_VIEW.query.query],
+        ])(
+            'restores a %s after leaving before the URL debounce',
+            async (_, searchParams, editedQuery, restoredQuery) => {
+                mountEditor()
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), searchParams))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
 
-            logic.actions.setQueryInput(editedQuery)
+                logic.actions.setQueryInput(editedQuery)
+                logic.unmount()
+                initKeaTests()
+                mountEditor()
+
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), searchParams))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
+                    .toMatchValues({ queryInput: restoredQuery })
+                    .toNotHaveDispatchedActions(['runQuery'])
+            }
+        )
+
+        it('marks a view reopened with unsaved changes until they are discarded', async () => {
+            const openView = async (): Promise<void> => {
+                await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), { open_view: MOCK_VIEW.id }))
+                    .toDispatchActions(['createTab', 'setQueryInput'])
+                    .toFinishAllListeners()
+            }
+            mountEditor()
+            await openView()
+            logic.actions.setQueryInput('SELECT unfinished')
+            expect(logic.values.showsUnsavedViewChangesNotice).toBe(false)
             logic.unmount()
             initKeaTests()
             mountEditor()
 
-            await expectLogic(logic, () => router.actions.push(urls.sqlEditor(), searchParams))
-                .toDispatchActions(['createTab', 'setQueryInput'])
-                .toFinishAllListeners()
-                .toMatchValues({ queryInput: editedQuery })
-                .toNotHaveDispatchedActions(['runQuery'])
+            await openView()
+            expect(logic.values.showsUnsavedViewChangesNotice).toBe(true)
+
+            logic.actions.discardChanges()
+            expect(logic.values.showsUnsavedViewChangesNotice).toBe(false)
         })
 
         it.each([{}, { open_insight: MOCK_INSIGHT_SHORT_ID }])(

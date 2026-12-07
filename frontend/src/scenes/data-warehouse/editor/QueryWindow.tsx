@@ -11,6 +11,7 @@ import { LemonDivider } from '@posthog/lemon-ui'
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { useDebouncedValue } from 'lib/hooks/useDebouncedValue'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonMenu } from 'lib/lemon-ui/LemonMenu/LemonMenu'
 import { LemonSwitch } from 'lib/lemon-ui/LemonSwitch'
@@ -125,6 +126,7 @@ export function QueryWindow({
         selectedConnectionSupportsHogQL,
         placeholderValues,
         singleStatementDisabledReason,
+        showsUnsavedViewChangesNotice,
     } = useValues(logic)
 
     const {
@@ -137,6 +139,8 @@ export function QueryWindow({
         setSendRawQuery,
         openMaterializationModal,
         setSourceQuery,
+        reviewEditorChanges,
+        dismissUnsavedViewChangesNotice,
     } = useActions(logic)
 
     const { setSuggestedQueryInput, reportAIQueryPromptOpen, fixIndexUsageWithAI } = useActions(logic)
@@ -401,6 +405,20 @@ export function QueryWindow({
                 </div>
             ) : null}
 
+            {showQueryPanel && showsUnsavedViewChangesNotice ? (
+                <LemonBanner
+                    type="warning"
+                    className="m-2"
+                    onClose={() => dismissUnsavedViewChangesNotice()}
+                    action={{
+                        children: 'Compare with saved version',
+                        onClick: () => reviewEditorChanges('unsaved_view_changes_notice'),
+                        'data-attr': 'sql-editor-unsaved-view-changes-compare',
+                    }}
+                >
+                    This editor shows unsaved changes. The saved version of this view has different SQL.
+                </LemonBanner>
+            ) : null}
             {showQueryPanel ? (
                 <QueryPane
                     originalValue={originalQueryInput ?? undefined}
