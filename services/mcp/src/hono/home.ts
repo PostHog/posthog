@@ -52,7 +52,7 @@ export const MCP_HOME_FLAG = 'mcp-home'
 export const HOME_TOOL_DESCRIPTION = TOOL_DESCRIPTION.trim()
 export const HOME_GLOBAL_ENTRYPOINT_META = { 'openai/ui': { entrypoints: [{ type: 'global' }] } } as const
 
-const HOME_TOOL_TITLE = 'PostHog home'
+const HOME_TOOL_TITLE = 'PostHog'
 const HOME_TOOL_ANNOTATIONS = {
     destructiveHint: false,
     idempotentHint: true,
