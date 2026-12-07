@@ -845,6 +845,8 @@ const TWO_GOALS: ConversionGoalFilter[] = [
     { ...SIGNUP_GOAL, conversion_goal_id: 'purchases', conversion_goal_name: 'Purchases' },
 ]
 
+const TARGET_CPA_ACCOUNTS_URL = '/api/projects/:id/marketing_analytics/target_cpa_accounts/'
+
 export const ConversionSourceInModal: Story = {
     parameters: {
         msw: {
@@ -852,7 +854,7 @@ export const ConversionSourceInModal: Story = {
                 ...MOCKS,
                 get: {
                     ...MOCKS.get,
-                    '/api/projects/:id/marketing_analytics/target_cpa_accounts/': {
+                    [TARGET_CPA_ACCOUNTS_URL]: {
                         accounts: [
                             {
                                 customer_id: '1234567890',
@@ -866,6 +868,47 @@ export const ConversionSourceInModal: Story = {
                 },
             },
         },
+    },
+    render: () => <WithConversionGoals goals={TWO_GOALS} />,
+    play: async ({ canvasElement }) => {
+        const page = await openConversionSource(canvasElement)
+        await userEvent.click(await page.findByText('Purchases'))
+        await page.findByText(/stop applying until you enter them again/)
+    },
+}
+
+export const ConversionSourceCheckingTargetsInModal: Story = {
+    parameters: {
+        msw: { mocks: { ...MOCKS, get: { ...MOCKS.get, [TARGET_CPA_ACCOUNTS_URL]: () => new Promise(() => {}) } } },
+        // The lookup never finishes, so Save keeps its spinner.
+        testOptions: { waitForLoadersToDisappear: false },
+    },
+    render: () => <WithConversionGoals goals={TWO_GOALS} />,
+    play: async ({ canvasElement }) => {
+        const page = await openConversionSource(canvasElement)
+        await userEvent.click(await page.findByText('Purchases'))
+        await waitFor(() => {
+            if (
+                !canvasElement.ownerDocument.querySelector(
+                    '[data-attr="marketing-recommendations-conversion-source-save"] .Spinner'
+                )
+            ) {
+                throw new Error('Save shows no spinner while target CPAs load')
+            }
+        })
+    },
+}
+
+export const ConversionSourceTargetsLookupFailedInModal: Story = {
+    parameters: {
+        msw: {
+            mocks: {
+                ...MOCKS,
+                get: { ...MOCKS.get, [TARGET_CPA_ACCOUNTS_URL]: () => [500, { detail: 'Server error' }] },
+            },
+        },
+        // Looks like ConversionSourceInModal, so only the play assertion is new.
+        testOptions: { snapshotBrowsers: [] },
     },
     render: () => <WithConversionGoals goals={TWO_GOALS} />,
     play: async ({ canvasElement }) => {

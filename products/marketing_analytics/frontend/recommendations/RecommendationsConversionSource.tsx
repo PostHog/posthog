@@ -5,18 +5,21 @@ import { LemonBanner, LemonButton, LemonCheckbox, LemonSegmentedButton, Popover 
 
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
 import { TeamMembershipLevel } from 'lib/constants'
+import { RecommendationsConversionSource as ConversionSourceKind } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsLogic'
 import { marketingAnalyticsSettingsLogic } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsSettingsLogic'
 
 import { conversionSourceLabel } from './recommendations'
 import { recommendationsLogic } from './recommendationsLogic'
 
-type Source = 'google_ads' | 'posthog'
+const CHECKING_TARGETS = 'Checking your target CPAs…'
 
 export function RecommendationsConversionSource(): JSX.Element | null {
     const { conversion_goals, conversionSource, conversionSourceSaving, responseLoading } =
         useValues(recommendationsLogic)
     const { setConversionSource, openDataGapTarget } = useActions(recommendationsLogic)
-    const { marketingAnalyticsConfig, hasAppliedTargetCpa } = useValues(marketingAnalyticsSettingsLogic)
+    const { marketingAnalyticsConfig, hasAppliedTargetCpa, targetCpaAccountsLoading } = useValues(
+        marketingAnalyticsSettingsLogic
+    )
     const { loadTargetCpaAccounts } = useActions(marketingAnalyticsSettingsLogic)
     const restrictedReason = useRestrictedArea({
         scope: RestrictionScope.Project,
@@ -27,7 +30,7 @@ export function RecommendationsConversionSource(): JSX.Element | null {
         .filter((goal) => goal.use_in_recommendations)
         .map((goal) => goal.conversion_goal_id)
     const [open, setOpen] = useState(false)
-    const [source, setSource] = useState<Source>('google_ads')
+    const [source, setSource] = useState<ConversionSourceKind>('google_ads')
     const [selected, setSelected] = useState<string[]>([])
 
     if (restrictedReason) {
@@ -42,6 +45,15 @@ export function RecommendationsConversionSource(): JSX.Element | null {
     const nextIds = source === 'posthog' ? selected : []
     const changed = [...nextIds].sort().join(',') !== [...markedIds].sort().join(',')
     const hasTargets = Object.keys(marketingAnalyticsConfig?.target_cpa_by_account ?? {}).length > 0
+    const checkingTargets = hasTargets && targetCpaAccountsLoading
+    const saveDisabledReason =
+        source === 'posthog' && !selected.length
+            ? 'Pick at least one conversion goal'
+            : !changed
+              ? 'No changes to save'
+              : checkingTargets
+                ? CHECKING_TARGETS
+                : null
     const openPicker = (): void => {
         // Only a target that applies today stops applying, so the accounts' current conversions decide the warning.
         if (hasTargets) {
@@ -111,7 +123,8 @@ export function RecommendationsConversionSource(): JSX.Element | null {
                                 </LemonButton>
                             </div>
                         ))}
-                    {changed && hasAppliedTargetCpa && (
+                    {/* A failed lookup leaves it unknown, so the warning shows rather than risk silently dropping targets. */}
+                    {changed && hasTargets && !checkingTargets && hasAppliedTargetCpa !== false && (
                         <LemonBanner type="warning">
                             Your target CPAs count the conversions in use now, so they stop applying until you enter
                             them again in marketing analytics settings.
@@ -125,13 +138,8 @@ export function RecommendationsConversionSource(): JSX.Element | null {
                             size="small"
                             type="primary"
                             onClick={save}
-                            disabledReason={
-                                source === 'posthog' && !selected.length
-                                    ? 'Pick at least one conversion goal'
-                                    : !changed
-                                      ? 'No changes to save'
-                                      : null
-                            }
+                            loading={saveDisabledReason === CHECKING_TARGETS}
+                            disabledReason={saveDisabledReason}
                             data-attr="marketing-recommendations-conversion-source-save"
                         >
                             Save
