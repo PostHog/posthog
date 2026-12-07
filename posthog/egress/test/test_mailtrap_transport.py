@@ -1,0 +1,108 @@
+import uuid
+
+from django.test import SimpleTestCase, override_settings
+
+import requests
+import responses
+from parameterized import parameterized
+from prometheus_client import REGISTRY
+
+from posthog.egress.limiter.policies import Priority, resolve_policy
+from posthog.egress.mailtrap.limiter import mailtrap_account_key
+from posthog.egress.mailtrap.transport import MailtrapEgressBudgetExhausted, mailtrap_request
+
+_TOKEN = "invented0mailtrap0token0value000"
+_HOST = "https://mailtrap.io"
+
+
+def _mailtrap_label_values() -> list[str]:
+    return [
+        value
+        for metric in REGISTRY.collect()
+        if metric.name.startswith("egress_api_")
+        for sample in metric.samples
+        if sample.labels.get("domain") == "mailtrap"
+        for value in sample.labels.values()
+    ]
+
+
+def _request_count(scope: str, status_code: str) -> float:
+    labels = {
+        "domain": "mailtrap",
+        "scope": scope,
+        "method": "GET",
+        "endpoint": "/api/suppressions",
+        "status_code": status_code,
+        "source": "test",
+    }
+    return REGISTRY.get_sample_value("egress_api_requests_total", labels) or 0
+
+
+def _get(path: str, scope: str | None) -> requests.Response:
+    return mailtrap_request(
+        "GET", path, api_token=_TOKEN, source="test", scope=scope, timeout=5, priority=Priority.BATCH
+    )
+
+
+class TestMailtrapTransport(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("ok", 200, {}),
+            ("rate_limited", 429, {}),
+            ("redirect_is_not_followed", 302, {"Location": "https://example.com/elsewhere"}),
+        ]
+    )
+    def test_request_sends_the_token_and_records_it_nowhere(
+        self, _name: str, status: int, headers: dict[str, str]
+    ) -> None:
+        scope = str(uuid.uuid4().int % 10**9)
+        before = _request_count(scope, str(status))
+        with responses.RequestsMock() as mailtrap:
+            mailtrap.add(responses.GET, f"{_HOST}/api/suppressions", status=status, headers=headers, json=[])
+
+            response = _get("/api/suppressions", scope)
+
+            sent = mailtrap.calls[0].request
+        assert sent.headers["Api-Token"] == _TOKEN
+        assert response.status_code == status
+        assert _request_count(scope, str(status)) == before + 1
+        assert not any(_TOKEN in value for value in _mailtrap_label_values())
+
+    @parameterized.expand(
+        [("relative", "api/contacts"), ("other_host", "@example.com/api/contacts"), ("no_api", "/contacts")]
+    )
+    def test_a_path_outside_the_account_api_is_refused_before_sending(self, _name: str, path: str) -> None:
+        with responses.RequestsMock() as mailtrap, self.assertRaises(ValueError):
+            _get(path, None)
+
+        assert len(mailtrap.calls) == 0
+
+    @override_settings(MAILTRAP_EGRESS_SUPPRESSIONS_PER_MINUTE_BUDGET=1)
+    def test_a_spent_suppressions_budget_sheds_only_that_api_in_that_account(self) -> None:
+        account, other_account = (str(uuid.uuid4().int % 10**9) for _ in range(2))
+        with responses.RequestsMock() as mailtrap:
+            mailtrap.add(responses.GET, f"{_HOST}/api/suppressions", json=[])
+            mailtrap.add(responses.GET, f"{_HOST}/api/contacts", json={"data": []})
+
+            _get("/api/suppressions", account)
+            with self.assertRaises(MailtrapEgressBudgetExhausted):
+                _get("/api/suppressions", account)
+            _get("/api/contacts", account)
+            _get("/api/suppressions", other_account)
+
+            assert len(mailtrap.calls) == 3
+
+    @override_settings(
+        MAILTRAP_EGRESS_SUPPRESSIONS_PER_MINUTE_BUDGET=3,
+        MAILTRAP_EGRESS_CONTACTS_PER_MINUTE_BUDGET=5,
+        MAILTRAP_EGRESS_PER_10_SECONDS_BUDGET=7,
+    )
+    def test_each_budget_comes_from_the_setting_it_is_named_after(self) -> None:
+        paths = ("/api/suppressions", "/api/contacts/lists", "/api/domains")
+        limits = {path: resolve_policy(mailtrap_account_key("1", path)).limits for path in paths}
+
+        assert limits == {
+            "/api/suppressions": ((3, 60.0),),
+            "/api/contacts/lists": ((5, 60.0),),
+            "/api/domains": ((7, 10.0),),
+        }

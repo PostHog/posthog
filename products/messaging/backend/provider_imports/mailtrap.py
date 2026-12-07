@@ -8,18 +8,22 @@ Contacts become people only in the contacts step, matched by email.
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import field
 from datetime import datetime
 from functools import partial
 from typing import Any
 
+from django.db import transaction
 from django.utils.dateparse import parse_datetime
 
+from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationRecord
 
 from products.messaging.backend.models.message_preferences import ALL_MESSAGE_PREFERENCE_CATEGORY_ID
 from products.messaging.backend.models.message_suppression import SuppressionSource
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ImportProviderKey
+from products.messaging.backend.models.transactional_email_key import lock_team_keys
 from products.messaging.backend.provider_imports.base import (
     ImportContext,
     ImportCredentials,
@@ -84,6 +88,11 @@ TOO_MANY_LISTS_MESSAGE = (
     f"This account has more than {MAX_CONTACT_LISTS} contact lists, more than one contacts import takes. Upload the "
     "lists you need as CSV files instead."
 )
+SUPPRESSION_BATCH_SIZE = 1000
+MAX_SUPPRESSION_ENTRIES = 500_000
+TOO_MANY_SUPPRESSIONS_MESSAGE = (
+    "This Mailtrap account has more suppressions than PostHog can import at once. Contact support to import it."
+)
 # The label PostHog uses for a sender's MAIL FROM subdomain unless the person picks another.
 MAIL_FROM_DEFAULT = "feedback"
 CONTACT_OPT_OUT_STEPS = ("suppressions", "opt_outs")
@@ -109,6 +118,7 @@ _SUPPRESSION_TYPES: Mapping[str, tuple[SuppressionSource, str]] = {
     "manual import": (SuppressionSource.MANUAL, "Imported from Mailtrap (added by your team)"),
 }
 _UNSUBSCRIBED = "unsubscription"
+_CODE_EMAIL_NOTE = "Your app already sends email under the key {key}, so this template wasn't imported."
 _RANK = {SuppressionSource.BOUNCE: 3, SuppressionSource.COMPLAINT: 2, SuppressionSource.MANUAL: 1}
 
 
@@ -225,7 +235,11 @@ class MailtrapImportProvider(ImportProvider):
         if not api_key.isascii():
             raise ImportCredentialsInvalid(INVALID_TOKEN_MESSAGE)
         client = MailtrapClient(
-            api_key, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0, max_transient_retries=0
+            api_key,
+            timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS,
+            max_rate_limit_waits=0,
+            max_transient_retries=0,
+            token_check=True,
         )
         with _translated_errors(INVALID_TOKEN_MESSAGE):
             client.rows("/api/accounts")
@@ -283,50 +297,83 @@ def _next_checkpoint(next_after: str | None) -> StepCheckpoint | None:
     return {"after": next_after} if next_after else None
 
 
+@frozen(frozen=False)
+class _SuppressedAddress:
+    suppression: ImportedSuppression | None = None
+    unsubscribed: set[str] = field(default_factory=set)
+
+
+@frozen
+class _SuppressionList:
+    by_address: dict[str, _SuppressedAddress]
+    invalid: int
+    unknown: int
+
+
+def _read_suppressions(client: MailtrapClient) -> _SuppressionList:
+    # An address can be on more than one page, and only a hard bounce blocks transactional email, so the step reads
+    # the whole list before it saves any of it.
+    by_address: dict[str, _SuppressedAddress] = {}
+    read = invalid = unknown = 0
+    for page in client.suppression_pages():
+        read += len(page.data)
+        if read > MAX_SUPPRESSION_ENTRIES:
+            raise ImportTooLarge(TOO_MANY_SUPPRESSIONS_MESSAGE)
+        for entry in page.data:
+            kind = str(entry.get("type") or "").strip().lower()
+            origin = _SUPPRESSION_TYPES.get(kind)
+            if kind != _UNSUBSCRIBED and origin is None:
+                unknown += 1
+                continue
+            email = normalized_email(entry.get("email"))
+            if email is None:
+                invalid += 1
+                continue
+            suppressed = by_address.setdefault(email, _SuppressedAddress())
+            if origin is None:
+                if exact := exact_email(entry.get("email")):
+                    suppressed.unsubscribed.add(exact)
+                continue
+            source, reason = origin
+            current = suppressed.suppression
+            if current is None or _RANK[source] > _RANK[current.source]:
+                suppressed.suppression = ImportedSuppression(
+                    identifier=email,
+                    source=source,
+                    reason=reason,
+                    suppressed_at=_timestamp(entry.get("created_at")),
+                    diagnostic=_diagnostic(entry) if source == SuppressionSource.BOUNCE else None,
+                )
+    return _SuppressionList(by_address=by_address, invalid=invalid, unknown=unknown)
+
+
 def _fetch_suppressions(
     client: MailtrapClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
-    for page in client.suppression_pages(_after(checkpoint)):
+    suppressions = _read_suppressions(client)
+    after = str(checkpoint.get("after_address") or "") if checkpoint else ""
+    addresses = sorted(address for address in suppressions.by_address if address > after)
+    skipped = (suppressions.invalid, suppressions.unknown) if checkpoint is None else (0, 0)
+    starts = range(0, len(addresses), SUPPRESSION_BATCH_SIZE) or range(1)
+    for start in starts:
+        batch = addresses[start : start + SUPPRESSION_BATCH_SIZE]
+        batch_skipped = skipped if start == 0 else (0, 0)
         yield ImportPage(
-            processed=len(page.data),
-            save=partial(_save_suppressions, context, page.data),
-            checkpoint=_next_checkpoint(page.next_after),
+            processed=len(batch) + sum(batch_skipped),
+            save=partial(
+                _save_suppressions, context, [suppressions.by_address[address] for address in batch], *batch_skipped
+            ),
+            checkpoint=None if start + SUPPRESSION_BATCH_SIZE >= len(addresses) else {"after_address": batch[-1]},
         )
 
 
-def _save_suppressions(context: ImportContext, entries: list[dict[str, Any]]) -> SavedPage:
-    imported: dict[str, ImportedSuppression] = {}
-    unsubscribed: dict[str, list[str]] = {}
-    invalid = 0
-    unknown = 0
-    for entry in entries:
-        kind = str(entry.get("type") or "").strip().lower()
-        if kind == _UNSUBSCRIBED:
-            if email := exact_email(entry.get("email")):
-                unsubscribed[email] = [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
-            else:
-                invalid += 1
-            continue
-        email = normalized_email(entry.get("email"))
-        origin = _SUPPRESSION_TYPES.get(kind)
-        if origin is None:
-            unknown += 1
-            continue
-        if email is None:
-            invalid += 1
-            continue
-        source, reason = origin
-        # A hard bounce outranks another entry for the same address, because only a bounce blocks transactional email.
-        if email in imported and _RANK[imported[email].source] >= _RANK[source]:
-            continue
-        imported[email] = ImportedSuppression(
-            identifier=email,
-            source=source,
-            reason=reason,
-            suppressed_at=_timestamp(entry.get("created_at")),
-            diagnostic=_diagnostic(entry) if source == SuppressionSource.BOUNCE else None,
-        )
-    result = import_suppressions(context.team_id, imported.values(), context.created_by_id)
+def _save_suppressions(
+    context: ImportContext, entries: list[_SuppressedAddress], invalid: int, unknown: int
+) -> SavedPage:
+    unsubscribed = {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for entry in entries for email in entry.unsubscribed}
+    result = import_suppressions(
+        context.team_id, [entry.suppression for entry in entries if entry.suppression], context.created_by_id
+    )
     opted_out = import_opt_outs(context.team_id, unsubscribed, context.created_by_id)
     return SavedPage(
         imported=result.total_added + opted_out,
@@ -397,6 +444,8 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
     contacts = ContactCollector()
     members: dict[str, list[dict[str, str]]] = {list_id: [] for list_id in lists}
     unsubscribed: set[str] = set()
+    # Someone can unsubscribe after the opt-out steps read the list, so this save opts them out too.
+    opt_outs: dict[str, list[str]] = {}
     read = 0
     for page in client.contact_pages():
         read += len(page.data)
@@ -407,6 +456,8 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
                 continue
             if contact.get("status") == "unsubscribed":
                 unsubscribed.add(row["email"].lower())
+                if email := exact_email(contact.get("email")):
+                    opt_outs[email] = [ALL_MESSAGE_PREFERENCE_CATEGORY_ID]
             list_ids = contact.get("list_ids")
             on_lists = [
                 list_id
@@ -418,9 +469,10 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
             for list_id in on_lists:
                 members[list_id].append(row)
     non_members = frozenset(unsubscribed)
+    account = _account_label(client.account_ids())
     everyone = ContactList(
         cohort_name="Mailtrap contacts",
-        cohort_description="Imported from Mailtrap contacts.",
+        cohort_description=f"Imported from Mailtrap contacts of {account}.",
         source="your Mailtrap contacts",
         rows=contacts.everyone,
         non_members=non_members,
@@ -430,7 +482,7 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
     contact_lists = [
         ContactList(
             cohort_name=f"{name[:MAX_SOURCE_NAME_LENGTH]} (from Mailtrap)",
-            cohort_description=f"Imported from Mailtrap contact list {list_id}.",
+            cohort_description=f"Imported from Mailtrap contact list {list_id} of {account}.",
             source=f'the Mailtrap list "{name}"',
             rows=tuple({id(row): row for row in members[list_id]}.values()),
             non_members=non_members,
@@ -439,8 +491,12 @@ def _fetch_contacts(client: MailtrapClient, context: ImportContext) -> Iterator[
     ]
     yield ImportPage(
         processed=read,
-        save=partial(save_contact_lists, context, everyone, contact_lists, contacts.other_spellings),
+        save=partial(save_contact_lists, context, everyone, contact_lists, contacts.other_spellings, opt_outs=opt_outs),
     )
+
+
+def _account_label(account_ids: Sequence[str]) -> str:
+    return f"account {account_ids[0]}" if len(account_ids) == 1 else f"accounts {', '.join(account_ids) or 'unknown'}"
 
 
 def _fetch_templates(client: MailtrapClient, context: ImportContext) -> Iterator[ImportPage]:
@@ -457,6 +513,15 @@ def _template_key(template: Mapping[str, Any]) -> str:
     return f"mailtrap-{template.get('id')}"
 
 
+@frozen
+class _PendingTemplate:
+    position: int
+    label: str
+    key: str
+    fields: dict[str, Any]
+    notes: tuple[str, ...]
+
+
 def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> SavedPage:
     keys = [_template_key(template) for template in templates]
     code_keys = code_email_keys(context.team_id, keys)
@@ -464,6 +529,7 @@ def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> 
         MessageTemplate.objects.filter(team_id=context.team_id, key__in=keys).values_list("key", flat=True)
     )
     items: list[ImportItem] = []
+    pending: list[_PendingTemplate] = []
     counts: Counter[str] = Counter()
     for template, key in zip(templates, keys):
         name = str(template.get("name") or key).strip()[:400] or key
@@ -474,7 +540,7 @@ def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> 
                     label=name,
                     status="skipped",
                     notes=(
-                        f"Your app already sends email under the key {key}, so this template wasn't imported."
+                        _CODE_EMAIL_NOTE.format(key=key)
                         if key in code_keys
                         else f"A template with the key {key} is already in PostHog, or was deleted there, so it stays as it is.",
                     ),
@@ -495,22 +561,37 @@ def _save_templates(context: ImportContext, templates: list[dict[str, Any]]) -> 
         description = ["Imported from Mailtrap."]
         if category:
             description.append(f"Mailtrap category: {category[:200]}.")
-        created = create_template(
-            context.team_id,
-            context.created_by_id,
-            {
-                "name": name,
-                "key": key,
-                "description": " ".join((*description, *notes)),
-                "type": "email",
-                "content": {"templating": "liquid", "email": email},
-                "tags": [IMPORT_TAG],
-            },
-        )
-        counts["needs_review" if notes else "created"] += 1
-        items.append(
-            ImportItem(label=name, status="created", url=f"/workflows/library/templates/{created.id}", notes=notes)
-        )
+        fields = {
+            "name": name,
+            "key": key,
+            "description": " ".join((*description, *notes)),
+            "type": "email",
+            "content": {"templating": "liquid", "email": email},
+            "tags": [IMPORT_TAG],
+        }
+        pending.append(_PendingTemplate(position=len(items), label=name, key=key, fields=fields, notes=notes))
+        items.append(ImportItem(label=name, status="created"))
+    if pending:
+        # Converting happens before the lock, so a send adding a code email key waits only for the inserts. Under it,
+        # a key a send added since the check above wins.
+        with transaction.atomic():
+            lock_team_keys(context.team_id)
+            code_keys = code_email_keys(context.team_id, [entry.key for entry in pending])
+            for entry in pending:
+                if entry.key in code_keys:
+                    counts["already_present"] += 1
+                    items[entry.position] = ImportItem(
+                        label=entry.label, status="skipped", notes=(_CODE_EMAIL_NOTE.format(key=entry.key),)
+                    )
+                    continue
+                created = create_template(context.team_id, context.created_by_id, entry.fields)
+                counts["needs_review" if entry.notes else "created"] += 1
+                items[entry.position] = ImportItem(
+                    label=entry.label,
+                    status="created",
+                    url=f"/workflows/library/templates/{created.id}",
+                    notes=entry.notes,
+                )
     return SavedPage(imported=counts["created"] + counts["needs_review"], counts=dict(counts), items=tuple(items))
 
 

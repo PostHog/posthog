@@ -1,7 +1,7 @@
 """A real HTTP server that answers the way Mailtrap's account API docs describe, from invented data.
 
-Tests start it on a local port. To drive the whole product by hand, run it from a shell and point
-MESSAGING_MAILTRAP_API_URL at it:
+Tests start it on a local port and patch `_API_URL` in `posthog/egress/mailtrap/transport.py` to its URL. To drive
+the whole product by hand, run it from a shell and patch `_API_URL` the same way in the running processes:
 
     python products/messaging/backend/tests/fake_mailtrap.py --port 8793
 
@@ -27,7 +27,7 @@ CONTACT_PAGE_LIMIT = 50
 SUPPRESSION_PAGE_LIMIT = 1000
 
 
-def _suppression(n: int, kind: str, email: str, stream: str = "any") -> dict[str, Any]:
+def suppression(n: int, kind: str, email: str, stream: str = "any") -> dict[str, Any]:
     return {
         "id": f"00000000-0000-4000-8000-{n:012d}",
         "type": kind,
@@ -185,15 +185,15 @@ ACCOUNT: dict[str, Any] = {
         _contact(6, "emile@example.com", "subscribed", [2], first_name="Émile", vip=True, score=4.5),
     ],
     "suppressions": [
-        _suppression(1, "hard bounce", "bounced@example.com", "transactional"),
-        _suppression(2, "spam complaint", "complainer@example.com", "bulk"),
-        _suppression(3, "unsubscription", "leaver@example.com", "bulk"),
-        _suppression(4, "manual import", "manual@example.com"),
+        suppression(1, "hard bounce", "bounced@example.com", "transactional"),
+        suppression(2, "spam complaint", "complainer@example.com", "bulk"),
+        suppression(3, "unsubscription", "leaver@example.com", "bulk"),
+        suppression(4, "manual import", "manual@example.com"),
         # The same address bounced and then complained: the bounce still wins.
-        _suppression(5, "hard bounce", "Both@Example.com", "transactional"),
-        _suppression(6, "spam complaint", "both@example.com", "bulk"),
-        _suppression(7, "hard bounce", "", "transactional"),
-        _suppression(8, "greylisted", "unknown-kind@example.com"),
+        suppression(5, "hard bounce", "Both@Example.com", "transactional"),
+        suppression(6, "spam complaint", "both@example.com", "bulk"),
+        suppression(7, "hard bounce", "", "transactional"),
+        suppression(8, "greylisted", "unknown-kind@example.com"),
     ],
 }
 
@@ -204,7 +204,8 @@ class FakeMailtrapState:
         self.requests: list[dict[str, Any]] = []
         # Path -> statuses to answer with before answering normally.
         self.failures: dict[str, list[int]] = defaultdict(list)
-        # Answers every contacts page with the same next_token, as a broken cursor would.
+        # Answers every page with the same cursor, as a broken one would: the same next_token for contacts, and the
+        # first page of suppressions whatever last_id asks for.
         self.stuck_cursor = False
         self.lock = threading.Lock()
 
@@ -212,7 +213,7 @@ class FakeMailtrapState:
         if kind == "suppressions":
             start = len(self.account["suppressions"]) + 100
             self.account["suppressions"].extend(
-                _suppression(start + i, "hard bounce", f"bulk-bounce-{i}@example.com") for i in range(count)
+                suppression(start + i, "hard bounce", f"bulk-bounce-{i}@example.com") for i in range(count)
             )
         elif kind == "contacts":
             start = len(self.account["contacts"]) + 100
@@ -303,7 +304,7 @@ def _route(account: dict[str, Any], path: str, query: dict[str, str], stuck_curs
         rows = account["suppressions"]
         if email := query.get("email"):
             rows = [row for row in rows if row["email"].lower() == email.lower()]
-        if last_id := query.get("last_id"):
+        if (last_id := query.get("last_id")) and not stuck_cursor:
             ids = [row["id"] for row in rows]
             rows = rows[ids.index(last_id) + 1 :] if last_id in ids else []
         return 200, rows[:SUPPRESSION_PAGE_LIMIT]

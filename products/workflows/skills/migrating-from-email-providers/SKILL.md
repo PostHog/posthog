@@ -153,7 +153,7 @@ Follow the same steps, with these differences.
 
 ## Mailtrap
 
-**Key.** An API token from Mailtrap's API tokens page, with access to the whole account so it can read contacts, suppressions, templates and domains. The token decides which account PostHog reads. A token that can't read a step's data is refused before the run starts, or, for templates, when that step runs. PostHog deletes the token when the run ends.
+**Key.** An API token from Mailtrap's API tokens page, with access to the whole account so it can read contacts, suppressions, templates and domains. The token decides which account PostHog reads. A token that can't read a step's data is refused before the run starts, or, for templates, when that step runs. PostHog deletes the token when the run ends. The token can read the whole account, so offer the import window in the app first, under Workflows, Opt-outs, Import from another tool, where the token never passes through the chat. Once every step has finished, tell the user to delete the token in Mailtrap.
 
 **Steps.** `suppressions` adds hard bounces, which block all email, and spam complaints and manual imports, which block marketing email only, while Mailtrap blocks all email to them. Addresses that unsubscribed are opted out of marketing email instead. `opt_outs` opts out contacts whose status is unsubscribed. `contacts` needs both in the same run, matches each contact to a person by email, copies the contact's custom fields to the person where PostHog has no value, and fills a cohort for all contacts and one per contact list. Unsubscribed contacts stay out of every cohort.
 

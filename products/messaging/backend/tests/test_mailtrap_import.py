@@ -1,19 +1,23 @@
 import json
 from typing import Any
+from uuid import uuid4
 
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
-from django.test import SimpleTestCase, override_settings
+from django.test import SimpleTestCase
 
 from parameterized import parameterized
+
+from posthog.egress.mailtrap import transport as mailtrap_transport
 
 from products.cohorts.backend.models.cohort import Cohort
 from products.messaging.backend.models.message_preferences import MessageRecipientPreference
 from products.messaging.backend.models.message_suppression import MessageSuppression, SuppressionSource
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
-from products.messaging.backend.provider_imports import runs
+from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
+from products.messaging.backend.provider_imports import mailtrap, runs
 from products.messaging.backend.provider_imports.base import (
     ImportCredentialsInvalid,
     ImportProviderUnavailable,
@@ -25,6 +29,7 @@ from products.messaging.backend.tests.fake_mailtrap import (
     FULL_TOKEN,
     FakeMailtrapServer,
     FakeMailtrapState,
+    suppression,
 )
 from products.messaging.backend.tests.people_import_recorder import PeopleImportRecorder
 
@@ -40,9 +45,9 @@ class _MailtrapTestCase(BaseTest):
         self.server.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
-        settings_override = override_settings(MESSAGING_MAILTRAP_API_URL=self.server.url)
-        settings_override.enable()
-        self.addCleanup(settings_override.disable)
+        api_url = patch.object(mailtrap_transport, "_API_URL", self.server.url)
+        api_url.start()
+        self.addCleanup(api_url.stop)
         for target in (
             f"{CLIENT}.time.sleep",
             "products.messaging.backend.provider_imports.runs.start_provider_import_workflow",
@@ -72,6 +77,8 @@ class TestMailtrapImport(_MailtrapTestCase):
     def test_suppressions_page_by_last_id_rank_bounces_and_turn_unsubscribes_into_opt_outs(self) -> None:
         # More than one page of 1000, so the second page needs the last id of the first.
         self.state.grow("suppressions", 1200)
+        self.state.account["suppressions"].insert(0, suppression(9000, "manual import", "cross-page@example.com"))
+        self.state.account["suppressions"].append(suppression(9001, "hard bounce", "cross-page@example.com"))
 
         run = self._run(["suppressions"])
 
@@ -81,15 +88,17 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert rows["complainer@example.com"].source == SuppressionSource.COMPLAINT
         assert rows["manual@example.com"].source == SuppressionSource.MANUAL
         assert rows["both@example.com"].source == SuppressionSource.BOUNCE
+        assert rows["cross-page@example.com"].source == SuppressionSource.BOUNCE
+        assert rows["cross-page@example.com"].hard_bounced_at is not None
         assert "bulk-bounce-1199@example.com" in rows
         # An unsubscribe blocks marketing email only, so it's an opt-out, not a suppression.
         assert "leaver@example.com" not in rows
         assert self._preferences()["leaver@example.com"] == {"$all": "OPTED_OUT"}
         counts = run.progress["suppressions"]["counts"]
-        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1202, 1, 1, 1)
+        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1203, 1, 1, 1)
         assert "unknown-kind@example.com" not in rows
         last_ids = [request["query"].get("last_id") for request in self._requests("/api/suppressions")]
-        assert last_ids[-2:] == [None, "00000000-0000-4000-8000-000000001099"]
+        assert last_ids[-2:] == [None, self.state.account["suppressions"][999]["id"]]
         assert run.status == "completed"
 
     def test_contacts_fill_a_cohort_per_list_with_fields_and_leave_out_who_unsubscribed(self) -> None:
@@ -127,6 +136,32 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert (counts := run.progress["contacts"]["counts"])["invalid_skipped"] == 1 and counts["unsendable"] == 1
         assert self._preferences()["dan@example.com"] == {"$all": "OPTED_OUT"}
 
+    def test_a_second_mailtrap_account_fills_its_own_cohorts(self) -> None:
+        PeopleImportRecorder(self)
+        self._run(CONTACT_RUN)
+        self.state.account["accounts"] = [{"id": 5150, "name": "Second Co", "access_levels": [1000]}]
+
+        self._run(CONTACT_RUN)
+
+        assert set(
+            Cohort.objects.filter(team_id=self.team.id, name="Mailtrap contacts").values_list("description", flat=True)
+        ) == {"Imported from Mailtrap contacts of account 3814.", "Imported from Mailtrap contacts of account 5150."}
+
+    def test_someone_who_unsubscribes_after_the_opt_out_steps_is_opted_out_by_the_contacts_step(self) -> None:
+        PeopleImportRecorder(self)
+        run = runs.start_run(self.team.id, "mailtrap", CONTACT_RUN, FULL_TOKEN, self.user.id)
+        for step in ("suppressions", "opt_outs"):
+            runs.run_step(self.team.id, run.id, step, attempt=1)
+        assert "ana@example.com" not in self._preferences()
+        next(row for row in self.state.account["contacts"] if row["email"] == "ana@example.com")["status"] = (
+            "unsubscribed"
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            runs.run_step(self.team.id, run.id, "contacts", attempt=1)
+
+        assert self._preferences()["ana@example.com"] == {"$all": "OPTED_OUT"}
+
     def test_templates_convert_to_liquid_keyed_by_uuid_and_skip_what_exists_or_is_empty(self) -> None:
         MessageTemplate.objects.create(team=self.team, name="Mine", key="9b0e7c1d-3a4f-4e5d-8c6b-7a8f9e0d1c2b")
         self.state.failures["/api/email_templates"] = [500]
@@ -141,6 +176,22 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert "Mailtrap category: Onboarding." in welcome.description
         assert MessageTemplate.objects.get(key="9b0e7c1d-3a4f-4e5d-8c6b-7a8f9e0d1c2b").name == "Mine"
         assert run.progress["templates"]["counts"] == {"needs_review": 1, "already_present": 1, "no_content": 1}
+
+    def test_a_key_a_code_email_starts_sending_under_during_the_import_is_left_to_it(self) -> None:
+        convert = mailtrap.convert_template
+        key = "2f45b0aa-bbed-432f-95e4-e145e1965ba2"
+
+        def send_starts(template: dict[str, Any]) -> Any:
+            TransactionalEmailKey.objects.for_team(self.team.id).get_or_create(
+                team=self.team, key=key, defaults={"hog_flow_id": uuid4()}
+            )
+            return convert(template)
+
+        with patch.object(mailtrap, "convert_template", send_starts):
+            run = self._run(["templates"])
+
+        assert not MessageTemplate.objects.filter(team_id=self.team.id, key=key).exists()
+        assert run.progress["templates"]["counts"]["already_present"] == 1
 
     def test_domains_list_demo_domains_and_the_records_that_clash_with_posthog(self) -> None:
         run = self._run(["domains"])
@@ -195,13 +246,21 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert run.progress["domains"]["last_error"] == "Mailtrap kept asking PostHog to slow down. Import again later."
         assert FULL_TOKEN not in json.dumps(run.progress)
 
-    def test_a_contact_cursor_that_never_moves_ends_the_step(self) -> None:
+    @parameterized.expand(
+        [("opt_outs", "/api/contacts", "contacts"), ("suppressions", "/api/suppressions", "suppressions")]
+    )
+    def test_a_cursor_that_never_moves_fails_the_step(self, step: str, path: str, what: str) -> None:
         self.state.stuck_cursor = True
+        self.state.grow("suppressions", 1000)
+        run = runs.start_run(self.team.id, "mailtrap", [step], FULL_TOKEN, self.user.id)
 
-        run = self._run(["opt_outs"])
+        with self.assertRaises(ImportProviderUnavailable):
+            runs.run_step(self.team.id, run.id, step, attempt=1)
 
-        assert run.status == "completed"
-        assert [request["query"].get("token") for request in self._requests("/api/contacts")][-2:] == [None, "stuck"]
+        run.refresh_from_db()
+        assert run.progress[step]["status"] != "completed"
+        assert f"couldn't read the rest of the {what}" in run.progress[step]["last_error"]
+        assert len(self._requests(path)) <= 3
 
     def test_list_memberships_count_toward_the_contacts_limit(self) -> None:
         PeopleImportRecorder(self)

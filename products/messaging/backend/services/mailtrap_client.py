@@ -1,39 +1,39 @@
 """Read-only client for Mailtrap's account API, used by the provider import. See https://docs.mailtrap.io/api-docs.
 
-The customer owns the token, so per /routing-outbound-api-calls this honors 429 here rather than going through
-`posthog/egress/`. Mailtrap limits each token to 150 requests every 10 seconds, and each account to 200 contact reads and
-10 suppression reads a minute (https://docs.mailtrap.io/api-docs/rate-limits). The import stays well under each, so the
-customer's own API calls keep room.
+Every request goes through the Mailtrap egress domain (`posthog/egress/mailtrap/`), which gates each one on the budget
+of the account the token reads, so imports in different projects share Mailtrap's limits. The customer's own API calls
+count against the same limits, so the client still honors a 429.
 
-The token picks the account, so no path names one. A request only ever goes to the configured host: the client sends
+The token picks the account, so no path names one. A request only ever goes to Mailtrap's host: the client sends
 `next_token` back as a parameter and never follows a URL from a response.
 """
 
+import json
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import Any
-
-from django.conf import settings
 
 import requests
 
 from posthog.dataclasses import frozen
+from posthog.egress.limiter.policies import Priority
+from posthog.egress.mailtrap.limiter import admission_interval_mailtrap, mailtrap_account_key, pace_seconds_mailtrap
+from posthog.egress.mailtrap.transport import MailtrapEgressBudgetExhausted, mailtrap_request, mailtrap_token_scope
 
 SUPPRESSION_PAGE_SIZE = 1000
 CONTACT_PAGE_SIZE = 50
-# Seconds between requests, by the start of the path. Each stays under its documented limit with room to spare.
-_INTERVALS: tuple[tuple[str, float], ...] = (
-    ("/api/suppressions", 7.5),
-    ("/api/contacts", 0.5),
-)
-DEFAULT_INTERVAL_SECONDS = 0.2
 MAX_RATE_LIMIT_WAITS = 5
 MAX_WAIT_SECONDS = 60
 # A long import sees the odd timeout or 5xx. Retrying here keeps them from using up the whole step's retries.
 MAX_TRANSIENT_RETRIES = 3
 TRANSIENT_RETRY_BASE_SECONDS = 2
 DEFAULT_TIMEOUT_SECONDS = 30
+EGRESS_SOURCE = "messaging_provider_import"
 USER_AGENT = "posthog-messaging-import/1.0"
+# Templates arrive in one response with their content, so a response's size is capped while it downloads.
+MAX_RESPONSE_BYTES = 50 * 1024 * 1024
+RESPONSE_CHUNK_BYTES = 64 * 1024
+STALLED_CURSOR_MESSAGE = "Mailtrap sent the same page position twice, so PostHog couldn't read the rest of the {what}."
 
 
 class MailtrapAPIError(Exception):
@@ -51,7 +51,7 @@ class MailtrapAccessDenied(MailtrapAPIError):
 
 
 class MailtrapRateLimited(MailtrapAPIError):
-    """Mailtrap kept answering 429 after the client waited."""
+    """Mailtrap, or PostHog's budget for the account, kept asking the client to wait."""
 
 
 @frozen
@@ -68,23 +68,23 @@ class MailtrapClient:
         timeout: int = DEFAULT_TIMEOUT_SECONDS,
         max_rate_limit_waits: int = MAX_RATE_LIMIT_WAITS,
         max_transient_retries: int = MAX_TRANSIENT_RETRIES,
-    ):
+        token_check: bool = False,
+    ) -> None:
         self._api_token = api_token
         self._timeout = timeout
         self._max_rate_limit_waits = max_rate_limit_waits
         self._max_transient_retries = max_transient_retries
+        self._token_check = token_check
+        self._scope: str | None = None
+        self._account_ids: tuple[str, ...] | None = None
         self._next_request_at: dict[str, float] = {}
 
     def __repr__(self) -> str:
         return "MailtrapClient()"
 
-    def rows(self, path: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    def rows(self, path: str, params: Mapping[str, str | int] | None = None) -> list[dict[str, Any]]:
         """An endpoint that answers with its rows at once, as a bare array or wrapped in `data`."""
-        body = self.get(path, params)
-        rows = body.get("data") if isinstance(body, dict) else body
-        if not isinstance(rows, list):
-            raise MailtrapAPIError(f"Mailtrap sent an unexpected response for {path}.")
-        return [row for row in rows if isinstance(row, dict)]
+        return _rows(self.get(path, params), path)
 
     def suppression_pages(self, after_id: str | None = None) -> Iterator[MailtrapPage]:
         """Suppressions in pages of up to 1000. Mailtrap has no next page marker, so a short page is the last."""
@@ -93,6 +93,8 @@ class MailtrapClient:
             last_id = rows[-1].get("id") if rows else None
             full = len(rows) >= SUPPRESSION_PAGE_SIZE and last_id
             next_after = str(last_id) if full else None
+            if next_after and next_after == after_id:
+                raise MailtrapAPIError(STALLED_CURSOR_MESSAGE.format(what="suppressions"))
             yield MailtrapPage(data=rows, next_after=next_after)
             if not next_after:
                 return
@@ -101,7 +103,7 @@ class MailtrapClient:
     def contact_pages(self, after_token: str | None = None, status: str | None = None) -> Iterator[MailtrapPage]:
         token = after_token
         while True:
-            params: dict[str, Any] = {"per_page": CONTACT_PAGE_SIZE}
+            params: dict[str, str | int] = {"per_page": CONTACT_PAGE_SIZE}
             if status:
                 params["status"] = status
             if token:
@@ -113,27 +115,56 @@ class MailtrapClient:
             pagination = body.get("pagination")
             next_token = pagination.get("next_token") if isinstance(pagination, dict) else None
             next_after = str(next_token) if next_token not in (None, "") and rows else None
-            # A cursor that doesn't move would read the same page forever.
-            if next_after == token:
-                next_after = None
+            if next_after and next_after == token:
+                raise MailtrapAPIError(STALLED_CURSOR_MESSAGE.format(what="contacts"))
             yield MailtrapPage(data=[row for row in rows if isinstance(row, dict)], next_after=next_after)
             if not next_after:
                 return
             token = next_after
 
-    def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+    def get(self, path: str, params: Mapping[str, str | int] | None = None) -> Any:
+        scope = None if self._token_check else self._account_scope()
+        return self._get(path, params, scope)
+
+    def account_ids(self) -> tuple[str, ...]:
+        """The accounts the token reads. An organization token reads every account in the organization."""
+        if self._account_ids is None:
+            rows = _rows(self._get("/api/accounts", None, None), "/api/accounts")
+            self._account_ids = tuple(sorted({str(row["id"]) for row in rows if row.get("id") is not None}))
+        return self._account_ids
+
+    def _account_scope(self) -> str:
+        if self._scope is None:
+            ids = self.account_ids()
+            # With several accounts, nothing says which one the token's reads count against.
+            self._scope = ids[0] if len(ids) == 1 else mailtrap_token_scope(self._api_token)
+        return self._scope
+
+    def _get(self, path: str, params: Mapping[str, str | int] | None, scope: str | None) -> Any:
         waits = 0
         retries_left = self._max_transient_retries
         while True:
-            self._pace(path)
+            if scope:
+                self._pace(scope, path)
             try:
-                response = requests.get(
-                    f"{settings.MESSAGING_MAILTRAP_API_URL}{path}",
+                response = mailtrap_request(
+                    "GET",
+                    path,
+                    api_token=self._api_token,
+                    source=EGRESS_SOURCE,
+                    scope=scope,
+                    priority=Priority.NORMAL if self._token_check else Priority.BATCH,
+                    headers={"Accept": "application/json", "User-Agent": USER_AGENT},
                     params=params,
-                    headers={"Api-Token": self._api_token, "Accept": "application/json", "User-Agent": USER_AGENT},
                     timeout=self._timeout,
-                    allow_redirects=False,
+                    stream=True,
                 )
+            except MailtrapEgressBudgetExhausted:
+                if waits >= self._max_rate_limit_waits:
+                    raise MailtrapRateLimited("PostHog's budget for this Mailtrap account stayed spent.") from None
+                waits += 1
+                time.sleep(min(max(self._wait_seconds(scope, path), 2**waits), MAX_WAIT_SECONDS))
+                continue
             except requests.RequestException as e:
                 if retries_left:
                     retries_left -= 1
@@ -141,33 +172,52 @@ class MailtrapClient:
                     continue
                 # The exception text can hold the request's details, so only its type leaves this function.
                 raise MailtrapAPIError(f"Couldn't reach Mailtrap ({type(e).__name__}).") from None
+            if response.status_code == 429 or (response.status_code >= 500 and retries_left):
+                response.close()
             if response.status_code == 429:
                 if waits >= self._max_rate_limit_waits:
                     raise MailtrapRateLimited("Mailtrap asked PostHog to slow down.", status_code=429)
                 waits += 1
-                time.sleep(min(max(_interval(path), 2**waits), MAX_WAIT_SECONDS))
+                time.sleep(min(max(self._wait_seconds(scope, path), 2**waits), MAX_WAIT_SECONDS))
                 continue
             if response.status_code >= 500 and retries_left:
                 retries_left -= 1
                 time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (self._max_transient_retries - retries_left))
                 continue
-            return _parse(response, path)
+            try:
+                return _parse(response, path)
+            except requests.RequestException as e:
+                if retries_left:
+                    retries_left -= 1
+                    time.sleep(TRANSIENT_RETRY_BASE_SECONDS ** (self._max_transient_retries - retries_left))
+                    continue
+                raise MailtrapAPIError(f"Couldn't reach Mailtrap ({type(e).__name__}).") from None
 
-    def _pace(self, path: str) -> None:
-        family = _family(path)
+    def _wait_seconds(self, scope: str | None, path: str) -> float:
+        if not scope:
+            return 0.0
+        return max(
+            pace_seconds_mailtrap(scope, path, priority=Priority.BATCH),
+            admission_interval_mailtrap(scope, path, priority=Priority.BATCH),
+        )
+
+    def _pace(self, scope: str, path: str) -> None:
+        key = mailtrap_account_key(scope, path)
         now = time.monotonic()
-        next_at = self._next_request_at.get(family, 0.0)
-        if now < next_at:
-            time.sleep(next_at - now)
-        self._next_request_at[family] = max(now, next_at) + _interval(path)
+        wait = max(
+            self._next_request_at.get(key, 0.0) - now, pace_seconds_mailtrap(scope, path, priority=Priority.BATCH)
+        )
+        if wait > 0:
+            time.sleep(wait)
+        sent_at = now + max(wait, 0.0)
+        self._next_request_at[key] = sent_at + admission_interval_mailtrap(scope, path, priority=Priority.BATCH)
 
 
-def _family(path: str) -> str:
-    return next((prefix for prefix, _ in _INTERVALS if path.startswith(prefix)), "")
-
-
-def _interval(path: str) -> float:
-    return next((seconds for prefix, seconds in _INTERVALS if path.startswith(prefix)), DEFAULT_INTERVAL_SECONDS)
+def _rows(body: Any, path: str) -> list[dict[str, Any]]:
+    rows = body.get("data") if isinstance(body, dict) else body
+    if not isinstance(rows, list):
+        raise MailtrapAPIError(f"Mailtrap sent an unexpected response for {path}.")
+    return [row for row in rows if isinstance(row, dict)]
 
 
 def _parse(response: requests.Response, path: str) -> Any:
@@ -176,9 +226,15 @@ def _parse(response: requests.Response, path: str) -> Any:
         raise MailtrapTokenRejected("Mailtrap rejected the token.", status_code=status)
     if status == 403:
         raise MailtrapAccessDenied(f"Mailtrap refused to let this token read {path}.", status_code=status)
-    if not response.ok:
+    if not 200 <= status < 300:
         raise MailtrapAPIError(f"Mailtrap returned HTTP {status}.", status_code=status)
+    body = bytearray()
+    for chunk in response.iter_content(RESPONSE_CHUNK_BYTES):
+        body += chunk
+        if len(body) > MAX_RESPONSE_BYTES:
+            response.close()
+            raise MailtrapAPIError(f"Mailtrap's response for {path} is too large for one import.", status_code=status)
     try:
-        return response.json()
+        return json.loads(body)
     except ValueError:
         raise MailtrapAPIError("Mailtrap sent an unexpected response.", status_code=status) from None
