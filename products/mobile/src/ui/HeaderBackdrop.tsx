@@ -12,7 +12,6 @@ import { useSceneDimensions } from './useSceneDimensions'
 export const HEADER_FADE = 8
 const HEADER_BLUR_INTENSITY = 26.6
 const SOFT_FADE_BEFORE_ROW_END = 24
-const SOFT_FADE_AFTER_ROW_END = 46
 const SOFT_HEADER_TINT = 0.64
 
 export function HeaderBackdrop({
@@ -25,7 +24,7 @@ export function HeaderBackdrop({
     const screenTarget = useScreenBlurTarget()
     const { width } = useSceneDimensions()
     const glass = useMobileLiquidGlass()
-    const height = fadeStart + (glass ? SOFT_FADE_AFTER_ROW_END : HEADER_FADE)
+    const height = fadeStart + HEADER_FADE
     const solid = (fadeStart - (glass ? SOFT_FADE_BEFORE_ROW_END : 0)) / height
     return (
         <View

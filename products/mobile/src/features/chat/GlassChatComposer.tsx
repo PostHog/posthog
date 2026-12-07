@@ -10,7 +10,6 @@ import {
     type ViewStyle,
 } from 'react-native'
 import Animated, { FadeIn, useAnimatedStyle } from 'react-native-reanimated'
-import { TABS_HEADER_BOTTOM } from '@/features/tabs/TabsHeader'
 import { GlassSurface } from '@/ui/GlassSurface'
 import { ExpandIcon } from '@/ui/icons/ExpandIcon'
 import { PaperclipIcon } from '@/ui/icons/PaperclipIcon'
@@ -20,13 +19,11 @@ import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
 import { iconSizes, motion } from '@/ui/tokens'
 import { usePresence } from '@/ui/usePresence'
-import { topOffset, useScreenInsets } from '@/ui/useScreenInsets'
 
 const COMPOSE_RADIUS = 27
 const PILL_WIDTH = 108
 const PILL_HEIGHT = 58
 const GUTTER_INSET = 8
-const SCRIM_EDGE = 16
 const SCRIM = { light: 'rgba(20,18,12,0.22)', dark: 'rgba(0,0,0,0.38)' } as const
 
 /** What the composers draw differently when the Chat pill grows into the floating glass field. */
@@ -187,31 +184,27 @@ export function FullComposerOnly({ field, children }: { field: ComposerField; ch
     return field.floating ? null : children
 }
 
-/** Dims the tab's content but leaves its header readable, so the person keeps their place. */
 export function GlassComposerBackdrop({ onClose }: { onClose: () => void }): ReactElement {
     const styles = useStyles()
-    const top = topOffset(useScreenInsets(), TABS_HEADER_BOTTOM)
     return (
-        <Animated.View entering={FadeIn.duration(motion.fade)} style={StyleSheet.absoluteFill} pointerEvents="box-none">
-            <View pointerEvents="none" style={[styles.scrimEdge, { top: top - SCRIM_EDGE }]} />
-            <Pressable44
-                onPress={onClose}
-                accessibilityLabel="Dismiss new chat"
-                style={[styles.scrim, { top }]}
-                hitSlop={0}
-                testID="chat-composer-dismiss"
-            />
+        <Animated.View entering={FadeIn.duration(motion.fade)} style={styles.scrim}>
+            <Pressable onPress={onClose} accessible={false} importantForAccessibility="no" style={styles.fill} />
         </Animated.View>
     )
 }
 
-/**
- * Fills the space above the floating composer. Android's blur target view takes touches even with
- * `pointerEvents="box-none"`, so the backdrop below it never gets the press. This area closes the composer instead.
- */
+// Keep the accessible dismiss button above the composer, where its bounds cannot overlap the text input.
 export function GlassComposerDismissArea({ onClose }: { onClose: () => void }): ReactElement {
     const styles = useStyles()
-    return <Pressable onPress={onClose} accessible={false} importantForAccessibility="no" style={styles.fill} />
+    return (
+        <Pressable44
+            onPress={onClose}
+            accessibilityLabel="Dismiss new chat"
+            style={styles.fill}
+            hitSlop={0}
+            testID="chat-composer-dismiss"
+        />
+    )
 }
 
 export function ExpandComposerButton({ onPress }: { onPress: () => void }): ReactElement {
@@ -245,14 +238,7 @@ const useStyles = createStyles(({ colors, scheme }) => ({
     slot: { height: 44, flexDirection: 'row', alignItems: 'center' },
     input: { flex: 1, minWidth: 0, minHeight: 44, paddingHorizontal: 0, paddingVertical: 11 },
     options: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingLeft: 4 },
-    scrim: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: SCRIM[scheme] },
-    scrimEdge: {
-        position: 'absolute',
-        left: 0,
-        right: 0,
-        height: SCRIM_EDGE,
-        backgroundImage: `linear-gradient(to bottom, transparent, ${SCRIM[scheme]})`,
-    },
+    scrim: { ...StyleSheet.absoluteFill, backgroundColor: SCRIM[scheme] },
     button: {
         width: 40,
         height: 44,

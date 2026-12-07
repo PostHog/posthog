@@ -134,6 +134,16 @@ test('keeps floating composer tools available from an empty draft through expans
     expect(TextInput.prototype.focus).toHaveBeenCalledTimes(1)
 })
 
+test('dismisses the floating chat through its accessible background button', () => {
+    mockReadyChat()
+    const onBack = jest.fn()
+    render(<ChatScreen source={{ entry: 'compose', origin: null }} floatingComposer onBack={onBack} />)
+
+    fireEvent.press(screen.getByRole('button', { name: 'Dismiss new chat' }))
+
+    expect(onBack).toHaveBeenCalledTimes(1)
+})
+
 describe('chat send preparation', () => {
     test('focuses the composer only when the route is ready', () => {
         mockReadyChat()

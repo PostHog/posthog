@@ -88,7 +88,8 @@ When iPhone Duo displays its native rail, Chat opens from the compose button bes
 `GlassSurface` uses native glass on supported iOS versions. Older iOS and Android use blur or a themed fill
 when blur is unavailable. Android uses a stronger fill over colored content. Its floating composer uses an opaque fill because its native screen cannot blur the tab underneath.
 The floating composer shows its available tools and Expand action as soon as it opens. Send stays in place while its
-enabled state changes, and the glass keeps the same rim when the text field receives focus.
+enabled state changes, and the glass keeps the same rim when the text field receives focus. The scrim dims the full
+page behind the composer, including the header and its fade.
 The header backdrop covers the title row and fades below it. More opens from the header capsule with
 the existing project, status, and account actions. Rows, cards, charts and messages keep their solid surfaces.
 
@@ -125,7 +126,7 @@ Its 16pt input has an explicit 20pt line height, centered vertically without And
   The title truncates before either control and stays out of the accessibility tree; the content title remains the heading.
   This pattern covers Settings, browse lists, dashboards, insights, web analytics, scrollable full-screen charts,
   Errors, issues, Sessions, recordings, reports and full reports. Tab titles stay in their shared navigation row.
-- **Header backdrop.** Tab, pushed-page and chat headers use `HeaderBackdrop` with blur intensity 26.6 and the theme's existing tint. In Liquid Glass, blur and tint soften near the lower part of the header row and feather into the scrolling content below it. Other headers keep the 8pt fade below the row. A tab’s status line leaves the fade in the same place.
+- **Header backdrop.** Tab, pushed-page and chat headers use `HeaderBackdrop` with blur intensity 26.6 and the theme's existing tint. In Liquid Glass, blur and tint begin softening 24pt before the end of the header row. The fade ends 8pt below the row, within the existing gap before the content at rest. Other headers start their fade at the end of the row. A tab’s status line leaves the fade in the same place.
   `ScreenBlur` keeps each screen's content inside an Android `BlurTargetView` and its header outside that target.
   Reports and chat bodies can pass their existing target explicitly. Loading, empty and error states retain the same backdrop.
 - **Text wrapping.** The prototype sets `text-wrap: pretty`. iOS gets the same behavior from
