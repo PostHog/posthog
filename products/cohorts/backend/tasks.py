@@ -4,6 +4,7 @@ from uuid import UUID
 
 from celery import Task, shared_task
 from clickhouse_driver.errors import ServerException
+from redis.exceptions import RedisError
 
 from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
 from posthog.exceptions_capture import capture_exception
@@ -50,18 +51,19 @@ def remove_person_from_static_cohort_in_clickhouse(
     `person_static_cohort` refuses a mutation while another one is unfinished, so a removal that ClickHouse
     refused comes here after its Postgres delete.
     """
-    from products.cohorts.backend.models.util import (  # noqa: PLC0415 because the cohort model imports this module
-        is_person_in_cohort,
-        remove_person_from_static_cohort,
-    )
+    # The cohort model imports this module.
+    from products.cohorts.backend.models.util import remove_person_from_static_cohort  # noqa: PLC0415
+    from products.cohorts.backend.static_reconciliation import static_cohort_member_removal_pending  # noqa: PLC0415
 
-    # A member added back since the removal keeps its ClickHouse row.
-    if is_person_in_cohort(team_id=team_id, person_id=person_id, cohort_id=cohort_id):
-        return
     try:
+        # An addition clears the removal mark before it checks ClickHouse for an existing row. A cleared mark means
+        # the person was added back and kept the row. Postgres membership cannot tell this, because a replica can lag
+        # the removal and a repair can copy the member back.
+        if not static_cohort_member_removal_pending(cohort_id=cohort_id, person_uuid=person_uuid):
+            return
         remove_person_from_static_cohort(UUID(person_uuid), cohort_id, team_id=team_id)
-    except ServerException as err:
-        if err.code != TOO_MANY_MUTATIONS:
+    except (ServerException, RedisError) as err:
+        if isinstance(err, ServerException) and err.code != TOO_MANY_MUTATIONS:
             raise
         if self.request.retries >= STATIC_COHORT_REMOVAL_MAX_RETRIES:
             # The API already reported the removal as done, so a delete that never lands must reach error tracking.

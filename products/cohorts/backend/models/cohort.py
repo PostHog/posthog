@@ -1301,7 +1301,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             is_member = is_person_in_cohort(team_id=team_id, person_id=person.id, cohort_id=self.id)
 
             # The ClickHouse delete is asynchronous, so the reconciliation must not copy the member back meanwhile.
-            record_static_cohort_member_removal(cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid))
+            removal_recorded = record_static_cohort_member_removal(
+                cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid)
+            )
 
             # Delete from PostgreSQL first (source of truth), then ClickHouse.
             # This order ensures if PG delete fails, we don't create inverse inconsistency.
@@ -1325,9 +1327,14 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                 # land here. Postgres no longer has the member, so retry the ClickHouse delete in the background.
                 if err.code != TOO_MANY_MUTATIONS:
                     raise
-                remove_person_from_static_cohort_in_clickhouse.delay(
-                    team_id=team_id, cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid)
-                )
+                if removal_recorded:
+                    remove_person_from_static_cohort_in_clickhouse.delay(
+                        team_id=team_id, cohort_id=self.id, person_id=person.id, person_uuid=str(person.uuid)
+                    )
+                else:
+                    # The background delete reads the removal mark to tell whether the person was added back.
+                    # Without the mark, it could delete a re-added member's only row, so the row stays.
+                    capture_exception(err, additional_properties={"cohort_id": self.id, "team_id": team_id})
 
             try:
                 count = get_static_cohort_size(
