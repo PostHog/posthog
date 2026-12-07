@@ -294,19 +294,17 @@ def _make_surveys(team: Team, other_team: Team, digest: Digest) -> list[str]:
     return ["Launched survey"]
 
 
-def _make_error_issues(team: Team, other_team: Team, digest: Digest) -> list[str]:
-    # One more than the cap, oldest first, so the cap must keep the newest ones.
+def _make_unverified_error_issues(team: Team, other_team: Team, digest: Digest) -> list[str]:
     for index in range(NEW_ERROR_ISSUES_PER_TEAM_LIMIT + 1):
         create_issue(
             team_id=team.id, name=f"issue {index}", created_at=digest.period_start + timedelta(hours=index + 1)
         )
     create_issue(team_id=other_team.id, name="other team's issue", created_at=digest.period_end - timedelta(hours=1))
     create_issue(team_id=team.id, name="old issue", created_at=digest.period_start - timedelta(days=1))
-    return [f"issue {index}" for index in range(1, NEW_ERROR_ISSUES_PER_TEAM_LIMIT + 1)]
+    return []
 
 
-def _error_issue_lookup_from_postgres(input: GenerateDigestDataBatchInput) -> None:
-    # A failed error tracking query keeps the issues the Postgres lookup found, which this test checks.
+def _error_issue_lookup_with_failed_counts(input: GenerateDigestDataBatchInput) -> None:
     with patch(
         "posthog.temporal.weekly_digest.activities._query_new_issues_for_team", side_effect=RuntimeError("down")
     ):
@@ -329,12 +327,20 @@ def _error_issue_lookup_from_postgres(input: GenerateDigestDataBatchInput) -> No
         ),
         (generate_feature_flag_lookup, TeamDataKey.FEATURE_FLAGS, "name", _make_feature_flags),
         (generate_survey_lookup, TeamDataKey.SURVEYS_LAUNCHED, "name", _make_surveys),
-        (_error_issue_lookup_from_postgres, TeamDataKey.ERROR_ISSUES, "name", _make_error_issues),
+        (_error_issue_lookup_with_failed_counts, TeamDataKey.ERROR_ISSUES, "name", _make_unverified_error_issues),
     ],
 )
 def test_generic_lookup_stores_only_this_teams_rows_from_the_window(
-    activity_fn, key_kind, payload_field, make_rows, organization, team, redis_servers, common_input, digest
-):
+    activity_fn: Callable[..., None],
+    key_kind: TeamDataKey,
+    payload_field: str,
+    make_rows: Callable[[Team, Team, Digest], list[str]],
+    organization: Organization,
+    team: Team,
+    redis_servers: FakeRedisServers,
+    common_input: CommonInput,
+    digest: Digest,
+) -> None:
     quiet_team = _make_team(organization, "quiet team")
     other_team = _make_team(organization, "other team")
     expected = make_rows(team, other_team, digest)
@@ -349,12 +355,19 @@ def test_generic_lookup_stores_only_this_teams_rows_from_the_window(
     )
 
     key = team_data_key(digest.key, key_kind, team.id)
-    stored = json.loads(redis_servers.digest.get(key))
-    assert sorted(row[payload_field] for row in stored) == sorted(expected)
-    assert 0 < redis_servers.digest.ttl(key) <= common_input.redis_ttl
+    raw = redis_servers.digest.get(key)
+    expected_keys: list[str] = []
+    if expected:
+        assert isinstance(raw, str)
+        stored = json.loads(raw)
+        assert sorted(row[payload_field] for row in stored) == sorted(expected)
+        assert 0 < redis_servers.digest.ttl(key) <= common_input.redis_ttl
+        expected_keys = [key]
+    else:
+        assert raw is None
     # The quiet team is in range with nothing new, so its stale key goes; the other team is out of range.
     assert team.id < quiet_team.id < other_team.id
-    assert redis_servers.digest.keys(f"{digest.key}-{key_kind}-*") == [key]
+    assert redis_servers.digest.keys(f"{digest.key}-{key_kind}-*") == expected_keys
 
 
 @pytest.mark.django_db
