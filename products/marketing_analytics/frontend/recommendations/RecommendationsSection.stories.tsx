@@ -284,6 +284,26 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         impactDirection: 'gain',
     }),
     recommendation({
+        rule: 'blocked_keywords',
+        level: 'campaign',
+        subject: 'Search - Generic',
+        campaign: 'Search - Generic',
+        action: 'Remove negatives that block its keywords',
+        reason: '4 enabled keywords are blocked for searches of their own text by a negative keyword in the same campaign or ad group, such as "crm for startups" (blocked by "startups"), "free crm" (blocked by "free") and "open source crm" (blocked by "open source crm"). Negative keyword lists shared across campaigns are not checked.',
+        impactDirection: 'gain',
+        steps: [
+            {
+                text: 'Open Negative keywords in Google Ads and filter by Campaign for this campaign.',
+                copyValue: 'Search - Generic',
+                url: 'https://ads.google.com/aw/keywords/negative',
+                linkText: 'Negative keywords',
+            },
+            {
+                text: 'Remove each negative that blocks a keyword you want to keep. If the negative is deliberate, pause the keyword instead.',
+            },
+        ],
+    }),
+    recommendation({
         rule: 'review_ad_group',
         level: 'ad_group',
         subject: 'Integrations',
