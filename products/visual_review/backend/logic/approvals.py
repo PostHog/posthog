@@ -761,7 +761,7 @@ def _check_against_current(
         return refusal(
             "run_finalized",
             f"{identifier} is part of a finalized run of PR #{call.run.pr_number}, so its decision is fixed. "
-            "Push a new commit to change it.",
+            "Reopen the run or push a new commit to change it.",
         )
     if call.expected_seq is not None and current is not None and current.seq > call.expected_seq:
         return refusal(
@@ -872,7 +872,7 @@ def _decide_on_pull_request(
         raise _refused(
             "run_finalized",
             f"The newest run of PR #{pr_number} ({_short_sha(head.commit_sha)}) is finalized, so decisions on this "
-            "pull request are fixed. Push a new commit to change one.",
+            "pull request are fixed. Reopen that run or push a new commit to change one.",
             conflict=True,
         )
 

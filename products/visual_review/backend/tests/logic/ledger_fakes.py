@@ -108,6 +108,7 @@ class FakeGit:
         self.pull_requests: dict[int, github_api.PullRequestState] = {}
         self.compare_complete = True
         self.priorities: list[Priority] = []
+        self.queue_heads: list[github_api.BranchHead] = []
         mocker.patch.object(
             github_api,
             "default_branch_name",
@@ -134,6 +135,7 @@ class FakeGit:
             "pull_request_state",
             side_effect=lambda repo, number, priority=CRITICAL: self._read(priority, self.pull_requests.get(number)),
         )
+        mocker.patch.object(github_api, "merge_queue_branch_heads", side_effect=lambda repo: list(self.queue_heads))
         mocker.patch.object(
             github_api,
             "merged_pull_requests_for_commit",

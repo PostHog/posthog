@@ -37,6 +37,7 @@ logger = structlog.get_logger(__name__)
 
 DETAIL_SUPERSEDED = "A later approval in the same pull request replaced this one"
 DETAIL_BACK_TO_BASELINE = "The pull request went back to the baseline picture"
+DETAIL_REOPENED = "Someone reopened the finalized run to change a decision"
 
 
 def reproduces_by_hash(
@@ -657,7 +658,17 @@ def record_approvals(run: Run, user_id: int, *, carried_commit_sha: str = "", na
         state=BaselineApprovalState.SUPERSEDED, detail=DETAIL_SUPERSEDED, resolved_at=now, updated_at=now
     )
     BaselineApproval.objects.using(WRITER_DB).bulk_create(new_approvals)
-    _republish_after_close(run, closed)
+    # A stack child made over a reopened row went red when the reopen closed it. The new rows carry
+    # the same pictures again, and nothing else publishes the child.
+    reopened = list(
+        BaselineApproval.objects.using(WRITER_DB).filter(
+            team_id=run.team_id,
+            source_run_id=run.id,
+            state=BaselineApprovalState.SUPERSEDED,
+            detail=DETAIL_REOPENED,
+        )
+    )
+    _republish_after_close(run, [*closed, *reopened])
     return len(new_approvals)
 
 
@@ -869,6 +880,25 @@ def _closed_approvals_the_run_rests_on(
     return uncovered
 
 
+def _without_reopened_rows(run: Run, rests_on: list[BaselineApproval]) -> list[BaselineApproval]:
+    """The approvals a reopened run rests on, without its own closed rows and the rows of its pull request they replaced.
+
+    A reopen closes the run's own rows. The next finalize writes them again and exempts the rows they
+    replaced, so until then neither kind says anything about the baseline the run rests on.
+    """
+    own_identifiers = {approval.identifier for approval in rests_on if approval.source_run_id == run.id}
+    return [
+        approval
+        for approval in rests_on
+        if approval.source_run_id != run.id
+        and not (
+            approval.state == BaselineApprovalState.SUPERSEDED
+            and approval.pr_number == run.pr_number
+            and approval.identifier in own_identifiers
+        )
+    ]
+
+
 def stale_approvals(run: Run) -> list[BaselineApproval]:
     """The approvals the run's passing verdict rests on that cannot land the picture the run compared against.
 
@@ -899,6 +929,8 @@ def stale_approvals(run: Run) -> list[BaselineApproval]:
     rests_on = [
         approval for approval in related if approval.source_run_id == run.id or approval.id in overlay_approval_ids
     ]
+    if not run.approved:
+        rests_on = _without_reopened_rows(run, rests_on)
     if not rests_on:
         return []
     head = ledger.cursor(run.repo_id)
@@ -961,6 +993,30 @@ def finalize_replaces(run: Run, stale: list[BaselineApproval]) -> bool:
 
 def _is_evidence_candidate(run: Run) -> bool:
     return run.status != RunStatus.FAILED and not run.is_partial and run.purpose == RunPurpose.OBSERVE
+
+
+def applies_reopened_approval(run: Run) -> bool:
+    """Whether a merge-queue run counted an approval that a reopen closed after the run read it.
+
+    The merge would land without that approval, because landing takes open approvals only, so the
+    run's passing verdict would not hold for the tree that merges.
+    """
+    if not _is_evidence_candidate(run):
+        return False
+    record = baseline_record.record_for_run(run)
+    if record is None or not record.candidate_approval_ids:
+        return False
+    return (
+        BaselineApproval.objects.using(WRITER_DB)
+        .filter(
+            team_id=run.team_id,
+            repo_id=run.repo_id,
+            id__in=record.candidate_approval_ids,
+            state=BaselineApprovalState.SUPERSEDED,
+            detail=DETAIL_REOPENED,
+        )
+        .exists()
+    )
 
 
 def record_evidence(run: Run) -> None:

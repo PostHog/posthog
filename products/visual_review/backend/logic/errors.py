@@ -131,6 +131,12 @@ class DecidedByPersonError(Exception):
     pass
 
 
+class RunFinalizedError(Exception):
+    """A toleration refused because the pull request's newest run is finalized. Reopening that run allows it."""
+
+    pass
+
+
 class DecisionRefusedError(Exception):
     """A review decision call refused as a whole, because at least one snapshot could not take the decision.
 

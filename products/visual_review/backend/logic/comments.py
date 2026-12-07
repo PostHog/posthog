@@ -263,6 +263,32 @@ def _post_approval_comment(run: Run, repo: Repo, add_images: bool = False) -> No
         )
 
 
+def restore_review_prompt_for_run(run_id: UUID, team_id: int) -> None:
+    """Turn a reopened run's approval comment back into a review prompt. Best-effort.
+
+    Posts nothing when the run has no comment, because the review prompt of a run is posted once
+    when the run completes, and a new comment would notify every reviewer again.
+    """
+    run = Run.objects.select_related("repo").using(WRITER_DB).filter(id=run_id, team_id=team_id).first()
+    if run is None or run.approved:
+        return
+    repo = run.repo
+    comment_id = _comment_id(run)
+    if not repo.enable_pr_comments or not repo.repo_full_name or comment_id is None:
+        return
+    body = comment_markdown._build_review_prompt_body(run, repo, review_decisions.review_run(run).progress())
+    response = github_api._github_api_request(
+        method="PATCH", repo=repo, path=f"issues/comments/{comment_id}", json={"body": body}, timeout=15
+    )
+    if response.status_code != 200:
+        logger.info(
+            "visual_review.review_prompt_restore_failed",
+            run_id=str(run.id),
+            comment_id=comment_id,
+            status_code=response.status_code,
+        )
+
+
 def post_approval_comment_for_run(run_id: UUID, team_id: int | None = None, add_images: bool = False) -> None:
     """Public entrypoint for the Celery task to update a PR comment after approval.
 

@@ -84,6 +84,14 @@ def mark_snapshot_as_tolerated(
     if not snapshot.current_hash:
         raise ValueError("Snapshot has no current hash")
 
+    if review_decisions.decides_by_pull_request(run):
+        head = review_decisions.head_run(run)
+        if head.approved:
+            raise errors.RunFinalizedError(
+                f"The newest run of PR #{run.pr_number} ({head.commit_sha[:7]}) is finalized, so its decisions are "
+                "fixed. Reopen that run first, then tolerate the snapshot."
+            )
+
     key = review_decisions.key_of(snapshot.identifier, snapshot.baseline_hash, snapshot.current_hash)
     decisions = review_decisions.pull_request_decisions(run)
     effective = decisions.effective(key)
