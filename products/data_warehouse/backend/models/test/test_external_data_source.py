@@ -81,6 +81,10 @@ class TestExternalDataSourceSoftDelete(BaseTest):
             source_type=ExternalDataSourceType.POSTGRES,
             job_inputs={
                 "host": "localhost",
+                "port": 5432,
+                "database": "app",
+                "user": "user",
+                "password": "pass",
                 "cdc_enabled": True,
                 "cdc_management_mode": management_mode,
                 "cdc_slot_name": "posthog_slot",

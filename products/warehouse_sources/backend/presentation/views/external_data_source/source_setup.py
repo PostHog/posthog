@@ -38,6 +38,7 @@ from products.data_warehouse.backend.facade.api import (
     is_any_external_data_schema_paused,
     is_custom_source_ai_builder_enabled_for_team,
 )
+from products.warehouse_sources.backend.connector_gateway.cdc import cleanup_cdc_resources
 from products.warehouse_sources.backend.facade.api import (
     effective_source_status,
     latest_source_error,
@@ -1608,7 +1609,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
         # A hard delete leaves no source row for the orphan-slot sweeper to find, so drop the slot
         # and publication created for this source first.
         if cdc_adapter is not None:
-            cdc_adapter.cleanup_resources(source)
+            cleanup_cdc_resources(source)
         SourceInputsStore.discard_created(source)
 
     def _create_external_data_source(
