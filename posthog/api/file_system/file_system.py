@@ -37,6 +37,7 @@ from rest_framework.response import Response
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.file_system.access_levels import (
+    BULK_CHECKABLE_TYPES,
     FileSystemAccessLevelSerializerMixin,
     _coerce_refs_for_lookup,
     canonical_file_system_ref,
@@ -1177,21 +1178,15 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     @action(methods=["GET"], detail=False, pagination_class=None, filter_backends=[], url_path="most_viewed")
     def most_viewed(self, request: Request, **kwargs: object) -> Response:
         query = request.validated_query_data
-        queryset = FileSystem.objects.filter(surface_q(self.file_system_surface), team_id=self.team.id)
+        # Only saved objects with an access check rank. Other rows, such as scene visits or boards, have no backing
+        # object to check, and a member can file them with any ref.
+        queryset = FileSystem.objects.filter(
+            surface_q(self.file_system_surface), team_id=self.team.id, type__in=BULK_CHECKABLE_TYPES
+        )
         queryset = self._filter_by_access_control(queryset)
         # The tree filter keeps rows the caller filed and misses resource-wide denials, so the ranking drops
         # every item whose backing object the caller cannot view.
-        unscoped_types = self._types_outside_token_scopes()
-        exclude_types = [
-            *RETIRED_FILE_SYSTEM_TYPES,
-            *UNFILED_FILE_SYSTEM_TYPES,
-            "folder",
-            "task",
-            # A board logs its views as `dashboard_v2` but enforces access as a dashboard, so the ranking
-            # cannot check a board's access.
-            "dashboard_v2",
-            *unscoped_types,
-        ]
+        exclude_types = [*RETIRED_FILE_SYSTEM_TYPES, *UNFILED_FILE_SYSTEM_TYPES, *self._types_outside_token_scopes()]
         limit = query["limit"]
         fetch_limit = limit * 2
         try:
@@ -1208,12 +1203,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                         limit=fetch_limit,
                         order_by=query["order_by"],
                     )
-                    # Some types carry a subtype, such as `hog_function/destination`, and need the scope before the slash.
-                    items = [
-                        item
-                        for item in self._viewable_most_viewed(candidates)
-                        if item.entry.type.split("/", 1)[0] not in unscoped_types
-                    ]
+                    items = self._viewable_most_viewed(candidates)
                     if len(items) >= limit or len(candidates) < fetch_limit or fetch_limit >= MOST_VIEWED_CANDIDATE_CAP:
                         break
                     fetch_limit = min(fetch_limit * 4, MOST_VIEWED_CANDIDATE_CAP)

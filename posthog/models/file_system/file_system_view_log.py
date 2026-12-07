@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from django.contrib.postgres.fields import ArrayField
 from django.db import IntegrityError, models, transaction
 from django.db.models import Count, Exists, F, Func, IntegerField, Max, OuterRef, Q, QuerySet, Sum, Value
+from django.db.models.functions import Length
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -25,6 +26,8 @@ if TYPE_CHECKING:
     from posthog.models.user import User
 
 VIEW_DAYS_KEPT = 35
+# Members write `href` and nothing caps it, so the ranking skips a row whose link is longer than any app link.
+MAX_RANKED_HREF_LENGTH = 2048
 FRECENCY_HALF_LIFE_DAYS = 14
 
 
@@ -322,6 +325,8 @@ def most_viewed_file_system_items(
         .order_by("type", "ref", "id")
         .distinct("type", "ref")
         .only("id", "team_id", "path", "type", "ref", "href")
+        .annotate(href_length=Length("href"))
+        .filter(Q(href__isnull=True) | Q(href_length__lte=MAX_RANKED_HREF_LENGTH))
     )
     rows_by_key: dict[tuple[str, Optional[str]], FileSystem] = {(row.type, row.ref): row for row in rows}
 

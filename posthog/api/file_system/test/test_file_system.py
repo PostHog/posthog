@@ -123,6 +123,8 @@ class TestFileSystemAPI(APIBaseTest):
             ("desktop", "notebook", "desktop", [[0], [0], [0], [0]]),
             ("board", "dashboard_v2", "web", [[1], [2], [3], [4]]),
             ("pipeline", "hog_function/destination", "web", [[32]]),
+            ("ActivityLogs", "scene", "web", [[1], [2], [3], [4]]),
+            ("events", "warehouse_table", "web", [[1], [2], [3], [4]]),
         ]
         for ref, item_type, surface, viewers in cases:
             FileSystem.objects.create(team=self.team, path=f"Docs/{ref}", type=item_type, ref=ref, surface=surface)
@@ -136,6 +138,17 @@ class TestFileSystemAPI(APIBaseTest):
                     viewed_at=now - timedelta(days=min(days), hours=1),
                     view_days=[(now - timedelta(days=day)).date() for day in days],
                 )
+        FileSystem.objects.create(
+            team=self.team, path="Docs/long-link", type="notebook", ref="long-link", href="/" + "a" * 3000
+        )
+        FileSystemViewLog.objects.create(
+            team=self.team,
+            user=self.user,
+            type="notebook",
+            ref="long-link",
+            viewed_at=now - timedelta(days=1, hours=1),
+            view_days=[(now - timedelta(days=1)).date()],
+        )
         url = f"/api/projects/{self.team.id}/file_system/most_viewed/"
 
         response = self.client.get(url)
@@ -156,16 +169,8 @@ class TestFileSystemAPI(APIBaseTest):
             [item["ref"] for item in self.client.get(url, headers={"Authorization": f"Bearer {key}"}).json()],
             ["weekly-pair", "team-wide", "solo"],
         )
-        pipelines = {"days": 35, "type": "hog_function/destination"}
-        self.assertEqual(
-            [
-                item["ref"]
-                for item in self.client.get(url, pipelines, headers={"Authorization": f"Bearer {key}"}).json()
-            ],
-            [],
-        )
         self.client.force_login(self.user)
-        self.assertEqual([item["ref"] for item in self.client.get(url, pipelines).json()], ["pipeline"])
+        self.assertEqual(self.client.get(url, {"days": 35, "type": "hog_function/destination"}).json(), [])
 
     @time_machine.travel("2026-03-15T03:00:00Z", tick=False)
     def test_most_viewed_starts_the_window_on_the_projects_day(self) -> None:
