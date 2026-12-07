@@ -242,9 +242,9 @@ def compute_incremental_field_suggestion(team_id: int, schema_id: str, table: st
 
 
 @shared_task(ignore_result=True)
-def apply_catalog_hints_to_synced_tables(team_id: int, source_id: str) -> None:
+def apply_catalog_hints_to_synced_tables(team_id: int, source_id: str, table_names: list[str]) -> None:
     from products.warehouse_sources.backend.logic.catalog_hint_application import (  # noqa: PLC0415 — keeps the source registry off the Celery import path
         apply_hints_to_synced_tables,
     )
 
-    apply_hints_to_synced_tables(team_id, UUID(source_id))
+    apply_hints_to_synced_tables(team_id, UUID(source_id), table_names)

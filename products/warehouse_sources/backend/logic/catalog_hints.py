@@ -11,7 +11,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 
 from posthog.dataclasses import frozen
 from posthog.models import User
@@ -81,6 +81,9 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
 # `config: SECRET_KEY = ...`.
 # The quote after the name covers JSON and Python dictionary keys, and the backslash covers JSON inside a string.
 _ASSIGNMENT = re.compile(r"([\w-]{1,64})\\?['\"]?\s*[:=](?=\s*\\?['\"]?[A-Za-z0-9+/_\-]{12,})")
+# A quoted literal assigned to a secret-sounding name, whatever its characters, such as `DB_PASSWORD = "p@ss!w0rd"`.
+# A quoted phrase with a space, such as `password: "at least 8 characters"`, stays allowed.
+_QUOTED_ASSIGNMENT = re.compile(r"([\w-]{1,64})\\?['\"]?\s*[:=]\s*\\?['\"](?=[^'\"\s\\]{8,})")
 _SECRET_NAME = re.compile(r"(?i)password|passwd|secret|token|(?:api|access|private|signing|encryption|master)[_-]?key")
 
 
@@ -171,7 +174,8 @@ def refusals(hints: Sequence[DescriptionHint], tables: Mapping[str, SourceTable]
 def _looks_like_secret(text: str) -> bool:
     if any(pattern.search(text) for pattern in _SECRET_PATTERNS):
         return True
-    return any(_SECRET_NAME.search(match.group(1)) for match in _ASSIGNMENT.finditer(text))
+    assignments = (*_ASSIGNMENT.finditer(text), *_QUOTED_ASSIGNMENT.finditer(text))
+    return any(_SECRET_NAME.search(match.group(1)) for match in assignments)
 
 
 def save_description_hints(
@@ -207,6 +211,7 @@ def save_description_hints(
             .filter(id=source_id, team_id=team_id)
             .values_list("id", flat=True)
         )
+        _delete_hints_of_removed_tables(team_id, source_id)
         _refuse_over_cap(team_id, source_id, {(tables[hint.table_name].name, hint.column_name) for hint in hints})
         WarehouseCatalogHint.objects.for_team(team_id).bulk_create(
             rows,
@@ -224,11 +229,20 @@ def save_description_hints(
     return len(rows)
 
 
+def _delete_hints_of_removed_tables(team_id: int, source_id: UUID) -> None:
+    """Delete the hints of tables that the source no longer has, so that they stop filling the source's limit.
+
+    A refresh only marks a removed table's schema as deleted, and nothing else deletes its hints.
+    """
+    live_tables = ExternalDataSchema.objects.filter(team_id=team_id, source_id=source_id, deleted=False).values("name")
+    WarehouseCatalogHint.objects.for_team(team_id).filter(source_id=source_id).exclude(
+        table_name__in=live_tables
+    ).delete()
+
+
 def _refuse_over_cap(team_id: int, source_id: UUID, keys: set[tuple[str, str]]) -> None:
     # Each distinct column is a new row, and a source whose columns are not listed yet accepts any column name.
-    # Nothing deletes a hint, and a schema is only marked as deleted, so the hints of a removed table do not count.
-    live_tables = ExternalDataSchema.objects.filter(team_id=team_id, source_id=source_id, deleted=False).values("name")
-    stored = WarehouseCatalogHint.objects.for_team(team_id).filter(source_id=source_id, table_name__in=live_tables)
+    stored = WarehouseCatalogHint.objects.for_team(team_id).filter(source_id=source_id)
     existing = set(stored.filter(table_name__in={table for table, _ in keys}).values_list("table_name", "column_name"))
     if stored.count() + len(keys - existing) > MAX_HINTS_PER_SOURCE:
         raise TooManyHints(
@@ -253,7 +267,7 @@ def listed_source_tables(
     """
     sources = list(ExternalDataSource.objects.filter(team_id=team_id, id__in=list(names)).exclude(deleted=True))
     visible = {source.id for source in _viewable(sources, subject)}
-    schemas = _listed_schemas(team_id, visible, {name for source_id in visible for name in names[source_id]})
+    schemas = _listed_schemas(team_id, {source_id: names[source_id] for source_id in visible})
     # A table has its own access rules once it has synced. Before that, the source's rules cover it.
     synced = [schema.table for schema in schemas if schema.table is not None]
     hidden = {table.id for table in synced} - {table.id for table in _viewable(synced, subject)}
@@ -272,15 +286,18 @@ def _viewable[M: (ExternalDataSource, DataWarehouseTable)](objects: Sequence[M],
 
 
 def _source_tables(team_id: int, source_id: UUID, names: set[str]) -> dict[str, SourceTable]:
-    return _tables_by_name(_listed_schemas(team_id, {source_id}, names))
+    return _tables_by_name(_listed_schemas(team_id, {source_id: names}))
 
 
-def _listed_schemas(team_id: int, source_ids: Collection[UUID], names: set[str]) -> list[ExternalDataSchema]:
-    return list(
-        ExternalDataSchema.objects.select_related("table").filter(
-            team_id=team_id, source_id__in=source_ids, deleted=False, name__in=candidate_table_names(names)
-        )
-    )
+def _listed_schemas(team_id: int, names: Mapping[UUID, Collection[str]]) -> list[ExternalDataSchema]:
+    # Each source looks up only its own names, so the batch size bounds the rows that the query loads.
+    by_source = Q()
+    for source_id, listed in names.items():
+        if listed:
+            by_source |= Q(source_id=source_id, name__in=candidate_table_names(listed))
+    if not by_source:
+        return []
+    return list(ExternalDataSchema.objects.select_related("table").filter(by_source, team_id=team_id, deleted=False))
 
 
 def synced_source_tables(
@@ -335,14 +352,18 @@ def _tables_by_name(schemas: Iterable[ExternalDataSchema]) -> dict[str, SourceTa
     return tables
 
 
-def waiting_hints(team_id: int, source_id: UUID, table_name: str) -> QuerySet[WarehouseCatalogHint]:
+def waiting_hints(
+    team_id: int, source_id: UUID, table_name: str, *, retry_dropped: bool = True
+) -> QuerySet[WarehouseCatalogHint]:
     """The table's hints that the post-sync step still has to apply.
 
-    A hint for a column the table did not sync is retried, because a later sync can add the column.
+    With ``retry_dropped``, a hint for a column that the table did not sync is retried, because a sync can add the
+    column. Only a sync can, so a send leaves those hints alone.
     """
-    return WarehouseCatalogHint.objects.for_team(team_id).filter(
-        source_id=source_id,
-        table_name=table_name,
+    hints = WarehouseCatalogHint.objects.for_team(team_id).filter(source_id=source_id, table_name=table_name)
+    if not retry_dropped:
+        return hints.filter(status=WarehouseCatalogHintStatus.PENDING)
+    return hints.filter(
         status__in=[WarehouseCatalogHintStatus.PENDING, WarehouseCatalogHintStatus.DROPPED],
         drop_reason__in=["", WarehouseCatalogHintDropReason.COLUMN_NOT_SYNCED],
     )
