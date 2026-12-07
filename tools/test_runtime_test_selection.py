@@ -5,6 +5,7 @@ import sys
 import gzip
 import json
 import argparse
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from _pytest.pathlib import visit
 from parameterized import parameterized
 
 from tools.runtime_test_map import FORMAT_VERSION, merge_command, read_record, write_record
-from tools.runtime_test_map_plugin import RuntimeTestMapRecorder
+from tools.runtime_test_map_plugin import REPO_ROOT, RuntimeTestMapRecorder
 from tools.runtime_test_selection import (
     SUBPROCESS_TESTS,
     ChangedPath,
@@ -130,10 +131,11 @@ PYTHON_RECORD = {
         "posthog/queries/report.py::<module>",
         "posthog/queries/report.py::Report",
         "posthog/api/views.py::<module>",
+        "posthog/queries/apps.py::build",
     ],
     "global": [2, 3],
     "test_files": {
-        "posthog/test/test_build.py": [0],
+        "posthog/test/test_build.py": [0, 5],
         "posthog/test/test_render.py": [1],
         "posthog/test/test_views.py": [4],
     },
@@ -144,6 +146,13 @@ PYTHON_RECORD = {
     [
         ("changed function selects its runners", "return 1", "return 10", "reach", {"posthog/test/test_build.py"}),
         ("changed method selects its runners", "return 2", "return 20", "reach", {"posthog/test/test_render.py"}),
+        (
+            "changed decorator reaches importers",
+            "def build():",
+            "@functools.cache\ndef build():",
+            "reach",
+            {"posthog/test/test_build.py", "posthog/test/test_render.py", "posthog/test/test_views.py"},
+        ),
         (
             "docstring and import edits select nothing",
             '"""Reports."""\nimport os',
@@ -198,6 +207,14 @@ PYTHON_RECORD = {
             "posthog/models.py",
         ),
         (
+            "mapped function in an apps module also falls back to snob",
+            "return 1",
+            "return 10",
+            "reach",
+            {"posthog/test/test_build.py", "posthog/test/test_snob_pick.py"},
+            "posthog/queries/apps.py",
+        ),
+        (
             "model module constant change stays on the map",
             "import os",
             "import os\nLIMIT = 5",
@@ -225,6 +242,81 @@ def test_selects_tests_for_python_changes(
     )
     selected = hybrid_tests(selection, SNOB)
     assert (None if selected is None else set(selected)) == expected
+
+
+class SourceAtMapCommit:
+    def __init__(self, source: str | None) -> None:
+        self.source = source
+
+    def read(self, revision: str, path: str) -> str | None:
+        return self.source if revision == "0123abcd" else None
+
+
+@parameterized.expand(
+    [
+        ("function present at the map commit never ran", "0123abcd", REPORT_SOURCE, [], set(), "unexercised:"),
+        (
+            "function present at an incomplete map's commit runs the test files the map lacks",
+            "0123abcd",
+            REPORT_SOURCE,
+            ["posthog/test/test_lost.py"],
+            {"posthog/test/test_lost.py"},
+            "unexercised:",
+        ),
+        (
+            "map without its missing test files falls back to snob",
+            "0123abcd",
+            REPORT_SOURCE,
+            None,
+            {"posthog/test/test_snob_pick.py"},
+            "unknown_unit:",
+        ),
+        (
+            "function newer than the map commit falls back to snob",
+            "0123abcd",
+            REPORT_SOURCE.replace("def unmapped", "def other"),
+            [],
+            {"posthog/test/test_snob_pick.py"},
+            "unknown_unit:",
+        ),
+        (
+            "file missing at the map commit falls back to snob",
+            "0123abcd",
+            None,
+            [],
+            {"posthog/test/test_snob_pick.py"},
+            "unknown_unit:",
+        ),
+        (
+            "map commit missing locally falls back to snob",
+            "4567cdef",
+            REPORT_SOURCE,
+            [],
+            {"posthog/test/test_snob_pick.py"},
+            "unknown_unit:",
+        ),
+    ]
+)
+def test_unmapped_function_checks_the_map_commit(
+    _name: str,
+    source_commit: str,
+    source_at_map_commit: str | None,
+    missing_test_files: list[str] | None,
+    expected: set[str],
+    reason: str,
+) -> None:
+    record = {**PYTHON_RECORD, "source_commit": source_commit}
+    if missing_test_files is not None:
+        record["missing_test_files"] = missing_test_files
+    selector = RuntimeSelector(RuntimeTestMap(record), ImportGraph([]))
+    selector.blobs = SourceAtMapCommit(source_at_map_commit)  # type: ignore[assignment]
+    selection = RuntimeSelection()
+    selector.select_for_python_change(
+        selection,
+        FileChange.between("posthog/queries/report.py", REPORT_SOURCE, REPORT_SOURCE.replace("return 3", "return 30")),
+    )
+    assert hybrid_tests(selection, SNOB) == frozenset(expected)
+    assert selection.reasons == [f"{reason}posthog/queries/report.py::unmapped"]
 
 
 @parameterized.expand(
@@ -291,14 +383,19 @@ def test_selection_output_carries_the_map_source(
             set(SUBPROCESS_TESTS),
             [],
             False,
+            {},
         ),
         (
-            "migration with snob uses snob",
-            [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
+            "migrations with snob use snob and count their reasons",
+            [
+                ChangedPath("A", "posthog/migrations/0999_add_field.py"),
+                ChangedPath("A", "posthog/migrations/1000_add_index.py"),
+            ],
             SNOB,
             {"posthog/test/test_snob_pick.py", *SUBPROCESS_TESTS},
             [],
             True,
+            {"model_change": 2},
         ),
         (
             "migration without snob names the migration and the missing snob",
@@ -307,6 +404,7 @@ def test_selection_output_carries_the_map_source(
             set(),
             ["model_change:posthog/migrations/0999_add_field.py", "snob:no_selection"],
             False,
+            {"model_change": 1},
         ),
         (
             "migration with failed snob names the migration and the snob failure",
@@ -315,6 +413,7 @@ def test_selection_output_carries_the_map_source(
             set(),
             ["model_change:posthog/migrations/0999_add_field.py", "snob:snob_error"],
             False,
+            {"model_change": 1},
         ),
     ]
 )
@@ -325,15 +424,17 @@ def test_python_change_output_follows_fallback_reasons(
     tests: set[str],
     full_run_reasons: list[str],
     used_snob: bool,
+    reason_counts: dict[str, int],
 ) -> None:
     runtime = RuntimeSelector(RuntimeTestMap(RECORD), ImportGraph([])).select("base", "head", changes)
     output = selection_output(runtime, snob, Path("map.json.gz"))
     assert output["combined"] == {"tests": sorted(tests), "count": len(tests)}
     assert output["ast"] == {"full_run_reasons": full_run_reasons}
     assert output["runtime"]["used_snob"] is used_snob
+    assert output["runtime"]["reason_counts"] == reason_counts
 
 
-def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[str]) -> Path:
+def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[str], min_coverage: float = 0.95) -> Path:
     records_dir = tmp_path / "records"
     records_dir.mkdir()
     for index, record in enumerate(records):
@@ -347,7 +448,7 @@ def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[st
             input=str(records_dir),
             output=str(output),
             durations=str(durations),
-            min_coverage=0.95,
+            min_coverage=min_coverage,
             source_commit="0123abcd",
         )
     )
@@ -357,7 +458,7 @@ def merge(tmp_path: Path, records: list[dict[str, object]], timed_files: list[st
 def test_merge_joins_records_on_unit_names(tmp_path: Path) -> None:
     first = {"version": FORMAT_VERSION, "units": ["a.py::f", "b.py::g"], "global": [1], "test_files": {"t1.py": [0]}}
     second = {"version": FORMAT_VERSION, "units": ["./b.py::g", "a.py::f"], "global": [], "test_files": {"t2.py": [1]}}
-    merged = read_record(merge(tmp_path, [first, second], ["t1.py", "t2.py"]))
+    merged = read_record(merge(tmp_path, [first, second], ["t1.py", "t2.py", "t3.py"], min_coverage=0.5))
     units = merged["units"]
     assert {test_file: {units[unit] for unit in ids} for test_file, ids in merged["test_files"].items()} == {
         "t1.py": {"a.py::f"},
@@ -366,6 +467,7 @@ def test_merge_joins_records_on_unit_names(tmp_path: Path) -> None:
     assert {units[unit] for unit in merged["global"]} == {"b.py::g"}
     test_map = RuntimeTestMap.load(tmp_path / "map.json.gz")
     assert test_map.source_commit == "0123abcd"
+    assert test_map.missing_test_files == ["t3.py"]
     assert test_map.recorded_at is not None and datetime.strptime(test_map.recorded_at, "%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -427,6 +529,35 @@ def test_recorder_maps_code_reads_and_listings_to_the_running_test(
         "data::<listdir>",
         "recorded_package/__init__.py::<module>",
         "recorded_package/child.py::<module>",
+    }
+
+
+def test_recorder_attributes_startup_code_to_global(tmp_path: Path) -> None:
+    probe = REPO_ROOT / "startup_probe.py"
+    (tmp_path / "startup_plugin.py").write_text(
+        "def pytest_load_initial_conftests(early_config):\n"
+        f"    exec(compile('def boot():\\n    pass\\nboot()', {str(probe)!r}, 'exec'), {{}})\n"
+    )
+    (tmp_path / "test_probe.py").write_text("def test_probe():\n    pass\n")
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    env = {key: value for key, value in os.environ.items() if key != "DJANGO_SETTINGS_MODULE"}
+    env |= {
+        "PYTHONPATH": os.pathsep.join([str(REPO_ROOT), str(tmp_path)]),
+        "PYTEST_PLUGINS": "tools.runtime_test_map_plugin,startup_plugin",
+        "RUNTIME_TEST_MAP_DIR": str(tmp_path / "out"),
+    }
+    subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:django", "-p", "no:cacheprovider", "test_probe.py"],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+    )
+    [record_path] = (tmp_path / "out").iterdir()
+    record = read_record(record_path)
+    assert {record["units"][unit] for unit in record["global"]} == {
+        "startup_probe.py::<module>",
+        "startup_probe.py::boot",
     }
 
 

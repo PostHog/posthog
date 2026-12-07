@@ -5501,6 +5501,11 @@ jobs:
               run: |
                   set -euo pipefail
                   mkdir -p /tmp/verdict/runtime
+                  map_commit=$(python3 -I -c 'import gzip, json, sys; print(json.load(gzip.open(sys.argv[1], "rt")).get("source_commit") or "")' /tmp/runtime-test-map/map.json.gz || true)
+                  if [[ "$map_commit" =~ ^[0-9a-f]{40}$ ]]; then
+                      git fetch --no-tags --filter=blob:none --depth=1 origin "$map_commit" \
+                          || echo "Could not fetch the map's commit $map_commit, so every function the map does not know falls back to snob."
+                  fi
                   uv run --no-project --with numpy python -m tools.runtime_test_selection \
                       --map /tmp/runtime-test-map/map.json.gz \
                       --base-ref "$DIFF_BASE" \
@@ -5512,7 +5517,7 @@ jobs:
                       --event-path /tmp/verdict/runtime/event.json \
                       > /tmp/verdict/runtime/verdict.json
                   jq -c --arg map_key "$MAP_KEY" --slurpfile selection /tmp/verdict/runtime/selection.json \
-                      '$selection[0].runtime as $runtime | . + {map_key: $map_key, map_source_commit: $runtime.map_source_commit, map_age_seconds: ($runtime.map_recorded_at | if . then now - fromdateiso8601 | floor else null end), used_snob: $runtime.used_snob, unread_files: $runtime.unread_files[:20], runtime_reasons: $runtime.reasons[:20]}' \
+                      '$selection[0].runtime as $runtime | . + {map_key: $map_key, map_source_commit: $runtime.map_source_commit, map_age_seconds: ($runtime.map_recorded_at | if . then now - fromdateiso8601 | floor else null end), used_snob: $runtime.used_snob, unread_files: $runtime.unread_files[:20], runtime_reasons: $runtime.reasons[:20], runtime_reason_counts: $runtime.reason_counts}' \
                       /tmp/verdict/runtime/event.json > /tmp/verdict/runtime/event-with-map.json
 
             - name: Upload verdict
