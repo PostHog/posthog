@@ -54,8 +54,8 @@ github.com/muesli/termenv v0.16.0 h1:S5AlUN9dENB57rsbnkPyfdGuWIlkmzJjbFf0Tf5FWUc
 github.com/muesli/termenv v0.16.0/go.mod h1:ZRfOIKPFDYQoDFF4Olj7/QJbW60Ol/kL1pU3VfY/Cnk=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
-github.com/posthog/posthog-go/v2 v2.14.0 h1:Tl707lIbHuG9rfzV7ttTgNozOzKhjW2rN4XUxMuU8DE=
-github.com/posthog/posthog-go/v2 v2.14.0/go.mod h1:6XuO8Ha1A1HsmO9BiuOU/gjcOS3Hcwal+kvbXP7rTVg=
+github.com/posthog/posthog-go/v2 v2.15.0 h1:smrfeOWUtcwwXT7rKX7ImJzGZp8tY7LbNpC/4RXed24=
+github.com/posthog/posthog-go/v2 v2.15.0/go.mod h1:6XuO8Ha1A1HsmO9BiuOU/gjcOS3Hcwal+kvbXP7rTVg=
 github.com/rivo/uniseg v0.4.7 h1:WUdvkW8uEhrYfLC4ZzdpI2ztxP1I582+49Oc5Mq64VQ=
 github.com/rivo/uniseg v0.4.7/go.mod h1:FN3SvrM+Zdj16jyLfmOkMNblXMcoc8DfTHruCPUcx88=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=

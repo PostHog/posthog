@@ -6,7 +6,7 @@ require (
 	github.com/charmbracelet/bubbles v0.21.1
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/posthog/posthog-go/v2 v2.14.0
+	github.com/posthog/posthog-go/v2 v2.15.0
 )
 
 require (
