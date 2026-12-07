@@ -57,19 +57,23 @@ const baseColumns: LemonTableColumns<HumanizedActivityLogItem> = [
         key: 'user',
         render: (_, logItem) => (
             <div className="flex items-center gap-1.5">
-                <ProfilePicture
-                    showName={true}
-                    user={
-                        logItem.isServiceAccount
-                            ? serviceAccountActorUser(logItem)
-                            : {
-                                  first_name: logItem.isSystem ? 'PostHog' : logItem.name,
-                                  email: logItem.email ?? undefined,
-                              }
-                    }
-                    type={logItem.isSystem ? 'system' : 'person'}
-                    size="md"
-                />
+                {logItem.isServiceAccount ? (
+                    <Tooltip title={<span className="ph-no-capture">{logItem.actorHint}</span>}>
+                        <span className="inline-flex">
+                            <ProfilePicture showName={true} user={serviceAccountActorUser(logItem)} size="md" />
+                        </span>
+                    </Tooltip>
+                ) : (
+                    <ProfilePicture
+                        showName={true}
+                        user={{
+                            first_name: logItem.isSystem ? 'PostHog' : logItem.name,
+                            email: logItem.email ?? undefined,
+                        }}
+                        type={logItem.isSystem ? 'system' : 'person'}
+                        size="md"
+                    />
+                )}
                 {logItem.unprocessed?.client && <ActivityClientTag client={logItem.unprocessed.client} />}
                 {sandboxChange(logItem)?.needsSandboxTag && (
                     <Tooltip title={SANDBOX_TAG_TOOLTIP}>

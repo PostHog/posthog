@@ -43,7 +43,7 @@ export interface ActivityLogDetail {
 
 export type ActivityLogItem = {
     id?: string
-    user?: Pick<UserBasicType, 'email' | 'first_name' | 'last_name' | 'type'>
+    user?: Pick<UserBasicType, 'email' | 'first_name' | 'last_name' | 'type'> & { uuid?: string }
     activity: string
     created_at: string
     scope: ActivityScope | string
@@ -220,12 +220,20 @@ function nameOrEmailForUser(
 // member who was impersonated and attributing it to Support would misread the audit trail. Every
 // surface that shows the email must use this, or a row can disclose it in one place and hide it
 // in another.
+// Mirrors SERVICE_ACCOUNT_EMAIL_DOMAIN in posthog/service_accounts/emails.py. The older activity endpoints
+// send no user type, and only a service account can hold an address at this domain.
+const SERVICE_ACCOUNT_EMAIL_SUFFIX = '@service.posthog.com'
+
+function isServiceAccountUser(user: ActivityLogItem['user']): boolean {
+    return user?.type === 'service_account' || !!user?.email?.toLowerCase().endsWith(SERVICE_ACCOUNT_EMAIL_SUFFIX)
+}
+
 export function actorEmailForLogItem(logItem: ActivityLogItem): string | null {
     if (logItem.is_system || logItem.was_impersonated || parseWorkloadAttribution(logItem)) {
         return null
     }
     // A service account's address is generated and nothing receives mail there.
-    if (logItem.user?.type === 'service_account') {
+    if (isServiceAccountUser(logItem.user)) {
         return null
     }
     return logItem.user?.email ?? null
@@ -236,22 +244,34 @@ export function isServiceAccountActor(logItem: ActivityLogItem): boolean {
         !logItem.is_system &&
         !logItem.was_impersonated &&
         !parseWorkloadAttribution(logItem) &&
-        logItem.user?.type === 'service_account'
+        isServiceAccountUser(logItem.user)
     )
 }
 
 /**
- * The user ProfilePicture draws for a service account actor. It keeps the generated email, which
- * picks the account's hedgehog, although the row never prints it.
+ * The user ProfilePicture draws for the actor of a row. A service account keeps its generated
+ * address, which picks its hedgehog and never goes to Gravatar, although the row never prints it.
  */
+export function actorPictureUser(
+    logItem: ActivityLogItem,
+    name: string
+): Pick<UserBasicType, 'first_name' | 'email' | 'type'> {
+    if (isServiceAccountActor(logItem)) {
+        return { first_name: name, email: logItem.user?.email ?? '', type: 'service_account' }
+    }
+    return { first_name: name, email: actorEmailForLogItem(logItem) ?? '' }
+}
+
 export function serviceAccountActorUser(
     logItem: HumanizedActivityLogItem
 ): Pick<UserBasicType, 'first_name' | 'email' | 'type'> {
-    return {
-        first_name: logItem.name ?? '',
-        email: logItem.unprocessed?.user?.email ?? '',
-        type: 'service_account',
-    }
+    return { first_name: logItem.name ?? '', email: logItem.unprocessed?.user?.email ?? '', type: 'service_account' }
+}
+
+// Names can repeat, so the hint carries the account's UUID to tell two accounts apart without
+// revealing the generated address. Rows from the older endpoints carry no UUID.
+function serviceAccountHint(logItem: ActivityLogItem): string {
+    return logItem.user?.uuid ? `Service account ${logItem.user.uuid}` : 'Service account'
 }
 
 // Kept apart from actorEmailForLogItem because that one also feeds the Gravatar lookup, and a
@@ -262,7 +282,7 @@ export function actorEmailToRevealForLogItem(logItem: ActivityLogItem): string |
 }
 
 export function actorHintForLogItem(logItem: ActivityLogItem): string | null {
-    return isServiceAccountActor(logItem) ? 'Service account' : actorEmailToRevealForLogItem(logItem)
+    return isServiceAccountActor(logItem) ? serviceAccountHint(logItem) : actorEmailToRevealForLogItem(logItem)
 }
 
 /** The person who did the thing, with their email on hover. */
@@ -275,7 +295,7 @@ export function ActivityLogUserName({ logItem }: { logItem: ActivityLogItem }): 
         <UserNameWithEmail
             name={userNameForLogItem(logItem)}
             email={actorEmailForLogItem(logItem)}
-            hint={isServiceAccountActor(logItem) ? 'Service account' : undefined}
+            hint={isServiceAccountActor(logItem) ? serviceAccountHint(logItem) : undefined}
         />
     )
 }
