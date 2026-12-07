@@ -25,6 +25,11 @@ class TestDagsterCloudNonRetryableErrors:
         errors = DagsterCloudSource().get_non_retryable_errors()
         assert not any(key in observed for key in errors)
 
+    def test_unsupported_asset_slas_field_is_non_retryable(self) -> None:
+        observed = "Dagster Cloud GraphQL error: Cannot query field 'slasForAssets' on type 'CloudQuery'."
+        errors = DagsterCloudSource().get_non_retryable_errors()
+        assert any(key in observed for key in errors)
+
 
 class TestDagsterCloudPlumbing:
     @patch(f"{MODULE}.dagster_cloud_source")

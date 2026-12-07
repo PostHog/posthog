@@ -34,7 +34,7 @@ export interface GuidanceCall {
     resultEmpty?: boolean | undefined
 }
 
-export type GuidanceOutcome = 'shown' | 'flag_off' | 'suppressed' | 'no_consent' | 'holdout'
+export type GuidanceOutcome = 'shown' | 'flag_off' | 'suppressed' | 'no_consent' | 'holdout' | 'already_shown'
 
 export interface GuidanceNotice {
     ruleId: string
@@ -213,7 +213,7 @@ export class GuidanceEngine {
             for (const rule of rules) {
                 const result = await this.touchRule(rule, scopes, call, winner === undefined, productState)
                 if (result === RuleResult.Fired) {
-                    winner = firedNotice(rule, state, call)
+                    winner = await this.firedNotice(rule, state, call)
                 } else if (result === RuleResult.Suppressed && !winner) {
                     winner = { ruleId: rule.id, outcome: 'suppressed' }
                 }
@@ -227,6 +227,21 @@ export class GuidanceEngine {
             console.warn('[Guidance] evaluation failed:', error instanceof Error ? error.message : String(error))
             return undefined
         }
+    }
+
+    private async firedNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall): Promise<GuidanceNotice> {
+        const notice = ruleNotice(rule, state, call)
+        if (notice.outcome !== 'shown' || rule.oncePerUserDays === undefined) {
+            return notice
+        }
+        const reserved = await this.redis.set(
+            userShownKey(state, rule),
+            '1',
+            'EX',
+            rule.oncePerUserDays * 24 * 60 * 60,
+            'NX'
+        )
+        return reserved === 'OK' ? notice : { ruleId: rule.id, outcome: 'already_shown' }
     }
 
     private async touchRule(
@@ -349,7 +364,7 @@ function scopeKey(distinctId: string, handle: string | undefined): string {
     return `mcp:guidance:{${hashKey(`${distinctId}|${handle ?? ''}`)}}`
 }
 
-function firedNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall): GuidanceNotice {
+function ruleNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall): GuidanceNotice {
     if (rule.requiresAiConsent && state.aiConsentGiven !== true) {
         return { ruleId: rule.id, outcome: 'no_consent' }
     }
@@ -388,6 +403,13 @@ function reportExposure(flag: string, state: ResolvedState): void {
     } catch (error) {
         console.warn('[Guidance] exposure report failed:', error instanceof Error ? error.message : String(error))
     }
+}
+
+function userShownKey(state: ResolvedState, rule: GuidanceRule): string {
+    const identity = createHash('sha256')
+        .update(JSON.stringify([state.context.api.config.baseUrl, state.distinctId]))
+        .digest('base64url')
+    return `mcp:guidance:user-shown:{${identity}}:${rule.id}`
 }
 
 function hashKey(value: string): string {

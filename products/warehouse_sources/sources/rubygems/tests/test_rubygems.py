@@ -205,6 +205,49 @@ class TestPerGemTables:
         assert result.rows == expected_rows
 
 
+class TestOwnerGems:
+    def test_reads_each_distinct_owner_once_and_stamps_rows_with_the_owner(self):
+        driver = SourceDriver(RubygemsSource(), RubygemsSourceConfig(gems="rails\nrspec\nnope"))
+
+        result = driver.run(
+            "owner_gems",
+            [
+                ScriptedResponse(json=[{"id": 1, "handle": "alice"}, {"id": 2, "handle": "bob"}, {"handle": "no-id"}]),
+                # `rspec` shares owner 1 with `rails`, so owner 1 is only read once.
+                ScriptedResponse(json=[{"id": 1, "handle": "alice"}, {"id": 3, "handle": "carol"}]),
+                ScriptedResponse(status=404, json={}),
+                ScriptedResponse(json=[{"name": "rails", "version": "8.1.3"}, {"name": None}, "not-a-dict"]),
+                ScriptedResponse(json=[]),
+                ScriptedResponse(status=404, json={}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/api/v1/gems/rails/owners.json",
+            "/api/v1/gems/rspec/owners.json",
+            "/api/v1/gems/nope/owners.json",
+            "/api/v1/owners/1/gems.json",
+            "/api/v1/owners/2/gems.json",
+            "/api/v1/owners/3/gems.json",
+        ]
+        assert result.rows == [{"name": "rails", "version": "8.1.3", "owner_id": 1, "owner_handle": "alice"}]
+
+    def test_chunks_an_owner_with_many_gems(self, monkeypatch):
+        monkeypatch.setattr(f"{MODULE}.MAX_ROWS_PER_BATCH", 2)
+        driver = SourceDriver(RubygemsSource(), RubygemsSourceConfig(gems="rails"))
+
+        result = driver.run(
+            "owner_gems",
+            [
+                ScriptedResponse(json=[{"id": 1, "handle": "alice"}]),
+                ScriptedResponse(json=[{"name": f"gem{i}"} for i in range(5)]),
+            ],
+        )
+
+        assert [len(batch) for batch in result.items] == [2, 2, 1]
+
+
 class TestFeedTables:
     @parameterized.expand(
         [

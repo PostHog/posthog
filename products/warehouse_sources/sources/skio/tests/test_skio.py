@@ -28,14 +28,10 @@ from products.warehouse_sources.sources.skio.skio import (
 )
 from products.warehouse_sources.sources.skio.source import SkioSource
 
-# Verbatim message shape `requests`/urllib3 raise for a read timeout or a dropped connection
-# against the live host; both are the transient failures `_post_query` retries.
-READ_TIMEOUT = requests.ReadTimeout(
-    "HTTPSConnectionPool(host='graphql.skio.com', port=443): Read timed out. (read timeout=60.0)"
-)
-CONNECTION_ERROR = requests.ConnectionError(
-    "HTTPSConnectionPool(host='graphql.skio.com', port=443): Max retries exceeded with url: /v1/graphql"
-)
+# Injected as what the socket raises: urllib3 wraps a `requests` exception raised mid-request
+# as a `ProtocolError`, because it is an `OSError`.
+READ_TIMEOUT = TimeoutError("timed out")
+CONNECTION_ERROR = ConnectionResetError(104, "Connection reset by peer")
 
 TOKEN = "test-token"
 
@@ -167,13 +163,18 @@ class TestSkioTransport:
         assert result.raised is None
         assert result.rows == _rows(0, 1)
 
-    @parameterized.expand([("read_timeout", READ_TIMEOUT), ("connection_error", CONNECTION_ERROR)])
+    @parameterized.expand(
+        [
+            ("read_timeout", READ_TIMEOUT, requests.ReadTimeout),
+            ("connection_error", CONNECTION_ERROR, requests.ConnectionError),
+        ]
+    )
     def test_transient_network_error_that_keeps_failing_matches_retryable_errors(
-        self, _name: str, error: BaseException
+        self, _name: str, error: BaseException, expected: type[requests.RequestException]
     ) -> None:
         result = _run(always(error))
 
-        assert isinstance(result.raised, type(error))
+        assert isinstance(result.raised, expected)
         assert error_message_matches(str(result.raised), SkioSource().get_retryable_errors())
 
 

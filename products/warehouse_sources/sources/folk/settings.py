@@ -18,6 +18,10 @@ class FolkEndpointConfig:
     # Set on endpoints scoped to one group: the sync walks every group from `/v1/groups` and lists
     # this child resource per group. "objects" and "custom_fields" also fan out per object type.
     group_fanout: Optional[Literal["members", "custom_fields", "objects"]] = None
+    # Set on endpoints listed per entity: the sync walks every person and company and lists this
+    # resource for each entity and each timeframe.
+    entity_fanout: bool = False
+    should_sync_default: bool = True
 
 
 # Every endpoint is full refresh: Folk exposes no updatedAt filter on any list endpoint, its
@@ -77,9 +81,21 @@ FOLK_ENDPOINTS: dict[str, FolkEndpointConfig] = {
         partition_key="createdAt",
         group_fanout="objects",
     ),
+    # Interactions (an open beta endpoint) can only be listed per person or company and per
+    # timeframe, so a sync makes at least two requests per contact. Off by default for that cost.
+    "interactions": FolkEndpointConfig(
+        name="interactions",
+        path="/v1/interactions",
+        primary_keys=["entityId", "timeframe", "id"],
+        entity_fanout=True,
+        should_sync_default=False,
+    ),
 }
 
 # Custom field entity types every group has; custom object type names are added per group.
 FOLK_BUILTIN_ENTITY_TYPES = ("person", "company")
+
+FOLK_INTERACTION_ENTITY_PATHS = ("/v1/people", "/v1/companies")
+FOLK_INTERACTION_TIMEFRAMES = ("past", "upcoming")
 
 ENDPOINTS = tuple(FOLK_ENDPOINTS.keys())
