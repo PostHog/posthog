@@ -1012,7 +1012,9 @@ def validated_report_template(compiled: CompiledTemplate, cleaned_prompt: str) -
         first -= 1
     while last < len(prompt_lines) - 1 and prompt_lines[last + 1]:
         last += 1
-    gap_names = set(slot_ids) | {slot_id.removesuffix("_value") for slot_id in slot_ids}
+    gap_names = set(slot_ids) | {
+        slot_id.removesuffix("_value") for slot_id in slot_ids if slot_id.removesuffix("_value") in _RESERVED_SLOT_IDS
+    }
     kept = set(matched)
     for index, prompt_line in enumerate(prompt_lines):
         if index in kept or not prompt_line:
@@ -1087,7 +1089,10 @@ def compile_report_template(
         except Exception:
             logger.warning("ai_subscription.template_compile_failed", team_id=team.id, exc_info=True)
             return TemplateCompilation(template=None, rejected=True)
-        if not isinstance(compiled, CompiledTemplate) or not compiled.is_template:
+        if not isinstance(compiled, CompiledTemplate):
+            logger.warning("ai_subscription.template_compile_malformed", team_id=team.id)
+            return TemplateCompilation(template=None, rejected=True)
+        if not compiled.is_template:
             return TemplateCompilation(template=None)
         template = validated_report_template(compiled, cleaned_prompt)
         logger.info("ai_subscription.template_compile", team_id=team.id, attempt=attempt, accepted=template is not None)

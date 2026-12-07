@@ -281,7 +281,7 @@ class StepOutcome:
     chart: Optional[ValidatedChart] = None
     source_urls: tuple[str, ...] = ()
     columns: tuple[str, ...] = ()
-    # Column values by alias, set only when the step returned exactly one row.
+    # Column values by alias when the step returned at most one row; no rows reads as NULLs.
     single_row: Optional[dict[str, Any]] = None
 
 
@@ -634,7 +634,12 @@ _DOTTED_WORD = re.compile(r"[^\W_]\.[^\W\d_]")
 
 
 def _slot_text(
-    value: Any, decimal_places: Optional[int] = None, *, in_code_span: bool = False, in_table: bool = False
+    value: Any,
+    decimal_places: Optional[int] = None,
+    *,
+    in_code_span: bool = False,
+    in_table: bool = False,
+    beside_dot: bool = False,
 ) -> str:
     """Return the text a slot shows, or an empty string when the value cannot be shown."""
     if value is None:
@@ -681,6 +686,8 @@ def _slot_text(
             _PLAIN_SLOT_TEXT.fullmatch(text)
             and not _LIST_MARKER.fullmatch(first_word)
             and not _DOTTED_WORD.search(text)
+            # The text beside a slot can complete a domain, such as `evil` + `.com/login`.
+            and not (beside_dot or text.startswith(".") or text.endswith("."))
         )
     ):
         return text
@@ -699,12 +706,23 @@ def _fill_report_template(template: ReportTemplate, step_single_rows: Sequence[O
             return SLOT_NOT_COMPUTED
         line_start = layout.rfind("\n", 0, match.start()) + 1
         line_end = layout.find("\n", match.end())
-        line = layout[line_start : None if line_end == -1 else line_end]
+        if line_end == -1:
+            line_end = len(layout)
+        line = layout[line_start:line_end]
         # A second pair of backticks inside the template's own code span would close it early.
-        in_code_span = layout.count("`", line_start, match.start()) % 2 == 1
+        in_code_span = (
+            layout.count("`", line_start, match.start()) % 2 == 1 and layout.count("`", match.end(), line_end) % 2 == 1
+        )
         in_table = "|" in TEMPLATE_SLOT_TOKEN.sub("", line)
+        beside_dot = layout[match.start() - 1 : match.start()] == "." or layout[match.end() : match.end() + 1] == "."
         return (
-            _slot_text(row[binding.column], decimal_places, in_code_span=in_code_span, in_table=in_table)
+            _slot_text(
+                row[binding.column],
+                decimal_places,
+                in_code_span=in_code_span,
+                in_table=in_table,
+                beside_dot=beside_dot,
+            )
             or SLOT_NO_DATA
         )
 
@@ -1011,7 +1029,13 @@ async def _run_steps(
                     chart=chart,
                     has_rows=has_rows,
                     columns=tuple(columns),
-                    single_row=dict(zip(columns, results[0])) if len(results) == 1 else None,
+                    single_row=(
+                        dict(zip(columns, results[0]))
+                        if len(results) == 1
+                        else dict.fromkeys(columns)
+                        if not results
+                        else None
+                    ),
                     source_urls=tuple(
                         dict.fromkeys(
                             value

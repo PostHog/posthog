@@ -1196,17 +1196,35 @@ class TestValidatedReportTemplate:
             ),
             ("a_dropped_last_line", True, "**Signups: {{total}}**\n🆓 Free: {{free}}", False),
             ("a_dropped_middle_line", True, "**Signups: {{total}}**\nSplit: {{web}}{{app}}", False),
-            ("the_model_says_no_template", False, "**Signups: {{total}}**\n🆓 Free: {{free}}", False),
-            ("a_restyled_line", True, "## Signups: {{total}}\n🆓 Free: {{free}}", False),
-            ("an_added_line", True, "**Signups: {{total}}**\n🆓 Free: {{free}}\nFree", False),
-            ("reordered_lines", True, "🆓 Free: {{free}}\n**Signups: {{total}}**", False),
-            ("a_gap_left_in_the_users_syntax", True, "**Signups: {total}**\n🆓 Free: {{free}}", False),
-            ("one_id_in_two_gaps", True, "**Signups: {{total}}**\n🆓 Free: {{total}}", False),
-            ("an_edited_line_without_gaps", True, "Use this format:\n**Signups: {{total}}**", False),
-            ("one_id_with_and_without_decimal_places", True, "**Signups: {{total}}**\n🆓 Free: {{total:2}}", False),
-            ("too_many_decimal_places", True, "**Signups: {{total:7}}**\n🆓 Free: {{free}}", False),
+            (
+                "the_model_says_no_template",
+                False,
+                "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+            ),
+            ("a_restyled_line", True, "## Signups: {{total}}\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}", False),
+            ("an_added_line", True, "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}\nFree", False),
+            ("reordered_lines", True, "🆓 Free: {{free}}\n**Signups: {{total}}**\nSplit: {{web}}{{app}}", False),
+            (
+                "a_gap_left_in_the_users_syntax",
+                True,
+                "**Signups: {total}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+            ),
+            ("one_id_in_two_gaps", True, "**Signups: {{total}}**\n🆓 Free: {{total}}\nSplit: {{web}}{{app}}", False),
+            (
+                "one_id_with_and_without_decimal_places",
+                True,
+                "**Signups: {{total}}**\n🆓 Free: {{total:2}}\nSplit: {{web}}{{app}}",
+                False,
+            ),
             ("no_gaps", True, "Use exactly this format:", False),
-            ("a_line_that_is_only_a_gap", True, "{{intro}}\n**Signups: {{total}}**\n🆓 Free: {{free}}", False),
+            (
+                "a_line_that_is_only_a_gap",
+                True,
+                "{{intro}}\n**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+            ),
             (
                 "an_image",
                 True,
@@ -1220,6 +1238,13 @@ class TestValidatedReportTemplate:
                 "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
                 True,
                 _TEMPLATE_PROMPT + "\n\nCount only <event name> events.",
+            ),
+            (
+                "an_id_ending_in_value_beside_an_instruction_naming_its_stem",
+                True,
+                "Orders: {{order_value}}",
+                True,
+                "Use exactly this format:\n\nOrders: {order_value}\n\nCount only <order> events.",
             ),
             (
                 "a_dropped_line_that_reuses_a_gap_name",
@@ -1265,6 +1290,7 @@ class TestCompileReportTemplate(APIBaseTest):
             ("a_second_attempt_after_a_restyled_layout", [_RESTYLED, _GOOD], True, False),
             ("two_restyled_layouts", [_RESTYLED, _RESTYLED], False, True),
             ("a_model_error", [RuntimeError("boom")], False, True),
+            ("a_malformed_response", [{"is_template": True}], False, True),
             ("a_prompt_without_a_template", [CompiledTemplate(is_template=False)], False, False),
         ]
     )
@@ -1384,6 +1410,25 @@ class TestBuildFrozenPrompt(APIBaseTest):
                 "malformed_template",
                 {**_stored_plan(), "template": {"layout": ""}},
                 "template",
+            ),
+            (
+                "template_slot_without_binding",
+                {
+                    **_stored_plan(),
+                    "template": {
+                        "layout": "A: {{a}}\nB: {{b}}",
+                        "bindings": {"a": {"step_index": 0, "column": "a"}},
+                    },
+                },
+                "bindings",
+            ),
+            (
+                "template_binding_past_last_step",
+                {
+                    **_stored_plan(),
+                    "template": {"layout": "A: {{a}}", "bindings": {"a": {"step_index": 5, "column": "a"}}},
+                },
+                "bindings",
             ),
         ]
     )

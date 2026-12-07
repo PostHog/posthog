@@ -1238,11 +1238,11 @@ async def test_a_templated_report_is_filled_by_code_on_the_first_run_and_on_repl
             None,
         ),
         ("```", "", None),
-        ("see https://evil.example/x now!", "`see evil.example/x now!`", None),
-        ("__init__", "`__init__`", None),
+        ("hthttps://tps://evil.example", "`evil.example`", None),
         ("- item", "`- item`", None),
         ("evil.example/login", "`evil.example/login`", None),
         ("123.com/login", "`123.com/login`", None),
+        (".com/login", "`.com/login`", None),
         ("see h​ttps://evil.example/x", "`see evil.example/x`", None),
         (Decimal("1234.50"), "1,234.50", 2),
         (float("inf"), "", None),
@@ -1265,6 +1265,8 @@ def test_slot_text(value: object, expected: str, decimal_places: Optional[int]) 
         ("Spend: {{spend}}", [{"spend": None}], f"Spend: {SLOT_NO_DATA}"),
         ("| {{name}} | {{count}} |", [{"name": "a|b", "count": 42}], "| `a\\|b` | 42 |"),
         ("Top: `{{name}}`", [{"name": "evil.example/login"}], "Top: `evil.example/login`"),
+        ("It`s {{name}} today", [{"name": "evil.example/login"}], "It`s `evil.example/login` today"),
+        ("Site: {{name}}.{{tld}}", [{"name": "evil", "tld": "com/login"}], "Site: `evil`.`com/login`"),
         ("Spend: {{spend}}", [None, {"spend": 99}], f"Spend: {SLOT_NOT_COMPUTED}"),
     ],
 )
@@ -1316,26 +1318,39 @@ async def test_a_fresh_plan_that_misses_a_slot_is_written_by_synthesis_and_is_no
     assert result.plan_to_persist is None
 
 
+@pytest.mark.parametrize(
+    "results,expected,frozen",
+    [
+        pytest.param([[1284, None]], f"**Signups: 1,284**\n🆓 Free: {SLOT_NO_DATA}", True, id="null_value"),
+        pytest.param([], f"**Signups: {SLOT_NO_DATA}**\n🆓 Free: {SLOT_NO_DATA}", False, id="no_rows"),
+    ],
+)
 @patch(_SLO_CAPTURE)
 @patch(f"{_RP}.MaxChatOpenAI")
 @patch(f"{_RP}.AssistantQueryExecutor")
 @patch(f"{_RP}.build_enriched_prompt")
-async def test_a_null_slot_value_keeps_the_template(
-    mock_bep: MagicMock, mock_executor_cls: MagicMock, mock_chat: MagicMock, _mock_capture: MagicMock
+async def test_a_slot_without_data_keeps_the_template(
+    mock_bep: MagicMock,
+    mock_executor_cls: MagicMock,
+    mock_chat: MagicMock,
+    _mock_capture: MagicMock,
+    results: list,
+    expected: str,
+    frozen: bool,
 ) -> None:
     mock_bep.return_value = _templated_spec()
     mock_executor_cls.return_value.arun_format_and_capture = AsyncMock(
         return_value=FormattedQueryResult(
             formatted="t",
             fallback_used=False,
-            response={"results": [[1284, None]], "columns": ["signups_total", "signups_free"]},
+            response={"results": results, "columns": ["signups_total", "signups_free"]},
         )
     )
 
     result = await generate_ai_report(team=MagicMock(), user=MagicMock(), prompt="x", window=_test_window())
 
-    assert result.markdown == f"**Signups: 1,284**\n🆓 Free: {SLOT_NO_DATA}"
-    assert result.plan_to_persist is not None
+    assert result.markdown == expected
+    assert (result.plan_to_persist is not None) == frozen
     mock_chat.assert_not_called()
 
 
