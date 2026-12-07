@@ -14,7 +14,7 @@ export interface FormattingTemplate {
     id: string
     label: string
     hog: string
-    /** `hog` compiled. A rule on this template runs this, not the bytecode stored on the rule. */
+    /** `hog` compiled. A rule on this template runs this when it has no stored bytecode. */
     bytecode: unknown[]
     availableColumnTypes: ColumnScalar[]
     hideInput?: boolean
