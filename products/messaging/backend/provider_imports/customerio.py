@@ -201,7 +201,11 @@ class CustomerIOImportProvider(ImportProvider):
                         context,
                         checkpoint,
                         provider_label=self.label,
-                        read_devices=partial(read_customerio_devices, client),
+                        read_devices=partial(
+                            read_customerio_devices,
+                            client,
+                            topic_categories=_topic_categories(client, context.team_id),
+                        ),
                     )
                 case "transactional":
                     service = self._connect(context)
