@@ -80,8 +80,8 @@ from products.knowledge_writer.facts_cli.schema import (
 )
 from products.knowledge_writer.facts_cli.tests.conftest import make_fact_row, make_piece
 from products.knowledge_writer.merge_check.sources import LandedChange, read_diff_by_path
+from products.tasks.backend.facade.sandbox import ExecutionResult, SandboxBase
 from products.tasks.backend.logic.services.docker_sandbox import DockerSandbox
-from products.tasks.backend.logic.services.sandbox import ExecutionResult, SandboxBase
 
 BASE_REPOS_YAML = yaml.safe_dump(
     {"app": {"repo": "acme/app", "commit": "b" * 40}, "docs": {"repo": "acme/docs", "commit": "d" * 40}},
