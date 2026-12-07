@@ -4,12 +4,7 @@ from parameterized import parameterized
 
 from products.review_hog.backend.reviewer.models.github_meta import PRFile, PRFileUpdate
 from products.review_hog.backend.reviewer.models.issues_review import Issue, IssuePriority, LineRange
-from products.review_hog.backend.reviewer.tools.issue_cleaner import (
-    _build_modified_files_map,
-    _is_issue_in_scope,
-    _parse_issue_lines,
-    clean_issues,
-)
+from products.review_hog.backend.reviewer.tools.issue_cleaner import _changed_ranges, _parse_issue_lines, clean_issues
 
 
 def _issue(file: str, lines: list[LineRange], issue_id: str = "1-1-1") -> Issue:
@@ -34,6 +29,26 @@ def _pr_file(
         deletions=2,
         changes=[
             PRFileUpdate(type=change_type, new_start_line=start, new_end_line=end, code="x") for start, end in ranges
+        ],
+    )
+
+
+def _removal_only_pr_file(filename: str, base_start: int, base_end: int, head_line: int) -> PRFile:
+    return PRFile(
+        filename=filename,
+        status="modified",
+        additions=0,
+        deletions=base_end - base_start + 1,
+        changes=[
+            PRFileUpdate(
+                type="context",
+                old_start_line=1,
+                old_end_line=base_start - 1,
+                new_start_line=1,
+                new_end_line=head_line - 1,
+                code="x",
+            ),
+            PRFileUpdate(type="deletion", old_start_line=base_start, old_end_line=base_end, code="x"),
         ],
     )
 
@@ -91,8 +106,31 @@ class TestCleanIssuesScope:
         result = clean_issues(issues, pr_files)
         assert {i.id for i in result} == {"spans-split", "envelops-block", "spans-single"}
 
+    @parameterized.expand(
+        [
+            # (name, lines, expected_side); the PR adds head lines 10-20 and removes base lines 40-45.
+            ("added_lines_stay_on_head", [LineRange(start=15, end=18)], "RIGHT"),
+            ("removed_lines_anchor_on_base", [LineRange(start=41, end=43)], "LEFT"),
+            ("added_overlap_wins", [LineRange(start=15, end=18), LineRange(start=41, end=41)], "RIGHT"),
+            ("neither", [LineRange(start=100, end=110)], None),
+            ("model_supplied_side_is_reset", [LineRange(start=15, end=15, side="LEFT")], "RIGHT"),
+        ]
+    )
+    def test_clean_issues_side(self, _name: str, lines: list[LineRange], expected_side: str | None) -> None:
+        pr_file = _pr_file("app/main.py", [(10, 20)])
+        pr_file.changes.append(PRFileUpdate(type="deletion", old_start_line=40, old_end_line=45, code="x"))
+        result = clean_issues([_issue("app/main.py", lines)], [pr_file])
+        assert [{lr.side for lr in i.lines} for i in result] == ([] if expected_side is None else [{expected_side}])
 
-class TestBuildModifiedFilesMap:
+    def test_clean_issues_keeps_finding_in_removal_only_file(self) -> None:
+        result = clean_issues(
+            [_issue("app/main.py", [LineRange(start=31, end=33)])],
+            [_removal_only_pr_file("app/main.py", base_start=30, base_end=35, head_line=30)],
+        )
+        assert [lr.side for i in result for lr in i.lines] == ["LEFT"]
+
+
+class TestChangedRanges:
     @parameterized.expand(
         [
             # Status never excludes a file — renamed/copied files carry real diffs too; files
@@ -104,7 +142,7 @@ class TestBuildModifiedFilesMap:
         ]
     )
     def test_includes_any_status_with_addition_changes(self, _name: str, status: str) -> None:
-        assert _build_modified_files_map([_pr_file("f.py", [(1, 5)], status=status)]) == {"f.py": [(1, 5)]}
+        assert _changed_ranges([_pr_file("f.py", [(1, 5)], status=status)], "addition") == {"f.py": [(1, 5)]}
 
     @parameterized.expand(
         [
@@ -115,7 +153,7 @@ class TestBuildModifiedFilesMap:
         ]
     )
     def test_change_type_filtering(self, _name: str, change_type: str, included: bool) -> None:
-        result = _build_modified_files_map([_pr_file("f.py", [(1, 5)], change_type=change_type)])
+        result = _changed_ranges([_pr_file("f.py", [(1, 5)], change_type=change_type)], "addition")
         assert result == ({"f.py": [(1, 5)]} if included else {})
 
     def test_skips_changes_missing_new_line_numbers(self) -> None:
@@ -127,7 +165,7 @@ class TestBuildModifiedFilesMap:
             deletions=0,
             changes=[PRFileUpdate(type="addition", code="x")],
         )
-        assert _build_modified_files_map([pr_file]) == {}
+        assert _changed_ranges([pr_file], "addition") == {}
 
 
 class TestParseIssueLines:
@@ -145,11 +183,3 @@ class TestParseIssueLines:
     )
     def test_parse_issue_lines(self, _name: str, lines: list[LineRange], expected: list[tuple[int, int]]) -> None:
         assert _parse_issue_lines(_issue("f.py", lines)) == expected
-
-
-class TestIsIssueInScope:
-    def test_file_not_in_map_is_out_of_scope(self) -> None:
-        assert _is_issue_in_scope(_issue("missing.py", [LineRange(start=1, end=2)]), {"f.py": [(1, 5)]}) is False
-
-    def test_file_match_with_no_lines_is_in_scope(self) -> None:
-        assert _is_issue_in_scope(_issue("f.py", []), {"f.py": [(1, 5)]}) is True

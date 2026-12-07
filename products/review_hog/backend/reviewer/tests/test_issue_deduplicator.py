@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from unittest.mock import AsyncMock, patch
@@ -104,7 +104,7 @@ def test_select_dedup_candidates_collision_with_prior_comment() -> None:
 
 
 def test_select_dedup_candidates_prior_comment_in_other_file_does_not_collide() -> None:
-    # A prior comment on a different file (or outside the range) must not pull the issue in.
+    # A prior comment on a different file, outside the range, or on the other diff side must not pull the issue in.
     issues = [_issue("1-1", "src/auth.py", 45, 50)]
 
     candidates, unique = _select_dedup_candidates(
@@ -112,6 +112,7 @@ def test_select_dedup_candidates_prior_comment_in_other_file_does_not_collide() 
         prior_ranges=[
             ("src/other.py", LineRange(start=47, end=47)),
             ("src/auth.py", LineRange(start=99, end=99)),
+            ("src/auth.py", LineRange(start=47, end=47, side="LEFT")),
         ],
     )
 
@@ -119,11 +120,12 @@ def test_select_dedup_candidates_prior_comment_in_other_file_does_not_collide() 
     assert {u.id for u in unique} == {"1-1"}
 
 
-def _ranged_comment(line: int | None, start_line: int | None) -> PRComment:
+def _ranged_comment(line: int | None, start_line: int | None, side: Literal["LEFT", "RIGHT"] = "RIGHT") -> PRComment:
     return PRComment(
         path="src/auth.py",
         line=line,
         start_line=start_line,
+        side=side,
         body="x",
         diff_hunk="",
         user="greptile-apps[bot]",
@@ -138,6 +140,10 @@ def test_comment_range_resolves_span_or_none() -> None:
     # Falls back to start_line when line is absent.
     assert _comment_range(_ranged_comment(line=None, start_line=42)) == ("src/auth.py", LineRange(start=42, end=42))
     assert _comment_range(_ranged_comment(line=None, start_line=None)) is None
+    assert _comment_range(_ranged_comment(line=47, start_line=None, side="LEFT")) == (
+        "src/auth.py",
+        LineRange(start=47, end=47, side="LEFT"),
+    )
 
 
 @pytest.mark.parametrize("commented_file,is_candidate", [("src/auth.py", True), ("src/other.py", False)])

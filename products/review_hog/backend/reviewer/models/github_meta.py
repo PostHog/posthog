@@ -1,4 +1,5 @@
 import logging
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -41,6 +42,8 @@ class PRComment(BaseModel):
     path: str
     line: int | None = None
     start_line: int | None = None
+    # Left out of dumps when RIGHT, so the comments JSON in the review prompts stays the same.
+    side: Literal["LEFT", "RIGHT"] = Field(default="RIGHT", exclude_if=lambda value: value == "RIGHT")
     body: str
     diff_hunk: str
     user: str

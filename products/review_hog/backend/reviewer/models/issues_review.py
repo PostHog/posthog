@@ -25,6 +25,12 @@ class LineRange(BaseModel):
         description="Issue's-related code end line. None if a single line issue",
         default=None,
     )
+    # "LEFT" means base-file line numbers, for a finding on removed lines. The issue cleaner overwrites
+    # any value a model sends, and RIGHT is left out of dumps so the JSON every LLM stage reads stays the same.
+    side: SkipJsonSchema[Literal["LEFT", "RIGHT"]] = Field(
+        default="RIGHT",
+        exclude_if=lambda value: value == "RIGHT",
+    )
 
 
 # Chunk review models

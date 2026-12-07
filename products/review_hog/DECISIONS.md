@@ -198,6 +198,13 @@ read `FINAL_REPORT.md` there first (config glossary + coverage matrix + ranking)
    rate drops materially (toward ≤50%) on frozen-PR evals with the valid-finding set intact (item 5's
    coverage matrix as the guard); kill if valid findings drop with the noise.
 
+### ✅ BUILT 2026-12-07: findings on removed lines post on the base side
+
+- **What.** Scope cleaning keeps a pipeline finding whose lines overlap only lines the PR removed, and marks its ranges `side="LEFT"`: the numbers are base-file lines, as the deletion changes in the review prompt give them. Publish posts it as an inline comment with `side: "LEFT"` on those base lines. A finding that overlaps an added line stays on the head side, as before.
+- **Why.** Scope cleaning dropped every finding that overlapped no added line, so a problem in removed code was never posted, while the turn still counted as a full review.
+- **Rejected.** Marking every file with a removal-only hunk as not read. Any PR that deletes a block anywhere would lose its full-coverage status.
+- **Sides never mix.** Positional dedup, prior-comment ranges (GitHub's `side` on a review comment) and the outcome line-proximity gate only compare ranges of the same side. A model cannot set the side: the cleaner overwrites it on every kept finding. The single-agent design shows removed lines without numbers, so its findings stay head-side.
+
 ### ✅ BUILT 2026-11-30: reviews post no adverts
 
 - **What.** The first review with findings on a pull request no longer ends with the `first_review_note`: a link to the report in the PostHog Review UI and, on a Standard review, an offer of `@posthog review --deep` (#118836, 2026-10-22).

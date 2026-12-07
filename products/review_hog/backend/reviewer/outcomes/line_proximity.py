@@ -227,6 +227,8 @@ def touched_near(*, file: str, lines: list[LineRange], compared: list[ComparedFi
     renamed file still resolves). A finding with no line ranges can't be "near" anything, so it never
     hits this gate — it falls through to the comment-thread signal or `ignored`.
     """
+    # A base-side range names lines the PR removed, which the published head no longer has.
+    lines = [lr for lr in lines if lr.side == "RIGHT"]
     if not lines:
         return False
     changed: set[int] = set()

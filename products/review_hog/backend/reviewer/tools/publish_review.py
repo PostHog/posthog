@@ -24,7 +24,7 @@ from products.review_hog.backend.reviewer.constants import (
     finding_text,
     published_priorities_for,
 )
-from products.review_hog.backend.reviewer.diff_position import build_diff_line_map, find_diff_position
+from products.review_hog.backend.reviewer.diff_position import DiffLineMap, build_diff_line_map, find_diff_position
 from products.review_hog.backend.reviewer.finding_budget import ReviewRound, budget_note, round_note
 from products.review_hog.backend.reviewer.models.github_meta import PRFile
 from products.review_hog.backend.reviewer.models.issues_review import IssuePriority
@@ -408,7 +408,7 @@ def _format_issue_comment(finding: ReviewIssueFinding, verdict: ValidationVerdic
 
 def _build_inline_comments(
     valid_findings: list[tuple[ReviewIssueFinding, ValidationVerdict]],
-    diff_lines: dict[str, set[int]],
+    diff_lines: DiffLineMap,
     published_priorities: set[IssuePriority],
 ) -> list[ReviewComment]:
     """Build inline comment dicts for the GitHub PR review API from valid finding/verdict rows."""
@@ -424,19 +424,18 @@ def _build_inline_comments(
             logger.info(f"Off-diff finding in {finding.file}; surfacing it in the review body, not inline")
             continue
 
-        start_line, end_line = position
         comment = ReviewComment(
             path=finding.file,
             body=_format_issue_comment(finding, verdict),
-            side="RIGHT",
+            side=position.side,
         )
 
-        if end_line is not None and end_line != start_line:
-            comment["start_line"] = start_line
-            comment["start_side"] = "RIGHT"
-            comment["line"] = end_line
+        if position.end_line is not None and position.end_line != position.start_line:
+            comment["start_line"] = position.start_line
+            comment["start_side"] = position.side
+            comment["line"] = position.end_line
         else:
-            comment["line"] = start_line
+            comment["line"] = position.start_line
 
         comments.append(comment)
 

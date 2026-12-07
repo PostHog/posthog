@@ -10,6 +10,7 @@ from posthog.egress.github.transport import GitHubRateLimitError
 
 from products.review_hog.backend.reviewer.artefact_content import ReviewIssueFinding, ValidationVerdict
 from products.review_hog.backend.reviewer.constants import published_priorities_for
+from products.review_hog.backend.reviewer.diff_position import DiffLineMap, build_diff_line_map
 from products.review_hog.backend.reviewer.models.github_meta import PRFile, PRFileUpdate
 from products.review_hog.backend.reviewer.models.issues_review import IssuePriority, LineRange, ReportedPriority
 from products.review_hog.backend.reviewer.tools.github_client import GitHubAPIError
@@ -662,7 +663,7 @@ class TestPublishReviewGate:
     def test_build_inline_comments_honors_effective_priority(
         self, _name: str, base: IssuePriority, adjusted: IssuePriority, expected_count: int
     ) -> None:
-        diff_lines = {"src/auth.py": {240}}
+        diff_lines = DiffLineMap(head={"src/auth.py": {240}}, removed={})
         comments = _build_inline_comments(
             [(_finding(priority=base), _verdict(adjusted_priority=adjusted))], diff_lines, _SHOULD_FIX_PUBLISHED
         )
@@ -676,11 +677,53 @@ class TestPublishReviewGate:
             update={"lines": [LineRange(start=240, end=242)], "suggestion": "", "suggestion_code": "a = 1\nb = 2"}
         )
         comments = _build_inline_comments(
-            [(finding, _verdict())], {"src/auth.py": {240, 241, 242}}, _SHOULD_FIX_PUBLISHED
+            [(finding, _verdict())],
+            DiffLineMap(head={"src/auth.py": {240, 241, 242}}, removed={}),
+            _SHOULD_FIX_PUBLISHED,
         )
 
         assert len(comments) == 1
         assert "```" not in comments[0]["body"] and "a = 1" not in comments[0]["body"]
+
+    @parameterized.expand(
+        [
+            # The diff adds head lines 240-242 and removes base lines 250-253 of src/auth.py.
+            (
+                "head_side",
+                LineRange(start=240, end=242),
+                {"side": "RIGHT", "start_line": 240, "start_side": "RIGHT", "line": 242},
+            ),
+            (
+                "removed_lines_post_on_the_base_side",
+                LineRange(start=250, end=253, side="LEFT"),
+                {"side": "LEFT", "start_line": 250, "start_side": "LEFT", "line": 253},
+            ),
+            # Base line 241 was not removed, so a base-side range there must not match head line 241.
+            ("sides_never_mix", LineRange(start=241, end=None, side="LEFT"), None),
+        ]
+    )
+    def test_build_inline_comments_anchors_on_the_finding_side(
+        self, _name: str, line_range: LineRange, expected: dict | None
+    ) -> None:
+        pr_file = PRFile(
+            filename="src/auth.py",
+            status="modified",
+            additions=3,
+            deletions=4,
+            changes=[
+                PRFileUpdate(type="addition", new_start_line=240, new_end_line=242, code="a\nb\nc"),
+                PRFileUpdate(type="deletion", old_start_line=250, old_end_line=253, code="d\ne\nf\ng"),
+            ],
+        )
+        finding = _finding().model_copy(update={"lines": [line_range]})
+        comments = _build_inline_comments(
+            [(finding, _verdict())], build_diff_line_map([pr_file]), _SHOULD_FIX_PUBLISHED
+        )
+
+        positions = [
+            {key: c[key] for key in ("side", "start_line", "start_side", "line") if key in c} for c in comments
+        ]
+        assert positions == ([] if expected is None else [expected])
 
 
 class TestFormatIssueComment:

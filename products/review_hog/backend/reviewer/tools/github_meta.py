@@ -488,6 +488,7 @@ class PRFetcher:
                         path=comment["path"],
                         line=comment.get("line"),
                         start_line=comment.get("start_line"),
+                        side="LEFT" if comment.get("side") == "LEFT" else "RIGHT",
                         body=comment["body"],
                         diff_hunk=comment["diff_hunk"],
                         user=comment["user"]["login"],

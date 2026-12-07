@@ -95,12 +95,12 @@ class DedupOutcome:
 
 
 def _ranges_overlap(a: list[LineRange], b: list[LineRange]) -> bool:
-    """True if any line range in a overlaps any line range in b."""
+    """True if any line range in a overlaps any line range of the same diff side in b."""
     for ra in a:
         a_end = ra.end or ra.start
         for rb in b:
             b_end = rb.end or rb.start
-            if ra.start <= b_end and rb.start <= a_end:
+            if ra.side == rb.side and ra.start <= b_end and rb.start <= a_end:
                 return True
     return False
 
@@ -117,7 +117,7 @@ def _comment_range(comment: PRComment) -> tuple[str, LineRange] | None:
         return None
     end = comment.line if comment.line is not None else comment.start_line
     start = comment.start_line if comment.start_line is not None else end
-    return (comment.path, LineRange(start=start, end=end))
+    return (comment.path, LineRange(start=start, end=end, side=comment.side))
 
 
 def _select_dedup_candidates(
