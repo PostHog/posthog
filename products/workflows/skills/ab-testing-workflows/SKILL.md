@@ -40,7 +40,7 @@ A holdout answers a different question from a two-email test. When the user asks
    - Edge `index` 0 goes to control's first step and `index` 1 to the challenger's. Each branch needs its own edge to a step, even an exit.
    - Only the challenger can be a holdout, and a holdout branch sends nothing: no email, SMS, push or webhook. It can wait or exit.
 3. **Check the trigger.** Every run must have a person to keep them on one branch: an event trigger, a cohort, or a batch of persons. Any other trigger, such as a webhook or a batch of groups, can't carry a test.
-4. **Test-run both branches.** `workflows-test-run` always sends a test run down control, so walk the challenger by starting at its first step with `current_action_id`.
+4. **Test-run both branches with made-up data.** Give `workflows-test-run` sample `globals` that match the trigger and keep `mock_async_functions` on. Don't copy a past run for this check. A test run always takes control, so walk the challenger by starting at its first step with `current_action_id`.
 5. **Publish.** For a draft workflow, enable it with `workflows-enable`. For a live workflow, `workflows-patch-graph` stages a draft, and `workflows-publish` previews and then confirms it. Both need the user's go-ahead: publishing starts the test for real people. A live workflow's draft can hold other staged changes, and publishing puts all of them live, so show the user every change in the draft first. Before you confirm, check that the preview's `draft_updated_at` matches the draft you showed: if a teammate changed it since, show it again.
 6. **Confirm it started.** Read the workflow again with `workflows-get`. A started step's `config` holds an `experiment_id` in place of its arms and metric.
 
