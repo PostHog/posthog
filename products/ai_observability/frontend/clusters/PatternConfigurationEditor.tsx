@@ -157,19 +157,19 @@ export function PatternConfigurationEditor({
             </div>
             <div>
                 <label htmlFor="pattern-configuration-focus" className="font-semibold text-sm mb-1 block">
-                    What should {items} in the same pattern have in common?
+                    What should each {analysisLevel} summary focus on?
                 </label>
                 <LemonTextArea
                     id="pattern-configuration-focus"
                     aria-describedby="pattern-configuration-focus-hint"
-                    placeholder="For example, group requests by the task the user wanted to complete."
+                    placeholder="For example, describe the task the user wanted to complete."
                     value={focus}
                     onChange={setFocus}
                     maxLength={2000}
                     rows={4}
                 />
                 <p id="pattern-configuration-focus-hint" className="text-xs text-muted mt-1">
-                    Leave blank to group {items} by overall similarity.
+                    We group {items} with similar summaries into patterns. Leave blank to use the default summary.
                 </p>
                 {job.id && focus.trim() !== (job.focus ?? '') && (
                     <p className="text-xs text-muted mt-1">
