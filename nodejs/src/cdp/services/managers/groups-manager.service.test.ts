@@ -303,6 +303,24 @@ describe('Groups Manager', () => {
         expect(mockFetchGroupsByKeys).toHaveBeenCalledTimes(0)
     })
 
+    it.each([
+        ['group types', mockFetchGroupTypesByTeamIds],
+        ['group properties', mockFetchGroupsByKeys],
+    ])('enriches groups when the %s read fails with a transient error and then recovers', async (_name, read) => {
+        jest.useFakeTimers()
+        try {
+            mockGroups = [{ team_id: 1, group_type_index: 0, group_key: 'id-1', group_properties: { prop: 'value-1' } }]
+            read.mockRejectedValueOnce(Object.assign(new Error('Server at capacity'), { isRetriable: true }))
+
+            const enriched = groupsManager.getGroupsForEvent(1, { $groups: { GroupA: 'id-1' } }, 'http://localhost')
+            await jest.advanceTimersByTimeAsync(10_000)
+
+            await expect(enriched).resolves.toMatchObject({ GroupA: { id: 'id-1', properties: { prop: 'value-1' } } })
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
     it('handles absent team key in group type response gracefully', async () => {
         // When personhog returns no mapping for a team, the key is absent from
         // the response (not present as an empty array). Verify the code handles

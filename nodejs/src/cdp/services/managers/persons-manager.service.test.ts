@@ -49,10 +49,21 @@ function makeProtoPerson(p: TestPerson) {
     })
 }
 
-function createTestPersonHogPersonReadRepository(persons: TestPerson[]): PersonHogPersonReadRepository {
+function createTestPersonHogPersonReadRepository(
+    persons: TestPerson[],
+    { shedCalls = 0 }: { shedCalls?: number } = {}
+): PersonHogPersonReadRepository {
+    let shed = 0
+    const shedIfAtCapacity = (): void => {
+        if (shed < shedCalls) {
+            shed++
+            throw new ConnectError('Server at capacity', Code.Unavailable)
+        }
+    }
     const transport = createRouterTransport(({ service }) => {
         service(PersonHogService, {
             getPersonsByDistinctIds: (req) => {
+                shedIfAtCapacity()
                 const results = []
                 for (const td of req.teamDistinctIds) {
                     const teamId = Number(td.teamId)
@@ -72,6 +83,7 @@ function createTestPersonHogPersonReadRepository(persons: TestPerson[]): PersonH
                 return create(PersonsByDistinctIdsResponseSchema, { results })
             },
             getPersonsByUuids: (req) => {
+                shedIfAtCapacity()
                 const teamId = Number(req.teamId)
                 const matched = persons.filter((p) => p.teamId === teamId && req.uuids.includes(p.uuid))
                 return create(PersonsResponseSchema, {
@@ -533,19 +545,40 @@ describe('PersonsManagerService', () => {
     )
 
     describe('error handling', () => {
-        it('propagates errors when personhog is unavailable', async () => {
-            const failingTransport = createRouterTransport(({ service }) => {
-                service(PersonHogService, {
-                    getPersonsByDistinctIds: () => {
-                        throw new ConnectError('unavailable', Code.Unavailable)
-                    },
-                })
-            })
-            const failingClient = PersonHogClient.fromTransport(failingTransport)
-            const failingRepo = new PersonHogPersonReadRepository(failingClient, 'test')
+        beforeEach(() => {
+            jest.useFakeTimers()
+        })
+
+        afterEach(() => {
+            jest.useRealTimers()
+        })
+
+        it.each([
+            ['distinct_id', 'distinct_id_A_1'],
+            ['person_id', 'aaaaaaaa-0000-0000-0000-000000000001'],
+        ] as const)(
+            'returns the person by %s when personhog recovers after the transport retries run out',
+            async (kind, id) => {
+                // Three refusals use up the first attempt and both transport retries.
+                const flakyRepo = createTestPersonHogPersonReadRepository(TEST_PERSONS, { shedCalls: 3 })
+                const flakyManager = new PersonsManagerService(mockTeamManager, flakyRepo, 'http://localhost:8000')
+
+                const lookup = flakyManager.getCyclotronPerson(TEAM_1, id, kind)
+                await jest.advanceTimersByTimeAsync(10_000)
+
+                await expect(lookup).resolves.toMatchObject({ id: 'aaaaaaaa-0000-0000-0000-000000000001' })
+            }
+        )
+
+        it('propagates errors when personhog stays unavailable', async () => {
+            const failingRepo = createTestPersonHogPersonReadRepository(TEST_PERSONS, { shedCalls: Infinity })
             const failingManager = new PersonsManagerService(mockTeamManager, failingRepo, 'http://localhost:8000')
 
-            await expect(failingManager.getCyclotronPerson(TEAM_1, 'distinct_id_A_1', 'distinct_id')).rejects.toThrow()
+            const lookup = failingManager.getCyclotronPerson(TEAM_1, 'distinct_id_A_1', 'distinct_id')
+            const rejected = expect(lookup).rejects.toMatchObject({ code: Code.Unavailable })
+            await jest.advanceTimersByTimeAsync(10_000)
+
+            await rejected
         })
     })
 })

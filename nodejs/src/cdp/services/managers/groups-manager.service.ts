@@ -1,6 +1,6 @@
 import { GroupReadRepository } from '~/common/groups/repositories/group-repository.interface'
 import { sanitizeString } from '~/common/utils/db/utils'
-import { LazyLoader } from '~/common/utils/lazy-loader'
+import { DEFAULT_LOADER_RETRY, LazyLoader } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
 import { TeamManager } from '~/common/utils/team-manager'
 
@@ -37,12 +37,14 @@ export class GroupsManagerService {
             name: 'groups_manager_types',
             refreshAgeMs: 10 * 60 * 1000, // 10 minutes - group types rarely change
             loader: async (teamIds) => this.fetchGroupTypes(teamIds),
+            loaderRetry: DEFAULT_LOADER_RETRY,
         })
 
         this.groupPropertiesLoader = new LazyLoader({
             name: 'groups_manager_properties',
             refreshAgeMs: 60 * 1000, // 1 minute
             loader: async (keys) => this.fetchGroupPropertiesBatch(keys),
+            loaderRetry: DEFAULT_LOADER_RETRY,
         })
     }
 

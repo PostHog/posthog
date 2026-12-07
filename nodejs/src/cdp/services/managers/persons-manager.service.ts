@@ -1,7 +1,7 @@
 import { Counter } from 'prom-client'
 
 import { ConsistentPersonReader, PersonReadRepository } from '~/common/persons/repositories/person-repository'
-import { LazyLoader } from '~/common/utils/lazy-loader'
+import { DEFAULT_LOADER_RETRY, LazyLoader } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
 import { TeamManager, isValidTeamId } from '~/common/utils/team-manager'
 import { InternalPerson } from '~/types'
@@ -87,11 +87,13 @@ export class PersonsManagerService {
         this.lazyLoaderByPersonId = new LazyLoader({
             name: 'person_manager_lookup_by_person_id',
             loader: async (ids) => await this.fetchPersonsByPersonIds(ids),
+            loaderRetry: DEFAULT_LOADER_RETRY,
             refreshAgeMs: 1000 * 60, // 1 minute, so that we don't hold stale person data for too long
         })
         this.lazyLoaderByDistinctId = new LazyLoader({
             name: 'person_manager_lookup_by_distinct_id',
             loader: async (ids) => await this.fetchPersonsByDistinctIds(ids),
+            loaderRetry: DEFAULT_LOADER_RETRY,
             refreshAgeMs: 1000 * 60, // 1 minute, so that we don't hold stale person data for too long
         })
     }
