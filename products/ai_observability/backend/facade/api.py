@@ -1,6 +1,6 @@
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from itertools import batched
 from typing import IO, Any, Final
@@ -47,7 +47,15 @@ from ..logic.evaluations.judge_preview import (
     MAX_JUDGE_TEST_UNITS as MAX_JUDGE_TEST_UNITS,
     run_judge_test,
 )
-from ..logic.evaluations.overview import evaluation_result, group_by_evaluation, overview_totals, pass_rate_overview
+from ..logic.evaluations.overview import (
+    attention_counts,
+    evaluation_result,
+    group_by_evaluation,
+    matches_attention,
+    overview_totals,
+    pass_rate_overview,
+    rank_by_urgency,
+)
 from ..logic.evaluations.overview_queries import load_bucket_counts, load_category_counts
 from ..logic.evaluations.pass_filters import build_evaluation_pass_filters, build_pass_rules
 from ..logic.evaluations.period import (
@@ -88,6 +96,7 @@ from ..logic.traces.previews import page_turn_messages, page_turns
 from ..logic.traces.review import HumanReview, QueueAssignment, TraceReviewState
 from ..logic.traces.review_queries import (
     load_project_trace_review_state,
+    load_reviewed_trace_ids,
     load_trace_review_state,
     load_trace_review_states,
 )
@@ -149,6 +158,7 @@ from ..logic.traces.trace_metrics import (
     bucket_starts,
     has_no_previous_window,
     has_too_many_buckets,
+    last_bucket_partial,
     previous_window,
     tiles_of,
     zoned_selection,
@@ -290,14 +300,21 @@ def load_trace_list(
     team: Team, user: User, selection: TraceSelection, *, cursor: str | None, limit: int
 ) -> Callable[[], contracts.TraceList]:
     """Loads a page of the selected traces, in the selection's order, and returns the step that builds it into the
-    list, each trace read the way `get_trace` reads it. Counts come with the first page only. Raises
-    `InvalidTraceCursorError` for a cursor this read did not hand out, before any read.
+    list, each trace read the way `get_trace` reads it. Counts come with the first page only. Needs review leaves out
+    the traces with a saved human review the user may see. Raises `InvalidTraceCursorError` for a cursor this read did
+    not hand out, before any read.
 
     The step reads the traces' review states from Postgres and builds each trace, but runs no ClickHouse query. So a
     caller that holds a query concurrency slot for the load can release the slot before it runs the step.
     """
     after = decode_cursor(cursor) if cursor is not None else None
-    read = load_rows_after(team, user, selection, after=after, take=rows_to_read(limit))
+    reviewed: frozenset[str] = frozenset()
+    # Only Needs review reads the reviews: as the view on any page, and as a count, which comes with the first page only.
+    if cursor is None or selection.quick_filter == "needs_review":
+        # A review comes after its trace starts, so this misses only a trace that started and was reviewed before the
+        # window.
+        reviewed = load_reviewed_trace_ids(team, user, since=selection.window.read_bounds().start)
+    read = load_rows_after(team, user, selection, after=after, take=rows_to_read(limit), reviewed_trace_ids=reviewed)
     page = page_after(read.rows, limit)
     loaded = _load_page_rows(team, user, page.positions)
     return lambda: contracts.TraceList(
@@ -579,11 +596,16 @@ def load_trace_metrics(team: Team, user: User, selection: TraceSelection) -> Cal
     if has_too_many_buckets(zoned.window, size) or has_no_previous_window(zoned.window):
         raise TraceMetricsTooHeavyError()
     rows = cached_trace_metrics(team, user, zoned, size)
-    return lambda: _to_trace_metrics(zoned.window, size, rows, metrics_insight_queries(team, zoned, size))
+    read_at = now()
+    return lambda: _to_trace_metrics(zoned.window, size, rows, metrics_insight_queries(team, zoned, size), read_at)
 
 
 def _to_trace_metrics(
-    window: TraceWindow, size: BucketSize, rows: TraceMetricsRows, insight_queries: Mapping[MetricKey, str]
+    window: TraceWindow,
+    size: BucketSize,
+    rows: TraceMetricsRows,
+    insight_queries: Mapping[MetricKey, str],
+    read_at: datetime,
 ) -> contracts.TraceMetrics:
     previous = previous_window(window)
     starts = bucket_starts(window, size)
@@ -594,6 +616,7 @@ def _to_trace_metrics(
         previous_date_to=previous.end,
         bucket_size=contracts.TraceMetricBucketSize(size.value),
         bucket_starts=starts,
+        last_bucket_partial=last_bucket_partial(window, size, starts, read_at),
         tiles=[
             contracts.TraceMetricTile(
                 key=contracts.TraceMetricKey(tile.key.value),
@@ -621,7 +644,12 @@ def _to_trace_metrics(
 
 
 def _to_list_counts(counts: SelectionCounts) -> contracts.TraceListCounts:
-    return contracts.TraceListCounts(total=counts.total, errors=counts.errors, feedback=counts.feedback)
+    return contracts.TraceListCounts(
+        total=counts.total,
+        errors=counts.errors,
+        feedback=counts.feedback,
+        needs_review=counts.needs_review,
+    )
 
 
 def _load_page_rows(team: Team, user: User, positions: Sequence[TracePosition]) -> dict[str, PageTraceRows]:
@@ -1310,17 +1338,23 @@ def _to_distributed_traces(links: DistributedTraceLinks) -> contracts.TraceDistr
     )
 
 
-def evaluations_period(team: Team, date_from: date | datetime | None, date_to: date | datetime | None) -> PeriodBounds:
-    """Raises `InvalidPeriodError` for a period that is empty, longer than 91 days or out of range."""
-    return PeriodBounds.from_request(date_from, date_to, team.timezone_info)
+def evaluations_period(team: Team, date_from: str | None, date_to: str | None) -> PeriodBounds:
+    """The period for a request's bounds, resolved in the project's timezone and calendar. Raises
+    `InvalidPeriodError` for a bound that does not parse, or a period that is empty, out of range, all time or longer
+    than 91 days, the last two with `PERIOD_TOO_LONG_CODE`."""
+    return PeriodBounds.resolve(date_from, date_to, team.timezone_info, now(), team.week_start_day or 0)
 
 
 def get_evaluations_overview(
-    team: Team, user: User | None, evaluation_ids: Sequence[str], period: PeriodBounds
+    team: Team,
+    user: User | None,
+    evaluation_ids: Sequence[str],
+    period: PeriodBounds,
+    attention: contracts.AttentionFilter | None = None,
 ) -> contracts.EvaluationsOverview:
     """Each evaluation's results in the period, compared with the period of equal length before it, plus the
     totals the overview cards show. Two ClickHouse reads, unless the evaluations group into more rows than half a
-    page holds.
+    page holds. With `attention`, only the evaluations that need attention for that reason are listed and totaled.
 
     While the period still runs, the previous one stops at the same point, so a partial today is not compared with
     a full day."""
@@ -1333,10 +1367,18 @@ def get_evaluations_overview(
             team, user, overview, {meta.id: len(meta.categories) for meta in metas if meta.kind == "categories"}
         )
     )
-    rows = [
-        evaluation_result(meta, overview.buckets, counts.get(meta.id, []), categories.get(meta.id, []))
-        for meta in metas
-    ]
+    rows = rank_by_urgency(
+        [
+            evaluation_result(
+                meta, overview.buckets, counts.get(meta.id, []), categories.get(meta.id, []), overview.end
+            )
+            for meta in metas
+        ]
+    )
+    # Whether an evaluation needs attention is only known from its results, so the whole scope is read first.
+    counts_by_reason = attention_counts(rows)
+    if attention is not None:
+        rows = [row for row in rows if matches_attention(row.attention_reasons, attention)]
     bucket_count = len(overview.buckets)
     return contracts.EvaluationsOverview(
         start=overview.start,
@@ -1348,6 +1390,7 @@ def get_evaluations_overview(
         evaluations=rows,
         totals=overview_totals(rows, bucket_count),
         pass_rate_overview=pass_rate_overview(rows),
+        attention_counts=counts_by_reason,
     )
 
 
@@ -1359,8 +1402,8 @@ def get_evaluation_runs(
     outcome: RunOutcome | None,
     limit: int,
 ) -> contracts.EvaluationRuns:
-    """Raises `NoPassingRuleError` for an outcome filter on an evaluation without a passing rule."""
-    if outcome is not None and load_evaluation_meta(team.pk, evaluation_id).kind != "pass_rate":
+    """Raises `NoPassingRuleError` for a passed or failed filter on an evaluation without a passing rule."""
+    if outcome in ("passed", "failed") and load_evaluation_meta(team.pk, evaluation_id).kind != "pass_rate":
         raise NoPassingRuleError(evaluation_id)
     pass_rules = build_pass_rules(team.pk, [evaluation_id])
     return contracts.EvaluationRuns(results=load_runs(team, user, evaluation_id, period, pass_rules, outcome, limit))
@@ -1575,7 +1618,7 @@ def create_parser_recipe(team: Team, user: User, name: str, source: str) -> str:
 
 
 def eligible_clustering_team_ids(team_ids: list[int] | None = None) -> set[int]:
-    from ..logic.clustering.eligibility import eligible_clustering_team_ids as eligible
+    from ..logic.clustering.eligibility_queries import eligible_clustering_team_ids as eligible
 
     return eligible(team_ids)
 

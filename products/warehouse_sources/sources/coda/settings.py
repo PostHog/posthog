@@ -70,6 +70,29 @@ CODA_ENDPOINTS: dict[str, CodaEndpointConfig] = {
         name="workspace_role_activity",
         primary_keys=["_workspace_id", "month"],
     ),
+    # Page content fans out docs → pages → content; content item ids are only unique within a page.
+    "page_content": CodaEndpointConfig(
+        name="page_content",
+        primary_keys=["_doc_id", "_page_id", "id"],
+    ),
+    # One row per formula of each Pack with analytics; formulas carry no id, only a name and a type.
+    "pack_formula_analytics": CodaEndpointConfig(
+        name="pack_formula_analytics",
+        primary_keys=["_pack_id", "formula_name", "formula_type"],
+    ),
+    # Categories carry no id; the name is the only field.
+    "categories": CodaEndpointConfig(
+        name="categories",
+        primary_keys=["name"],
+    ),
+    "packs": CodaEndpointConfig(
+        name="packs",
+    ),
+    # Review submissions fan out over packs; the row carries its pack id.
+    "pack_reviews": CodaEndpointConfig(
+        name="pack_reviews",
+        primary_keys=["packId", "packReviewId"],
+    ),
 }
 
 ENDPOINTS = tuple(CODA_ENDPOINTS.keys())

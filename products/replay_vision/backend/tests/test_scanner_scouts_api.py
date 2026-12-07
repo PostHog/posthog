@@ -9,8 +9,9 @@ from posthog.models.integration import Integration
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 
-from products.replay_vision.backend.models.replay_scanner import ScannerType
+from products.replay_vision.backend.models.replay_scanner import ScannerOrigin, ScannerType
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
+from products.replay_vision.backend.scout_template_sync import refresh_template_scout
 from products.replay_vision.backend.scout_templates import ScoutTemplateKey, render_template_body
 from products.replay_vision.backend.tests.helpers import _VisionAPITestCase, create_experiment
 from products.replay_vision.backend.variant_analysis import (
@@ -18,6 +19,7 @@ from products.replay_vision.backend.variant_analysis import (
     VARIANT_ANALYSIS_TAG,
     pause_variant_analysis_scouts,
 )
+from products.signals.backend.facade import api as signals_facade
 from products.signals.backend.facade.source_scouts import refresh_source_scout
 from products.signals.backend.models import SignalScoutConfig
 from products.signals.backend.scout_harness.model_selection import scout_model_pin_catalog
@@ -94,13 +96,97 @@ class TestScannerScoutCreate(_VisionAPITestCase):
         assert second.status_code == 400, second.json()
         assert second.json()["attr"] == "variant_analysis"
 
-    def test_variant_analysis_needs_an_experiment_scanner(self) -> None:
+    def test_deleting_the_scanner_retires_its_scout_and_no_other(self) -> None:
+        other = self._create_scanner(name="other")
+        for scanner, name in ((self.scanner, "signals-scout-deleted"), (other, "signals-scout-kept")):
+            created = self.client.post(self._scouts_url(str(scanner.id)), data=self._payload(name=name), format="json")
+            assert created.status_code == 201, created.json()
+
+        deleted = self.client.delete(f"{self.scanners_url}{self.scanner.id}/")
+
+        assert deleted.status_code == 204
+        with team_scope(self.team.id):
+            assert list(SignalScoutConfig.objects.values_list("skill_name", flat=True)) == ["signals-scout-kept"]
+            live = set(LLMSkill.objects.filter(team=self.team, deleted=False).values_list("name", flat=True))
+            assert "signals-scout-kept" in live
+            assert "signals-scout-deleted" not in live
+            assert LLMSkill.objects.filter(team=self.team, name="signals-scout-deleted", deleted=True).exists()
+
+    @parameterized.expand([("create",), ("templates",)])
+    def test_an_inline_scanner_cannot_get_a_scout(self, endpoint: str) -> None:
+        inline = self._create_scanner(name="one-off", origin=ScannerOrigin.INLINE, inline_key="one-off")
+        url = self._scouts_url(str(inline.id))
+        if endpoint == "create":
+            response = self.client.post(url, data=self._payload(), format="json")
+        else:
+            response = self.client.get(f"{url}templates/")
+        assert response.status_code == 404, response.json()
+
+    def test_variant_analysis_needs_a_scanner_that_watches_an_experiment(self) -> None:
         response = self.client.post(
             self._scouts_url(str(self.scanner.id)), data=self._payload(variant_analysis=True), format="json"
         )
         assert response.status_code == 400, response.json()
         with team_scope(self.team.id):
             assert not SignalScoutConfig.objects.filter(source_id=str(self.scanner.id)).exists()
+
+    def test_a_scoped_scanner_can_set_up_variant_analysis(self) -> None:
+        # The tab offers this card on any answer format carrying a scope. Refused here, the card
+        # would open a modal that cannot be saved.
+        experiment = create_experiment(self.team, "scoped-flag", launched=True, variants=["control", "test"])
+        scoped = self._create_scanner(
+            name="scoped-monitor",
+            scanner_type=ScannerType.MONITOR,
+            scope={"kind": "experiment", "experiment_id": experiment.id, "variants": ["control", "test"]},
+        )
+        url = self._scouts_url(str(scoped.id))
+
+        templates = self.client.get(f"{url}templates/")
+        assert templates.status_code == 200, templates.json()
+        assert next(t["key"] for t in templates.json()) == "variant-analysis"
+
+        created = self.client.post(
+            url, data=self._payload(name="signals-scout-variant-analysis", variant_analysis=True), format="json"
+        )
+        assert created.status_code == 201, created.json()
+
+    def test_a_scoped_scanner_keeps_its_variant_analysis_scout_in_sync(self) -> None:
+        # The sync re-renders the body to compare it. Rendered without the scanner's experiment the
+        # template reads as "no such template", and the scout silently stops following edits.
+        experiment = create_experiment(self.team, "sync-flag", launched=True, variants=["control", "test"])
+        scoped = self._create_scanner(
+            name="scoped-sync",
+            scanner_type=ScannerType.MONITOR,
+            scope={"kind": "experiment", "experiment_id": experiment.id, "variants": ["control", "test"]},
+        )
+        skill_name = "signals-scout-variant-analysis-sync"
+        url = self._scouts_url(str(scoped.id))
+        templates = self.client.get(f"{url}templates/")
+        body = next(t["body"] for t in templates.json() if t["key"] == "variant-analysis")
+        created = self.client.post(
+            url,
+            data=self._payload(name=skill_name, body=body, template_key="variant-analysis", variant_analysis=True),
+            format="json",
+        )
+        assert created.status_code == 201, created.json()
+
+        # Editing the body and asserting the sync restores it is what catches a dropped kwarg: the
+        # refresh returns early on a None render, leaving the scout's text untouched either way.
+        edited = signals_facade.source_scout_skill(self.team.id, skill_name)
+        assert edited is not None
+        signals_facade.publish_source_scout_body(
+            team_id=self.team.id,
+            skill_name=skill_name,
+            base_version=edited.version,
+            body="stale text the template no longer renders",
+            template="replay_vision_scanner_scout:variant-analysis",
+        )
+
+        refresh_template_scout(self.team.id, skill_name, str(scoped.id))
+
+        skill = signals_facade.source_scout_skill(self.team.id, skill_name)
+        assert skill is not None
+        assert skill.body == body
 
     def test_templates_are_rendered_for_the_scanner_in_the_url(self) -> None:
         response = self.client.get(f"{self._scouts_url(str(self.scanner.id))}templates/")
@@ -361,8 +447,8 @@ class TestScoutTemplateSync(_VisionAPITestCase):
         self._refresh(*names)
         assert {name: self._skill(name).version for name in names} == dict.fromkeys(names, 1)
 
-        def edited_template(*args: Any) -> str | None:
-            body = render_template_body(*args)
+        def edited_template(*args: Any, **kwargs: Any) -> str | None:
+            body = render_template_body(*args, **kwargs)
             return None if body is None else body + "\nA new template step."
 
         with patch("products.replay_vision.backend.scout_template_sync.render_template_body", edited_template):

@@ -323,16 +323,6 @@
 # ---
 # name: TestFormula.test_breakdown_cohort
   '''
-  
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestFormula.test_breakdown_cohort.1
-  '''
   SELECT groupArray(1)(date)[1] AS date,
                       arrayFold((acc, x) -> arrayMap(i -> plus(acc[i], x[i]), range(1, plus(length(date), 1))), groupArray(ifNull(total, 0)), arrayWithConstant(length(date), reinterpretAsFloat64(0))) AS total,
                       if(ifNull(greaterOrEquals(row_number, 25), 0), '$$_posthog_breakdown_other_$$', breakdown_value) AS breakdown_value
@@ -377,7 +367,7 @@
                        use_hive_partitioning=0
   '''
 # ---
-# name: TestFormula.test_breakdown_cohort.2
+# name: TestFormula.test_breakdown_cohort.1
   '''
   SELECT groupArray(1)(date)[1] AS date,
                       arrayFold((acc, x) -> arrayMap(i -> plus(acc[i], x[i]), range(1, plus(length(date), 1))), groupArray(ifNull(total, 0)), arrayWithConstant(length(date), reinterpretAsFloat64(0))) AS total,
@@ -423,7 +413,7 @@
                        use_hive_partitioning=0
   '''
 # ---
-# name: TestFormula.test_breakdown_cohort.3
+# name: TestFormula.test_breakdown_cohort.2
   '''
   SELECT groupArray(1)(date)[1] AS date,
                       arrayFold((acc, x) -> arrayMap(i -> plus(acc[i], x[i]), range(1, plus(length(date), 1))), groupArray(ifNull(total, 0)), arrayWithConstant(length(date), reinterpretAsFloat64(0))) AS total,
@@ -479,7 +469,7 @@
                        use_hive_partitioning=0
   '''
 # ---
-# name: TestFormula.test_breakdown_cohort.4
+# name: TestFormula.test_breakdown_cohort.3
   '''
   SELECT groupArray(1)(date)[1] AS date,
                       arrayFold((acc, x) -> arrayMap(i -> plus(acc[i], x[i]), range(1, plus(length(date), 1))), groupArray(ifNull(total, 0)), arrayWithConstant(length(date), reinterpretAsFloat64(0))) AS total,

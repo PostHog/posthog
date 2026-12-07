@@ -14,13 +14,8 @@ from posthog.temporal.oauth import RESEARCH_WITHHELD_SCOPES, PosthogMcpScopes, r
 
 from products.tasks.backend.exceptions import TaskInvalidStateError
 from products.tasks.backend.facade.profiles import OAuthApp, TaskSource, get_task_profile
-from products.tasks.backend.models import (
-    INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
-    MCPBuiltInAgentKey,
-    Task,
-    TaskRun,
-)
+from products.tasks.backend.models import INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN, MCPBuiltInAgentKey, Task, TaskRun
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.task_profiles import USER
 from products.tasks.backend.temporal.oauth import (
     INTERACTIVE_SIGNALS_ORIGIN_PRODUCTS,
@@ -29,6 +24,7 @@ from products.tasks.backend.temporal.oauth import (
 )
 
 SUPPORT_REPLY_PROFILE = get_task_profile("conversations.support_reply")
+AUTORESEARCH_TRAINING_SCOPES = get_task_profile("autoresearch.training").mcp_scopes
 
 
 @pytest.mark.parametrize(
@@ -425,8 +421,15 @@ def test_run_token_fails_closed_for_slack_run_with_unresolvable_actor(mock_creat
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "task_state,run_state",
+    [
+        pytest.param({TASK_OWNERSHIP_VERSION_STATE_KEY: "new-owner"}, {}, id="run_from_before_the_handoff"),
+        pytest.param({}, {TASK_OWNERSHIP_VERSION_STATE_KEY: 7}, id="run_with_a_malformed_version"),
+    ],
+)
 @patch("products.tasks.backend.temporal.oauth._create_oauth_access_token_for_user", return_value="token")
-def test_run_token_rejects_previous_task_owner(mock_create: MagicMock) -> None:
+def test_run_token_rejects_a_run_of_another_owner(mock_create: MagicMock, task_state: dict, run_state: dict) -> None:
     organization = Organization.objects.create(name="oauth-handoff-org")
     team = Team.objects.create(organization=organization, name="oauth-handoff-team")
     creator = User.objects.create(email="oauth-handoff-creator@example.com")
@@ -434,11 +437,11 @@ def test_run_token_rejects_previous_task_owner(mock_create: MagicMock) -> None:
         team=team,
         title="Transferred task",
         created_by=creator,
-        state={TASK_OWNERSHIP_VERSION_STATE_KEY: "new-owner"},
+        state=task_state,
     )
 
     with pytest.raises(TaskInvalidStateError):
-        create_oauth_access_token_for_run(task, {})
+        create_oauth_access_token_for_run(task, run_state)
 
     mock_create.assert_not_called()
 
@@ -602,17 +605,29 @@ def test_workflow_run_scopes_never_exceed_request_or_snapshot(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("requested", [None, "signals_assessment"])
-def test_assessment_runtime_token_cannot_regain_general_writes(
-    test_task: Task, requested: PosthogMcpScopes | None
+@pytest.mark.parametrize(
+    ("origin_product", "dispatched", "requested", "run_bound_write"),
+    [
+        (Task.OriginProduct.SIGNAL_REPORT, "signals_assessment", None, True),
+        (Task.OriginProduct.SIGNAL_REPORT, "signals_assessment", "signals_assessment", False),
+        (Task.OriginProduct.AUTORESEARCH, AUTORESEARCH_TRAINING_SCOPES, None, True),
+        (Task.OriginProduct.AUTORESEARCH, AUTORESEARCH_TRAINING_SCOPES, AUTORESEARCH_TRAINING_SCOPES, True),
+    ],
+)
+def test_runtime_token_cannot_regain_general_writes(
+    test_task: Task,
+    origin_product: str,
+    dispatched: PosthogMcpScopes,
+    requested: PosthogMcpScopes | None,
+    run_bound_write: bool,
 ) -> None:
-    test_task.origin_product = Task.OriginProduct.SIGNAL_REPORT
+    test_task.origin_product = origin_product
     test_task.internal = True
     test_task.save(update_fields=["origin_product", "internal"])
     run = TaskRun.objects.create(
         task=test_task,
         team=test_task.team,
-        state={"pending_dispatch": {"posthog_mcp_scopes": "signals_assessment"}},
+        state={"pending_dispatch": {"posthog_mcp_scopes": dispatched}},
     )
 
     raw = create_oauth_access_token_for_run(test_task, run.state, scopes=requested, run_id=run.id)
@@ -620,7 +635,7 @@ def test_assessment_runtime_token_cannot_regain_general_writes(
     token = OAuthAccessToken.objects.get(token=raw)
     scopes = set(token.scope.split())
     assert not scopes & RESEARCH_WITHHELD_SCOPES
-    assert ("internal_run:write" in scopes) is (requested is None)
+    assert ("internal_run:write" in scopes) is run_bound_write
     assert "task:read" in scopes
     assert "query:read" in scopes
     assert token.sandbox_task_id == test_task.id

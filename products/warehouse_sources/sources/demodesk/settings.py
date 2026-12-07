@@ -63,6 +63,15 @@ DEMODESK_ENDPOINTS: dict[str, DemodeskEndpointConfig] = {
         api_version="v2",
         primary_keys=["id"],
     ),
+    "groups": DemodeskEndpointConfig(
+        name="groups",
+        path="/v2/groups",
+        api_version="v2",
+        primary_keys=["id"],
+        partition_key="createdAt",
+        # Full refresh only: the listing takes no timestamp filter. Which groups it returns depends
+        # on the key owner's role (admins see all of them).
+    ),
     "recordings": DemodeskEndpointConfig(
         name="recordings",
         path="/v2/recordings",

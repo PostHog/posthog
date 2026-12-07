@@ -34,7 +34,6 @@ from products.experiments.backend.recalculation.admission import (
     RECALCULATION_WINDOW_TOO_LONG_MESSAGE,
     MetricsRecalculationStart,
     MetricsRecalculationStartOutcome,
-    RecalculationRateLimited,
     exceeds_recalculation_age_limit,
     request_recalculation,
     request_recalculation_without_age_limit,
@@ -43,6 +42,7 @@ from products.experiments.backend.recalculation.admission import (
 )
 from products.experiments.backend.recalculation.payloads import build_timeseries_cold_start_payload, get_run_results
 from products.experiments.backend.recalculation.query_progress import get_live_query_progress
+from products.experiments.backend.recalculation.rate_limit import RecalculationRateLimited
 from products.experiments.backend.recalculation.runs import (
     get_active_recalculation,
     get_latest_recalculation,

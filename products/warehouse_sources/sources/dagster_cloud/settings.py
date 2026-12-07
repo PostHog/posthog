@@ -135,6 +135,11 @@ class DagsterCloudEndpointConfig:
     # __typename values meaning "this parent is gone" rather than "the sync failed". The parent
     # list is read before the children, so a parent deleted mid-sync must be skipped.
     skip_typenames: tuple[str, ...] = ()
+    # Substrings of a PythonError's message meaning "this parent's data is unreadable on Dagster+'s
+    # side" rather than "the sync failed". Unlike skip_typenames, Dagster+ reports these as a
+    # generic PythonError, so the message is the only way to tell a known, permanent, per-parent
+    # condition from an unexpected server error worth failing loudly on.
+    skip_message_substrings: tuple[str, ...] = ()
     # Set for top-level endpoints paginated by a cursor; None for fan-out children.
     cursor_mode: CursorMode | None = None
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
@@ -160,6 +165,10 @@ class DagsterCloudEndpointConfig:
     # rows genuinely arrive descending.
     sort_mode: SortMode = "asc"
     should_sync_default: bool = True
+    # Set when the root field exists only on some Dagster+ deployments (slasForAssets). A schema
+    # without the field rejects the whole query, and that error never changes between runs, so the
+    # table syncs no rows instead of failing and retrying on every run.
+    root_field_optional: bool = False
 
 
 DAGSTER_CLOUD_ENDPOINTS: dict[str, DagsterCloudEndpointConfig] = {
@@ -229,6 +238,7 @@ DAGSTER_CLOUD_ENDPOINTS: dict[str, DagsterCloudEndpointConfig] = {
         name="asset_slas",
         query=ASSET_SLAS_QUERY,
         response_field="slasForAssets",
+        root_field_optional=True,
         primary_keys=["assetKeyId"],
         timestamp_fields=["since"],
         should_sync_default=False,
@@ -298,6 +308,12 @@ DAGSTER_CLOUD_ENDPOINTS: dict[str, DagsterCloudEndpointConfig] = {
         # A schedule and a sensor may share a name inside one repository, so the type belongs in
         # the key. repositoryName / repositoryLocationName are native fields on the row.
         primary_keys=["repositoryLocationName", "repositoryName", "instigationType", "name"],
+        # Seen in production: a repository whose stored instigator state has become unreadable to
+        # Dagster+ itself (a corrupted/legacy serialized id) makes every instigationStatesOrError
+        # call for that one repository fail forever, on Dagster's side, not ours. Skipping it keeps
+        # this table syncing for every other repository. INSTIGATION_STATE_PARENTS_CONFIG below
+        # keeps instigation_ticks off this skip.
+        skip_message_substrings=("Invalid serialized InstigatorID",),
         fan_out=DagsterCloudFanOutConfig(
             parent_kind="repositories",
             parent_variables={"repositoryID": "repositoryId"},
@@ -572,3 +588,7 @@ REPOSITORIES_PARENT_CONFIG = DagsterCloudEndpointConfig(
 )
 
 ASSET_CHECK_PARENTS_CONFIG = replace(DAGSTER_CLOUD_ENDPOINTS["assets"], query=ASSET_CHECK_PARENTS_QUERY)
+
+# instigation_ticks resumes its parent walk by index, so skipping a repository here would shift
+# that index (and the shared incremental watermark) onto the wrong parent.
+INSTIGATION_STATE_PARENTS_CONFIG = replace(DAGSTER_CLOUD_ENDPOINTS["instigation_states"], skip_message_substrings=())

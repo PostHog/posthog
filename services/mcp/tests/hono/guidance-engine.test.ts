@@ -16,7 +16,9 @@ import { makeToolExecutorState } from '../shared/test-utils'
 import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
 import { inboxStatusReads, stubSelfDrivingRequests } from './helpers/self-driving-api-stubs'
 
-const rule: GuidanceRule = {
+type FlaggedRule = GuidanceRule & { flag: string }
+
+const rule: FlaggedRule = {
     id: 'test-rule',
     flag: 'mcp-guidance-test',
     trigger: {
@@ -243,7 +245,7 @@ describe('GuidanceEngine', () => {
     })
 
     it('reports a suppressed outcome on a later call when another rule wins the threshold call', async () => {
-        const second: GuidanceRule = {
+        const second: FlaggedRule = {
             ...rule,
             id: 'second-rule',
             flag: 'mcp-guidance-second',
@@ -269,7 +271,7 @@ describe('GuidanceEngine', () => {
     })
 
     it('lets a later rule keep its allowance when an earlier rule fires on the same call', async () => {
-        const second: GuidanceRule = { ...rule, id: 'second-rule', flag: 'mcp-guidance-second' }
+        const second: FlaggedRule = { ...rule, id: 'second-rule', flag: 'mcp-guidance-second' }
         const redis = makeGuidanceRedis()
         const engine = new GuidanceEngine(redis, [rule, second])
         const state = makeState({ toolFeatureFlags: { [rule.flag]: true, [second.flag]: true } })
@@ -633,6 +635,67 @@ describe('GuidanceEngine', () => {
             })
         })
 
+        it('offers the broadcast once per user across sessions for 30 days', async () => {
+            const redis = makeGuidanceRedis()
+            const engine = new GuidanceEngine(redis, [messagingRule])
+            const onSession = (
+                distinctId: string,
+                sessionId: string,
+                region = 'https://us.example.com'
+            ): ResolvedState => {
+                const state = messagingState('after_cohorts_create', { distinctId })
+                state.context.api = new ApiClient({
+                    apiToken: 'synthetic-credential',
+                    baseUrl: region,
+                    publicBaseUrl: region,
+                })
+                return { ...state, requestContext: { ...state.requestContext, mcpSessionId: sessionId } }
+            }
+
+            const outcomes = await run(engine, onSession('user-1', 'sess-1'), [cohortsCreate])
+            redis.advance(60 * 60)
+            outcomes.push(...(await run(engine, onSession('user-1', 'sess-2'), [cohortsCreate])))
+            outcomes.push(...(await run(engine, onSession('user-2', 'sess-3'), [cohortsCreate])))
+            redis.advance(60 * 60)
+            outcomes.push(
+                ...(await run(engine, onSession('user-1', 'sess-eu', 'https://eu.example.com'), [cohortsCreate]))
+            )
+            redis.advance(30 * 24 * 60 * 60 - 3 * 60 * 60)
+            outcomes.push(...(await run(engine, onSession('user-1', 'sess-4'), [cohortsCreate])))
+            redis.advance(2 * 60 * 60)
+            outcomes.push(...(await run(engine, onSession('user-1', 'sess-5'), [cohortsCreate])))
+
+            expect(outcomes).toEqual([
+                'cohorts-create-messaging:shown',
+                'cohorts-create-messaging:already_shown',
+                'cohorts-create-messaging:shown',
+                'cohorts-create-messaging:shown',
+                'cohorts-create-messaging:already_shown',
+                'cohorts-create-messaging:shown',
+            ])
+        })
+
+        it('shows no hint when the per-user write fails, and offers it in a later conversation', async () => {
+            const redis = makeGuidanceRedis()
+            const engine = new GuidanceEngine(redis, [messagingRule])
+            const inConversation = (conversationId: string): ResolvedState => {
+                const state = messagingState('after_cohorts_create', { carriedContextHandle: true })
+                state.context.api = new ApiClient({
+                    apiToken: 'synthetic-credential',
+                    baseUrl: 'https://us.example.com',
+                    publicBaseUrl: 'https://us.example.com',
+                })
+                return { ...state, requestContext: { ...state.requestContext, mcpConversationId: conversationId } }
+            }
+            vi.spyOn(redis, 'set').mockRejectedValueOnce(new Error('Redis is unavailable'))
+
+            const failed = await engine.evaluate(inConversation('conv-1'), cohortsCreate)
+            const later = await engine.evaluate(inConversation('conv-2'), cohortsCreate)
+
+            expect(failed).toBeUndefined()
+            expect(guidanceAnalyticsProperties(later)).toMatchObject({ mcp_guidance_outcome: 'shown' })
+        })
+
         it.each([
             ['a roster without broadcasts-create', [{ name: 'cohorts-create' }], cohortsCreate],
             [
@@ -889,7 +952,7 @@ describe('Self-driving activation guidance', () => {
     ])(
         'lets an empty-result hint fire when the activation flag is %s only if activation sends no text',
         async (enabled, expected) => {
-            const emptyHint: GuidanceRule = {
+            const emptyHint: FlaggedRule = {
                 id: 'empty-hint',
                 flag: 'mcp-guidance-empty-hint',
                 trigger: { tool: listCall.toolName, resultEmpty: true, outcome: 'success', presets: ['user'] },

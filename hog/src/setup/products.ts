@@ -11,12 +11,12 @@ export const PRODUCT_IDS = [
     'experiments',
     'error-tracking',
     'surveys',
-    'llm-analytics',
+    'ai-observability',
     'mcp-analytics',
     'logs',
     'metrics',
     'tracing',
-    'data-warehouse',
+    'warehouse',
 ] as const
 
 export type ProductId = (typeof PRODUCT_IDS)[number]
@@ -44,80 +44,104 @@ export const ProductListSchema = z.string().transform((raw, ctx) => {
 interface ProductInfo {
     label: string
     description: string
-    // Keywords for `hog skills search` when the product has no `posthog:instrument-<id>` skill.
+    // A `ProductKey` value, since the product intents API rejects any other.
+    intent: string
+    skill: string
+    // Keywords for `hog skills search` when the skills library doesn't have `skill`.
     search: string
-    skill?: string
 }
 
-// What setup says about each product. PostHog records a product intent under the id with
-// underscores, such as `session_replay`.
+// What setup says about each product.
 const PRODUCTS: Record<ProductId, ProductInfo> = {
     'product-analytics': {
         label: 'Product analytics',
         description: 'Track events and chart how people use your product.',
+        intent: 'product_analytics',
+        skill: 'instrument-product-analytics',
         search: 'product analytics events',
     },
     'web-analytics': {
         label: 'Web analytics',
         description: 'See traffic, referrers, and top pages for your site.',
+        intent: 'web_analytics',
+        skill: 'instrument-web-analytics',
         search: 'web analytics',
     },
     'session-replay': {
         label: 'Session replay',
         description: 'Watch recordings of user sessions in your app.',
+        intent: 'session_replay',
+        skill: 'instrument-session-replay',
         search: 'session replay',
-        skill: 'integration-session-replay',
     },
     'feature-flags': {
         label: 'Feature flags',
         description: 'Turn features on for some users without a deploy.',
+        intent: 'feature_flags',
+        skill: 'instrument-feature-flags',
         search: 'feature flags',
     },
     experiments: {
         label: 'Experiments',
         description: 'Run A/B tests and see which version wins.',
+        intent: 'experiments',
+        skill: 'instrument-experiments',
         search: 'experiments',
-        skill: 'creating-experiments',
     },
     'error-tracking': {
         label: 'Error tracking',
         description: 'Capture exceptions and see which ones affect users.',
+        intent: 'error_tracking',
+        skill: 'instrument-error-tracking',
         search: 'error tracking',
     },
     surveys: {
         label: 'Surveys',
         description: 'Ask users questions inside your app.',
+        intent: 'surveys',
+        skill: 'instrument-surveys',
         search: 'surveys',
-        skill: 'creating-surveys',
     },
-    'llm-analytics': {
+    'ai-observability': {
         label: 'AI observability',
         description: 'Track LLM calls, costs, and traces.',
+        intent: 'llm_analytics',
+        skill: 'instrument-llm-analytics',
         search: 'llm analytics',
     },
     'mcp-analytics': {
         label: 'MCP analytics',
         description: 'See which tools agents call on your MCP server.',
+        intent: 'mcp_analytics',
+        skill: 'instrument-mcp-analytics',
         search: 'mcp analytics',
     },
     logs: {
         label: 'Logs',
         description: "Send your app's logs to PostHog and search them.",
+        intent: 'logs',
+        skill: 'instrument-logs',
         search: 'logs',
     },
     metrics: {
         label: 'Metrics',
         description: 'Send metrics from your services and chart them.',
+        intent: 'metrics',
+        skill: 'instrument-metrics',
         search: 'metrics',
     },
     tracing: {
         label: 'Tracing',
         description: 'Follow requests across your services.',
+        intent: 'tracing',
+        skill: 'instrument-tracing',
         search: 'tracing',
     },
-    'data-warehouse': {
+    warehouse: {
         label: 'Data warehouse',
         description: 'Query data from your other tools next to your events.',
+        intent: 'data_warehouse',
+        skill: 'instrument-data-warehouse',
         search: 'data warehouse source',
     },
 }
@@ -138,36 +162,32 @@ export function productLabel(id: ProductId): string {
 }
 
 export function productIntent(id: ProductId): string {
-    return id.replaceAll('-', '_')
+    return PRODUCTS[id].intent
 }
 
-// `skills` lists the `posthog:instrument-*` skills, or is undefined when they didn't load.
-// A product without an instrument skill points to its named skill once the list loads, since both
-// ship in the same skills bundle. Without the list, every product points to a search, which works
-// whether or not its skill exists.
-function productList(skills: readonly string[] | undefined): Product[] {
+// `skills` lists every `posthog:instrument-*` name the skills resolve, aliases included. A product whose
+// skill name resolves points to it, and every other product points to a search, which works whether or
+// not its skill exists.
+function productList(skills: readonly string[]): Product[] {
     const known = new Set(skills)
 
     return PRODUCT_IDS.map((id) => {
-        const { label, description, search, skill } = PRODUCTS[id]
-        const instrument = `${INSTRUMENT_PREFIX}${id}`
-        const command = known.has(instrument)
-            ? SKILL_COMMANDS.read(instrument.replace(/^posthog:/, ''))
-            : skill !== undefined && skills !== undefined
-              ? SKILL_COMMANDS.read(skill)
-              : SKILL_COMMANDS.search(search)
+        const { label, description, skill, search } = PRODUCTS[id]
+        const command = known.has(`posthog:${skill}`) ? SKILL_COMMANDS.read(skill) : SKILL_COMMANDS.search(search)
         return { id, label, description, command }
     })
 }
 
 // The skill list downloads like any `hog skills read`. A failure leaves every product on a search.
 export async function loadProducts(ctx: Context): Promise<Product[]> {
+    let skills: readonly string[] = []
     try {
         const result = await (await ctx.skills()).instrumentSkills()
-        return productList(result.ok ? result.value.skills : undefined)
+        skills = result.ok ? result.value.skills : []
     } catch {
-        return productList(undefined)
+        // `skills` stays empty.
     }
+    return productList(skills)
 }
 
 // The products the person picked come first, in the order picked.

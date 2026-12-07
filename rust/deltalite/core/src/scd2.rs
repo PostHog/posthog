@@ -1703,7 +1703,8 @@ async fn probe_file(
     budgets: &Budgets,
     retained: &Retained,
 ) -> Result<(FileProbe, Arc<ParquetMetaData>)> {
-    let (builder, held_fetch) = open_builder(store, &f, budgets).await?;
+    let (builder, held_fetch) =
+        open_builder(store, &f, budgets, crate::upsert::FileRead::Columns).await?;
     let metadata = builder.metadata().clone();
     let file_schema = builder.schema().clone();
     let mut projection: Vec<usize> = spec
@@ -2912,7 +2913,8 @@ impl MissingKeys {
         retained: &Retained,
         opts: &Scd2UpsertOptions,
     ) -> Result<HashMap<u32, u32>> {
-        let (builder, held_fetch) = open_builder(store, f, budgets).await?;
+        let (builder, held_fetch) =
+            open_builder(store, f, budgets, crate::upsert::FileRead::Columns).await?;
         let metadata = builder.metadata().clone();
         let file_schema = builder.schema().clone();
         let mut projection: Vec<usize> = self

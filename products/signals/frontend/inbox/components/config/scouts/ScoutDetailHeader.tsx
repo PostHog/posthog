@@ -18,6 +18,7 @@ import { ScoutHealthStrip } from './ScoutHealthStrip'
 import { LeaveScoutNoteButton } from './ScoutNotesPanel'
 import { ScoutOwners } from './ScoutOwners'
 import { ScoutRunBillingBadge } from './ScoutRunBillingBadge'
+import { ScoutSpendLimitStrip } from './ScoutSpendLimitStrip'
 import { ScoutStatusChangeLine } from './ScoutStatusChangeLine'
 
 /**
@@ -109,6 +110,8 @@ export function ScoutDetailHeader({
             {config.description && <ScoutDescription text={config.description} />}
 
             <ScoutStatusChangeLine config={config} line={scoutPausedByLine(config)} />
+
+            <ScoutSpendLimitStrip config={config} />
 
             <ScoutHealthStrip config={config} rollup={rollup} noteCount={noteCount} learnedCount={learnedCount} />
         </div>

@@ -2,8 +2,9 @@ jest.mock('../src/shared-image-command')
 
 import * as core from '@actions/core'
 import * as path from 'path'
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'fs'
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'fs'
 import {tmpdir} from 'os'
+import * as yaml from 'js-yaml'
 import {command} from '../src/shared-image-command'
 import {run} from '../src/inspect'
 import {POLICY_PATH} from '../src/shared-image-releases'
@@ -64,14 +65,84 @@ describe('inspect action inputs and outputs', () => {
     }
   })
 
+  const runWithModifiedPolicy = async (
+    mutate: (document: {version: number; filters: Record<string, unknown>; images: Record<string, {channels: Record<string, unknown>}>}) => void,
+    repository = inputs['shared-image-repository']
+  ): Promise<void> => {
+    const scratch = mkdtempSync(path.join(tmpdir(), 'shared-image-multi-'))
+    try {
+      const fixturePath = path.join(inputs['working-directory'], inputs['shared-image-policy'])
+      const document = yaml.load(readFileSync(fixturePath, 'utf8')) as {
+        version: number
+        filters: Record<string, unknown>
+        images: Record<string, {channels: Record<string, unknown>}>
+      }
+      mutate(document)
+      const policyFile = path.join(scratch, POLICY_PATH)
+      mkdirSync(path.dirname(policyFile), {recursive: true})
+      writeFileSync(policyFile, yaml.dump(document))
+      jest.mocked(core.getInput).mockImplementation(name => {
+        if (name === 'working-directory') return scratch
+        if (name === 'shared-image-policy') return ''
+        if (name === 'shared-image-repository') return repository
+        return inputs[name] || ''
+      })
+      await run()
+    } finally {
+      rmSync(scratch, {recursive: true, force: true})
+    }
+  }
+
+  test('rejects an image not named by the policy without emitting bindings', async () => {
+    jest.mocked(core.getInput).mockImplementation(key => key === 'shared-image-repository' ? 'unknown-image' : inputs[key] || '')
+    await run()
+    expect(core.setOutput).not.toHaveBeenCalled()
+    expect(core.setFailed).toHaveBeenCalledWith('Unknown source build repository: unknown-image')
+
+    jest.mocked(core.setOutput).mockClear()
+    jest.mocked(core.setFailed).mockClear()
+    await runWithModifiedPolicy(document => {
+      document.filters.nodeWorker = ['nodejs/**']
+      document.images['posthog-node'] = {channels: {consumer: {repository: 'posthog-node-workers/consumer', filter: 'nodeWorker'}}}
+    }, 'unlisted-image')
+    expect(core.setOutput).not.toHaveBeenCalled()
+    expect(core.setFailed).toHaveBeenCalledWith('Unknown source build repository: unlisted-image')
+  })
+
+  test.each([
+    ['posthog-cloud', false, 'true', {'posthog-cloud': {'dw-metadata': destination}}],
+    ['posthog-node', false, 'true', {'posthog-node': {consumer: {repository: 'posthog-node-workers/consumer'}}}],
+    ['posthog-cloud', true, 'false', {'posthog-cloud': {}}]
+  ])('inspects a two-image policy for %s (emptyOwn=%s, channels=%s)', async (repository, emptyOwn, expectedChannels, expectedBindings) => {
+    await runWithModifiedPolicy(document => {
+      document.filters.nodeWorker = ['nodejs/**']
+      document.images['posthog-node'] = {channels: {consumer: {repository: 'posthog-node-workers/consumer', filter: 'nodeWorker'}}}
+      if (emptyOwn) document.images['posthog-cloud'].channels = {}
+    }, repository)
+    expect(core.setFailed).not.toHaveBeenCalled()
+    expect(core.setOutput).toHaveBeenCalledWith('channels', expectedChannels)
+    expect(core.setOutput).toHaveBeenCalledWith('bindings', JSON.stringify(expectedBindings))
+  })
+
   test.each([
     ['shared-image-operation', 'unknown', 'Unknown shared-image operation: unknown'],
-    ['shared-image-repository', 'unknown-image', 'images.posthog-cloud: unknown build input']
+    ['shared-image-repository', 'UPPER/image', 'Invalid source build repository: UPPER/image'],
+    ['shared-image-repository', '__proto__', 'Invalid source build repository: __proto__'],
+    ['shared-image-repository', '123456789012.dkr.ecr.us-east-1.amazonaws.com/posthog-cloud:latest', 'Invalid source build repository']
   ])('rejects invalid %s=%s by name without emitting bindings', async (name, value, error) => {
     jest.mocked(core.getInput).mockImplementation(key => key === name ? value : inputs[key] || '')
     await run()
     expect(core.setOutput).not.toHaveBeenCalled()
     expect(core.setFailed).toHaveBeenCalledWith(expect.stringContaining(error))
+  })
+
+  test('rejects cross-image destination conflicts during inspect without emitting bindings', async () => {
+    await runWithModifiedPolicy(document => {
+      document.filters.nodeWorker = ['nodejs/**']
+      document.images['posthog-node'] = {channels: {consumer: {repository: destination.repository, filter: 'nodeWorker'}}}
+    })
+    expect(core.setOutput).not.toHaveBeenCalled()
+    expect(core.setFailed).toHaveBeenCalledWith(expect.stringContaining('conflicting destination'))
   })
 })
 

@@ -269,7 +269,7 @@ function PromptExperimentImplementation({
                             content: (
                                 <>
                                     <p className="text-secondary text-xs mb-2">
-                                        Copy this and paste it into your AI coding assistant (Cursor, Claude Code,
+                                        Copy this and paste it into your AI coding assistant (Grok Build, Claude Code,
                                         ChatGPT, …) to wire up the experiment in your project's framework and style.
                                         Language-agnostic; the agent figures out the SDK.
                                     </p>

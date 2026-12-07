@@ -35,12 +35,35 @@ except ImportError:
     HAVE_SDK = False
 
 
+INGESTION_AND_LEADER_STACK = [
+    "etcd",
+    "personhog-etcd-init",
+    "personhog-topics-init",
+    "personhog-router-leader",
+    "personhog-leader",
+    "personhog-writer",
+    "personhog-identity",
+    "personhog-publisher",
+    "personhog-changelog-relay",
+    "ingestion-analytics-processor",
+    "ingestion-heatmaps-processor",
+    "ingestion-clientwarnings-processor",
+    "ingestion-analytics-main-consumer",
+    "ingestion-analytics-historical-consumer",
+    "ingestion-analytics-overflow-consumer",
+    "ingestion-heatmaps-consumer",
+    "ingestion-clientwarnings-consumer",
+    "ingestion-ai",
+]
+
+
 class _RecordingBackend:
     """Duck-typed PreviewBackend. ``exec`` returns a scripted result keyed off
     the command so we can drive the probe down a pass or a fail path without a
     real box."""
 
-    def __init__(self, *, probe_result: ExecResult | None = None):
+    def __init__(self, *, probe_result: ExecResult | None = None, split_ingestion: bool | None = True):
+        self._split_ingestion = split_ingestion
         self.web_port = 8000
         self.web_url = "https://pen-test.boxes.example.dev"
         self.files: dict[str, str] = {}
@@ -57,6 +80,10 @@ class _RecordingBackend:
 
     def exec(self, command, *, timeout: int = 120) -> ExecResult:
         self.execs.append(command)
+        if "grep -c" in command and "ingestion-analytics-processor" in command:
+            if self._split_ingestion is None:
+                return ExecResult(2, "", "grep: docker-compose.base.yml: No such file or directory")
+            return ExecResult(0 if self._split_ingestion else 1, "1\n" if self._split_ingestion else "0\n", "")
         # The authed probe script is the one that logs in + hits /api endpoints.
         if "DEEP_HEALTH_OK" in command:
             return self._probe_result or ExecResult(0, "", "")
@@ -87,12 +114,58 @@ class OverridePersonhogParityTest(unittest.TestCase):
         self.assertIn("file: docker-compose.base.yml", override)
         # replica points at the MAIN posthog DB (persons live there single-node).
         self.assertIn("PRIMARY_DATABASE_URL: postgres://posthog:posthog@db:5432/posthog", override)
+        for service in INGESTION_AND_LEADER_STACK:
+            with self.subTest(service=service):
+                self.assertIn(f"\n  {service}:\n", override)
 
     def test_image_tag_flows_into_personhog_images(self):
         # The personhog tag is the part of self.image after the last ':'.
         override = self._override(image="ghcr.io/posthog/posthog:abc123")
         self.assertIn("ghcr.io/posthog/posthog/personhog-replica:abc123", override)
         self.assertIn("ghcr.io/posthog/posthog/personhog-router:abc123", override)
+        self.assertIn("ghcr.io/posthog/posthog/personhog-leader:abc123", override)
+        self.assertIn("ghcr.io/posthog/posthog/ingestion-consumer:abc123", override)
+
+    def test_up_web_starts_ingestion_and_its_leader_stack(self):
+        backend = _RecordingBackend()
+        PostHogPreviewStack(backend).up_web()
+        started = backend.long_runs[-1].split("up -d --no-build ", 1)[1].split()
+        for service in INGESTION_AND_LEADER_STACK:
+            with self.subTest(service=service):
+                self.assertIn(service, started)
+
+    def test_checkout_whose_compose_file_cannot_be_read_fails(self):
+        stack = PostHogPreviewStack(_RecordingBackend(split_ingestion=None))
+        with self.assertRaisesRegex(RuntimeError, "No such file or directory"):
+            stack.write_override()
+
+    def test_checkout_that_predates_the_ingestion_split_is_refused(self):
+        entry_points = {
+            "write_override": lambda stack: stack.write_override(),
+            "write_otel_collector_config": lambda stack: stack.write_otel_collector_config(),
+            "up_web": lambda stack: stack.up_web(),
+        }
+        for name, run in entry_points.items():
+            with self.subTest(entry_point=name):
+                backend = _RecordingBackend(split_ingestion=False)
+                with self.assertRaisesRegex(RuntimeError, "predates the ingestion split.*Merge master"):
+                    run(PostHogPreviewStack(backend))
+                self.assertEqual(backend.long_runs, [])
+
+    def test_collector_scrapes_the_split_ingestion_services(self):
+        backend = _RecordingBackend()
+        stack = PostHogPreviewStack(backend)
+        stack.write_otel_collector_config()
+        collector = backend.files[f"{stack.repo_dir}/{stack.OTEL_COLLECTOR_CONFIG}"]
+        for service in [
+            "ingestion-analytics-processor",
+            "ingestion-heatmaps-processor",
+            "ingestion-clientwarnings-processor",
+            "ingestion-ai",
+        ]:
+            with self.subTest(service=service):
+                self.assertIn(f"targets: ['{service}:6738']", collector)
+        self.assertNotIn("ingestion-general", collector)
 
 
 @unittest.skipUnless(HAVE_SDK, "posthog-hogland SDK not installed")
@@ -146,7 +219,7 @@ class OverrideTemporalParityTest(unittest.TestCase):
 
     def test_feature_flags_reads_the_caches_django_writes(self):
         override = self._override()
-        flags_block = override.split("  feature-flags:", 1)[1].split("  ingestion-general:", 1)[0]
+        flags_block = override.split("  feature-flags:", 1)[1].split("  etcd:", 1)[0]
         self.assertIn(f"FLAGS_REDIS_URL={PostHogPreviewStack.FLAGS_REDIS_URL}", flags_block)
         self.assertIn("OBJECT_STORAGE_ENDPOINT=http://objectstorage:19000", flags_block)
         self.assertEqual(override.count(f"FLAGS_REDIS_URL={PostHogPreviewStack.FLAGS_REDIS_URL}"), 4)
@@ -263,6 +336,7 @@ class TemplateSyncTest(unittest.TestCase):
     def test_no_seed_bring_up_still_syncs_templates(self):
         backend = MagicMock()
         backend.web_url = "https://preview.example.com"
+        backend.exec.return_value = ExecResult(0, "1\n", "")
         preview = PostHogPreviewStack(backend, seed_demo_data=False)
         events: list[str] = []
         methods = (

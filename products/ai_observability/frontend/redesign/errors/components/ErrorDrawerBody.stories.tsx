@@ -39,7 +39,12 @@ const meta: Meta<typeof ErrorDrawerBody> = {
         message: ITEM.message,
         item: ITEM,
         isNew: true,
-        detail: ready({ item: ITEM, bucketStarts: DAYS, previousSeries: [0, 0, 0, 0, 0, 0, 0] }),
+        detail: ready({
+            item: ITEM,
+            bucketStarts: DAYS,
+            lastBucketPartial: false,
+            previousSeries: [0, 0, 0, 0, 0, 0, 0],
+        }),
         recentTraces: ready(TRACES),
         previews: PREVIEWS,
         timezone: 'UTC',
@@ -69,6 +74,16 @@ export const NotFound: Story = {
         detail: { status: 'not_found' },
         recentTraces: ready([]),
         previews: new Map(),
+        viewAllHref: null,
+    },
+}
+
+export const RangeTooLong: Story = {
+    args: {
+        message: null,
+        item: null,
+        isNew: false,
+        detail: { status: 'range_too_long', detail: 'Pick a range of 90 days or less.' },
         viewAllHref: null,
     },
 }

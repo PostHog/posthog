@@ -1,5 +1,6 @@
 """Data and error types that cross the replay vision boundary. No Django imports."""
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
@@ -12,6 +13,8 @@ MAX_SESSION_ID_LENGTH = 128
 RejectionKind = Literal["not_found", "consent", "invalid", "forbidden", "rate_limited"]
 
 NoteWriteRejection = Literal["forbidden", "not_finished"]
+
+type JsonValue = str | int | float | bool | None | Sequence[JsonValue] | Mapping[str, JsonValue]
 
 
 @dataclass(frozen=True, kw_only=True)

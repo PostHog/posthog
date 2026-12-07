@@ -63,6 +63,7 @@ INBOX_STEP = "products.slack_app.backend.logic.onboarding.inbox_channel_step"
 AI_STEP = "products.slack_app.backend.logic.onboarding.ai_consent_step"
 WELCOME_STEP = "products.slack_app.backend.logic.onboarding.channel_welcome_step"
 REPLIES_STEP = "products.slack_app.backend.logic.onboarding.replies_step"
+LINK_STEP = "products.slack_app.backend.logic.onboarding.link_account_step"
 INVITE = "products.slack_app.backend.logic.onboarding.invite_request"
 ANALYTICS_CAPTURE = "products.slack_app.backend.analytics.ph_background_capture"
 LINK_SCOPES = "chat:write,users:read,users:read.email"
@@ -412,24 +413,6 @@ def test_only_people_with_onboarding_left_start_the_workflow(
         assert (state is not None and state.started_at is not None) is starts
 
 
-@pytest.mark.django_db
-def test_a_burst_of_new_members_spreads_the_starts_over_time(org_team_user) -> None:
-    _, team, _ = org_team_user
-    integration = _install(team)
-    people = [f"U{index}" for index in range(dispatch.BURST_STARTS_PER_MINUTE + 1)]
-
-    with (
-        patch.object(dispatch, "is_slack_app_onboarding_enabled", return_value=True),
-        patch.object(dispatch, "_signal_with_start") as start,
-    ):
-        for person in people:
-            dispatch.request_onboarding(integration, person, may_start=True, spread_burst=True)
-        dispatch.request_onboarding(integration, "U_OPENED_THE_DM", may_start=True)
-
-    delays = [call.kwargs["start_delay_seconds"] for call in start.call_args_list]
-    assert delays == [*[0] * dispatch.BURST_STARTS_PER_MINUTE, 60, 0]
-
-
 def resolve_untagged_followup_mode_for_test() -> UntaggedFollowupMode:
     integration = require_workspace_integration(Integration.objects.get(integration_id=SLACK_TEAM_ID).id, SLACK_TEAM_ID)
     return resolve_untagged_followup_mode(integration, SLACK_USER_ID)
@@ -499,24 +482,69 @@ def test_a_step_set_elsewhere_keeps_its_number_and_shows_as_checked_in_the_threa
     assert "▰▰▱  2/3 done" in edits["100.1"]
 
 
+@pytest.mark.parametrize(
+    "linked, daily_focus, expected_start, expected_end, expected_link_source",
+    [
+        (
+            True,
+            False,
+            "Next in your PostHog setup: Your model.",
+            "Pick it up above when you have a minute, or skip the steps you don't need.",
+            None,
+        ),
+        (
+            False,
+            False,
+            "Next in your PostHog setup: Link your PostHog account. Then I can answer questions about your "
+            "product data, like _how many people signed up this week?_",
+            "_how many people signed up this week?_",
+            "reminder",
+        ),
+        (
+            False,
+            True,
+            "Next in your PostHog setup: Link your PostHog account.",
+            "_how many people signed up this week?_",
+            "reminder",
+        ),
+    ],
+)
 @pytest.mark.django_db
 def test_a_stalled_thread_gets_one_reminder_that_names_the_waiting_step(
-    org_team_user, link_user, slack_client: MagicMock, capture: MagicMock
+    org_team_user,
+    link_user,
+    slack_client: MagicMock,
+    capture: MagicMock,
+    linked: bool,
+    daily_focus: bool,
+    expected_start: str,
+    expected_end: str,
+    expected_link_source: str | None,
 ) -> None:
     _, team, user = org_team_user
     integration = _install(team)
-    _refresh(integration)
-    link_user(user)
-    _refresh(integration)
-    posts_before = slack_client.chat_postMessage.call_count
+    with patch(f"{LINK_STEP}.is_slack_app_daily_focus_enabled", return_value=daily_focus):
+        _refresh(integration)
+        if linked:
+            link_user(user)
+            _refresh(integration)
+        posts_before = slack_client.chat_postMessage.call_count
 
-    remind_onboarding(integration, SLACK_USER_ID)
-    remind_onboarding(integration, SLACK_USER_ID)
+        remind_onboarding(integration, SLACK_USER_ID)
+        remind_onboarding(integration, SLACK_USER_ID)
 
     assert slack_client.chat_postMessage.call_count == posts_before + 1
     reminder = _posts(slack_client)[-1]
     assert reminder["thread_ts"] == "100.1"
-    assert reminder["text"].startswith(f"<@{SLACK_USER_ID}> Your PostHog setup is waiting at step 2 of 3, Your model.")
+    assert reminder["text"].startswith(f"<@{SLACK_USER_ID}> {expected_start}")
+    assert reminder["text"].endswith(expected_end)
+    buttons = [el for block in reminder["blocks"] if block["type"] == "actions" for el in block["elements"]]
+    assert [json.loads(button["value"]).get("source") for button in buttons] == (
+        [expected_link_source] if expected_link_source else []
+    )
+    assert all(button["url"].startswith("http") for button in buttons)
+    # The link starts the work focus, so a reminder with a Link account button discloses it like the card does.
+    assert ("I read your recent Slack messages" in all_block_text(reminder["blocks"])) is daily_focus
 
 
 @pytest.mark.django_db

@@ -364,38 +364,27 @@ def _build_usage_resource(
     )
 
 
-def _build_fan_out_resource(
-    api_key: str,
-    config: BasetenEndpointConfig,
-    team_id: int,
-    job_id: str,
-    resumable_source_manager: ResumableSourceManager[BasetenResumeConfig],
-) -> Resource:
-    """Iterate an unpaginated parent list and fetch this child endpoint once per parent row."""
-    assert config.fan_out_parent is not None
-    parent_config = BASETEN_ENDPOINTS[config.fan_out_parent]
-    include_from_parent_fields = config.fan_out_include_parent_fields or {}
+def _has_fields(fields: tuple[str, ...]) -> Callable[[dict[str, Any]], bool]:
+    def _filter(item: dict[str, Any]) -> bool:
+        return all(item.get(name) not in (None, "") for name in fields)
 
-    parent_resource: EndpointResource = {
-        "name": parent_config.name,
-        "endpoint": {
-            "path": parent_config.path,
-            "data_selector": parent_config.data_key,
-            "paginator": SinglePagePaginator(),
-        },
-    }
-    child_resource: EndpointResource = {
+    return _filter
+
+
+def _fan_out_child_resource(config: BasetenEndpointConfig) -> EndpointResource:
+    assert config.fan_out_parent is not None
+    parent_name = BASETEN_ENDPOINTS[config.fan_out_parent].name
+    include_from_parent_fields = config.fan_out_include_parent_fields or {}
+    path_params = {config.fan_out_path_param: config.fan_out_parent_field, **config.fan_out_extra_path_params}
+    return {
         "name": config.name,
         "endpoint": {
             "path": config.path,
             "data_selector": config.data_key,
             "paginator": SinglePagePaginator(),
             "params": {
-                config.fan_out_path_param: {
-                    "type": "resolve",
-                    "resource": parent_config.name,
-                    "field": config.fan_out_parent_field,
-                },
+                param: {"type": "resolve", "resource": parent_name, "field": parent_field}
+                for param, parent_field in path_params.items()
             },
             # A parent deleted between enumeration and the child fetch 404s — skip it rather than
             # fail the whole sync. 429/5xx are retried by the client before hooks run, and any
@@ -405,7 +394,31 @@ def _build_fan_out_resource(
         # Copies parent context onto each child row so the linkage column is always present (and
         # the composite primary key stays unique table-wide).
         "include_from_parent": list(include_from_parent_fields),
-        "data_map": _rename_parent_fields_map(parent_config.name, include_from_parent_fields),
+        "data_map": _rename_parent_fields_map(parent_name, include_from_parent_fields),
+    }
+
+
+def _build_fan_out_resource(
+    api_key: str,
+    config: BasetenEndpointConfig,
+    team_id: int,
+    job_id: str,
+    resumable_source_manager: ResumableSourceManager[BasetenResumeConfig],
+) -> Resource:
+    """Iterate an unpaginated parent list and fetch this child endpoint once per parent row. A parent
+    that is itself a fan-out child (training_jobs) chains one more level up."""
+    chain = [config]
+    while chain[0].fan_out_parent:
+        chain.insert(0, BASETEN_ENDPOINTS[chain[0].fan_out_parent])
+    root_config = chain[0]
+
+    root_resource: EndpointResource = {
+        "name": root_config.name,
+        "endpoint": {
+            "path": root_config.path,
+            "data_selector": root_config.data_key,
+            "paginator": SinglePagePaginator(),
+        },
     }
 
     initial_paginator_state: Optional[dict[str, Any]] = None
@@ -418,30 +431,33 @@ def _build_fan_out_resource(
         # The framework checkpoints after each parent completes; a resumed run re-fetches the
         # (small) parent list and skips parents already fully synced. Full-refresh tables, so a
         # crash mid-parent can at most re-append that parent's children — bounded, and cleared by
-        # the next clean full refresh.
+        # the next clean full refresh. A two-level chain gets no checkpoints from the framework.
         if state:
             resumable_source_manager.save_state(BasetenResumeConfig(fanout_state=state))
 
     rest_config: RESTAPIConfig = {
         "client": _client_config(api_key),
-        "resources": [parent_resource, child_resource],
+        "resources": [root_resource, *(_fan_out_child_resource(level) for level in chain[1:])],
     }
-    resources = rest_api_resources(
-        rest_config,
-        team_id,
-        job_id,
-        None,
-        resume_hook=save_checkpoint,
-        initial_paginator_state=initial_paginator_state,
-    )
-    parent = next(r for r in resources if r.name == parent_config.name)
-    child = next(r for r in resources if r.name == config.name)
+    resources = {
+        resource.name: resource
+        for resource in rest_api_resources(
+            rest_config,
+            team_id,
+            job_id,
+            None,
+            resume_hook=save_checkpoint,
+            initial_paginator_state=initial_paginator_state,
+        )
+    }
 
-    # Drop parents missing the fan-out id. Stringifying a missing id would build a bogus child path
+    # Drop parents missing a fan-out id. Stringifying a missing id would build a bogus child path
     # (e.g. `/v1/models/None/deployments`) and could sync child rows keyed to a literal "None".
-    parent.add_filter(lambda item: item.get(config.fan_out_parent_field) not in (None, ""))
+    for parent_config, child_config in zip(chain, chain[1:]):
+        required = (child_config.fan_out_parent_field, *child_config.fan_out_extra_path_params.values())
+        resources[parent_config.name].add_filter(_has_fields(required))
 
-    return child
+    return resources[config.name]
 
 
 def validate_credentials(api_key: str) -> bool:

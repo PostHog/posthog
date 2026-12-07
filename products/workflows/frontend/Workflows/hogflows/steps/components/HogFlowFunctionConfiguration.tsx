@@ -211,7 +211,7 @@ export function HogFlowFunctionConfiguration({
     warnings?: Record<string, string>
     emailFieldErrors?: EmailFieldErrors
 }): JSX.Element {
-    const { workflow, logicProps, hogFunctionTemplatesById, hogFunctionTemplatesByIdLoading } = useValues(workflowLogic)
+    const { workflow, logicProps, hogFunctionTemplatesById, hogFunctionTemplateLoading } = useValues(workflowLogic)
     // The test panel loads a recent matching event; reuse it so autocomplete offers the property
     // names this workflow really carries. Already mounted by the surrounding step detail panel.
     const { sampleGlobals: realSampleGlobals } = useValues(hogFlowEditorTestLogic(logicProps))
@@ -235,7 +235,7 @@ export function HogFlowFunctionConfiguration({
         // undefined and the defaults would otherwise never be applied.
     }, [templateId, !!template])
 
-    if (hogFunctionTemplatesByIdLoading) {
+    if (!template && hogFunctionTemplateLoading(templateId)) {
         return (
             <div className="flex justify-center items-center">
                 <Spinner />

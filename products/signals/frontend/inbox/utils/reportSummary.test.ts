@@ -1,4 +1,4 @@
-import { isGeneratedPlanSection, parseReportSummary } from './reportSummary'
+import { isGeneratedPlanSection, parseReportSummary, reportProblemMarkdown, reportSummaryLead } from './reportSummary'
 
 describe('parseReportSummary', () => {
     const PROMPT_SHAPED =
@@ -97,5 +97,27 @@ describe('parseReportSummary', () => {
     it('treats an empty or missing summary as an empty lead', () => {
         expect(parseReportSummary(null)).toEqual({ lead: '', leadOffset: 0, sections: [] })
         expect(parseReportSummary('  \n')).toEqual({ lead: '', leadOffset: 0, sections: [] })
+    })
+})
+
+describe('reportProblemMarkdown', () => {
+    it.each([
+        ['Lead.\n\n## Problem\n\nThe handler returns early.', 'The handler returns early.'],
+        ['Signups fell 40%.', 'Signups fell 40%.'],
+        ['## Checkout errors doubled\n\nSince Monday.', '## Checkout errors doubled\n\nSince Monday.'],
+        ['  ', null],
+    ])('picks the problem text of %j', (summary, expected) => {
+        expect(reportProblemMarkdown(summary)).toEqual(expected)
+    })
+})
+
+describe('reportSummaryLead', () => {
+    it.each([
+        ['Users hit a dead button.\n\nMore detail.\n\n## Problem\n\nBody.', 'Users hit a dead button.'],
+        ['## Problem\n\nThe handler returns early. [Clicks](chart:c1)\n\nMore.', 'The handler returns early.'],
+        ['Errors doubled, see [the chart](chart:c1) for details.', 'Errors doubled, see the chart for details.'],
+        ['## Impact\n\n12 users.', ''],
+    ])('reads the lead of %j', (summary, expected) => {
+        expect(reportSummaryLead(summary)).toEqual(expected)
     })
 })

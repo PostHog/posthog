@@ -133,6 +133,13 @@ For workflow histories with the `tasks-end-run-at-sandbox-limit` patch, a run th
 If the session was saved, the run ends as soon as the agent is idle and no message is queued, so the task can start a new run.
 Directory resume snapshots cover `/tmp/workspace`, including nested Git worktrees
 and agent state. Paths outside that directory are not included.
+Modal deletes a resume snapshot after the task profile's `resume_snapshot_ttl_days`, which defaults to 30 days.
+A resume after that starts from a fresh sandbox and the run-log history, and checks out the run's branch again.
+Work that was not pushed is lost.
+`python manage.py delete_stale_resume_snapshots` lists the snapshots of tasks that no run has touched for longer than the task profile's `resume_snapshot_ttl_days`, and `--live-run` deletes them from Modal and from the run state.
+It keeps a snapshot that has not expired.
+Pass `--team-id` to limit it to one project.
+`--older-than-days` uses that number for every task in place of its profile and ignores snapshot expiry, so `--older-than-days 0` deletes every snapshot of tasks with no live run.
 Cloud launches set `POSTHOG_AGENT_STATE_DIR=/tmp/workspace/.posthog/agent-state`.
 The agent server links Claude's projects, session environment, plans and todos, and
 Codex's sessions and shell snapshots into that directory before starting a session.

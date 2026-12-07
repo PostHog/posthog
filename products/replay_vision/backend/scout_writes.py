@@ -94,6 +94,48 @@ def _scope_settings(scope: "dict | None") -> "tuple | None":
     return (scope["kind"], settings.model_dump())
 
 
+def _has_launch_marker(store: Any) -> bool:
+    return isinstance(store, dict) and store.get("start_on_launch") is True
+
+
+def _legacy_store(instance: ReplayScanner, store: Any) -> Any:
+    """The retired experiment type keeps its launch marker in `scanner_config`, no other type does."""
+    return store if instance.scanner_type == ScannerType.EXPERIMENT else None
+
+
+def _arms_start_on_launch(instance: ReplayScanner, attrs: Mapping[str, Any]) -> bool:
+    """Whether this write newly arms a disabled scanner to start when its experiment launches.
+
+    That is a deferred enable, so it takes the rule an enable takes. The marker sits in
+    `scanner_config` on the retired experiment type and in `scope` under the scope flag, and
+    `start_scanners_waiting_for_launch` honours either, so both have to reach the credit-limit rule.
+    """
+    arms_legacy = _has_launch_marker(_legacy_store(instance, attrs.get("scanner_config"))) and not _has_launch_marker(
+        instance.scanner_config
+    )
+    arms_scope = _has_launch_marker(attrs.get("scope")) and not _has_launch_marker(instance.scope)
+    return arms_legacy or arms_scope
+
+
+def _waits_for_a_launch(instance: ReplayScanner, attrs: Mapping[str, Any]) -> bool:
+    """Whether the scanner this write leaves behind is armed to start at launch, however it got there."""
+    return _has_launch_marker(_legacy_store(instance, attrs.get("scanner_config", instance.scanner_config))) or (
+        _has_launch_marker(attrs.get("scope", instance.scope))
+    )
+
+
+def _refuse_an_uncapped_scanner_that_starts_or_grows(*, turning_on: bool, changes_enabled_cost: bool) -> None:
+    """A scanner with no cap of its own may be fixed or stopped, but not started or widened."""
+    if turning_on:
+        raise ValidationError({"credit_limit": CREDIT_LIMIT_REQUIRED_TO_ENABLE})
+    if changes_enabled_cost:
+        raise ValidationError(
+            {
+                "credit_limit": "Set a credit limit before you change the targeting, sampling, or model of an enabled scanner."
+            }
+        )
+
+
 def check_scout_scanner_credit_limit(
     is_scout_caller: bool,
     *,
@@ -128,13 +170,7 @@ def check_scout_scanner_credit_limit(
         and attrs.get("credit_limit", instance.credit_limit) is None
     ):
         raise ValidationError({"free_only": FREE_ONLY_NOT_CLEARABLE})
-    # Arming a disabled experiment scanner to start on launch is a deferred enable.
-    arms_start_on_launch = (
-        instance.scanner_type == ScannerType.EXPERIMENT
-        and isinstance(attrs.get("scanner_config"), dict)
-        and attrs["scanner_config"].get("start_on_launch") is True
-        and (instance.scanner_config or {}).get("start_on_launch") is not True
-    )
+    arms_start_on_launch = _arms_start_on_launch(instance, attrs)
     turning_on = (attrs.get("enabled") and not instance.enabled) or arms_start_on_launch
     cost_fields = {"query", "sampling_rate", "provider", "model", "experiment_targeting"}
     changes_cost = any(field in attrs and attrs[field] != getattr(instance, field) for field in cost_fields)
@@ -152,20 +188,14 @@ def check_scout_scanner_credit_limit(
     changes_enabled_cost = attrs.get("enabled", instance.enabled) and changes_cost
     credit_limit = attrs.get("credit_limit", instance.credit_limit)
     if credit_limit is None:
-        if turning_on:
-            raise ValidationError({"credit_limit": CREDIT_LIMIT_REQUIRED_TO_ENABLE})
-        if changes_enabled_cost:
-            raise ValidationError(
-                {
-                    "credit_limit": "Set a credit limit before you change the targeting, sampling, or model of an enabled scanner."
-                }
-            )
+        _refuse_an_uncapped_scanner_that_starts_or_grows(
+            turning_on=turning_on, changes_enabled_cost=changes_enabled_cost
+        )
         return
     raises_limit = "credit_limit" in attrs and (instance.credit_limit is None or credit_limit > instance.credit_limit)
     # Without free-only, a running scanner bills up to its own limit, so that limit has to fit the org quota.
     # One armed to start on launch is about to run, so it counts as running here.
-    config = attrs.get("scanner_config", instance.scanner_config) or {}
-    armed_for_launch = instance.scanner_type == ScannerType.EXPERIMENT and config.get("start_on_launch") is True
+    armed_for_launch = _waits_for_a_launch(instance, attrs)
     starts_billing = (
         instance.free_only
         and attrs.get("free_only") is False

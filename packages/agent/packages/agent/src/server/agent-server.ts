@@ -187,6 +187,7 @@ import {
   readProductLaunch,
   readRunLaunch,
 } from "./launch/run-launch";
+import { assertRuntimeEnforcesRunPolicy } from "./launch/run-policy";
 import { type McpRelayResponse, McpRelayServer } from "./mcp-relay-server";
 import {
   CliProcessRegistry,
@@ -224,6 +225,7 @@ const agentErrorClassificationSchema = z.enum([
   "turn_ended_without_response",
   "subscription_usage_limit",
   "task_spend_limit",
+  "gateway_usage_limit",
   "upstream_request_rejected",
   "agent_error",
 ]) satisfies z.ZodType<AgentErrorClassification>;
@@ -1510,7 +1512,12 @@ export class AgentServer {
       const code =
         error instanceof CodexSubscriptionTokenError ? error.code : "unknown";
       this.logger.warn("ChatGPT token refresh failed", { code });
-      throw new Error(codexSubscriptionRefreshFailureMessage(error));
+      throw new Error(
+        codexSubscriptionRefreshFailureMessage(
+          error,
+          getProjectWebUrl(this.config.apiUrl, this.config.projectId),
+        ),
+      );
     }
   }
 
@@ -2406,6 +2413,7 @@ export class AgentServer {
     this.prewarmedStartupTurnPending = this.prewarmedRun;
 
     const runtimeAdapter = this.getRuntimeAdapter();
+    assertRuntimeEnforcesRunPolicy(launch.policy, runtimeAdapter);
 
     const telemetry = this.createRunTelemetry(
       payload,
@@ -2610,6 +2618,7 @@ export class AgentServer {
                   : undefined,
               serviceTier: this.config.serviceTier,
               configOverrides: codexConfigOverrides(launch),
+              toolOnly: launch.policy.toolOnly,
               developerInstructions: codexInstructions,
               httpHeaders: codexSubscriptionTokens
                 ? undefined

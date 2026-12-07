@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { getReactNativeSteps as getReactNativeStepsPA } from '../product-analytics/react-native'
 import { StepDefinition } from '../steps'
@@ -95,7 +98,7 @@ export const getReactNativeSteps = (ctx: OnboardingComponentsContext): StepDefin
 
                                 const App = () => {
                                   return (
-                                    <PostHogProvider apiKey="<ph_project_token>">
+                                    <PostHogProvider projectToken="<ph_project_token>">
                                       <PostHogErrorBoundary
                                         fallback={YourFallbackComponent}
                                         additionalProperties={{ screen: "home" }}

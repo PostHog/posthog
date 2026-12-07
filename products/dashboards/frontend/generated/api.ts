@@ -66,7 +66,7 @@ import type {
     DataColorThemeApi,
     DeleteTileRequestApi,
     MoveTileRequestApi,
-    PaginatedBoardSummaryListApi,
+    PaginatedBoardListItemListApi,
     PaginatedBoardVersionListApi,
     PaginatedDashboardBasicListApi,
     PaginatedDashboardTemplateListApi,
@@ -269,8 +269,8 @@ export const dashboardV2BoardsList = async (
     projectId: string,
     params?: DashboardV2BoardsListParams,
     options?: RequestInit
-): Promise<PaginatedBoardSummaryListApi> => {
-    return apiMutator<PaginatedBoardSummaryListApi>(getDashboardV2BoardsListUrl(projectId, params), {
+): Promise<PaginatedBoardListItemListApi> => {
+    return apiMutator<PaginatedBoardListItemListApi>(getDashboardV2BoardsListUrl(projectId, params), {
         ...options,
         method: 'GET',
     })
@@ -340,7 +340,7 @@ export const getDashboardV2BoardsDestroyUrl = (projectId: string, uid: string) =
 }
 
 /**
- * Delete a board. Its uid can then be reused.
+ * Delete a board. Its uid can then be reused. `undelete` brings it back.
  */
 export const dashboardV2BoardsDestroy = async (
     projectId: string,
@@ -371,6 +371,24 @@ export const dashboardV2BoardsRestoreCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(boardRestoreApi),
+    })
+}
+
+export const getDashboardV2BoardsUndeleteCreateUrl = (projectId: string, uid: string) => {
+    return `/api/projects/${projectId}/dashboard_v2/boards/${uid}/undelete/`
+}
+
+/**
+ * Bring back the most recently deleted board with this uid, with its document and history.
+ */
+export const dashboardV2BoardsUndeleteCreate = async (
+    projectId: string,
+    uid: string,
+    options?: RequestInit
+): Promise<BoardDetailApi> => {
+    return apiMutator<BoardDetailApi>(getDashboardV2BoardsUndeleteCreateUrl(projectId, uid), {
+        ...options,
+        method: 'POST',
     })
 }
 
