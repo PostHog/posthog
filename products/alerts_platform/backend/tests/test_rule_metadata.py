@@ -37,6 +37,7 @@ def test_a_template_needs_every_label_it_references(_name: str, value: str, refe
         ("unclosed_after_a_valid_one", "{{ $value }} then {{ humanize $value"),
         ("invalid_pattern", '{{ reReplaceAll "(" "" $labels.team }}'),
         ("pattern_that_matches_single_bytes", '{{ match "\\\\C" $labels.team }}'),
+        ("pattern_that_matches_inside_a_character", '{{ reReplaceAll "\\\\B" "-" $labels.team }}'),
         ("field_the_alert_data_lacks", "{{ .Team }}"),
         ("field_of_a_value_known_only_at_render", "{{ with (or $labels 1) }}{{ .team }}{{ end }}"),
         ("alert_data_printed_whole", "{{ . }}"),

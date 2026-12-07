@@ -1245,8 +1245,8 @@ _PATTERN_OPTIONS: Final = _pattern_options(captures=True)
 _MATCH_ONLY_OPTIONS: Final = _pattern_options(captures=False)
 
 
-# A `\C` after an even run of backslashes, so `\\C` (an escaped backslash, then C) is allowed.
-_BYTE_ESCAPE: Final = re2.compile(r"(?:^|[^\\])(?:\\\\)*\\C")
+# A `\C` or `\B` after an even run of backslashes, so `\\C` (an escaped backslash, then C) is allowed.
+_UNSUPPORTED_ESCAPE: Final = re2.compile(r"(?:^|[^\\])(?:\\\\)*\\[CB]")
 
 
 def compile_pattern(pattern: str, work: RenderWork) -> re2._Regexp:
@@ -1275,9 +1275,10 @@ def _compiled(pattern: str) -> re2._Regexp:
         regex = re2.compile(pattern, _PATTERN_OPTIONS)
     except re2.error:
         raise TemplateError(f"{pattern!r} is not a valid regular expression.") from None
-    if _BYTE_ESCAPE.search(pattern):
-        # RE2's `\C` matches one byte of a character, which splits it. Go refuses it too.
-        raise TemplateError(f"{pattern!r} is not a valid regular expression. `\\C` is not supported.")
+    if _UNSUPPORTED_ESCAPE.search(pattern):
+        # RE2's `\C` matches one byte of a character, which Go refuses too. RE2's `\B` also matches between
+        # the bytes of a character, where Go never looks, so it is refused rather than matching differently.
+        raise TemplateError(f"{pattern!r} uses `\\C` or `\\B`, which are not supported.")
     if any(not name.isascii() for name in regex.groupindex):
         raise TemplateError(f"{pattern!r} names a group with a character other than a letter, digit or `_`.")
     # RE2 leaves a group under `{0}` out of the program, but the binding still builds a span for it on each match.
