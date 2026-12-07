@@ -231,6 +231,7 @@ def _send(
         # reading as no delivery attempted at all. A transport words its own refusals safely, and
         # any other exception's text can carry a credential URL, so it is named by class.
         record_delivery(
+            source=message.source,
             team_id=team_id,
             configuration_id=configuration_id,
             provider=transport.provider,
@@ -259,6 +260,7 @@ def _send(
             )
         raise
     record_delivery(
+        source=message.source,
         team_id=team_id,
         configuration_id=configuration_id,
         provider=transport.provider,
