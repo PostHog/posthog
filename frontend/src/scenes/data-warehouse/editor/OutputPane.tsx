@@ -1136,7 +1136,7 @@ function LemonOutputError({
                         query={sourceQuery}
                         excludeDetail
                         title={
-                            <pre className="text-xs bg-danger-highlight p-2 rounded overflow-auto max-h-40 max-w-[80%] mx-auto text-left whitespace-pre-wrap break-words">
+                            <pre className="ph-no-capture text-xs bg-danger-highlight p-2 rounded overflow-auto max-h-40 max-w-[80%] mx-auto text-left whitespace-pre-wrap break-words">
                                 {error}
                             </pre>
                         }
