@@ -54,6 +54,7 @@ class PosthogJwtAudience(Enum):
     CUSTOMER_ANALYTICS_ACCOUNTS = "posthog:customer_analytics:accounts"
     SECURITY_HUB_RULES = "posthog:security_hub:rules"
     SECURITY_HUB_INTERNAL = "posthog:security_hub:internal"
+    CONNECTOR_GATEWAY = "posthog:connector_gateway"
 
 
 def signing_key_fingerprint(key: str) -> str:

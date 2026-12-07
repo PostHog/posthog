@@ -1,0 +1,125 @@
+# Connector gateway worker
+
+The connector gateway runs the calls that connect to a customer's data source or destination, outside the web process.
+The web process resolves the source config and sends it with each call, so the gateway needs no database.
+This gives the web process least privilege: it no longer opens connections to customer hosts.
+
+```text
+web (Django) -> connector-gateway-router -> worker pod: Flight server -> dispatcher -> action handler
+```
+
+This directory holds the worker.
+The worker has no database, Redis, Kafka, ClickHouse or Temporal access, and it does not use the ORM.
+
+## How a call works
+
+Each call is an Arrow Flight `DoAction`:
+
+- The action type is a `ConnectorAction` value, for example `source.validate_credentials`.
+- The body is an encoded `ActionRequest` (JSON, at most 1 MiB).
+- The one result is an encoded `ActionResponse` (JSON, at most 16 MiB).
+
+The contract is `products/warehouse_sources/backend/connector_gateway/contract.py`.
+The worker imports it only through `products/warehouse_sources/backend/facade/connector_gateway.py`.
+
+The worker checks each call in this order:
+
+1. The body size.
+2. The worker is not draining.
+3. The `authorization: Bearer <token>` header holds a valid scoped service token, and the token's body hash matches the body.
+4. The body decodes with the contract.
+5. The token's team, action and request id match the body.
+6. The action type, the `x-connector-action` header and the body name the same action. When the `x-request-id` header is present, it matches the body.
+7. A handler exists for the action.
+8. A call slot is free.
+
+A failure before the handler runs returns an error with `retry_safe: true`.
+A failure in the handler returns `source_error` (the handler raised `ActionFailed`) or `internal` (any other exception), with `retry_safe: false`.
+The worker never logs a request body, a response body or a config value.
+
+### Deadline
+
+pyarrow cannot read the gRPC deadline, so the router sends the remaining budget in the `x-connector-deadline-ms` header.
+The worker uses the smallest of that budget, the request's `deadline_seconds` and the action's `timeout_seconds`.
+Without the header, it uses the smaller of the last two.
+
+### Authentication
+
+Django mints the token with `ScopedServiceJwtPurpose` (`connector_gateway/minting.py`).
+The audience is `posthog:connector_gateway`, the time to live is 60 seconds, and the claims are `team_id`, `action`, `request_id` and `body_sha256`.
+The Flight process does not run `django.setup()`, so it verifies with PyJWT in `connector_gateway/token.py`, with the same algorithm and audience.
+It reads the keys from the `CONNECTOR_GATEWAY_JWT_SECRETS` environment variable, which comes from a Kubernetes secret.
+
+## Layout
+
+| Path                                    | What it holds                                                              |
+| --------------------------------------- | -------------------------------------------------------------------------- |
+| `worker/server.py`                      | The Flight server and `main()`                                             |
+| `worker/actions/__init__.py`            | The handler registry (`REGISTRY`), the `Deadline` and `ActionFailed` types |
+| `worker/dispatch.py`                    | The `Dispatcher` interface and `InlineDispatcher`                          |
+| `worker/probes.py`                      | The HTTP server for `/_liveness`, `/_readiness` and `/metrics`             |
+| `worker/state.py`                       | Readiness, draining and the call slots                                     |
+| `worker/settings.py`                    | The worker's runtime config, read from the environment                     |
+| `worker/metrics.py`                     | The Prometheus metrics                                                     |
+| `posthog/settings/connector_gateway.py` | The Django settings, used where a handler needs Django                     |
+
+The Flight process stays light: it does not set up Django or import sources.
+`InlineDispatcher` runs handlers in the Flight process, for tests and local runs.
+
+## Run it locally
+
+From the repo root:
+
+```bash
+CONNECTOR_GATEWAY_JWT_SECRETS=local-dev-connector-gateway-jwt \
+PYTHONPATH=.:services/connector-gateway \
+python -m worker.server
+```
+
+Check it:
+
+```bash
+curl localhost:8001/_readiness
+python -c "from pyarrow import flight; print(list(flight.FlightClient('grpc://127.0.0.1:8815').do_action('health'))[0].body.to_pybytes())"
+```
+
+## Environment variables
+
+| Variable                          | Default   | What it sets                                                        |
+| --------------------------------- | --------- | ------------------------------------------------------------------- |
+| `CONNECTOR_GATEWAY_JWT_SECRETS`   | none      | Token verification keys, comma-separated, newest first. Required.   |
+| `CONNECTOR_GATEWAY_FLIGHT_HOST`   | `0.0.0.0` | The Flight server's bind address                                    |
+| `CONNECTOR_GATEWAY_FLIGHT_PORT`   | `8815`    | The Flight server's port                                            |
+| `CONNECTOR_GATEWAY_HTTP_HOST`     | `0.0.0.0` | The probe server's bind address                                     |
+| `CONNECTOR_GATEWAY_HTTP_PORT`     | `8001`    | The probe server's port                                             |
+| `CONNECTOR_GATEWAY_CAPACITY`      | `4`       | Calls that run at the same time. A call over the limit gets `busy`. |
+| `CONNECTOR_GATEWAY_DRAIN_SECONDS` | `30`      | How long the worker waits for calls in flight after SIGTERM         |
+
+## Ports
+
+| Port   | Protocol     | Serves                                                                      |
+| ------ | ------------ | --------------------------------------------------------------------------- |
+| `8815` | Arrow Flight | Connector calls and the `health` action                                     |
+| `8001` | HTTP         | `/_liveness`, `/_readiness` (503 at startup and while draining), `/metrics` |
+
+## Metrics
+
+- `connector_gateway_action_total{action,source_type,outcome}`: calls. `outcome` is `ok` or a `GatewayErrorKind`.
+- `connector_gateway_action_duration_seconds{action,outcome}`: call duration.
+- `connector_gateway_in_flight`: calls that run now.
+- `connector_gateway_capacity`: calls that can run at the same time.
+- `connector_gateway_busy_total`: calls refused because every slot was in use.
+
+## Image
+
+`Dockerfile` builds FROM the main PostHog image of the same commit, because the worker runs the source classes of that image.
+It runs as the non-root `posthog` user under `tini`, with this directory as the build context.
+
+## Tests
+
+```bash
+pytest services/connector-gateway/worker/tests
+```
+
+The `Run connector gateway worker tests` step of `.github/workflows/ci-python.yml` runs them when this directory or the modules it imports change.
+The tests of the contract, the token and the Django settings are in `products/warehouse_sources/backend/connector_gateway/tests/` and run in the product's backend shard.
