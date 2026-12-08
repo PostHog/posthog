@@ -77,9 +77,9 @@ const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
 // A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
 // any character RFC 6265 allows. A `'` before a space, punctuation, a `name:` field or the end closes a quoted log string.
-const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$|[^\s\w;,"']{1,8}[A-Za-z][\w.-]{0,47}:))*`
+const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$|[^\s\w;,"']{1,8}[A-Za-z][\w.-]{0,47}:|[A-Za-z][\w.-]{0,47}:\s))*`
 // A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\")(?![^\s;,"\\]*"|[^\s\w;,"']{0,8}[A-Za-z][\w.-]{0,47}:)|\\?"(?=[^\s;,"'\\]))`
+const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|(?:"[^"\s;,\\]*"|\\"[^"\s;,\\]*\\")(?![^\s;,"\\]*"|[^\s\w;,"']{1,8}[A-Za-z][\w.-]{0,47}:|[A-Za-z][\w.-]{0,47}:\s)|\\?"(?=[^\s;,"'\\]))`
 const COOKIE_VALUE = String.raw`${COOKIE_QUOTED}?${COOKIE_UNQUOTED}`
 const COOKIE_REST = new RegExp(
     String.raw`(?:(?<==)${COOKIE_QUOTED})?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
