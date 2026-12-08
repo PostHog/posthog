@@ -186,6 +186,7 @@ class ExperimentQueryBuilder:
         cuped_config: CupedQueryConfig | None = None,
         activation_config: ExperimentEventExposureConfig | ActionsNode | None = None,
         feature_flag_rule_id: str | None = None,
+        materialize_ctes: bool = False,
     ) -> None:
         self.team = team
         self.metric = metric
@@ -203,6 +204,9 @@ class ExperimentQueryBuilder:
         self.cuped_config = cuped_config or CupedQueryConfig()
         if activation_blocks_cuped(metric, has_activation=activation_config is not None):
             self.cuped_config = CupedQueryConfig(enabled=False, lookback_days=self.cuped_config.lookback_days)
+        # Whether the query may declare a CTE AS MATERIALIZED. The caller decides from the ClickHouse
+        # settings it runs the query with, and sets enable_materialized_cte in them when this is True.
+        self.materialize_ctes = materialize_ctes
 
         # Frozen snapshot for builders that take a context instead of this builder,
         # such as ExposureQueryBuilder. Methods on this class read the self.* attributes,
