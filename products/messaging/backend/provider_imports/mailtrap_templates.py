@@ -46,6 +46,7 @@ _MARKED_LINK = re.compile("\x00posthog-link:(?P<name>unsubscribe_url|manage_subs
 _WORD_LOOKAROUND = 200
 _TRIMMED_BEFORE = re.compile(r"-[}%]\}\s*\Z")
 _TRIMMED_AFTER = re.compile(r"\s*\{[{%]-")
+_PLAIN_NAME = re.compile(r"[A-Za-z_@][\w.@-]{0,40}")
 # A tag of a Handlebars condition or loop, as in `{{#if a}}`, `{{^items}}` or `{{else if b}}`.
 _BLOCK_TAG = re.compile(r"\{\{~?\s*(?:[#^/]|else\b)")
 # A Liquid tag that can drop or repeat what follows it when the email renders, which `raw` can't.
@@ -239,7 +240,8 @@ def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
     if unsupported:
         them = "it" if len(unsupported) == 1 else "them"
         notes.append(
-            f"PostHog can't convert {_listed(unsupported)}, so the email shows {them} as written. Rewrite {them} in "
+            f"PostHog can't convert {_listed(map(_tag_kind, unsupported))}, so the email shows {them} as written. "
+            f"Rewrite {them} in "
             "Liquid."
         )
     if any(part.malformed for part in parts):
@@ -269,7 +271,7 @@ def convert_template(template: Mapping[str, Any]) -> ConvertedTemplate:
         text=body_text.text,
         notes=tuple(notes),
         has_content=bool(html_source.strip() or text_source.strip()),
-        unconverted_blocks=tuple(tag for tag in unsupported if _BLOCK_TAG.match(tag)),
+        unconverted_blocks=tuple(dict.fromkeys(_tag_kind(tag) for tag in unsupported if _BLOCK_TAG.match(tag))),
         as_written=any(part.malformed or part.too_large for part in parts),
     )
 
@@ -294,6 +296,26 @@ def _link_notes(links: set[str]) -> list[str]:
 
 def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
+
+
+def _tag_kind(tag: str) -> str:
+    """What kind of tag this is, such as "a `#each` block", without its arguments, which can hold private values."""
+    body = tag.strip("{}~ \t\r\n")
+    name = body.lstrip("#^/!~ ").split(maxsplit=1)[0] if body.lstrip("#^/!~ ") else ""
+    plain = bool(_PLAIN_NAME.fullmatch(name))
+    if body.startswith("#"):
+        return f"a `#{name}` block" if plain else "a block"
+    if body.startswith("^"):
+        return "an inverse block"
+    if body.startswith("/"):
+        return "a closing tag"
+    if body.startswith("!"):
+        return "a comment"
+    if name == "else":
+        return "an `else` branch"
+    if len(body.split()) > 1:
+        return f"a `{name}` helper" if plain else "a helper"
+    return "a variable"
 
 
 def _listed(names: Iterable[str]) -> str:
