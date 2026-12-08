@@ -34,7 +34,7 @@ class InstanceSetting(models.Model):
 
 
 # Short TTL, not a permanent lru_cache: that pinned each value for a worker's life, so a
-# DB-changed setting (e.g. a rotated SMTP password) never reached it without a restart.
+# DB-changed setting (e.g. a flipped kill switch) never reached it without a restart.
 _INSTANCE_SETTING_CACHE_TTL_SECONDS = 60
 _instance_setting_cache: dict[str, tuple[float, Any]] = {}
 _instance_setting_cache_lock = Lock()

@@ -7,3 +7,7 @@ rules:
           - '/console/oauth_application_panels.py'
           - '/test_oauth_application_console.py'
       owners: team-growth
+    - match:
+          - '/console/instance_settings_tool.py'
+          - '/test_instance_settings_tool.py'
+      owners: team-devex
