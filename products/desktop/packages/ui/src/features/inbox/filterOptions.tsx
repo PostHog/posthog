@@ -127,7 +127,7 @@ export const INBOX_SOURCE_OPTIONS: InboxSourceOption[] = [
 
 export const INBOX_REPORT_STATE_OPTIONS: readonly FilterOption<InboxReportStateFilter>[] =
   [
-    { value: "review_and_merge", label: "Review and merge" },
+    { value: "review_and_merge", label: "Open" },
     { value: "needs_decision", label: "Needs decision" },
     { value: "resolved", label: "Resolved" },
     { value: "dismissed", label: "Dismissed" },
