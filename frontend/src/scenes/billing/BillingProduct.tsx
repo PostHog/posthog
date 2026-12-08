@@ -33,6 +33,7 @@ import { BillingCompanionSection } from './BillingCompanionSection'
 import { BillingGauge } from './BillingGauge'
 import { BillingLimit } from './BillingLimit'
 import { BillingProductAddon } from './BillingProductAddon'
+import { BillingProductLinkButton } from './BillingProductLinkButton'
 import { billingProductLogic } from './billingProductLogic'
 import { BillingProductPricingTable } from './BillingProductPricingTable'
 import { DesktopUsageBreakdown } from './DesktopUsageBreakdown'
@@ -145,7 +146,8 @@ export const BillingProduct = ({ product }: { product: BillingProductV2Type }): 
                             </div>
                             <div>
                                 <h3 className="font-bold mb-0 flex items-center gap-x-2">
-                                    {displayProductName}{' '}
+                                    {displayProductName}
+                                    <BillingProductLinkButton productType={product.type} />
                                     {isTemporaryFreeProduct && (
                                         <LemonTag type="highlight">included with your plan</LemonTag>
                                     )}
