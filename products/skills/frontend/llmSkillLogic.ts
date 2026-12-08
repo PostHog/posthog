@@ -236,7 +236,7 @@ export interface llmSkillLogicValues {
     publishConflict: PublishConflict | null
     renamingSkill: boolean
     savingOwners: boolean
-    scoutHandover: ScoutPublishHandoverScoutApi[]
+    scoutHandover: ScoutPublishHandoverScoutApi[] | null
     scoutHandoverLoading: boolean
     selectedVersion: number | null
     shouldDisplaySkeleton: boolean
@@ -312,10 +312,10 @@ export interface llmSkillLogicActions {
         errorObject?: any
     }
     loadScoutHandoverSuccess: (
-        scoutHandover: ScoutPublishHandoverScoutApi[],
+        scoutHandover: ScoutPublishHandoverScoutApi[] | null,
         payload?: any
     ) => {
-        scoutHandover: ScoutPublishHandoverScoutApi[]
+        scoutHandover: ScoutPublishHandoverScoutApi[] | null
         payload?: any
     }
     loadSkill: () => any
@@ -678,10 +678,11 @@ export const llmSkillLogic = kea<llmSkillLogicType>([
                 return resolved as LLMSkillApi
             },
         },
-        // Scouts whose runs start acting as this user once they publish. The review shows the notice
-        // only, so a failed lookup leaves it out instead of blocking the publish.
+        // Scouts whose runs start acting as this user once they publish, or null when the lookup
+        // failed. The review must not read a failure as "no scouts", and a load failure would
+        // otherwise raise the generic error toast on top of the review's own notice.
         scoutHandover: {
-            __default: [] as ScoutPublishHandoverScoutApi[],
+            __default: [] as ScoutPublishHandoverScoutApi[] | null,
             loadScoutHandover: async () => {
                 try {
                     const response = await signalsScoutConfigPublishHandover(
@@ -690,7 +691,7 @@ export const llmSkillLogic = kea<llmSkillLogicType>([
                     )
                     return response.scouts
                 } catch {
-                    return []
+                    return null
                 }
             },
         },

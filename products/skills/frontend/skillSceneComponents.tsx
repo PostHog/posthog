@@ -103,7 +103,18 @@ function diffFiles(baseline: SkillFormFileValues[], current: SkillFormFileValues
 }
 
 function ScoutHandoverNotice(): JSX.Element | null {
-    const { scoutHandover } = useValues(llmSkillLogic)
+    const { scoutHandover, scoutHandoverLoading } = useValues(llmSkillLogic)
+    if (scoutHandoverLoading) {
+        return null
+    }
+    if (scoutHandover === null) {
+        return (
+            <LemonBanner type="warning">
+                Couldn't check whether this skill runs a scout. If it does, publishing makes the scout run as you, with
+                its current write access, report actions and custom image.
+            </LemonBanner>
+        )
+    }
     if (scoutHandover.length === 0) {
         return null
     }
@@ -126,6 +137,7 @@ export function SkillPublishReviewModal(): JSX.Element | null {
         nextVersion,
         isSkillFormSubmitting,
         versionDescription,
+        scoutHandoverLoading,
     } = useValues(llmSkillLogic)
     const { closePublishReview, submitSkillForm, setVersionDescription } = useActions(llmSkillLogic)
 
@@ -162,6 +174,7 @@ export function SkillPublishReviewModal(): JSX.Element | null {
                         type="primary"
                         onClick={submitSkillForm}
                         loading={isSkillFormSubmitting}
+                        disabledReason={scoutHandoverLoading ? 'Checking whether this skill runs a scout…' : undefined}
                         data-attr="llma-skill-review-publish-button"
                     >
                         {publishLabel}

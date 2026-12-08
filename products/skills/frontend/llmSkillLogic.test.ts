@@ -168,6 +168,22 @@ describe('llmSkillLogic', () => {
             expect(logic.values.mode).toBe(SkillMode.View)
         })
 
+        it('reads a failed scout lookup as unknown rather than as no scouts', async () => {
+            mockResolve.mockResolvedValue(resolveResponse(mockSkill))
+            mockPublishHandover.mockRejectedValue(new ApiError('Server error', 500))
+
+            logic = llmSkillLogic({ skillName: 'my-test-skill' })
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadSkillSuccess'])
+            logic.actions.setMode(SkillMode.Edit)
+            logic.actions.setSkillFormValues({ body: '# My skill, improved' })
+
+            logic.actions.requestPublish()
+            await expectLogic(logic).toDispatchActions(['loadScoutHandoverSuccess'])
+
+            expect(logic.values.scoutHandover).toBeNull()
+        })
+
         it('preserves form edits and advances the base version on a publish conflict', async () => {
             const conflictingLatest = {
                 ...mockSkill,
