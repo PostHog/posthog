@@ -145,10 +145,11 @@ def test_the_searches_become_threads_with_the_persons_threads_first(scopes, chan
 
 
 @pytest.mark.parametrize(
-    "refusals, waits, reason",
+    "replies, waits, reason",
     [
         ([_refusal("ratelimited", "5")], [5], None),
         ([_refusal("ratelimited", "5"), _refusal("ratelimited", "5")], [5], "rate_limited"),
+        ([_refusal("ratelimited", "5"), _page([]), _refusal("ratelimited", "5")], [5], "rate_limited"),
         ([_refusal("ratelimited", "120")], [], "rate_limited"),
         ([_refusal("ratelimited")], [], "rate_limited"),
         ([_refusal("missing_scope")], [], "not_authorized"),
@@ -157,15 +158,16 @@ def test_the_searches_become_threads_with_the_persons_threads_first(scopes, chan
     ids=[
         "waits out a short limit",
         "waits only once",
+        "waits only once across the searches",
         "never waits out a long limit",
         "never waits without a stated time",
         "scope is missing",
         "slack failed",
     ],
 )
-def test_a_refused_search_ends_the_read_after_at_most_one_short_wait(refusals, waits, reason) -> None:
+def test_a_refused_search_ends_the_read_after_at_most_one_short_wait(replies, waits, reason) -> None:
     with patch(f"{THREADS}.SlackWebClient") as client, patch(f"{THREADS}.time.sleep") as sleep:
-        client.return_value.api_call.side_effect = chain(refusals, repeat(_page([])))
+        client.return_value.api_call.side_effect = chain(replies, repeat(_page([])))
         if reason is None:
             assert fetch_threads(_token(), slack_user_id=ME, workspace_id="T0WORK", since=SINCE) == []
         else:
@@ -174,3 +176,13 @@ def test_a_refused_search_ends_the_read_after_at_most_one_short_wait(refusals, w
             assert failed.value.reason == reason
 
     assert [call.args[0] for call in sleep.call_args_list] == waits
+
+
+def test_a_refused_news_search_keeps_the_threads_that_involve_the_person() -> None:
+    ask = _hit("C0WORK", 30, "U0ANA", f"<@{ME}> can you check the export numbers?")
+
+    with patch(f"{THREADS}.SlackWebClient") as client:
+        client.return_value.api_call.side_effect = [_page([ask]), _page([]), _refusal("fatal_error")]
+        threads = fetch_threads(_token(), slack_user_id=ME, workspace_id="T0WORK", since=SINCE)
+
+    assert [thread.permalink for thread in threads] == [_link("C0WORK", 30)]

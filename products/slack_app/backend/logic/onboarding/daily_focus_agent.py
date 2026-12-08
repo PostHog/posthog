@@ -12,6 +12,7 @@ below checks that answer again before it renders the DM.
 """
 
 import re
+import time
 import asyncio
 import functools
 from datetime import datetime
@@ -31,14 +32,16 @@ from posthog.models.integration import SlackIntegration
 
 from products.mcp_store.backend.facade.api import slack_link_connects_slack_mcp, slack_mcp_installation_id
 from products.slack_app.backend.feature_flags import (
+    is_slack_app_daily_focus_agent_light_enabled,
     is_slack_app_daily_focus_enabled,
     is_slack_app_daily_focus_posthog_context_enabled,
-    is_slack_daily_focus_agent_light_enabled,
 )
 from products.slack_app.backend.logic.daily_focus import DailyFocusAccess, person_zone, resolve_daily_focus
 from products.slack_app.backend.logic.onboarding.daily_focus_threads import (
-    SEARCH_SCOPE,
+    CHANNEL_ID,
+    USER_ID,
     SlackReadFailed,
+    SlackUnavailable,
     fetch_threads,
     threads_text,
 )
@@ -91,20 +94,16 @@ PROMPTS_DIR = Path(__file__).parent / "prompts"
 
 # Sent once on the same session when the first answer is not the JSON object. The agent keeps what it read, so it
 # answers without reading Slack again.
+_JSON_RETRY_START = "Your last reply did not contain the JSON object the task asks for. Do not wait for anything. "
+_JSON_RETRY_END = "Reply now with only that JSON object, matching the schema above. Do not add prose or code fences."
 JSON_RETRY_PROMPT = (
-    "Your last reply did not contain the JSON object the task asks for. Do not wait for anything. "
-    'If the Slack tools failed, answer with "slack_unavailable" set and empty lists. '
-    "Reply now with only that JSON object, matching the schema above. Do not add prose or code fences."
+    f'{_JSON_RETRY_START}If the Slack tools failed, answer with "slack_unavailable" set and empty lists. '
+    f"{_JSON_RETRY_END}"
 )
-THREADS_JSON_RETRY_PROMPT = (
-    "Your last reply did not contain the JSON object the task asks for. Do not wait for anything. "
-    "Reply now with only that JSON object, matching the schema above. Do not add prose or code fences."
-)
+THREADS_JSON_RETRY_PROMPT = _JSON_RETRY_START + _JSON_RETRY_END
 
 # The agent writes these from what it read, so a message in a thread can shape them. They render into Slack mrkdwn,
 # so anything that is not a whole id, a channel name or a Slack permalink is dropped.
-_CHANNEL_ID = re.compile(r"[CG][A-Z0-9]+")
-_USER_ID = re.compile(r"[UW][A-Z0-9_]+")
 _CHANNEL_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,79}")
 _UNSAFE_IN_LINK = re.compile(r"[<>|\s\x00-\x1f\x7f]")
 WORKSPACE_HOST_CACHE_SECONDS = 24 * 60 * 60
@@ -135,7 +134,7 @@ class AgentSuggestion(BaseModel):
 
 class DailyFocusAgentOutput(BaseModel):
     # Set when the Slack tools failed, so the run reports why there is no DM instead of ending in prose.
-    slack_unavailable: Literal["rate_limited", "not_authorized", "other"] | None = None
+    slack_unavailable: SlackUnavailable | None = None
     intro: str = ""
     summary: list[AgentSummaryItem] = Field(default_factory=list)
     suggestions: list[AgentSuggestion] = Field(default_factory=list)
@@ -160,7 +159,7 @@ def _agent_owner(integration: WorkspaceIntegration, slack_user_id: str) -> tuple
     user = OnboardingContext(integration=integration, slack_user_id=slack_user_id).posthog_user
     if user is None or not is_slack_app_daily_focus_enabled(integration, user.distinct_id):
         return DailyFocusAccess.NONE, None
-    if is_slack_daily_focus_agent_light_enabled(integration, user.distinct_id):
+    if is_slack_app_daily_focus_agent_light_enabled(integration, user.distinct_id):
         if _search_token(integration, slack_user_id, user.distinct_id) is not None:
             return DailyFocusAccess.READY, user.id
         # Every new account link asks for the search scope, so linking again fixes a link from before it did.
@@ -183,7 +182,7 @@ def _prefetch_token(integration: WorkspaceIntegration, slack_user_id: str) -> Li
     """The person's Slack token when the run reads Slack itself and puts the threads in the prompt. None when the
     agent reads Slack through the person's Slack MCP."""
     user = OnboardingContext(integration=integration, slack_user_id=slack_user_id).posthog_user
-    if user is None or not is_slack_daily_focus_agent_light_enabled(integration, user.distinct_id):
+    if user is None or not is_slack_app_daily_focus_agent_light_enabled(integration, user.distinct_id):
         return None
     return _search_token(integration, slack_user_id, user.distinct_id)
 
@@ -192,7 +191,7 @@ def _search_token(
     integration: WorkspaceIntegration, slack_user_id: str, distinct_id: str | None
 ) -> LinkedUserToken | None:
     token = linked_user_token(slack_user_id=slack_user_id, slack_team_id=integration.integration_id)
-    if token is None or SEARCH_SCOPE not in token.scopes:
+    if token is None or not token.can_search:
         return None
     # Only the run owner's own link, so a run never reads Slack with a token another PostHog user granted.
     if distinct_id is None or token.user_distinct_id != distinct_id:
@@ -283,10 +282,7 @@ def to_work_focus(output: DailyFocusAgentOutput, slack_user_id: str, *, workspac
     kept = [
         item
         for item in output.summary
-        if not item.resolved
-        and not item.seen_by_person
-        and item.text.strip()
-        and _CHANNEL_ID.fullmatch(item.channel_id)
+        if not item.resolved and not item.seen_by_person and item.text.strip() and CHANNEL_ID.fullmatch(item.channel_id)
     ]
     summary = [
         WorkFocusSummaryItem(
@@ -303,7 +299,7 @@ def to_work_focus(output: DailyFocusAgentOutput, slack_user_id: str, *, workspac
             offer=_mrkdwn_text(item.offer)[:MAX_OFFER_CHARS],
             request=item.request.strip()[:MAX_REQUEST_CHARS],
             source_permalink=_slack_link(item.source_permalink, workspace_host),
-            source_author_id=_matching(_USER_ID, item.source_author_id),
+            source_author_id=_matching(USER_ID, item.source_author_id),
             source_channel_name=_matching(_CHANNEL_NAME, (item.source_channel_name or "").lstrip("#")),
         )
         for item in output.suggestions
@@ -411,7 +407,9 @@ def _agent_focus(
     posthog_context = _posthog_context_enabled(integration, slack_user_id)
     threads: str | None = None
     installation_ids: list[str] = []
+    poll_seconds = AGENT_POLL_SECONDS
     if token := _prefetch_token(integration, slack_user_id):
+        started = time.monotonic()
         try:
             found = fetch_threads(
                 token, slack_user_id=slack_user_id, workspace_id=integration.integration_id, since=since
@@ -425,6 +423,8 @@ def _agent_focus(
         if not found and not posthog_context:
             return to_work_focus(DailyFocusAgentOutput(), slack_user_id, workspace_host=None)
         threads = threads_text(found, zone)
+        # The Slack read and the agent share one activity, so the agent waits only for the time that is left.
+        poll_seconds -= int(time.monotonic() - started)
     else:
         installation_id = _slack_mcp(integration, slack_user_id, owner_id)
         if installation_id is None:
@@ -440,6 +440,7 @@ def _agent_focus(
             zone=zone,
             threads=threads,
             posthog_context=posthog_context,
+            poll_seconds=poll_seconds,
         )
     )
     # Only an agent with Slack tools can report that they failed. With the threads in the prompt, Slack was read.
@@ -463,6 +464,7 @@ async def _ask_agent(
     zone: ZoneInfo,
     threads: str | None,
     posthog_context: bool,
+    poll_seconds: int,
 ) -> DailyFocusAgentOutput:
     prompt = render_prompt(slack_user_id, since=since, zone=zone, threads=threads, posthog_context=posthog_context)
     session, output = await MultiTurnSession.start(
@@ -483,7 +485,7 @@ async def _ask_agent(
         profile=DAILY_FOCUS,
         step_name="slack_daily_focus",
         ai_stage="slack_app_daily_focus",
-        max_poll_seconds=AGENT_POLL_SECONDS,
+        max_poll_seconds=poll_seconds,
         mcp_credential_owner_id=owner_id,
         # The loop connector snapshot: the run mounts the person's Slack MCP and none of their other connections. With
         # the threads in the prompt the list is empty, which mounts no connection at all.

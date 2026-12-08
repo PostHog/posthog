@@ -22,6 +22,7 @@ from slack_sdk.errors import SlackApiError
 from posthog.dataclasses import frozen
 from posthog.egress.slack.client import SlackWebClient
 
+from products.slack_app.backend.services.slack_auth import SLACK_AUTH_FAILURE_CODES
 from products.slack_app.backend.services.slack_user_info import normalize_slack_response
 from products.slack_app.backend.services.slack_user_oauth import LinkedUserToken
 
@@ -29,8 +30,6 @@ logger = structlog.get_logger(__name__)
 
 SlackUnavailable = Literal["rate_limited", "not_authorized", "other"]
 
-# The account link must hold this scope before the run can search with its token.
-SEARCH_SCOPE = "search:read.public"
 _PRIVATE_SEARCH_SCOPE = "search:read.private"
 _SEARCH_METHOD = "assistant.search.context"
 _PAGE_SIZE = 20
@@ -45,24 +44,14 @@ _MAX_THREADS = 40
 _MAX_THREAD_MESSAGES = 30
 _MAX_TEXT_CHARS = 1500
 _MAX_PROMPT_CHARS = 60_000
-# The run waits once for a short rate limit. A longer one would use the time the agent needs before the activity ends.
+# A run waits once for a short rate limit. A longer wait, or one for each search, would use the time the agent needs
+# before the activity ends.
 _MAX_RETRY_AFTER_SECONDS = 30
 
-_NOT_AUTHORIZED = frozenset(
-    {
-        "missing_scope",
-        "not_allowed_token_type",
-        "invalid_auth",
-        "not_authed",
-        "token_revoked",
-        "token_expired",
-        "account_inactive",
-        "access_denied",
-    }
-)
+_NOT_AUTHORIZED = SLACK_AUTH_FAILURE_CODES | {"missing_scope", "not_allowed_token_type", "access_denied"}
 # Channels only. The work focus never reports on a direct message, so a hit from one is dropped even if Slack sends it.
-_CHANNEL_ID = re.compile(r"[CG][A-Z0-9]+")
-_USER_ID = re.compile(r"[UW][A-Z0-9_]+")
+CHANNEL_ID = re.compile(r"[CG][A-Z0-9]+")
+USER_ID = re.compile(r"[UW][A-Z0-9_]+")
 _TS = re.compile(r"\d+\.\d+")
 
 
@@ -106,27 +95,23 @@ def fetch_threads(
     token: LinkedUserToken, *, slack_user_id: str, workspace_id: str, since: datetime
 ) -> list[SlackThread]:
     """The channel threads that moved since `since`: first the ones the person is in or is named in, then the rest of
-    the channels they post in. Raises `SlackReadFailed` when Slack refuses a search."""
-    client = SlackWebClient(
-        token=token.access_token, source="slack_daily_focus", app_id="posthog", workspace_id=workspace_id
+    the channels they post in. Raises `SlackReadFailed` when Slack refuses a search and leaves no thread to show."""
+    search = _Search(
+        SlackWebClient(
+            token=token.access_token, source="slack_daily_focus", app_id="posthog", workspace_id=workspace_id
+        ),
+        channel_types="public_channel,private_channel" if _PRIVATE_SEARCH_SCOPE in token.scopes else "public_channel",
     )
-    channel_types = "public_channel"
-    if _PRIVATE_SEARCH_SCOPE in token.scopes:
-        channel_types += ",private_channel"
-
-    def search(query: str, *, after: datetime, pages: int) -> list[dict[str, Any]]:
-        return _search(client, query, after=int(after.timestamp()), channel_types=channel_types, pages=pages)
-
     person = f"<@{slack_user_id}>"
-    in_threads = search(f"with:{person} is:thread", after=since, pages=_THREAD_PAGES)
-    mentions = search(person, after=since, pages=1)
-    own_posts = search(f"from:{person}", after=since - timedelta(days=_ACTIVE_CHANNEL_DAYS), pages=1)
-    channels = _news_channels(mentions, own_posts)
-    news = (
-        search(" ".join(f"in:<#{channel_id}>" for channel_id in channels), after=since, pages=_NEWS_PAGES)
-        if channels
-        else []
-    )
+    in_threads = search.hits(f"with:{person} is:thread", after=since, pages=_THREAD_PAGES)
+    mentions = search.hits(person, after=since, pages=1)
+    try:
+        news = _news(search, person, mentions, since)
+    except SlackReadFailed:
+        # The news is extra. A refused news search must not discard the threads that ask the person something.
+        if not in_threads and not mentions:
+            raise
+        news = []
 
     drafts: dict[_ThreadKey, _ThreadDraft] = {}
     _add_hits(drafts, [*in_threads, *mentions], with_person=True)
@@ -174,6 +159,14 @@ def _thread_block(thread: SlackThread, zone: ZoneInfo) -> str:
     return "\n".join(lines)
 
 
+def _news(search: "_Search", person: str, mentions: list[dict[str, Any]], since: datetime) -> list[dict[str, Any]]:
+    own_posts = search.hits(f"from:{person}", after=since - timedelta(days=_ACTIVE_CHANNEL_DAYS), pages=1)
+    channels = _news_channels(mentions, own_posts)
+    if not channels:
+        return []
+    return search.hits(" ".join(f"in:<#{channel_id}>" for channel_id in channels), after=since, pages=_NEWS_PAGES)
+
+
 def _news_channels(mentions: Iterable[dict[str, Any]], own_posts: Iterable[dict[str, Any]]) -> list[str]:
     # A mention's channel comes first, so the search also returns the replies that show whether someone took the ask.
     named = [_channel_id(hit) for hit in mentions]
@@ -183,7 +176,7 @@ def _news_channels(mentions: Iterable[dict[str, Any]], own_posts: Iterable[dict[
 
 def _channel_id(hit: dict[str, Any]) -> str | None:
     value = hit.get("channel_id")
-    return value if isinstance(value, str) and _CHANNEL_ID.fullmatch(value) else None
+    return value if isinstance(value, str) and CHANNEL_ID.fullmatch(value) else None
 
 
 def _add_hits(drafts: dict[_ThreadKey, _ThreadDraft], hits: Iterable[dict[str, Any]], *, with_person: bool) -> None:
@@ -224,7 +217,7 @@ def _add_hits(drafts: dict[_ThreadKey, _ThreadDraft], hits: Iterable[dict[str, A
 def _message(ts: str, user_id: object, text: object, *, is_app: bool = False) -> ThreadMessage:
     return ThreadMessage(
         at=datetime.fromtimestamp(float(ts), tz=UTC),
-        user_id=user_id if isinstance(user_id, str) and _USER_ID.fullmatch(user_id) else None,
+        user_id=user_id if isinstance(user_id, str) and USER_ID.fullmatch(user_id) else None,
         text=text if isinstance(text, str) else "",
         is_app=is_app,
     )
@@ -234,56 +227,65 @@ def _optional_str(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _search(client: SlackWebClient, query: str, *, after: int, channel_types: str, pages: int) -> list[dict[str, Any]]:
-    hits: list[dict[str, Any]] = []
-    cursor: str | None = None
-    for _ in range(pages):
-        params: dict[str, Any] = {
-            "query": query,
-            "after": after,
-            "channel_types": channel_types,
-            "content_types": "messages",
-            "include_context_messages": "true",
-            # An app's reply is how the thread shows that an agent took the work.
-            "include_bots": "true",
-            "sort": "timestamp",
-            "limit": _PAGE_SIZE,
-        }
-        if cursor:
-            params["cursor"] = cursor
-        response = _call(client, params)
-        results = response.get("results")
-        messages = results.get("messages") if isinstance(results, dict) else None
-        hits.extend(message for message in messages or () if isinstance(message, dict))
-        metadata = response.get("response_metadata")
-        cursor = _optional_str(metadata.get("next_cursor")) if isinstance(metadata, dict) else None
-        if not cursor:
-            break
-    return hits
+class _Search:
+    def __init__(self, client: SlackWebClient, *, channel_types: str) -> None:
+        self._client = client
+        self._channel_types = channel_types
+        self._waited = False
+
+    def hits(self, query: str, *, after: datetime, pages: int) -> list[dict[str, Any]]:
+        hits: list[dict[str, Any]] = []
+        cursor: str | None = None
+        for _ in range(pages):
+            params: dict[str, Any] = {
+                "query": query,
+                "after": int(after.timestamp()),
+                "channel_types": self._channel_types,
+                "content_types": "messages",
+                "include_context_messages": "true",
+                # An app's reply is how the thread shows that an agent took the work.
+                "include_bots": "true",
+                "sort": "timestamp",
+                "limit": _PAGE_SIZE,
+            }
+            if cursor:
+                params["cursor"] = cursor
+            response = self._call(params)
+            results = response.get("results")
+            messages = results.get("messages") if isinstance(results, dict) else None
+            hits.extend(message for message in messages or () if isinstance(message, dict))
+            metadata = response.get("response_metadata")
+            cursor = _optional_str(metadata.get("next_cursor")) if isinstance(metadata, dict) else None
+            if not cursor:
+                break
+        return hits
+
+    def _call(self, params: dict[str, Any]) -> dict[str, Any]:
+        while True:
+            try:
+                return normalize_slack_response(self._client.api_call(_SEARCH_METHOD, params=params))
+            except SlackApiError as error:
+                code = error.response.get("error")
+                wait = _short_wait(error) if code == "ratelimited" and not self._waited else None
+                if wait is None:
+                    logger.warning(
+                        "slack_app_daily_focus_search_failed", error=code, workspace_id=self._client.workspace_id
+                    )
+                    raise SlackReadFailed(_reason(code)) from error
+                self._waited = True
+                time.sleep(wait)
 
 
-def _call(client: SlackWebClient, params: dict[str, Any]) -> dict[str, Any]:
-    waited = False
-    while True:
-        try:
-            return normalize_slack_response(client.api_call(_SEARCH_METHOD, params=params))
-        except SlackApiError as error:
-            code = error.response.get("error")
-            retry_after = _retry_after(error) if code == "ratelimited" else None
-            if not waited and retry_after is not None and retry_after <= _MAX_RETRY_AFTER_SECONDS:
-                waited = True
-                time.sleep(retry_after)
-                continue
-            logger.warning("slack_app_daily_focus_search_failed", error=code, workspace_id=client.workspace_id)
-            if code == "ratelimited":
-                raise SlackReadFailed("rate_limited") from error
-            raise SlackReadFailed("not_authorized" if code in _NOT_AUTHORIZED else "other") from error
+def _reason(code: object) -> SlackUnavailable:
+    if code == "ratelimited":
+        return "rate_limited"
+    return "not_authorized" if code in _NOT_AUTHORIZED else "other"
 
 
-def _retry_after(error: SlackApiError) -> int | None:
+def _short_wait(error: SlackApiError) -> int | None:
     headers = getattr(error.response, "headers", None) or {}
     try:
         seconds = int(str(headers.get("Retry-After")))
     except ValueError:
         return None
-    return seconds if seconds >= 0 else None
+    return seconds if 0 <= seconds <= _MAX_RETRY_AFTER_SECONDS else None

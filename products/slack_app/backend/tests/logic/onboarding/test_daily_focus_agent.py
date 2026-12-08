@@ -365,7 +365,7 @@ def test_the_light_run_reads_slack_with_the_link_token_and_mounts_no_slack_mcp(
 
     with (
         patch(f"{AGENT}.agent_owner_id", return_value=user.id),
-        patch(f"{AGENT}.is_slack_daily_focus_agent_light_enabled", return_value=True),
+        patch(f"{AGENT}.is_slack_app_daily_focus_agent_light_enabled", return_value=True),
         patch(f"{AGENT}.slack_mcp_installation_id", return_value=None),
         patch(f"{AGENT}.is_slack_app_daily_focus_posthog_context_enabled", return_value=posthog_context),
         patch(f"{AGENT}.MultiTurnSession.start", new=AsyncMock(return_value=(session, answer))) as start,

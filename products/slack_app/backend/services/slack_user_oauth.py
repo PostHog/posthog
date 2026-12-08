@@ -92,6 +92,10 @@ class LinkedUserToken:
     scopes: frozenset[str]
     user_distinct_id: str | None
 
+    @property
+    def can_search(self) -> bool:
+        return SEARCH_SCOPE in self.scopes
+
 
 def linked_user_token(*, slack_user_id: str, slack_team_id: str) -> LinkedUserToken | None:
     """The user token of the most recent link, with the scopes Slack granted it."""
@@ -362,9 +366,11 @@ SLACK_AUTHORIZE_URL = "https://slack.com/openid/connect/authorize"
 OIDC_SCOPES = "openid email profile"
 
 SLACK_OAUTH_V2_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize"
+# A link must hold this scope before PostHog can search Slack with its token.
+SEARCH_SCOPE = "search:read.public"
 # The search scopes let the work focus read the person's recent messages with `assistant.search.context`.
 # `users:read.email` keeps the email that the OIDC link stores for support.
-SEARCH_USER_SCOPES = ("search:read.public", "search:read.users", "users:read", "users:read.email")
+SEARCH_USER_SCOPES = (SEARCH_SCOPE, "search:read.users", "users:read", "users:read.email")
 OPTIONAL_SEARCH_USER_SCOPES = tuple(sorted(SLACK_OPTIONAL_USER_SCOPES))
 
 
