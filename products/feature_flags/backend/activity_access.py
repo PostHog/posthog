@@ -23,8 +23,10 @@ def readable_flag_item_ids(*, team_id: int, user_id: int) -> QuerySet | None:
     if not visible.restricts:
         return None
     flags = FeatureFlag.objects_including_soft_deleted.filter(team__project_id=team_id)
-    # The flag list refuses a user without access to flags before it applies the creator exemption.
-    if authorization.check(resource=resource, action=Action.VIEW, subject=subject):
+    # The flag list admits a user with access to flags or with a grant on at least one flag.
+    # It refuses anyone else before it applies the creator exemption.
+    has_flag_grant = not visible.excluded and bool(visible.ids)
+    if has_flag_grant or authorization.check(resource=resource, action=Action.VIEW, subject=subject):
         flags = filter_visible_project_objects(flags, team_id=team_id, include_all_if_admin=True, user_id=user_id)
     else:
         flags = flags.none()

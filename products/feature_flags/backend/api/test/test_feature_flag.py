@@ -4552,28 +4552,45 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             status.HTTP_200_OK if "denied" in expected_keys else status.HTTP_403_FORBIDDEN,
         )
 
-    def test_audit_logs_hide_own_flags_from_a_creator_without_flag_access(self):
+    @parameterized.expand(
+        [
+            ("no_flag_grants", False, status.HTTP_403_FORBIDDEN, set()),
+            ("a_flag_grant", True, status.HTTP_200_OK, {"own", "shared"}),
+        ]
+    )
+    def test_activity_of_a_member_without_flag_access(self, _name, grant_shared, list_status, expected_keys):
         self.organization.available_product_features = [{"key": AvailableFeature.AUDIT_LOGS, "name": "Audit logs"}]
         self.organization.save()
         enable_access_control(self.organization, role_based=True)
         caller = self._create_user("caller@posthog.com", level=OrganizationMembership.Level.MEMBER)
-        FeatureFlag.objects.create(team=self.team, created_by=caller, key="own")
+        membership_id = OrganizationMembership.objects.get(user=caller).id
+        flags = {
+            key: FeatureFlag.objects.create(team=self.team, created_by=creator, key=key)
+            for key, creator in (("own", caller), ("shared", self.user), ("other", self.user))
+        }
+        keys_by_item_id = {str(flag.id): key for key, flag in flags.items()}
         create_access_control(
-            team_id=self.team.id,
-            resource="feature_flag",
-            access_level="none",
-            organization_member_id=OrganizationMembership.objects.get(user=caller).id,
+            team_id=self.team.id, resource="feature_flag", access_level="none", organization_member_id=membership_id
         )
+        if grant_shared:
+            create_access_control(
+                team_id=self.team.id,
+                resource="feature_flag",
+                resource_id=str(flags["shared"].id),
+                access_level="viewer",
+                organization_member_id=membership_id,
+            )
 
         self.client.force_login(caller)
 
-        self.assertEqual(
-            self.client.get(f"/api/projects/{self.team.id}/feature_flags/").status_code, status.HTTP_403_FORBIDDEN
-        )
+        flag_list = self.client.get(f"/api/projects/{self.team.id}/feature_flags/")
+        self.assertEqual(flag_list.status_code, list_status)
+        if list_status == status.HTTP_200_OK:
+            self.assertEqual({flag["key"] for flag in flag_list.json()["results"]}, expected_keys)
         for audit_log in ("activity_log", "advanced_activity_logs"):
             response = self.client.get(f"/api/projects/{self.team.id}/{audit_log}/", {"scopes": "FeatureFlag"})
             self.assertEqual(response.status_code, status.HTTP_200_OK)
-            self.assertEqual(response.json()["results"], [])
+            self.assertEqual({keys_by_item_id[entry["item_id"]] for entry in response.json()["results"]}, expected_keys)
 
     def test_length_of_feature_flag_activity_does_not_change_number_of_db_queries(self):
         new_user = User.objects.create_and_join(
