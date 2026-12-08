@@ -542,7 +542,10 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
     def _post(self, query: dict[str, Any]) -> Any:
         return self.client.post(f"/api/projects/{self.team.id}/metrics/query/", {"query": query}, format="json")
 
-    def test_promql_query_runs_as_a_snuffle_range_query(self) -> None:
+    @parameterized.expand([("auto_step", {}, False), ("step_wider_than_the_range", {"interval": "minute_15"}, True)])
+    def test_promql_query_runs_as_a_snuffle_range_query(
+        self, _name: str, options: dict[str, str], hinted: bool
+    ) -> None:
         upstream = MagicMock(spec=requests.Response, status_code=200, headers={})
         upstream.json.return_value = {
             "status": "success",
@@ -559,10 +562,11 @@ class TestMetricsPromqlQueryApi(APIBaseTest):
         expr = 'sum by (job) (rate(http_requests_total{job="api"}[5m]))'
         with patch("posthog.api.snuffle_proxy.internal_requests.request", return_value=upstream) as request:
             response = self._post(
-                {"promql": expr, "dateFrom": "2026-10-28T10:00:00Z", "dateTo": "2026-10-28T11:00:00Z"}
+                {"promql": expr, "dateFrom": "2026-10-28T10:00:00Z", "dateTo": "2026-10-28T11:00:00Z", **options}
             )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
+        assert ("[5m] range" in response.json().get("hint", "")) == hinted
         assert request.call_args.args == ("POST", "http://snuffle.test:9091/api/v1/query_range")
         assert request.call_args.kwargs["data"]["query"] == expr
         [series] = response.json()["results"]
