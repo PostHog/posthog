@@ -98,7 +98,9 @@ impl OtlpTransport for ReqwestOtlpTransport {
     async fn post(&self, url: &str, headers: &[(&str, String)], body: &str) -> anyhow::Result<u16> {
         let mut request = self.client.post(url).body(body.to_string());
         for (k, v) in headers {
-            request = request.header(*k, v);
+            let mut value = reqwest::header::HeaderValue::from_str(v)?;
+            value.set_sensitive(true);
+            request = request.header(*k, value);
         }
         let response = request.send().await?;
         let status = response.status().as_u16();
