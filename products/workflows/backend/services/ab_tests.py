@@ -427,6 +427,12 @@ def _arm_actions(actions: list[dict[str, Any]], edges: list[dict[str, Any]], ste
     return [by_id[action_id] for action_id in seen if action_id != step.get("id") and action_id in by_id]
 
 
+_ENGAGEMENT_EVENTS_OFF: Final = (
+    "An A/B test is judged on engagement events. "
+    "Turn on 'Capture email engagement events' in the workflow settings to start it."
+)
+
+
 def _tracks_clicks(email: dict[str, Any]) -> bool:
     # Keep in sync with isClickTrackingEnabled in nodejs/src/cdp/services/hogflows/hogflow-sensitivity.ts.
     config = email.get("config") or {}
@@ -476,7 +482,14 @@ def _refuse_go_live(actions: list[dict[str, Any]], edges: list[dict[str, Any]], 
 
 
 def start_broadcast_ab_test(
-    *, team_id: int, user_id: int, workflow_id: str, workflow_name: str, actions: list, batch_job_id: str
+    *,
+    team_id: int,
+    user_id: int,
+    workflow_id: str,
+    workflow_name: str,
+    actions: list,
+    edges: list,
+    batch_job_id: str,
 ) -> dict[str, Any] | None:
     """Create the experiment of one A/B broadcast send, and return what its run carries, or None without a test."""
     step = next((action for action in actions or [] if action.get("type") == AB_TEST_ACTION_TYPE), None)
@@ -489,10 +502,14 @@ def start_broadcast_ab_test(
     team = Team.objects.get(id=team_id)
     if not ab_tests_enabled(team):
         raise serializers.ValidationError({"actions": "A/B test steps aren't available for this project."})
+    if not TeamWorkflowsConfig.objects.filter(team_id=team_id, capture_workflows_engagement_events=True).exists():
+        raise serializers.ValidationError({"actions": _ENGAGEMENT_EVENTS_OFF})
+    _refuse_go_live(actions, edges, step)
     config = step.get("config") or {}
     clicks = config.get("metric") == HogFlowABTestMetric.CLICKS
     deadline_hours = config.get("deadline_hours") or (4 if clicks else 24)
-    days = max(1, math.ceil(deadline_hours / 24))
+    # The goal window counts conversions, and stays whole even when the deadline judges the test sooner.
+    days = ab_test_judging_days(actions, edges, step)
     send_events = [
         {"key": "$workflow_id", "value": workflow_id, "operator": "exact", "type": "event"},
         {"key": "$workflow_batch_run_id", "value": batch_job_id, "operator": "exact", "type": "event"},
@@ -598,12 +615,7 @@ def launch_ab_tests(
     if user_id is None:
         raise serializers.ValidationError({"actions": "Publish this workflow as a user to start its A/B test."})
     if not TeamWorkflowsConfig.objects.filter(team_id=team_id, capture_workflows_engagement_events=True).exists():
-        raise serializers.ValidationError(
-            {
-                "actions": "An A/B test is judged on engagement events. "
-                "Turn on 'Capture email engagement events' in the workflow settings to start it."
-            }
-        )
+        raise serializers.ValidationError({"actions": _ENGAGEMENT_EVENTS_OFF})
     for step in drafts:
         _refuse_go_live(actions, edges, step)
     from products.experiments.backend.facade.contracts import CreateExperimentInput  # noqa: PLC0415

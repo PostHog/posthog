@@ -9095,7 +9095,10 @@ class HogFlowViewSet(
             audience_cohort = realtime_audience_cohort(self.team.project_id, hog_flow.trigger_filters)
             if audience_cohort is not None and not audience_cohort.can_finish:
                 raise exceptions.ValidationError(realtime_cohort_cant_finish_error(audience_cohort))
-            self._require_replay_vision_caller_access(request, self._edit_state().actions)
+            actions = self._edit_state().actions
+            self._require_replay_vision_caller_access(request, actions)
+            # Each send of an A/B broadcast starts its own experiment.
+            _refuse_launch_without_experiment_access({"request": request}, self.team, cast(list[dict], actions))
 
             batch_job_id = UUIDT()
 

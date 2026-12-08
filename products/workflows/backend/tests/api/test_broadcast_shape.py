@@ -6,11 +6,16 @@ from unittest.mock import MagicMock, patch
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
+
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.experiments.backend.facade.experiments import get_experiment
+from products.experiments.backend.models.experiment import Experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.workflows.backend.models import HogFlow, HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
+from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.services.broadcast_shape import BROADCAST_SHAPE_REQUIRED
 from products.workflows.backend.tests.api.test_hog_flow import (
     _email_function_template,
@@ -24,7 +29,7 @@ TRIGGER = {
     "type": "trigger",
     "config": {"type": "batch", "filters": {"properties": []}},
 }
-EMAIL = {
+EMAIL: dict[str, Any] = {
     "id": "email_node",
     "name": "Email",
     "type": "function_email",
@@ -42,7 +47,7 @@ EDGES = [
     {"from": "trigger_node", "to": "email_node", "type": "continue"},
     {"from": "email_node", "to": "exit_node", "type": "continue"},
 ]
-AB_TEST = {
+AB_TEST: dict[str, Any] = {
     "id": "ab_test_node",
     "name": "A/B test",
     "type": "ab_test",
@@ -180,6 +185,71 @@ class TestBroadcastShapeAPI(APIBaseTest):
             == 0
         )
         assert "experiment_id" not in HogFlow.objects.get(pk=created.json()["id"]).actions[1]["config"]
+
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    @patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
+    def test_an_ab_test_broadcast_keeps_its_goal_window_apart_from_the_deadline(
+        self, _ab_steps: MagicMock, _dispatch: MagicMock, _flag: MagicMock
+    ) -> None:
+        goal = {"events": [{"filters": {"events": [{"id": "signed_up", "name": "signed_up", "type": "events"}]}}]}
+        ab_test = {**AB_TEST, "config": {**AB_TEST["config"], "metric": "conversion", "goal": goal}}
+        created = self._create([TRIGGER, ab_test, EMAIL, SECOND_EMAIL, EXIT], AB_TEST_EDGES, status="active")
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+
+        sent = self.client.post(self._url(created.json()["id"], "/batch_jobs"), {}, format="json")
+
+        assert sent.status_code == status.HTTP_200_OK, sent.json()
+        job = HogFlowBatchJob.objects.get(hog_flow_id=created.json()["id"])
+        assert job.ab_test is not None and job.ab_test["deadline_hours"] == 24
+        experiment = get_experiment(team=self.team, experiment_id=job.ab_test["experiment_id"])
+        assert experiment is not None and (experiment.metrics or [{}])[0]["conversion_window"] == 7
+
+    @parameterized.expand(
+        [
+            ("engagement capture off", "Capture email engagement events"),
+            ("click tracking off", "click tracking off"),
+            ("a holdout arm", "holdout arm"),
+            ("a key without experiment:write", "experiment:write"),
+        ]
+    )
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    @patch("products.workflows.backend.services.ab_tests.feature_enabled_or_false", return_value=True)
+    def test_an_ab_test_broadcast_send_refuses_what_a_test_cannot_run_with(
+        self, _name: str, error: str, _ab_steps: MagicMock, dispatch: MagicMock, _flag: MagicMock
+    ) -> None:
+        ab_test: dict[str, Any] = AB_TEST
+        email: dict[str, Any] = SECOND_EMAIL
+        headers: dict[str, str] = {}
+        if error == "click tracking off":
+            email = {**SECOND_EMAIL, "config": {**SECOND_EMAIL["config"], "click_tracking_enabled": False}}
+        elif error == "holdout arm":
+            arms = [{"key": "control", "weight": 50}, {"key": "test", "weight": 50, "holdout": True}]
+            ab_test = {**AB_TEST, "config": {**AB_TEST["config"], "arms": arms}}
+        created = self._create([TRIGGER, ab_test, EMAIL, email, EXIT], AB_TEST_EDGES, status="active")
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        if error == "Capture email engagement events":
+            TeamWorkflowsConfig.objects.filter(team=self.team).update(capture_workflows_engagement_events=False)
+        elif error == "experiment:write":
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="workflows only",
+                user=self.user,
+                secure_value=hash_key_value(key),
+                scopes=["hog_flow:write", "person:read"],
+            )
+            headers = {"authorization": f"Bearer {key}"}
+
+        sent = self.client.post(self._url(created.json()["id"], "/batch_jobs"), {}, format="json", headers=headers)
+
+        assert sent.status_code == status.HTTP_400_BAD_REQUEST, sent.json()
+        assert error in str(sent.json())
+        assert not HogFlowBatchJob.objects.filter(hog_flow_id=created.json()["id"]).exists()
+        assert not Experiment.objects.filter(team=self.team).exists()
+        dispatch.assert_not_called()
 
     def test_create_with_extra_steps_passes_while_the_flag_is_off(self, flag: MagicMock) -> None:
         flag.return_value = False

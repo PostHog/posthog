@@ -69,6 +69,7 @@ def create_batch_job(
                 workflow_id=str(hog_flow_id),
                 workflow_name=hog_flow.name or "Broadcast",
                 actions=hog_flow.actions,
+                edges=hog_flow.edges,
                 batch_job_id=str(batch_job_id),
             )
             if hog_flow.origin_product == HogFlow.OriginProduct.BROADCASTS
