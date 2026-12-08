@@ -2,7 +2,7 @@ import { DateTime } from 'luxon'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
 import type { ModifiedRequest } from '~/common/api/router'
-import { instrumented } from '~/common/tracing/tracing-utils'
+import { instrumented, setSpanAttributes } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
 import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 import { UUID, UUIDT } from '~/common/utils/utils'
@@ -121,7 +121,7 @@ export class SourceWebhookError extends Error {
     }
 }
 
-// A 4xx rejection is the API answering the caller as designed, so it stays out of error tracking.
+// A 4xx rejection is the API answering the caller as designed, so it is neither captured nor marked as a span error.
 export function isUnexpectedWebhookError(error: unknown): boolean {
     return !(error instanceof SourceWebhookError && error.status < 500)
 }
@@ -581,6 +581,7 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
     @instrumented({
         key: 'cdpSourceWebhooksConsumer.processWebhook',
         shouldCaptureException: isUnexpectedWebhookError,
+        isSpanError: isUnexpectedWebhookError,
     })
     public async processWebhook(
         identifier: string,
@@ -589,6 +590,7 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
         // NOTE: To simplify usage we allow setting a range of extensions for webhooks
         // Currently we just ignore it
         const [webhookId, _extension] = identifier.split('.')
+        setSpanAttributes({ 'cdp.webhook_id': webhookId })
 
         const [webhook, hogFunctionState] = await Promise.all([
             this.getWebhook(webhookId),
@@ -621,6 +623,7 @@ export class CdpSourceWebhooksConsumer extends CdpConsumerBase<PluginsServerConf
     @instrumented({
         key: 'cdpSourceWebhooksConsumer.processManualTrigger',
         shouldCaptureException: isUnexpectedWebhookError,
+        isSpanError: isUnexpectedWebhookError,
     })
     public async processManualTrigger(
         teamId: number,

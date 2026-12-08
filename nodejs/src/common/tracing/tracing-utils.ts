@@ -71,7 +71,8 @@ export function withTracingSpan<T>(
     name: string,
     attrs: Attributes,
     fn: () => Promise<T>,
-    parentContext?: Context
+    parentContext?: Context,
+    isSpanError?: (error: unknown) => boolean
 ): Promise<T> {
     const ctx = parentContext ?? context.active()
     if (hasUnsampledParent(ctx)) {
@@ -89,8 +90,12 @@ export function withTracingSpan<T>(
                 span.setStatus({ code: SpanStatusCode.OK })
                 return out
             } catch (e: any) {
-                span.recordException(e)
-                span.setStatus({ code: SpanStatusCode.ERROR, message: e?.message })
+                if (isSpanError?.(e) ?? true) {
+                    span.recordException(e)
+                    span.setStatus({ code: SpanStatusCode.ERROR, message: e?.message })
+                } else {
+                    span.setAttribute('expected_error.message', String(e?.message))
+                }
                 throw e
             } finally {
                 span.end(getHighResTimestamp())
@@ -153,6 +158,8 @@ interface FunctionInstrumentationOptions {
     sendException?: boolean
     /** Called on a thrown error when `sendException` is on; false skips the capture. Timeouts are still reported. */
     shouldCaptureException?: (error: unknown) => boolean
+    /** Called on a thrown error; false leaves the span status unset, for a failure that is a designed answer to the caller. */
+    isSpanError?: (error: unknown) => boolean
     measureTime?: boolean
     /** Stamped as the `tag` attribute on the span and the summary metric, to tell apart callers sharing a key. */
     tag?: string
@@ -204,6 +211,7 @@ export async function instrumentFn<T>(
     const timeout = (typeof options === 'string' ? undefined : options.timeoutMs) ?? defaultConfig.TASK_TIMEOUT * 1000
     const sendException = (typeof options === 'string' ? undefined : options.sendException) ?? true
     const shouldCaptureException = typeof options === 'string' ? undefined : options.shouldCaptureException
+    const isSpanError = typeof options === 'string' ? undefined : options.isSpanError
     const logExecutionTime = (typeof options === 'string' ? undefined : options.logExecutionTime) ?? false
     const measureTime = (typeof options === 'string' ? undefined : options.measureTime) ?? true
     const tag = typeof options === 'string' ? undefined : options.tag
@@ -241,7 +249,8 @@ export async function instrumentFn<T>(
                           key,
                           tag ? { ...attributes, tag } : attributes,
                           funcReportingErrorsInSpan,
-                          parentContext
+                          parentContext,
+                          isSpanError
                       )
                 : funcReportingErrorsInSpan
         const result = tracingEnabled && summary ? await withSummary(key, tag, run) : await run()
