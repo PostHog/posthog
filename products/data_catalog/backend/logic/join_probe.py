@@ -44,7 +44,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.ph_client import ph_scoped_capture
 
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.warehouse_sources.backend.facade.api import all_queryable_table_keys
 from products.warehouse_sources.backend.facade.catalog_hints import SyncedSourceTable, synced_source_tables
@@ -240,11 +240,18 @@ def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UU
         return ProbeSummary()
     stored = JoinCandidate.objects.for_team(team_id).filter(source_id=source_id)
     candidates = list(stored.filter(id__in=candidate_ids, status=JoinCandidateStatus.PENDING))
-    # The sender can lose query access in the minutes before the check, so each run checks it again.
-    if not authorization.check(
-        resource=Resource(type=ResourceType.QUERY, project_id=team.id),
-        action=Action.VIEW,
-        subject=Subject(user_id=user.id),
+    # The sender can lose access to the project or to queries in the minutes before the check, so each run checks
+    # both again. A query check alone can pass for an organization member whose project access was taken away.
+    subject = Subject(user_id=user.id)
+    if not all(
+        authorization.check(
+            [
+                CheckRequest(resource=Resource.project(team.project_id), action=Action.VIEW, subject=subject),
+                CheckRequest(
+                    resource=Resource(type=ResourceType.QUERY, project_id=team.id), action=Action.VIEW, subject=subject
+                ),
+            ]
+        )
     ):
         return ProbeSummary(waiting=len(candidates))
     tables = synced_source_tables(team_id, _table_names(candidates))

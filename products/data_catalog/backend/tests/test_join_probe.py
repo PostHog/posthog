@@ -639,7 +639,8 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
 
         assert not JoinCandidate.objects.for_team(self.team.id).filter(id=candidate.id).exists()
 
-    def test_a_sender_who_lost_query_access_gets_no_check(self) -> None:
+    @parameterized.expand([("query", "query", False), ("project", "project", True)])
+    def test_a_sender_who_lost_access_gets_no_check(self, _name: str, resource: str, by_id: bool) -> None:
         candidate = self._send()
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
@@ -647,7 +648,9 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         self.organization.save()
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
-        AccessControl.objects.create(team=self.team, resource="query", access_level="none")
+        AccessControl.objects.create(
+            team=self.team, resource=resource, resource_id=str(self.team.id) if by_id else None, access_level="none"
+        )
 
         assert self._probe() == ProbeSummary(waiting=1)
 
