@@ -637,7 +637,7 @@ export class TransactionalSends {
         const suspension = this.deps.teamWorkflowsConfig
             .getEmailSendingSuspension(teamId)
             .then((suspended) => (lookups.suspended = !!suspended))
-        const quota = checkHogFlowQuotaLimits(hogFlow, teamId, this.deps.quotaLimiting)
+        const quota = this.quotaLimited(teamId, hogFlow)
         const eachRecipient = (check: (email: string) => Promise<unknown>, answers: (boolean | undefined)[]) =>
             Promise.all(
                 requests.map((request, i) =>
@@ -665,7 +665,7 @@ export class TransactionalSends {
         if (await suspension) {
             return whole('sending_suspended')
         }
-        if ((await quota).isLimited) {
+        if (await quota) {
             return whole('quota_limited')
         }
         await Promise.all([suppressed, unreachable])
@@ -719,6 +719,7 @@ export class TransactionalSends {
         invocation.state.triggerMetricPending = true
         // The send's wait counts from here, so it includes any time the run spends on the intake topic.
         invocation.state.acceptedAt = new Date().toISOString()
+        invocation.state.transactionalApi = true
         // Straight to the email queue: the flow's only step is the email, so a hop through the
         // workflow queue would only add latency to a password reset or a verification code.
         invocation.queue = 'email'
@@ -768,7 +769,17 @@ export class TransactionalSends {
         } finally {
             clearTimeout(timer)
         }
-        return failedOpen((await checkHogFlowQuotaLimits(hogFlow, teamId, this.deps.quotaLimiting)).isLimited)
+        return failedOpen(await this.quotaLimited(teamId, hogFlow))
+    }
+
+    // Python fills the transactional set only from the transactional launch date and for an organization billing gave
+    // a finite limit, so before then this check never refuses. Workflow runs never read it.
+    private async quotaLimited(teamId: number, hogFlow: HogFlow): Promise<boolean> {
+        const [workflowQuota, transactionalLimited] = await Promise.all([
+            checkHogFlowQuotaLimits(hogFlow, teamId, this.deps.quotaLimiting),
+            this.deps.quotaLimiting.isTeamQuotaLimited(teamId, 'workflow_transactional_emails'),
+        ])
+        return workflowQuota.isLimited || transactionalLimited
     }
 
     // The email worker skips a send for these reasons too, but only after the caller has its answer. Checking them
@@ -798,7 +809,7 @@ export class TransactionalSends {
                 this.deps.emailSuppression.isKnownSuppressed(teamId, email, { transactional: true })
             )
         )
-        const quota = checkHogFlowQuotaLimits(hogFlow, teamId, this.deps.quotaLimiting)
+        const quota = this.quotaLimited(teamId, hogFlow)
         // A DNS failure lets the send through.
         const recipientSkipReasons = Promise.all(
             recipients.map((email) => this.deps.emailValidation.getRecipientSkipReason(teamId, email))
@@ -818,7 +829,7 @@ export class TransactionalSends {
         if ((await suppressed).some(Boolean)) {
             return 'recipient_suppressed'
         }
-        if ((await quota).isLimited) {
+        if (await quota) {
             return 'quota_limited'
         }
         if ((await recipientSkipReasons).some(Boolean)) {

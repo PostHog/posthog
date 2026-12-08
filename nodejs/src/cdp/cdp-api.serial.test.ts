@@ -3423,21 +3423,29 @@ describe('CDP API', () => {
                 expect(producedTo('cdp_intake_msk_transactional_email')).toHaveLength(1)
             })
 
-            it('still refuses a marketing send over quota when its other refusal checks do not answer in time', async () => {
-                jest.spyOn(
-                    api['transactionalEmail']['teamWorkflowsConfigService'],
-                    'getEmailSendingSuspension'
-                ).mockReturnValue(new Promise(() => {}))
-                jest.spyOn(api['deps'].quotaLimiting, 'isTeamQuotaLimited').mockResolvedValue(true)
-                const marketingFlow = await insertHogFlow(transactionalFlow('api', 'active', 'marketing'))
+            it.each([
+                ['a marketing send over its email quota', 'marketing', 'workflow_emails'],
+                ['a send over its transactional email quota', 'transactional', 'workflow_transactional_emails'],
+            ] as const)(
+                'still refuses %s when its other refusal checks do not answer in time',
+                async (_label, category, resource) => {
+                    jest.spyOn(
+                        api['transactionalEmail']['teamWorkflowsConfigService'],
+                        'getEmailSendingSuspension'
+                    ).mockReturnValue(new Promise(() => {}))
+                    await setTeamQuotaLimited(hub, team, resource, true)
+                    try {
+                        const flow = await insertHogFlow(transactionalFlow('api', 'active', category))
 
-                const res = await send(marketingFlow.id, {
-                    Authorization: `Bearer ${mintToken(team.id, marketingFlow.id)}`,
-                })
+                        const res = await send(flow.id, { Authorization: `Bearer ${mintToken(team.id, flow.id)}` })
 
-                expect(res.status).toEqual(429)
-                expect(producedTo('cdp_intake_msk_transactional_email')).toEqual([])
-            })
+                        expect(res.status).toEqual(429)
+                        expect(producedTo('cdp_intake_msk_transactional_email')).toEqual([])
+                    } finally {
+                        await setTeamQuotaLimited(hub, team, resource, false)
+                    }
+                }
+            )
         })
 
         it('queues one run on the email fast lane with the recipient and the data', async () => {
@@ -5284,7 +5292,9 @@ describe('CDP API', () => {
             [
                 'the team is over its email quota',
                 () => {
-                    jest.spyOn(api['deps'].quotaLimiting, 'isTeamQuotaLimited').mockResolvedValue(true)
+                    jest.spyOn(api['deps'].quotaLimiting, 'isTeamQuotaLimited').mockImplementation(
+                        (_teamId, resource) => Promise.resolve(resource === 'workflow_emails')
+                    )
                     return { payload: body }
                 },
             ],
@@ -5330,18 +5340,27 @@ describe('CDP API', () => {
             expect(mockQueueInvocations).toHaveBeenCalledTimes(1)
         })
 
-        it('refuses a send of a marketing email when the team is over its email quota', async () => {
-            jest.spyOn(api['deps'].quotaLimiting, 'isTeamQuotaLimited').mockResolvedValue(true)
-            const marketingFlow = await insertHogFlow(transactionalFlow('api', 'active', 'marketing'))
-            const limitedBefore = await outcomeCount('quota_limited')
+        it.each([
+            ['a marketing email when the team is over its email quota', 'marketing', 'workflow_emails'],
+            [
+                'an email when the team is over its transactional email quota',
+                'transactional',
+                'workflow_transactional_emails',
+            ],
+        ] as const)('refuses a send of %s', async (_label, category, resource) => {
+            await setTeamQuotaLimited(hub, team, resource, true)
+            try {
+                const flow = await insertHogFlow(transactionalFlow('api', 'active', category))
+                const limitedBefore = await outcomeCount('quota_limited')
 
-            const res = await send(marketingFlow.id, {
-                Authorization: `Bearer ${mintToken(team.id, marketingFlow.id)}`,
-            })
+                const res = await send(flow.id, { Authorization: `Bearer ${mintToken(team.id, flow.id)}` })
 
-            expect(res.status).toEqual(429)
-            expect(await outcomeCount('quota_limited')).toEqual(limitedBefore + 1)
-            expect(mockQueueInvocations).not.toHaveBeenCalled()
+                expect(res.status).toEqual(429)
+                expect(await outcomeCount('quota_limited')).toEqual(limitedBefore + 1)
+                expect(mockQueueInvocations).not.toHaveBeenCalled()
+            } finally {
+                await setTeamQuotaLimited(hub, team, resource, false)
+            }
         })
 
         describe.each([
@@ -6103,30 +6122,40 @@ describe('CDP API', () => {
                 }
             )
 
-            it('refuses a whole batch of a marketing email when the team is over its email quota, without waiting on its recipients', async () => {
-                await setTeamQuotaLimited(hub, team, 'workflow_emails', true)
-                const read = stallSuppressionReads()
-                api['transactionalEmail']['refusalDeadline'] = () => new Promise<void>(() => {})
-                // An address no other test sends to, so no cached verdict answers before the held read.
-                const fresh = recipient(`ada-${new UUIDT().toString()}@example.com`)
-                try {
-                    const marketingFlow = await insertHogFlow(transactionalFlow('api', 'active', 'marketing'))
+            it.each([
+                ['a marketing email when the team is over its email quota', 'marketing', 'workflow_emails'],
+                [
+                    'an email when the team is over its transactional email quota',
+                    'transactional',
+                    'workflow_transactional_emails',
+                ],
+            ] as const)(
+                'refuses a whole batch of %s, without waiting on its recipients',
+                async (_label, category, resource) => {
+                    await setTeamQuotaLimited(hub, team, resource, true)
+                    const read = stallSuppressionReads()
+                    api['transactionalEmail']['refusalDeadline'] = () => new Promise<void>(() => {})
+                    // An address no other test sends to, so no cached verdict answers before the held read.
+                    const fresh = recipient(`ada-${new UUIDT().toString()}@example.com`)
+                    try {
+                        const flow = await insertHogFlow(transactionalFlow('api', 'active', category))
 
-                    const res = await supertest(app)
-                        .post(`/api/projects/${team.id}/hog_flows/${marketingFlow.id}/${TEMPLATE}`)
-                        .set({
-                            Authorization: `Bearer ${mintToken(team.id, marketingFlow.id, { claims: { kind: 'template_batch' } })}`,
-                        })
-                        .send({ variables: body.variables, recipients: [fresh] })
-                    await read.reached
+                        const res = await supertest(app)
+                            .post(`/api/projects/${team.id}/hog_flows/${flow.id}/${TEMPLATE}`)
+                            .set({
+                                Authorization: `Bearer ${mintToken(team.id, flow.id, { claims: { kind: 'template_batch' } })}`,
+                            })
+                            .send({ variables: body.variables, recipients: [fresh] })
+                        await read.reached
 
-                    expect(res.status).toEqual(429)
-                    expect(res.body).toEqual({ error: 'quota_limited' })
-                    expect(intakeRecords()).toEqual([])
-                } finally {
-                    await setTeamQuotaLimited(hub, team, 'workflow_emails', false)
+                        expect(res.status).toEqual(429)
+                        expect(res.body).toEqual({ error: 'quota_limited' })
+                        expect(intakeRecords()).toEqual([])
+                    } finally {
+                        await setTeamQuotaLimited(hub, team, resource, false)
+                    }
                 }
-            })
+            )
 
             it.each([
                 [
