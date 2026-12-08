@@ -21,7 +21,10 @@ from posthog.hogql.parser import parse_select
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.data_modeling.backend.facade.contracts import (
     IncrementalConfig,
     MaterializationForbiddenError,
@@ -159,7 +162,9 @@ def assert_user_can_build_on_connection(saved_query: "DataWarehouseSavedQuery", 
     if not engine.is_connection_model or engine.connection_id is None:
         return
     source = _postgres_connection(saved_query.team, engine.connection_id)
-    if not UserAccessControl(user=user, team=saved_query.team).check_access_level_for_object(source, "editor"):
+    if not authorization.check(
+        resource=resource_for_object(source), action=Action.EDIT, subject=Subject(user_id=user.pk)
+    ):
         raise MaterializationForbiddenError(SOURCE_EDIT_ACCESS_REFUSAL)
     if not source.view_materialization_enabled:
         raise MaterializationRefusedError(VIEW_MATERIALIZATION_DISABLED_ERROR)
