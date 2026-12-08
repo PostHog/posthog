@@ -11,7 +11,7 @@ from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 
 from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags, is_api_key_access_method, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import (
@@ -45,7 +45,7 @@ class EstimateBudget:
 
     # A pathological filter must not be able to hang the caller.
     max_execution_seconds: int
-    # ONLINE for the preview, since DEFAULT sends API-key callers such as MCP agents offline, where its budget times out.
+    # DEFAULT for request paths, so API-key traffic still routes offline; OFFLINE for the background refresher.
     workload: Workload
     # Scanning a slice and extrapolating: a 30-day scan of event-filtered queries reads billions of rows.
     scan_window_days: int
@@ -54,6 +54,8 @@ class EstimateBudget:
     unsampled_scan_window_days: int | None = None
     # Skips the exact attempt so the caller blocks for at most one query.
     sampled_only: bool = False
+    # Replaces `max_execution_seconds` for API-key callers such as MCP agents, whose queries run on the slower offline cluster.
+    api_key_max_execution_seconds: int | None = None
     # Reuses a result for the same team, user, and filter for this long. A user tweaking a draft re-sends
     # the same estimate many times a minute, and each one re-reads a week of events.
     result_cache_seconds: int = 0
@@ -75,7 +77,8 @@ SAVE_ESTIMATE_BUDGET = EstimateBudget(
 # sampling is unavailable they take an order-of-magnitude answer from a shorter window.
 PREVIEW_ESTIMATE_BUDGET = EstimateBudget(
     max_execution_seconds=10,
-    workload=Workload.ONLINE,
+    api_key_max_execution_seconds=20,
+    workload=Workload.DEFAULT,
     scan_window_days=7,
     unsampled_scan_window_days=2,
     result_cache_seconds=300,
@@ -216,6 +219,8 @@ def estimate_scanner_session_volume(
     filter is dropped and the broader eligible set counted — an over-count is the safe direction
     for a budget forecast.
     """
+    if budget.api_key_max_execution_seconds and is_api_key_access_method(get_query_tags().access_method):
+        budget = dataclasses.replace(budget, max_execution_seconds=budget.api_key_max_execution_seconds)
     # Sampling is only sound when every match must pass the sampled events leg; under OR, sessions
     # matched via unsampled branches (persons, cohorts, console logs) would be multiplied by the
     # correction. Without sampling the scan is full price, so bound its window instead.

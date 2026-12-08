@@ -20,6 +20,7 @@ from posthog.schema import FilterLogicalOperator, RecordingsQuery
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.printer import prepare_and_print_ast
 
+from posthog.clickhouse.query_tagging import AccessMethod, tags_context
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
 from posthog.models import User
@@ -192,6 +193,26 @@ def test_estimate_falls_back_to_sampling_only_when_the_exact_count_times_out(
     assert [s.max_bytes_to_read for s in settings] == [
         EXACT_ESTIMATE_MAX_BYTES if query_type.endswith("ExactQuery") else None for query_type in expected_query_types
     ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "access_method, expected_budgets",
+    [(None, [5, 10]), (AccessMethod.OAUTH, [5, 10]), (AccessMethod.PERSONAL_API_KEY, [10, 20])],
+)
+def test_api_key_previews_get_a_longer_budget(access_method: AccessMethod | None, expected_budgets: list[int]) -> None:
+    scanner = make_scanner()
+    with (
+        tags_context(access_method=access_method),
+        patch(
+            "products.replay_vision.backend.queries.execution.execute_hogql_query",
+            side_effect=[ClickHouseQueryTimeOut(), MagicMock(results=[[5, None]])],
+        ) as mock_execute,
+    ):
+        estimate_scanner_session_volume(
+            team=scanner.team, query=_EVENT_FILTERED_AND_QUERY, budget=PREVIEW_ESTIMATE_BUDGET
+        )
+    assert [call.kwargs["settings"].max_execution_time for call in mock_execute.call_args_list] == expected_budgets
 
 
 @pytest.mark.django_db
