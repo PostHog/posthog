@@ -192,12 +192,18 @@ EOF
             ;;
     esac
     [ -x "$2/../bin/dev-sandbox" ] || return 0
+    # bin/dev-sandbox lets the sandbox read only the clone that holds it and that clone's main clone.
+    # With an absolute core.hooksPath, a linked worktree elsewhere is neither, so its warm could read
+    # nothing: there is none, and the next commit in the worktree, which runs its own hooks, starts it.
+    [ "$(cd "$2/.." && pwd -P)" = "$(cd "$_ph_root" && pwd -P)" ] || return 0
     (
         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
             GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE
         export PH_WARM_HELPERS="$2/../bin/helpers" PH_WARM_TRIGGER="$1"
         # bin/dev-sandbox takes one command string, so the arguments travel in the environment.
-        cd "$_ph_root" && exec nohup nice -n 19 "$2/../bin/dev-sandbox" \
+        # nohup and nice by absolute path: they run before the sandbox exists, and PATH starts with
+        # the flox venv, which sandboxed code can write.
+        cd "$_ph_root" && exec /usr/bin/nohup /usr/bin/nice -n 19 "$2/../bin/dev-sandbox" \
             '. "$PH_WARM_HELPERS/worktree-borrow.sh" && . "$PH_WARM_HELPERS/hoglint-command.sh" && posthog_hoglint_warm_run "$PH_WARM_HELPERS" "$PH_WARM_TRIGGER"'
     ) </dev/null >/dev/null 2>&1 &
     return 0

@@ -43,6 +43,7 @@ import os
 import sys
 import hmac
 import json
+import stat
 import time
 import hashlib
 import secrets
@@ -214,8 +215,13 @@ class WarmOutcome:
     def read(self) -> dict[str, Any]:
         if self.path is None:
             return {}
+        # Sandboxed code can put a pipe or a link at the path: O_NONBLOCK keeps open() from waiting
+        # for a writer, O_NOFOLLOW refuses a link, and only a regular file is read.
         try:
-            with self.path.open("rb") as file:
+            descriptor = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+            with os.fdopen(descriptor, "rb") as file:
+                if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                    return {}
                 raw = file.read(MAX_WARM_OUTCOME_BYTES + 1)
             data = json.loads(raw) if len(raw) <= MAX_WARM_OUTCOME_BYTES else None
         except (OSError, ValueError):

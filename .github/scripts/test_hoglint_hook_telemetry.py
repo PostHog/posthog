@@ -1,3 +1,4 @@
+import os
 import sys
 import json
 import types
@@ -284,6 +285,19 @@ class TestRunProperties:
         properties = properties_of(repo, report, 0, hook="pre-push", warm_outcome=str(path), warm_waited_s=waited)
         assert {key: properties[key] for key in expected} == expected
         assert (properties["warm_age_s"] is None) == (expected["warm_seconds"] is None)
+
+    @pytest.mark.parametrize("kind", ["fifo", "symlink"])
+    def test_a_pipe_or_link_at_the_outcome_path_is_not_read(self, kind: str, repo: Path, tmp_path: Path) -> None:
+        path = tmp_path / "warm.outcome"
+        if kind == "fifo":
+            os.mkfifo(path)
+        else:
+            target = tmp_path / "elsewhere"
+            target.write_text('{"trigger": "post-merge", "status": "0", "seconds": 1, "ended_at": 1}')
+            path.symlink_to(target)
+        report = {"format": 1, "command": "compare", "base": {"source": ""}, "head": {"source": ""}}
+        properties = properties_of(repo, report, 0, hook="pre-push", warm_outcome=str(path), warm_waited_s="0")
+        assert properties["warm_trigger"] is None
 
     def test_a_finding_has_one_fingerprint_in_both_hooks_wherever_its_line_is(self, repo: Path) -> None:
         moved = {**BLOCKING_FINDING, "line": 400, "message": f"{FACADE} imports django.db at line 400"}
