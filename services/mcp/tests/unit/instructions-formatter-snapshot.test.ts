@@ -215,6 +215,52 @@ describe('InstructionsFormatter prompt snapshots', () => {
         expect(rendered).not.toContain('### Feature flags')
     })
 
+    const LEARN_SKILL_LINE = 'Load a skill with `learn posthog:<skill>`.'
+    const INSTALLED_SKILL_LINE = 'Read the skill from your installed PostHog skills.'
+
+    it.each([
+        {
+            name: 'a cli client whose learn serves skills',
+            mcpConsumer: undefined,
+            shown: LEARN_SKILL_LINE,
+            hidden: INSTALLED_SKILL_LINE,
+        },
+        {
+            name: 'the plugin, whose learn serves only guides',
+            mcpConsumer: 'plugin',
+            shown: INSTALLED_SKILL_LINE,
+            hidden: LEARN_SKILL_LINE,
+        },
+    ])('tells $name how to load the feature flags skills', ({ mcpConsumer, shown, hidden }) => {
+        const base = claudeChatState({ [MCP_EXEC_SKILLS_FEATURE_FLAG]: true, [MCP_FEATURE_FLAGS_LAUNCH_FLAG]: true })
+        const state = {
+            ...base,
+            clientProfile: new MCPClientProfile({ vendorClient: 'ClaudeCode' }),
+            requestContext: { ...base.requestContext, mcpConsumer },
+        } as ResolvedState
+        const rendered = new InstructionsBuilder(STATIC_CTX.guidelines).buildExecCommandReference(state)
+
+        expect(rendered).toContain(shown)
+        expect(rendered).not.toContain(hidden)
+    })
+
+    it.each([
+        { learnToolEnabled: true, shown: LEARN_SKILL_LINE, hidden: INSTALLED_SKILL_LINE },
+        { learnToolEnabled: false, shown: INSTALLED_SKILL_LINE, hidden: LEARN_SKILL_LINE },
+    ])(
+        'picks the feature flags skill line in tools mode when learnToolEnabled is $learnToolEnabled',
+        ({ learnToolEnabled, shown, hidden }) => {
+            const rendered = new InstructionsFormatter().buildToolsInstructions({
+                ...STATIC_CTX,
+                featureFlagsLaunchEnabled: true,
+                learnToolEnabled,
+            })
+
+            expect(rendered).toContain(shown)
+            expect(rendered).not.toContain(hidden)
+        }
+    )
+
     // `notebooks-add-cell` is flag-gated, so the Python-in-a-notebook guidance has to
     // follow the advertised tool set rather than assume the cell surface exists.
     it('derives notebookCellsEnabled from the advertised tools', () => {

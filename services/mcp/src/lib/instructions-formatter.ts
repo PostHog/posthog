@@ -337,8 +337,17 @@ export class InstructionsFormatter {
         ]
     }
 
-    private featureFlagsLaunchSections(ctx: InstructionsContext): string[] {
-        return ctx.featureFlagsLaunchEnabled ? [FEATURE_FLAGS_LAUNCH] : []
+    private featureFlagsLaunchSections(ctx: InstructionsContext, learnSkills: boolean): string[] {
+        if (!ctx.featureFlagsLaunchEnabled) {
+            return []
+        }
+        return [
+            formatPrompt(FEATURE_FLAGS_LAUNCH, {
+                skill_loading: learnSkills
+                    ? 'Load a skill with `learn posthog:<skill>`.'
+                    : 'Read the skill from your installed PostHog skills. If you do not have it, use the available tool descriptions.',
+            }),
+        ]
     }
 
     private inboxNudgeSections(ctx: InstructionsContext, execSyntax: boolean): string[] {
@@ -408,7 +417,7 @@ export class InstructionsFormatter {
                 ...this.knowledgeFirstSections(ctx),
                 ...this.inboxFirstSections(ctx, false),
                 ...this.inboxNudgeSections(ctx, false),
-                ...this.featureFlagsLaunchSections(ctx),
+                ...this.featureFlagsLaunchSections(ctx, ctx.learnToolEnabled === true),
                 TOOL_SEARCH,
                 ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY),
                 RETRIEVING_DATA,
@@ -629,7 +638,7 @@ export class InstructionsFormatter {
                 ...(claudeChat ? [] : this.inboxFirstSections(ctx, true)),
                 // The full nudge passes the same cap, so claude.ai gets its short form.
                 ...this.inboxNudgeSections(ctx, true),
-                ...(claudeChat ? [] : this.featureFlagsLaunchSections(ctx)),
+                ...(claudeChat ? [] : this.featureFlagsLaunchSections(ctx, skillsEnabled)),
                 ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY_COMPACT, { learnAnalytics: !!learnSection }),
                 ...(ctx.cliLearnLayout ? [QUERY_TOOL_ROUTING] : []),
                 ...(ctx.cliLearnLayout && replayVisionAvailable(ctx) ? [REPLAY_VISION] : []),
@@ -662,7 +671,7 @@ export class InstructionsFormatter {
             CLI_SYNTAX,
             ...this.inboxFirstSections(ctx, true),
             ...this.inboxNudgeSections(ctx, true),
-            ...this.featureFlagsLaunchSections(ctx),
+            ...this.featureFlagsLaunchSections(ctx, false),
             ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY),
             CLI_SCHEMA_DRILLDOWN,
             CLI_DATA_DISCOVERY,
