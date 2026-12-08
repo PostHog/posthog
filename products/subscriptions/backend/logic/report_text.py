@@ -135,9 +135,9 @@ class ReportText(BaseModel):
             elif not styled:
                 parts.append(f"{_change_prefix(item)}{item.text}")
             elif item.kind == "change":
-                parts.append(_inline_code(item.text, prefix=_change_prefix(item)))
+                parts.append(inline_code(item.text, prefix=_change_prefix(item)))
             elif item.kind in ("name", "value"):
-                parts.append(_inline_code(item.text))
+                parts.append(inline_code(item.text))
             elif item.kind == "time":
                 parts.append(_wrap(item.text, "_"))
             else:
@@ -167,7 +167,7 @@ def _wrap(text: str, marker: str, prefix: str = "") -> str:
     return f"{text[:start]}{marker}{prefix}{core}{marker}{text[start + len(core) :]}"
 
 
-def _inline_code(text: str, prefix: str = "") -> str:
+def inline_code(text: str, prefix: str = "") -> str:
     # A backtick inside the item would end the code span early.
     return _wrap(text.replace("`", ""), "`", prefix)
 
