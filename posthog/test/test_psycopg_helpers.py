@@ -1,6 +1,7 @@
 import socket
 import asyncio
 import threading
+import contextlib
 
 import pytest
 from unittest.mock import patch
@@ -147,8 +148,10 @@ class _FakeUserDatabaseServer:
         self._thread.start()
 
     def close(self) -> None:
-        # Closing a listening socket does not wake a blocked `accept()` on Linux, so a last
-        # connection wakes it and the thread exits before the socket closes.
+        """Wake the blocked `accept()` with a last connection, then join its thread.
+
+        Closing a listening socket does not wake `accept()` on Linux.
+        """
         self._closing.set()
         socket.create_connection(("127.0.0.1", self.port)).close()
         self._thread.join()
@@ -266,18 +269,16 @@ class TestRefuseBinaryResults:
     @parameterized.expand([("execute", _execute), ("stream", _stream), ("copy", _copy_out)])
     def test_user_server_cursor_refuses_a_binary_format_result(self, _name, read) -> None:
         server = _FakeUserDatabaseServer(binary_column_format=1)
-        # Not a context manager: its exit sends COMMIT, which a refused COPY leaves no room for.
-        connection = psycopg.connect(
-            host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=UserServerCursor
-        )
         try:
-            with connection.cursor() as cursor:
-                with pytest.raises(BinaryResultRefusedError, match="binary-format result"):
-                    read(cursor)
-                with pytest.raises(psycopg.ProgrammingError):
-                    cursor.fetchall()
+            with contextlib.closing(
+                psycopg.connect(host="127.0.0.1", port=server.port, sslmode="disable", cursor_factory=UserServerCursor)
+            ) as connection:
+                with connection.cursor() as cursor:
+                    with pytest.raises(BinaryResultRefusedError, match="binary-format result"):
+                        read(cursor)
+                    with pytest.raises(psycopg.ProgrammingError):
+                        cursor.fetchall()
         finally:
-            connection.close()
             server.close()
 
     def test_user_server_server_cursor_refuses_a_binary_format_description(self) -> None:
