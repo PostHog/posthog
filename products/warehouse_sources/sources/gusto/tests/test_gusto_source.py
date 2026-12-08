@@ -44,7 +44,10 @@ class TestGustoSource:
         # Rows are restated in place (a payroll moves from calculated to processed), so merge only.
         assert schema.supports_append is False
 
-    @parameterized.expand([(endpoint,) for endpoint in INCREMENTAL_ENDPOINTS])
+    # `sorted()` because INCREMENTAL_ENDPOINTS is a set: its iteration order follows the process's
+    # hash seed, so the generated test ids changed between processes and no two pytest-xdist
+    # workers collected the same list.
+    @parameterized.expand([(endpoint,) for endpoint in sorted(INCREMENTAL_ENDPOINTS)])
     def test_canonical_descriptions_document_the_cursor_column(self, endpoint: str) -> None:
         cursor = INCREMENTAL_FIELDS[endpoint][0]["field"]
         assert cursor in (CANONICAL_DESCRIPTIONS[endpoint].get("columns") or {})

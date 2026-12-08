@@ -113,6 +113,20 @@ The larger fixed cost is collection: each shard of the product collects all 58,0
 
 _Also asked as:_ too many parametrized tests, trim the warehouse-sources suite, delete per-source tests, why is the last warehouse-sources shard slow
 
+### Spread the warehouse vendor suites over more cores with `-n auto`
+
+**Verdict: accepted for the catalog step and the repo invariants** · Dec 2026 · [#148536](https://github.com/PostHog/posthog/pull/148536)
+
+A pytest process uses one core, so a 2-vCPU runner is half idle through the job's parallel steps. [#147869](https://github.com/PostHog/posthog/pull/147869) put the vendor catalog step and the repo invariants on `-n auto`, which left them capped at two workers by the runner rather than by the work.
+
+`depot-ubuntu-24.04-4` gives them four. Against #147869's own two full passes on 2 vCPU (726s and 852s) the same job took 698s on the larger runner. The catalog step moved from 146-176s to 107-120s, and the repo invariants from about 159s to 94-109s.
+
+The vendor suites did not move. `products/warehouse_sources/sources` is 46,736 tests that each take under 20 ms: 346s in one process and 604s across four workers. Dispatch and per-worker collection cost more than the four cores win back. This is the same shape as the 2025 backend xdist trial and the parametrised-test measurement above: this tree's cost is its case count, not its cores.
+
+Running the suites under xdist also surfaced an unordered parametrisation. `test_canonical_descriptions_document_the_cursor_column` in the gusto tests expands over a `set`, so the generated test ids followed each worker's hash seed, two workers collected different lists, and the run refused to start. The fix is the one the `PYTHONHASHSEED` entry below already asks for: `sorted()` at the test.
+
+_Also asked as:_ parallelize the vendor tests, why is warehouse-sources the slowest Python job, xdist on the vendor suites, give the warehouse job more cores
+
 ### Lower the backend shard wall target from 12 to 10 minutes
 
 **Verdict: rejected** · Sep 2026 · one run each: [12 minutes](https://github.com/PostHog/posthog/actions/runs/35784807053), [10 minutes](https://github.com/PostHog/posthog/actions/runs/35784814651)
