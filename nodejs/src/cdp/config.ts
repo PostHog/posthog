@@ -302,7 +302,8 @@ export type CdpConfig = ClickhouseConfig & {
     // Comma-separated team ids, or "*", whose SES sends record a delivery row and only count what the record would
     // stop. A team in CDP_EMAIL_DELIVERY_ENFORCE_TEAMS too is enforced. Either list needs CYCLOTRON_NODE_DATABASE_URL.
     CDP_EMAIL_DELIVERY_SHADOW_TEAMS: string
-    // Comma-separated team ids, or "*", whose SES sends go out only through the delivery record, at most once.
+    // Comma-separated team ids, or "*", whose SES sends go out through the delivery record, which never resends an email
+    // that SES may have accepted on an earlier try of the same job.
     CDP_EMAIL_DELIVERY_ENFORCE_TEAMS: string
     CDP_EMAIL_ATTACHMENTS_S3_BUCKET: string
     CDP_EMAIL_ATTACHMENTS_S3_REGION: string
