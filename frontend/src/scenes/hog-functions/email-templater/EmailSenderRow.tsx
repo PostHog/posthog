@@ -74,8 +74,10 @@ export function EmailSenderRow(): JSX.Element {
 
     const notes = [
         sandboxSenderHint(sandbox),
+        // On the test sender, the address is where the email moves to, not who it sends as.
+        sandbox?.selected ? (sandbox.nextStepNote ?? null) : null,
         selected.length > 1 ? `Each run sends from one of ${selected.length} senders` : null,
-        from.name || from.email
+        !sandbox?.selected && (from.name || from.email)
             ? `Sends as ${[from.name, from.email && `<${from.email}>`].filter(Boolean).join(' ')}`
             : null,
         replyTo ? `Replies go to ${replyTo}` : null,

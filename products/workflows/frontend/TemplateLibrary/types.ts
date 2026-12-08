@@ -20,4 +20,5 @@ export interface MessageTemplate {
     sensitive?: MessageTemplateApi['sensitive']
     click_tracking_enabled?: MessageTemplateApi['click_tracking_enabled']
     tags?: MessageTemplateApi['tags']
+    sends_from_test_sender?: MessageTemplateApi['sends_from_test_sender']
 }

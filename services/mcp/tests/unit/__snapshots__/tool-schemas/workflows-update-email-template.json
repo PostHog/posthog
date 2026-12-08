@@ -92,7 +92,7 @@
                                             "type": "string"
                                         },
                                         "integrationId": {
-                                            "description": "ID of the project's email sender integration that sends this email. Transactional sends need a verified sender.",
+                                            "description": "ID of the project's email sender integration that sends this email. Transactional sends need a verified sender. Leave out on a transactional template that sends from the PostHog test sender: it keeps `email` and `name`, and moves to a verified sender for that address once one exists.",
                                             "type": "number"
                                         },
                                         "name": {
@@ -100,7 +100,6 @@
                                             "type": "string"
                                         }
                                     },
-                                    "required": ["integrationId"],
                                     "type": "object"
                                 },
                                 "preheader": {

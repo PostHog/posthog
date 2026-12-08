@@ -47,3 +47,20 @@ def close_stale_provider_import_runs() -> None:
     finally:
         # Each closed run reports how it finished, and the worker can exit before the client's background flush.
         posthoganalytics.flush()
+
+
+@shared_task(
+    ignore_result=True,
+    name="products.messaging.backend.tasks.move_test_sender_emails_task",
+    autoretry_for=(Exception,),
+    retry_backoff=30,
+    retry_backoff_max=900,
+    max_retries=6,
+)
+def move_test_sender_emails_task(team_id: int, domain: str | None = None) -> None:
+    """Move the transactional emails on the PostHog test sender whose address is on a newly verified domain."""
+    from products.messaging.backend.services.transactional_email import (
+        move_test_sender_emails,  # noqa: PLC0415 — the service module imports this one
+    )
+
+    move_test_sender_emails(team_id, domain)

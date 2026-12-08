@@ -323,6 +323,7 @@ export interface messageTemplateLogicValues {
             draft_content?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['draft_content']
             id: string
             name: string
+            sends_from_test_sender?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sends_from_test_sender']
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
@@ -349,6 +350,7 @@ export interface messageTemplateLogicValues {
             draft_content?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['draft_content']
             id: string
             name: string
+            sends_from_test_sender?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sends_from_test_sender']
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
@@ -437,6 +439,7 @@ export interface messageTemplateLogicActions {
         draft_content?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['draft_content']
         id: string
         name: string
+        sends_from_test_sender?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sends_from_test_sender']
         sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
         tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
         transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
@@ -454,6 +457,7 @@ export interface messageTemplateLogicActions {
             draft_content?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['draft_content']
             id: string
             name: string
+            sends_from_test_sender?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sends_from_test_sender']
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
@@ -574,6 +578,7 @@ export interface messageTemplateLogicActions {
             draft_content?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['draft_content']
             id: string
             name: string
+            sends_from_test_sender?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sends_from_test_sender']
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
@@ -592,6 +597,7 @@ export interface messageTemplateLogicActions {
             draft_content?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['draft_content']
             id: string
             name: string
+            sends_from_test_sender?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sends_from_test_sender']
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
@@ -623,6 +629,7 @@ export interface messageTemplateLogicActions {
         draft_content?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['draft_content']
         id: string
         name: string
+        sends_from_test_sender?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sends_from_test_sender']
         sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
         tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
         transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
@@ -640,6 +647,7 @@ export interface messageTemplateLogicActions {
             draft_content?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['draft_content']
             id: string
             name: string
+            sends_from_test_sender?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sends_from_test_sender']
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
@@ -658,6 +666,7 @@ export interface messageTemplateLogicActions {
         draft_content?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['draft_content']
         id: string
         name: string
+        sends_from_test_sender?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sends_from_test_sender']
         sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
         tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
         transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
@@ -675,6 +684,7 @@ export interface messageTemplateLogicActions {
             draft_content?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['draft_content']
             id: string
             name: string
+            sends_from_test_sender?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sends_from_test_sender']
             sensitive?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['sensitive']
             tags?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['tags']
             transactional_hog_flow_id?: import('products/messaging/frontend/generated/api.schemas').MessageTemplateApi['transactional_hog_flow_id']
@@ -1329,6 +1339,7 @@ export const messageTemplateLogic = kea<messageTemplateLogicType>([
                 const changes = {
                     transactional_hog_flow_id: updated.transactional_hog_flow_id ?? null,
                     updated_at: updated.updated_at,
+                    sends_from_test_sender: updated.sends_from_test_sender,
                 }
                 // Conversion stores the sender it sends from on the template, so the editor shows it.
                 const from = updated.content?.email?.from as EmailTemplate['from'] | undefined

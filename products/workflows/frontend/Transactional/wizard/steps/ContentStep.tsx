@@ -33,7 +33,7 @@ export function ContentStep(): JSX.Element {
                       onlySender: true,
                       fromLine,
                       onSelect: () => {},
-                      nextStepNote: 'After you verify a sending domain, make this email transactional on its API tab.',
+                      nextStepNote: 'Once you verify a sending domain, this email moves to it.',
                   }
                 : null,
         [sendsFromTestSender, fromLine]
