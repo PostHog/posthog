@@ -695,7 +695,7 @@ def test_bigquery_select_clause_rejects_injection_attempts(malicious_column):
 def test_bigquery_get_query_rejects_unsafe_incremental_input(incremental_field, last_value, error):
     bq_table = mock.MagicMock(dataset_id="ds", table_id="t")
     bq_table.schema = []
-    with pytest.raises(error):
+    with pytest.raises(error) as exc_info:
         _get_query(
             should_use_incremental_field=True,
             db_incremental_field_last_value=last_value,
@@ -703,9 +703,18 @@ def test_bigquery_get_query_rejects_unsafe_incremental_input(incremental_field, 
             incremental_field=incremental_field,
             incremental_field_type=IncrementalFieldType.Integer,
         )
+    non_retryable_errors = BigQuerySource().get_non_retryable_errors()
+    assert any(key in str(exc_info.value) for key in non_retryable_errors)
 
 
-def test_bigquery_get_query_keeps_flexible_incremental_field_name():
+@pytest.mark.parametrize(
+    "enabled_columns,select_clause",
+    [
+        (None, "*"),
+        (["id"], "`id`, `updated at`"),
+    ],
+)
+def test_bigquery_get_query_keeps_flexible_incremental_field_name(enabled_columns, select_clause):
     bq_table = mock.MagicMock(dataset_id="ds", table_id="t")
     bq_table.schema = []
     query, _ = _get_query(
@@ -714,8 +723,9 @@ def test_bigquery_get_query_keeps_flexible_incremental_field_name():
         bq_table=bq_table,
         incremental_field="updated at",
         incremental_field_type=IncrementalFieldType.Integer,
+        enabled_columns=enabled_columns,
     )
-    assert "WHERE `updated at` > 0 ORDER BY `updated at` ASC" in query
+    assert query == (f"SELECT {select_clause} FROM `ds`.`t` WHERE `updated at` > 0 ORDER BY `updated at` ASC")
 
 
 @pytest.mark.parametrize(

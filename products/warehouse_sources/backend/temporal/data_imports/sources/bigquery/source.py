@@ -34,6 +34,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.b
     BIGQUERY_RESOURCES_EXCEEDED_ERROR,
     BIGQUERY_SERVICE_ACCOUNT_NOT_FOUND_ERROR,
     BIGQUERY_TOKEN_RESPONSE_ERROR,
+    BIGQUERY_UNSUPPORTED_CURSOR_ERROR,
     BIGQUERY_VPC_SERVICE_CONTROLS_ERROR,
     BigQueryImplementation,
     build_destination_table_prefix,
@@ -329,6 +330,10 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             "iam.serviceAccounts.getAccessToken' denied": BIGQUERY_IMPERSONATION_PERMISSION_ERROR,
             "iam.serviceAccounts.getAccessToken\\' denied": BIGQUERY_IMPERSONATION_PERMISSION_ERROR,
             BIGQUERY_OWNERSHIP_UNVERIFIED_ERROR_PREFIX: None,
+            # Raised while building the sync query from the schema's own settings, so the same
+            # settings fail the same way on every retry. `None` keeps the column name in the message.
+            BIGQUERY_UNSUPPORTED_CURSOR_ERROR: BIGQUERY_UNSUPPORTED_CURSOR_ERROR,
+            "Invalid SQL identifier": None,
             # Matched on the stable wording, not the volatile vpcServiceControlsUniqueIdentifier.
             "VPC Service Controls": BIGQUERY_VPC_SERVICE_CONTROLS_ERROR,
             # Writing query results into the `__posthog_import_...` temp tables PostHog creates
