@@ -7421,14 +7421,14 @@ class FeatureFlagViewSet(
     def _readable_activity_item_ids(self) -> QuerySet | None:
         """The item ids of the flags whose activity this caller may read, or None when they may read every entry.
 
-        An entry whose flag no longer exists has no access rules left to check.
-        A deleted flag keeps its access rules, so only a caller whose flag list hides nothing sees those entries.
+        A hard-deleted flag keeps its access rules, but the list filter has no row left to apply them to.
+        Only a caller whose flag list hides nothing sees the entries of a hard-deleted flag.
         """
         # QUERY keeps every flag for an org admin, as the flag list does.
         visible = authorization.list_objects(
             resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=self.team_id), action=Action.QUERY
         )
-        if visible.excluded and not visible.ids:
+        if not visible.restricts:
             return None
         return (
             self._filter_collection_by_access_level(

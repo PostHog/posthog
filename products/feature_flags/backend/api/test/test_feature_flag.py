@@ -4462,47 +4462,36 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     @parameterized.expand(
         [
-            ("member", OrganizationMembership.Level.MEMBER, False, True, ("denied",), {"open", "soft-deleted"}, 403),
-            (
-                "creator",
-                OrganizationMembership.Level.MEMBER,
-                True,
-                True,
-                ("denied",),
-                {"open", "soft-deleted", "denied"},
-                200,
-            ),
+            ("member", OrganizationMembership.Level.MEMBER, False, True, "denied", {"open", "soft-deleted"}),
+            ("creator", OrganizationMembership.Level.MEMBER, True, True, "denied", {"open", "soft-deleted", "denied"}),
             (
                 "org_admin",
                 OrganizationMembership.Level.ADMIN,
                 False,
                 True,
-                ("denied",),
+                "denied",
                 {"open", "soft-deleted", "denied", "hard-deleted"},
-                200,
             ),
             (
                 "member_without_access_control",
                 OrganizationMembership.Level.MEMBER,
                 False,
                 False,
-                ("denied",),
+                "denied",
                 {"open", "soft-deleted", "denied", "hard-deleted"},
-                200,
             ),
             (
                 "member_denied_only_a_hard_deleted_flag",
                 OrganizationMembership.Level.MEMBER,
                 False,
                 True,
-                ("hard-deleted",),
+                "hard-deleted",
                 {"open", "soft-deleted", "denied"},
-                200,
             ),
         ]
     )
     def test_all_activity_returns_only_entries_for_flags_the_list_shows(
-        self, _name, level, is_creator, access_control, denied_keys, expected_keys, denied_detail_status
+        self, _name, level, is_creator, access_control, denied_key, expected_keys
     ):
         from posthog.models.activity_logging.activity_log import Detail, log_activity
 
@@ -4515,10 +4504,9 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             key: FeatureFlag.objects.create(team=self.team, created_by=creator, key=key, deleted=key == "soft-deleted")
             for key in ("open", "denied", "soft-deleted", "hard-deleted")
         }
-        for key in denied_keys:
-            AccessControl.objects.create(
-                resource="feature_flag", resource_id=flags[key].id, team=self.team, access_level="none"
-            )
+        AccessControl.objects.create(
+            resource="feature_flag", resource_id=flags[denied_key].id, team=self.team, access_level="none"
+        )
         for flag in flags.values():
             log_activity(
                 organization_id=self.organization.id,
@@ -4543,7 +4531,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             {flag["key"] for flag in flag_list.json()["results"]}, expected_keys - {"soft-deleted", "hard-deleted"}
         )
         denied_detail = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flags['denied'].id}/activity")
-        self.assertEqual(denied_detail.status_code, denied_detail_status)
+        self.assertEqual(
+            denied_detail.status_code,
+            status.HTTP_200_OK if "denied" in expected_keys else status.HTTP_403_FORBIDDEN,
+        )
 
     def test_length_of_feature_flag_activity_does_not_change_number_of_db_queries(self):
         new_user = User.objects.create_and_join(
