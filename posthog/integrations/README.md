@@ -282,7 +282,8 @@ Use the backfill for a kind with more missing rows.
 A repair enqueues `mirror_integration_row` with origin `repair`.
 A retried repair keeps origin `repair`; only a write becomes `retry`.
 An hourly Celery beat task (`reconcile_enrolled_integration_kinds`) runs a count-only reconcile of each kind that a payload of the rollout flag names, one kind after the other, in one task.
-A payload with every kind (`*`) adds only the kinds that have Django rows.
+A payload with every kind (`*`) adds the kinds that have Django rows and sweeps the other known kinds in hourly slices over a day.
+This catches service-only rows without scanning every empty kind each hour.
 Without loaded flag definitions, it takes the kinds that at least one team with a Django row of that kind dual writes.
 To repair, run `python manage.py reconcile_integrations_with_service --kind <kind> --repair [--force]`.
 The command only enqueues the Celery task, because toolbox pods cannot sign service requests.
@@ -292,9 +293,11 @@ The hourly run makes one push to the one Pushgateway group `integrations_mirror_
 - `integrations_mirror_reconcile_rows{kind, category}`: confirmed mismatches by kind, only the non-zero counts.
 - `integrations_mirror_reconcile_kinds{outcome}`: the kinds that the run `reconciled`, and the kinds that `failed` and so have no counts.
 
-The push replaces the counts of the previous run, so a mismatch that is gone loses its series.
+The push replaces the counts of the previous run, so only mismatches from the kinds checked in the latest run have series.
+If every kind fails, the task fails without replacing the last successful metrics.
+An empty enrollment still replaces the counts.
 All kinds of a run share one budget of candidates for the confirm pass.
-The command does not push: its counts are in the `integrations_reconcile_finished` log line.
+The command does not push: its counts are in the `integrations_reconcile_finished` log line, and scan or confirm failures fail the Celery task.
 Keep the pushed series bounded. Do not push a group or a series per kind: the gateway does work for every series it holds on each push, and too many slowed every client of the gateway.
 Repairs count in `integrations_mirror_reconcile_repairs_total{kind, category}`.
 
@@ -315,7 +318,8 @@ The `integrations-service-dual-write` flag selects the teams, and its payload se
    - `integrations_mirror_lag_seconds`: the time from the Django commit to the mirror answer.
 5. Widen the flag to more teams, then to all teams. Do steps 2 to 4 again after each step.
 
-The kind is done when the reconcile finds 0 confirmed mismatches over 24 hours, in each region.
+The kind is done when successful reconciles find 0 confirmed mismatches over 24 hours, in each region.
+Check that `integrations_mirror_reconcile_kinds{outcome="failed"}` stays at 0 and that reconcile pushes remain fresh.
 
 To roll back a kind:
 

@@ -11,6 +11,7 @@ Logs and metrics carry ids and categories only, never values or digests.
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -390,7 +391,8 @@ def enrolled_kinds() -> list[str]:
     """The kinds that the hourly run reconciles.
 
     A kind that a payload of the rollout flag names stays in, also when no Django row of the kind is left.
-    A payload with every kind (`*`) adds the kinds that have Django rows, not every known kind.
+    A payload with every kind (`*`) adds the kinds that have Django rows and one hourly slice of known kinds.
+    The daily sweep catches service-only rows without scanning every empty kind on every run.
     When the flag definitions are not loaded, they are the kinds that at least one team with a Django row of
     that kind dual writes.
     """
@@ -399,6 +401,7 @@ def enrolled_kinds() -> list[str]:
         named_kinds = set(named - {ALL_KINDS})
         if ALL_KINDS in named:
             named_kinds |= _kinds_with_rows()
+            named_kinds.update(sorted(known_kinds())[datetime.now(UTC).hour :: 24])
         return sorted(named_kinds)
     kinds_by_team: defaultdict[int, set[str]] = defaultdict(set)
     pairs = Integration._base_manager.using(DEFAULT_DB_ALIAS).order_by().values_list("team_id", "kind").distinct()
@@ -423,7 +426,7 @@ def reconcile_integration_kinds(
 ) -> None:
     """The first pass over each kind, one kind after the other. It queues one confirm pass for all of them.
 
-    A kind whose scan fails is left out of this run, and the other kinds continue.
+    Hourly runs skip failed kinds so the others continue. Manual runs propagate failures.
     """
     if not settings.CREDENTIALS_SERVICE_URL:
         return
@@ -436,6 +439,8 @@ def reconcile_integration_kinds(
         try:
             scan = scan_kind(kind, max_candidates=budget)
         except Exception as error:
+            if not push:
+                raise
             logger.warning("integrations_reconcile_scan_failed", kind=kind, error_type=type(error).__name__)
             failed.append(kind)
             continue
@@ -474,9 +479,13 @@ def confirm_integration_kinds(
         try:
             reports.append(confirm_kind(kind, scan["candidates"], first_pass, repair=repair, force=force))
         except Exception as error:
+            if not push:
+                raise
             logger.warning("integrations_reconcile_confirm_failed", kind=kind, error_type=type(error).__name__)
             failed_kinds.append(kind)
     if push:
+        if failed_kinds and not reports:
+            raise RuntimeError("No integration kinds could be reconciled")
         push_counts(reports, failed=len(failed_kinds))
 
 

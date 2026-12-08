@@ -3,9 +3,11 @@ import base64
 import tempfile
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
@@ -600,6 +602,78 @@ class TestReconcile(BaseTest):
 
     @parameterized.expand(
         [
+            ("scan", reconcile_integration_kinds, {"kinds": ["slack"]}),
+            ("confirm", confirm_integration_kinds, {"scans": {"slack": {"candidates": [1], "counts": {}}}}),
+        ]
+    )
+    def test_manual_reconcile_fails_when_the_service_fails(self, _name: str, task: Any, kwargs: dict[str, Any]) -> None:
+        with (
+            _captured_registry() as (_registry, pushed),
+            patch("posthog.integrations.mirror.reconcile.DigestClient", return_value=self.service),
+            patch.object(self.service, "digests", side_effect=IntegrationServiceError("unavailable", "down")),
+        ):
+            result = task.apply(kwargs=kwargs, throw=False)
+
+        assert result.failed()
+        assert "unavailable: down" in str(result.result)
+        pushed.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("all_scans_failed", {}, ["slack"]),
+            ("all_confirms_failed", {"slack": {"candidates": [1], "counts": {}}}, []),
+        ]
+    )
+    def test_hourly_reconcile_does_not_replace_metrics_when_all_kinds_fail(
+        self, _name: str, scans: dict[str, Any], failed: list[str]
+    ) -> None:
+        with (
+            _captured_registry() as (_registry, pushed),
+            patch("posthog.integrations.mirror.reconcile.DigestClient", return_value=self.service),
+            patch.object(self.service, "digests", side_effect=IntegrationServiceError("unavailable", "down")),
+        ):
+            result = confirm_integration_kinds.apply(
+                kwargs={"scans": scans, "failed": failed, "push": True}, throw=False
+            )
+
+        assert result.failed()
+        assert isinstance(result.result, RuntimeError)
+        pushed.assert_not_called()
+
+    def test_empty_enrollment_still_replaces_metrics(self) -> None:
+        with _captured_registry() as (registry, pushed):
+            result = reconcile_integration_kinds.apply(kwargs={"kinds": [], "push": True})
+
+        assert result.successful(), result.traceback
+        pushed.assert_called_once_with("integrations_mirror_reconcile")
+        assert registry.get_sample_value("integrations_mirror_reconcile_kinds", {"outcome": "reconciled"}) == 0
+        assert registry.get_sample_value("integrations_mirror_reconcile_kinds", {"outcome": "failed"}) == 0
+
+    @parameterized.expand([("sweep_hour", 1, 1), ("other_hour", 0, None)])
+    def test_wildcard_sweep_detects_a_service_only_kind(self, _name: str, hour: int, expected: int | None) -> None:
+        self.enrolled[self.team.id] = frozenset({ALL_KINDS})
+        self._setup("orphan_in_service")
+
+        with (
+            time_machine.travel(datetime(2026, 1, 1, hour, tzinfo=UTC), tick=False),
+            patch("posthog.integrations.mirror.reconcile.flag_payload_kinds", return_value=frozenset({ALL_KINDS})),
+            patch("posthog.integrations.mirror.reconcile.known_kinds", return_value=["slack", "github"]),
+            patch("posthog.integrations.mirror.reconcile.DigestClient", return_value=self.service),
+            _captured_registry() as (registry, pushed),
+        ):
+            result = reconcile_enrolled_integration_kinds.apply()
+
+        assert result.successful(), result.traceback
+        pushed.assert_called_once_with("integrations_mirror_reconcile")
+        assert (
+            registry.get_sample_value(
+                "integrations_mirror_reconcile_rows", {"kind": "slack", "category": "orphan_in_service"}
+            )
+            == expected
+        )
+
+    @parameterized.expand(
+        [
             ("kinds", reconcile_integration_kinds, {"kinds": ["slack"]}),
             (
                 "confirm",
@@ -648,7 +722,7 @@ class TestReconcile(BaseTest):
         [
             ("definitions_not_loaded", None, ["hubspot", "slack"]),
             ("payload_kinds", [{"true": '{"kinds": ["slack", "salesforce"]}', "b": {"kinds": ["github"]}}], None),
-            ("payload_all_kinds", [{"true": {"kinds": ["*"]}}], ["github", "hubspot", "linear", "slack"]),
+            ("payload_all_kinds", [{"true": {"kinds": ["*"]}}], ["github", "hubspot", "linear", "salesforce", "slack"]),
             ("flag_inactive", [], []),
         ]
     )
@@ -672,12 +746,17 @@ class TestReconcile(BaseTest):
             expected = ["github", "salesforce", "slack"]
 
         with (
+            time_machine.travel(datetime(2026, 1, 1, 3, tzinfo=UTC), tick=False),
+            patch(
+                "posthog.integrations.mirror.reconcile.known_kinds",
+                return_value=["github", "hubspot", "linear", "salesforce", "slack"],
+            ),
             patch("posthog.integrations.rollout.posthoganalytics.feature_flag_definitions", return_value=definitions),
             patch.object(reconcile_integration_kinds, "delay") as queued,
         ):
             reconcile_enrolled_integration_kinds.apply()
 
-        assert queued.call_args.kwargs == {"kinds": expected, "push": True}
+        queued.assert_called_once_with(kinds=expected, push=True)
 
 
 class TestReconcileCommand(SimpleTestCase):
