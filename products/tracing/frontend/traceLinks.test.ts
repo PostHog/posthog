@@ -3,7 +3,6 @@ import { combineUrl, router } from 'kea-router'
 import api from 'lib/api'
 
 import { initKeaTests } from '~/test/init'
-import { FilterLogicalOperator, PropertyFilterType, PropertyOperator } from '~/types'
 
 import { traceLookupDateRange, tracingUrlForService, tracingUrlForSession } from './traceLinks'
 import { TRACING_SCENE_VIEWER_ID, tracingFiltersLogic } from './tracingFiltersLogic'
@@ -62,22 +61,7 @@ describe('traceLinks', () => {
 
             const filters = tracingFiltersLogic({ id: TRACING_SCENE_VIEWER_ID }).values
             expect(filters.dateRange).toEqual(dateRange)
-            expect(filters.filterGroup).toEqual({
-                type: FilterLogicalOperator.And,
-                values: [
-                    {
-                        type: FilterLogicalOperator.And,
-                        values: [
-                            {
-                                type: PropertyFilterType.SpanAttribute,
-                                key: 'sessionId',
-                                operator: PropertyOperator.Exact,
-                                value: ['0192-session-id'],
-                            },
-                        ],
-                    },
-                ],
-            })
+            expect(filters.sessionId).toEqual('0192-session-id')
         })
     })
 })
