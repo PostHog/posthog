@@ -77,6 +77,7 @@ describe('hog-exec', () => {
         ['invalid_upvalue', { upvalues: [{ id: 0, location: 0 }] }],
         ['invalid_vm_state', { bytecodes: {} }],
         ['invalid_vm_state', { bytecode: 'not an array' }],
+        ['bytecode_bad_header', { bytecodes: { root: { bytecode: ['_X', 1] } } }],
         [
             'invalid_upvalue_location',
             {

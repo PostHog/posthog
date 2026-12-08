@@ -191,6 +191,11 @@ export async function resumeHog(
         recordRejection('invalid_vm_state', vmState, context)
         return { error: new HogInputRejectedError('Invalid VM state'), durationMs: 0 }
     }
+    const root = vmState.bytecode ? vmState.bytecode : vmState.bytecodes.root.bytecode
+    if (root[0] !== '_H' && root[0] !== '_h') {
+        recordRejection('bytecode_bad_header', vmState, context)
+        return { error: new HogBytecodeHeaderRejectedError(), durationMs: 0 }
+    }
     return await runHog(vmState, options, context, signal)
 }
 
