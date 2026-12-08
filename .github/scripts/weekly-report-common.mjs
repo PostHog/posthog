@@ -105,9 +105,13 @@ export function repoPathResolver(trackedPaths = trackedTestPaths()) {
     }
 }
 
+// The resolver exits with code 0 and answers every path as unowned when the checkout holds no
+// ownership files. The root ownership file has an owner, so its answer tells the two cases apart.
+const OWNERSHIP_PROBE = 'owners.yaml'
+
 // Ambiguous suffix matches only count when every candidate agrees on the owner.
 // `slack` is the owning team's notifications channel, only set when the owner is unambiguous.
-export function resolveOwners(items, toRepoPaths = repoPathResolver(), producer = null) {
+export function resolveOwners(items, toRepoPaths = repoPathResolver(), producer = null, runResolver = execFileSync) {
     const candidates = new Map()
     for (const item of items) {
         const selectorPath = item.selector.split('::')[0]
@@ -121,12 +125,15 @@ export function resolveOwners(items, toRepoPaths = repoPathResolver(), producer 
         // A resolver failure must stop the report. With an empty result every item reads as
         // unowned, and a report that posts per team sends no team its rows.
         const producerArgs = producer ? ['--producer', producer] : []
-        const out = execFileSync('python3', ['-m', 'owners_yaml', '--purpose', 'notifications', ...producerArgs], {
+        const out = runResolver('python3', ['-m', 'owners_yaml', '--purpose', 'notifications', ...producerArgs], {
             encoding: 'utf8',
-            input: allPaths.join('\n'),
+            input: [...allPaths, OWNERSHIP_PROBE].join('\n'),
             env: { ...process.env, PYTHONPATH: 'packages/owners-yaml' },
         })
         resolved = JSON.parse(out)
+        if (!resolved[OWNERSHIP_PROBE]?.owners?.length) {
+            throw new Error(`owners resolution read no ownership files: ${OWNERSHIP_PROBE} has no owner`)
+        }
     }
     return (item) => {
         const selectorPath = item.selector.split('::')[0]

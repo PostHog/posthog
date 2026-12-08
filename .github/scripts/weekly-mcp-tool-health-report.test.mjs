@@ -108,14 +108,27 @@ describe('weekly MCP tool health report', () => {
         }
     })
 
-    it('throws when the owners resolver fails, so no report posts without owners', () => {
-        const items = [{ selector: HANDWRITTEN_TOOL_PATH }]
-        // The resolver exits with code 2 when it rejects its arguments.
-        assert.throws(
-            () => resolveOwners(items, (path) => [path], 'not_a_declared_producer'),
-            (err) => err.status === 2
-        )
-    })
+    const unresolvedOwnerCases = [
+        [
+            'the resolver exits with an error',
+            () => {
+                throw new Error('resolver exited with code 2')
+            },
+            /exited with code 2/,
+        ],
+        ['the resolver output is not JSON', () => 'Traceback (most recent call last):', SyntaxError],
+        [
+            'the checkout holds no ownership files',
+            () => JSON.stringify({ [HANDWRITTEN_TOOL_PATH]: { owners: [] }, 'owners.yaml': { owners: [] } }),
+            /read no ownership files/,
+        ],
+    ]
+    for (const [name, runResolver, expected] of unresolvedOwnerCases) {
+        it(`throws when ${name}`, () => {
+            const items = [{ selector: HANDWRITTEN_TOOL_PATH }]
+            assert.throws(() => resolveOwners(items, (path) => [path], 'mcp_tool_health', runResolver), expected)
+        })
+    }
 
     it('reads current and previous query rows into tool records', async () => {
         const tools = await fetchFailingTools(
