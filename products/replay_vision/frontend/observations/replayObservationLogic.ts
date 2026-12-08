@@ -427,8 +427,7 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
             },
 
             retryObservation: async () => {
-                // The retried row is deleted, so this page's id dangles afterwards. Hand off to whatever
-                // owns the observation, which is where the replacement appears.
+                // Hand off to whatever owns the observation, where the re-run shows its progress.
                 const observation = values.observation
                 const lands = observation && hasScannerPage(observation) ? 'scanner page' : 'recording'
                 const retried = await requestObservationRetry(
@@ -446,9 +445,9 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
                 if (!observation || !stillHere) {
                     return
                 }
-                // Land on the unfiltered parent, not the reader's saved list view: the replacement is
-                // pending with no verdict yet, so a filtered or paged list would hide the row we just
-                // promised appears "shortly". Replace, because the retry deletes this observation.
+                // Land on the unfiltered parent, not the reader's saved list view: the re-run is pending
+                // with no verdict yet, so a filtered or paged list would hide the row we just promised
+                // appears "shortly".
                 router.actions.replace(observationParentUrl(observation))
             },
 

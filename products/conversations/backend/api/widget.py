@@ -54,7 +54,6 @@ from products.conversations.backend.cache import (
     get_cached_session_has_tickets,
     get_cached_tickets,
     get_identity_tickets_cache_namespace,
-    get_person_distinct_ids,
     invalidate_identity_tickets_cache,
     invalidate_tickets_cache,
     invalidate_unread_count_cache,
@@ -233,34 +232,54 @@ def _verify_identity_claim(
 
 # PostHog treats Zendesk as the source of record for imported requester emails. Other NULL
 # identities can be client-supplied legacy widget data and must never bridge by email.
-_EMAIL_BRIDGE_TRUSTED = Q(identity_verified=True) | (
-    Q(identity_verified__isnull=True) & Q(zendesk_ticket_id__isnull=False)
+# A widget ticket keys its owner by a signed distinct ID, which can be an address that now
+# belongs to another person, so the email claim never reaches a widget ticket.
+_EMAIL_BRIDGE_TRUSTED = ~Q(channel_source=Channel.WIDGET) & (
+    Q(identity_verified=True) | (Q(identity_verified__isnull=True) & Q(zendesk_ticket_id__isnull=False))
 )
 
 
-def _identity_ticket_filter(team: Team, verified_distinct_id: str, verified_email: str | None) -> Q:
+def _identity_session_id(identity_hash: str) -> str:
+    """The widget_session_id stored on tickets that a request with this verified hash creates."""
+    return str(uuid.UUID(identity_hash[:32]))
+
+
+def _identity_ticket_filter(verified_distinct_id: str, verified_email: str | None, identity_session_id: str) -> Q:
     """Q matching every ticket the verified viewer owns, across channels.
 
-    The viewer's own person distinct_ids cover widget tickets. Other channels key the
-    requester by email in distinct_id (Slack, email, Zendesk), so also match the viewer's
-    attested email against server-attested tickets only. The email is a signed claim verified
-    upstream, never a mutable analytics property.
+    A widget ticket matches on the HMAC-verified distinct ID only. The person's other distinct
+    IDs prove nothing about ownership, because any client with the public project token can
+    link a distinct ID to its own person. An anonymous request picks the distinct_id of the
+    ticket it creates, so the ticket must also be server-attested. A ticket with unknown
+    identity matches only in the viewer's own identity session, which keeps the tickets that
+    this signed identity created before the identity_verified column existed. An unverified
+    ticket never matches, whatever its session. Other channels key the requester by email
+    in distinct_id (Slack, email, Zendesk), so they match only the viewer's attested email
+    against server-attested tickets. The email is a signed claim verified upstream, never a
+    mutable analytics property.
     """
-    all_ids = get_person_distinct_ids(team.id, verified_distinct_id)
-    match = Q(distinct_id__in=all_ids)
+    match = Q(channel_source=Channel.WIDGET, distinct_id=verified_distinct_id) & (
+        Q(identity_verified=True) | Q(identity_verified__isnull=True, widget_session_id=identity_session_id)
+    )
     if verified_email:
         match |= _EMAIL_BRIDGE_TRUSTED & Q(distinct_id__iexact=verified_email)
     return match
 
 
 def _viewer_ticket_match(
-    team: Team, verified_distinct_id: str, ticket: Ticket, verified_email: str | None
+    verified_distinct_id: str, ticket: Ticket, verified_email: str | None, identity_session_id: str
 ) -> TicketOwnershipMatch | None:
     """Return how the verified viewer owns this ticket, mirroring _identity_ticket_filter."""
-    allowed_ids = get_person_distinct_ids(team.id, verified_distinct_id)
-    if ticket.distinct_id in allowed_ids:
+    if (
+        ticket.channel_source == Channel.WIDGET
+        and ticket.distinct_id == verified_distinct_id
+        and (
+            ticket.identity_verified is True
+            or (ticket.identity_verified is None and ticket.widget_session_id == identity_session_id)
+        )
+    ):
         return "distinct_id"
-    if not verified_email or not ticket.distinct_id:
+    if not verified_email or not ticket.distinct_id or ticket.channel_source == Channel.WIDGET:
         return None
     is_trusted_email = ticket.identity_verified is True or (
         ticket.identity_verified is None and ticket.zendesk_ticket_id is not None
@@ -274,7 +293,9 @@ def _viewer_ticket_match(
 
 
 def _identity_tickets_cache_key(cache_namespace: str, verified_distinct_id: str, verified_email: str | None) -> str:
-    base_key = f"iv:{cache_namespace}:{verified_distinct_id}"
+    # The prefix carries a version. Change it with the ownership rule, so that a list cached
+    # under the previous rule is never served under the new one.
+    base_key = f"iv2:{cache_namespace}:{verified_distinct_id}"
     if not verified_email:
         return base_key
     email_digest = hashlib.sha256(verified_email.encode()).hexdigest()
@@ -422,7 +443,7 @@ def _widget_sender(data: dict, team: Team) -> _WidgetSender | Response:
 
     if verified_distinct_id is not None:
         # Deterministic widget_session_id from the HMAC (for DB storage)
-        widget_session_id = str(uuid.UUID(data["identity_hash"][:32]))
+        widget_session_id = _identity_session_id(data["identity_hash"])
     elif "widget_session_id" in data:
         widget_session_id = str(data["widget_session_id"])
     else:
@@ -545,26 +566,28 @@ class WidgetMessageView(APIView):
                             verified_email = _verify_identity_claim(
                                 serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
                             )
-                            ownership_match = _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email)
+                            ownership_match = _viewer_ticket_match(
+                                verified_distinct_id, ticket, verified_email, widget_session_id
+                            )
+                            # The ticket's own session already gives access to an unverified widget
+                            # ticket. A signed sender who also carries that session therefore takes
+                            # the ticket over, which keeps a conversation that started before sign-in.
+                            request_session = serializer.validated_data.get("widget_session_id")
+                            if (
+                                ownership_match is None
+                                and request_session is not None
+                                and ticket.channel_source == Channel.WIDGET
+                                and ticket.identity_verified is not True
+                                and ticket.widget_session_id == str(request_session)
+                            ):
+                                ticket.distinct_id = distinct_id
+                                ownership_match = "distinct_id"
                             if ownership_match is None:
                                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
                         else:
                             # CRITICAL: Verify ticket belongs to this widget_session_id (NOT distinct_id)
                             if ticket.widget_session_id != widget_session_id:
                                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
-
-                        # Only HMAC-verified requests may (re)bind a ticket's distinct_id.
-                        # A ticket that a signed ID already owns keeps that ID. Any client can send
-                        # the event that merges two persons, and file URLs go to the ticket's ID.
-                        # So a signed ID that reaches the ticket only through a merge becomes the
-                        # ticket's ID only when the request also carries the ticket's own session.
-                        request_session = serializer.validated_data.get("widget_session_id")
-                        binds_signed_id = ownership_match == "distinct_id" and (
-                            ticket.distinct_id == distinct_id
-                            or (request_session is not None and ticket.widget_session_id == str(request_session))
-                        )
-                        if binds_signed_id and ticket.identity_verified is not True:
-                            ticket.distinct_id = distinct_id
 
                         # Other channels set traits from the attested sender, and the email bridge lets a
                         # viewer post to those tickets, so only a widget ticket takes traits from the request.
@@ -579,7 +602,7 @@ class WidgetMessageView(APIView):
 
                         # The HMAC attests only the distinct ID. On other channels identity_verified attests the
                         # sender's address or platform account, and this request proves neither.
-                        if binds_signed_id and ticket.channel_source == Channel.WIDGET:
+                        if ownership_match == "distinct_id" and ticket.channel_source == Channel.WIDGET:
                             ticket.identity_verified = True
 
                         # Increment unread count for team (customer sent a message)
@@ -727,7 +750,8 @@ class WidgetMessagesView(APIView):
             verified_email = _verify_identity_claim(
                 query_serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
             )
-            if _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email) is None:
+            identity_session_id = _identity_session_id(query_serializer.validated_data["identity_hash"])
+            if _viewer_ticket_match(verified_distinct_id, ticket, verified_email, identity_session_id) is None:
                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
         elif "widget_session_id" in query_serializer.validated_data:
             widget_session_id = str(query_serializer.validated_data["widget_session_id"])
@@ -803,8 +827,8 @@ class WidgetMessagesView(APIView):
             else:
                 author_name = "Support"
 
-            # A session can file a ticket under any distinct ID, and that ticket then shows in the
-            # history of the verified owner of the ID. A file from such a message stays a name.
+            # Attestation is per message. An anonymous session that holds the ticket's widget_session_id
+            # can add a message under any distinct ID. A file from such a message stays a name.
             uploader_verified = isinstance(m.item_context, dict) and m.item_context.get("distinct_id_verified") is True
             document_body = widget_team_message_body(
                 m.content,
@@ -926,7 +950,11 @@ class WidgetTicketsView(APIView):
         # Build query
         if verified_distinct_id is not None:
             tickets_query = Ticket.objects.filter(team=team).filter(
-                _identity_ticket_filter(team, verified_distinct_id, verified_email)
+                _identity_ticket_filter(
+                    verified_distinct_id,
+                    verified_email,
+                    _identity_session_id(query_serializer.validated_data["identity_hash"]),
+                )
             )
         else:
             tickets_query = Ticket.objects.filter(team=team, widget_session_id=cache_key_id)
@@ -1017,7 +1045,8 @@ class WidgetMarkReadView(APIView):
             verified_email = _verify_identity_claim(
                 body_serializer.validated_data, team, verified_distinct_id, secrets=identity_secrets
             )
-            if _viewer_ticket_match(team, verified_distinct_id, ticket, verified_email) is None:
+            identity_session_id = _identity_session_id(body_serializer.validated_data["identity_hash"])
+            if _viewer_ticket_match(verified_distinct_id, ticket, verified_email, identity_session_id) is None:
                 return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
             cache_namespace = get_identity_tickets_cache_namespace(team.id)
             if cache_namespace:

@@ -50,6 +50,7 @@ export function FilterPresetMenu({
             >
                 {applied ? <IconBookmarkSolid /> : <IconBookmark />}
                 {/* Icon only at rest, so presets stay out of the way; the label slides out on hover, focus or while open. */}
+                {/* oxlint-disable-next-line react-doctor/no-tailwind-layout-transition */}
                 <span className="max-w-0 overflow-hidden whitespace-nowrap opacity-0 transition-[max-width,margin,opacity] duration-200 ease-out group-hover:ml-1 group-hover:max-w-20 group-hover:opacity-100 group-focus-visible:ml-1 group-focus-visible:max-w-20 group-focus-visible:opacity-100 group-data-[popup-open]:ml-1 group-data-[popup-open]:max-w-20 group-data-[popup-open]:opacity-100 motion-reduce:transition-none">
                     Presets
                 </span>

@@ -7,6 +7,7 @@ import { TZLabel } from 'lib/components/TZLabel'
 
 import type { AiFeedbackReasonEnumApi } from '../../generated/api.schemas'
 import type { AITriageSource, AiReplyFeedbackRating, ChatMessage, MessageDeliveryStatus } from '../../types'
+import { AiKnowledgeHint } from '../AiKnowledgeHint/AiKnowledgeHint'
 import { AiReplyFeedback } from '../AiReplyFeedback/AiReplyFeedback'
 import { SupportMarkdown, SupportRichContentPreview } from '../Editor'
 import { aiCitationClickProps } from './aiCitationClickProps'
@@ -218,6 +219,7 @@ export function Message({
                                     })}
                                 </ol>
                             )}
+                            <AiKnowledgeHint message={message} />
                         </div>
                         {showAiReplyFeedback && onSubmitAiReplyFeedback && (
                             <AiReplyFeedback
