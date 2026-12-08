@@ -174,6 +174,7 @@ from posthog.permissions import (
     TeamMemberLightManagementPermission,
     TeamMemberStrictManagementPermission,
     TimeSensitiveActionPermission,
+    get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_service_auth,
 )
@@ -2886,6 +2887,7 @@ class IntegrationViewSet(
             organization=self.organization,
             exclude_team_id=self.team_id,
             discovery=discovery,
+            scoped_team_ids=get_authenticator_scoped_team_ids(request.successful_authenticator),
         )
         payload = {
             "installations": GitHubAvailableInstallationSerializer(installations, many=True).data,
@@ -2920,6 +2922,7 @@ class IntegrationViewSet(
                 source_team_id=serializer.validated_data.get("source_team_id"),
                 installation_id_param=serializer.validated_data.get("installation_id"),
                 discovery_id=discovery_id,
+                scoped_team_ids=get_authenticator_scoped_team_ids(request.successful_authenticator),
             )
         except ValidationError as exc:
             audit.record(

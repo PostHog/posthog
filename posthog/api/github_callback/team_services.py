@@ -459,14 +459,18 @@ def authenticated_drf_request(http_request: HttpRequest) -> Request:
     return cast(Request, drf_request)
 
 
-def _accessible_org_team_ids(user: User, organization: Organization) -> set[int]:
+def _accessible_org_team_ids(
+    user: User, organization: Organization, scoped_team_ids: list[int] | None = None
+) -> set[int]:
     """Team ids in ``organization`` that ``user`` may actually access.
 
     ``user.teams`` already honours project-based permissioning (private projects, RBAC roles,
     org admin/owner implicit access), so this is the source-project access boundary that gates
-    which installations a user can discover and reuse.
+    which installations a user can discover and reuse. ``scoped_team_ids`` narrows it to the
+    teams the request's token is confined to, since the user's reach is wider than the token's.
     """
-    return set(user.teams.filter(organization_id=organization.id).values_list("id", flat=True))
+    team_ids = set(user.teams.filter(organization_id=organization.id).values_list("id", flat=True))
+    return team_ids & set(scoped_team_ids) if scoped_team_ids else team_ids
 
 
 def _org_linked_github_installation_ids(organization: Organization) -> set[str]:
@@ -496,6 +500,7 @@ def link_existing_team_github_integration(
     source_team_id: Any | None,
     installation_id_param: Any | None,
     discovery_id: str | None = None,
+    scoped_team_ids: list[int] | None = None,
 ) -> IntegrationRecord:
     if installation_id_param and not is_valid_github_installation_id(installation_id_param):
         raise ValidationError("Invalid installation_id")
@@ -503,7 +508,7 @@ def link_existing_team_github_integration(
     # Reusing a source project's GitHub access requires access to that project; target-team admin isn't
     # enough. Filter the candidates rather than checking the winner, so this stays in step with what
     # `list_org_github_installations` offers.
-    accessible_team_ids = _accessible_org_team_ids(user, organization)
+    accessible_team_ids = _accessible_org_team_ids(user, organization, scoped_team_ids)
 
     if source_team_id:
         try:
@@ -630,6 +635,7 @@ def list_org_github_installations(
     organization: Organization,
     exclude_team_id: int | None = None,
     discovery: PersonalGitHubDiscovery | None = None,
+    scoped_team_ids: list[int] | None = None,
 ) -> list[dict[str, Any]]:
     """List the distinct GitHub App installations ``user`` can link to a project in ``organization``.
 
@@ -649,7 +655,7 @@ def list_org_github_installations(
     ``adopt_orphan_installation``). Entries already present as a sibling installation are not
     duplicated.
     """
-    accessible_team_ids = _accessible_org_team_ids(user, organization)
+    accessible_team_ids = _accessible_org_team_ids(user, organization, scoped_team_ids)
     team_names = dict(organization.teams.values_list("id", "name"))
     org_github = IntegrationManager.github.oauth.list_across_teams(CrossTeamFilter(team_ids=tuple(team_names)))
 

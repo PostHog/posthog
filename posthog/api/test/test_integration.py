@@ -5889,6 +5889,36 @@ class TestGitHubTeamIntegrationComplete:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["personal_github_connected"] is connected
 
+    @patch("posthog.models.integration.github.GitHubIntegration.integration_from_installation_id")
+    def test_project_scoped_key_cannot_reach_installation_of_project_outside_its_scope(
+        self, mock_from_install, client: HttpClient
+    ):
+        # The user can access the sibling, but the key is limited to self.team, so the sibling's
+        # installation must be neither listed nor linked through it.
+        self._sibling_github_integration("Other Project", "777")
+        key_value = "phx_scoped_github_key"
+        PersonalAPIKey.objects.create(
+            label="Scoped",
+            user=self.user,
+            secure_value=hash_key_value(key_value),
+            scopes=["integration:write"],
+            scoped_teams=[self.team.pk],
+        )
+        auth = {"HTTP_AUTHORIZATION": f"Bearer {key_value}"}
+
+        listed = client.get(f"/api/environments/{self.team.pk}/integrations/github/available_installations/", **auth)
+        linked = client.post(
+            f"/api/environments/{self.team.pk}/integrations/github/link_existing/",
+            {"installation_id": "777"},
+            content_type="application/json",
+            **auth,
+        )
+
+        assert listed.status_code == status.HTTP_200_OK
+        assert listed.json()["installations"] == []
+        assert linked.status_code == status.HTTP_400_BAD_REQUEST
+        mock_from_install.assert_not_called()
+
 
 class TestStripeIntegration:
     @pytest.fixture(autouse=True)
