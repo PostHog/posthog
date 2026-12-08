@@ -35,6 +35,7 @@ export {
     type ComposerTone,
 } from './composer'
 export { DataTable, type DataTableProps } from './data-table'
+export { Infotip, type InfotipProps } from './infotip'
 export {
     FilterCheckboxSubMenu,
     FilterClearItem,
