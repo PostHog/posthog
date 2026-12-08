@@ -338,7 +338,7 @@ export interface accessControlsLogicActions {
         defaults: AccessControlDefaultsResponse
         payload?: any
     }
-    loadMembers: (_: void) => any
+    loadMembers: (_: void) => void
     loadMembersFailure: (
         error: string,
         errorObject?: any
@@ -348,10 +348,10 @@ export interface accessControlsLogicActions {
     }
     loadMembersSuccess: (
         membersData: AccessControlMembersResponse,
-        payload?: any
+        payload?: void
     ) => {
         membersData: AccessControlMembersResponse
-        payload?: any
+        payload?: void
     }
     loadPanelEntry: (subject: AccessDetailSubject) => {
         subject: AccessDetailSubject
@@ -389,7 +389,7 @@ export interface accessControlsLogicActions {
         rolesData: AccessControlRolesResponse
         payload?: any
     }
-    loadServiceAccounts: (_: void) => any
+    loadServiceAccounts: (_: void) => void
     loadServiceAccountsFailure: (
         error: string,
         errorObject?: any
@@ -399,10 +399,10 @@ export interface accessControlsLogicActions {
     }
     loadServiceAccountsSuccess: (
         serviceAccountsData: AccessControlMembersResponse,
-        payload?: any
+        payload?: void
     ) => {
         serviceAccountsData: AccessControlMembersResponse
-        payload?: any
+        payload?: void
     }
     openAccessDetail: (
         scopeType: AccessDetailSubjectScope,
