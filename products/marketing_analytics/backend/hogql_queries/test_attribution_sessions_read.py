@@ -25,6 +25,7 @@ from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.parser import parse_select
 
+from posthog.hogql_queries.access_controlled_resources import _WarehouseCatalog
 from posthog.models import Organization, Team
 from posthog.models.team.team_marketing_analytics_config import TeamMarketingAnalyticsConfig
 
@@ -322,6 +323,7 @@ class TestAttributionSessionsRead(SimpleTestCase):
     ) -> None:
         self.enterContext(patch.object(runner_type, "_products_modifiers_for_cache", return_value={}))
         self.enterContext(patch.object(runner_type, "_get_property_access_restrictions", return_value=None))
+        self.enterContext(patch.object(_WarehouseCatalog, "_look_up_definition_scopes", return_value=frozenset()))
         live_keys = []
         for precomputed in (False, True):
             keys = []
