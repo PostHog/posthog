@@ -8,7 +8,11 @@ from posthog.egress.limiter.policies import Priority
 from posthog.models import Organization, Team, User
 from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED, GitHubIntegration, Integration
 from posthog.models.organization import OrganizationMembership
-from posthog.models.user_integration import UserGitHubIntegration, UserIntegration
+from posthog.models.user_integration import (
+    USER_SCOPED_REPOSITORY_CACHE_AT_CONFIG_KEY,
+    UserGitHubIntegration,
+    UserIntegration,
+)
 from posthog.sync import database_sync_to_async
 
 from products.signals.backend.report_generation.select_repo import resolve_team_github_integration, select_repository
@@ -340,15 +344,29 @@ def test_returns_none_when_only_team_github_has_failed_token_refresh(team):
 
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
-async def test_select_repository_requests_reconnect_for_unavailable_owner_integration(organization, team):
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param({"installation_unavailable_since": 1}, id="installation_unavailable"),
+        pytest.param({"needs_reauthorization_at": 1}, id="needs_reauthorization"),
+        # The stored repository list stays readable, so only the cache sync finds the missing token.
+        pytest.param({}, id="no_user_token"),
+    ],
+)
+async def test_select_repository_requests_reconnect_for_unavailable_owner_integration(organization, team, config):
     owner = await database_sync_to_async(_create_user)("owner@example.com", organization)
-    await database_sync_to_async(_create_user_integration)(
+    integration = await database_sync_to_async(_create_user_integration)(
         owner,
         integration_id="user-dead",
-        repository_cache=[],
-        cache_synced=False,
+        repository_cache=[{"id": 1, "name": "posthog", "full_name": "PostHog/posthog"}],
     )
-    await UserIntegration.objects.filter(user=owner).aupdate(config={"installation_unavailable_since": 1})
+    assert integration.repository_cache_updated_at is not None
+    integration.config = {
+        **integration.config,
+        **config,
+        USER_SCOPED_REPOSITORY_CACHE_AT_CONFIG_KEY: integration.repository_cache_updated_at.isoformat(),
+    }
+    await integration.asave(update_fields=["config"])
 
     result = await select_repository(
         team_id=team.id,

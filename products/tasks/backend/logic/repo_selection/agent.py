@@ -6,18 +6,27 @@ import logging
 from collections.abc import Callable, Collection, Iterable, Mapping
 from typing import TYPE_CHECKING
 
-from django.db.models import Case, IntegerField, Value, When
+from django.db.models import Case, IntegerField, Q, Value, When
 
 from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationManager, IntegrationRecord
-from posthog.models.github_integration_base import INSTALLATION_UNAVAILABLE_SINCE_CONFIG_KEY, GitHubIntegrationBase
+from posthog.models.github_integration_base import (
+    INSTALLATION_UNAVAILABLE_SINCE_CONFIG_KEY,
+    GitHubIntegrationBase,
+    ReauthorizationRequired,
+)
 from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED, GitHubIntegration
 from posthog.models.integration_repository_cache import GitHubRepositoryFullCache
 from posthog.models.organization import OrganizationMembership
 from posthog.models.repo_routing_rule import RepoRoutingRule
 from posthog.models.team.team import Team
-from posthog.models.user_integration import UserGitHubIntegration, UserIntegration
+from posthog.models.user_integration import (
+    NEEDS_REAUTHORIZATION_Q,
+    NoAccessibleRepositories,
+    UserGitHubIntegration,
+    UserIntegration,
+)
 from posthog.sync import database_sync_to_async
 
 from products.tasks.backend.facade.profiles import TaskProfile, TaskSource
@@ -45,6 +54,8 @@ logger = logging.getLogger(__name__)
 REPO_SELECTION_DUMMY_REPOSITORY = "PostHog/.github"
 
 _MAX_GITHUB_REPOS = 1000
+
+_GITHUB_RECONNECT_REASON = "The connected GitHub App is unavailable. Reconnect GitHub to continue."
 
 # Applied when a caller names no model, so the selector does not follow the agent server's
 # default model. No service tier is set, because the flex tier queues requests and Slack users
@@ -123,7 +134,7 @@ def _first_user_github_integration(user_ids: Iterable[int]) -> UserIntegration |
     Among the candidates we prefer a personal (``User``) account over an organization the user
     merely belongs to (a ``posthog/*`` org the user happens to work in must not outrank their own
     repos), then the most recently connected one. Integrations whose installation has been synced
-    and confirmed empty (0 repos) are skipped.
+    and confirmed empty (0 repos), or whose user tokens were stripped for reauthorization, are skipped.
     """
     return (
         UserIntegration.objects.filter(
@@ -132,6 +143,7 @@ def _first_user_github_integration(user_ids: Iterable[int]) -> UserIntegration |
         )
         .exclude(repository_cache=[], repository_cache_updated_at__isnull=False)
         .exclude(config__has_key=INSTALLATION_UNAVAILABLE_SINCE_CONFIG_KEY)
+        .exclude(NEEDS_REAUTHORIZATION_Q)
         .annotate(
             _is_org_account=Case(
                 When(config__account__type="User", then=Value(0)),
@@ -246,11 +258,11 @@ async def _github_reconnect_required(team_id: int) -> bool:
         level=OrganizationMembership.Level.OWNER,
         user__is_active=True,
     ).values_list("user_id", flat=True)
-    return await UserIntegration.objects.filter(
-        kind=UserIntegration.IntegrationKind.GITHUB,
-        user_id__in=owner_user_ids,
-        config__has_key=INSTALLATION_UNAVAILABLE_SINCE_CONFIG_KEY,
-    ).aexists()
+    return await (
+        UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB, user_id__in=owner_user_ids)
+        .filter(Q(config__has_key=INSTALLATION_UNAVAILABLE_SINCE_CONFIG_KEY) | NEEDS_REAUTHORIZATION_Q)
+        .aexists()
+    )
 
 
 def _list_candidate_repos(
@@ -792,9 +804,7 @@ async def select_repository(
         return RepoSelectionResult(
             repository=None,
             reason=(
-                "The connected GitHub App is unavailable. Reconnect GitHub to continue."
-                if reconnect_required
-                else "No GitHub repositories connected to this team."
+                _GITHUB_RECONNECT_REASON if reconnect_required else "No GitHub repositories connected to this team."
             ),
         )
     if candidate_repos is None:
@@ -810,7 +820,15 @@ async def select_repository(
     if output_fn:
         output_fn("Refreshing repository cache...")
     repo_cache = GitHubRepositoryFullCache(github, team_id=team_id, priority=priority)
-    await repo_cache.sync_full_cache()
+    try:
+        await repo_cache.sync_full_cache()
+    except (ReauthorizationRequired, NoAccessibleRepositories) as exc:
+        # A retry cannot fix either error: the person who connected GitHub has to reconnect it.
+        logger.warning(
+            "repo_selection.github_reconnect_required",
+            extra={"team_id": team_id, "integration_id": github.integration.id, "error": type(exc).__name__},
+        )
+        return RepoSelectionResult(repository=None, reason=_GITHUB_RECONNECT_REASON)
     # Drop archived repos (agent can't fix code there) and repos missing from the heavy cache
     # (the prompt treats SQL as primary evidence — a missing row reads as a false-negative).
     eligible = await database_sync_to_async(_list_eligible_full_names, thread_sensitive=False)(github, team_id)
