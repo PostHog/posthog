@@ -9,6 +9,8 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import type { WorkloadJobSettingsApi, WorkloadProviderApi } from '~/generated/core/api.schemas'
 
+import { WorkloadAuthorizationGrantSetup } from './WorkloadAuthorizationGrantSetup'
+
 export function WorkloadSetupSnippet({
     provider,
     jobSettings,
@@ -17,6 +19,10 @@ export function WorkloadSetupSnippet({
     jobSettings: WorkloadJobSettingsApi
 }): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+
+    if (provider.grant === 'authorization_grant') {
+        return <WorkloadAuthorizationGrantSetup provider={provider} />
+    }
 
     const copied = (part: string) => (): void => {
         posthog.capture('workload trust policy snippet copied', { provider: provider.name, part })

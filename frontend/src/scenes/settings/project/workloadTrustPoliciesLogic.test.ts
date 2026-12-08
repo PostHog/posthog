@@ -1,9 +1,14 @@
 import { expectLogic } from 'kea-test-utils'
 
+import type { WorkloadProviderApi } from '~/generated/core/api.schemas'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import { workloadTrustPoliciesLogic } from './workloadTrustPoliciesLogic'
+import {
+    policyPayload,
+    workloadTrustPoliciesLogic,
+    type WorkloadTrustPolicyFormValues,
+} from './workloadTrustPoliciesLogic'
 
 describe('workloadTrustPoliciesLogic', () => {
     beforeEach(() => {
@@ -112,5 +117,24 @@ describe('workloadTrustPoliciesLogic', () => {
         }).toDispatchActions(['loadServiceAccountsSuccess'])
 
         expect(logic.values.serviceAccounts?.map((account) => account.id)).toEqual(['first', 'second'])
+    })
+
+    const form: WorkloadTrustPolicyFormValues = {
+        name: 'Agents',
+        issuer: 'https://issuer.example.com',
+        subject_name: '',
+        subject: 'iss_abc123',
+        conditions: {},
+        scopes: ['annotation:write'],
+        service_account_id: 'account-1',
+    }
+
+    it.each([
+        ['a CI provider', false, true],
+        ['an agent provider', true, false],
+    ])('sends a name only for %s', (_name, subjectNameIsSubject, sendsName) => {
+        const payload = policyPayload(form, { subject_name_is_subject: subjectNameIsSubject } as WorkloadProviderApi)
+
+        expect('subject_name' in payload).toBe(sendsName)
     })
 })

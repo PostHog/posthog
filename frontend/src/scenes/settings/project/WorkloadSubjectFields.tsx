@@ -17,6 +17,8 @@ export function WorkloadSubjectFields(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const canLookUp = !!editingProvider?.can_resolve_subject
+    // The token carries no readable name, so PostHog stores the subject as the name.
+    const showSubjectName = !editingProvider?.subject_name_is_subject
     const lookupBlocked = subjectLookupBlocked(editingPolicy.conditions, editingProvider)
     const found = subjectLookup && subjectLookup.subject === editingPolicy.subject ? subjectLookup : null
     const onPressEnter = canLookUp && !lookupBlocked && !subjectLookupLoading ? lookUpSubject : undefined
@@ -32,6 +34,7 @@ export function WorkloadSubjectFields(): JSX.Element {
     if (todayRailNav) {
         return (
             <QuillWorkloadSubjectFields
+                showSubjectName={showSubjectName}
                 subjectNameLabel={claimLabels.subjectName}
                 subjectNameHelp={editingProvider?.subject_name_claim.help_text || undefined}
                 subjectNamePlaceholder={editingProvider?.subject_name_claim.placeholder || undefined}
@@ -49,36 +52,38 @@ export function WorkloadSubjectFields(): JSX.Element {
 
     return (
         <>
-            <LemonField
-                name="subject_name"
-                label={claimLabels.subjectName}
-                help={editingProvider?.subject_name_claim.help_text || undefined}
-            >
-                {({ value, onChange }) => (
-                    <div className="flex gap-2 w-full">
-                        <LemonInput
-                            value={value}
-                            onChange={onChange}
-                            onPressEnter={onPressEnter}
-                            placeholder={editingProvider?.subject_name_claim.placeholder || undefined}
-                            className="flex-1"
-                            data-attr="workload-trust-policy-subject-name"
-                        />
-                        {canLookUp ? (
-                            <LemonButton
-                                type="secondary"
-                                icon={<IconSearch />}
-                                onClick={lookUpSubject}
-                                loading={subjectLookupLoading}
-                                disabledReason={lookUpDisabledReason}
-                                data-attr="workload-trust-policy-look-up-subject"
-                            >
-                                Look up
-                            </LemonButton>
-                        ) : null}
-                    </div>
-                )}
-            </LemonField>
+            {showSubjectName ? (
+                <LemonField
+                    name="subject_name"
+                    label={claimLabels.subjectName}
+                    help={editingProvider?.subject_name_claim.help_text || undefined}
+                >
+                    {({ value, onChange }) => (
+                        <div className="flex gap-2 w-full">
+                            <LemonInput
+                                value={value}
+                                onChange={onChange}
+                                onPressEnter={onPressEnter}
+                                placeholder={editingProvider?.subject_name_claim.placeholder || undefined}
+                                className="flex-1"
+                                data-attr="workload-trust-policy-subject-name"
+                            />
+                            {canLookUp ? (
+                                <LemonButton
+                                    type="secondary"
+                                    icon={<IconSearch />}
+                                    onClick={lookUpSubject}
+                                    loading={subjectLookupLoading}
+                                    disabledReason={lookUpDisabledReason}
+                                    data-attr="workload-trust-policy-look-up-subject"
+                                >
+                                    Look up
+                                </LemonButton>
+                            ) : null}
+                        </div>
+                    )}
+                </LemonField>
+            ) : null}
             <LemonField name="subject" label={claimLabels.subject} help={subjectHelp}>
                 <LemonInput
                     placeholder={editingProvider?.subject_claim.placeholder || undefined}

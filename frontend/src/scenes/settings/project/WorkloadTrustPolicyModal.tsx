@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 
-import { LemonButton, LemonInput, LemonModal, LemonSegmentedButton } from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonModal, LemonSegmentedButton, LemonSelect } from '@posthog/lemon-ui'
 
 import { ScopeAccessRow } from 'lib/components/ScopeAccessRow/ScopeAccessRow'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
@@ -15,6 +15,9 @@ import { WorkloadServiceAccountField } from './WorkloadServiceAccountField'
 import { WorkloadSetupSnippet } from './WorkloadSetupSnippet'
 import { WorkloadSubjectFields } from './WorkloadSubjectFields'
 import { workloadTrustPoliciesLogic } from './workloadTrustPoliciesLogic'
+
+// Equal-width segments clip longer provider names once a fourth provider shares the row.
+const MAX_SEGMENTED_PROVIDERS = 3
 
 export function WorkloadTrustPolicyModal(): JSX.Element {
     const {
@@ -33,6 +36,12 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const isNew = editingPolicyId === 'new'
+    const providerOptions = (providers?.supported ?? []).map((provider) => ({
+        value: provider.issuer,
+        label: provider.name,
+        icon: <WorkloadProviderIcon providerKey={provider.key} />,
+        'data-attr': `workload-trust-policy-provider-${provider.key}`,
+    }))
     const close = (): void => setEditingPolicyId(null)
     const renderScopeRow = ({ key, label, disabledActions }: (typeof scopeRows)[number]): JSX.Element => (
         <ScopeAccessRow
@@ -120,15 +129,15 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
             >
                 <div className="deprecated-space-y-4">
                     <LemonField name="issuer" label="Provider">
-                        <LemonSegmentedButton
-                            fullWidth
-                            options={(providers?.supported ?? []).map((provider) => ({
-                                value: provider.issuer,
-                                label: provider.name,
-                                icon: <WorkloadProviderIcon providerKey={provider.key} />,
-                                'data-attr': `workload-trust-policy-provider-${provider.key}`,
-                            }))}
-                        />
+                        {providerOptions.length > MAX_SEGMENTED_PROVIDERS ? (
+                            <LemonSelect
+                                fullWidth
+                                options={providerOptions}
+                                data-attr="workload-trust-policy-provider"
+                            />
+                        ) : (
+                            <LemonSegmentedButton fullWidth options={providerOptions} />
+                        )}
                     </LemonField>
                     <WorkloadSubjectFields />
                     <WorkloadServiceAccountField />

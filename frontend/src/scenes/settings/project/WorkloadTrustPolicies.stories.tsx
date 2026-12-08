@@ -164,10 +164,49 @@ const providers = {
             can_resolve_subject: true,
             setup_snippet: 'permissions:\n  id-token: write\n  contents: read\n',
         },
+        {
+            key: 'claude_managed_agents',
+            name: 'Claude Managed Agents',
+            issuer: 'https://identity.anthropic.com/issuers',
+            docs_url: 'https://posthog.com/docs/api/workload-identity/claude-managed-agents',
+            subject_claim: {
+                name: 'tenant',
+                label: 'Issuer ID',
+                help_text:
+                    'The iss_ ID at the end of the issuer Claude returns when you create a wag vault credential.',
+                placeholder: 'iss_abc123',
+            },
+            subject_name_claim: { name: 'tenant', label: 'Issuer ID', help_text: '', placeholder: '' },
+            condition_claims: [
+                { name: 'workspace', label: 'Workspace', help_text: '', placeholder: 'wrkspc_01abc' },
+                { name: 'agent_id', label: 'Agent', help_text: '', placeholder: 'agent_01abc' },
+                { name: 'platform', label: 'Platform', help_text: '', placeholder: 'managed_agents' },
+            ],
+            account_condition_claims: ['platform'],
+            condition_presets: [
+                {
+                    key: 'workspace',
+                    label: 'Agents in a workspace',
+                    help_text: 'Every agent in this Claude Console workspace.',
+                    conditions: { workspace: '{value}' },
+                    takes_value: true,
+                    placeholder: 'wrkspc_01abc',
+                    default_value: '',
+                },
+            ],
+            required_presets: [],
+            default_presets: ['workspace'],
+            can_resolve_subject: false,
+            setup_snippet:
+                'POST /v1/vaults/<vault id>/credentials\n{\n  "auth": {\n    "type": "wag",\n    "mcp_server_url": "https://mcp.posthog.com/mcp",\n    "aud_tenant": "https://us.posthog.com/project/997"\n  }\n}\n',
+            grant: 'authorization_grant',
+            subject_name_is_subject: true,
+        },
     ],
     job_settings: {
         host: 'https://us.posthog.com',
         project_id: 997,
+        aud_tenant: 'https://us.posthog.com/project/997',
         host_in_posthog_json: true,
     },
     grantable_scopes: [
@@ -202,6 +241,14 @@ function TrustedWorkloads(): JSX.Element {
     })
     useStorybookMocks({
         post: {
+            '/api/organizations/:organization_id/service_accounts/': {
+                id: 'claude-agents',
+                name: 'Claude agents',
+                user: createdBy,
+                is_active: true,
+                created_at: '2026-12-01T10:00:00Z',
+                deleted_at: null,
+            },
             '/api/projects/:team_id/workload_trust_policies/': {
                 id: 'deploys-new',
                 name: 'Deploys',
@@ -227,7 +274,7 @@ function TrustedWorkloads(): JSX.Element {
                 found_via: 'your GitHub integration',
             },
             '/api/organizations/:organization_id/service_accounts/': {
-                count: 1,
+                count: 2,
                 next: null,
                 previous: null,
                 results: [
@@ -237,6 +284,13 @@ function TrustedWorkloads(): JSX.Element {
                         user: createdBy,
                         is_active: true,
                         created_at: '2026-09-30T10:00:00Z',
+                    },
+                    {
+                        id: 'triage-agents',
+                        name: 'Triage agents',
+                        user: createdBy,
+                        is_active: true,
+                        created_at: '2026-11-30T10:00:00Z',
                     },
                 ],
             },
@@ -316,6 +370,46 @@ export const AfterAddingShowsTheJobSnippet: Story = {
         await userEvent.type(await body.findByPlaceholderText('Production deploys'), 'Deploys')
         await userEvent.click(await body.findByText('Choose a service account'))
         await userEvent.click(await body.findByText('Deploys', { selector: '.LemonButton__content' }))
+        await userEvent.click((await body.findAllByText('Write'))[1])
+        const submit = (await body.findAllByText('Add trusted workload')).at(-1)
+        if (submit) {
+            await userEvent.click(submit)
+        }
+        await body.findByText('Set up the workload')
+    },
+}
+
+export const AfterAddingAClaudeAgentShowsTheCredential: Story = {
+    render: () => <TrustedWorkloads />,
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        const addButton = await waitFor(() => {
+            const button = canvas.getByText('Add trusted workload').closest('button')
+            if (!button || button.getAttribute('aria-disabled') === 'true') {
+                throw new Error('Waiting for the trusted workloads to load')
+            }
+            return button
+        })
+        await userEvent.click(addButton)
+        const body = within(canvasElement.ownerDocument.body)
+        await userEvent.click(
+            await waitFor(() => {
+                const select = canvasElement.ownerDocument.querySelector('[data-attr="workload-trust-policy-provider"]')
+                if (!select) {
+                    throw new Error('Waiting for the provider select')
+                }
+                return select
+            })
+        )
+        await userEvent.click(await body.findByText('Claude Managed Agents'))
+        await userEvent.type(await body.findByPlaceholderText('iss_abc123'), 'iss_abc123')
+        await userEvent.click(await body.findByText('Choose a service account'))
+        await userEvent.click(await body.findByText('Create a service account'))
+        await userEvent.type(await body.findByPlaceholderText('Deploys'), 'Claude agents')
+        await userEvent.click(await body.findByText('Create'))
+        await body.findByText('Claude agents')
+        await userEvent.type(await body.findByPlaceholderText('wrkspc_01abc'), 'wrkspc_01abc')
+        await userEvent.type(await body.findByPlaceholderText('Production deploys'), 'Triage agents')
         await userEvent.click((await body.findAllByText('Write'))[1])
         const submit = (await body.findAllByText('Add trusted workload')).at(-1)
         if (submit) {

@@ -56,6 +56,8 @@ const PROVIDER = {
     default_presets: ['branch_push'],
     subject_lookup_conditions: {},
     setup_snippet: 'HOG_HOST: {host}',
+    grant: 'token_exchange',
+    subject_name_is_subject: false,
 } as WorkloadProviderApi
 
 describe('workload condition presets', () => {
