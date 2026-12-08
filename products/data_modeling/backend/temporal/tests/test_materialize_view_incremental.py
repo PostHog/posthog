@@ -1262,7 +1262,9 @@ class TestWindowedMaterialization:
                 None,
                 DuplicateUniqueKeyError,
                 "Built through 20 so far. The unique key (c) does not identify a single row: one key appears 2 "
-                "times in this run's result. Add the columns that tell those rows apart.",
+                "times in this run's result. Add the columns that tell those rows apart. If the rows are exact "
+                "copies, such as repeated rows in events, change the query to return one row per key, for example "
+                "with GROUP BY on the key columns and any() on the other columns.",
                 id="duplicate_unique_key",
             ),
             pytest.param(
