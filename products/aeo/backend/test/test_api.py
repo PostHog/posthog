@@ -37,7 +37,7 @@ from posthog.rate_limit import (
     BurstRateThrottle,
 )
 
-from products.aeo.backend import brand, catalog, run_stats
+from products.aeo.backend import brand, catalog, rankings, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import DATAFORSEO_NOTICE, top_domains
@@ -1184,7 +1184,7 @@ class TestAEOPromptAPI(APIBaseTest):
             minutes_ago=3 * day,
             cited=True,
             position=1,
-            cited_urls=[ours],
+            cited_urls=["https://www.example.com/flags"],
             search_queries=["funnel tools"],
         )
         self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=35 * day, search_queries=["funnel tools"])
@@ -1282,8 +1282,12 @@ class TestAEOPromptAPI(APIBaseTest):
             (row["domain"], row["answers"], row["share_of_answers"], row["is_target"])
             for row in overview["top_domains"]
         ] == [
-            ("docs.example.com", 2, 0.5, True),
-            ("rival.example.org", 2, 0.5, False),
+            ("example.com", 2, 0.5, True),
+            ("example.org", 2, 0.5, False),
+        ]
+        rankings = self.client.get(f"{self.url}rankings/").json()
+        assert [(row["domain"], row["answers"], row["share_of_answers"]) for row in overview["top_domains"]] == [
+            (row["domain"], row["answers"], row["share_of_answers"]) for row in rankings["top_domains"]
         ]
         assert [
             (
@@ -1302,7 +1306,7 @@ class TestAEOPromptAPI(APIBaseTest):
         ]
         child = Team.objects.create(organization=self.organization, name="child env", parent_team=self.team)
         via_child = get_prompt_set_overview(child.id, timezone_name="UTC", date_from="-7d")
-        assert [domain.domain for domain in via_child.top_domains] == ["docs.example.com", "rival.example.org"]
+        assert [domain.domain for domain in via_child.top_domains] == ["example.com", "example.org"]
         assert [search.query for search in via_child.top_searches] == [
             "funnel tools",
             "example funnels",
@@ -1525,6 +1529,30 @@ class TestAEOPromptAPI(APIBaseTest):
             "acme.co.uk": "Acme",
             "rival.io": "Rival",
         }
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_rankings_keep_the_most_visible_confirmed_competitors(self) -> None:
+        ids = self._import_prompts([{"prompt": "funnels?"}])
+        with team_scope(self.team.pk):
+            for name in ("Aardvark", "Mongoose", "Zebra"):
+                AEOBrand.objects.create(
+                    team=self.team,
+                    name=name,
+                    domain=f"{name.lower()}.io",
+                    kind="competitor",
+                    status="confirmed",
+                    source="manual",
+                )
+        self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, answer_text="Zebra and Mongoose.")
+        self._record_check(ids["funnels?"], "exa-answer", minutes_ago=20, answer_text="Zebra.")
+
+        create_own_brand(self.team, "example.com")
+        with patch.object(rankings, "MAX_RANKED_COMPETITORS", 2):
+            result = self.client.get(f"{self.url}rankings/").json()
+
+        assert [row["domain"] for row in result["brands"] if not row["is_target"]] == ["zebra.io", "mongoose.io"]
+        assert result["competitors_total"] == 3
+        assert {row["domain"] for row in result["daily"]} == {"zebra.io", "mongoose.io", "example.com"}
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_rankings_fallback_skips_brands_ignored_or_labeled_otherwise(self) -> None:
@@ -1915,7 +1943,7 @@ class TestAEOPromptAPI(APIBaseTest):
                 ["example.com"],
                 "all",
                 (6, 1, 3, 1, 2, 1, 5, 3, 2),
-                ["example.com", "rival.example.org"],
+                ["example.com", "example.org"],
                 ["example pricing", "funnel tools"],
                 (5, ["https://example.com/pricing", "https://rival.example.org/x"]),
             ),
@@ -1933,7 +1961,7 @@ class TestAEOPromptAPI(APIBaseTest):
                 ["example.com"],
                 "non_branded",
                 (3, 1, 1, 0, 1, 0, 2, 3, 2),
-                ["rival.example.org"],
+                ["example.org"],
                 ["funnel tools"],
                 (2, ["https://rival.example.org/x"]),
             ),
@@ -1943,7 +1971,7 @@ class TestAEOPromptAPI(APIBaseTest):
                 [],
                 "non_branded",
                 (6, 1, 1, 1, 2, 0, 5, 0, 5),
-                ["example.com", "rival.example.org"],
+                ["example.com", "example.org"],
                 ["example pricing", "funnel tools"],
                 (5, ["https://example.com/pricing", "https://rival.example.org/x"]),
             ),

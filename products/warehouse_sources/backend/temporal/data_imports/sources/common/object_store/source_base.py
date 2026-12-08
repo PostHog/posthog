@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar, Generic, NoReturn, Optional, cast
 
 import pyarrow as pa
-from azure.core.exceptions import ResourceNotFoundError
+from azure.core.exceptions import HttpResponseError, ResourceNotFoundError
 from botocore.exceptions import ClientError
 from structlog.types import FilteringBoundLogger
 
@@ -652,3 +652,10 @@ def _iter_files(
             # itself (which reads its size); a blob deleted during a later ranged read raises the
             # Azure SDK's own ResourceNotFoundError straight from `download_blob`, uncaught by adlfs.
             raise ObjectStorageError(f"{FILE_REMOVED_ERROR} '{store.path(stored.path)}'") from e
+        except HttpResponseError as e:
+            # Unlike `AzureObjectStore._list`, which translates a listing-time 401/403 to
+            # PermissionError, adlfs's content-read path lets Azure's raw auth failure escape
+            # straight from the download, so it needs the same translation here.
+            if e.status_code in (401, 403):
+                _raise_translated(PermissionError(str(e)), store.root)
+            raise

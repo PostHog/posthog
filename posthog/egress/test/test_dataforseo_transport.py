@@ -10,15 +10,16 @@ from prometheus_client import REGISTRY
 
 from posthog.egress.dataforseo.limiter import dataforseo_account_key, dataforseo_project_key
 from posthog.egress.dataforseo.transport import (
-    DATAFORSEO_API_URL,
     DataForSEOEgressBudgetExhausted,
     DataForSEOProjectBudgetExhausted,
     dataforseo_request,
 )
 from posthog.egress.limiter.policies import Priority, resolve_policy
+from posthog.egress.transport.transport import EgressRedirectRefused
 from posthog.redis import get_client
 
 _PATH = "/v3/serp/google/ai_mode/live/advanced"
+_API_URL = "https://api.dataforseo.com"
 _LOGIN = "login@example.com"
 _PASSWORD = "dataforseo-test-password"
 
@@ -66,20 +67,12 @@ def _clear_budget() -> None:
 
 
 class TestDataForSEOTransport(SimpleTestCase):
-    @parameterized.expand(
-        [
-            ("ok", 200, {}),
-            # The fake knows no other URL, so following the redirect would raise.
-            ("redirect_is_not_followed", 302, {"Location": "https://example.com/elsewhere"}),
-        ]
-    )
-    def test_request_reaches_dataforseo_with_basic_auth_and_records_on_the_shared_family(
-        self, _name: str, status: int, headers: dict[str, str]
-    ) -> None:
+    def test_request_reaches_dataforseo_with_basic_auth_and_records_on_the_shared_family(self) -> None:
+        status = 200
         _clear_budget()
         before = _request_count(str(status))
         with responses.RequestsMock() as dataforseo:
-            dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{_PATH}", status=status, headers=headers, json={})
+            dataforseo.add(responses.POST, f"{_API_URL}{_PATH}", status=status, json={})
 
             response = _post({"keyword": "best tools"})
 
@@ -90,6 +83,16 @@ class TestDataForSEOTransport(SimpleTestCase):
         assert response.status_code == status
         assert _request_count(str(status)) == before + 1
         assert not any(_LOGIN in value or _PASSWORD in value for value in _label_values())
+
+    def test_a_redirect_is_refused_and_still_recorded(self) -> None:
+        _clear_budget()
+        before = _request_count("302")
+        with responses.RequestsMock() as dataforseo, self.assertRaises(EgressRedirectRefused):
+            dataforseo.add(
+                responses.POST, f"{_API_URL}{_PATH}", status=302, headers={"Location": "https://example.com/elsewhere"}
+            )
+            _post({"keyword": "best tools"})
+        assert _request_count("302") == before + 1
 
     @parameterized.expand(
         [
@@ -122,7 +125,7 @@ class TestDataForSEOTransport(SimpleTestCase):
     def test_a_spent_budget_sheds_the_next_call_before_sending(self) -> None:
         _clear_budget()
         with responses.RequestsMock() as dataforseo:
-            dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{_PATH}", json={})
+            dataforseo.add(responses.POST, f"{_API_URL}{_PATH}", json={})
 
             _post({"keyword": "first"})
             with self.assertRaises(DataForSEOEgressBudgetExhausted):
@@ -145,7 +148,7 @@ class TestDataForSEOTransport(SimpleTestCase):
         session = requests.Session()
         session.verify = False
         with responses.RequestsMock() as dataforseo:
-            dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{_PATH}", json={})
+            dataforseo.add(responses.POST, f"{_API_URL}{_PATH}", json={})
             dataforseo_request(
                 "POST",
                 _PATH,
@@ -164,7 +167,7 @@ class TestDataForSEOTransport(SimpleTestCase):
         _clear_budget()
         project = str(uuid.uuid4())
         with responses.RequestsMock() as dataforseo:
-            dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{_PATH}", json={})
+            dataforseo.add(responses.POST, f"{_API_URL}{_PATH}", json={})
             _post({"keyword": "fills the account's minute"})
             with self.assertRaises(DataForSEOEgressBudgetExhausted) as shed:
                 _post({"keyword": "shed by the account"}, project)
@@ -185,7 +188,7 @@ class TestDataForSEOTransport(SimpleTestCase):
             override_settings(DATAFORSEO_EGRESS_PROJECT_DAILY_BUDGET=daily),
             responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo,
         ):
-            dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{_PATH}", json={})
+            dataforseo.add(responses.POST, f"{_API_URL}{_PATH}", json={})
 
             for _ in range(2):
                 try:

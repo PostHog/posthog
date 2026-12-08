@@ -14,7 +14,7 @@ import requests
 import responses
 from parameterized import parameterized
 
-from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL, DataForSEOEgressBudgetExhausted
+from posthog.egress.dataforseo.transport import DataForSEOEgressBudgetExhausted
 from posthog.models.organization import Organization
 from posthog.models.team import Team
 
@@ -49,6 +49,9 @@ from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
 from products.aeo.backend.test.factories import create_own_brand
 
 GATEWAY_CONFIG = SimpleNamespace(url="https://gw.test/v1", api_key="k")
+# The DataForSEO host the transport pins; the tests assert the exact URL that goes out.
+DATAFORSEO_API_URL = "https://api.dataforseo.com"
+
 PATH = "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced"
 URL = f"{DATAFORSEO_API_URL}{PATH}"
 RESULT = {"markdown": "An answer.", "sources": []}
