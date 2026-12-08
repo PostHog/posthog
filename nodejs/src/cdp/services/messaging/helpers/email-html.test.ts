@@ -19,12 +19,27 @@ describe('removeScriptLinks', () => {
             'java\tscript:alert(1)',
             'java&#x73;cript:alert(1)',
             'vbscript:msgbox(1)',
+            '\x01javascript:alert(1)',
+            'javascript&colon;alert(1)',
+            'java&Tab;script:alert(1)',
+            '&#106avascript:alert(1)',
+            ' \n DATA:text/html,x',
             'data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;',
         ].map((href) => ({
             case: `blocks ${JSON.stringify(href)}`,
             html: `<a href="${href}" target="_blank">x</a>`,
             expected: '<a data-ph-blocked-link target="_blank">x</a>',
         })),
+        {
+            case: 'blocks an unquoted link and keeps the attribute written straight after a quoted one',
+            html: '<area href=javascript:alert(1)><a href="javascript:alert(1)"title="t">x</a>',
+            expected: '<area data-ph-blocked-link><a data-ph-blocked-link title="t">x</a>',
+        },
+        {
+            case: 'blocks an SVG link',
+            html: '<svg><a xlink:href="javascript:alert(1)">x</a></svg>',
+            expected: '<svg><a data-ph-blocked-link>x</a></svg>',
+        },
         {
             case: "blocks the link on Outlook's button drawing",
             html: '<!--[if mso]><v:roundrect href="javascript:alert(1)" arcsize="10%"><center>x</center></v:roundrect><![endif]-->',

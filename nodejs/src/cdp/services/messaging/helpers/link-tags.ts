@@ -2,7 +2,7 @@ import { readOpeningTag } from './opening-tag'
 
 export const WORKFLOW_RUN_PARAM = 'ph_workflow_run'
 
-// Takes the place of a link that the send path removed, so click tracking still counts the link's position.
+// Takes the place of a link removed when the email is sent, so click tracking still counts the link's position.
 export const BLOCKED_LINK_MARKER = 'data-ph-blocked-link'
 
 // `clicktracking="off"` is the ESP de-facto standard; `data-ph-no-track` is our name.
