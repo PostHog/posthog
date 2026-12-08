@@ -9,6 +9,7 @@ from posthog.kafka_client.client import ClickhouseProducer
 from posthog.kafka_client.topics import KAFKA_CLICKHOUSE_SESSION_REPLAY_EVENTS
 from posthog.models import OrganizationMembership
 from posthog.models.event.util import format_clickhouse_timestamp
+from posthog.models.remote_config import RemoteConfig
 from posthog.models.team.team_heatmap_config import TeamHeatmapConfig
 
 from products.web_analytics.backend.models.heatmap_capture_config_version import HeatmapCaptureConfigVersion
@@ -133,6 +134,25 @@ class TestCaptureSettings(APIBaseTest):
         assert body["url_allowlist"] == ["https://ex.com/a", "https://ex.com/b", "https://ex.com/c"]
         assert HeatmapCaptureConfigVersion.objects.for_team(self.team.pk).count() == 0
         assert TeamHeatmapConfig.objects.filter(team=self.team).exists() is screenshot_setup
+
+    def test_saved_heatmap_changes_rebuild_the_free_default_in_the_sdk_config(self) -> None:
+        self.organization.has_active_subscription = False
+        self.organization.save()
+        self.team.heatmaps_opt_in = True
+        self.team.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            heatmap = SavedHeatmap.objects.create(team=self.team, url="https://ex.com/a")
+        assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == ["https://ex.com/a"]
+
+        with self.captureOnCommitCallbacks(execute=True):
+            heatmap.url = "https://ex.com/b"
+            heatmap.save()
+        assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == ["https://ex.com/b"]
+
+        with self.captureOnCommitCallbacks(execute=True):
+            heatmap.deleted = True
+            heatmap.save()
+        assert RemoteConfig.objects.get(team=self.team).config["heatmaps"]["urlAllowlist"] == []
 
     def test_downgraded_org_reads_clamped_settings(self) -> None:
         self.organization.has_active_subscription = True

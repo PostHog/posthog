@@ -28,6 +28,7 @@ from posthog.models.event.util import format_clickhouse_timestamp
 from posthog.models.team.team_heatmap_config import TeamHeatmapConfig
 
 from products.web_analytics.backend.api.heatmaps_api import HeatmapsRequestSerializer
+from products.web_analytics.backend.max_tools import _resolve_page_session_ids
 from products.web_analytics.backend.models.heatmap_capture_config_version import HeatmapCaptureConfigVersion
 from products.web_analytics.backend.models.heatmap_saved import SavedHeatmap
 
@@ -267,11 +268,19 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         self._assert_heatmap_single_result_count({"date_from": "2023-03-01"}, 3)
         self._assert_heatmap_single_result_count({"date_from": "2023-03-11"}, 2)
 
+    @parameterized.expand(
+        [
+            ("interaction_drill_down", ["after_allowed", "before"]),
+            ("assistant_session_lookup", ["before"]),
+        ]
+    )
     @time_machine.travel("2025-03-31", tick=False)
     @override_settings(
         HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED=True, HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT=ENFORCEMENT_START
     )
-    def test_capture_allowlist_also_hides_off_list_rows_from_the_interaction_drill_down(self) -> None:
+    def test_capture_allowlist_also_hides_off_list_rows_from_other_readers(
+        self, reader: str, expected_session_ids: list[str]
+    ) -> None:
         self._enable_capture_enforcement(["http://posthog.com/*"])
         for session_id, timestamp, url in [
             ("before", "2023-03-07T09:00:00", "http://other.com/x"),
@@ -280,10 +289,24 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         ]:
             self._create_heatmap_event(session_id, "click", timestamp, x=5, y=10, current_url=url)
 
-        points = quote(dumps([{"x": 0.0, "y": 16, "target_fixed": True}]), safe="")
-        response = self.client.get(f"/api/heatmap/events/?date_from=2023-03-01&points={points}")
-        assert response.status_code == status.HTTP_200_OK, response.data
-        assert sorted(result["session_id"] for result in response.data["results"]) == ["after_allowed", "before"]
+        if reader == "interaction_drill_down":
+            points = quote(dumps([{"x": 0.0, "y": 16, "target_fixed": True}]), safe="")
+            response = self.client.get(f"/api/heatmap/events/?date_from=2023-03-01&points={points}")
+            assert response.status_code == status.HTTP_200_OK, response.data
+            session_ids = [result["session_id"] for result in response.data["results"]]
+        else:
+            self.team.heatmaps_opt_in = True
+            self.team.save()
+            session_ids = _resolve_page_session_ids(
+                self.team,
+                self.user,
+                page_url="http://other.com/x",
+                date_from="2023-03-01",
+                date_to=None,
+                viewport_width_min=None,
+                viewport_width_max=None,
+            )
+        assert sorted(session_ids) == expected_session_ids
 
     @parameterized.expand(
         [

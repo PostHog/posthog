@@ -292,6 +292,44 @@ def capture_window_predicate(
     return ast.And(exprs=window) if len(window) > 1 else window[0]
 
 
+def capture_allowlist_predicates(
+    team: Team, date_from: date | datetime, date_to: date | datetime | None
+) -> list[ast.Expr]:
+    started = settings.HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT
+    if not settings.HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED or started is None:
+        return []
+
+    range_start = max(datetime.combine(date_from - timedelta(days=1), time.min, tzinfo=UTC), started)
+    versions = HeatmapCaptureConfigVersion.objects.for_team(team.pk).filter(
+        Q(effective_to__isnull=True) | Q(effective_to__gt=range_start)
+    )
+    if date_to is not None:
+        range_end = datetime.combine(date_to + timedelta(days=2), time.min, tzinfo=UTC)
+        versions = versions.filter(effective_from__lt=range_end)
+
+    windows: list[ast.Expr | None] = []
+    first_saved_at = (
+        HeatmapCaptureConfigVersion.objects.for_team(team.pk)
+        .order_by("effective_from")
+        .values_list("effective_from", flat=True)
+        .first()
+    )
+    if first_saved_at is None or first_saved_at > started:
+        unconfigured = effective_capture_settings(team, None)
+        windows.append(
+            capture_window_predicate(started, first_saved_at, unconfigured.capture_mode, unconfigured.url_allowlist)
+        )
+    for version in versions.order_by("effective_from"):
+        windows.append(
+            capture_window_predicate(version.effective_from, version.effective_to, version.mode, version.patterns)
+        )
+    or_terms: list[ast.Expr] = [
+        parse_expr("timestamp < {started}", {"started": Constant(value=started)}),
+        *(window for window in windows if window is not None),
+    ]
+    return [ast.Or(exprs=or_terms) if len(or_terms) > 1 else or_terms[0]]
+
+
 def capture_allowlist_pattern_to_regex(pattern: str) -> str:
     return "^" + re.escape(pattern).replace("\\*", ".*") + "$"
 
@@ -870,7 +908,7 @@ class HeatmapViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         date_to: date | datetime | None = request_serializer.validated_data.get(
             "timestamp_to", request_serializer.validated_data.get("date_to")
         )
-        exprs.extend(self._capture_allowlist_predicates(date_from, date_to))
+        exprs.extend(capture_allowlist_predicates(self.team, date_from, date_to))
         if request_serializer.validated_data.get("filter_test_accounts") is True:
             exprs.append(self._build_test_accounts_filter(date_from, date_to))
         exprs.extend(
@@ -903,43 +941,6 @@ class HeatmapViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
         fold = self._compute_fold_summary(exprs)
         return self._return_heatmap_coordinates_response(results, fold, has_more)
-
-    def _capture_allowlist_predicates(
-        self, date_from: date | datetime, date_to: date | datetime | None
-    ) -> List[ast.Expr]:  # noqa: UP006
-        started = settings.HEATMAP_URL_ALLOWLIST_ENFORCEMENT_STARTED_AT
-        if not settings.HEATMAP_URL_ALLOWLIST_ENFORCEMENT_ENABLED or started is None:
-            return []
-
-        range_start = datetime.combine(date_from - timedelta(days=1), time.min, tzinfo=UTC)
-        versions = HeatmapCaptureConfigVersion.objects.for_team(self.team.pk).filter(
-            Q(effective_to__isnull=True) | Q(effective_to__gt=range_start)
-        )
-        if date_to is not None:
-            range_end = datetime.combine(date_to + timedelta(days=2), time.min, tzinfo=UTC)
-            versions = versions.filter(effective_from__lt=range_end)
-
-        windows: list[ast.Expr | None] = []
-        first_saved_at = (
-            HeatmapCaptureConfigVersion.objects.for_team(self.team.pk)
-            .order_by("effective_from")
-            .values_list("effective_from", flat=True)
-            .first()
-        )
-        if first_saved_at is None or first_saved_at > started:
-            unconfigured = effective_capture_settings(self.team, None)
-            windows.append(
-                capture_window_predicate(started, first_saved_at, unconfigured.capture_mode, unconfigured.url_allowlist)
-            )
-        for version in versions.order_by("effective_from"):
-            windows.append(
-                capture_window_predicate(version.effective_from, version.effective_to, version.mode, version.patterns)
-            )
-        or_terms: list[ast.Expr] = [
-            parse_expr("timestamp < {started}", {"started": Constant(value=started)}),
-            *(window for window in windows if window is not None),
-        ]
-        return [ast.Or(exprs=or_terms) if len(or_terms) > 1 else or_terms[0]]
 
     def _compute_fold_summary(self, exprs: List[ast.Expr]) -> dict[str, Any]:  # noqa: UP006
         stmt = parse_select(FOLD_SUMMARY_QUERY, {"predicates": ast.And(exprs=exprs)})
@@ -1202,7 +1203,7 @@ class HeatmapViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
         date_from: date | datetime = validated_data.get("timestamp_from", validated_data["date_from"])
         date_to: date | datetime | None = validated_data.get("timestamp_to", validated_data.get("date_to"))
-        exprs.extend(self._capture_allowlist_predicates(date_from, date_to))
+        exprs.extend(capture_allowlist_predicates(self.team, date_from, date_to))
         if validated_data.get("filter_test_accounts") is True:
             exprs.append(self._build_test_accounts_filter(date_from, date_to))
         exprs.extend(self._build_event_filters(date_from, date_to, validated_data.get("events") or []))
