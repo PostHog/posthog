@@ -3742,6 +3742,54 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
             assert response.json() == {"status": "error", "errors": expected}
 
+    @parameterized.expand(
+        [
+            ("saved_source_webhook", True, "source_webhook", "return {'status': 200}", "webhook URL"),
+            ("unsaved_source_webhook", False, "source_webhook", "return {'status': 200}", "webhook URL"),
+            (
+                "saved_site_app",
+                True,
+                "site_app",
+                "export function onLoad() {}",
+                "Only server-side destinations and transformations",
+            ),
+        ]
+    )
+    @patch("products.cdp.backend.site_functions.transpile", side_effect=mock_transpile)
+    def test_test_invocation_refuses_a_type_the_worker_cannot_test(
+        self,
+        _name: str,
+        saved: bool,
+        function_type: str,
+        hog: str,
+        expected_detail: str,
+        _mock_transpile: MagicMock,
+    ) -> None:
+        configuration = {**EXAMPLE_FULL, "type": function_type, "hog": hog}
+        function_id = "new"
+        if saved:
+            created = self.client.post(f"/api/projects/{self.team.id}/hog_functions/", data=configuration)
+            assert created.status_code == status.HTTP_201_CREATED, created.json()
+            function_id = created.json()["id"]
+
+        with patch(
+            "products.cdp.backend.api.hog_function.create_hog_invocation_test"
+        ) as mock_create_hog_invocation_test:
+            mock_create_hog_invocation_test.return_value = MagicMock(
+                status_code=400, json=lambda: {"error": "Missing event"}
+            )
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/{function_id}/invocations/",
+                data={
+                    "globals": {"request": {"body": {"order_id": "1"}, "headers": {}}},
+                    **({} if saved else {"configuration": configuration}),
+                },
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "configuration"
+        assert expected_detail in response.json()["detail"]
+
     def test_webhook_source_saves_inputs_reading_request_variables(self) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/hog_functions/",
@@ -4723,20 +4771,22 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 
         initial_count = HogFunction.objects.count()
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/hog_functions/",
-            data={
-                "name": "Should Fail",
-                "hog": "return event",
-                "type": "destination",
-                "template_id": "nonexistent-template-id",
-                "inputs": {},
-            },
-        )
+        with patch("products.cdp.backend.api.hog_function.capture_exception") as mock_capture_exception:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/",
+                data={
+                    "name": "Should Fail",
+                    "hog": "return event",
+                    "type": "destination",
+                    "template_id": "nonexistent-template-id",
+                    "inputs": {},
+                },
+            )
         assert response.status_code == 400, response.json()
         assert response.json()["attr"] == "template_id"
         assert "No template found for id 'nonexistent-template-id'" in response.json()["detail"]
         assert HogFunction.objects.count() == initial_count, "No HogFunction should be created on error"
+        mock_capture_exception.assert_not_called()
 
     def test_list_with_custom_limit_parameter(self):
         """

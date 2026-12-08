@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 from requests import Response
 from requests.exceptions import ConnectionError, HTTPError, ProxyError, RequestException, Timeout
+from urllib3.connection import HTTPConnection
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from products.warehouse_sources.sources.mailchimp._config import MailchimpSourceConfig
@@ -94,7 +95,13 @@ class TestIsDnsResolutionFailure:
             (ConnectionError(_GAIERROR), True),
             (ConnectionError(MaxRetryError(MagicMock(), "/3.0/ping", _GAIERROR)), True),
             (
-                ConnectionError(MaxRetryError(MagicMock(), "/3.0/ping", reason=NewConnectionError(None, "no host"))),
+                ConnectionError(
+                    MaxRetryError(
+                        MagicMock(),
+                        "/3.0/ping",
+                        reason=NewConnectionError(HTTPConnection("us1.api.mailchimp.com"), "no host"),
+                    )
+                ),
                 False,
             ),
             (_raised_from(ConnectionError("failed"), _GAIERROR), True),
@@ -147,7 +154,7 @@ class TestValidateCredentials:
     @pytest.mark.parametrize(
         "exception",
         [
-            ProxyError("Cannot connect to proxy.", OSError("Tunnel connection failed: 502 Bad gateway")),
+            ProxyError("Unable to connect to proxy", OSError("Tunnel connection failed: 502 Bad gateway")),
             RequestException("connection reset"),
             Timeout("read timed out"),
             ConnectionError(OSError("Connection reset by peer")),

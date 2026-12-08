@@ -213,6 +213,77 @@ class TestGetRows:
         assert result.raised is None
         assert [request.url.rsplit("/api/", 1)[1] for request in result.requests[1:]] == expected_child_calls
 
+    def test_contact_activities_walks_every_contact_and_tags_rows_with_contact_id(self) -> None:
+        activities = [{"composite_id": f"{i}_NOTE_CREATED"} for i in range(100)]
+        result = _driver().run(
+            "contact_activities",
+            [
+                ScriptedResponse(json={"filters": [{"id": 3, "name": "All Contacts"}]}),
+                ScriptedResponse(json={"contacts": [{"id": 1}, {"id": 2}, {"id": 3}], "meta": {"total_pages": 1}}),
+                ScriptedResponse(json={"activities": activities}),
+                ScriptedResponse(json={"activities": [{"composite_id": "100_NOTE_CREATED"}]}),
+                ScriptedResponse(json={"activities": []}),
+                ScriptedResponse(json={"activities": [{"composite_id": "7_STAGE_CHANGE"}]}),
+            ],
+        )
+
+        assert result.raised is None
+        assert len(result.rows) == 102
+        assert result.rows[100] == {"composite_id": "100_NOTE_CREATED", "contact_id": 1}
+        assert result.rows[101] == {"composite_id": "7_STAGE_CHANGE", "contact_id": 3}
+        assert result.paths == [
+            "/crm/sales/api/contacts/filters",
+            "/crm/sales/api/contacts/view/3",
+            "/crm/sales/api/contacts/1/activities.json",
+            "/crm/sales/api/contacts/1/activities.json",
+            "/crm/sales/api/contacts/2/activities.json",
+            "/crm/sales/api/contacts/3/activities.json",
+        ]
+        assert result.params("page") == [None, "1", "1", "2", "1", "1"]
+        assert result.params("sort") == [None, "created_at"] + [None] * 4
+        assert result.saved_states == [
+            FreshsalesResumeConfig(next_page=1, view_id=3, parent_id=contact_id) for contact_id in (1, 2, 3)
+        ]
+
+    def test_contact_activities_stops_when_page_param_is_ignored(self) -> None:
+        # The activities endpoint documents only `limit`; if it ignores `page`, page 2 repeats page 1.
+        activities = [{"composite_id": f"{i}_NOTE_CREATED"} for i in range(100)]
+        result = _driver().run(
+            "contact_activities",
+            [
+                ScriptedResponse(json={"filters": [{"id": 3, "name": "All Contacts"}]}),
+                ScriptedResponse(json={"contacts": [{"id": 1}], "meta": {"total_pages": 1}}),
+                ScriptedResponse(json={"activities": activities}),
+                ScriptedResponse(json={"activities": activities}),
+            ],
+        )
+
+        assert result.raised is None
+        assert len(result.rows) == 100
+        assert len(result.requests) == 4
+
+    @parameterized.expand(
+        [
+            ("saved_contact_on_page", 2, ["contacts/3/activities.json"]),
+            ("saved_contact_deleted", 9, [f"contacts/{i}/activities.json" for i in (1, 2, 3)]),
+        ]
+    )
+    def test_contact_activities_resumes_after_saved_contact(
+        self, _name: str, saved_contact_id: int, expected_child_paths: list[str]
+    ) -> None:
+        result = _driver().run(
+            "contact_activities",
+            [
+                ScriptedResponse(json={"contacts": [{"id": 1}, {"id": 2}, {"id": 3}], "meta": {"total_pages": 2}}),
+                *[ScriptedResponse(json={"activities": [{"composite_id": "1_NOTE"}]}) for _ in expected_child_paths],
+            ],
+            resume_state=FreshsalesResumeConfig(next_page=2, view_id=3, parent_id=saved_contact_id),
+        )
+
+        assert result.raised is None
+        assert result.requests[0].url.rsplit("/api/", 1)[1].startswith("contacts/view/3?page=2&")
+        assert [request.path.rsplit("/api/", 1)[1] for request in result.requests[1:]] == expected_child_paths
+
     def test_tolerates_missing_object(self) -> None:
         # leads object absent -> /filters 404 -> stream yields nothing instead of failing.
         result = _driver().run("leads", [ScriptedResponse(status=404)])
@@ -262,6 +333,7 @@ class TestFreshsalesSource:
             ("sales_activities", ["id"], None),
             ("open_tasks", ["id"], None),
             ("list_contacts", ["list_id", "id"], "created_at"),
+            ("contact_activities", ["contact_id", "composite_id"], "created_at"),
         ]
     )
     def test_source_response_shape(self, endpoint: str, primary_keys: list[str], partition_key: Optional[str]) -> None:

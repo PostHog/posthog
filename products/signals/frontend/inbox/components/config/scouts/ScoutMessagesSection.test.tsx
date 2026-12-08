@@ -166,6 +166,21 @@ describe('ScoutMessagesSection', () => {
         expect(onUpdate).toHaveBeenCalledWith('config-1', { max_messages_per_day: expected })
     })
 
+    // Null is the server default, which combines, so the switch must read it as on.
+    it.each<[boolean | null, boolean]>([
+        [null, false],
+        [false, true],
+    ])('toggles a stored combine setting of %s and saves %s at once', (stored, expected) => {
+        const onUpdate = jest.fn()
+        renderOpen(makeConfig({ combine_messages: stored }), onUpdate)
+
+        const toggle = screen.getByLabelText('Combine messages to the same place')
+        expect(toggle).toHaveAttribute('aria-checked', String(!expected))
+        fireEvent.click(toggle)
+
+        expect(onUpdate).toHaveBeenCalledWith('config-1', { combine_messages: expected })
+    })
+
     it('shows the project default in an empty limit field and refuses a limit above the ceiling', () => {
         const onUpdate = jest.fn()
         renderOpen(makeConfig(), onUpdate)

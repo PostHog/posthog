@@ -33,7 +33,7 @@ from posthog.storage import object_storage
 
 from products.knowledge_writer.backend.adapters.repo_merge import RepoMergeAdapter
 from products.knowledge_writer.backend.facade.api import record_pull_request_event
-from products.knowledge_writer.backend.facade.contracts import DocsRequest, MergeCheckReport
+from products.knowledge_writer.backend.facade.contracts import AdapterVerdict, DocsRequest, MergeCheckReport
 from products.knowledge_writer.backend.facade.enums import DocsChangeKind, DocsRequestSource, MergeCheckFailure
 from products.knowledge_writer.backend.feature_flags import (
     AGENT_LAUNCH_FLAG,
@@ -83,6 +83,8 @@ from products.knowledge_writer.backend.logic.records import (
     REQUEST_STATE_KEY,
     STACKED_PULL_REQUEST_STATE_KEY,
     SourceChange,
+    change_title,
+    task_requests,
 )
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
 from products.knowledge_writer.backend.task_profiles import WRITER
@@ -730,7 +732,7 @@ def _needs_docs_report(
     return MergeCheckReport(
         commit_sha=commit_sha,
         commit_url=f"https://github.com/PostHog/posthog/commit/{commit_sha}",
-        title="Add a retention option to session replay",
+        title="feat(replay): add a retention option to session replay",
         needs_docs=True,
         reason="judge",
         repository="PostHog/posthog",
@@ -1246,6 +1248,7 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
     create_pull_request.assert_called_once()
     assert create_pull_request.call_args.args == ("posthog.com",)
     assert create_pull_request.call_args.kwargs["head_branch"] == issued_branch
+    assert create_pull_request.call_args.kwargs["title"] == "docs: add a retention option to session replay (posthog)"
     body = create_pull_request.call_args.kwargs["body"]
     assert create_pull_request.call_args.kwargs["draft"] is expected_draft
     assert body.startswith(f'<img src="{HERO_IMAGE_URL}"')
@@ -1913,6 +1916,9 @@ def test_a_request_for_a_page_one_open_writer_pull_request_changes_joins_that_pu
 BULK_PAGE_PATHS = tuple(f"contents/docs/bulk/page-{index}.mdx" for index in range(OPEN_PULL_REQUEST_FILES))
 TWO_PAGE_PATHS = (DOCS_PAGE_PATH, SHARING_PAGE_PATH)
 RULES_FILE_PATH = "contents/docs/session-replay/AGENTS.md"
+DOCS_ROOT_INDEX_PATH = "contents/docs/index.mdx"
+ROUTE_GROUP_COPY_PATH = "contents/docs/(copy)/session-replay/retention.mdx"
+DOCS_FEEDBACK_HEAD_BRANCH = "knowledge-writer/docs-feedback-0123456789ab"
 UNLISTED_DOCS_PAGE_PATHS = (
     *(f"contents/docs/bulk/page-{index}.mdx" for index in range(GITHUB_REST_PULL_REQUEST_FILES_LIMIT)),
     DOCS_PAGE_PATH,
@@ -2013,6 +2019,16 @@ UNLISTED_DOCS_PAGE_PATHS = (
             (),
             False,
             id="skips_one_whose_description_has_no_room_for_its_link",
+        ),
+        pytest.param(
+            (OPENED_PULL_REQUEST_NUMBER,),
+            EARLIER_LINK_BACK,
+            (DOCS_PAGE_PATH,),
+            {},
+            DOCS_FEEDBACK_HEAD_BRANCH,
+            (),
+            False,
+            id="skips_one_opened_for_docs_feedback",
         ),
     ],
 )
@@ -2223,13 +2239,21 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
             "base": "master",
         }
     ]
+    queued_requests = [call.args[0] for call in start_docs_queue.call_args_list]
+    assert all("source_title" not in json.loads(queued.request_json) for queued in queued_requests)
     with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
         launches = [
             intake.launch_queued_requests(
-                [intake.queued_launch(queued.request_json, replacing_task_id=uuid.UUID(queued.replacing_task_id))],
+                [
+                    intake.queued_launch(
+                        queued.request_json,
+                        withheld_fields=queued.withheld_fields,
+                        replacing_task_id=uuid.UUID(queued.replacing_task_id),
+                    )
+                ],
                 team_id=team.id,
             )
-            for queued in (call.args[0] for call in start_docs_queue.call_args_list)
+            for queued in queued_requests
         ]
 
     launched_task_ids = {launched.outcome.task_id for launched in launches if launched.outcome.task_id is not None}
@@ -2240,6 +2264,9 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
     )
     for task_id in rerun_task_ids:
         assert tasks_facade.read_task_state_entry(task_id, team.id, BASE_SHA_STATE_KEY) == BASE_SHA
+        assert (
+            task_requests(task_id, team.id)[0].source_title == "feat(replay): add a retention option to session replay"
+        )
         assert tasks_facade.read_task_state_entry(task_id, team.id, STACKED_PULL_REQUEST_STATE_KEY) is None
 
 
@@ -2437,6 +2464,12 @@ def test_waiting_requests_become_one_writer_run_whose_pull_request_links_every_s
     assert (resubmitted, relaunched.outcome.status) == (["duplicate", "duplicate"], "duplicate")
     prompt = Task.objects.get(id=task_id).description
     assert [prompt.count(text) for text in (*source_urls, "Note 123.", "Note 124.")] == [1, 1, 1, 1]
+    assert create_pull_request.call_args.kwargs["title"] == (
+        "docs: add a retention option to session replay (posthog) and 1 more"
+    )
+    assert [request.source_title for request in task_requests(task_id, team.id)] == [
+        "feat(replay): add a retention option to session replay"
+    ] * 2
     body = create_pull_request.call_args.kwargs["body"]
     assert link_back_block(source_urls) in body
     assert docs_github.requested_reviewers == ["octo-123", "octo-124"]
@@ -2868,3 +2901,142 @@ def test_the_sandbox_change_check_runs_without_posthog_on_the_path(
     )
     assert manifest["patches"][DOCS_PAGE_PATH] == "@@ -1 +1 @@\n-Retention lasts 30 days.\n+Retention lasts 90 days.\n"
     assert manifest["deleted"] == [str(removed_page.relative_to(tmp_path))]
+
+
+def _docs_feedback_verdict() -> AdapterVerdict:
+    return AdapterVerdict(
+        source=DocsRequestSource.DOCS_FEEDBACK,
+        subject_id="knowledge_writer:docs_feedback:abc",
+        needs_docs=True,
+        reason="reason",
+        request=DocsRequest(
+            source=DocsRequestSource.DOCS_FEEDBACK,
+            source_url=RETENTION_PAGE,
+            evidence="Retention is 90 days now.",
+            change_kind=DocsChangeKind.UPDATE,
+            suggested_page_urls=(RETENTION_PAGE,),
+            trigger_instructions="",
+            dedupe_id="knowledge_writer:docs_feedback:abc",
+        ),
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "change, expected_outcome, opens_pull_request",
+    [
+        (_change(), "left", False),
+        (DOCS_CHANGE, "opened", True),
+        (_change({DOCS_PAGE_PATH: "Retention lasts 90 days.\n", SHARING_PAGE_PATH: "Shared.\n"}), "refused", False),
+        (_change({DOCS_PAGE_PATH: "Retention lasts 90 days.\n", RULES_FILE_PATH: "New rules.\n"}), "refused", False),
+        (_change({DOCS_PAGE_PATH: "Retention lasts 90 days.\n", DOCS_ROOT_INDEX_PATH: "Home.\n"}), "refused", False),
+        (_change({DOCS_PAGE_PATH: "Retention lasts 90 days.\n", ROUTE_GROUP_COPY_PATH: "Copy.\n"}), "refused", False),
+    ],
+    ids=[
+        "page_already_right",
+        "page_changed",
+        "another_page_changed",
+        "rules_file_changed",
+        "docs_root_index_added",
+        "route_group_copy_added",
+    ],
+)
+def test_a_docs_feedback_run_changes_only_its_page_and_opens_a_draft_without_an_author_opt_in(
+    team, writer_env, django_capture_on_commit_callbacks, monkeypatch, change, expected_outcome, opens_pull_request
+) -> None:
+    monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
+    monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
+    monkeypatch.setenv("KNOWLEDGE_WRITER_DOCS_PATHS", "contents/docs")
+    with patch(FLAG_CHECK, return_value=True), patch(START_WORKFLOW):
+        started = intake.submit(_docs_feedback_verdict(), team_id=team.id)
+    assert started.task_id is not None
+    with (
+        patch(FLAG_CHECK, side_effect=lambda flag, *args, **kwargs: flag != OPEN_PULL_REQUESTS_AUTHORS_FLAG),
+        patch(CREATE_PULL_REQUEST, return_value=OPENED) as create_pull_request,
+        patch(CAPTURE_DRAFT) as scoped_capture,
+    ):
+        _finish_run(started.task_id, django_capture_on_commit_callbacks, change=change)
+
+    capture = scoped_capture.return_value.__enter__.return_value
+    assert [call.kwargs["properties"]["outcome"] for call in capture.call_args_list] == [expected_outcome]
+    assert create_pull_request.called is opens_pull_request
+    if opens_pull_request:
+        assert create_pull_request.call_args.kwargs["draft"] is True
+        body = create_pull_request.call_args.kwargs["body"]
+        assert body.startswith("## 🦔 Don't forget about me!\n\nReaders reported a problem with the docs page")
+        assert "merged code" not in body
+
+
+@pytest.mark.django_db
+def test_two_docs_feedback_requests_never_share_a_writer_run(team, writer_env, monkeypatch) -> None:
+    monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
+    first_request = _docs_feedback_verdict().request
+    assert first_request is not None
+    second_request = dataclasses.replace(first_request, dedupe_id="knowledge_writer:docs_feedback:def")
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=DocsGitHub()), patch(START_WORKFLOW):
+        launched = intake.launch_queued_requests(
+            [intake.QueuedLaunch(request=first_request), intake.QueuedLaunch(request=second_request)],
+            team_id=team.id,
+        )
+    assert launched.outcome.task_id is not None
+    assert launched.held_back_dedupe_ids == (second_request.dedupe_id,)
+
+
+@pytest.mark.django_db
+def test_a_docs_feedback_request_never_joins_a_writer_pull_request_opened_for_another_source(team, writer_env) -> None:
+    docs_github = DocsGitHub(
+        (OPENED_PULL_REQUEST_NUMBER, EARLIER_LINK_BACK),
+        author_login=WRITER_APP_LOGIN,
+        changed_paths_by_number={OPENED_PULL_REQUEST_NUMBER: (DOCS_PAGE_PATH,)},
+        head_branch=WRITER_HEAD_BRANCH,
+    )
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
+        outcome = intake.submit(_docs_feedback_verdict(), team_id=team.id)
+
+    assert outcome.task_id is not None
+    assert tasks_facade.read_task_state_entry(outcome.task_id, team.id, JOINED_PULL_REQUEST_STATE_KEY) is None
+    head_branch = tasks_facade.read_task_state_entry(outcome.task_id, team.id, HEAD_BRANCH_STATE_KEY)
+    assert isinstance(head_branch, str) and head_branch.startswith("knowledge-writer/docs-feedback-")
+
+
+@pytest.mark.django_db
+def test_a_docs_feedback_run_is_capped_at_half_of_the_open_pull_request_cap(team, writer_env, monkeypatch) -> None:
+    monkeypatch.setattr(intake, "OPEN_PULL_REQUEST_CAP", 2)
+    with patch(FLAG_CHECK, return_value=True), patch(START_WORKFLOW), patch(CAPTURE_ALERT):
+        assert intake.submit(_verdict(), team_id=team.id).status == "started"
+        assert intake.submit(_docs_feedback_verdict(), team_id=team.id).status == "capped"
+        assert intake.submit(_verdict(pull_request_number=456), team_id=team.id).status == "started"
+
+
+@pytest.mark.parametrize(
+    "change_kind, suggested_page_urls, changed_page_keys, expected_title",
+    [
+        (DocsChangeKind.UPDATE, (RETENTION_PAGE,), (), "docs: update session-replay/retention"),
+        (
+            DocsChangeKind.CREATE,
+            (RETENTION_PAGE, "https://posthog.com/docs/session-replay/privacy", "https://posthog.com/docs/data"),
+            (),
+            "docs: add session-replay/retention and 2 other pages",
+        ),
+        (DocsChangeKind.UPDATE, (RETENTION_PAGE,), ("libraries/laravel",), "docs: update libraries/laravel"),
+        (DocsChangeKind.UPDATE, (), (), "docs: update docs (posthog)"),
+    ],
+)
+def test_a_request_without_a_source_title_is_titled_from_its_pages(
+    change_kind: DocsChangeKind,
+    suggested_page_urls: tuple[str, ...],
+    changed_page_keys: tuple[str, ...],
+    expected_title: str,
+) -> None:
+    request = DocsRequest(
+        source=DocsRequestSource.REPO_MERGE,
+        source_url=RETENTION_PAGE,
+        evidence="Retention is 90 days now.",
+        change_kind=change_kind,
+        suggested_page_urls=suggested_page_urls,
+        trigger_instructions="",
+        dedupe_id="knowledge_writer:docs_feedback:retention",
+        source_repository="PostHog/posthog",
+    )
+
+    assert change_title([request], changed_page_keys) == expected_title

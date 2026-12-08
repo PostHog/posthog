@@ -710,6 +710,63 @@ describe('hog error-tracking upload', () => {
     })
 
     test.each([
+        ['a file', (folder: string) => join(folder, 'checkout'), 'invalid_source_root', true],
+        ['a missing folder', (folder: string) => join(folder, 'lib'), 'invalid_source_root', true],
+        ['a folder without --include-source', (folder: string) => folder, 'usage_error', false],
+    ])('--source-root fails for %s', async (_name, sourceRoot, code, includeSource) => {
+        const folder = project({})
+        cpSync(join(NATIVE, 'linux/checkout'), join(folder, 'checkout'))
+
+        const result = await runHog(
+            [
+                'et',
+                'upload',
+                'checkout',
+                '--dry-run',
+                ...(includeSource ? ['--include-source'] : []),
+                '--source-root',
+                sourceRoot(folder),
+            ],
+            { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true }
+        )
+
+        expect(result.exitCode).toBe(EXIT_USAGE)
+        expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
+    })
+
+    test('--source-root without a readable source inside it warns and uploads the binary without sources', async () => {
+        const sources = '/tmp/hog-parity-native'
+        // A string comparison would count the sources as inside this sibling, whose name is a prefix of theirs.
+        const sourceRoot = '/tmp/hog-parity-nat'
+        rmSync(sources, { recursive: true, force: true })
+        cpSync(join(NATIVE, '../src'), sources, { recursive: true })
+        mkdirSync(sourceRoot, { recursive: true })
+        const folder = project({})
+        cpSync(join(NATIVE, 'linux/checkout'), join(folder, 'checkout'))
+        const plan = (args: string[]): Promise<HogRun> =>
+            runHog(['et', 'upload', 'checkout', '--dry-run', ...args], {
+                env: { CLAUDECODE: '1' },
+                cwd: folder,
+                useDisk: true,
+            })
+
+        try {
+            const withoutSources = await plan([])
+            const scoped = await plan(['--include-source', '--source-root', sourceRoot])
+
+            expect(scoped.exitCode).toBe(EXIT_SUCCESS)
+            const output = scoped.json(UploadOutput)
+            expect(output.warnings).toEqual([
+                expect.stringContaining(`no readable source files inside ${sourceRoot} for checkout`),
+            ])
+            expect(output.symbolSets[0]!.contentHash).toBe(withoutSources.json(UploadOutput).symbolSets[0]!.contentHash)
+        } finally {
+            rmSync(sources, { recursive: true, force: true })
+            rmSync(sourceRoot, { recursive: true, force: true })
+        }
+    })
+
+    test.each([
         ['an absolute path', (outside: string) => outside],
         ['a path that climbs out with ..', (outside: string) => join('..', basename(outside))],
         [
