@@ -22,10 +22,9 @@ export const HOOK_SOURCE_HASHES: Record<string, readonly string[]> = {
     'replay/sessionRecordingGetHooks': ['c6c44d594f83'],
     'signals/errorTrackingIssueReportsHooks': ['5e735dc1a250'],
     'signals/inboxMySettingsHooks': ['3a11ff810aa0'],
-    'workflows/broadcastLinkHooks': ['4ed62789d159'],
     'workflows/dataSuggestionCreateHooks': ['7f0b14e101aa'],
-    'workflows/testSenderNoteHooks': ['aa18f0720c08'],
-    'workflows/workflowGetHooks': ['1982e8dab4f2'],
+    'workflows/testSenderNoteHooks': ['aa18f0720c08', 'daf9a8f8db97'],
+    'workflows/workflowDataHooks': ['88bc060d79a9'],
 }
 
 export function hookVersion(name: string): number | undefined {
