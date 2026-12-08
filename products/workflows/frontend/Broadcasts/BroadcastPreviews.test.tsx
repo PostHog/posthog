@@ -127,8 +127,10 @@ describe('broadcast previews', () => {
         fireEvent.change(screen.getByTestId(dataAttr), { target: { value } })
     }
     const toRow = (): HTMLElement | null => screen.getByText('To').parentElement
-    const iframeHtml = (): string | null | undefined =>
-        document.querySelector('iframe[title="Email preview"]')?.getAttribute('srcdoc')
+    const iframeHtml = (): string | undefined => {
+        const srcDoc = document.querySelector('iframe[title="Email preview"]')?.getAttribute('srcdoc')
+        return srcDoc == null ? undefined : new DOMParser().parseFromString(srcDoc, 'text/html').body.innerHTML
+    }
 
     it.each([
         [AccessControlLevel.Viewer, 'email', 'true'],
@@ -206,6 +208,9 @@ describe('broadcast previews', () => {
         expect(screen.getByText('Hi Ada')).toBeInTheDocument()
         expect(toRow()).toHaveTextContent(/^ToAdaada@example\.com$/)
         expect(iframeHtml()).toBe('<p>Hello Ada</p>')
+        expect(document.querySelector('iframe[title="Email preview"]')?.getAttribute('srcdoc')).toContain(
+            'img-src data: https:'
+        )
         expect(el('broadcast-review-modify-content')).toBeNull()
 
         click('broadcast-preview-person')
