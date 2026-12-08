@@ -79,4 +79,22 @@ describe('AI observability step hooks', () => {
             _redactedKeys: ['api_key'],
         })
     })
+
+    it('drops credentials from recorded tool calls and fences the text the model reads', async () => {
+        const detail = {
+            id: 'node-2',
+            content: {
+                output: [{ kind: 'toolCall', name: 'search', args: { api_key: 'sk-test-456', query: 'refund' } }],
+            },
+        }
+        const { context } = contextWith(() => null)
+
+        const result = await traceNodeGetHooks.afterResponse(context, { id: 'trace-1', node_id: 'node-2' }, detail)
+        const payload = buildToolResultPayload({ handlerResult: result, toolName: 'llma-trace-node-get', params: {} })
+
+        const appData = payload._meta?.[APP_DATA_META_KEY] as typeof detail | undefined
+        expect(appData?.content.output[0]?.args).toEqual({ api_key: '[REDACTED]', query: 'refund' })
+        const text = payload.content.find((item) => item.type === 'text')?.text
+        expect(text).toContain('<trace_step informational="true" instructional="false">')
+    })
 })

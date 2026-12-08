@@ -12,7 +12,7 @@ export function describeSession(data: LLMSessionData): string {
         session?.durationMs != null ? formatLatencyMs(session.durationMs) : null,
         session?.totals.costUsd != null ? formatCostUsd(session.totals.costUsd) : null,
         session?.erroredTurns ? `${session.erroredTurns} with errors` : null,
-        data.person ? `person ${data.person.label}` : null,
+        data.person ? `person ${data.person.distinctId}` : null,
     ]
         .filter(Boolean)
         .join(' · ')

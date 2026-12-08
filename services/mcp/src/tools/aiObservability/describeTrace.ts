@@ -21,7 +21,7 @@ export function describeTrace(trace: TraceApi): string {
         `${rows.length} ${rows.length === 1 ? 'step' : 'steps'}`,
         trace.errorCount > 0 ? `${trace.errorCount} ${trace.errorCount === 1 ? 'error' : 'errors'}` : null,
         totals || null,
-        trace.person ? `person ${trace.person.label}` : null,
+        trace.person ? `person ${trace.person.distinctId}` : null,
     ]
         .filter(Boolean)
         .join(' · ')
