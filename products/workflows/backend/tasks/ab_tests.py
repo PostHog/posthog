@@ -29,6 +29,7 @@ logger = get_logger(__name__)
 
 SCAN_LOCK_KEY = "workflow_ab_test_autoship_scan"
 SCAN_LOCK_TIMEOUT = int(timedelta(hours=2).total_seconds())
+BROADCAST_SWEEP_LOCK_KEY = "workflow_broadcast_ab_test_sweep"
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
@@ -52,10 +53,16 @@ def autoship_workflow_ab_tests_task() -> None:
         cache.delete(SCAN_LOCK_KEY)
 
 
-@shared_task(ignore_result=True, queue=CeleryQueue.DEFAULT.value)
+@shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
 @skip_team_scope_audit
 def sweep_broadcast_ab_tests_task() -> None:
-    sweep_broadcast_ab_tests(timezone.now())
+    # A sweep that outlasts the next one's start must not judge the same pilots twice.
+    if not cache.add(BROADCAST_SWEEP_LOCK_KEY, True, timeout=SCAN_LOCK_TIMEOUT):
+        return
+    try:
+        sweep_broadcast_ab_tests(timezone.now())
+    finally:
+        cache.delete(BROADCAST_SWEEP_LOCK_KEY)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)

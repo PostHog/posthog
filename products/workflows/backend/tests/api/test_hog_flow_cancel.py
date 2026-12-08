@@ -156,9 +156,11 @@ class TestHogFlowCancelBatchJob(APIBaseTest):
         assert entry.detail is not None
         assert entry.detail["context"] == {"batch_job_id": str(batch_job.id), "filters": batch_job.filters}
 
+    # A cancel retried after its experiment failed to end finds the run cancelled already.
+    @parameterized.expand([("active",), ("cancelled",)])
     @patch("products.workflows.backend.services.broadcast_ab_test_judge._end_experiment")
-    def test_cancel_ends_the_experiment_of_an_ab_test_send(self, end_experiment):
-        batch_job = self._create_batch_job("active")
+    def test_cancel_ends_the_experiment_of_an_ab_test_send(self, job_status, end_experiment):
+        batch_job = self._create_batch_job(job_status)
         HogFlowBatchJob.objects.filter(pk=batch_job.pk).update(ab_test={"mode": "pilot", "experiment_id": 7})
 
         with patch(CANCEL_BATCH_PROXY, return_value=_cdp_response(marked=1)):

@@ -9186,6 +9186,9 @@ class HogFlowViewSet(
             HogFlowBatchJobState.ACTIVE,
         }
         if batch_job.status not in non_terminal:
+            if batch_job.status == HogFlowBatchJobState.CANCELLED:
+                # A cancel retried after its experiment failed to end ends it now.
+                end_cancelled_ab_test(team_id=self.team_id, batch_job_id=str(batch_job.id))
             return Response({"status": batch_job.status, "marked": 0, "remaining": 0, "done": True})
         # One CDP call flags a bounded chunk of rows; a large batch needs several. Same
         # shape as cancel_invocations — `done: false` after the cap tells the caller to
@@ -9761,6 +9764,9 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
                 # queued before the write, so the resolver's retry queues it again if queueing fails.
                 schedule_batch_run_settle(team_id=team.id, batch_job_id=str(batch_job.id))
             set_batch_job_status(team_id=team.id, batch_job_id=batch_job.id, status=HogFlowBatchJobState(new_status))
+            if new_status == HogFlowBatchJobState.FAILED:
+                # Nothing judges a failed run, so its A/B test's experiment ends with it.
+                end_cancelled_ab_test(team_id=team.id, batch_job_id=str(batch_job.id))
             return Response(
                 InternalBatchJobStatusSerializer(
                     {

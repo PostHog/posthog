@@ -6,7 +6,9 @@ from typing import Any, Final, cast
 from django.db.models import Q
 from django.utils import timezone
 
+import requests
 import structlog
+import posthoganalytics
 
 from posthog.schema import CachedExperimentQueryResponse, ExperimentQuery, ExperimentQueryResponse, ProductKey
 
@@ -19,7 +21,8 @@ from posthog.plugins.plugin_server_api import resume_hog_flow_batch_job
 
 from products.workflows.backend.facade.enums import HogFlowBatchJobState
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
-from products.workflows.backend.services.ab_tests import ab_tests_enabled
+from products.workflows.backend.services.ab_tests import AB_TESTS_FLAG
+from products.workflows.backend.services.batch_jobs import set_batch_job_status
 from products.workflows.backend.services.batch_run_outcome import fetch_batch_run_send_counts
 
 logger = structlog.get_logger(__name__)
@@ -42,7 +45,7 @@ class ABTestRead:
     test_rate: float
     # The test arm's chance to beat control on the primary metric, or None before Experiments can say.
     test_chance_to_win: float | None
-    # Whether the test arm is worse than control on a bounce or complaint metric, at the leader threshold.
+    # Whether the test arm is worse than control on a bounce or complaint metric.
     test_worse_on_a_guardrail: bool
 
     @property
@@ -74,7 +77,8 @@ def read_ab_test(team: Team, experiment_id: int) -> ABTestRead:
         primary = run(experiment.metrics[0])
         guardrails = [run(metric) for metric in experiment.metrics_secondary or []]
     control, test = primary.baseline, (primary.variant_results or [None])[0]
-    if control is None or test is None:
+    # Control must be the baseline, or the chance below would be control's to beat the test arm.
+    if control is None or test is None or control.key != "control":
         return ABTestRead(
             control_samples=0,
             control_rate=0.0,
@@ -89,13 +93,22 @@ def read_ab_test(team: Team, experiment_id: int) -> ABTestRead:
         test_samples=test.number_of_samples,
         test_rate=test.sum / test.number_of_samples if test.number_of_samples else 0.0,
         test_chance_to_win=getattr(test, "chance_to_win", None),
-        # A guardrail's goal is to decrease, so its chance to win is the chance the test arm's rate is lower.
-        test_worse_on_a_guardrail=any(
-            (chance := getattr((guardrail.variant_results or [None])[0], "chance_to_win", None)) is not None
-            and chance <= 1 - LEADER_CHANCE
-            for guardrail in guardrails
-        ),
+        test_worse_on_a_guardrail=any(_worse_on(guardrail) for guardrail in guardrails),
     )
+
+
+def _rate(arm: Any) -> float:
+    return arm.sum / arm.number_of_samples if arm.number_of_samples else 0.0
+
+
+def _worse_on(guardrail: ExperimentQueryResponse | CachedExperimentQueryResponse) -> bool:
+    control, test = guardrail.baseline, (guardrail.variant_results or [None])[0]
+    if control is None or test is None:
+        return False
+    # Experiments gives the chance that the test arm's rate is higher whatever the metric's goal, and a bounce or
+    # complaint rate is one to keep low. With too few events for a chance, a higher rate is enough to hold back.
+    chance = getattr(test, "chance_to_win", None)
+    return chance >= LEADER_CHANCE if chance is not None else _rate(test) > _rate(control)
 
 
 def record_pilot_enqueued(*, team_id: int, batch_job_id: str) -> None:
@@ -116,43 +129,75 @@ def sweep_broadcast_ab_tests(now: datetime) -> None:
             capture_exception(error, {"team_id": job.team_id, "batch_job_id": str(job.id)})
 
 
+def _switched_off(team: Team) -> bool:
+    # A flags lookup that fails answers None, which must not read as the rollback.
+    organization_id = str(team.organization_id)
+    return (
+        posthoganalytics.feature_enabled(
+            AB_TESTS_FLAG,
+            str(team.uuid),
+            groups={"organization": organization_id, "project": str(team.id)},
+            group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
+            send_feature_flag_events=False,
+        )
+        is False
+    )
+
+
 def _step(job: HogFlowBatchJob, now: datetime) -> None:
     ab_test = job.ab_test or {}
-    if job.ab_test_pilot_ended_at is None:
-        settled = fetch_batch_run_send_counts(
-            team_id=job.team_id, batch_job_id=job.id, run_created_at=job.created_at, send_step_ids=frozenset()
-        ).settled
+    decision = job.ab_test_decision
+    unreleased = not (decision or {}).get("released_at")
+    if unreleased and (decision or {}).get("reason") != "tests_off" and _switched_off(job.team):
+        # Turning the flag off is the rollback, so a parked send releases control rather than waiting or a verdict.
+        unchanged = Q(ab_test_decision=decision) if decision else Q(ab_test_decision__isnull=True)
+        rollback = {"arm": "control", "reason": "tests_off", "decided_at": now.isoformat()}
+        _write_once(job, unchanged, ab_test_decision=rollback)
+        return
+    if decision is None and job.ab_test_pilot_ended_at is None:
         assert job.ab_test_pilot_enqueued_at is not None
-        if settled or now >= job.ab_test_pilot_enqueued_at + PILOT_SETTLE_LIMIT:
+        # The time limit comes first, so a settlement query that keeps failing can't hold the pilot open.
+        if (
+            now >= job.ab_test_pilot_enqueued_at + PILOT_SETTLE_LIMIT
+            or fetch_batch_run_send_counts(
+                team_id=job.team_id, batch_job_id=job.id, run_created_at=job.created_at, send_step_ids=frozenset()
+            ).settled
+        ):
             _write_once(job, Q(ab_test_pilot_ended_at__isnull=True), ab_test_pilot_ended_at=now)
         return
-    deadline = job.ab_test_pilot_ended_at + timedelta(hours=ab_test.get("deadline_hours") or 24)
-    if job.ab_test_decision is None:
-        if not ab_tests_enabled(job.team):
-            # Turning the flag off is the rollback, so a parked send releases control rather than waiting.
-            decision: dict[str, Any] = {"arm": "control", "reason": "tests_off"}
-        elif now < deadline:
+    if decision is None:
+        assert job.ab_test_pilot_ended_at is not None
+        deadline = job.ab_test_pilot_ended_at + timedelta(hours=ab_test.get("deadline_hours") or 24)
+        if now < deadline:
             return
-        else:
-            decision = _judge(job, now, deadline)
-        if decision:
+        verdict = _judge(job, now, deadline)
+        if verdict:
             _write_once(
-                job, Q(ab_test_decision__isnull=True), ab_test_decision={**decision, "decided_at": now.isoformat()}
+                job, Q(ab_test_decision__isnull=True), ab_test_decision={**verdict, "decided_at": now.isoformat()}
             )
         return
-    if not job.ab_test_decision.get("released_at"):
-        response = resume_hog_flow_batch_job(
-            job.team_id, str(job.hog_flow_id), str(job.id), release_arm=job.ab_test_decision["arm"]
-        )
-        response.raise_for_status()
-        outcome = response.json().get("outcome")
+    if unreleased:
+        try:
+            response = resume_hog_flow_batch_job(
+                job.team_id, str(job.hog_flow_id), str(job.id), release_arm=decision["arm"]
+            )
+            response.raise_for_status()
+        except requests.HTTPError:
+            decided_at = datetime.fromisoformat(decision["decided_at"]) if decision.get("decided_at") else now
+            if now < decided_at + PILOT_SETTLE_LIMIT:
+                raise
+            outcome = "refused"
+        else:
+            outcome = response.json().get("outcome")
         if outcome not in ("resumed", "already_resumed"):
-            # The resolver is gone, so nothing would send the held members.
+            # Nothing would send the held members, so the run ends failed.
             logger.error("broadcast_ab_test_release_lost", batch_job_id=str(job.id), outcome=outcome)
-            _write_once(job, Q(), status=HogFlowBatchJobState.FAILED)
+            set_batch_job_status(
+                team_id=job.team_id, batch_job_id=job.id, status=HogFlowBatchJobState.FAILED, from_statuses=_OPEN_STATES
+            )
             return
-        released = {**job.ab_test_decision, "released_at": now.isoformat()}
-        _write_once(job, Q(ab_test_decision=job.ab_test_decision), ab_test_decision=released)
+        released = {**decision, "released_at": now.isoformat()}
+        _write_once(job, Q(ab_test_decision=decision), ab_test_decision=released)
 
 
 def _judge(job: HogFlowBatchJob, now: datetime, deadline: datetime) -> dict[str, Any]:
@@ -190,17 +235,21 @@ def _end_experiment(job: HogFlowBatchJob, conclusion: str) -> None:
     creator = User.objects.filter(id=experiment.created_by_id).first() if experiment else None
     if experiment is None or experiment.end_date is not None or creator is None:
         return
-    end_experiment(
-        team=job.team,
-        user=creator,
-        experiment_id=experiment.id,
-        conclusion=conclusion,
-        conclusion_comment="Ended by the broadcast's A/B test.",
-        open_cleanup_pr=False,
-        repository=None,
-        set_repository_as_team_default=False,
-        request_context={"request": None},
-    )
+    try:
+        end_experiment(
+            team=job.team,
+            user=creator,
+            experiment_id=experiment.id,
+            conclusion=conclusion,
+            conclusion_comment="Ended by the broadcast's A/B test.",
+            open_cleanup_pr=False,
+            repository=None,
+            set_repository_as_team_default=False,
+            request_context={"request": None},
+        )
+    except Exception as error:
+        # An experiment someone moved back to draft, or ended at the same moment, must not hold the send.
+        capture_exception(error, {"team_id": job.team_id, "batch_job_id": str(job.id)})
 
 
 def _write_once(job: HogFlowBatchJob, unchanged: Q, **fields: Any) -> None:

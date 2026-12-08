@@ -4,6 +4,9 @@ from typing import Any, cast
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
+
+import requests
 from parameterized import parameterized
 
 from posthog.schema import CachedExperimentQueryResponse
@@ -16,6 +19,7 @@ from products.workflows.backend.services.broadcast_ab_test_judge import (
     read_ab_test,
     sweep_broadcast_ab_tests,
 )
+from products.workflows.backend.tasks.ab_tests import BROADCAST_SWEEP_LOCK_KEY, sweep_broadcast_ab_tests_task
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=UTC)
 JUDGE = "products.workflows.backend.services.broadcast_ab_test_judge"
@@ -33,6 +37,8 @@ def _read(chance: float, guardrail_worse: bool = False) -> ABTestRead:
 
 
 class TestBroadcastABTestSweep(BaseTest):
+    _switched_off: MagicMock
+
     def setUp(self) -> None:
         super().setUp()
         self.hog_flow = HogFlow.objects.create(team=self.team, name="Launch", origin_product="broadcasts")
@@ -42,7 +48,7 @@ class TestBroadcastABTestSweep(BaseTest):
                 {},
             ),
             (f"{JUDGE}._end_experiment", {}),
-            (f"{JUDGE}.ab_tests_enabled", {"return_value": True}),
+            (f"{JUDGE}._switched_off", {"return_value": False}),
         ):
             patcher = patch(target, **cast(dict[str, Any], kwargs))
             setattr(self, target.rsplit(".", 1)[1], patcher.start())
@@ -59,6 +65,38 @@ class TestBroadcastABTestSweep(BaseTest):
                 None,
                 {"ended": True},
                 None,
+            ),
+            (
+                # The time limit comes before the settlement query, which keeps failing.
+                "settlement_query_fails_for_a_day",
+                {"ab_test_pilot_enqueued_at": NOW - timedelta(hours=25)},
+                None,
+                None,
+                {"ended": True},
+                None,
+            ),
+            ("tests_off_while_the_pilot_sends", {}, False, None, {"arm": "control", "reason": "tests_off"}, None),
+            (
+                "tests_off_after_a_verdict",
+                {
+                    "ab_test_pilot_ended_at": NOW - timedelta(hours=5),
+                    "ab_test_decision": {"arm": "test", "decided_at": (NOW - timedelta(minutes=5)).isoformat()},
+                },
+                True,
+                None,
+                {"ended": True, "arm": "control", "reason": "tests_off"},
+                None,
+            ),
+            (
+                "release_refused_for_a_day",
+                {
+                    "ab_test_pilot_ended_at": NOW - timedelta(hours=30),
+                    "ab_test_decision": {"arm": "test", "decided_at": (NOW - timedelta(hours=25)).isoformat()},
+                },
+                True,
+                None,
+                {"ended": True, "arm": "test", "status": "failed"},
+                "test",
             ),
             (
                 "before_the_deadline",
@@ -154,8 +192,13 @@ class TestBroadcastABTestSweep(BaseTest):
         counts = BatchRunSendCounts(started=10, finished=10 if settled else 5, errored=0)
         resumed = MagicMock(status_code=200)
         resumed.json.return_value = {"outcome": "job_missing" if _name == "resolver_gone" else "resumed"}
+        if _name == "release_refused_for_a_day":
+            resumed.raise_for_status.side_effect = requests.HTTPError()
+        self._switched_off.return_value = _name.startswith("tests_off")
         with (
-            patch(f"{JUDGE}.fetch_batch_run_send_counts", return_value=counts),
+            patch(
+                f"{JUDGE}.fetch_batch_run_send_counts", side_effect=[counts] if settled is not None else RuntimeError()
+            ),
             patch(f"{JUDGE}.read_ab_test", side_effect=[read] if not isinstance(read, Exception) else read),
             patch(f"{JUDGE}.resume_hog_flow_batch_job", return_value=resumed) as resume,
             patch(f"{JUDGE}._end_experiment") as end_experiment,
@@ -177,24 +220,50 @@ class TestBroadcastABTestSweep(BaseTest):
 
 
 class TestReadABTest(BaseTest):
-    @parameterized.expand([("guardrail_holds", 0.5, "test"), ("guardrail_worse", 0.05, "control")])
+    @parameterized.expand(
+        [
+            ("guardrail_holds", 0.5, "control", "test"),
+            # The chance is of a higher bounce rate, which a guardrail must hold back.
+            ("guardrail_worse", 0.95, "control", "control"),
+            ("guardrail_too_few_for_a_chance", None, "control", "control"),
+            ("test_as_the_baseline", 0.5, "test", "control"),
+        ]
+    )
     @patch("products.experiments.backend.facade.queries.ExperimentQueryRunner")
     @patch("products.experiments.backend.facade.experiments.get_experiment")
     def test_judges_the_cached_result_the_runner_returns(
-        self, _name: str, guardrail_chance: float, leader: str, get_experiment: MagicMock, runner: MagicMock
+        self,
+        _name: str,
+        guardrail_chance: float | None,
+        baseline: str,
+        leader: str,
+        get_experiment: MagicMock,
+        runner: MagicMock,
     ) -> None:
         metric = {"kind": "ExperimentMetric", "metric_type": "funnel", "series": [{"kind": "EventsNode", "event": "x"}]}
         get_experiment.return_value = MagicMock(metrics=[metric], metrics_secondary=[metric])
 
-        def response(chance: float) -> CachedExperimentQueryResponse:
+        def response(chance: float | None, baseline: str = "control") -> CachedExperimentQueryResponse:
             arm = lambda key, total, chance=None: MagicMock(
                 key=key, number_of_samples=100, sum=total, chance_to_win=chance
             )
-            fields: dict[str, Any] = {"baseline": arm("control", 5), "variant_results": [arm("test", 30, chance)]}
+            other = "test" if baseline == "control" else "control"
+            fields: dict[str, Any] = {"baseline": arm(baseline, 5), "variant_results": [arm(other, 30, chance)]}
             return CachedExperimentQueryResponse.model_construct(**fields)
 
-        runner.return_value.run.side_effect = [response(0.95), response(guardrail_chance)]
+        runner.return_value.run.side_effect = [response(0.95, baseline), response(guardrail_chance)]
 
         read = read_ab_test(self.team, 1)
 
-        assert (read.leader, read.control_rate, read.test_rate) == (leader, 0.05, 0.3)
+        assert read.leader == leader
+
+
+class TestBroadcastABTestSweepTask(BaseTest):
+    def test_a_sweep_still_running_keeps_the_next_from_starting(self) -> None:
+        cache.add(BROADCAST_SWEEP_LOCK_KEY, True)
+        self.addCleanup(cache.delete, BROADCAST_SWEEP_LOCK_KEY)
+
+        with patch("products.workflows.backend.tasks.ab_tests.sweep_broadcast_ab_tests") as sweep:
+            sweep_broadcast_ab_tests_task()
+
+        sweep.assert_not_called()

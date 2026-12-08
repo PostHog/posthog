@@ -556,6 +556,8 @@ def start_broadcast_ab_test(
         input_dto=CreateExperimentInput(
             name=f"{workflow_name}: send {batch_job_id}"[:400],
             feature_flag_key=f"broadcast-ab-{batch_job_id}",
+            # The judge reads a chance to win, which only Bayesian results carry.
+            stats_config={"method": "bayesian"},
             # The send stores each person's arm, so the flag only names the variants and serves nobody.
             feature_flag_config={
                 "filters": {

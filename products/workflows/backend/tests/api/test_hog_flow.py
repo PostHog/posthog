@@ -6600,6 +6600,30 @@ class TestHogFlowAPI(APIBaseTest):
         assert batch_job.status == current_status
 
     @override_settings(INTERNAL_API_SECRET="test-secret-123")
+    @patch("products.workflows.backend.services.broadcast_ab_test_judge._end_experiment")
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    def test_a_failed_ab_test_run_ends_its_experiment(self, _mock_dispatch, end_experiment):
+        hog_flow = HogFlow.objects.create(team=self.team, name="Test", trigger={}, actions=[], edges=[])
+        batch_job = HogFlowBatchJob.objects.create(
+            team=self.team,
+            hog_flow=hog_flow,
+            status="active",
+            ab_test={"mode": "pilot", "flag_key": "broadcast-ab-1", "experiment_id": 7},
+        )
+
+        response = self.client.put(
+            f"/api/projects/{self.team.id}/internal/hog_flows/batch_jobs/{batch_job.id}/status",
+            {"status": "failed"},
+            content_type="application/json",
+            headers={"x-internal-api-secret": "test-secret-123"},
+        )
+
+        assert response.status_code == 200, response.json()
+        assert end_experiment.call_args.args[1] == "stopped_early"
+
+    @override_settings(INTERNAL_API_SECRET="test-secret-123")
     @patch(
         "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
     )
