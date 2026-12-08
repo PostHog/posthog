@@ -38,6 +38,7 @@ from products.data_quality.backend.temporal.contracts import (
     RunCheckSuiteInputs,
 )
 from products.data_quality.backend.temporal.workflows.run_check_suite import RunCheckSuiteWorkflow
+from products.warehouse_sources.backend.facade.models import DataWarehouseCredential, DataWarehouseTable
 
 RUNNER_QUERY = "products.data_quality.backend.logic.runner.execute_hogql_query"
 ACTIVITY_INFO = "products.data_quality.backend.temporal.activities.prepare_check_suite.activity.info"
@@ -275,6 +276,45 @@ class TestCheckSuiteActivities(BaseTest):
             )
 
         assert (outcome.passed, outcome.errored) == (2, 0)
+
+    @parameterized.expand([("error", CheckSeverity.ERROR, 1), ("warn", CheckSeverity.WARN, 0)])
+    def test_a_staged_check_whose_subject_name_is_taken_holds_the_publish_by_severity(
+        self, _name: str, severity: CheckSeverity, failed_blocking: int
+    ) -> None:
+        credential = DataWarehouseCredential.objects.create(team=self.team, access_key="_key", access_secret="_secret")
+        self.view.table = DataWarehouseTable.objects.create(
+            name="orders",
+            team=self.team,
+            columns={"customer_id": "String"},
+            credential=credential,
+            format=DataWarehouseTable.TableFormat.DeltaS3Wrapper,
+            url_pattern="http://localhost:19000/bucket/team_1_model_x/modeling/orders",
+            queryable_folder="query_1000000000000",
+        )
+        self.view.save()
+        DataWarehouseTable.objects.create(
+            team=self.team,
+            name="orders",
+            format=DataWarehouseTable.TableFormat.Parquet,
+            url_pattern="s3://bucket/synced_orders",
+            columns={"customer_id": "String"},
+        )
+        check = self._check(severity=severity)
+        prepared = self._prepare()
+
+        with patch(RUNNER_QUERY) as query:
+            outcome = _run_batch(
+                RunCheckBatchInputs(
+                    team_id=self.team.id,
+                    suite_run_id=prepared.suite_run_id,
+                    check_ids=[str(check.id)],
+                    staged_queryable_folder="query_2000000000000",
+                    staged_saved_query_id=str(self.view.id),
+                )
+            )
+
+        query.assert_not_called()
+        assert (outcome.errored, outcome.failed_blocking) == (1, failed_blocking)
 
     def test_a_staged_audit_that_cannot_reach_the_staged_files_runs_no_check(self) -> None:
         check = self._check()

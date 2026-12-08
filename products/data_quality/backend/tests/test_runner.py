@@ -427,55 +427,60 @@ class TestCheckRunner(BaseTest):
         assert query.call_args.kwargs["bypass_warehouse_access_control"] is not runs_as_author
         assert query.call_args.kwargs["user"] == (self.user if runs_as_author else None)
 
-    def _sync_a_table_named_like_the_view(self) -> None:
+    def _sync_a_table_named(self, name: str) -> None:
         DataWarehouseTable.objects.create(
             team=self.team,
-            name="orders",
+            name=name,
             format=DataWarehouseTable.TableFormat.Parquet,
-            url_pattern="s3://bucket/synced_orders",
-            columns={"customer_id": "String"},
+            url_pattern=f"s3://bucket/synced_{name}",
+            columns={"customer_id": "String", "id": "String"},
         )
 
-    def test_a_check_on_a_view_shadowed_by_a_same_name_table_errors_without_running(self) -> None:
+    @parameterized.expand([("subject", "orders"), ("relationships_target", "customers")])
+    def test_a_check_whose_subject_or_target_name_is_taken_errors_without_running(
+        self, _name: str, taken_name: str
+    ) -> None:
         self._materialize_view()
-        self._sync_a_table_named_like_the_view()
         suite_run = DataQualitySuiteRun.objects.for_team(self.team.id).create(
             team=self.team, trigger=SuiteRunTrigger.SCHEDULED
         )
-        check = self._check(created_by=self.user)
+        check = self._referencing_check(CheckType.RELATIONSHIPS, created_by=self.user)
+        self._sync_a_table_named(taken_name)
 
         with patch(RUNNER_QUERY) as query:
             outcome = run_check(check, suite_run, self.team)
 
-        assert (outcome.status, outcome.error) == (
-            CheckRunStatus.ERRORED,
-            SUBJECT_NAME_TAKEN.format(name="orders"),
-        )
+        assert (outcome.status, outcome.error) == (CheckRunStatus.ERRORED, SUBJECT_NAME_TAKEN)
         query.assert_not_called()
 
     def test_a_check_whose_name_moves_to_a_new_table_during_a_column_refresh_errors(self) -> None:
         self._materialize_view()
         check = self._check()
         clickhouse_calls: list[str] = []
+        refresh_tags: list[QueryTags] = []
 
         def table_synced_while_the_query_runs(sql: str, *_args, **_kwargs):
             clickhouse_calls.append(sql)
             if len(clickhouse_calls) == 1:
-                self._sync_a_table_named_like_the_view()
+                self._sync_a_table_named("orders")
                 raise CHQueryErrorUnknownIdentifier("Unknown identifier", code=47)
             return [(3, 3)], [("failure_count", "UInt64"), ("observed_value", "Float64")]
 
+        def refresh_under_the_check_tags(*_args, **_kwargs):
+            refresh_tags.append(get_query_tags().model_copy())
+            return {self.view.id}
+
         with (
             patch(CLICKHOUSE_EXECUTE, side_effect=table_synced_while_the_query_runs),
-            patch(REFRESH_VIEW_COLUMNS, return_value={self.view.id}),
+            patch(REFRESH_VIEW_COLUMNS, side_effect=refresh_under_the_check_tags),
         ):
             outcome = run_check(check, self.suite_run, self.team)
 
-        assert (outcome.status, outcome.error) == (
-            CheckRunStatus.ERRORED,
-            SUBJECT_NAME_TAKEN.format(name="orders"),
-        )
+        assert (outcome.status, outcome.error) == (CheckRunStatus.ERRORED, SUBJECT_NAME_TAKEN)
         assert len(clickhouse_calls) == 1
+        assert [(tags.data_quality_check_id, tags.data_quality_subject_id) for tags in refresh_tags] == [
+            (str(check.id), str(self.view.id))
+        ]
 
     @parameterized.expand([("custom_sql", CheckType.CUSTOM_SQL), ("relationships", CheckType.RELATIONSHIPS)])
     def test_a_manual_referencing_check_without_an_initiator_never_reaches_the_warehouse(

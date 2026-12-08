@@ -9,6 +9,7 @@ check must not take down the rest of its suite.
 
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum, auto
@@ -53,7 +54,8 @@ FAILING_STATUSES = (CheckRunStatus.FAILED, CheckRunStatus.ERRORED)
 STAGED_FILES_UNREADABLE = "The staged files could not be read, so this data was not audited."
 
 SUBJECT_NAME_TAKEN = (
-    "Another table or view is also named {name}, so this check did not run. Rename one of them to run it."
+    "Another table or view has the same name as a table or view this check reads, so the check did not run. "
+    "Rename one of them to run it."
 )
 
 MAX_CACHED_DATABASES = 4
@@ -281,12 +283,13 @@ def _execute(
         )
 
     related = related_subject_ref(check.check_type, check.config)
+    related_subject = resolve_subject(team.id, *related) if related else None
     compiled = compile_check(
         check_type=check.check_type,
         subject=subject,
         column_name=check.column_name,
         config=check.config,
-        related_subject=resolve_subject(team.id, *related) if related else None,
+        related_subject=related_subject,
     )
     if staged is not None and subject.subject_type == SubjectType.METRIC:
         return CheckOutcome(status=CheckRunStatus.ERRORED, error="Metric checks cannot audit staged data.")
@@ -294,7 +297,10 @@ def _execute(
         compiled = _replayable_against_sources(compiled, team, staged)
     referenced_subjects = pin_referenced_subjects(team.id, check.check_type, check.config, subject=subject)
     try:
-        outcome = _execute_compiled(check, subject, compiled, team, authorization, staged, database_cache)
+        named_subjects = [subject] if related_subject is None else [subject, related_subject]
+        outcome = _execute_compiled(
+            check, subject, named_subjects, compiled, team, authorization, staged, database_cache
+        )
     except Exception as err:
         outcome = CheckOutcome(
             status=CheckRunStatus.ERRORED,
@@ -316,6 +322,7 @@ def _replayable_against_sources(compiled: CompiledCheck, team: Team, staged: Sta
 def _execute_compiled(
     check: DataQualityCheck,
     subject: SubjectRef,
+    named_subjects: list[SubjectRef],
     compiled: CompiledCheck,
     team: Team,
     authorization: _Authorization,
@@ -328,32 +335,48 @@ def _execute_compiled(
         # Falling back to the unmodified database would read the live view and rule on data the
         # publish would not write, so a staged run that cannot repoint errors instead.
         return CheckOutcome(status=CheckRunStatus.ERRORED, error=STAGED_FILES_UNREADABLE)
-    if not subject_name_resolves_to_its_id(database, subject):
-        return _subject_name_taken(subject)
+    if not _names_resolve_to_their_ids(database, named_subjects):
+        return _subject_name_taken()
 
     context = _query_context(team, authorization, database)
     started_at = datetime.now(UTC)
-    try:
-        response = _query(check, subject, compiled, team, authorization, context)
-    except Exception as err:
-        if not names_a_missing_column(err):
-            raise
-        refreshed = _refresh_stale_view_columns(team, authorization, staged, context, started_at)
-        if not refreshed and not reused:
-            raise
-        if database_cache is not None:
-            database_cache.pop(_cache_key(authorization), None)
-        fresh = _database(team, staged, authorization, database_cache)
-        if fresh is None or (authorization.bypass and not _reads_only_its_subject(check, subject, team, fresh)):
-            raise
-        if not subject_name_resolves_to_its_id(fresh, subject):
-            return _subject_name_taken(subject)
-        response = _query(check, subject, compiled, team, authorization, _query_context(team, authorization, fresh))
+    with _check_tags(check, subject):
+        try:
+            response = _query(compiled, team, authorization, context)
+        except Exception as err:
+            if not names_a_missing_column(err):
+                raise
+            refreshed = _refresh_stale_view_columns(team, authorization, staged, context, started_at)
+            if not refreshed and not reused:
+                raise
+            if database_cache is not None:
+                database_cache.pop(_cache_key(authorization), None)
+            fresh = _database(team, staged, authorization, database_cache)
+            if fresh is None or (authorization.bypass and not _reads_only_its_subject(check, subject, team, fresh)):
+                raise
+            if not _names_resolve_to_their_ids(fresh, named_subjects):
+                return _subject_name_taken()
+            response = _query(compiled, team, authorization, _query_context(team, authorization, fresh))
     return _interpret(compiled, check.config, response.results, response.columns or [])
 
 
-def _subject_name_taken(subject: SubjectRef) -> CheckOutcome:
-    return CheckOutcome(status=CheckRunStatus.ERRORED, error=SUBJECT_NAME_TAKEN.format(name=subject.name))
+def _names_resolve_to_their_ids(database: Database, subjects: list[SubjectRef]) -> bool:
+    return all(subject_name_resolves_to_its_id(database, subject) for subject in subjects)
+
+
+def _subject_name_taken() -> CheckOutcome:
+    return CheckOutcome(status=CheckRunStatus.ERRORED, error=SUBJECT_NAME_TAKEN)
+
+
+def _check_tags(check: DataQualityCheck, subject: SubjectRef) -> AbstractContextManager[None]:
+    return tags_context(
+        product=Product.DATA_QUALITY,
+        feature=Feature.DATA_QUALITY_CHECK,
+        data_quality_check_id=str(check.id),
+        data_quality_check_type=check.check_type,
+        data_quality_subject_type=subject.subject_type,
+        data_quality_subject_id=subject.subject_uuid,
+    )
 
 
 def _refresh_stale_view_columns(
@@ -391,35 +414,25 @@ def _query_context(team: Team, authorization: _Authorization, database: Database
 
 
 def _query(
-    check: DataQualityCheck,
-    subject: SubjectRef,
     compiled: CompiledCheck,
     team: Team,
     authorization: _Authorization,
     context: HogQLContext,
 ) -> HogQLQueryResponse:
-    with tags_context(
-        product=Product.DATA_QUALITY,
-        feature=Feature.DATA_QUALITY_CHECK,
-        data_quality_check_id=str(check.id),
-        data_quality_check_type=check.check_type,
-        data_quality_subject_type=subject.subject_type,
-        data_quality_subject_id=subject.subject_uuid,
-    ):
-        # The query runs as the user whose warehouse ACL HogQL should enforce (see _authorize). The
-        # service-level bypass is only used where there is no actor and the query is constrained to
-        # the check's declared subject, so it can't reach a warehouse object the definition doesn't
-        # already name.
-        return execute_hogql_query(
-            query=compiled.query,
-            team=team,
-            query_type=QUERY_TYPE,
-            user=authorization.run_as,
-            modifiers=context.modifiers,
-            bypass_warehouse_access_control=authorization.bypass,
-            refresh_stale_view_columns=False,
-            context=context,
-        )
+    # The query runs as the user whose warehouse ACL HogQL should enforce (see _authorize). The
+    # service-level bypass is only used where there is no actor and the query is constrained to
+    # the check's declared subject, so it can't reach a warehouse object the definition doesn't
+    # already name.
+    return execute_hogql_query(
+        query=compiled.query,
+        team=team,
+        query_type=QUERY_TYPE,
+        user=authorization.run_as,
+        modifiers=context.modifiers,
+        bypass_warehouse_access_control=authorization.bypass,
+        refresh_stale_view_columns=False,
+        context=context,
+    )
 
 
 def _interpret(

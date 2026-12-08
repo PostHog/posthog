@@ -10,7 +10,14 @@ from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.logger import get_logger
 
 from ...facade.enums import CheckRunStatus, CheckSeverity
-from ...logic.runner import STAGED_FILES_UNREADABLE, record_unrunnable_check, run_check, staged_subject_is_reachable
+from ...logic.runner import (
+    STAGED_FILES_UNREADABLE,
+    SUBJECT_NAME_TAKEN,
+    CheckOutcome,
+    record_unrunnable_check,
+    run_check,
+    staged_subject_is_reachable,
+)
 from ...logic.staged_audit import StagedSubjectOverride
 from ...models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from ..contracts import BatchOutcome, RunCheckBatchInputs
@@ -36,6 +43,12 @@ def _record_unaudited_batch(
         errored += 1
     LOGGER.warning("Could not audit staged files", suite_run_id=str(suite_run.id), checks=errored)
     return BatchOutcome(errored=errored)
+
+
+def _blocks_the_publish(result: CheckOutcome, staged: StagedSubjectOverride | None) -> bool:
+    if result.status is CheckRunStatus.FAILED:
+        return True
+    return staged is not None and result.error == SUBJECT_NAME_TAKEN
 
 
 def _run_batch(inputs: RunCheckBatchInputs) -> BatchOutcome:
@@ -68,7 +81,7 @@ def _run_batch(inputs: RunCheckBatchInputs) -> BatchOutcome:
         # broken check must not fail the activity and take its whole batch down with it.
         result = run_check(check, suite_run, team, staged=staged, database_cache=database_cache)
         counts[result.status] += 1
-        if result.status is CheckRunStatus.FAILED and check.severity == CheckSeverity.ERROR:
+        if check.severity == CheckSeverity.ERROR and _blocks_the_publish(result, staged):
             failed_blocking += 1
 
     LOGGER.info("Ran check batch", suite_run_id=inputs.suite_run_id, checks=len(inputs.check_ids))
