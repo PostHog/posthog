@@ -210,8 +210,10 @@ export namespace Schemas {
         debug: boolean | null;
         forceClickhouseDataSkippingIndexes: Array<string> | null;
         formatCsvAllowDoubleQuotes: boolean | null;
+        ignoreUnreadColumnSkipIndexes: boolean | null;
         inCohortVia: InCohortVia | null;
         inlineCohortCalculation: InlineCohortCalculation | null;
+        keepBotClassificationOutOfPrewhere: boolean | null;
         materializationMode: MaterializationMode | null;
         materializeRepeatedCTEs: boolean | null;
         materializedColumnsOptimizationMode: MaterializedColumnsOptimizationMode | null;
@@ -17544,6 +17546,7 @@ export namespace Schemas {
         surveyPopupDelaySeconds: number | null;
         allowGoBack: boolean;
         backButtonText: string;
+        skipButtonText: string;
         widgetType: WidgetTypeEnum;
         widgetSelector: string;
         widgetLabel: string;

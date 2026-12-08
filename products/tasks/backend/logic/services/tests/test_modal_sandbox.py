@@ -42,6 +42,7 @@ from requests.exceptions import (
     Timeout,
 )
 
+from posthog.temporal.common.posthog_client import is_expected_activity_failure
 from posthog.utils import get_instance_region
 
 from products.tasks.backend.constants import DEFAULT_SANDBOX_WORKING_DIR
@@ -1143,6 +1144,7 @@ class TestModalSandboxAgentServer:
             with pytest.raises(ProcessTaskFatalError) as error:
                 mock_sandbox._wait_for_health_check()
             assert error.value.non_retryable
+            assert not is_expected_activity_failure(error.value)
         else:
             assert mock_sandbox._wait_for_health_check() is expected
         assert mock_sandbox.execute.call_count == 1
@@ -1203,6 +1205,7 @@ class TestModalSandboxAgentServer:
             mock_sandbox.start_agent_server(repository=None, task_id="task-123", run_id="run-456")
 
         assert type(raised.value) is expected_error
+        assert not is_expected_activity_failure(raised.value)
 
     @pytest.mark.parametrize(("domain_count", "uploads_script"), [(1, False), (400, True)])
     def test_start_agent_server_uploads_launch_script_above_modal_command_limit(
@@ -1284,6 +1287,7 @@ class TestModalSandboxAgentServer:
             mock_sandbox.wait_for_agent_server_ready(claude_model_access="own-subscription")
 
         assert error.value.non_retryable
+        assert not is_expected_activity_failure(error.value)
         capture_exception.assert_not_called()
 
     def test_wait_for_agent_server_ready_rejects_unhealthy_agentsh(self, mock_sandbox: Any):

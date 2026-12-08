@@ -17,6 +17,7 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { fullName } from 'lib/utils/strings'
 import { userLogic } from 'scenes/userLogic'
 
+import type { UserTypeEnumApi } from '~/generated/core/api.schemas'
 import { AvailableFeature, InsightModel } from '~/types'
 
 import { editorSceneLogic } from './editorSceneLogic'
@@ -27,6 +28,7 @@ interface VersionRowShellProps {
     createdAt: string
     authorName: string
     email?: string | null
+    authorType?: UserTypeEnumApi
     isSystem?: boolean
     tags?: JSX.Element
     onRestore?: () => void
@@ -37,6 +39,7 @@ function VersionRowShell({
     createdAt,
     authorName,
     email,
+    authorType,
     isSystem,
     tags,
     onRestore,
@@ -63,6 +66,7 @@ function VersionRowShell({
                             user={{
                                 first_name: isSystem ? authorName : undefined,
                                 email: email ?? undefined,
+                                type: authorType,
                             }}
                             type={isSystem ? 'system' : 'person'}
                             size="xs"
@@ -100,6 +104,7 @@ function EditVersionRow({ version, isCurrent }: { version: InsightQueryVersion; 
             createdAt={version.createdAt}
             authorName={version.authorName}
             email={version.email}
+            authorType={version.authorType}
             isSystem={version.isSystem}
             tags={
                 isCurrent ? (
@@ -141,6 +146,7 @@ function OriginalVersionRow({
             createdAt={insight.created_at}
             authorName={insight.created_by ? fullName(insight.created_by) : 'Unknown'}
             email={insight.created_by?.email}
+            authorType={insight.created_by?.type}
             tags={
                 <>
                     <LemonTag size="small">Original</LemonTag>
