@@ -32,6 +32,7 @@ use tracing_subscriber::{fmt, EnvFilter};
 common_alloc::used!();
 
 const REAP_INTERVAL: Duration = Duration::from_secs(1);
+const METRIC_UPKEEP_INTERVAL: Duration = Duration::from_secs(5);
 const METRIC_IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 fn install_metrics_recorder() -> PrometheusHandle {
@@ -79,6 +80,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(e) => panic!("refusing to start: {e}"),
     };
     let recorder = install_metrics_recorder();
+    {
+        // Histogram samples wait in the recorder until upkeep drains them;
+        // without this task only a scrape would, so memory grows while no
+        // scraper reads.
+        let recorder = recorder.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(METRIC_UPKEEP_INTERVAL);
+            loop {
+                tick.tick().await;
+                recorder.run_upkeep();
+            }
+        });
+    }
 
     tracing_subscriber::registry()
         .with(fmt::layer().with_target(true).with_level(true))
@@ -96,10 +110,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         worker_service = %config.worker_service_name,
         worker_port = config.worker_port,
         probe = ?config.health_probe_mode,
-        team_concurrency_cap = config.team_concurrency_cap,
-        router_replicas = config.router_replicas,
-        team_cap_overrides = config.team_concurrency_overrides.0.len(),
-        checks_callers = security.checks_callers,
         "starting connector-gateway-router"
     );
 
@@ -126,10 +136,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let liveness = manager.liveness_handler();
     let monitor = manager.monitor_background();
 
-    if !security.checks_callers {
-        tracing::warn!(
-            "CONNECTOR_GATEWAY_INSECURE_DEV is set without token keys: callers are not checked"
-        );
+    if config.connector_gateway_insecure_dev.0 {
+        tracing::warn!("CONNECTOR_GATEWAY_INSECURE_DEV is set: callers are not checked");
         if !config.grpc_address.ip().is_loopback() {
             tracing::warn!(
                 address = %config.grpc_address,
