@@ -421,7 +421,8 @@ fn starts_field(rest: &str) -> bool {
 
 // A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
 // a space, punctuation, a `name: ` field or the end closes a quoted log string. Inside a
-// `'`-quoted header, a `'` before a `name:` field closes it too.
+// `'`-quoted header, a `'` before a `name:` field closes it too. A `'` after a quoted value or
+// `[REDACTED]` always closes.
 fn cookie_pairs_end(text: &str, from: usize, quoted: bool) -> usize {
     let bytes = text.as_bytes();
     let mut at = from;
@@ -454,9 +455,12 @@ fn cookie_value_end(text: &str, from: usize, quoted: bool) -> usize {
     let mut chars = text[from..].char_indices().peekable();
     while let Some((offset, ch)) = chars.next() {
         let closes_quote = ch == '\''
-            && (chars.peek().is_none_or(|&(_, after)| {
-                after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
-            }) || starts_field_name(&text.as_bytes()[from + offset + 1..], !quoted));
+            && (text[..from + offset].ends_with('"')
+                || text[..from + offset].ends_with(REDACTED)
+                || chars.peek().is_none_or(|&(_, after)| {
+                    after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
+                })
+                || starts_field_name(&text.as_bytes()[from + offset + 1..], !quoted));
         if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
             return from + offset;
         }
