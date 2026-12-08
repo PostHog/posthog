@@ -1155,12 +1155,10 @@ async def insert_into_postgres_activity_from_stage(inputs: PostgresInsertInputs)
                     )
                     raise
                 except Exception as e:
-                    refused = find_refused_result(e)
-                    if refused is None:
-                        raise
                     # The merge goes to the same server, and an error from it would replace the refusal.
-                    upload_refused = True
-                    raise refused
+                    refused = find_refused_result(e)
+                    upload_refused = refused is not None
+                    raise refused or e
 
                 finally:
                     if requires_merge and not upload_refused:
