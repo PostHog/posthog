@@ -226,44 +226,27 @@ def _payload_api_path(value: object) -> str | None:
         return None
 
 
-def _result_items(body: object, request: GitHubReadRequest) -> list[dict[str, JsonValue]]:
-    raw = (
-        body.get("items")
-        if request.operation == GitHubReadOperation.PULL_REQUEST_SEARCH and isinstance(body, dict)
-        else body
-    )
-    if request.operation == GitHubReadOperation.PULL_REQUEST_GET:
-        raw = [body]
+def _result_items(body: object, request: GitHubReadRequest, repository_id: int) -> list[dict[str, JsonValue]]:
+    raw = [body] if request.operation == GitHubReadOperation.PULL_REQUEST_GET else body
     if not isinstance(raw, list) or len(raw) > request.per_page:
         raise GitHubReadError("github_invalid_response", 502)
     root = f"/repos/{request.repository}"
     for item in raw:
         if not isinstance(item, dict):
             raise GitHubReadError("github_invalid_response", 502)
-        match request.operation:
-            case GitHubReadOperation.PULL_REQUEST_SEARCH:
-                number = item.get("number")
-                pull = item.get("pull_request")
-                valid = (
-                    type(number) is int
-                    and number > 0
-                    and _payload_api_path(item.get("repository_url")) == root
-                    and isinstance(pull, dict)
-                    and _payload_api_path(pull.get("url")) == f"{root}/pulls/{number}"
-                )
-            case GitHubReadOperation.PULL_REQUEST_LIST | GitHubReadOperation.PULL_REQUEST_GET:
-                number = item.get("number")
-                valid = (
-                    type(number) is int
-                    and number > 0
-                    and _payload_api_path(item.get("url")) == f"{root}/pulls/{number}"
-                    and (request.pull_number is None or number == request.pull_number)
-                )
-            case GitHubReadOperation.PULL_REQUEST_REVIEWS:
-                valid = _payload_api_path(item.get("pull_request_url")) == f"{root}/pulls/{request.pull_number}"
-            case GitHubReadOperation.PULL_REQUEST_FILES:
-                valid = isinstance(item.get("filename"), str)
-        if not valid:
+        number = item.get("number")
+        base = item.get("base")
+        repository = base.get("repo") if isinstance(base, dict) else None
+        if not (
+            type(number) is int
+            and number > 0
+            and _payload_api_path(item.get("url")) == f"{root}/pulls/{number}"
+            and (request.pull_number is None or number == request.pull_number)
+            and isinstance(repository, dict)
+            and type(repository.get("id")) is int
+            and repository["id"] == repository_id
+            and str(repository.get("full_name", "")).lower() == request.repository
+        ):
             raise GitHubReadError("github_repository_mismatch", 502)
     return [_project_item(item) for item in raw]
 
@@ -324,6 +307,8 @@ def _fetch_github(request: GitHubReadRequest, credential: GitHubApiReadCredentia
 def execute_github_read(
     *, team_id: int, run_id: UUID, execution_id: UUID, region: str, request: GitHubReadRequest
 ) -> GitHubReadResult:
+    if request.operation not in (GitHubReadOperation.PULL_REQUEST_GET, GitHubReadOperation.PULL_REQUEST_LIST):
+        raise GitHubReadError("github_operation_unavailable", 400)
     grants = AgentEgressGitHubGrants(region=region)
     grant = grants.lookup(
         team_id=team_id,
@@ -339,21 +324,12 @@ def execute_github_read(
     if version is None:
         raise GitHubReadError("github_grant_unavailable", 503)
     body = _fetch_github(request, credential)
-    items = _result_items(body, request)
-    incomplete = False
+    items = _result_items(body, request, credential.repository_id)
     limit = request.result_limit()
-    if request.operation == GitHubReadOperation.PULL_REQUEST_SEARCH:
-        if (
-            not isinstance(body, dict)
-            or type(body.get("incomplete_results")) is not bool
-            or type(body.get("total_count")) is not int
-        ):
-            raise GitHubReadError("github_invalid_response", 502)
-        incomplete = body["incomplete_results"] or body["total_count"] > 1000
     full_page = request.operation != GitHubReadOperation.PULL_REQUEST_GET and len(items) == request.per_page
     at_limit = request.page * request.per_page >= limit or request.page >= 100
     remaining = limit - (request.page - 1) * request.per_page
-    incomplete = incomplete or len(items) >= remaining or (full_page and request.page >= 100)
+    incomplete = len(items) >= remaining or (full_page and request.page >= 100)
     result = GitHubReadResult(
         repository=request.repository,
         operation=request.operation,
