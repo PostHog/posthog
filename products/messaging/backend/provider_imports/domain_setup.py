@@ -6,8 +6,6 @@ adding a domain by hand, so its limits and checks apply.
 
 from collections import Counter
 from collections.abc import Iterable
-from time import sleep
-from typing import Any
 
 from django.conf import settings
 from django.db import connection, transaction
@@ -84,6 +82,7 @@ def domain_setup_step(provider_label: str, uses: str, extra_counts: tuple[tuple[
             ("not_verified", f"Not verified in {provider_label}, left out"),
             ("over_limit", "Add later, once a domain verifies"),
             ("rate_limited", "Add later, the hourly limit was reached"),
+            ("provider_busy", "Add later, the email provider was busy"),
             ("failed", "Couldn't be added"),
             *extra_counts,
         ),
@@ -144,23 +143,6 @@ def plan_domain_setup(organization_id: str, names: Iterable[str], checked_all: b
         unverified_limit=MAX_UNVERIFIED_EMAIL_DOMAINS_PER_ORGANIZATION,
         checked_all=checked_all,
     )
-
-
-# SES verifies one domain a second for every project together, so a page waits its turn for each domain.
-PROVIDER_BUSY_ATTEMPTS = 5
-
-
-def _add_sender_when_provider_is_free(config: dict, **kwargs: Any) -> IntegrationRecord:
-    for attempt in range(PROVIDER_BUSY_ATTEMPTS):
-        try:
-            # One domain's failure must not roll back the senders, and SES identities, added before it on this page.
-            with transaction.atomic():
-                return EmailIntegration.create_native_integration(config, **kwargs)
-        except EmailProviderBusy as busy:
-            if attempt == PROVIDER_BUSY_ATTEMPTS - 1:
-                raise
-            sleep(busy.retry_after)
-    raise AssertionError("unreachable")
 
 
 def save_domain_setup(context: ImportContext, domains: list[ProviderDomain], provider_label: str) -> SavedPage:
@@ -244,24 +226,26 @@ def save_domain_setup(context: ImportContext, domains: list[ProviderDomain], pro
             continue
         mail_from = free_mail_from_label(domain.record_labels)
         try:
-            sender = _add_sender_when_provider_is_free(
-                {
-                    "email": f"{SENDER_LOCAL_PART}@{name}",
-                    "name": team.organization.name,
-                    # A local stack has no SES, so it adds domains on Maildev like the add-domain flow does there.
-                    "provider": "maildev" if settings.DEBUG else "ses",
-                    "mail_from_subdomain": mail_from,
-                },
-                team_id=context.team_id,
-                organization_id=str(team.organization_id),
-                created_by=created_by,
-            )
+            # One domain's failure must not roll back the senders, and SES identities, added before it on this page.
+            with transaction.atomic():
+                sender = EmailIntegration.create_native_integration(
+                    {
+                        "email": f"{SENDER_LOCAL_PART}@{name}",
+                        "name": team.organization.name,
+                        # A local stack has no SES, so it adds domains on Maildev like the add-domain flow does there.
+                        "provider": "maildev" if settings.DEBUG else "ses",
+                        "mail_from_subdomain": mail_from,
+                    },
+                    team_id=context.team_id,
+                    organization_id=str(team.organization_id),
+                    created_by=created_by,
+                )
         except EmailProviderBusy:
+            # Waiting here would hold the page's domain locks, so the domain is left for the next import.
             listed(
                 domain,
-                "failed",
+                "provider_busy",
                 "The email provider was busy checking other domains. Import again later to add this one.",
-                status="failed",
             )
             continue
         except UnverifiedEmailDomainLimitReached:
