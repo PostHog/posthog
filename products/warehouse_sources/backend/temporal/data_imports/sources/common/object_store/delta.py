@@ -92,10 +92,12 @@ def _footer_row_bytes(fragment: ds.FileFragment) -> float:
     return widest_row_bytes
 
 
-def _sampled_row_bytes(fragment: ds.FileFragment) -> float:
+def _sampled_row_bytes(fragment: ds.FileFragment, footer_row_bytes: float) -> float:
+    # The footer bounds the sample too, so a file of wide rows decodes no more than one batch budget.
+    rows = _batch_rows(footer_row_bytes, DELTA_SAMPLE_ROWS)
     # head() uses the scanner defaults (131,072-row batches, 16 batches of read-ahead, threads), which
     # can decode several row groups to return a few rows.
-    sample = fragment.head(DELTA_SAMPLE_ROWS, batch_size=DELTA_SAMPLE_ROWS, batch_readahead=0, use_threads=False)
+    sample = fragment.head(rows, batch_size=rows, batch_readahead=0, use_threads=False)
     return sample.nbytes / sample.num_rows if sample.num_rows else 0.0
 
 
@@ -146,9 +148,10 @@ class DeltaRead:
             # can name the file it came from.
             for fragment in fragments if fragments is not None else self.dataset.get_fragments():
                 file_name = fragment.path if with_file_names else None
+                footer_row_bytes = _footer_row_bytes(fragment)
                 if not decoded_row_bytes:
-                    decoded_row_bytes = _sampled_row_bytes(fragment)
-                rows = _batch_rows(max(decoded_row_bytes, _footer_row_bytes(fragment)), batch_rows)
+                    decoded_row_bytes = _sampled_row_bytes(fragment, footer_row_bytes)
+                rows = _batch_rows(max(decoded_row_bytes, footer_row_bytes), batch_rows)
                 for batch in self._scanner([fragment], rows).to_batches():
                     if batch.num_rows:
                         decoded_row_bytes = max(decoded_row_bytes, batch.nbytes / batch.num_rows)
