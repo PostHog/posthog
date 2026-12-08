@@ -34,6 +34,29 @@ ui_apps:
         app_name: PostHog Workflow Suggestions
         description: Suggested workflows built from the events a project sends, each with a Create workflow action.
 tools:
+    broadcasts-ab-test-estimate:
+        operation: hog_flows_ab_test_estimate_retrieve
+        enabled: true
+        title: Estimate a broadcast A/B pilot
+        description: >
+            For a broadcast with an A/B test step, estimate the link clicks or goal conversions each 10% pilot variant
+            can expect by its deadline, from the project's broadcasts of the last 30 days. A pilot send needs
+            expected_outcomes_per_arm of at least required_outcomes_per_arm; below that, keep mode 'split' or lengthen
+            deadline_hours with workflows-patch-graph update_action on the ab_test step, then estimate again. Reads the
+            saved broadcast, so save edits first.
+        feature_flag: workflows-ab-tests
+    broadcasts-ab-test-results:
+        operation: hog_flows_batch_jobs_ab_test_retrieve
+        enabled: true
+        title: Get a broadcast send's A/B test results
+        description: >
+            Read the A/B test results of one send of a broadcast: each variant's people and rate (control is variant A,
+            test is variant B), variant B's lift and chance to win, and a one-sentence verdict to quote to the user. For
+            a pilot send it also returns when the pilot ended, the deadline, and the decision: which variant the rest of
+            the audience gets and why. Take id from the broadcast and batch_job_id from workflows-list-batch-jobs. A
+            send without an A/B test returns 404. Results build as people click or convert, so a send minutes old shows
+            little.
+        feature_flag: workflows-ab-tests
     broadcasts-create:
         operation: hog_flows_create
         enabled: true
@@ -74,29 +97,6 @@ tools:
             exclude:
                 - actions.*.config.inputs
                 - draft.actions.*.config.inputs
-    broadcasts-ab-test-estimate:
-        operation: hog_flows_ab_test_estimate_retrieve
-        enabled: true
-        feature_flag: workflows-ab-tests
-        title: Estimate a broadcast A/B pilot
-        description: >
-            For a broadcast with an A/B test step, estimate the link clicks or goal conversions each 10% pilot variant
-            can expect by its deadline, from the project's broadcasts of the last 30 days. A pilot send needs
-            expected_outcomes_per_arm of at least required_outcomes_per_arm; below that, keep mode 'split' or lengthen
-            deadline_hours with workflows-patch-graph update_action on the ab_test step, then estimate again. Reads the
-            saved broadcast, so save edits first.
-    broadcasts-ab-test-results:
-        operation: hog_flows_batch_jobs_ab_test_retrieve
-        enabled: true
-        feature_flag: workflows-ab-tests
-        title: Get a broadcast send's A/B test results
-        description: >
-            Read the A/B test results of one send of a broadcast: each variant's people and rate (control is variant A,
-            test is variant B), variant B's lift and chance to win, and a one-sentence verdict to quote to the user.
-            For a pilot send it also returns when the pilot ended, the deadline, and the decision: which variant the
-            rest of the audience gets and why. Take id from the broadcast and batch_job_id from
-            workflows-list-batch-jobs. A send without an A/B test returns 404. Results build as people click or convert,
-            so a send minutes old shows little.
     workflows-convert-to-broadcast:
         operation: hog_flows_convert_to_broadcast
         enabled: true
