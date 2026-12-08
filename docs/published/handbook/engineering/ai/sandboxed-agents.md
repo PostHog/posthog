@@ -52,7 +52,6 @@ The total delay stays below 120 seconds, including the hint.
 Canceling the turn interrupts the retry wait immediately.
 Other transient provider failures allow two retries with a five-second delay.
 Task spend limits and subscription usage limits do not trigger these retries.
-Content refusals (`upstream_request_rejected`) are not retried either.
 
 The turn retry log records the classification, attempt, and delay.
 The run's `state.upstream_turn_retry` stores the latest retry's `classification`, `attempt`, and `delay_ms`.
