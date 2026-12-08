@@ -92,6 +92,23 @@ class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
         res = self._put_project_access_control()
         assert res.status_code == status.HTTP_403_FORBIDDEN, res.json()
 
+    def test_org_nested_current_project_resolves_only_within_the_url_organization(self):
+        self._org_membership(OrganizationMembership.Level.MEMBER)
+        other_org, _, _ = Organization.objects.bootstrap(self.user)
+        self.user.current_organization = self.organization
+        self.user.current_team = self.team
+        self.user.save(update_fields=["current_organization", "current_team"])
+
+        res = self.client.put(
+            f"/api/organizations/{other_org.id}/projects/@current/access_controls",
+            {"access_level": "admin", "organization_member": str(self.organization_membership.id)},
+        )
+        assert res.status_code == status.HTTP_404_NOT_FOUND, res.json()
+        assert not AccessControl.objects.filter(team=self.team).exists()
+
+        res = self.client.get(f"/api/organizations/{self.organization.id}/projects/@current/access_controls")
+        assert res.status_code == status.HTTP_200_OK, res.json()
+
     def test_project_change_accepted_if_org_admin(self):
         self._org_membership(OrganizationMembership.Level.ADMIN)
         res = self._put_project_access_control()
