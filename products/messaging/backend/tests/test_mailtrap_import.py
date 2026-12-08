@@ -7,6 +7,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
+from django.utils import timezone
 
 from parameterized import parameterized
 
@@ -15,6 +16,7 @@ from posthog.models.integration import Integration
 from posthog.token_bucket import Budget
 
 from products.cohorts.backend.models.cohort import Cohort
+from products.messaging.backend.models.email_hard_bounce import GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
 from products.messaging.backend.models.message_preferences import MessageRecipientPreference
 from products.messaging.backend.models.message_suppression import MessageSuppression, SuppressionSource
 from products.messaging.backend.models.message_template import MessageTemplate
@@ -89,6 +91,15 @@ class TestMailtrapImport(_MailtrapTestCase):
         MessageSuppression.objects.for_team(self.team.id).create(
             team=self.team, identifier="known@example.com", source=SuppressionSource.COMPLAINT, suppressed=True
         )
+        # A copy of a global bounce hold, which the send path clears once the hold lapses.
+        MessageSuppression.objects.for_team(self.team.id).create(
+            team=self.team,
+            identifier="complainer@example.com",
+            source=SuppressionSource.BOUNCE,
+            suppressed=True,
+            last_bounce_diagnostic=GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC,
+            hard_bounced_at=timezone.now(),
+        )
 
         run = self._run(["suppressions"])
 
@@ -97,7 +108,14 @@ class TestMailtrapImport(_MailtrapTestCase):
         assert rows["bounced@example.com"].last_bounce_diagnostic == "Bad mailbox 550 5.1.1 user unknown"
         assert rows["complainer@example.com"].source == SuppressionSource.COMPLAINT
         assert rows["manual@example.com"].source == SuppressionSource.MANUAL
-        assert rows["both@example.com"].source == SuppressionSource.BOUNCE
+        # A complaint keeps its source, so removing the address still asks for confirmation, and the bounce still
+        # blocks transactional email.
+        assert (rows["both@example.com"].source, rows["both@example.com"].hard_bounced_at is not None) == (
+            SuppressionSource.COMPLAINT,
+            True,
+        )
+        # The complaint becomes the project's own, so it outlasts the global hold the row was copied from.
+        assert rows["complainer@example.com"].last_bounce_diagnostic != GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
         assert rows["cross-page@example.com"].source == SuppressionSource.BOUNCE
         assert rows["cross-page@example.com"].hard_bounced_at is not None
         assert "bulk-bounce-1199@example.com" in rows
@@ -122,7 +140,7 @@ class TestMailtrapImport(_MailtrapTestCase):
         }
         assert self._preferences()["transactional-leaver@example.com"] == {"$all": "OPTED_OUT"}
         counts = run.progress["suppressions"]["counts"]
-        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1203, 2, 1, 1)
+        assert (counts["bounced"], counts["opted_out"], counts["invalid"], counts["unknown_type"]) == (1202, 2, 1, 1)
         assert "unknown-kind@example.com" not in rows
         last_ids = [request["query"].get("last_id") for request in self._requests("/api/suppressions")]
         assert last_ids[-2:] == [None, self.state.account["suppressions"][999]["id"]]

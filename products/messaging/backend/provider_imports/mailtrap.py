@@ -147,7 +147,9 @@ _TRANSACTIONAL_UNSUBSCRIBE = (
     "Imported from Mailtrap (unsubscribed from transactional email)",
 )
 _CODE_EMAIL_NOTE = "Your app already sends email under the key {key}, so this template wasn't imported."
-_RANK = {SuppressionSource.BOUNCE: 3, SuppressionSource.COMPLAINT: 2, SuppressionSource.MANUAL: 1}
+# A complaint wins over a bounce for the same address, so removing it still asks for confirmation. The bounce still
+# blocks transactional email, through `blocks_transactional`.
+_RANK = {SuppressionSource.COMPLAINT: 3, SuppressionSource.BOUNCE: 2, SuppressionSource.MANUAL: 1}
 
 
 class MailtrapImportProvider(ImportProvider):
@@ -389,7 +391,10 @@ def _add_suppression(
     if email is None:
         return "invalid"
     suppressed = by_address.setdefault(email, _SuppressedAddress())
-    blocks_transactional = str(entry.get("sending_stream") or "").strip().lower() in _TRANSACTIONAL_STREAMS
+    stream = str(entry.get("sending_stream") or "").strip().lower()
+    blocks_transactional = stream in _TRANSACTIONAL_STREAMS or (
+        origin is not None and origin[0] == SuppressionSource.BOUNCE
+    )
     suppressed.blocks_transactional |= blocks_transactional
     if origin is None:
         if exact := exact_email(entry.get("email")):

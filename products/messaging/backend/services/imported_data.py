@@ -16,6 +16,7 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.messaging.backend.models.email_hard_bounce import GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
 from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_preferences import MessageRecipientPreference, PreferenceStatus
 from products.messaging.backend.models.message_suppression import MessageSuppression, SuppressionSource
@@ -125,7 +126,14 @@ def import_suppressions(
             if row.deleted or (row.suppressed and row.source == SuppressionSource.MANUAL):
                 continue
             bounced_at = record.suppressed_at or now
-            if not row.suppressed:
+            # A copy of a global bounce hold goes when the hold lapses, so the imported record replaces it and stays.
+            global_copy = row.source == SuppressionSource.BOUNCE and (
+                row.last_bounce_diagnostic == GLOBAL_HARD_BOUNCE_COPY_DIAGNOSTIC
+            )
+            if global_copy:
+                row.last_bounce_diagnostic = None
+                row.hard_bounced_at = None
+            if not row.suppressed or global_copy:
                 row.suppressed = True
                 row.source = record.source
                 row.reason = record.reason
