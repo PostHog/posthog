@@ -1,6 +1,7 @@
 import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 
 import { DateTime, Settings } from 'luxon'
+import pino from 'pino'
 import { register } from 'prom-client'
 
 import { defaultConfig } from '~/common/config/config'
@@ -451,19 +452,34 @@ describe('SegmentDestinationExecutorService', () => {
                     })
                 )
 
-            let warnings: Array<[string, unknown]>
+            let emittedRecords: Array<Record<string, unknown>>
             let previousMode: string | undefined
+            let controlledNow = Date.UTC(2026, 0, 1)
+            let sinkSpy: jest.SpyInstance
+            let nowSpy: jest.SpyInstance
 
             beforeEach(() => {
                 previousMode = process.env.CDP_SEGMENT_PRESET_ACTION_MODE
-                warnings = []
-                jest.spyOn(logger, 'warn').mockImplementation(((msg: string, meta?: unknown) => {
-                    warnings.push([msg, meta])
-                }) as typeof logger.warn)
+                controlledNow += 120_000
+                nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => controlledNow)
+                emittedRecords = []
+                const pinoInstance = (logger as unknown as { pino: Record<symbol, { write: (chunk: string) => void }> })
+                    .pino
+                const sink = pinoInstance[pino.symbols.streamSym]
+                sinkSpy = jest.spyOn(sink, 'write').mockImplementation((chunk: string) => {
+                    for (const line of String(chunk).split('\n')) {
+                        const trimmed = line.trim()
+                        if (trimmed.startsWith('{')) {
+                            emittedRecords.push(parseJSON(trimmed))
+                        }
+                    }
+                    return true
+                })
             })
 
             afterEach(() => {
-                jest.mocked(logger.warn).mockRestore()
+                sinkSpy.mockRestore()
+                nowSpy.mockRestore()
                 if (previousMode === undefined) {
                     delete process.env.CDP_SEGMENT_PRESET_ACTION_MODE
                 } else {
@@ -471,7 +487,7 @@ describe('SegmentDestinationExecutorService', () => {
                 }
             })
 
-            it('blocks a non-preset action under a padded uppercase enforce and warns once per function', async () => {
+            it('blocks a non-preset action under a padded uppercase enforce and emits one attributed warning per function', async () => {
                 process.env.CDP_SEGMENT_PRESET_ACTION_MODE = ' ENFORCE '
                 const action = nonPresetAmplitudeAction()
                 const fn = createHogFunction({ name: 'Plugin test', template_id: 'segment-actions-amplitude' })
@@ -485,21 +501,21 @@ describe('SegmentDestinationExecutorService', () => {
                     )
                 }
                 expect(mockFetch).not.toHaveBeenCalled()
-                expect(warnings).toEqual([
-                    [
-                        'Segment destination blocked action outside template presets',
-                        {
-                            mode: 'enforce',
-                            teamId: first.invocation.teamId,
-                            hogFunctionId: first.invocation.functionId,
-                            templateId: 'segment-actions-amplitude',
-                            actionName: action,
-                        },
-                    ],
-                ])
+                const blockedWarnings = emittedRecords.filter((record) =>
+                    String(record.msg).includes('Segment destination blocked action outside template presets')
+                )
+                expect(blockedWarnings).toHaveLength(1)
+                expect(blockedWarnings[0]).toMatchObject({
+                    level: 40,
+                    mode: 'enforce',
+                    teamId: first.invocation.teamId,
+                    hogFunctionId: first.invocation.functionId,
+                    templateId: 'segment-actions-amplitude',
+                    actionName: action,
+                })
             })
 
-            it('delivers a non-preset action under an unrecognized mode and warns once about the mode', async () => {
+            it('delivers a non-preset action under an unrecognized mode and emits one warning about the mode', async () => {
                 process.env.CDP_SEGMENT_PRESET_ACTION_MODE = 'enforc'
                 const requests = fakeDestinationServer(200, { code: 200 })
                 const action = nonPresetAmplitudeAction()
@@ -511,15 +527,18 @@ describe('SegmentDestinationExecutorService', () => {
                 expect(first.error).toBeUndefined()
                 expect(second.error).toBeUndefined()
                 expect(requests).toHaveLength(2)
-                expect(warnings.filter(([msg]) => msg.startsWith('Unrecognized'))).toEqual([
-                    [
-                        'Unrecognized CDP_SEGMENT_PRESET_ACTION_MODE; falling back to warn',
-                        { rawValue: 'enforc', fallbackMode: 'warn' },
-                    ],
-                ])
+                const modeWarnings = emittedRecords.filter((record) =>
+                    String(record.msg).includes('Unrecognized CDP_SEGMENT_PRESET_ACTION_MODE; falling back to warn')
+                )
+                expect(modeWarnings).toHaveLength(1)
+                expect(modeWarnings[0]).toMatchObject({
+                    level: 40,
+                    rawValue: 'enforc',
+                    fallbackMode: 'warn',
+                })
             })
 
-            it('stops warning within the window once more functions than it tracks have warned', async () => {
+            it('stops emitting warnings within the window once more functions than it tracks have warned', async () => {
                 process.env.CDP_SEGMENT_PRESET_ACTION_MODE = 'enforce'
                 const action = nonPresetAmplitudeAction()
                 const fns = Array.from({ length: 1_100 }, () =>
@@ -529,22 +548,35 @@ describe('SegmentDestinationExecutorService', () => {
                 for (const fn of fns) {
                     await executeNonPresetAction(fn, action)
                 }
-                const firstPassWarnings = warnings.length
+                const firstPassWarnings = emittedRecords.length
                 for (const fn of fns) {
                     await executeNonPresetAction(fn, action)
                 }
 
                 expect(firstPassWarnings).toBeGreaterThan(0)
                 expect(firstPassWarnings).toBeLessThan(fns.length)
-                expect(warnings).toHaveLength(firstPassWarnings)
+                expect(emittedRecords).toHaveLength(firstPassWarnings)
             })
 
-            it('exposes the active mode counter at zero before any non-preset action runs', async () => {
-                process.env.CDP_SEGMENT_PRESET_ACTION_MODE = 'off'
+            it('exposes the default warn mode counter at zero on startup and increments it on delivery', async () => {
+                delete process.env.CDP_SEGMENT_PRESET_ACTION_MODE
+                register.resetMetrics()
+                const requests = fakeDestinationServer(200, { code: 200 })
+                const action = nonPresetAmplitudeAction()
+                const fn = createHogFunction({ name: 'Plugin test', template_id: 'segment-actions-amplitude' })
 
-                new SegmentDestinationExecutorService(defaultConfig)
+                const freshService = new SegmentDestinationExecutorService(defaultConfig)
+                expect(await register.metrics()).toContain('cdp_segment_unlisted_partner_action_total{mode="warn"} 0')
 
-                expect(await register.metrics()).toContain('cdp_segment_unlisted_partner_action_total{mode="off"} 0')
+                const result = await freshService.execute(
+                    createExampleSegmentInvocation(fn, {
+                        ...amplitudeInputs,
+                        internal_partner_action: action,
+                    })
+                )
+                expect(result.error).toBeUndefined()
+                expect(requests).toHaveLength(1)
+                expect(await register.metrics()).toContain('cdp_segment_unlisted_partner_action_total{mode="warn"} 1')
             })
         })
     })

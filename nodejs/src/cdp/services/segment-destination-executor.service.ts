@@ -46,6 +46,7 @@ const UNLISTED_ACTION_WARN_WINDOW_MS = 60_000
 const UNLISTED_ACTION_WARN_MAX_KEYS = 1_024
 const warnedInvalidPresetModes = new Set<string>()
 const unlistedActionWarnedAt = new Map<string, number>()
+let earliestUnlistedActionWarnAt = Number.POSITIVE_INFINITY
 
 const shouldLogUnlistedActionWarning = (key: string, now: number = Date.now()): boolean => {
     const previous = unlistedActionWarnedAt.get(key)
@@ -53,16 +54,26 @@ const shouldLogUnlistedActionWarning = (key: string, now: number = Date.now()): 
         return false
     }
     if (unlistedActionWarnedAt.size >= UNLISTED_ACTION_WARN_MAX_KEYS && !unlistedActionWarnedAt.has(key)) {
+        if (now - earliestUnlistedActionWarnAt < UNLISTED_ACTION_WARN_WINDOW_MS) {
+            return false
+        }
+        let nextEarliest = Number.POSITIVE_INFINITY
         for (const [entryKey, timestamp] of unlistedActionWarnedAt) {
             if (now - timestamp >= UNLISTED_ACTION_WARN_WINDOW_MS) {
                 unlistedActionWarnedAt.delete(entryKey)
+            } else if (timestamp < nextEarliest) {
+                nextEarliest = timestamp
             }
         }
+        earliestUnlistedActionWarnAt = nextEarliest
         if (unlistedActionWarnedAt.size >= UNLISTED_ACTION_WARN_MAX_KEYS) {
             return false
         }
     }
     unlistedActionWarnedAt.set(key, now)
+    if (now < earliestUnlistedActionWarnAt) {
+        earliestUnlistedActionWarnAt = now
+    }
     return true
 }
 
