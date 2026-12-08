@@ -9,11 +9,7 @@ from django.test import RequestFactory
 
 import structlog
 
-from posthog.hogql.compiler.bytecode_signing import (
-    count_unsigned_programs,
-    sign_compiled_bytecode,
-    signing_is_configured,
-)
+from posthog.hogql.compiler.bytecode_signing import sign_compiled_bytecode, signing_is_configured
 
 from posthog.models import Team
 
@@ -25,7 +21,12 @@ from products.workflows.backend.facade.secrets import (
     plaintext_secret_map,
 )
 from products.workflows.backend.facade.writes import save_validated_workflow, sign_stored_conversion_goals
-from products.workflows.backend.models.hog_flow.hog_flow import DRAFT_BYTECODE_FIELDS, SIGNED_BYTECODE_FIELDS, HogFlow
+from products.workflows.backend.models.hog_flow.hog_flow import (
+    DRAFT_BYTECODE_FIELDS,
+    SIGNED_BYTECODE_FIELDS,
+    HogFlow,
+    count_unsigned_fields,
+)
 from products.workflows.backend.presentation.views.hog_flow import HogFlowSerializer, _compile_conversion
 from products.workflows.backend.services.conversion_goals import goal_hash, pin_conversion_goal
 
@@ -208,9 +209,7 @@ class Command(BaseCommand):
                                 )
                                 raise Exception("Refresh would change the stored secrets")
                             if dry_run:
-                                if count_unsigned_programs(
-                                    hog_flow.team_id, [getattr(hog_flow, field) for field in SIGNED_BYTECODE_FIELDS]
-                                ):
+                                if count_unsigned_fields(hog_flow, SIGNED_BYTECODE_FIELDS):
                                     unsigned += 1
                             else:
                                 save_validated_workflow(
@@ -221,9 +220,7 @@ class Command(BaseCommand):
                                 # The save signs what it compiled. Anything still unsigned stops
                                 # running once the CDP services enforce signatures, so name it.
                                 saved = HogFlow.objects.get(id=hog_flow.id)
-                                flow_unsigned = count_unsigned_programs(
-                                    saved.team_id, [getattr(saved, field) for field in SIGNED_BYTECODE_FIELDS]
-                                )
+                                flow_unsigned = count_unsigned_fields(saved, SIGNED_BYTECODE_FIELDS)
                                 if flow_unsigned:
                                     unsigned += 1
                                     self.stdout.write(
@@ -234,9 +231,7 @@ class Command(BaseCommand):
                                     )
                             # The refresh writes the live config only, so a dry run counts drafts too. A
                             # draft staged before signing is signed when someone next saves it.
-                            draft_unsigned = count_unsigned_programs(
-                                hog_flow.team_id, [getattr(hog_flow, field) for field in DRAFT_BYTECODE_FIELDS]
-                            )
+                            draft_unsigned = count_unsigned_fields(hog_flow, DRAFT_BYTECODE_FIELDS)
                             if draft_unsigned:
                                 unsigned_drafts += 1
                                 self.stdout.write(

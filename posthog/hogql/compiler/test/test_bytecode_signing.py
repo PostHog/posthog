@@ -54,6 +54,25 @@ class TestBytecodeSigning(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("under_an_inputs_key", lambda inputs: {"inputs": inputs}, 0),
+            ("as_secret_step_inputs", lambda inputs: {"step_1": inputs}, 2),
+        ]
+    )
+    def test_signs_inputs_named_like_the_signature_keys(self, _name: str, wrap: Any, depth: int) -> None:
+        inputs = {
+            "bytecode": {"value": "{event}", "bytecode": to_bytecode("1")},
+            "bytecode_sig": {"value": "{person}", "bytecode": to_bytecode("2")},
+        }
+        node = wrap(inputs)
+        sign_compiled_bytecode(1, node, input_map_depth=depth)
+
+        assert sorted(inputs) == ["bytecode", "bytecode_sig"]
+        for record in inputs.values():
+            assert verify_bytecode(1, record["bytecode"], record["bytecode_sig"]), record
+        assert count_unsigned_programs(1, [node], input_map_depth=depth) == 0
+
+    @parameterized.expand(
+        [
             ("unchanged on the same team", 1, lambda b: b, True),
             ("moved to another team", 2, lambda b: b, False),
             ("edited after signing", 1, lambda b: [*b[:-1], 99], False),
