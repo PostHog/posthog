@@ -189,6 +189,22 @@ class TestQuotaMigration(SimpleTestCase):
         assert dict(self.secondary.zrange(self.key, 0, -1, withscores=True)) == expected
         assert commands.call_args_list[0].args == ("ZREMRANGEBYSCORE", self.key, "-inf", 1794484800.0)
 
+    def test_shared_reconcile_writes_small_batches_outside_a_transaction(self) -> None:
+        stale = {f"stale-{index}": 1900000000 for index in range(5)}
+        tokens = {f"new-{index}": 1900000100 for index in range(5)}
+        self.shared.zadd(self.key, stale)  # type: ignore[arg-type]
+        with (
+            patch.object(quota_redis, "QUOTA_WRITE_BATCH_SIZE", 2),
+            patch.object(self.shared, "execute_command", wraps=self.shared.execute_command) as commands,
+            patch.object(Pipeline, "execute", autospec=True, side_effect=Pipeline.execute) as transaction,
+        ):
+            reconcile_limited_team_tokens(self.resource, list(stale), tokens, self.cache)
+        assert [call.args[0] for call in commands.call_args_list] == ["ZREMRANGEBYSCORE", *["ZREM"] * 3, *["ZADD"] * 3]
+        transaction.assert_not_called()
+        assert dict(self.shared.zrange(self.key, 0, -1, withscores=True)) == {
+            token.encode(): float(score) for token, score in tokens.items()
+        }
+
     @parameterized.expand(
         [(f"{command}_{batch}", command, batch) for command in ["ZREM", "ZADD"] for batch in [1, 2, 3]]
     )

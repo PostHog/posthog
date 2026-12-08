@@ -242,8 +242,10 @@ def reconcile_quota_set(
     now: float,
     run_deadline: float = inf,
     rows_synced_cutoff: int | None = None,
+    write_budget_seconds: float | None = None,
 ) -> None:
-    deadline = min(monotonic() + QUOTA_WRITE_BUDGET_SECONDS, run_deadline)
+    budget = QUOTA_WRITE_BUDGET_SECONDS if write_budget_seconds is None else write_budget_seconds
+    deadline = min(monotonic() + budget, run_deadline)
     _check_quota_write_budget(deadline)
     client.zremrangebyscore(key, "-inf", now)
     stale_tokens = (token for token in snapshot_tokens if token not in tokens)
