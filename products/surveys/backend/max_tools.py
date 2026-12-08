@@ -28,6 +28,7 @@ from products.surveys.backend.summarization.fetch import fetch_responses
 
 from ee.hogai.tool import MaxTool
 from ee.hogai.tool_errors import MaxToolAccessDeniedError
+from ee.hogai.utils.helpers import collapse_to_single_line, escape_tag_openers, fence_untrusted_data
 
 SEMANTIC_QUESTION_TYPE = Literal[
     "open",
@@ -868,45 +869,44 @@ class SurveyAnalysisArgs(BaseModel):
     )
 
 
+SURVEY_RESPONSES_TAG = "survey_responses"
+SURVEY_RESPONSES_ORIGIN = "a survey's questions and the answers people gave, which anyone who sees the survey can send"
+
+
 def format_responses_for_analysis(survey_name: str, question_groups: list[SurveyAnalysisQuestionGroup]) -> str:
     """
     Format the grouped responses into the message the agent analyzes.
     """
-    formatted_sections = []
+    formatted_groups = []
 
     for group in question_groups:
-        question_name = group.questionName
-        responses = group.responses
+        response_texts = [f'- "{collapse_to_single_line(response.responseText)}"' for response in group.responses or []]
+        formatted_groups.append(
+            "\n".join(
+                [
+                    f'Question: "{collapse_to_single_line(group.questionName)}"',
+                    "Responses:" if response_texts else "Responses: (none)",
+                    *response_texts,
+                ]
+            )
+        )
 
-        formatted_sections.append(f'Question: "{question_name}"')
-
-        response_texts = []
-        if responses:
-            for response in responses:
-                response_text = response.responseText
-                response_texts.append(f'- "{response_text}"')
-
-        if response_texts:
-            formatted_sections.append("Responses:\n" + "\n".join(response_texts))
-        else:
-            formatted_sections.append("Responses: (none)")
-        formatted_sections.append("")
-
-    formatted_data = "\n".join(formatted_sections)
     total_response_count = sum(len(group.responses or []) for group in question_groups)
 
-    return dedent(f"""
-        Survey: "{survey_name}"
-        Total open-ended responses: {total_response_count}
-
-        {formatted_data}
-
-        Please analyze these survey responses and provide:
-        1. Key themes with example responses
-        2. Overall sentiment (positive, negative, mixed, or neutral)
-        3. Actionable insights
-        4. Specific recommendations based on the feedback
-    """).strip()
+    return "\n".join(
+        [
+            f'Survey: "{escape_tag_openers(collapse_to_single_line(survey_name))}"',
+            f"Total open-ended responses: {total_response_count}",
+            "",
+            "Analyze the survey responses below and provide:",
+            "1. Key themes with example responses",
+            "2. Overall sentiment (positive, negative, mixed, or neutral)",
+            "3. Actionable insights",
+            "4. Specific recommendations based on the feedback",
+            "",
+            fence_untrusted_data("\n\n".join(formatted_groups), SURVEY_RESPONSES_TAG, SURVEY_RESPONSES_ORIGIN),
+        ]
+    )
 
 
 class SurveyAnalysisTool(MaxTool):
@@ -1016,7 +1016,7 @@ class SurveyAnalysisTool(MaxTool):
 
             if not responses:
                 return (
-                    f"No open-ended responses found in survey '{survey_name}'. The survey may not have open-ended questions or no responses yet.",
+                    "No open-ended responses found in this survey. It may not have open-ended questions or no responses yet.",
                     {
                         "survey_id": str(survey.id),
                         "survey_name": survey_name,
@@ -1027,7 +1027,7 @@ class SurveyAnalysisTool(MaxTool):
             total_response_count = sum(len(group.responses or []) for group in responses)
 
             if total_response_count == 0:
-                return f"No open-ended responses found in survey '{survey_name}' to analyze.", {
+                return "No open-ended responses found in this survey to analyze.", {
                     "survey_id": str(survey.id),
                     "survey_name": survey_name,
                     "response_count": 0,
