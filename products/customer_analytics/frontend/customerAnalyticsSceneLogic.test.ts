@@ -3,6 +3,7 @@ import { expectLogic } from 'kea-test-utils'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { emptySceneParams } from 'scenes/scenes'
 import { Scene } from 'scenes/sceneTypes'
@@ -86,6 +87,36 @@ describe('customerAnalyticsSceneLogic', () => {
             sceneLogic.actions.setScene(Scene.CustomerAnalytics, 'customerAnalyticsTasks', emptySceneParams)
 
             expectLogic(logic).toMatchValues({ activeTab: 'tasks' })
+        })
+
+        it.each([
+            [
+                'Customer analytics on and csp off',
+                urls.customerAnalyticsDashboard(),
+                { [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: true },
+            ],
+            [
+                'both flags on',
+                urls.customerAnalyticsAccounts(),
+                { [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: true, [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]: true },
+            ],
+            ['Customer analytics off', urls.customerAnalyticsAccounts(), {}],
+        ])('with %s, the accounts URL lands on %s', (_, pathname, flags) => {
+            featureFlagLogic.actions.setFeatureFlags(Object.keys(flags), flags)
+
+            router.actions.push(urls.customerAnalyticsAccounts())
+
+            expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(pathname)
+        })
+
+        it('redirects the accounts URL when the flags load after it', () => {
+            router.actions.push(urls.customerAnalyticsAccounts())
+
+            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.CUSTOMER_ANALYTICS], {
+                [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: true,
+            })
+
+            expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(urls.customerAnalyticsDashboard())
         })
 
         it('activates the Accounts tab for the account detail scene key', () => {
