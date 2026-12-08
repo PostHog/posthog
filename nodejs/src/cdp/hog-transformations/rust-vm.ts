@@ -106,6 +106,19 @@ export interface RustExecResult {
     logsTruncated?: boolean
 }
 
+export interface RustFilterTraceStep {
+    chunk: string
+    ip: number
+    op: string
+    operands: string[]
+    produced?: string | null
+}
+
+export interface RustFilterTrace {
+    stop: 'finished' | 'error' | 'timeout' | 'trace_limit'
+    steps: RustFilterTraceStep[]
+}
+
 export interface HogvmNodeModule {
     init(options: { mmdbPath?: string; knownBotUaList?: string[]; knownBotIpList?: string[] }): void
     executeSync(program: unknown[], globals: unknown, options?: { maxSteps?: number }): RustExecResult
@@ -132,6 +145,7 @@ export interface HogvmNodeModule {
         globals: unknown,
         options?: { timeoutMs?: number; budgetMs?: number }
     ): RustFilterResult[]
+    traceFilter?(handle: number, globals: unknown, options?: { timeoutMs?: number }): RustFilterTrace
 }
 
 let requiredModule: HogvmNodeModule | null | undefined = undefined

@@ -160,6 +160,15 @@ impl<'a> HogVM<'a> {
         self.result.take()
     }
 
+    /// The per-opcode trace, one entry per step. Empty unless the context opted into telemetry.
+    pub fn telemetry(&self) -> &[JsonValue] {
+        &self.telemetry
+    }
+
+    pub fn stack_top(&self) -> Option<&HogValue> {
+        self.stack.last()
+    }
+
     /// Strings on the stack are not on the heap, so a host that bounds memory reads this.
     pub fn memory_bytes(&self) -> usize {
         let closed = self

@@ -108,3 +108,30 @@ export interface ExecuteFiltersOptions {
  * converted, such as a NaN number.
  */
 export function executeFilters(handles: number[], globals: unknown, options?: ExecuteFiltersOptions): FilterResult[]
+
+export interface FilterTraceStep {
+    chunk: string
+    /** The instruction's position in its chunk, counted like the TypeScript VM's telemetry. */
+    ip: number
+    op: string
+    /** The argument types of a native call, such as `String(5)` or `Null`. Never the values. */
+    operands: string[]
+    produced?: string | null
+}
+
+export interface TraceFilterOptions {
+    /** Wall-clock budget for the traced run. Defaults to the TypeScript VM's 5 seconds. */
+    timeoutMs?: number
+}
+
+export interface FilterTrace {
+    /** Only after `error` is the last step the one that failed. */
+    stop: 'finished' | 'error' | 'timeout' | 'trace_limit'
+    steps: FilterTraceStep[]
+}
+
+/**
+ * Run one registered filter with a per-instruction trace of value types, never values, capped at
+ * 10,000 instructions. Far slower than `executeFilters`, so only for a filter whose result differs.
+ */
+export function traceFilter(handle: number, globals: unknown, options?: TraceFilterOptions): FilterTrace
