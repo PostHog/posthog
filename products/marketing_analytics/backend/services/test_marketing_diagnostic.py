@@ -309,6 +309,37 @@ class TestGetMarketingDiagnostic(SimpleTestCase):
         assert response.overall_status == "healthy"
         assert "healthy" in response.summary
 
+    @parameterized.expand(
+        [
+            ("healthy_one_day", 1, 500, "healthy", "500 matched events in the last day."),
+            ("healthy_seven_days", 7, 500, "healthy", "500 matched events in the last 7 days."),
+            ("healthy_thirty_days", 30, 500, "healthy", "500 matched events in the last 30 days."),
+            ("no_events_one_day", 1, 0, "events_broken", "no UTM-matched events arrived in the last day."),
+            ("no_events_thirty_days", 30, 0, "events_broken", "no UTM-matched events arrived in the last 30 days."),
+        ]
+    )
+    @pytest.mark.asyncio
+    async def test_diagnosis_names_the_attribution_window(
+        self, _name: str, lookback_days: int, matched: int, expected_status: str, expected_phrase: str
+    ) -> None:
+        self.mock_ds.return_value = DataSourceHealthResponse(integrations=[_ds_entry()])
+        self.mock_attr.return_value = AttributionHealthResponse(
+            lookback_days=lookback_days,
+            integrations=[_attr_entry(events_matched_last_7d=matched)],
+        )
+
+        response = await get_marketing_diagnostic(
+            self.team, include_conversion_goals=False, attribution_lookback_days=lookback_days
+        )
+
+        google = next(i for i in response.integrations if i.integration_key == "google_ads")
+        assert response.attribution_lookback_days == lookback_days
+        assert google.overall_status == expected_status
+        assert expected_phrase in google.diagnosis
+        texts = [google.diagnosis, *(a.detail for a in google.recommended_actions)]
+        if lookback_days != 7:
+            assert not any("7 days" in text for text in texts)
+
     @pytest.mark.asyncio
     async def test_include_conversion_goals_false_skips_goals_call(self):
         await get_marketing_diagnostic(self.team, include_conversion_goals=False)

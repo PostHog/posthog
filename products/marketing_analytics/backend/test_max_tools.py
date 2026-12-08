@@ -58,6 +58,7 @@ from products.marketing_analytics.backend.services.mapping_suggester import (
 from products.marketing_analytics.backend.services.marketing_diagnostic import (
     IntegrationDiagnostic,
     MarketingDiagnosticResponse,
+    OverallStatus,
     RecommendedAction,
 )
 from products.marketing_analytics.backend.services.types import (
@@ -300,13 +301,20 @@ class TestResolveLookbackDays(BaseTest):
 
 @time_machine.travel("2025-06-15", tick=False)
 class TestFormatDiagnosticForLlm(SimpleTestCase):
-    def _make_minimal_response(self, *, overall_status="healthy", summary="All good"):
+    def _make_minimal_response(
+        self,
+        *,
+        overall_status: OverallStatus = "healthy",
+        summary: str = "All good",
+        conversion_goals: ConversionGoalsListResponse | None = None,
+        recommended_actions: list[RecommendedAction] | None = None,
+    ) -> MarketingDiagnosticResponse:
         return MarketingDiagnosticResponse(
             integrations=[],
             overall_status=overall_status,
             summary=summary,
-            conversion_goals=None,
-            recommended_actions=[],
+            conversion_goals=conversion_goals,
+            recommended_actions=recommended_actions or [],
         )
 
     def test_contains_overall_status_and_summary(self):
@@ -344,10 +352,11 @@ class TestFormatDiagnosticForLlm(SimpleTestCase):
             summary="Healthy",
             conversion_goals=None,
             recommended_actions=[],
+            attribution_lookback_days=30,
         )
         result = _format_diagnostic_for_llm(response)
         # Must contain denominator phrasing — "matched N of M team events-with-utm_source"
-        assert "matched 750 of 1000 team events-with-utm_source" in result
+        assert "events (last 30d): matched 750 of 1000 team events-with-utm_source" in result
         # Must NOT emit a bare "matched_pct=75%"-only string without the denominator context
         assert "matched_pct=75.0%" not in result or "of" in result
 
@@ -377,10 +386,11 @@ class TestFormatDiagnosticForLlm(SimpleTestCase):
         assert "days ago" in result
 
     def test_recommended_actions_included(self):
-        response = self._make_minimal_response()
-        response.recommended_actions = [
-            RecommendedAction(title="Fix sync", detail="Reconnect.", severity="error", target_tool=None)
-        ]
+        response = self._make_minimal_response(
+            recommended_actions=[
+                RecommendedAction(title="Fix sync", detail="Reconnect.", severity="error", target_tool=None)
+            ]
+        )
         result = _format_diagnostic_for_llm(response)
         assert "Fix sync" in result
 
@@ -391,8 +401,7 @@ class TestFormatDiagnosticForLlm(SimpleTestCase):
             attribution_mode="last_touch",
             has_misconfigured=False,
         )
-        response = self._make_minimal_response()
-        response.conversion_goals = goals_resp
+        response = self._make_minimal_response(conversion_goals=goals_resp)
         result = _format_diagnostic_for_llm(response)
         assert "Conversion goals" in result
         assert "Purchase" in result
