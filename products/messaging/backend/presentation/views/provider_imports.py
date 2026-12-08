@@ -393,6 +393,17 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 raise PermissionDenied("You need edit access to integrations to add sending domains.")
         # After the access checks, so a token that lacks a scope hears about the scope, and before any charge.
         self._refuse_key_from_a_token(request, data.get("api_key"))
+        if data["provider"] == CUSTOMERIO_PROVIDER and data.get("api_key"):
+            # A new Customer.io key is saved as the project's integration, so it needs the rights adding one takes.
+            if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["integration:write"]):
+                raise PermissionDenied(
+                    "Saving a Customer.io key adds it to the project's integrations, so this key needs the "
+                    "integration:write scope."
+                )
+            if not authorization.check(
+                resource=Resource(type=ResourceType.INTEGRATION, project_id=self.team.id), action=Action.EDIT
+            ):
+                raise PermissionDenied("You need edit access to integrations to save a Customer.io key.")
         spend_person_key_check(request.user.id, self.team_id, _credential(request), "start")
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:

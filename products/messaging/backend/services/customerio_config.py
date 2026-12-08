@@ -55,6 +55,11 @@ def save_app_integration(team_id: int, api_key: str, created_by_id: int | None) 
     return integration
 
 
+def stored_app_integration_id(team_id: int) -> int | None:
+    integration = IntegrationManager.customerio_app.token.find(team_id)
+    return integration.id if integration else None
+
+
 def stored_app_api_key(team_id: int, integration_id: int) -> str | None:
     try:
         integration = IntegrationManager.customerio_app.token.get(team_id, integration_id)
