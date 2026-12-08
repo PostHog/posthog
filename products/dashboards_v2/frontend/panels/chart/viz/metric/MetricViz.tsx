@@ -9,35 +9,35 @@ import { dayjs } from 'lib/dayjs'
 
 import type { DataFrame } from '../../../../query/queryTypes'
 import { PanelHostContext } from '../../../core/panelHostContext'
-import { latestValue, splitPrevious } from '../../data/frameShapes'
+import { averageValue, latestValue, splitPrevious } from '../../data/frameShapes'
 import { timeSeriesFromFrames } from '../../data/timeSeriesFrames'
 import { formatMetricValue, type MetricOptions, thresholdColor } from './metricSpec'
 import { useElementSize } from './useElementSize'
 
-/** The latest value of the first frame as a metric card, over a sparkline of the whole range when the frame has timestamps. */
+/** The latest or average value of the first frame as a metric card, over a sparkline of the whole range when the frame has timestamps. */
 export function MetricViz({ frames, options }: { frames: DataFrame[]; options: MetricOptions }): JSX.Element {
     const theme = useResolvedChartTheme()
     const { timezone } = useContext(PanelHostContext)
     const [ref, { width }] = useElementSize<HTMLDivElement>()
     const { thresholds } = options
-    const { current, compared, change } = splitPrevious(frames)
+    const average = options.summary === 'average'
+    const { current, compared, change } = splitPrevious(frames, average ? 'average' : 'total')
     const first = current.slice(0, 1)
-    const latest = latestValue(first)
-    if (latest === null) {
+    const value = (average ? averageValue : latestValue)(first)
+    if (value === null) {
         return <span className="MetricViz__empty">-</span>
     }
     const { labels, series } = timeSeriesFromFrames(first)
-    // A compared query's change is from its previous period; otherwise the card measures it across the sparkline.
-    const comparedChange = change === null ? null : { value: change }
     const data = series[0]?.data.filter(Number.isFinite) ?? []
     const trend = data.length > 1
     return (
         <Metric
-            value={latest}
+            value={value}
             data={trend ? data : undefined}
             labels={trend ? labels.filter((_, index) => Number.isFinite(series[0].data[index])) : undefined}
             formatLabel={(label) => formatTimeLabel(label, first[0]?.meta?.interval, timezone)}
-            {...(compared ? { change: comparedChange } : {})}
+            {...restingChange(compared, change, average)}
+            restingSubtitle={average ? 'Average' : undefined}
             goodDirection={options.lowerIsBetter ? 'down' : 'up'}
             valueColor={thresholds?.length ? (value) => thresholdColor(value, thresholds) : undefined}
             formatValue={(value) => formatMetricValue(value, options.format, (text) => textWidth(text) <= width)}
@@ -49,7 +49,7 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             {/* The change wraps under the value when both do not fit, so a narrow tile cuts the value off last. */}
             <div className="MetricViz__headline" ref={ref}>
                 <MetricValue />
-                {(trend || compared) && <MetricDelta />}
+                {((trend && !average) || compared) && <MetricDelta />}
             </div>
             {trend && <MetricSubtitle className="MetricViz__subtitle" />}
             {trend ? (
@@ -61,6 +61,19 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             )}
         </Metric>
     )
+}
+
+// A compared query's change is from its previous period. Otherwise the card measures it across the sparkline, first point
+// to last, which says nothing about an average.
+function restingChange(
+    compared: boolean,
+    change: number | null,
+    average: boolean
+): { change?: { value: number } | null } {
+    if (compared) {
+        return { change: change === null ? null : { value: change } }
+    }
+    return average ? { change: null } : {}
 }
 
 let measureContext: CanvasRenderingContext2D | null = null

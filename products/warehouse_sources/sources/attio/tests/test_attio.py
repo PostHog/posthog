@@ -34,7 +34,7 @@ class TestAttioResume:
     def _driver() -> SourceDriver:
         return SourceDriver(AttioSource(), AttioSourceConfig(api_key="key"))
 
-    @pytest.mark.parametrize("endpoint", ["companies", "people", "deals", "notes", "tasks", "threads"])
+    @pytest.mark.parametrize("endpoint", ["companies", "people", "deals", "notes", "tasks"])
     def test_fresh_run_stages_next_offset_after_each_page(self, endpoint: str) -> None:
         limit = ATTIO_ENDPOINTS[endpoint].page_size
         responses = [_page(endpoint, 0, limit), _page(endpoint, limit, limit), _page(endpoint, 2 * limit, 3)]
@@ -426,5 +426,90 @@ class TestAttioCallRecordings:
         assert [(r.path.split("/")[3], r.param("cursor")) for r in recording_requests] == expected_requests
         assert all(r.param("limit") == "200" for r in recording_requests)
         assert [(row["meeting_id"], row["call_recording_id"]) for row in result.rows] == expected_rows
+        assert "target" not in result.rows[0]
+        assert result.saved_states == expected_states
+
+
+def _records(object_id: str, *ids: str) -> ScriptedResponse:
+    rows = [{"id": {"workspace_id": "ws", "object_id": object_id, "record_id": i}} for i in ids]
+    return ScriptedResponse(json={"data": rows})
+
+
+def _threads(*ids: str) -> ScriptedResponse:
+    rows = [
+        {"id": {"workspace_id": "ws", "thread_id": i}, "created_at": "2024-01-01T00:00:00.000000000Z", "comments": []}
+        for i in ids
+    ]
+    return ScriptedResponse(json={"data": rows})
+
+
+class TestAttioThreads:
+    FULL_PAGE = [f"t-{i}" for i in range(ATTIO_ENDPOINTS["threads"].page_size)]
+
+    @pytest.mark.parametrize(
+        "resume_state, thread_pages, expected_listings, expected_requests, expected_rows, expected_states",
+        [
+            (
+                None,
+                # Walk order: entry e-0 of list l1, then records r1 and r2 of object o1.
+                [_threads("t-entry"), _threads(*FULL_PAGE), _threads("t-50"), _threads("t-entry")],
+                ["/v2/lists/l1/entries/query", "/v2/objects/o1/records/query", "/v2/objects/o2/records/query"],
+                [
+                    (None, None, "l1", "e-0", "0"),
+                    ("o1", "r1", None, None, "0"),
+                    ("o1", "r1", None, None, "50"),
+                    ("o1", "r2", None, None, "0"),
+                ],
+                ["t-entry", *FULL_PAGE, "t-50"],
+                [
+                    AttioResumeConfig(fanout_key="lists/l1/e-0"),
+                    AttioResumeConfig(fanout_key="objects/o1/r1", offset=50),
+                    AttioResumeConfig(fanout_key="objects/o1/r1"),
+                ],
+            ),
+            (
+                AttioResumeConfig(fanout_key="objects/o1/r1", offset=50),
+                [_threads("t-50"), _threads("t-entry")],
+                ["/v2/objects/o1/records/query", "/v2/objects/o2/records/query"],
+                [("o1", "r1", None, None, "50"), ("o1", "r2", None, None, "0")],
+                ["t-50", "t-entry"],
+                [AttioResumeConfig(fanout_key="objects/o1/r1"), AttioResumeConfig(fanout_key="objects/o1/r2")],
+            ),
+        ],
+        ids=["fresh", "resume_mid_record"],
+    )
+    def test_reads_threads_of_each_record_and_entry(
+        self,
+        resume_state: AttioResumeConfig | None,
+        thread_pages: list[ScriptedResponse],
+        expected_listings: list[str],
+        expected_requests: list[tuple[str | None, str | None, str | None, str | None, str]],
+        expected_rows: list[str],
+        expected_states: list[AttioResumeConfig],
+    ) -> None:
+        script = route(
+            {
+                "/v2/threads": thread_pages,
+                "/v2/lists/l1/entries/query": [_entries("l1", 0, 1)],
+                "/v2/objects/o1/records/query": [_records("o1", "r2", "r1")],
+                "/v2/objects/o2/records/query": [ScriptedResponse(status=404, json={"code": "not_found"})],
+                "/v2/objects": [_parents("objects", "o2", "o1")],
+                "/v2/lists": [_parents("lists", "l1")],
+            }
+        )
+
+        result = _driver().run("threads", script, resume_state=resume_state)
+
+        assert result.raised is None
+        listings = [r for r in result.requests if r.path.endswith("/query")]
+        assert [r.path for r in listings] == expected_listings
+        assert all(r.method == "POST" and r.json() == {"offset": 0, "limit": 500} for r in listings)
+        thread_requests = [r for r in result.requests if r.path == "/v2/threads"]
+        assert [
+            (r.param("object"), r.param("record_id"), r.param("list"), r.param("entry_id"), r.param("offset"))
+            for r in thread_requests
+        ] == expected_requests
+        assert all(r.param("limit") == "50" for r in thread_requests)
+        assert [row["thread_id"] for row in result.rows] == expected_rows
         assert "target" not in result.rows[0]
         assert result.saved_states == expected_states

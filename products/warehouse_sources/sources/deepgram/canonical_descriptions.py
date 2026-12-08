@@ -58,6 +58,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "purchase_order_id": "Identifier of the purchase the balance came from.",
         },
     },
+    "purchases": {
+        "description": "A credit purchase order transaction for the project, recording the original "
+        "purchased amount, units, and expiration.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "project_id": "Identifier of the project the purchase belongs to.",
+            "order_id": "Unique identifier for the purchase order.",
+            "created": "Time at which the purchase order was created.",
+            "expiration": "Time at which the purchased credits expire.",
+            "amount": "Original purchased amount on the order transaction.",
+            "units": "The billing units the purchase is measured in.",
+            "order_type": "The type of purchase order.",
+        },
+    },
     "invites": {
         "description": "A pending invitation for a user to join the project.",
         "docs_url": _DOCS_URL,
