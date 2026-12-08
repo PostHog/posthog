@@ -252,6 +252,14 @@ def validate_workload_trust_conditions(attrs: dict[str, Any], *, instance: Any |
     return attrs
 
 
+def _claims_in_subject(subject: str, provider: WorkloadProvider) -> dict[str, str]:
+    """The provider's condition claims that `subject` carries as `name:value` segments, as GitHub and GitLab write
+    `ref:refs/heads/main` into `sub`."""
+    names = {claim.name for claim in provider.condition_claims}
+    segments = subject.split(":")
+    return {name: value for name, value in zip(segments, segments[1:]) if name in names}
+
+
 def validate_run_condition(conditions: dict[str, str], provider: WorkloadProvider, pins: tuple[str, ...] = ()) -> None:
     """Require a condition that limits which runs match. Account claims and `pins`, the claims that name the
     workload itself, are the same on every run, so they don't count."""
@@ -499,8 +507,10 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
                         "from the project the job runs in."
                     }
                 )
-            validate_condition_companions(conditions, provider)
-            validate_run_condition(conditions, provider, pins=(id_claim, *([job_claim] if job_claim else [])))
+            # The subject already pins the claims written into it, so the rules see those too.
+            pinned = {**_claims_in_subject(subject, provider), **conditions}
+            validate_condition_companions(pinned, provider)
+            validate_run_condition(pinned, provider, pins=(id_claim, *([job_claim] if job_claim else [])))
 
     def _hold_issuer_quota(self, validated_data: dict[str, Any]) -> None:
         """Check the organization's issuer limit and the per-subject policy limit with its row locked, so two saves
