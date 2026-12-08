@@ -8780,14 +8780,18 @@ class TestExternalDataSource(APIBaseTest):
         assert mock_validate_credentials.called == (expected_status == 200)
 
     @parameterized.expand(
-        [("without_refresh_token", {}, 400), ("with_refresh_token", {"auth_oauth2_refresh_token": "rt_new"}, 200)]
+        [
+            ("without_refresh_token", "refresh_token", {}, 400),
+            ("with_refresh_token", "refresh_token", {"auth_oauth2_refresh_token": "rt_new"}, 200),
+            ("switch_to_client_credentials", "client_credentials", {"auth_oauth2_client_secret": "cs_new"}, 200),
+        ]
     )
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.custom.source.CustomSource.validate_credentials",
         return_value=(True, None),
     )
     def test_update_custom_oauth2_row_backed_source_without_client_secret_needs_refresh_token(
-        self, _name, extra_inputs, expected_status, mock_validate_credentials
+        self, _name, grant_type, extra_inputs, expected_status, mock_validate_credentials
     ):
         source = self._custom_oauth2_integration_source(grant_type="refresh_token")
         CustomOAuth2Integration.objects.for_team(self.team.pk).create(
@@ -8803,7 +8807,7 @@ class TestExternalDataSource(APIBaseTest):
                     "type": "oauth2",
                     "client_id": "cid",
                     "token_url": "https://auth.example.com/token",
-                    "grant_type": "refresh_token",
+                    "grant_type": grant_type,
                 },
             },
             "resources": [{"name": "users", "endpoint": {"path": "/users"}}],

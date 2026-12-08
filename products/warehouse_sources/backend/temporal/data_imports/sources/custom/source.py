@@ -1082,14 +1082,15 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
         # generic preserved-credentials check never sees them. A host change would still redirect the
         # row's injected token, so treat the row's secrets as preserved unless the editor re-entered
         # every one the row holds (adoption on config change replaces them with the typed values).
-        required_fields = (
-            _secrets_to_reenter(
-                _parsed_manifest(incoming_job_inputs["manifest_json"]),
-                _parsed_manifest(SourceInputsStore.load(source_model).get("manifest_json")),
+        new_auth: dict[str, Any] | None = None
+        if "manifest_json" in incoming_job_inputs:
+            new_manifest = _parsed_manifest(incoming_job_inputs["manifest_json"])
+            new_auth = _manifest_auth(new_manifest)
+            required_fields = _secrets_to_reenter(
+                new_manifest, _parsed_manifest(SourceInputsStore.load(source_model).get("manifest_json"))
             )
-            if "manifest_json" in incoming_job_inputs
-            else _OAUTH2_SECRET_FIELDS
-        )
+        else:
+            required_fields = _OAUTH2_SECRET_FIELDS
         if not required_fields & _OAUTH2_SECRET_FIELDS:
             # The row only feeds an oauth2 manifest, so a manifest with another auth type sends none of it.
             return False
@@ -1107,12 +1108,14 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
                 ("refresh_token", "auth_oauth2_refresh_token"),
             )
             if bound_integration.sensitive_config.get(row_key) and incoming_field in required_fields
-        ] or [
-            # A client without a secret proves itself with the refresh token instead.
-            incoming_field
-            for row_key, incoming_field in (("refresh_token", "auth_oauth2_refresh_token"),)
-            if bound_integration.sensitive_config.get(row_key)
         ]
+        if not held_secret_fields:
+            # A client with no stored secret proves itself with the refresh token while it keeps that grant.
+            # Switching grants asks for the secrets the new grant sends.
+            keeps_refresh_grant = bool(bound_integration.sensitive_config.get("refresh_token")) and (
+                new_auth is None or new_auth.get("grant_type") == "refresh_token"
+            )
+            held_secret_fields = ["auth_oauth2_refresh_token"] if keeps_refresh_grant else sorted(required_fields)
         reentered_oauth2_secrets = bool(held_secret_fields) and all(
             bool(incoming_job_inputs.get(field)) for field in held_secret_fields
         )
