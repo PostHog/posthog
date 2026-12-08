@@ -29,9 +29,9 @@ from posthog.settings import (
     OBJECT_STORAGE_SECRET_ACCESS_KEY,
 )
 
-from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.facade.testing import create_access_control
 from products.experiments.backend.facade.testing import create_experiment
-from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.feature_flags.backend.facade import api as feature_flags_api
 from products.session_replay.backend.facade import api as session_replay_api
 from products.session_replay.backend.facade.contracts import (
     PLAYLIST_COUNT_REDIS_PREFIX,
@@ -508,17 +508,19 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
-        flag = FeatureFlag.objects.create(
-            team=self.team, key="playlist-exposure-flag", created_by=self.user, filters={}
-        )
+        flag_id = feature_flags_api.create_flag(
+            {"key": "playlist-exposure-flag", "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]}},
+            team=self.team,
+            user=self.user,
+        ).id
         experiment_id = create_experiment(
             team_id=self.team.id,
             name="playlist exposure experiment",
-            feature_flag_id=flag.id,
+            feature_flag_id=flag_id,
             created_by_id=self.user.id,
         )
-        AccessControl.objects.create(
-            team=self.team, resource="experiment", resource_id=str(experiment_id), access_level="none"
+        create_access_control(
+            team_id=self.team.id, resource="experiment", resource_id=str(experiment_id), access_level="none"
         )
         return experiment_id, self._create_user("denied-playlist-viewer@posthog.com")
 
