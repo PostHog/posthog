@@ -10,7 +10,7 @@ from the offset it saved.
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import field
 from datetime import UTC, datetime, timedelta
@@ -108,6 +108,11 @@ TOO_LITTLE_ACCESS_MESSAGE = (
 )
 RATE_LIMITED_MESSAGE = "Brevo asked PostHog to slow down. Try again in a few minutes."
 SMTP_KEY_PREFIX = "xsmtpsib-"
+_API_KEY = re.compile(r"xkeysib-[A-Za-z0-9-]{20,200}")
+NOT_A_BREVO_KEY_MESSAGE = (
+    "This doesn't look like a Brevo API key, which starts with xkeysib-. Check that you copied the whole key and "
+    "nothing else."
+)
 IMPORT_TAG = "imported-from-brevo"
 CATEGORY_KEY_PREFIX = "brevo_consent_"
 # Each list becomes its own cohort, and the contacts step saves them all in one transaction.
@@ -390,8 +395,9 @@ def _checking_client(api_key: str | None) -> BrevoClient:
         raise ImportCredentialsMissing(MISSING_KEY_MESSAGE)
     if key.startswith(SMTP_KEY_PREFIX):
         raise ImportCredentialsInvalid(SMTP_KEY_MESSAGE)
-    if not key.isascii() or not key.isprintable():
-        raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE)
+    # Anything else, such as a PostHog key pasted by mistake, never leaves PostHog.
+    if not _API_KEY.fullmatch(key):
+        raise ImportCredentialsInvalid(NOT_A_BREVO_KEY_MESSAGE)
     return BrevoClient(key, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0)
 
 
@@ -550,8 +556,9 @@ def _fetch_blocked_contacts(
     client: BrevoClient, context: ImportContext, checkpoint: StepCheckpoint | None
 ) -> Iterator[ImportPage]:
     blocked = _read_blocked_contacts(client)
-    after = str(checkpoint.get("after_address", "")) if checkpoint else ""
-    addresses = sorted(address for address in blocked.by_address if address > after)
+    # A retry saves every address again, because Brevo may have blocked one that sorts before where the last attempt
+    # stopped. Saving an address twice changes nothing.
+    addresses = sorted(blocked.by_address)
     # A resumed step counted the invalid entries and named the blocked domains in its first batch already.
     invalid = blocked.invalid if checkpoint is None else 0
     domains = _blocked_domains(client) if checkpoint is None else []
@@ -920,23 +927,17 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
     )
     yield ImportPage(
         processed=read,
-        save=partial(_save_contacts, context, blocklisted_spellings, everyone, contact_lists, contacts.other_spellings),
+        # A contact who unsubscribed after the opt-out scan read them is opted out with this save, before their person
+        # update is sent, so a workflow that update triggers can't email them.
+        save=partial(
+            save_contact_lists,
+            context,
+            everyone,
+            contact_lists,
+            contacts.other_spellings,
+            opt_outs={email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in blocklisted_spellings},
+        ),
     )
-
-
-def _save_contacts(
-    context: ImportContext,
-    blocklisted: set[str],
-    everyone: ContactList,
-    contact_lists: list[ContactList],
-    other_spellings: Iterable[str],
-) -> SavedPage:
-    # A contact who unsubscribed after the opt-out scan read them is opted out here, before their person update is sent,
-    # so a workflow that update triggers can't email them.
-    import_opt_outs(
-        context.team_id, {email: [ALL_MESSAGE_PREFERENCE_CATEGORY_ID] for email in blocklisted}, context.created_by_id
-    )
-    return save_contact_lists(context, everyone, contact_lists, other_spellings)
 
 
 def _domains(client: BrevoClient) -> list[ProviderDomain]:

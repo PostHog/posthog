@@ -287,6 +287,8 @@ class TestBrevoImport(BaseTest):
             ("wrong_key", "xkeysib-" + "f" * 64 + "-WrongKeyInvented", ImportCredentialsInvalid, "Brevo rejected"),
             ("smtp_key", "xsmtpsib-" + "a" * 64 + "-SmtpKeyInvented", ImportCredentialsInvalid, "SMTP key"),
             ("blank_key", "   ", ImportCredentialsMissing, "Enter your Brevo API key"),
+            # Another tool's key never goes to Brevo.
+            ("posthog_key", "phx_" + "a" * 40, ImportCredentialsInvalid, "doesn't look like a Brevo API key"),
         ]
     )
     def test_a_key_that_cannot_read_is_refused_before_a_run_starts(
@@ -296,6 +298,8 @@ class TestBrevoImport(BaseTest):
             runs.start_run(self.team.id, "brevo", ["templates"], key, self.user.id)
 
         assert not ProviderImportRun.objects.for_team(self.team.id).exists()
+        if not key.strip().startswith("x"):
+            assert not self.fake.requests
 
     @parameterized.expand(
         [
@@ -532,13 +536,15 @@ class TestBrevoImport(BaseTest):
 
     @parameterized.expand(
         [
-            ("same_list", 250, [100, 100, 100, 50], 250),
-            # Brevo unblocked everyone after the first batch before the retry, so the retry has no address left.
-            ("list_shrank", 100, [100, 100, 0], 100),
+            ("same_list", 250, [], [100, 100, 100, 100, 50], 250),
+            # Brevo unblocked everyone after the first batch before the retry.
+            ("list_shrank", 100, [], [100, 100, 100], 100),
+            # Brevo blocked an address that sorts before where the first attempt stopped.
+            ("blocked_meanwhile", 250, ["a-new@example.com"], [100, 100, 100, 100, 51], 251),
         ]
     )
-    def test_a_blocked_list_saved_in_batches_resumes_after_the_last_saved_address(
-        self, _name: str, kept_for_retry: int, batches: list[int], saved: int
+    def test_a_retried_blocked_list_saves_every_address_brevo_lists_now(
+        self, _name: str, kept_for_retry: int, added: list[str], batches: list[int], saved: int
     ) -> None:
         data = invented_account()
         data["blocked"] = [
@@ -562,7 +568,11 @@ class TestBrevoImport(BaseTest):
 
         with self.assertRaises(ImportProviderUnavailable):
             runs.run_step(self.team.id, run.id, "blocked_contacts", attempt=1)
-        self.fake.data["blocked"] = [*data["blocked"][:kept_for_retry], data["blocked"][-1]]
+        self.fake.data["blocked"] = [
+            *data["blocked"][:kept_for_retry],
+            *({"email": email, "reason": {"code": "hardBounce"}} for email in added),
+            data["blocked"][-1],
+        ]
         runs.run_step(self.team.id, run.id, "blocked_contacts", attempt=2)
         run.refresh_from_db()
 
