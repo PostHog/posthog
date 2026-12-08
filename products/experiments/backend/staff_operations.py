@@ -348,7 +348,7 @@ def get_saved_metric(saved_metric_id: int) -> StaffSavedMetric | None:
 def migrate_experiment_by_id(experiment_id: int) -> StaffMigration:
     # nosemgrep: idor-lookup-without-team (staff console, outside any team scope)
     team_id = Experiment.objects.values_list("team_id", flat=True).get(pk=experiment_id)
-    migration = migrate_experiment(experiment_id, team_id)
+    migration = migrate_experiment(experiment_id, team_id, acting_user_id=None)
     return StaffMigration(copy_id=migration.experiment.pk, already_migrated=migration.already_migrated)
 
 
@@ -356,7 +356,7 @@ def migrate_saved_metric_by_id(saved_metric_id: int) -> StaffMigration:
     # nosemgrep: idor-lookup-without-team (staff console, outside any team scope)
     original = ExperimentSavedMetric.objects.only("metadata", "team_id").get(pk=saved_metric_id)
     already_migrated = bool((original.metadata or {}).get("migrated_to"))
-    new_metric = migrate_saved_metric(saved_metric_id, original.team_id)
+    new_metric = migrate_saved_metric(saved_metric_id, original.team_id, acting_user_id=None)
     return StaffMigration(copy_id=new_metric.pk, already_migrated=already_migrated)
 
 

@@ -1,9 +1,16 @@
+from contextlib import AbstractContextManager, nullcontext
 from uuid import uuid4
+
+from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.constants import AvailableFeature
+from posthog.models.team.team import Team
+
 from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.models.team_access_control_config import TeamAccessControlConfig
 from products.experiments.backend.models.experiment import Experiment, ExperimentSavedMetric, ExperimentToSavedMetric
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
@@ -71,8 +78,14 @@ class TestExperimentMigrateEndpoint(APILicensedTest):
         assert self.shared_metric.metadata["migrated_to"] == link.saved_metric_id
 
     def test_copies_keep_the_object_access_rules_of_their_sources(self) -> None:
+        environment = Team.objects.create(
+            organization=self.organization, project=self.team.project, parent_team=self.team, name="Staging"
+        )
         AccessControl.objects.create(
             team=self.team, resource="experiment", resource_id=str(self.experiment.id), access_level="none"
+        )
+        AccessControl.objects.create(
+            team=environment, resource="experiment", resource_id=str(self.experiment.id), access_level="viewer"
         )
         AccessControl.objects.create(
             team=self.team,
@@ -91,6 +104,65 @@ class TestExperimentMigrateEndpoint(APILicensedTest):
         )
         assert ("experiment", str(migrated_id), "none") in copied_rules
         assert ("experiment_saved_metric", str(migrated_metric_id), "none") in copied_rules
+        assert AccessControl.objects.filter(
+            team=environment, resource="experiment", resource_id=str(migrated_id), access_level="viewer"
+        ).exists()
+
+    @parameterized.expand(["terraform_lock", "rule_cap"])
+    def test_refuses_a_copy_that_cannot_get_the_access_rules_of_its_source(self, cause: str) -> None:
+        AccessControl.objects.create(
+            team=self.team, resource="experiment", resource_id=str(self.experiment.id), access_level="none"
+        )
+        context: AbstractContextManager = nullcontext()
+        if cause == "terraform_lock":
+            TeamAccessControlConfig.objects.create(team=self.team, is_managed_by_terraform=True)
+        else:
+            context = patch("products.access_control.backend.facade.api.ACCESS_CONTROL_MAX_OBJECTS_PER_RESOURCE", 1)
+
+        with context:
+            response = self._migrate()
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert not Experiment.objects.filter(stats_config__migrated_from=self.experiment.id).exists()
+        assert not ExperimentSavedMetric.objects.filter(metadata__migrated_from=self.shared_metric.id).exists()
+
+    def test_migrating_again_gives_an_earlier_copy_the_access_rules_of_its_source(self) -> None:
+        copy_id = self._migrate().json()["id"]
+        metric_copy_id = ExperimentToSavedMetric.objects.get(experiment_id=copy_id).saved_metric_id
+        AccessControl.objects.create(
+            team=self.team, resource="experiment", resource_id=str(self.experiment.id), access_level="none"
+        )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="experiment_saved_metric",
+            resource_id=str(self.shared_metric.id),
+            access_level="none",
+        )
+
+        response = self._migrate()
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["id"] == copy_id
+        copied_rules = set(
+            AccessControl.objects.filter(team=self.team).values_list("resource", "resource_id", "access_level")
+        )
+        assert ("experiment", str(copy_id), "none") in copied_rules
+        assert ("experiment_saved_metric", str(metric_copy_id), "none") in copied_rules
+
+    def test_refuses_an_earlier_copy_the_user_cannot_view(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        copy_id = self._migrate().json()["id"]
+        AccessControl.objects.create(
+            team=self.team, resource="experiment", resource_id=str(copy_id), access_level="none"
+        )
+        self.client.force_login(self._create_user("member@posthog.com"))
+
+        response = self._migrate()
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
 
     def test_migrated_metrics_get_uuids_and_fingerprints(self) -> None:
         migrated = Experiment.objects.get(pk=self._migrate().json()["id"])

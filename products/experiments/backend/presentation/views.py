@@ -1461,9 +1461,27 @@ class EnterpriseExperimentsViewSet(
             )
 
         try:
-            migrated_experiment = migrate_legacy_experiment(experiment.id, self.team.id, migrate_shared_metrics=True)
+            migrated_experiment = migrate_legacy_experiment(
+                experiment.id,
+                self.team.id,
+                acting_user_id=request.user.pk if isinstance(request.user, User) else None,
+                migrate_shared_metrics=True,
+            )
         except (LegacyMigrationError, ValueError) as e:
             raise ValidationError(f"Couldn't migrate this experiment: {e}. Contact support if it keeps happening.")
+
+        # A copy made earlier can have rules of its own, edited after the migration.
+        [can_view] = authorization.check(
+            [
+                CheckRequest(
+                    resource=resource_for_ref(self.object_access_ref(migrated_experiment)),
+                    action=Action.VIEW,
+                    subject=request_subject(request),
+                )
+            ]
+        )
+        if not can_view:
+            raise PermissionDenied("This experiment is already migrated, and you don't have access to the copy.")
 
         return self._experiment_response(migrated_experiment.id)
 

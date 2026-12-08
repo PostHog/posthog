@@ -6,9 +6,15 @@ from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
 from posthog.dataclasses import frozen
+from posthog.models.team.team import Team
 from posthog.models.utils import convert_legacy_metric, convert_legacy_metrics
 
-from products.access_control.backend.facade.api import InvalidObjectAccessControlError, copy_object_access_rules
+from products.access_control.backend.facade.api import (
+    InvalidObjectAccessControlError,
+    can_write_access_rules,
+    copy_object_access_rules,
+    object_has_access_rules,
+)
 from products.experiments.backend.experiment_saved_metric_service import ExperimentSavedMetricService
 from products.experiments.backend.facade.contracts import LegacyMigrationError
 from products.experiments.backend.metric_calculation.config import ExperimentCalculationSettings, stamp_calculation_keys
@@ -42,12 +48,18 @@ def _validation_reason(error: ValidationError) -> str:
     return reason.removeprefix("Invalid metric: ").rstrip(".")
 
 
-def migrate_saved_metric(saved_metric_id: int, team_id: int) -> ExperimentSavedMetric:
-    """Create a new-engine copy of a legacy shared metric, or return the copy made earlier."""
+def migrate_saved_metric(saved_metric_id: int, team_id: int, *, acting_user_id: int | None) -> ExperimentSavedMetric:
+    """Create a new-engine copy of a legacy shared metric, or return the copy made earlier.
+
+    ``acting_user_id`` is the user the Terraform lock on access rules applies to; None skips the lock.
+    """
     with transaction.atomic():
         original = ExperimentSavedMetric.objects.select_for_update().get(pk=saved_metric_id, team_id=team_id)
 
         if existing := _migrated_target(original, team_id):
+            _reconcile_access_rules(
+                team_id, "experiment_saved_metric", original.id, existing.id, acting_user_id=acting_user_id
+            )
             return existing
 
         try:
@@ -66,7 +78,9 @@ def migrate_saved_metric(saved_metric_id: int, team_id: int) -> ExperimentSavedM
             metadata={"migrated_from": original.id},
         )
 
-        _copy_access_rules(team_id, "experiment_saved_metric", original.id, new_metric.id)
+        _copy_access_rules(
+            team_id, "experiment_saved_metric", original.id, new_metric.id, acting_user_id=acting_user_id
+        )
 
         original.metadata = {**(original.metadata or {}), "migrated_to": new_metric.id}
         original.save(update_fields=["metadata"])
@@ -75,7 +89,7 @@ def migrate_saved_metric(saved_metric_id: int, team_id: int) -> ExperimentSavedM
 
 
 def migrate_experiment(
-    experiment_id: int, team_id: int, *, migrate_shared_metrics: bool = False
+    experiment_id: int, team_id: int, *, acting_user_id: int | None, migrate_shared_metrics: bool = False
 ) -> ExperimentMigration:
     """Create a new-engine copy of a legacy experiment, or return the copy made earlier.
 
@@ -84,6 +98,8 @@ def migrate_experiment(
 
     Legacy shared metrics have to be migrated too. With migrate_shared_metrics they are migrated
     as part of this call; without it, an unmigrated one raises LegacyMigrationError.
+
+    ``acting_user_id`` is the user the Terraform lock on access rules applies to; None skips the lock.
     """
     with transaction.atomic():
         experiments = Experiment.objects.for_team(team_id)
@@ -92,6 +108,16 @@ def migrate_experiment(
         migrated_to = (original.stats_config or {}).get("migrated_to")
         existing = experiments.filter(pk=migrated_to).first() if migrated_to else None
         if existing:
+            _reconcile_access_rules(team_id, "experiment", original.id, existing.id, acting_user_id=acting_user_id)
+            for link in ExperimentToSavedMetric.objects.filter(experiment=existing).select_related("saved_metric"):
+                if source_id := (link.saved_metric.metadata or {}).get("migrated_from"):
+                    _reconcile_access_rules(
+                        team_id,
+                        "experiment_saved_metric",
+                        source_id,
+                        link.saved_metric_id,
+                        acting_user_id=acting_user_id,
+                    )
             return ExperimentMigration(
                 experiment=existing,
                 already_migrated=True,
@@ -99,7 +125,7 @@ def migrate_experiment(
             )
 
         saved_metric_targets, migrated_saved_metric_ids = _get_effective_saved_metrics(
-            original, team_id, migrate_shared_metrics=migrate_shared_metrics
+            original, team_id, migrate_shared_metrics=migrate_shared_metrics, acting_user_id=acting_user_id
         )
 
         new_experiment = Experiment()
@@ -121,7 +147,7 @@ def migrate_experiment(
             convert_legacy_metrics(original.metrics_secondary), "secondary", calculation_settings
         )
         new_experiment.save()
-        _copy_access_rules(team_id, "experiment", original.id, new_experiment.id)
+        _copy_access_rules(team_id, "experiment", original.id, new_experiment.id, acting_user_id=acting_user_id)
 
         for link, target in saved_metric_targets:
             # The through row carries metadata, so the link is created by hand rather than
@@ -142,18 +168,46 @@ def migrate_experiment(
         )
 
 
-def _copy_access_rules(team_id: int, resource: str, from_id: int, to_id: int) -> None:
-    """Give the copy the object access rules of its source, so a member the source hides from can't read the copy."""
-    try:
-        copy_object_access_rules(
-            team_id=team_id, resource=resource, from_resource_id=str(from_id), to_resource_id=str(to_id)
-        )
-    except InvalidObjectAccessControlError as e:
-        raise LegacyMigrationError(f"The access rules of {resource} {from_id} can't be copied: {e}") from e
+def _copy_access_rules(team_id: int, resource: str, from_id: int, to_id: int, *, acting_user_id: int | None) -> None:
+    """Give the copy the object access rules of its source, so a member the source hides from can't read the copy.
+
+    Rules are kept per environment, and a project's objects are read from all of its environments.
+    """
+    for environment_id in _project_environment_ids(team_id):
+        if not object_has_access_rules(team_id=environment_id, resource=resource, resource_id=str(from_id)):
+            continue
+        if acting_user_id is not None and not can_write_access_rules(team_id=environment_id, user_id=acting_user_id):
+            raise LegacyMigrationError(
+                "Terraform manages the access rules of this project, so the copy can't get the access rules "
+                f"of {resource} {from_id}"
+            )
+        try:
+            copy_object_access_rules(
+                team_id=environment_id, resource=resource, from_resource_id=str(from_id), to_resource_id=str(to_id)
+            )
+        except InvalidObjectAccessControlError as e:
+            raise LegacyMigrationError(f"The access rules of {resource} {from_id} can't be copied: {e}") from e
+
+
+def _reconcile_access_rules(
+    team_id: int, resource: str, from_id: int, to_id: int, *, acting_user_id: int | None
+) -> None:
+    """Copy the source's rules to a copy made before migration copied them. Rules set on the copy stay."""
+    if any(
+        object_has_access_rules(team_id=environment_id, resource=resource, resource_id=str(to_id))
+        for environment_id in _project_environment_ids(team_id)
+    ):
+        return
+    _copy_access_rules(team_id, resource, from_id, to_id, acting_user_id=acting_user_id)
+
+
+def _project_environment_ids(team_id: int) -> list[int]:
+    project_id = Team.objects.values_list("project_id", flat=True).get(id=team_id)
+    return list(Team.objects.filter(project_id=project_id).order_by("id").values_list("id", flat=True))
 
 
 def _get_effective_saved_metrics(
-    original: Experiment, team_id: int, *, migrate_shared_metrics: bool
+    original: Experiment, team_id: int, *, migrate_shared_metrics: bool, acting_user_id: int | None
 ) -> tuple[list[tuple[ExperimentToSavedMetric, ExperimentSavedMetric]], list[int]]:
     """Pick the shared metric each link should point at, migrating legacy ones when allowed."""
     # Ordered, because the links are what puts the shared metrics in order on the experiment.
@@ -167,6 +221,9 @@ def _get_effective_saved_metrics(
         if not saved_metric_has_legacy_query(metric):
             continue
         if target := _migrated_target(metric, team_id):
+            _reconcile_access_rules(
+                team_id, "experiment_saved_metric", metric.id, target.id, acting_user_id=acting_user_id
+            )
             already_migrated[metric.id] = target
         else:
             blocked_by_id[metric.id] = metric
@@ -178,7 +235,8 @@ def _get_effective_saved_metrics(
 
     # In id order, so two experiments sharing these metrics can't migrate into a deadlock.
     replacements = {
-        metric.id: migrate_saved_metric(metric.id, team_id) for metric in sorted(blocked, key=lambda metric: metric.id)
+        metric.id: migrate_saved_metric(metric.id, team_id, acting_user_id=acting_user_id)
+        for metric in sorted(blocked, key=lambda metric: metric.id)
     }
     migrated_ids = [metric.id for metric in replacements.values()]
 
