@@ -374,24 +374,36 @@ class TestMailtrapImport(_MailtrapTestCase):
 
         assert any("opted in" in warning for warning in run.progress["contacts"]["warnings"])
 
-    def test_someone_who_unsubscribes_while_the_opt_out_step_reads_is_opted_out(self) -> None:
+    def _suppress_after_snapshot(self, emails: list[str], kind: str, steps: list[str]) -> ProviderImportRun:
         snapshot = mailtrap._unsubscribe_addresses
 
-        def unsubscribe_after_snapshot(client: Any) -> frozenset[str]:
+        def suppress_after_snapshot(client: Any) -> frozenset[str]:
             addresses = snapshot(client)
-            # Ana unsubscribes after the step read the suppression list and before it reads the contacts.
-            next(row for row in self.state.account["contacts"] if row["email"] == "ana@example.com")["status"] = (
-                "unsubscribed"
-            )
-            self.state.account["suppressions"].append(suppression(9200, "unsubscription", "ana@example.com", "bulk"))
+            # They leave after the step read the suppression list and before it reads the contacts.
+            for n, email in enumerate(emails):
+                next(row for row in self.state.account["contacts"] if row["email"] == email)["status"] = "unsubscribed"
+                self.state.account["suppressions"].append(suppression(9200 + n, kind, email, "bulk"))
             return addresses
 
-        with patch.object(mailtrap, "_unsubscribe_addresses", unsubscribe_after_snapshot):
-            self._run(["opt_outs"])
+        with patch.object(mailtrap, "_unsubscribe_addresses", suppress_after_snapshot):
+            return self._run(steps)
 
-        assert self._preferences()["ana@example.com"] == {"$all": "OPTED_OUT"}
+    def test_everyone_who_unsubscribes_while_the_opt_out_step_reads_is_opted_out(self) -> None:
+        self.state.grow("contacts", 30)
+        emails = ["ana@example.com", *(f"grown-{n}@example.com" for n in range(30))]
 
-    def test_a_contact_suppressed_for_a_bounce_isnt_opted_out_of_marketing(self) -> None:
+        self._suppress_after_snapshot(emails, "unsubscription", ["opt_outs"])
+
+        assert all(self._preferences().get(email) == {"$all": "OPTED_OUT"} for email in emails)
+
+    def test_a_block_found_while_the_opt_out_step_reads_counts_as_widened(self) -> None:
+        run = self._suppress_after_snapshot(["ana@example.com"], "spam complaint", ["suppressions", "opt_outs"])
+
+        # The block applied to one sending domain in Mailtrap, and PostHog applies it to every sender.
+        assert run.progress["opt_outs"]["counts"]["widened"] == 1
+        assert any("now apply to every sender" in warning for warning in run.progress["opt_outs"]["warnings"])
+
+    def test_without_suppressions_selected_a_bounced_contact_is_left_alone(self) -> None:
         self.state.account["contacts"].append(
             {
                 **self.state.account["contacts"][0],
@@ -400,13 +412,18 @@ class TestMailtrapImport(_MailtrapTestCase):
                 "status": "unsubscribed",
             }
         )
+        self.state.account["contacts"].append(
+            {**self.state.account["contacts"][0], "id": "gone", "email": "gone@example.com", "status": "unsubscribed"}
+        )
 
         run = self._run(["opt_outs"])
 
-        # Mailtrap lists the contact as unsubscribed because of a hard bounce, which is saved as a bounce instead.
+        # The person picked no suppressions, so a bounce adds no block, and an unsubscribe is the only opt-out.
         assert "bounced@example.com" not in self._preferences()
-        row = MessageSuppression.objects.for_team(self.team.id).get(identifier="bounced@example.com")
-        assert (row.source, run.status) == (SuppressionSource.BOUNCE, "completed")
+        assert not MessageSuppression.objects.for_team(self.team.id).filter(identifier="bounced@example.com").exists()
+        assert run.progress["opt_outs"]["counts"]["suppressed"] == 1
+        # Mailtrap lists this contact as unsubscribed, but its suppression list doesn't say why.
+        assert any("couldn't check why" in warning for warning in run.progress["opt_outs"]["warnings"])
 
     def test_contacts_past_the_scan_limit_fail_the_step_even_when_none_is_valid(self) -> None:
         PeopleImportRecorder(self)

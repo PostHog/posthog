@@ -114,8 +114,6 @@ MAX_SUPPRESSION_BYTES = 200 * 1024 * 1024
 SUPPRESSION_ENTRY_OVERHEAD_BYTES = 512
 # Unsubscribed contacts one opt-outs run reads, so a cursor that never ends can't page forever.
 MAX_OPT_OUT_CONTACTS = 500_000
-# Suppressed contacts the opt-outs step asks Mailtrap about. Mailtrap answers 10 suppression lookups a minute.
-MAX_LATE_SUPPRESSION_LOOKUPS = 20
 # Contacts the contacts step reads, invalid ones included, for the same reason.
 MAX_SCANNED_CONTACTS = 500_000
 TOO_MANY_SCANNED_CONTACTS_MESSAGE = (
@@ -238,6 +236,7 @@ class MailtrapImportProvider(ImportProvider):
                     "suppressed",
                     "Suppressed in Mailtrap for another reason, such as a bounce, which Suppressions imports",
                 ),
+                ("unexplained", "Unsubscribed in Mailtrap for a reason PostHog couldn't check, left as they are"),
                 ("already_present", "Already in PostHog, left as they are"),
                 ("invalid", "Skipped because the address isn't valid"),
             ),
@@ -372,6 +371,8 @@ class _SuppressedAddress:
     suppression: ImportedSuppression | None = None
     unsubscribed: set[str] = field(default_factory=set)
     blocks_transactional: bool = False
+    # Entries Mailtrap applied to one sending domain, which apply to every sender in PostHog.
+    widened: int = 0
 
 
 @frozen
@@ -399,7 +400,9 @@ def _read_suppressions(client: MailtrapClient, only: frozenset[str] | None = Non
             outcome = _add_suppression(by_address, entry)
             invalid += outcome == "invalid"
             unknown += outcome == "unknown"
-            widened += outcome == "added" and bool(entry.get("domain_name"))
+            if outcome == "added" and entry.get("domain_name"):
+                widened += 1
+                by_address[str(normalized_email(entry.get("email")))].widened += 1
     return _SuppressionList(by_address=by_address, invalid=invalid, unknown=unknown, widened=widened)
 
 
@@ -559,39 +562,29 @@ def _fetch_opt_outs(
     read = 0
     padded = _padded_opt_ins(context.team_id)
     unsubscribes = _unsubscribe_addresses(client)
-    lookups_left = MAX_LATE_SUPPRESSION_LOOKUPS
+    refreshed: _SuppressionList | None = None
     for page in client.contact_pages(_after(checkpoint), status="unsubscribed"):
         read += len(page.data)
         if read > MAX_OPT_OUT_CONTACTS:
             raise ImportTooLarge(TOO_MANY_OPT_OUTS_MESSAGE)
-        # Someone can unsubscribe after the step read the suppression list, so their reason is looked up too.
-        missing = [
-            email
+        missing = {
+            address
             for contact in page.data
             if contact.get("status") == "unsubscribed"
-            and (email := exact_email(contact.get("email")))
-            and normalized_email(email) not in unsubscribes
-        ][:lookups_left]
-        lookups_left -= len(missing)
-        looked_up = {email.lower() for email in missing}
-        known = [contact for contact in page.data if str(contact.get("email") or "").lower() not in looked_up]
+            and (address := normalized_email(contact.get("email")))
+            and address not in unsubscribes
+        }
+        if missing and refreshed is None:
+            # Someone can leave Mailtrap after the step read the list, and a contact's status doesn't say why, so the
+            # step reads the list again, once.
+            refreshed = _read_suppressions(client)
+            unsubscribes = frozenset(address for address, entry in refreshed.by_address.items() if entry.unsubscribed)
+        late = [refreshed.by_address[address] for address in missing if refreshed and address in refreshed.by_address]
         yield ImportPage(
             processed=len(page.data),
-            save=partial(
-                _save_opt_outs_page, context, padded, unsubscribes, known, _looked_up_suppressions(client, missing)
-            ),
+            save=partial(_save_opt_outs_page, context, padded, unsubscribes, page.data, late, len(missing) - len(late)),
             checkpoint=_next_checkpoint(page.next_after),
         )
-
-
-def _looked_up_suppressions(client: MailtrapClient, emails: Sequence[str]) -> list[_SuppressedAddress]:
-    """These addresses' entries on Mailtrap's suppression list, one lookup each, read as the suppressions step reads
-    them."""
-    by_address: dict[str, _SuppressedAddress] = {}
-    for email in emails:
-        for entry in client.rows("/api/suppressions", {"email": email}):
-            _add_suppression(by_address, entry)
-    return list(by_address.values())
 
 
 def _save_opt_outs_page(
@@ -599,10 +592,29 @@ def _save_opt_outs_page(
     padded: frozenset[str],
     unsubscribes: frozenset[str],
     contacts: list[dict[str, Any]],
-    looked_up: list[_SuppressedAddress],
+    late: list[_SuppressedAddress],
+    unexplained: int,
 ) -> SavedPage:
     saved = _save_opt_outs(context, padded, unsubscribes, contacts)
-    return _merged(saved, _save_suppressions(context, padded, looked_up, 0, 0)) if looked_up else saved
+    if late and "suppressions" in context.steps:
+        widened = sum(entry.widened for entry in late)
+        saved = _merged(saved, _save_suppressions(context, padded, late, 0, 0, widened=widened))
+    if not unexplained:
+        return saved
+    contacts_word = "contact" if unexplained == 1 else "contacts"
+    warning = (
+        f"{unexplained:,} {contacts_word} are unsubscribed in Mailtrap, but PostHog couldn't check why on Mailtrap's "
+        "suppression list, so they weren't opted out. Import again to check them."
+    )
+    return replace(
+        saved,
+        warnings=(*saved.warnings, warning),
+        counts={
+            **saved.counts,
+            "suppressed": saved.counts.get("suppressed", 0) - unexplained,
+            "unexplained": unexplained,
+        },
+    )
 
 
 def _merged(first: SavedPage, second: SavedPage) -> SavedPage:
@@ -792,7 +804,9 @@ def _save_contacts(
     # Up to every contact can be suppressed, so the entries save in parts that each fit in one query.
     size = imported_data.LOOKUP_CHUNK_SIZE
     for start in range(0, len(entries), size):
-        saved = _merged(saved, _save_suppressions(context, padded, entries[start : start + size], 0, 0))
+        batch = entries[start : start + size]
+        widened = sum(entry.widened for entry in batch)
+        saved = _merged(saved, _save_suppressions(context, padded, batch, 0, 0, widened=widened))
     return saved
 
 
