@@ -1,5 +1,6 @@
 //! Flag evaluation's reads from and writes to the persons database: the person and its static
-//! cohort memberships, group properties, and hash key overrides.
+//! cohort memberships, group properties, and hash key overrides. The override write and the check
+//! before it also read the team's experience continuity flags from the non-persons database.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -444,7 +445,7 @@ fn apply_person_cohort_to_state(state: &mut FlagEvaluationState, result: PersonC
     cohort_ids = ?static_cohort_ids,
     group_type_to_key = ?group_type_to_key
 ))]
-pub async fn fetch_and_locally_cache_all_relevant_properties(
+pub(crate) async fn fetch_and_locally_cache_all_relevant_properties(
     flag_evaluation_state: &mut FlagEvaluationState,
     reader: PostgresReader,
     distinct_id: String,
@@ -864,7 +865,7 @@ where
 ///
 /// `pool_name` labels the connection metrics. Callers pass either the persons reader or the
 /// persons writer, and both arrive here as the same type, so only the caller knows which.
-pub async fn get_feature_flag_hash_key_overrides(
+pub(crate) async fn get_feature_flag_hash_key_overrides(
     reader: PostgresReader,
     pool_name: &'static str,
     persons_writer: PostgresWriter,
@@ -1137,7 +1138,7 @@ async fn primary_has_override(
 /// This function creates hash key overrides for all active feature flags that have
 /// experience continuity enabled. It includes retry logic for handling race conditions
 /// with person deletions.
-pub async fn set_feature_flag_hash_key_overrides(
+pub(crate) async fn set_feature_flag_hash_key_overrides(
     router: &PostgresRouter,
     team_id: TeamId,
     distinct_ids: Vec<String>,
@@ -1678,12 +1679,12 @@ async fn try_should_write_hash_key_override(
 }
 
 #[cfg(test)]
-pub fn get_fetch_calls_count() -> u64 {
+pub(crate) fn get_fetch_calls_count() -> u64 {
     FETCH_CALLS.with(|counter| *counter.borrow())
 }
 
 #[cfg(test)]
-pub fn reset_fetch_calls_count() {
+pub(crate) fn reset_fetch_calls_count() {
     FETCH_CALLS.with(|counter| *counter.borrow_mut() = 0);
 }
 
@@ -1693,12 +1694,12 @@ fn increment_fetch_calls_count() {
 }
 
 #[cfg(test)]
-pub fn get_hash_key_override_lookup_count() -> u64 {
+pub(crate) fn get_hash_key_override_lookup_count() -> u64 {
     HASH_KEY_OVERRIDE_LOOKUPS.with(|counter| *counter.borrow())
 }
 
 #[cfg(test)]
-pub fn reset_hash_key_override_lookup_count() {
+pub(crate) fn reset_hash_key_override_lookup_count() {
     HASH_KEY_OVERRIDE_LOOKUPS.with(|counter| *counter.borrow_mut() = 0);
 }
 
