@@ -85,6 +85,9 @@
 # - Shard planning uses test durations from Depot Cache under the posthog-test-durations-
 #   prefix. .github/workflows/ci-backend-update-test-timing.yml writes the cache from Depot
 #   runners and uploads a `test-durations` artifact that shards use when the cache misses.
+#   Depot Cache is repository-scoped and the timing job runs only in PostHog/posthog, so
+#   the fallback always reads that repository's artifact. Elsewhere the cache never fills,
+#   and without durations shards split by count and overrun TEST_RUN_TIMEOUT.
 
 name: Backend CI on Depot
 on:
@@ -1071,13 +1074,13 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-backend-update-test-timing.yml \
+                  run_id=$(gh run list --repo PostHog/posthog --workflow ci-backend-update-test-timing.yml \
                       --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
                   if [ -z "$run_id" ]; then
                       echo "::warning::No successful timing run to fall back to, sharding without durations"
                       exit 0
                   fi
-                  gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name test-durations --dir . \
+                  gh run download "$run_id" --repo PostHog/posthog --name test-durations --dir . \
                       || echo "::warning::Timing artifact of run $run_id unavailable, sharding without durations"
             - name: Restore per-segment test durations from cache
               timeout-minutes: 2
@@ -1549,13 +1552,13 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-backend-update-test-timing.yml \
+                  run_id=$(gh run list --repo PostHog/posthog --workflow ci-backend-update-test-timing.yml \
                       --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
                   if [ -z "$run_id" ]; then
                       echo "::warning::No successful timing run to fall back to, sharding without durations"
                       exit 0
                   fi
-                  gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name test-durations --dir . \
+                  gh run download "$run_id" --repo PostHog/posthog --name test-durations --dir . \
                       || echo "::warning::Timing artifact of run $run_id unavailable, sharding without durations"
             - name: Download the run's sharding plan snapshot
               # Same pinning as the Django job; falls back to the floating cache.
@@ -4174,13 +4177,13 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-backend-update-test-timing.yml \
+                  run_id=$(gh run list --repo PostHog/posthog --workflow ci-backend-update-test-timing.yml \
                       --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
                   if [ -z "$run_id" ]; then
                       echo "::warning::No successful timing run to fall back to, sharding without durations"
                       exit 0
                   fi
-                  gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name test-durations --dir . \
+                  gh run download "$run_id" --repo PostHog/posthog --name test-durations --dir . \
                       || echo "::warning::Timing artifact of run $run_id unavailable, sharding without durations"
             - name: Restore per-segment test durations from cache
               timeout-minutes: 2
