@@ -33,7 +33,7 @@ from posthog.errors import QueryErrorCategory, classify_query_error
 from posthog.models import Team
 from posthog.sync import database_sync_to_async
 
-from products.data_tools.backend.facade.models import DataWarehouseExpression
+from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
 
 from ..metrics import DatabaseBuildTrigger
 
@@ -115,10 +115,18 @@ class _QueryTagFinder(TraversingVisitor):
         self.found = False
         self.tables: set[str] = set()
         self.names: set[str] = set()
+        self.spreads = False
 
     def visit_field(self, node: ast.Field) -> None:
         self.names.update(str(part) for part in node.chain)
+        # A `*` puts in every saved expression of the table, without its name.
+        if "*" in node.chain:
+            self.spreads = True
         super().visit_field(node)
+
+    def visit_columns_expr(self, node: ast.ColumnsExpr) -> None:
+        self.spreads = True
+        super().visit_columns_expr(node)
 
     def visit_hogqlx_tag(self, node: ast.HogQLXTag) -> None:
         if node.kind not in HOGQLX_TAGS and node.kind not in HOGQLX_COMPONENTS:
@@ -185,6 +193,19 @@ def query_tag_sources(team: Team, database: Database) -> QueryTagSources:
                     continue
             if isinstance(joined, SavedQuery):
                 joined_views.setdefault(field_name, []).append(joined.query)
+    # The table list leaves out some tables that a view link can start from, such as `raw_persons`.
+    links = (
+        DataWarehouseJoin.objects.filter(team_id=team.id)
+        .exclude(deleted=True)
+        .values_list("field_name", "joining_table_name")
+    )
+    for field_name, joining_table_name in links:
+        try:
+            joined = database.get_table(joining_table_name)
+        except Exception:
+            continue
+        if isinstance(joined, SavedQuery) and joined.query not in joined_views.get(field_name, ()):
+            joined_views.setdefault(field_name, []).append(joined.query)
     return QueryTagSources(
         expressions={name: tuple(bodies) for name, bodies in expressions.items()},
         joined_views={name: tuple(bodies) for name, bodies in joined_views.items()},
@@ -208,7 +229,8 @@ def _expands_a_query_tag(query: ast.AST, database: Database, sources: QueryTagSo
         if finder.found:
             return True
         views: list[str] = []
-        for name in finder.names - seen_names:
+        names = finder.names | set(sources.expressions) if finder.spreads else finder.names
+        for name in names - seen_names:
             seen_names.add(name)
             nodes.extend(sources.expressions.get(name, ()))
             views.extend(sources.joined_views.get(name, ()))
@@ -284,7 +306,7 @@ def check_definition(
         )
         # The check needs no answer from a model, so it runs no definition that calls one. Only the printer calls the
         # model of ``embedText``, and nothing is printed yet.
-        if resolved is None or _calls_a_model(resolved):
+        if resolved is None or _calls_a_model(query) or _calls_a_model(resolved):
             return DefinitionCheck(outcome=CheckOutcome.PASSED)
         with tags_context(product=Product.DATA_CATALOG, feature=Feature.ENRICHMENT, team_id=team.id):
             execute_hogql_query(

@@ -133,6 +133,7 @@ class TestCheckDefinitions(BaseTest):
             "in_a_saved_view": "SELECT avg(distance) FROM plan_distances",
             "in_a_saved_expression": "SELECT sum(length(plan_embedding)) FROM events",
             "in_a_nested_saved_expression": "SELECT sum(plan_size) FROM events",
+            "in_an_argument_that_resolution_drops": "SELECT getSurveyResponse(0, jev(event, 'Is this a purchase?')) FROM events",
         }
 
         checks, runs, _heartbeats = self._check(definitions)
@@ -173,6 +174,14 @@ class TestCheckDefinitions(BaseTest):
             joining_table_key="person_id",
             field_name="tagged_link",
         )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name="raw_persons",
+            source_table_key="id",
+            joining_table_name="tagged_people",
+            joining_table_key="person_id",
+            field_name="tagged_person_link",
+        )
         definitions = {
             "direct": f"SELECT count() FROM ({tag})",
             "in_a_saved_view": "SELECT count() FROM tagged_people",
@@ -180,6 +189,9 @@ class TestCheckDefinitions(BaseTest):
             "in_a_nested_saved_expression": "SELECT sum(tagged_twice) FROM events",
             "in_a_view_that_a_saved_expression_reads": "SELECT sum(tagged_view_size) FROM events",
             "in_a_view_that_a_view_link_joins": "SELECT count(tagged_link.person_id) FROM events",
+            "in_a_view_that_a_link_from_raw_persons_joins": "SELECT count(tagged_person_link.person_id) FROM raw_persons",
+            "in_every_saved_expression_of_a_star": "SELECT count() FROM (SELECT * FROM events)",
+            "in_a_saved_expression_of_a_columns_pattern": "SELECT count() FROM (SELECT *COLUMNS('tagged_.*') FROM events)",
             "an_insight_selection": f"SELECT count() FROM events WHERE matchesInsight('{selection}')",
         }
 
