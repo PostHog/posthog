@@ -15,6 +15,7 @@ from products.data_quality.backend.facade.enums import (
     SuiteRunStatus,
     SuiteRunTrigger,
 )
+from products.data_quality.backend.logic.runner import SUBJECT_NAME_TAKEN
 from products.data_quality.backend.models import DataQualityCheckRun, DataQualitySuiteRun
 
 
@@ -112,6 +113,14 @@ class TestMaterializationFailureSummary(BaseTest):
         assert summary == expected
         assert "123" not in summary
         assert "not displayed" not in summary
+
+    def test_names_a_taken_name_as_the_reason(self) -> None:
+        suite_run = self._suite()
+        self._run(
+            suite_run, check_type=CheckType.RELATIONSHIPS, status=CheckRunStatus.ERRORED, error=SUBJECT_NAME_TAKEN
+        )
+
+        assert self._summary(suite_run) == "a table or view this check runs on has the same name as another one"
 
     def test_returns_none_when_the_blocking_count_does_not_match(self) -> None:
         suite_run = self._suite()

@@ -1,10 +1,14 @@
 from math import isfinite
 from uuid import UUID
 
+from django.db.models import Q
+
 from ..facade.enums import CheckRunStatus, CheckSeverity, CheckType, SubjectType, SuiteRunStatus, SuiteRunTrigger
 from ..models import DataQualityCheckRun, DataQualitySuiteRun
+from .runner import SUBJECT_NAME_TAKEN
 
 MAX_FAILURE_SUMMARIES = 3
+TAKEN_NAME_DETAIL = "a table or view this check runs on has the same name as another one"
 
 
 def materialization_failure_summary(
@@ -43,10 +47,10 @@ def materialization_failure_summary(
     snapshots = (
         DataQualityCheckRun.objects.for_team(team_id)
         .filter(
+            Q(status=CheckRunStatus.FAILED) | Q(status=CheckRunStatus.ERRORED, error=SUBJECT_NAME_TAKEN),
             suite_run_id=suite_run.id,
             subject_type=SubjectType.VIEW,
             subject_uuid=subject_id,
-            status=CheckRunStatus.FAILED,
             check_severity=CheckSeverity.ERROR,
         )
         .order_by("created_at", "id")
@@ -55,7 +59,9 @@ def materialization_failure_summary(
         return None
 
     details = [
-        _failure_detail(snapshot.check_type, snapshot.check_config, snapshot.observed_value)
+        TAKEN_NAME_DETAIL
+        if snapshot.status == CheckRunStatus.ERRORED
+        else _failure_detail(snapshot.check_type, snapshot.check_config, snapshot.observed_value)
         for snapshot in snapshots[:MAX_FAILURE_SUMMARIES]
     ]
     if blocking_failures > MAX_FAILURE_SUMMARIES:

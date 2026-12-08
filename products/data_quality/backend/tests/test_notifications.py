@@ -34,7 +34,7 @@ from products.data_quality.backend.logic.notifications import (
     notify_materialization_blocked,
 )
 from products.data_quality.backend.logic.posthog_tables import by_name
-from products.data_quality.backend.logic.runner import run_check
+from products.data_quality.backend.logic.runner import SUBJECT_NAME_TAKEN, run_check
 from products.data_quality.backend.logic.subject_access import pin_referenced_subjects, referenced_subject_names
 from products.data_quality.backend.models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from products.data_quality.backend.temporal.activities.notify_failing_checks import _notify_failing_checks
@@ -656,7 +656,7 @@ class TestDataQualityNotifications(BaseTest):
         assert self.user.id in resolved
         assert blocked.id not in resolved
 
-    def _blocking_relationships_check(self) -> tuple[DataWarehouseSavedQuery, str, DataQualityCheck]:
+    def _blocking_relationships_check(self, **run_fields) -> tuple[DataWarehouseSavedQuery, str, DataQualityCheck]:
         # A materialization of "customers" blocked by a relationships check reading "orders", with the
         # suite run and check run the block left behind -- the state the notification reads.
         customers = DataWarehouseSavedQuery.objects.create(
@@ -684,10 +684,33 @@ class TestDataQualityNotifications(BaseTest):
             subject_name="customers",
             check_type=CheckType.RELATIONSHIPS,
             check_fingerprint=check.fingerprint,
-            status=CheckRunStatus.FAILED,
-            failed_row_count=2,
+            **{"status": CheckRunStatus.FAILED, "failed_row_count": 2, **run_fields},
         )
         return customers, job_id, check
+
+    def test_a_block_held_by_a_taken_target_name_does_not_reach_a_member_denied_the_target(self) -> None:
+        customers, job_id, _check = self._blocking_relationships_check(
+            status=CheckRunStatus.ERRORED, error=SUBJECT_NAME_TAKEN, failed_row_count=None
+        )
+        DataWarehouseTable.objects.create(
+            team=self.team,
+            name="orders",
+            format=DataWarehouseTable.TableFormat.Parquet,
+            url_pattern="s3://bucket/synced_orders",
+            columns={"id": "String"},
+        )
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        blocked = User.objects.create_and_join(self.organization, "taken-name-blocked@test.com", "password")
+        self._deny_view_for_member(self.view, blocked)
+
+        with patch(CREATE_NOTIFICATION) as create_notification:
+            notify_materialization_blocked(self.team.id, str(customers.id), "customers", 1, job_id)
+
+        resolver = create_notification.call_args.args[0].resolver
+        resolved = resolver.resolve(TargetType.TEAM, str(self.team.id), self.team.id)
+        assert self.user.id in resolved
+        assert blocked.id not in resolved
 
     @parameterized.expand(
         [

@@ -34,6 +34,7 @@ from ..models import DataQualityCheck, DataQualityCheckRun, DataQualitySuiteRun
 from . import posthog_tables
 from .access import can_access
 from .checks import checks_for_subject
+from .runner import SUBJECT_NAME_TAKEN
 from .subject_access import (
     NoticeReferences,
     ReferenceGate,
@@ -262,6 +263,7 @@ def notify_materialization_blocked(
                     SubjectType.VIEW,
                     saved_query_id,
                     referenced_names=_blocking_referenced_names(team_id, saved_query_id, job_id),
+                    references_unknown=_blocked_on_a_taken_name(team_id, job_id),
                 ),
             )
         )
@@ -289,7 +291,7 @@ def _blocking_referenced_names(team_id: int, saved_query_id: str, job_id: str) -
         DataQualityCheckRun.objects.for_team(team_id)
         .filter(
             suite_run__data_modeling_job_id=job_id,
-            status=CheckRunStatus.FAILED,
+            status__in=[CheckRunStatus.FAILED, CheckRunStatus.ERRORED],
             # No severity on the run row, so this takes warn-severity failures too. They did not
             # block, so the set is wider than the count -- which over-filters rather than leaks.
             check_type__in=referencing_check_types(),
@@ -313,6 +315,19 @@ def _blocking_referenced_names(team_id: int, saved_query_id: str, job_id: str) -
         ):
             names.update(referenced_subject_names(team_id, check.check_type, check.config))
     return sorted(names)
+
+
+def _blocked_on_a_taken_name(team_id: int, job_id: str) -> bool:
+    return (
+        DataQualityCheckRun.objects.for_team(team_id)
+        .filter(
+            suite_run__data_modeling_job_id=job_id,
+            status=CheckRunStatus.ERRORED,
+            error=SUBJECT_NAME_TAKEN,
+            check_type__in=referencing_check_types(),
+        )
+        .exists()
+    )
 
 
 def _body(check: DataQualityCheck, failed_row_count: int | None) -> str:
