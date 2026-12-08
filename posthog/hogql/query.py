@@ -1153,10 +1153,9 @@ class HogQLQueryExecutor:
                     )
 
             def run_clickhouse_query() -> Any:
-                execution_budget = (
-                    {"send_receive_timeout": self.send_receive_timeout} if self.send_receive_timeout is not None else {}
+                return run_on_clickhouse(
+                    clickhouse_sql, with_column_types=True, send_receive_timeout=self.send_receive_timeout
                 )
-                return run_on_clickhouse(clickhouse_sql, with_column_types=True, **execution_budget)
 
             def describe_column_types() -> list[str]:
                 ast_limits = (

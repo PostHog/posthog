@@ -1109,7 +1109,9 @@ def test_generate_error_issue_lookup_waits_out_a_busy_clickhouse(
     ):
         run_sync(generate_error_issue_lookup, batch_input(team, digest, common_input))
 
-    stored = json.loads(redis_servers.digest.get(team_data_key(digest.key, TeamDataKey.ERROR_ISSUES, team.id)))
+    raw = redis_servers.digest.get(team_data_key(digest.key, TeamDataKey.ERROR_ISSUES, team.id))
+    assert isinstance(raw, str)
+    stored = json.loads(raw)
     assert [(issue["id"], issue["occurrence_count"]) for issue in stored] == [(str(issue_id), 3)]
 
 
