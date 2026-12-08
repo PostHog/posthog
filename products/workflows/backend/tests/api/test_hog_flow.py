@@ -10004,6 +10004,46 @@ _SUMMARY_TASK = _task_step(inputs={"prompt": {"value": "Summarize {variables.sum
 _TONE_CHANGE = {"variables": [_TASK_VARIABLES[0], {**_TASK_VARIABLES[1], "default": "export everything"}]}
 
 
+def _worker_log(level: str, message: str) -> dict[str, str]:
+    return {"level": level, "timestamp": "2026-01-01T00:00:00.000+00:00", "message": message}
+
+
+def _worker_step_result(step_id: str, mocked: bool, task_payload: dict[str, Any]) -> dict[str, Any]:
+    logs = [_worker_log("debug", f"Executing action [Action:{step_id}]")]
+    exec_result = None
+    if step_id == "action_1":
+        task = (
+            {"id": "mock-task-id", "run_id": "mock-task-run-id"}
+            if mocked
+            else {"id": "0193f1d2-5b7e-7c4a-9e21-3f6b8d2a4c10", "run_id": "0193f1d2-5b80-7d11-8a3c-6e9f1b2d7a55"}
+        )
+        exec_result = {**task, "await": {"max_wait": "190m", "label": "task"}}
+        logs += [
+            _worker_log(
+                "debug",
+                "[Action:action_1] Function completed in 0.85ms. Sync: 0.31ms. Mem: 0.66kb. Ops: 92. Event: 'undefined'",
+            ),
+            _worker_log("info", "Workflow moved to action [Action:exit_node]"),
+        ]
+    if mocked:
+        logs += [
+            _worker_log(
+                "info",
+                "Async function 'postHogCreateTask' was mocked. No task was created, and the real creation checks "
+                "(environment configuration, owner eligibility, rate caps) did not run. Arguments:",
+            ),
+            _worker_log("info", f"postHogCreateTask({json.dumps(task_payload, indent=2)})"),
+        ]
+    return {
+        "nextActionId": "exit_node",
+        "status": "success",
+        "errors": [],
+        "logs": logs,
+        "variables": {variable["key"]: variable["default"] for variable in _TASK_VARIABLES},
+        "execResult": exec_result,
+    }
+
+
 class TestCreateTaskStepAuthority(APIBaseTest):
     def setUp(self):
         super().setUp()
@@ -10346,24 +10386,7 @@ class TestCreateTaskStepAuthority(APIBaseTest):
             {"actions": [_TRIGGER, _task_step(inputs=_CHANGED_PROMPT), _EXIT], "edges": _TASK_EDGES},
         )
         event = {"event": "$pageview", "distinct_id": "d"}
-        worker_result: dict[str, Any] = {
-            "nextActionId": "exit_node",
-            "status": "success",
-            "errors": [],
-            "logs": [
-                {
-                    "level": "info",
-                    "timestamp": "2026-01-01T00:00:00.000Z",
-                    "message": "Async function 'postHogCreateTask' was mocked. No task was created.",
-                }
-            ]
-            if mocked
-            else [],
-            "variables": {variable["key"]: variable["default"] for variable in _TASK_VARIABLES},
-            "execResult": {"status": 201, "body": {"id": "mock-task-id", "run_id": "mock-task-run-id"}}
-            if mocked
-            else None,
-        }
+        worker_result = _worker_step_result(step_id, mocked, {"prompt": prompt, "event": event})
 
         def runs_the_selected_step(request: Any) -> tuple[bool, str]:
             sent = json.loads(request.body)
