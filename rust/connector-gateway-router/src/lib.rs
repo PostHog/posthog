@@ -12,18 +12,23 @@
 //! - [`auth`] and [`limits`]: the token check and the per-team cap.
 //! - [`pool`]: the per-worker clients and in-flight counts.
 //! - [`deadline`] and [`headers`]: what the router reads from and sends in metadata.
+//! - [`startup`]: the gate and TLS the router needs before it serves.
 
 pub mod attempt;
 pub mod auth;
 pub mod config;
+pub mod contract;
 pub mod deadline;
 pub mod gate;
+pub mod grpc_labels;
 pub mod headers;
 pub mod limits;
 pub mod metrics;
 pub mod pool;
 pub mod probe;
 pub mod service;
+pub mod startup;
+pub mod tls;
 
 /// The Arrow Flight protocol, generated from `protos/Flight.proto`.
 #[allow(clippy::all)]

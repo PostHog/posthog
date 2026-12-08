@@ -15,6 +15,10 @@ use common_worker_routing::{
     reconcile_membership, HealthConfig, HealthProbe, RegistrySettings, Router, RoutingStrategy,
     WorkerId, WorkerRegistry,
 };
+use connector_gateway_router::attempt::REFUSAL_MARKER;
+use connector_gateway_router::auth::{body_sha256, unix_now, SigningKeys, TokenVerifier};
+use connector_gateway_router::gate::{CallGate, TokenGate};
+use connector_gateway_router::limits::{TeamCapOverrides, TeamLimits};
 use connector_gateway_router::pool::{Backends, ChannelSettings, WorkerPool};
 use connector_gateway_router::proto::flight_service_client::FlightServiceClient;
 use connector_gateway_router::proto::flight_service_server::{FlightService, FlightServiceServer};
@@ -23,15 +27,19 @@ use connector_gateway_router::proto::{
     HandshakeRequest, HandshakeResponse, PollInfo, PutResult, SchemaResult, Ticket,
 };
 use connector_gateway_router::service::{ConnectorRouter, RouterSettings};
+use connector_gateway_router::tls::{self, HandshakeLimits};
 use futures::future::BoxFuture;
-use futures::Stream;
+use futures::{Stream, StreamExt};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
+use tokio_rustls::rustls::ServerConfig as RustlsServerConfig;
 use tokio_stream::wrappers::TcpListenerStream;
 use tokio_util::sync::CancellationToken;
 use tonic::codec::Streaming;
 use tonic::metadata::MetadataMap;
-use tonic::transport::{Channel, Server};
+use tonic::transport::{
+    Certificate, Channel, ClientTlsConfig, Endpoint, Identity, Server, ServerTlsConfig,
+};
 use tonic::{Code, Request, Response, Status};
 
 /// What a fake worker does with a `DoAction` call.
@@ -41,16 +49,23 @@ pub enum Behavior {
     Echo,
     /// Answer with this status.
     Fail(Code),
+    /// Refuse the call before starting it: this code, with the refusal
+    /// marker and this reason as the status details.
+    Refuse(Code, &'static str),
     /// Never answer.
     Hang,
     /// Wait for [`FakeWorker::release`], then echo.
     Hold,
     /// Send one result, then never finish the stream.
     FirstThenHang,
+    /// Send one result, then wait for [`FakeWorker::release`] and finish.
+    FirstThenHold,
     /// Send `count` results of `size` bytes each.
     Big { count: usize, size: usize },
     /// Wait, then answer with this status.
     SlowFail(Duration, Code),
+    /// Wait, then refuse the call with the refusal marker and this reason.
+    SlowRefuse(Duration, &'static str),
 }
 
 pub struct FakeState {
@@ -101,6 +116,15 @@ impl FlightService for FakeService {
         let stream: Self::DoActionStream = match behavior {
             Behavior::Echo => Box::pin(futures::stream::iter([Ok(result(name))])),
             Behavior::Fail(code) => return Err(Status::new(code, format!("{name} failed"))),
+            Behavior::Refuse(code, reason) => {
+                let mut details = REFUSAL_MARKER.to_vec();
+                details.extend_from_slice(reason.as_bytes());
+                return Err(Status::with_details(
+                    code,
+                    format!("{name} is {reason}"),
+                    details.into(),
+                ));
+            }
             Behavior::Hang => futures::future::pending().await,
             Behavior::Hold => {
                 state.release.acquire().await.unwrap().forget();
@@ -110,9 +134,31 @@ impl FlightService for FakeService {
                 futures::stream::iter([Ok(result(name))]),
                 futures::stream::pending(),
             )),
+            Behavior::FirstThenHold => {
+                let first = result(name);
+                let rest = futures::stream::once(async move {
+                    state.release.acquire().await.unwrap().forget();
+                    Err::<proto::Result, Status>(Status::ok("unreachable"))
+                })
+                .filter_map(|_| async { None });
+                Box::pin(futures::StreamExt::chain(
+                    futures::stream::iter([Ok(first)]),
+                    rest,
+                ))
+            }
             Behavior::Big { count, size } => Box::pin(futures::stream::iter(
                 (0..count).map(move |_| Ok(result(vec![b'x'; size]))),
             )),
+            Behavior::SlowRefuse(wait, reason) => {
+                tokio::time::sleep(wait).await;
+                let mut details = REFUSAL_MARKER.to_vec();
+                details.extend_from_slice(reason.as_bytes());
+                return Err(Status::with_details(
+                    Code::Unavailable,
+                    format!("{name} is {reason}"),
+                    details.into(),
+                ));
+            }
             Behavior::SlowFail(wait, code) => {
                 tokio::time::sleep(wait).await;
                 return Err(Status::new(code, format!("{name} failed")));
@@ -188,14 +234,24 @@ pub struct FakeWorker {
 
 impl FakeWorker {
     pub async fn start(name: &str) -> Self {
+        Self::start_with_tls(name, None).await
+    }
+
+    /// A worker that serves TLS with `tls`, or plaintext with `None`. The URL
+    /// stays `http://`, as discovery names workers.
+    pub async fn start_with_tls(name: &str, tls: Option<ServerTlsConfig>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(FakeState::new(name));
         let shutdown = CancellationToken::new();
         let service = FakeService(Arc::clone(&state));
         let token = shutdown.clone();
+        let mut server = Server::builder();
+        if let Some(tls) = tls {
+            server = server.tls_config(tls).unwrap();
+        }
         tokio::spawn(async move {
-            Server::builder()
+            server
                 .add_service(FlightServiceServer::new(service))
                 .serve_with_incoming_shutdown(
                     TcpListenerStream::new(listener),
@@ -352,6 +408,10 @@ pub struct Options {
     /// worker's health, so the test controls every transition.
     pub probing: bool,
     pub customize: Box<dyn FnOnce(ConnectorRouter) -> ConnectorRouter>,
+    /// TLS of the router's listener, and the client TLS the test client uses.
+    pub server_tls: Option<(Arc<RustlsServerConfig>, ClientTlsConfig)>,
+    /// TLS from the router to the workers.
+    pub worker_tls: Option<ClientTlsConfig>,
 }
 
 impl Default for Options {
@@ -361,6 +421,8 @@ impl Default for Options {
             health: health_config(),
             probing: false,
             customize: Box::new(|router| router),
+            server_tls: None,
+            worker_tls: None,
         }
     }
 }
@@ -376,7 +438,10 @@ impl Harness {
             &[],
             RegistrySettings::new(options.health, "test_router").with_probe(probe.clone()),
         ));
-        let backends = Arc::new(Backends::new(ChannelSettings::default()));
+        let backends = Arc::new(Backends::new(ChannelSettings {
+            tls: options.worker_tls,
+            ..ChannelSettings::default()
+        }));
         let pool = Arc::new(WorkerPool::with_router(
             Arc::clone(&registry),
             backends,
@@ -393,19 +458,36 @@ impl Harness {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr: SocketAddr = listener.local_addr().unwrap();
         let token = shutdown.clone();
+        let (server_tls, client_tls) = options.server_tls.unzip();
         tokio::spawn(async move {
-            Server::builder()
-                .add_service(router.into_server())
-                .serve_with_incoming_shutdown(
-                    TcpListenerStream::new(listener),
-                    token.cancelled_owned(),
-                )
-                .await
-                .unwrap();
+            let server = Server::builder().add_service(router.into_server());
+            match server_tls {
+                Some(config) => {
+                    let incoming =
+                        tls::incoming(listener, config, HandshakeLimits::default(), token.clone());
+                    server
+                        .serve_with_incoming_shutdown(incoming, token.cancelled_owned())
+                        .await
+                }
+                None => {
+                    server
+                        .serve_with_incoming_shutdown(
+                            TcpListenerStream::new(listener),
+                            token.cancelled_owned(),
+                        )
+                        .await
+                }
+            }
+            .unwrap();
         });
-        let client = FlightServiceClient::connect(format!("http://{addr}"))
-            .await
-            .unwrap()
+        let endpoint = match client_tls {
+            Some(tls) => Endpoint::from_shared(format!("https://localhost:{}", addr.port()))
+                .unwrap()
+                .tls_config(tls)
+                .unwrap(),
+            None => Endpoint::from_shared(format!("http://{addr}")).unwrap(),
+        };
+        let client = FlightServiceClient::new(endpoint.connect().await.unwrap())
             .max_decoding_message_size(32 * 1024 * 1024)
             .max_encoding_message_size(32 * 1024 * 1024);
 
@@ -489,5 +571,121 @@ pub async fn eventually(within: Duration, mut condition: impl FnMut() -> bool) -
             return false;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A throwaway CA that issues certificates for one test, so no key is
+/// committed.
+pub struct TestPki {
+    ca_pem: String,
+    issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+}
+
+impl TestPki {
+    pub fn new() -> Self {
+        // tonic builds its rustls configs with the process default provider.
+        // An error only means a provider is installed already.
+        rustls::crypto::ring::default_provider()
+            .install_default()
+            .ok();
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        let key = rcgen::KeyPair::generate().unwrap();
+        let ca_pem = params.self_signed(&key).unwrap().pem();
+        Self {
+            ca_pem,
+            issuer: rcgen::Issuer::new(params, key),
+        }
+    }
+
+    /// A PEM certificate and key for `name`, signed by this CA.
+    pub fn pem_pair(&self, name: &str) -> (String, String) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec![name.to_string()])
+            .unwrap()
+            .signed_by(&key, &self.issuer)
+            .unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    /// tonic's server TLS, for a fake worker.
+    pub fn server(&self, name: &str) -> ServerTlsConfig {
+        let (cert, key) = self.pem_pair(name);
+        ServerTlsConfig::new().identity(Identity::from_pem(cert, key))
+    }
+
+    /// The router's own TLS listener config.
+    pub fn router_server(&self, name: &str) -> Arc<RustlsServerConfig> {
+        let (cert, key) = self.pem_pair(name);
+        tls::server_config(cert.as_bytes(), key.as_bytes()).unwrap()
+    }
+
+    /// A client that trusts this CA and expects the name `name`.
+    pub fn client(&self, name: &str) -> ClientTlsConfig {
+        ClientTlsConfig::new()
+            .ca_certificate(Certificate::from_pem(&self.ca_pem))
+            .domain_name(name.to_string())
+    }
+}
+
+/// The key of the token gate that [`token_gate`] builds.
+pub const TOKEN_KEY: &str = "router-test-key";
+
+/// A token for `claims`, signed with [`TOKEN_KEY`].
+pub fn sign(claims: &serde_json::Value) -> String {
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        claims,
+        &jsonwebtoken::EncodingKey::from_secret(TOKEN_KEY.as_bytes()),
+    )
+    .unwrap()
+}
+
+/// A `DoAction` call of `action` with `body` for team 7, with the headers
+/// and the signed token that Django sends.
+pub fn signed_action(action: &str, body: &[u8]) -> Request<Action> {
+    let token = sign(&serde_json::json!({
+        "team_id": 7,
+        "action": action,
+        "request_id": "req-123",
+        "body_sha256": body_sha256(body),
+        "exp": unix_now() as i64 + 60,
+        "aud": "posthog:connector_gateway",
+    }));
+    let mut request = Request::new(Action {
+        r#type: action.to_string(),
+        body: body.to_vec(),
+    });
+    let md = request.metadata_mut();
+    md.insert("authorization", format!("Bearer {token}").parse().unwrap());
+    md.insert("x-connector-action", action.parse().unwrap());
+    md.insert("x-request-id", "req-123".parse().unwrap());
+    request
+}
+
+/// The production gate, with [`TOKEN_KEY`] and the team caps in `limits`.
+pub fn token_gate(limits: Arc<TeamLimits>) -> Arc<dyn CallGate> {
+    let keys = SigningKeys::new([TOKEN_KEY.to_string()]);
+    Arc::new(TokenGate::new(TokenVerifier::new(&keys), limits))
+}
+
+/// Team caps that no test reaches.
+pub fn no_team_caps() -> Arc<TeamLimits> {
+    Arc::new(TeamLimits::new(1000, &TeamCapOverrides::default(), 1))
+}
+
+impl Harness {
+    /// A router with the production gate and no reachable team caps.
+    pub async fn start_with_token_gate(workers: &[&FakeWorker]) -> Self {
+        let gate = token_gate(no_team_caps());
+        let options = Options {
+            customize: Box::new(move |router| router.with_gate(gate)),
+            ..Options::default()
+        };
+        Self::start_with(workers, options).await
     }
 }

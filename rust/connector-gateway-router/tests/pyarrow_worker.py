@@ -3,6 +3,7 @@
 Actions:
 - `echo`: one result, the JSON of the headers the server received.
 - `raise:<name>`: raise the named `pyarrow.flight` or builtin exception.
+- `refuse:<reason>`: refuse the call before starting it, with the router's refusal marker.
 - `slow`: wait until the call is cancelled, at most 10 seconds.
 """
 
@@ -35,6 +36,9 @@ class Worker(flight.FlightServerBase):
             name = kind.split(":", 1)[1]
             error = getattr(flight, name, None) or getattr(pyarrow, name, None) or getattr(builtins, name)
             raise error(f"raised {name}")
+        elif kind.startswith("refuse:"):
+            reason = kind.split(":", 1)[1]
+            raise flight.FlightUnavailableError(f"worker is {reason}", f"connector-gateway-refused:{reason}".encode())
         elif kind == "slow":
             deadline = time.monotonic() + 10
             while not context.is_cancelled() and time.monotonic() < deadline:
