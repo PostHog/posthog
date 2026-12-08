@@ -307,8 +307,9 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
 
     @parameterized.expand(
         # Every case allows one membership lookup for the read check on dependencies. The HTTP path reuses
-        # the view's cached membership, so the request-level cost is unchanged.
-        [("person", False, 2, 9), ("group", True, 2, 3), ("wide_group", True, DEPENDENCY_BATCH_SIZE + 1, 4)]
+        # the view's cached membership, so the request-level cost is unchanged. Group-only cases also pay for the
+        # read check on added flags and the reachable-flag count.
+        [("person", False, 2, 9), ("group", True, 2, 6), ("wide_group", True, DEPENDENCY_BATCH_SIZE + 1, 6)]
     )
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
     def test_diamond_preserves_dependency_query_bound(
@@ -336,13 +337,14 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
                 "request": ServiceRequest(self.user),
             },
         )
-        with CaptureQueriesContext(connection) as queries:
-            filters = serializer.validate_filters(candidate)
-        assert [prop["key"] for prop in filters["groups"][0]["properties"]] == [str(flag.id) for flag in branches]
-        assert len(queries) <= query_limit
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/feature_flags/",
-            {"key": "source", "filters": candidate},
-            format="json",
-        )
+        with patch("products.feature_flags.backend.api.feature_flag.MAX_REACHABLE_FLAG_DEPENDENCIES", 2 * width):
+            with CaptureQueriesContext(connection) as queries:
+                filters = serializer.validate_filters(candidate)
+            assert [prop["key"] for prop in filters["groups"][0]["properties"]] == [str(flag.id) for flag in branches]
+            assert len(queries) <= query_limit
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/",
+                {"key": "source", "filters": candidate},
+                format="json",
+            )
         assert response.status_code == 201, response.json()

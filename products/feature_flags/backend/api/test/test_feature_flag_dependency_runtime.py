@@ -3,16 +3,24 @@ from collections.abc import Callable
 from types import SimpleNamespace
 
 from posthog.test.base import APIBaseTest, NonAtomicBaseTest
+from unittest.mock import patch
 
 from django.db import connection, transaction
+from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 
+from posthog.api.utils import ServiceRequest
+from posthog.exceptions import Conflict
 from posthog.models import Team
 from posthog.test.waiting import wait_until
 
+from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer
+from products.feature_flags.backend.dependency_formats import dependency_ids, reaches_more_flags_than
+from products.feature_flags.backend.facade.api import update_flag
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 
@@ -30,6 +38,10 @@ def _depends_on(*flag_ids: int, rollout_percentage: int = 100) -> dict:
     }
 
 
+def _limit_reachable_dependencies(limit: int):
+    return patch("products.feature_flags.backend.api.feature_flag.MAX_REACHABLE_FLAG_DEPENDENCIES", limit)
+
+
 class TestFeatureFlagDependencyRuntime(APIBaseTest):
     def _flag(
         self, key: str, runtime: str | None, filters: dict | list | None = None, active: bool = True
@@ -41,6 +53,12 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
             evaluation_runtime=runtime,
             filters=filters or {"groups": [{"properties": [], "rollout_percentage": 100}]},
         )
+
+    def _chain(self, length: int) -> FeatureFlag:
+        flag = self._flag("chain_0", "all")
+        for i in range(1, length):
+            flag = self._flag(f"chain_{i}", "all", filters=_depends_on(flag.id))
+        return flag
 
     def _patch(self, flag: FeatureFlag, data: dict):
         return self.client.patch(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", data, format="json")
@@ -454,6 +472,384 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["detail"].startswith("Circular dependency detected")
         assert "hidden_cycle_flag" not in str(response.json())
+
+    def test_flag_reached_through_a_hidden_flag_is_still_checked_through_a_readable_one(self) -> None:
+        disabled = self._flag("disabled_behind_shared", "all", active=False)
+        shared = self._flag("shared", "all", filters=_depends_on(disabled.id))
+        hidden = self._hidden_flag_as_member("hidden_route", "all", filters=_depends_on(shared.id))
+        # The walk follows dependencies in key order, so the route through the hidden flag reaches `shared` first.
+        first_route = self._flag("a_route", "all", filters=_depends_on(hidden.id))
+        second_route = self._flag("b_route", "all", filters=_depends_on(shared.id))
+        dependent = self._flag("dependent", "all")
+
+        response = self._patch(dependent, {"filters": _depends_on(first_route.id, second_route.id)})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "disabled flag 'disabled_behind_shared'" in response.json()["detail"]
+
+    @parameterized.expand(
+        [
+            ("at_the_limit", 3, status.HTTP_200_OK, None),
+            ("over_the_limit", 4, status.HTTP_400_BAD_REQUEST, "too_many_flag_dependencies"),
+        ]
+    )
+    def test_reachable_dependency_limit(
+        self, _name: str, chain_length: int, expected_status: int, expected_code: str | None
+    ) -> None:
+        chain_end = self._chain(chain_length)
+        top = self._flag("top", "all")
+
+        with _limit_reachable_dependencies(3):
+            response = self._patch(top, {"filters": _depends_on(chain_end.id)})
+
+        assert response.status_code == expected_status, response.json()
+        assert response.json().get("code") == expected_code
+
+    @parameterized.expand([("cycle_sorts_first", "a_cycle", "z_chain"), ("cycle_sorts_last", "z_cycle", "a_chain")])
+    def test_reachable_dependency_limit_does_not_depend_on_key_order(
+        self, _name: str, cycle_prefix: str, chain_prefix: str
+    ) -> None:
+        cycle_start = self._flag(f"{cycle_prefix}_0", "all")
+        cycle_end = self._flag(f"{cycle_prefix}_1", "all", filters=_depends_on(cycle_start.id))
+        cycle_start.filters = _depends_on(cycle_end.id)
+        cycle_start.save()
+        chain_end = self._flag(
+            f"{chain_prefix}_1", "all", filters=_depends_on(self._flag(f"{chain_prefix}_0", "all").id)
+        )
+        top = self._flag("top", "all")
+
+        with _limit_reachable_dependencies(3):
+            response = self._patch(top, {"filters": _depends_on(cycle_end.id, chain_end.id)})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "too_many_flag_dependencies"
+
+    def test_reachable_dependency_limit_counts_references_to_missing_flags(self) -> None:
+        dangling = self._flag("dangling", "all")
+        dangling.filters = _depends_on(*range(10_000_001, 10_000_005))
+        dangling.save()
+        top = self._flag("top", "all")
+
+        with _limit_reachable_dependencies(3):
+            response = self._patch(top, {"filters": _depends_on(dangling.id)})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "too_many_flag_dependencies"
+
+    def test_reachable_dependency_limit_counts_flags_behind_a_hidden_flag(self) -> None:
+        chain_end = self._chain(3)
+        hidden = self._hidden_flag_as_member("hidden_mid", "all", filters=_depends_on(chain_end.id))
+        route = self._flag("route", "all", filters=_depends_on(hidden.id))
+        top = self._flag("top", "all")
+
+        with _limit_reachable_dependencies(3):
+            response = self._patch(top, {"filters": _depends_on(route.id)})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "too_many_flag_dependencies"
+
+    def test_reachable_dependency_count_reads_ids_left_after_a_partial_batch(self) -> None:
+        dependencies = [
+            self._flag(f"wide_{i}", "all", filters=_depends_on(self._flag(f"child_{i}", "all").id)) for i in range(3)
+        ]
+
+        with patch("products.feature_flags.backend.dependency_formats.DEPENDENCY_BATCH_SIZE", 2):
+            reaches = reaches_more_flags_than(
+                _depends_on(*[flag.id for flag in dependencies]), 5, project_id=self.team.project_id
+            )
+
+        assert reaches
+
+    @parameterized.expand(
+        [
+            ("rollout_edit", None, None, False, False, None),
+            ("group_only_rollout_edit", 0, 0, False, False, None),
+            ("moving_a_dependency_into_group_targeting", None, 0, False, False, None),
+            ("restoring_a_disabled_flag_with_its_filters", None, None, False, True, None),
+            ("adding_a_dependency", None, None, True, False, "too_many_flag_dependencies"),
+            ("adding_a_group_only_dependency", 0, 0, True, False, "too_many_flag_dependencies"),
+        ]
+    )
+    @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
+    def test_reachable_dependency_limit_applies_only_to_writes_that_add_a_dependency(
+        self,
+        _name: str,
+        stored_group_type_index: int | None,
+        group_type_index: int | None,
+        add_dependency: bool,
+        restore: bool,
+        expected_code: str | None,
+    ) -> None:
+        leaves = [self._flag(f"leaf_{i}", "all").id for i in range(4)]
+        extra = self._flag("extra", "all")
+        stored = _depends_on(*leaves)
+        stored["groups"][0]["aggregation_group_type_index"] = stored_group_type_index
+        top = self._flag("top", "all", filters=stored, active=not restore)
+        if restore:
+            FeatureFlag.objects.filter(pk=top.pk).update(deleted=True)
+            top.refresh_from_db()
+        filters = _depends_on(*leaves, *([extra.id] if add_dependency else []), rollout_percentage=50)
+        filters["groups"][0]["aggregation_group_type_index"] = group_type_index
+        data: dict = {"filters": filters, **({"deleted": False} if restore else {})}
+
+        with _limit_reachable_dependencies(3):
+            response = self._patch(top, data)
+
+        expected_status = status.HTTP_400_BAD_REQUEST if expected_code else status.HTTP_200_OK
+        assert response.status_code == expected_status, response.json()
+        assert response.json().get("code") == expected_code
+
+    @parameterized.expand(
+        [("group_only_write", None), ("enabling_without_filters", True), ("enabling_with_a_string", "true")]
+    )
+    def test_reachable_dependency_limit_applies_to_format_only_walks(
+        self, _name: str, active: bool | str | None
+    ) -> None:
+        chain_end = self._chain(4)
+        if active is None:
+            top = self._flag("top", "all")
+            filters = _depends_on(chain_end.id)
+            filters["groups"][0]["aggregation_group_type_index"] = 0
+            data: dict = {"filters": filters}
+        else:
+            top = self._flag("top", "all", filters=_depends_on(chain_end.id), active=False)
+            data = {"active": active}
+
+        with _limit_reachable_dependencies(3):
+            response = self._patch(top, data)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "too_many_flag_dependencies" in str(response.json())
+
+    @parameterized.expand([("cycle_walk", None), ("format_walk", 0)])
+    def test_dependency_walk_stops_at_the_limit_when_the_graph_grows_after_the_count(
+        self, _name: str, group_type_index: int | None
+    ) -> None:
+        chain_end = self._chain(4)
+        top = self._flag("top", "all")
+        filters = _depends_on(chain_end.id)
+        filters["groups"][0]["aggregation_group_type_index"] = group_type_index
+
+        with (
+            _limit_reachable_dependencies(3),
+            patch("products.feature_flags.backend.api.feature_flag.reaches_more_flags_than", return_value=False),
+        ):
+            response = self._patch(top, {"filters": filters})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "too_many_flag_dependencies"
+
+    def test_enabling_counts_a_stored_cycle_back_to_the_flag_once(self) -> None:
+        source = self._flag("source", "all", active=False)
+        chain_end = self._flag("chain_0", "all", filters=_depends_on(source.id))
+        for i in range(1, 3):
+            chain_end = self._flag(f"chain_{i}", "all", filters=_depends_on(chain_end.id))
+        FeatureFlag.objects.filter(pk=source.pk).update(filters=_depends_on(chain_end.id))
+        source.refresh_from_db()
+
+        with _limit_reachable_dependencies(3):
+            response = self._patch(source, {"active": True})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+    @parameterized.expand([("condition_index", False), ("inherited_flag_index", True)])
+    def test_moving_a_group_only_reference_into_person_targeting_checks_for_cycles(
+        self, _name: str, inherited: bool
+    ) -> None:
+        source = self._flag("source", "all")
+        target = self._flag("target", "all", filters=_depends_on(source.id))
+        group_only = _depends_on(target.id)
+        if inherited:
+            group_only["aggregation_group_type_index"] = 0
+        else:
+            group_only["groups"][0]["aggregation_group_type_index"] = 0
+        FeatureFlag.objects.filter(pk=source.pk).update(filters=group_only)
+        source.refresh_from_db()
+        person = _depends_on(target.id)
+        person["groups"][0]["aggregation_group_type_index"] = None
+
+        response = self._patch(source, {"filters": person})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["detail"].startswith("Circular dependency detected")
+
+    @parameterized.expand(
+        [
+            ("enabling_with_the_filters_it_read", False, True, status.HTTP_409_CONFLICT),
+            ("restoring_with_the_active_value_it_read", True, True, status.HTTP_409_CONFLICT),
+            ("restoring_without_dependencies", True, False, status.HTTP_200_OK),
+        ]
+    )
+    def test_stale_save_that_keeps_unwalked_stored_dependencies_conflicts(
+        self, _name: str, restore: bool, has_dependencies: bool, expected_status: int
+    ) -> None:
+        top = self._flag("top", "all", active=False)
+        read = self._patch(top, {"filters": _depends_on()}).json()
+        original = {"filters": read["filters"], "active": False, "deleted": restore}
+        stored = _depends_on(self._chain(4).id) if has_dependencies else read["filters"]
+        FeatureFlag.objects.filter(pk=top.pk).update(
+            deleted=restore, active=restore, filters=stored, version=read["version"] + 1
+        )
+        change = {"deleted": False, "active": False} if restore else {"active": True, "filters": read["filters"]}
+
+        response = self._patch(top, {"version": read["version"], "original_flag": original, **change})
+
+        assert response.status_code == expected_status, response.json()
+        top.refresh_from_db()
+        saved = expected_status == status.HTTP_200_OK
+        assert (top.active, top.deleted) == ((True, False) if saved else (restore, restore))
+
+    def test_service_write_reads_its_version_from_the_request_body(self) -> None:
+        flag = self._flag("flag", "all", active=False)
+        FeatureFlag.objects.filter(pk=flag.pk).update(version=2)
+        flag.refresh_from_db()
+
+        update_flag(
+            flag, {"version": 1, "active": True, "original_flag": {"active": True}}, team=self.team, user=self.user
+        )
+
+        flag.refresh_from_db()
+        assert flag.active
+
+    @parameterized.expand([("rollout_edit", False), ("enabling_without_filters", True)])
+    def test_write_that_adds_an_edge_to_the_locked_row_conflicts(self, _name: str, enabling: bool) -> None:
+        source = self._flag("source", "all", active=not enabling)
+        target = self._flag("target", "all")
+        plain = {"groups": [{"properties": [], "rollout_percentage": 100}]}
+        source.filters = plain if enabling else _depends_on(target.id)
+        source.save()
+        serializer = FeatureFlagSerializer(
+            source,
+            data={"active": True} if enabling else {"filters": _depends_on(target.id, rollout_percentage=50)},
+            partial=True,
+            context={
+                "team_id": self.team.id,
+                "project_id": self.team.project_id,
+                "get_team": lambda: self.team,
+                "request": ServiceRequest(self.user),
+            },
+        )
+        serializer.is_valid(raise_exception=True)
+        if enabling:
+            FeatureFlag.objects.filter(pk=source.pk).update(filters=_depends_on(target.id))
+        else:
+            FeatureFlag.objects.filter(pk=source.pk).update(filters=plain)
+            FeatureFlag.objects.filter(pk=target.pk).update(filters=_depends_on(source.id))
+
+        with self.assertRaises(Conflict):
+            serializer.save()
+
+        source.refresh_from_db()
+        assert source.active is not enabling
+        assert list(dependency_ids(source.filters)) == ([target.id] if enabling else [])
+
+    def test_repeated_stored_reference_to_a_deleted_flag_costs_one_lookup(self) -> None:
+        deleted = self._flag("deleted_dependency", "all")
+        dependent = self._flag("dependent", "all", filters=_depends_on(deleted.id))
+        FeatureFlag.objects.filter(pk=deleted.pk).update(deleted=True)
+
+        def queries_for(repeats: int) -> int:
+            filters = _depends_on(deleted.id, rollout_percentage=50)
+            filters["groups"][0]["properties"] *= repeats
+            dependent.filters = filters
+            dependent.save()
+            with CaptureQueriesContext(connection) as queries:
+                response = self._patch(dependent, {"filters": filters})
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            return len(queries)
+
+        queries_for(1)
+        assert queries_for(20) == queries_for(1)
+
+    @parameterized.expand(
+        [
+            ("person", None, 0, "missing"),
+            ("group_only", 0, 0, "missing"),
+            ("person_naming_too_many_flags", None, 3, "too_many_flag_dependencies"),
+            ("group_only_naming_too_many_flags", 0, 3, "too_many_flag_dependencies"),
+        ]
+    )
+    def test_adding_an_unreadable_flag_over_the_limit_is_reported_as_missing(
+        self, _name: str, group_type_index: int | None, missing_references: int, expected: str
+    ) -> None:
+        chain_end = self._chain(4)
+        hidden = self._hidden_flag_as_member("hidden_over_limit", "all", filters=_depends_on(chain_end.id))
+        dependent = self._flag("dependent", "all")
+        filters = _depends_on(hidden.id, *range(10_000_001, 10_000_001 + missing_references))
+        filters["groups"][0]["aggregation_group_type_index"] = group_type_index
+
+        with _limit_reachable_dependencies(3):
+            response = self._patch(dependent, {"filters": filters})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        if expected == "missing":
+            assert response.json()["detail"] == f"Flag dependency references non-existent flag with ID {hidden.id}"
+        else:
+            assert response.json()["code"] == expected
+
+    def test_stored_cycle_below_the_limit_is_reported(self) -> None:
+        cycle_start = self._flag("cycle_0", "all")
+        cycle_end = self._flag("cycle_1", "all", filters=_depends_on(cycle_start.id))
+        cycle_start.filters = _depends_on(cycle_end.id)
+        cycle_start.save()
+        top = self._flag("top", "all")
+
+        response = self._patch(top, {"filters": _depends_on(cycle_end.id)})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["detail"].startswith("Circular dependency detected")
+
+    @parameterized.expand([("added", False), ("stored", True)])
+    def test_each_dependency_is_validated_once_per_save(self, _name: str, stored: bool) -> None:
+        from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer
+
+        leaf = self._flag("leaf", "all")
+        middle = self._flag("middle", "all", filters=_depends_on(leaf.id))
+        filters = {"groups": _depends_on(middle.id, leaf.id)["groups"] * 3}
+        top = self._flag("top", "all", filters=filters if stored else None)
+
+        with patch.object(
+            FeatureFlagSerializer,
+            "_validate_flag_reference",
+            autospec=True,
+            side_effect=FeatureFlagSerializer._validate_flag_reference,
+        ) as validations:
+            response = self._patch(top, {"filters": filters})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        validated = sorted(str(call.args[1]) for call in validations.call_args_list)
+        assert validated == sorted([str(middle.id), str(leaf.id)])
+
+    def test_validation_queries_grow_with_flags_not_paths(self) -> None:
+        def queries_to_resave_top(prefix: str, depth: int, width: int = 4) -> tuple[int, int]:
+            layer = [self._flag(f"{prefix}_0_{i}", "all") for i in range(width)]
+            for level in range(1, depth):
+                filters = _depends_on(*[flag.id for flag in layer])
+                if level == 2:
+                    layer = [self._hidden_flag_as_member(f"{prefix}_{level}_{i}", "all", filters) for i in range(width)]
+                else:
+                    layer = [self._flag(f"{prefix}_{level}_{i}", "all", filters=filters) for i in range(width)]
+            # The stored filters leave out one dependency, so the save adds it and runs the full walk.
+            top = self._flag(f"{prefix}_top", "all", filters=_depends_on(*[flag.id for flag in layer[:-1]]))
+            # Each expansion in the cycle walk reads its flag's dependency IDs once.
+            with (
+                CaptureQueriesContext(connection) as context,
+                patch(
+                    "products.feature_flags.backend.api.feature_flag.flag_dependency_ids", wraps=dependency_ids
+                ) as id_reads,
+            ):
+                response = self._patch(
+                    top, {"filters": _depends_on(*[flag.id for flag in layer], rollout_percentage=50)}
+                )
+            assert response.status_code == status.HTTP_200_OK, response.json()
+            return len(context.captured_queries), id_reads.call_count
+
+        layered_queries, layered_reads = queries_to_resave_top("layered", depth=5)
+        baseline_queries, baseline_reads = queries_to_resave_top("shallow", depth=1)
+
+        extra_flags = 4 * 4
+        assert layered_queries - baseline_queries <= 3 * extra_flags // 2
+        assert layered_reads - baseline_reads <= 3 * extra_flags // 2
 
     @parameterized.expand([("zero_padded", "0{id}"), ("plus_sign", "+{id}")])
     def test_runtime_change_finds_a_dependent_with_a_padded_or_signed_reference(

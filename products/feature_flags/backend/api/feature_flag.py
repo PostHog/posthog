@@ -17,6 +17,7 @@ from collections.abc import (
     Sequence,
     Set as AbstractSet,
 )
+from contextlib import suppress
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NoReturn, Optional, cast
@@ -156,9 +157,11 @@ from products.feature_flags.backend.api.filters_schema import (
 from products.feature_flags.backend.api.remote_config_shadow import shadow_compare_remote_config
 from products.feature_flags.backend.dependency_formats import (
     DependencyConfigFormatError,
+    TooManyDependenciesError,
     dependency_ids as flag_dependency_ids,
     dependency_references as flag_dependency_references,
     parse_flag_reference,
+    reaches_more_flags_than,
     validate_dependency_formats,
 )
 from products.feature_flags.backend.encrypted_flag_payloads import (
@@ -732,6 +735,8 @@ _GROUP_PROPERTIES = jsonb_array_or_empty("grp->'properties'")
 # concurrent write changed a locked row, so a few passes cover any realistic interleaving.
 _MAX_LOCK_PASSES = 4
 
+MAX_REACHABLE_FLAG_DEPENDENCIES = 100
+
 
 # The flags service reads a reference as an integer, so "007", "+7" and "7" name the same flag. Trimming the sign
 # and the zeros once per reference lets one array comparison cover every flag id.
@@ -851,6 +856,38 @@ def _runtime_supports_dependency(dependent_runtime: str | None, dependency_runti
 def _missing_dependency_error(flag_id: int) -> serializers.ValidationError:
     # A flag the caller cannot read raises this error too, so both cases must produce the same message.
     return serializers.ValidationError(f"Flag dependency references non-existent flag with ID {flag_id}")
+
+
+def _too_many_dependencies_error() -> serializers.ValidationError:
+    return serializers.ValidationError(
+        f"This flag depends on more than {MAX_REACHABLE_FLAG_DEPENDENCIES} other flags, counting the "
+        "flags its dependencies depend on. Remove some dependencies to continue.",
+        code="too_many_flag_dependencies",
+    )
+
+
+def _person_dependency_ids(filters: Mapping[str, Any]) -> set[int]:
+    groups = filters.get("groups")
+    if not isinstance(groups, list):
+        return set()
+    flag_aggregation = filters.get("aggregation_group_type_index")
+    return {
+        flag_id
+        for group in groups
+        if isinstance(group, dict) and flag_filters.condition_aggregation(group, flag_aggregation) is None
+        for flag_id in flag_dependency_ids({"groups": [group]})
+    }
+
+
+def _adds_dependency_edge(filters: Mapping[str, JsonValue], stored_filters: Mapping[str, JsonValue]) -> bool:
+    """Whether the filters reference a flag the stored filters do not, or move a reference into person targeting.
+
+    Only person-aggregated conditions get the cycle check, so moving a reference into one adds an edge.
+    """
+    return bool(
+        set(flag_dependency_ids(filters)) - set(flag_dependency_ids(stored_filters))
+        or _person_dependency_ids(filters) - _person_dependency_ids(stored_filters)
+    )
 
 
 def find_dependent_flags_batch(
@@ -2797,6 +2834,9 @@ class FeatureFlagSerializer(
     # value parses as empty and keeps the stored filters unchecked.
     _checked_filter_cohorts = False
 
+    # The filters whose whole dependency graph validation walked, or None when it checked direct dependencies only.
+    _transitively_checked_filters: Mapping[str, JsonValue] | None = None
+
     @functools.cached_property
     def _v2_write(self) -> bool:
         """Whether this write takes the config version 2 path.
@@ -3716,11 +3756,21 @@ class FeatureFlagSerializer(
     ) -> None:
         try:
             if traverse:
+                transitive = self._checks_transitive_dependencies(filters)
+                if transitive:
+                    self._reject_too_many_reachable_dependencies(filters)
                 validate_dependency_formats(
-                    filters, project_id=self.context["project_id"], readable=self._readable_flags
+                    filters,
+                    project_id=self.context["project_id"],
+                    readable=self._readable_flags,
+                    transitive=transitive,
+                    limit=MAX_REACHABLE_FLAG_DEPENDENCIES if transitive else None,
+                    exclude_id=getattr(self.instance, "id", None),
                 )
             else:
                 require_v1_config(filters)
+        except TooManyDependenciesError as exc:
+            raise _too_many_dependencies_error() from exc
         except ConfigFormatError as exc:
             if isinstance(exc, DependencyConfigFormatError):
                 flag_id = exc.flag_id
@@ -3730,8 +3780,10 @@ class FeatureFlagSerializer(
                 code="unsupported_dependency_config_version",
             ) from exc
 
-    def _validate_flag_reference(self, flag_reference, *, required: bool, stored: bool = False) -> Optional[str]:
-        """Validate a flag reference and return the referenced flag's key.
+    def _validate_flag_reference(
+        self, flag_reference: JsonValue, *, required: bool, stored: bool = False
+    ) -> Optional[FeatureFlag]:
+        """Validate a flag reference and return the referenced flag.
 
         A flag the caller cannot read, or that does not exist, is an error when ``required`` (a dependency this
         write adds) and is skipped otherwise (a stored reference). Both cases skip alike, so a caller cannot tell a
@@ -3765,7 +3817,7 @@ class FeatureFlagSerializer(
             )
 
         self._validate_dependency_formats(flag.filters, flag_id=flag_id)
-        return flag.key
+        return flag
 
     def _get_properties_from_filters(self, filters: dict, property_type: PropertyFilterType | None = None):
         """
@@ -3793,29 +3845,116 @@ class FeatureFlagSerializer(
 
     def _extract_flag_dependencies(
         self,
-        filters,
+        filters: dict,
         *,
         added_ids: AbstractSet[int] = frozenset(),
         stored_references: AbstractSet[str] = frozenset(),
-    ) -> set[str]:
-        """Extract flag dependency keys from filters, skipping stored references the caller cannot read.
+        resolved: dict[int, Optional[FeatureFlag]],
+    ) -> dict[str, FeatureFlag]:
+        """Map the key of each flag that ``filters`` depend on to that flag.
+
+        The map skips stored references to flags the caller cannot read.
 
         A reference in ``added_ids`` must point at a flag the caller can read.
+        ``resolved`` caches, by flag ID, the result for each reference that is neither added nor stored.
+        The result for such a reference depends on the flag ID alone.
         """
-        dependencies = set()
+        dependencies: dict[str, FeatureFlag] = {}
+        stored_misses: set[int] = set()
         for flag_prop in self._get_properties_from_filters(filters, PropertyFilterType.FLAG):
             flag_reference = flag_prop.get("key")
             if flag_reference:
-                flag_key = self._validate_flag_reference(
-                    flag_reference,
-                    required=parse_flag_reference(flag_reference) in added_ids,
-                    stored=str(flag_reference) in stored_references,
-                )
-                if flag_key is not None:
-                    dependencies.add(flag_key)
+                flag_id = parse_flag_reference(flag_reference)
+                required = flag_id in added_ids
+                stored = str(flag_reference) in stored_references
+                if stored and not required and flag_id in stored_misses:
+                    continue
+                flag = resolved.get(flag_id) if flag_id is not None else None
+                if flag is None and (required or stored or flag_id not in resolved):
+                    flag = self._validate_flag_reference(flag_reference, required=required, stored=stored)
+                    if flag_id is not None and (flag is not None or not (required or stored)):
+                        resolved[flag_id] = flag
+                    elif flag_id is not None and stored and not required:
+                        stored_misses.add(flag_id)
+                if flag is not None:
+                    dependencies[flag.key] = flag
         return dependencies
 
-    def _check_flag_circular_dependencies(self, filters):
+    def _added_dependency_ids(self, filters: Mapping[str, JsonValue]) -> set[int]:
+        stored_filters = (self.instance.filters if self.instance is not None else None) or {}
+        return set(flag_dependency_ids(filters)) - set(flag_dependency_ids(stored_filters))
+
+    def _reject_unreadable_added_dependencies(self, added_ids: AbstractSet[int]) -> None:
+        if not added_ids:
+            return
+        project_flags = FeatureFlag.objects.filter(team__project_id=self.context["project_id"], id__in=added_ids)
+        readable_ids = set(self._readable_flags(project_flags).values_list("id", flat=True))
+        if unreadable_ids := added_ids - readable_ids:
+            raise _missing_dependency_error(min(unreadable_ids))
+
+    def _checks_transitive_dependencies(self, filters: Mapping[str, JsonValue]) -> bool:
+        """Whether this write checks the flags behind its dependencies, and not only the dependencies themselves.
+
+        `filters` are the filters the write sends, or the stored filters when it sends none. A stale save can keep the
+        stored filters instead, so `update()` checks under the lock that this walk covered the filters that go live.
+        """
+        transitive = self._needs_transitive_dependency_checks(self.instance, filters, self._requested_state())
+        if transitive:
+            self._transitively_checked_filters = filters
+        return transitive
+
+    def _needs_transitive_dependency_checks(
+        self, instance: FeatureFlag | None, filters: Mapping[str, JsonValue] | None, state: Mapping[str, JsonValue]
+    ) -> bool:
+        """Whether writing `filters` and `state` over `instance` can create a cycle or put new flags in use.
+
+        A write that adds no dependency edge and leaves the flag no more live than before checks only the direct
+        dependencies, so a dependency's own graph growing past the limit cannot block it.
+        """
+        if instance is None:
+            return True
+        if filters is not None and _adds_dependency_edge(filters, instance.filters or {}):
+            return True
+        return self._reactivates_flag(state, instance) and bool(state.get("active", instance.active))
+
+    def _requested_state(self) -> dict[str, JsonValue]:
+        """The active, deleted and archived values the request sends.
+
+        Filter validation runs before the parsed values exist, so this parses the request with each field's own
+        parser, which reads "true" and 1 as True.
+        """
+        initial_data = getattr(self, "initial_data", None)
+        if not isinstance(initial_data, Mapping):
+            return {}
+        parsed: dict[str, JsonValue] = {}
+        for name in ("active", "deleted", "archived"):
+            field = self.fields.get(name)
+            if field is None or field.read_only or name not in initial_data:
+                continue
+            with suppress(serializers.ValidationError):
+                parsed[name] = field.to_internal_value(initial_data[name])
+        return parsed
+
+    def _reject_too_many_reachable_dependencies(self, filters: Mapping[str, JsonValue]) -> None:
+        # Too many direct references fail before any lookup. That error does not depend on which flags exist or are
+        # readable, and it keeps an oversized ID list out of the readability query.
+        if (
+            len(set(flag_dependency_ids(filters)) - {getattr(self.instance, "id", None)})
+            > MAX_REACHABLE_FLAG_DEPENDENCIES
+        ):
+            raise _too_many_dependencies_error()
+        # An added flag the caller cannot read fails as missing before the count runs. Otherwise the count's error
+        # would tell it apart from a flag that does not exist.
+        self._reject_unreadable_added_dependencies(self._added_dependency_ids(filters))
+        if reaches_more_flags_than(
+            filters,
+            MAX_REACHABLE_FLAG_DEPENDENCIES,
+            project_id=self.context["project_id"],
+            exclude_id=getattr(self.instance, "id", None),
+        ):
+            raise _too_many_dependencies_error()
+
+    def _check_flag_circular_dependencies(self, filters: dict) -> None:
         """Check for circular dependencies in feature flag conditions."""
 
         current_flag_key = getattr(self.instance, "key", None) if self.instance else self.initial_data.get("key")
@@ -3825,32 +3964,50 @@ class FeatureFlagSerializer(
         # Only dependencies this write adds must be readable. A hidden stored dependency must not fail the
         # active or format checks, but the cycle walk still refuses a cycle through it.
         stored_filters = (self.instance.filters if self.instance is not None else None) or {}
-        added_ids = set(flag_dependency_ids(filters)) - set(flag_dependency_ids(stored_filters))
+        added_ids = self._added_dependency_ids(filters)
         project_flags = FeatureFlag.objects.filter(team__project_id=self.context["project_id"])
 
-        def unchecked_dependency_keys(flag_filters: dict, checked_keys: set[str]) -> set[str]:
+        unchecked_rows: dict[int, Optional[FeatureFlag]] = {}
+
+        def unchecked_dependencies(flag_filters: dict, checked_keys: AbstractSet[str]) -> dict[str, FeatureFlag]:
             dependency_ids = set(flag_dependency_ids(flag_filters))
             if len(dependency_ids) == len(checked_keys):
-                return set()
-            return set(
-                project_flags.filter(id__in=dependency_ids).exclude(key__in=checked_keys).values_list("key", flat=True)
-            )
+                return {}
+            readable_rows = {flag_id: flag for flag_id, flag in resolved.items() if flag is not None}
+            if unloaded_ids := dependency_ids - unchecked_rows.keys() - readable_rows.keys():
+                unchecked_rows.update(dict.fromkeys(unloaded_ids))
+                unchecked_rows.update(
+                    (flag.id, flag) for flag in project_flags.filter(id__in=unloaded_ids).only("key", "filters")
+                )
+            dependencies = (readable_rows.get(flag_id) or unchecked_rows[flag_id] for flag_id in dependency_ids)
+            return {flag.key: flag for flag in dependencies if flag is not None and flag.key not in checked_keys}
 
         stored_references = {str(reference) for reference in flag_dependency_references(stored_filters) if reference}
+        transitive = self._checks_transitive_dependencies(filters)
+        # The count runs before the walk because the walk visits flags in key order. Inside the walk, the sort position
+        # of a hidden flag's key would decide whether the count or a cycle error stops the walk first.
+        if transitive:
+            self._reject_too_many_reachable_dependencies(filters)
+
+        resolved: dict[int, Optional[FeatureFlag]] = {}
         flag_dependencies = self._extract_flag_dependencies(
-            filters, added_ids=added_ids, stored_references=stored_references
+            filters, added_ids=added_ids, stored_references=stored_references, resolved=resolved
         )
-        hidden_dependencies = unchecked_dependency_keys(filters, flag_dependencies)
+        if current_flag_key in flag_dependencies:
+            raise serializers.ValidationError(f"Feature flag '{current_flag_key}' cannot depend on itself")
+        if not transitive:
+            return
+        hidden_dependencies = unchecked_dependencies(filters, flag_dependencies.keys())
         if not flag_dependencies and not hidden_dependencies:
             return
 
-        # Check for self-reference
-        if current_flag_key in flag_dependencies:
-            raise serializers.ValidationError(f"Feature flag '{current_flag_key}' cannot depend on itself")
-
         # A flag that is hidden, or that is reached only through a hidden flag, skips the active and format
         # checks because their messages would name it or reveal the hidden flag's dependencies.
-        def has_cycle(flag_key, path, checked):
+        # A flag first reached through a hidden flag expands again when a readable path reaches it, so its checks run.
+        expanded: dict[str, bool] = {}
+
+        def has_cycle(flag: FeatureFlag, path: list[str], checked: bool) -> None:
+            flag_key = flag.key
             if flag_key in path:
                 if not checked:
                     raise serializers.ValidationError(
@@ -3860,21 +4017,24 @@ class FeatureFlagSerializer(
                 cycle_display = " → ".join(cycle_path)
                 raise serializers.ValidationError(f"Circular dependency detected: {cycle_display}")
 
-            try:
-                flag = project_flags.get(key=flag_key)
-            except FeatureFlag.DoesNotExist:
-                return  # Non-existent flags have no dependencies
-            flag_filters = flag.filters or {}
-            checked_deps = self._extract_flag_dependencies(flag_filters) if checked else set()
-            for dep_key in checked_deps:
-                has_cycle(dep_key, [*path, flag_key], checked=True)
-            for dep_key in unchecked_dependency_keys(flag_filters, checked_deps):
-                has_cycle(dep_key, [*path, flag_key], checked=False)
+            if flag_key in expanded and (expanded[flag_key] or not checked):
+                return
+            expanded[flag_key] = checked
+            # The count above bounds the walk, unless another write extends the graph between the count and the walk.
+            if len(expanded) > MAX_REACHABLE_FLAG_DEPENDENCIES:
+                raise _too_many_dependencies_error()
 
-        for dep_flag_key in flag_dependencies:
-            has_cycle(dep_flag_key, [current_flag_key], checked=True)
-        for dep_flag_key in hidden_dependencies:
-            has_cycle(dep_flag_key, [current_flag_key], checked=False)
+            flag_filters = flag.filters or {}
+            checked_deps = self._extract_flag_dependencies(flag_filters, resolved=resolved) if checked else {}
+            for _, dependency in sorted(checked_deps.items()):
+                has_cycle(dependency, [*path, flag_key], checked=True)
+            for _, dependency in sorted(unchecked_dependencies(flag_filters, checked_deps.keys()).items()):
+                has_cycle(dependency, [*path, flag_key], checked=False)
+
+        for _, dependency in sorted(flag_dependencies.items()):
+            has_cycle(dependency, [current_flag_key], checked=True)
+        for _, dependency in sorted(hidden_dependencies.items()):
+            has_cycle(dependency, [current_flag_key], checked=False)
 
     def _free_key_held_by_soft_deleted_flags(self, key: str, exclude_pk: int | None = None) -> None:
         # The (team, key) unique constraint spans soft-deleted rows, so we must
@@ -4130,6 +4290,22 @@ class FeatureFlagSerializer(
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
                     self._validate_dependency_runtimes(validated_data, locked_instance)
                     runtime_checked = True
+
+                # Validation decided whether to walk the dependency graph, and which filters to walk, from the row it
+                # read before the lock. A write since then can make this write add an edge or turn the flag on, or
+                # leave the flag with dependencies that the walk did not start from.
+                walked_filters = self._transitively_checked_filters
+                saved_filters = validated_data.get("filters") or locked_instance.filters or {}
+                if (
+                    not self._v2_write
+                    and self._needs_transitive_dependency_checks(
+                        locked_instance, validated_data.get("filters"), validated_data
+                    )
+                    and _adds_dependency_edge(saved_filters, walked_filters or {})
+                ):
+                    raise Conflict(
+                        "The feature flag was changed by another request at the same time. Please try again."
+                    )
 
                 # validate() checked the rows as loaded before the locks, or deferred the check for a stale version.
                 # A concurrent write can change the locked rows, so check them again.
