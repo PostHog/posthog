@@ -27,6 +27,7 @@ import sys
 import time
 import signal
 from collections.abc import Callable
+from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -98,17 +99,23 @@ def preload() -> set[str]:
     return preloaded
 
 
-def prepare_temporal_dirs(parent: Path) -> tuple[Path, Path]:
-    metrics_dir, home_dir = parent / "metrics", parent / "home"
+@dataclass(frozen=True, kw_only=True, slots=True)
+class TemporalRuntimeDirs:
+    metrics: Path
+    home: Path
+
+
+def prepare_temporal_dirs(parent: Path) -> TemporalRuntimeDirs:
+    dirs = TemporalRuntimeDirs(metrics=parent / "metrics", home=parent / "home")
     user = pwd.getpwnam(UNPRIVILEGED_USER) if os.getuid() == 0 else None
-    for directory in (metrics_dir, home_dir):
+    for directory in (dirs.metrics, dirs.home):
         directory.mkdir(mode=0o700)
         if user is not None:
             os.chown(directory, user.pw_uid, user.pw_gid)
     if user is not None:
         # Temporal can traverse this supervisor-owned directory but cannot replace its entries.
         parent.chmod(0o711)
-    return metrics_dir, home_dir
+    return dirs
 
 
 def drop_privileges() -> None:
@@ -133,11 +140,11 @@ def configure_temporal_metrics(metrics_dir: Path) -> int:
     return metrics_port
 
 
-def run_temporal_worker(preloaded: bool, metrics_dir: Path, home_dir: Path) -> int:
+def run_temporal_worker(preloaded: bool, dirs: TemporalRuntimeDirs) -> int:
     # nobody's home directory does not exist, so libraries that cache under HOME get a private one.
     drop_privileges()
-    os.environ["HOME"] = str(home_dir)
-    metrics_port = configure_temporal_metrics(metrics_dir)
+    os.environ["HOME"] = str(dirs.home)
+    metrics_port = configure_temporal_metrics(dirs.metrics)
     if not preloaded:
         os.execv(sys.executable, [sys.executable, "manage.py", "start_temporal_worker"])
 
@@ -282,10 +289,10 @@ def main() -> int:
     record_stop_signals()
     preloaded = preload()
     with TemporaryDirectory(prefix="posthog-temporal-") as runtime_dir:
-        metrics_dir, home_dir = prepare_temporal_dirs(Path(runtime_dir))
+        dirs = prepare_temporal_dirs(Path(runtime_dir))
         return supervise(
             {
-                "temporal": lambda: run_temporal_worker("temporal" in preloaded, metrics_dir, home_dir),
+                "temporal": lambda: run_temporal_worker("temporal" in preloaded, dirs),
                 "celery": lambda: run_celery_worker(celery_args, "celery" in preloaded),
             },
             resend_sigterm_to="temporal",

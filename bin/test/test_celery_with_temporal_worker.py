@@ -76,12 +76,12 @@ class TestCeleryWithTemporalWorker(unittest.TestCase):
     def test_temporal_runtime_directories_have_private_worker_access(self) -> None:
         with TemporaryDirectory() as runtime_dir:
             parent = Path(runtime_dir)
-            metrics, home = run_path(str(LAUNCHER))["prepare_temporal_dirs"](parent)
+            dirs = run_path(str(LAUNCHER))["prepare_temporal_dirs"](parent)
             supervisor_uid = os.getuid()
             worker_uid = pwd.getpwnam("nobody").pw_uid if supervisor_uid == 0 else supervisor_uid
             self.assertEqual(parent.stat().st_uid, supervisor_uid)
             self.assertEqual(stat.S_IMODE(parent.stat().st_mode), 0o711 if supervisor_uid == 0 else 0o700)
-            for directory in (metrics, home):
+            for directory in (dirs.metrics, dirs.home):
                 self.assertEqual(directory.parent, parent)
                 self.assertEqual(directory.stat().st_uid, worker_uid)
                 self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
