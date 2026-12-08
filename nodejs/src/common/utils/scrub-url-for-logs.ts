@@ -276,7 +276,7 @@ const redactAssignments = (text: string): string => {
                 end,
                 VALUE.lastIndex,
                 end >= rewoundEnd,
-                text[start - 1] === "'"
+                text[start - 1] === "'" && text[runEnd] !== "'"
             )
             if (cookieValueEnd < scanned) {
                 rewoundEnd = scanned

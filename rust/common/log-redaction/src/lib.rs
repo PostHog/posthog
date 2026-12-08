@@ -329,7 +329,11 @@ fn assignment(
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
         // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-        let scanned = cookie_pairs_end(text, end, text[..name.start()].ends_with('\''));
+        let scanned = cookie_pairs_end(
+            text,
+            end,
+            text[..name.start()].ends_with('\'') && !text[name.end()..].starts_with('\''),
+        );
         end = if value_start >= *rewound_end {
             open_pair_start(text, value_start, scanned).unwrap_or(scanned)
         } else {

@@ -129,7 +129,11 @@ def _redact_assignments(text: str) -> str:
             end = _second_word_end(text, value.end())
         elif name in _COOKIE_NAMES and not _is_url_parameter(text, match):
             # A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
-            quoted = text[match.start("name") - 1 : match.start("name")] == "'"
+            before, after = (
+                text[match.start("name") - 1 : match.start("name")],
+                text[match.end("name") : match.end("name") + 1],
+            )
+            quoted = before == "'" and after != "'"
             rest = (_QUOTED_COOKIE_REST if quoted else _COOKIE_REST).match(text, value.end())
             scanned = rest.end() if rest else value.end()
             pair_start = _open_pair_start(text, position, scanned) if position >= rewound_end else None
