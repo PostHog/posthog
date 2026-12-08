@@ -11,7 +11,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
-from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.facade.testing import create_access_control
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_external_reference import (
@@ -31,12 +31,12 @@ class TestSessionRecordingExternalReferences(ClickhouseTestMixin, APIBaseTest):
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
         ]
         self.organization.save()
-        AccessControl.objects.create(
-            team=self.team,
+        create_access_control(
+            team_id=self.team.id,
             resource=resource,
             resource_id=resource_id,
             access_level="none",
-            organization_member=OrganizationMembership.objects.get(user=user, organization=self.organization),
+            organization_member_id=OrganizationMembership.objects.get(user=user, organization=self.organization).id,
         )
 
     def _create(self, integration_id: int, session_id: str = "session-1", **config: object):

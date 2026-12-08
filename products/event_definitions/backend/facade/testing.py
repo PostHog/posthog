@@ -10,6 +10,7 @@ from uuid import UUID
 
 from ..logic.definition_metadata import update_definition_metadata
 from ..models.event_definition import EventDefinition as EventDefinitionModel
+from ..models.event_property import EventProperty as EventPropertyModel
 from ..models.property_definition import PropertyDefinition as PropertyDefinitionModel
 from . import contracts
 from .enums import PropertyDefinitionType, PropertyType
@@ -114,3 +115,8 @@ def set_definition_metadata(
         updated_by_id=updated_by_id,
     )
     return written[0].after
+
+
+def create_event_property(*, team_id: int, event: str, property: str) -> None:
+    """Records that the team's `event` has been seen with `property`."""
+    EventPropertyModel.objects.create(team_id=team_id, event=event, property=property)

@@ -14,31 +14,28 @@ class ConnectorExecutor(Protocol):
     an implementation can run the call in a different process.
     """
 
-    def validate_credentials(
+    def validate(
         self,
         source_type: SourceKey,
         config: Config,
         team_id: int,
         *,
+        access_method: str | None = None,
         schema_name: Optional[str] = None,
         api_version: str | None = None,
         source_id: Optional[str] = None,
         owner_user_id: Optional[int] = None,
-    ) -> tuple[bool, str | None]: ...
-
-    def validate_credentials_for_access_method(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        access_method: str,
-        *,
-        schema_name: Optional[str] = None,
-        api_version: str | None = None,
         require_ssl: bool = False,
-    ) -> tuple[bool, str | None]: ...
+    ) -> tuple[bool, str | None]:
+        """Check the credentials.
 
-    def get_schemas(
+        With `access_method` set, the source checks the credentials for that access method, and only
+        `schema_name`, `api_version` and `require_ssl` apply. Without it, only `schema_name`,
+        `api_version`, `source_id` and `owner_user_id` apply.
+        """
+        ...
+
+    def discover_schemas(
         self,
         source_type: SourceKey,
         config: Config,
@@ -49,7 +46,7 @@ class ConnectorExecutor(Protocol):
         api_version: str | None = None,
     ) -> list[SourceSchema]: ...
 
-    def describe_pinned_schema(
+    def describe_schema(
         self,
         source_type: SourceKey,
         config: Config,
@@ -91,17 +88,31 @@ class _ValidatesForAccessMethod(Protocol):
 class LocalExecutor:
     """Runs each call on the registered source class in this process."""
 
-    def validate_credentials(
+    def validate(
         self,
         source_type: SourceKey,
         config: Config,
         team_id: int,
         *,
+        access_method: str | None = None,
         schema_name: Optional[str] = None,
         api_version: str | None = None,
         source_id: Optional[str] = None,
         owner_user_id: Optional[int] = None,
+        require_ssl: bool = False,
     ) -> tuple[bool, str | None]:
+        source = SourceRegistry.get_source(source_type)
+        if access_method is not None:
+            if not isinstance(source, _ValidatesForAccessMethod):
+                raise TypeError(f"Source type {source_type} has no access-method credential check")
+            return source.validate_credentials_for_access_method(
+                config,
+                team_id,
+                access_method,
+                schema_name=schema_name,
+                api_version=api_version,
+                require_ssl=require_ssl,
+            )
         # Only `CustomSource.validate_credentials` accepts these arguments, so they go to the
         # source only when the caller sets them.
         custom_source_kwargs: dict[str, Any] = {}
@@ -109,34 +120,11 @@ class LocalExecutor:
             custom_source_kwargs["source_id"] = source_id
         if owner_user_id is not None:
             custom_source_kwargs["owner_user_id"] = owner_user_id
-        return SourceRegistry.get_source(source_type).validate_credentials(
+        return source.validate_credentials(
             config, team_id, schema_name=schema_name, api_version=api_version, **custom_source_kwargs
         )
 
-    def validate_credentials_for_access_method(
-        self,
-        source_type: SourceKey,
-        config: Config,
-        team_id: int,
-        access_method: str,
-        *,
-        schema_name: Optional[str] = None,
-        api_version: str | None = None,
-        require_ssl: bool = False,
-    ) -> tuple[bool, str | None]:
-        source = SourceRegistry.get_source(source_type)
-        if not isinstance(source, _ValidatesForAccessMethod):
-            raise TypeError(f"Source type {source_type} has no access-method credential check")
-        return source.validate_credentials_for_access_method(
-            config,
-            team_id,
-            access_method,
-            schema_name=schema_name,
-            api_version=api_version,
-            require_ssl=require_ssl,
-        )
-
-    def get_schemas(
+    def discover_schemas(
         self,
         source_type: SourceKey,
         config: Config,
@@ -150,7 +138,7 @@ class LocalExecutor:
             config, team_id, names=names, force_refresh=force_refresh, api_version=api_version
         )
 
-    def describe_pinned_schema(
+    def describe_schema(
         self,
         source_type: SourceKey,
         config: Config,
