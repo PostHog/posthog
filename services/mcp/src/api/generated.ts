@@ -37940,6 +37940,8 @@ export namespace Schemas {
       use_dashboard?: number | null;
       /** When deleting, also delete insights that are only on this dashboard. */
       delete_insights?: boolean;
+      /** IDs of insights this delete or restore left unchanged because you can't edit them. Empty otherwise. */
+      readonly skipped_insights: readonly number[];
       _create_in_folder?: string;
     }
 
@@ -38041,6 +38043,8 @@ export namespace Schemas {
       deleted: number[];
       /** Dashboards that were not deleted. */
       skipped: DashboardBulkDeleteSkipped[];
+      /** IDs of insights kept despite `delete_insights` because you can't edit them. */
+      skipped_insights: number[];
     }
 
     /**
