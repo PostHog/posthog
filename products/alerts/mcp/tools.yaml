@@ -187,8 +187,8 @@ tools:
             URL (https://discord.com/api/webhooks/...) for Discord, or a Teams workflow URL for Teams. No integration is
             needed. An alert can have up to 5 destinations. The returned id identifies the destination; pass it in
             destination_ids to alert-destinations-delete to remove it. When id is null, pass the returned
-            hog_function_ids instead. Never repeat the URL back to the user or put it in the context field; its path is a
-            credential.
+            hog_function_ids instead. Never repeat the URL back to the user or put it in the context field; its path is
+            a credential.
         param_overrides:
             type:
                 description: Destination type. Use webhook, discord, or teams.
