@@ -39,7 +39,11 @@ from products.alerts.backend.logic.destination_configs import (
     added_webhook_headers,
     input_value,
 )
-from products.alerts.backend.logic.destinations import _allowed_event_filter, owned_alert_destinations_qs
+from products.alerts.backend.logic.destinations import (
+    RECEIVES_ALERT_EVENTS,
+    _allowed_event_filter,
+    owned_alert_destinations_qs,
+)
 from products.alerts_platform.backend.facade.delivery import refused_destination
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
@@ -100,8 +104,6 @@ _BUCKET_ORDER: Final = tuple(DestinationBucket)
 # The alert-id match is an OR of JSON containment clauses, so a team's alerts are read in batches.
 _ALERT_BATCH_SIZE: Final = 200
 
-# Only these receive alert events. Any other function on the same event id reads captured events.
-_RECEIVES_ALERT_EVENTS: Final = {"type": "internal_destination", "filters__source": "internal-events"}
 # Compiled code and drafts are large and never classified, so they stay unread.
 _UNCLASSIFIED_FIELDS: Final = ("bytecode", "transpiled", "draft")
 
@@ -114,7 +116,7 @@ def classify_alert_destinations(
         owned_alert_destinations_qs(
             team_id=team_id, alert_ids=[alert_id], allowed_event_ids=allowed_event_ids, known_templates_only=False
         )
-        .filter(**_RECEIVES_ALERT_EVENTS)
+        .filter(**RECEIVES_ALERT_EVENTS)
         .defer(*_UNCLASSIFIED_FIELDS)
         .order_by("created_at", "id")
     )
@@ -132,7 +134,7 @@ def classify_destinations_by_alert(
             owned_alert_destinations_qs(
                 team_id=team_id, alert_ids=batch, allowed_event_ids=allowed_event_ids, known_templates_only=False
             )
-            .filter(**_RECEIVES_ALERT_EVENTS)
+            .filter(**RECEIVES_ALERT_EVENTS)
             .defer(*_UNCLASSIFIED_FIELDS)
             .order_by("created_at", "id")
         )
@@ -226,7 +228,7 @@ def alert_has_enabled_destinations(*, team_id: int, alert_id: str, allowed_event
         owned_alert_destinations_qs(
             team_id=team_id, alert_ids=[alert_id], allowed_event_ids=allowed_event_ids, known_templates_only=False
         )
-        .filter(enabled=True, **_RECEIVES_ALERT_EVENTS)
+        .filter(enabled=True, **RECEIVES_ALERT_EVENTS)
         .exists()
     )
     return (
@@ -273,7 +275,7 @@ def _unbound_alert_event_functions(
             team_id=team_id,
             deleted=False,
             **enabled,
-            **_RECEIVES_ALERT_EVENTS,
+            **RECEIVES_ALERT_EVENTS,
         )
         .annotate(
             bound_to_one_alert=Func(
