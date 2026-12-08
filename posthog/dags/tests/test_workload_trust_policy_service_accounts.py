@@ -88,11 +88,21 @@ class TestBackfillWorkloadTrustPolicyServiceAccounts(BaseTest):
         assert OrganizationMembership.objects.get(user=account).organization == self.organization
         assert linked.service_account == existing.user
 
-    def test_dry_run_writes_nothing(self) -> None:
+    def test_dry_run_reports_the_access_rules_and_writes_nothing(self) -> None:
+        self._set_access_control(True)
+        replace_object_access_rules(
+            team_id=self.team.id,
+            resource="project",
+            resource_id=str(self.team.id),
+            rules=[ObjectAccessRuleInput(access_level="none")],
+        )
         policy = self._policy()
+        lines: list[str] = []
 
-        self._run()
+        result = backfill_policy_service_accounts(dry_run=True, log=lines.append)
 
+        assert result.granted_access == (str(policy.id),)
+        assert f"  and give it member access to project {self.team.id}" in lines
         policy.refresh_from_db()
         assert policy.service_account is None
         assert not OrganizationMembership.objects.filter(

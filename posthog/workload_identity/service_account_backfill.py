@@ -199,12 +199,18 @@ def backfill_policy_service_accounts(
     linked: list[str] = []
     granted_access: list[str] = []
     failed: dict[str, str] = {}
-    for policy in policies.only("id", "team_id", "name", "provider"):
+    for policy in policies.select_related("team__organization"):
         policy_id = str(policy.id)
         name = service_account_name_for_policy(policy)
         if dry_run:
             log(f"Would create service account {name!r} for policy {policy_id} in team {policy.team_id}")
+            grants = _grants_needed(policy.team_id, policy.team.organization, policy.scopes)
+            for grant in grants:
+                target = grant.resource if grant.resource_id is None else f"{grant.resource} {grant.resource_id}"
+                log(f"  and give it {grant.access_level} access to {target}")
             linked.append(policy_id)
+            if grants:
+                granted_access.append(policy_id)
             continue
         try:
             outcome = _link_policy(policy.team_id, policy_id)
