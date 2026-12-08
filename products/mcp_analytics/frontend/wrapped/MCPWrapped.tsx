@@ -27,7 +27,7 @@ function WrappedTeaser(): JSX.Element | null {
                     <span className="MCPWrapped__highlight rounded px-1 font-semibold">
                         {wrapped.cards.tool_calls.total_calls.toLocaleString('en-US')} tool calls
                     </span>
-                    , your&nbsp;most&#8209;called&nbsp;tools,
+                    , <span className="whitespace-nowrap">your most-called tools,</span>
                     <span className="block">and the AI apps and models behind them.</span>
                     <span className="block">It takes about a minute.</span>
                 </p>
