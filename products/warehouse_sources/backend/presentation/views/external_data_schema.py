@@ -1949,6 +1949,15 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 raise ValidationError(
                     {"live_query_enabled": "This table changed while saving. Reload the page and try again."}
                 )
+            if "masked_columns" in validated_data and locked.masked_columns != instance.masked_columns:
+                # A concurrent edit changed masks after this request computed its diff/rebuild plan.
+                raise ValidationError(
+                    {"masked_columns": "Masked columns changed while saving. Reload the page and try again."}
+                )
+            if "enabled_columns" in validated_data and locked.enabled_columns != instance.enabled_columns:
+                raise ValidationError(
+                    {"enabled_columns": "Selected columns changed while saving. Reload the page and try again."}
+                )
             merged = locked.sync_type_config or {}
             merged.update(changed)
             for key in removed:

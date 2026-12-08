@@ -9466,6 +9466,28 @@ class TestExternalDataSchemaMaskedColumns(APIBaseTest):
         schema.refresh_from_db()
         assert {key: schema.sync_type_config.get(key) for key in expected} == expected
 
+    def test_stale_resubmitted_mask_is_rejected_after_concurrent_mask_removal(self) -> None:
+        schema = self._create(sync_type=ExternalDataSchema.SyncType.FULL_REFRESH, should_sync=True)
+        ExternalDataSchema.objects.filter(pk=schema.pk).update(masked_columns=["password"])
+        schema.refresh_from_db()
+        original_save = ExternalDataSchemaSerializer._save_merging_sync_type_config
+
+        def concurrent_remove_mask(serializer: ExternalDataSchemaSerializer, *args: Any) -> ExternalDataSchema:
+            ExternalDataSchema.objects.filter(pk=schema.pk).update(masked_columns=[])
+            return original_save(serializer, *args)
+
+        with mock.patch.object(
+            ExternalDataSchemaSerializer,
+            "_save_merging_sync_type_config",
+            autospec=True,
+            side_effect=concurrent_remove_mask,
+        ):
+            response = self._patch(schema, {"masked_columns": ["password"], "sync_frequency": "1hour"})
+
+        assert response.status_code == 400
+        schema.refresh_from_db()
+        assert schema.masked_columns == []
+
     def test_rejected_when_no_masking_key_is_set(self) -> None:
         schema = self._create()
         with mock.patch(f"{self.VIEWS}.masking_key_unavailable", return_value=True):

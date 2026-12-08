@@ -244,3 +244,64 @@ class TestWarehouseColumnStatistics(APIBaseTest):
             .values_list("column_name", flat=True)
         )
         assert remaining == ["id"]
+
+    def test_shortened_long_column_stat_keys_are_redacted_and_cleared_when_masked(self) -> None:
+        from products.warehouse_sources.backend.facade.api import list_column_statistics
+        from products.warehouse_sources.backend.models.column_statistics import (
+            clear_masked_column_bounds,
+            stat_column_storage_key,
+        )
+
+        long_col = "deeply_nested_field_" * 25
+        short_key = stat_column_storage_key(long_col)
+        assert len(long_col) > 400
+        assert len(short_key) == 400
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type="Postgres")
+        table = DataWarehouseTable.objects.create(
+            name="postgres_long_cols",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="https://bucket.s3/data/*",
+            columns={"id": {"clickhouse": "String"}, long_col: {"clickhouse": "Nullable(String)"}},
+        )
+        ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="long_cols",
+            table=table,
+            masked_columns=[long_col],
+            should_sync=True,
+        )
+        stat = self._make_stat(
+            table,
+            short_key,
+            row_count=10,
+            min_value="secret_a@example.com",
+            max_value="secret_z@example.com",
+            has_min_max=True,
+        )
+
+        list_response = self.client.get(self._url(f"?table_id={table.id}"))
+        assert list_response.status_code == 200, list_response.json()
+        assert len(list_response.json()["results"]) == 1
+        assert list_response.json()["results"][0]["min_value"] is None
+        assert list_response.json()["results"][0]["max_value"] is None
+        assert list_response.json()["results"][0]["has_min_max"] is False
+
+        detail_response = self.client.get(self._url(f"{stat.id}/"))
+        assert detail_response.status_code == 200
+        assert detail_response.json()["min_value"] is None
+        assert detail_response.json()["max_value"] is None
+
+        facade_rows = [row for row in list_column_statistics(self.team.pk) if row.table_id == table.id]
+        assert len(facade_rows) == 1
+        assert facade_rows[0].min_value is None
+        assert facade_rows[0].max_value is None
+
+        clear_masked_column_bounds(self.team.pk, table.id, [long_col])
+        stat.refresh_from_db()
+        assert stat.has_min_max is False
+        assert stat.min_value is None
+        assert stat.max_value is None

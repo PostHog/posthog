@@ -119,6 +119,7 @@ def clear_masked_column_bounds(
     """Drop the stored min and max of masked columns. They hold plaintext from before the mask."""
     if not masked_columns or table_id is None:
         return
+    from products.warehouse_sources.backend.models.table import DataWarehouseTable
     from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
         expand_masked_storage_names,
         is_storage_column_masked,
@@ -129,16 +130,36 @@ def clear_masked_column_bounds(
     )
     if not (mapped_exact or unmapped_folded):
         return
-    legacy_masked_keys = {
-        legacy_key
-        for col in mapped_exact
-        if (legacy_key := _legacy_stat_column_key(col)) is not None and legacy_key != stat_column_storage_key(col)
-    }
+    masked_stat_keys: set[str] = set()
+    for col in mapped_exact | unmapped_folded:
+        exact_key = stat_column_storage_key(col)
+        masked_stat_keys.add(exact_key)
+        legacy_key = _legacy_stat_column_key(col)
+        if legacy_key is not None and (
+            len(col) > COLUMN_STATISTICS_NAME_MAX_LENGTH or (col in mapped_exact and legacy_key != exact_key)
+        ):
+            masked_stat_keys.add(legacy_key)
+    raw_table_columns = (
+        DataWarehouseTable.raw_objects.filter(team_id=team_id, id=table_id).values_list("columns", flat=True).first()
+    )
+    if isinstance(raw_table_columns, dict):
+        for physical_col in raw_table_columns:
+            if not isinstance(physical_col, str):
+                continue
+            if not is_storage_column_masked(physical_col, mapped_exact, unmapped_folded):
+                continue
+            exact_key = stat_column_storage_key(physical_col)
+            masked_stat_keys.add(exact_key)
+            legacy_key = _legacy_stat_column_key(physical_col)
+            if legacy_key is not None and (
+                len(physical_col) > COLUMN_STATISTICS_NAME_MAX_LENGTH or legacy_key != exact_key
+            ):
+                masked_stat_keys.add(legacy_key)
     statistics = WarehouseColumnStatistics.objects.for_team(team_id).filter(table_id=table_id, has_min_max=True)
     stale = [
         stat_id
         for stat_id, name in statistics.values_list("id", "column_name")
-        if is_storage_column_masked(name, mapped_exact, unmapped_folded) or name in legacy_masked_keys
+        if name in masked_stat_keys or is_storage_column_masked(name, mapped_exact, unmapped_folded)
     ]
     if stale:
         statistics.filter(id__in=stale).update(min_value=None, max_value=None, has_min_max=False)
@@ -273,15 +294,26 @@ def visible_stat_columns_by_table(
         raw_exact_keys = {stat_column_storage_key(col) for col in raw_columns if isinstance(col, str)}
         deselected_legacy_collisions: dict[str, set[str]] = {}
         masked_legacy_collisions: dict[str, set[str]] = {}
+        masked_exact_stat_keys: set[str] = set()
+        if mask_state is not None:
+            for masked_name in mask_state.masked | mask_state.pending_masked:
+                if len(masked_name) > COLUMN_STATISTICS_NAME_MAX_LENGTH:
+                    masked_exact_stat_keys.add(stat_column_storage_key(masked_name))
+                    if (legacy_short := _legacy_stat_column_key(masked_name)) is not None:
+                        masked_exact_stat_keys.add(legacy_short)
         for col in all_known_physical:
             exact_key = stat_column_storage_key(col)
             legacy_key = _legacy_stat_column_key(col)
+            if mask_state is not None and mask_state.is_masked_or_pending(col):
+                masked_exact_stat_keys.add(exact_key)
+                if legacy_key is not None and len(col) > COLUMN_STATISTICS_NAME_MAX_LENGTH:
+                    masked_exact_stat_keys.add(legacy_key)
+                elif legacy_key is not None and legacy_key != exact_key:
+                    masked_legacy_collisions.setdefault(legacy_key, set()).add(exact_key)
             if legacy_key is None or legacy_key == exact_key:
                 continue
             if allowed_exact_keys is not None and exact_key not in allowed_exact_keys:
                 deselected_legacy_collisions.setdefault(legacy_key, set()).add(exact_key)
-            if mask_state is not None and mask_state.is_masked_or_pending(col):
-                masked_legacy_collisions.setdefault(legacy_key, set()).add(exact_key)
 
         stored_names = stored_names_by_table.get(table.id, set())
         for col_name, computed_at in rows_by_table_id.get(table.id, ()):
@@ -301,7 +333,7 @@ def visible_stat_columns_by_table(
                     excluded_pairs.add((table.id, col_name))
                     continue
             if mask_state is not None:
-                if mask_state.is_masked_or_pending(col_name):
+                if col_name in masked_exact_stat_keys or mask_state.is_masked_or_pending(col_name):
                     masked_pairs.add((table.id, col_name))
                     continue
                 colliding_masked = masked_legacy_collisions.get(col_name)
