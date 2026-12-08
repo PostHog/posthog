@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -857,7 +858,7 @@ class TestSecretOriginBindingsOnSave(DraftTestCase):
     def _fingerprint(self, value: str) -> str:
         return secret_fingerprint(self.team.id, value, settings.CDP_SECRET_FINGERPRINT_KEYS[0])
 
-    def _binding(self, value: str) -> dict | None:
+    def _binding(self, value: str) -> Mapping[str, object] | None:
         return (
             SecretOriginBinding.objects.unscoped()
             .filter(team=self.team, fingerprint=self._fingerprint(value))

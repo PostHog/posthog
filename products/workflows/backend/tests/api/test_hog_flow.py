@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -8784,7 +8784,7 @@ class TestHogFlowGlobalStats(ClickhouseTestMixin, APIBaseTest):
         assert {r["workflow_id"] for r in res.json()} == {str(self.flow_a.id)}
 
 
-class TestHogFlowSecretInputs(APIBaseTest):
+class SecretFlowTestCase(APIBaseTest):
     def setUp(self):
         super().setUp()
         sync_template_to_db(_secret_input_template())
@@ -8818,13 +8818,30 @@ class TestHogFlowSecretInputs(APIBaseTest):
             ],
         }
 
-    def _function_inputs(self, flow_json: dict) -> dict:
-        return next(a for a in flow_json["actions"] if a["type"] == "function")["config"]["inputs"]
-
     def _create(self, api_key: str = "SUPER-SECRET") -> str:
         response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", self._flow_payload(api_key))
         assert response.status_code == 201, response.json()
         return response.json()["id"]
+
+    def _publish_confirmed(self, flow_id: str):
+        with patch(
+            "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
+            side_effect=Exception("down"),
+        ):
+            token = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish", {}).json()[
+                "confirm_token"
+            ]
+        res = self.client.post(
+            f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish",
+            {"confirm": True, "confirm_token": token},
+        )
+        assert res.status_code == 200, res.json()
+        return res
+
+
+class TestHogFlowSecretInputs(SecretFlowTestCase):
+    def _function_inputs(self, flow_json: dict) -> dict:
+        return next(a for a in flow_json["actions"] if a["type"] == "function")["config"]["inputs"]
 
     @parameterized.expand(
         [
@@ -9034,21 +9051,6 @@ class TestHogFlowSecretInputs(APIBaseTest):
                 if change["field"] in ("encrypted_inputs", "draft_encrypted_inputs"):
                     assert change["before"] in (None, "masked")
                     assert change["after"] in (None, "masked")
-
-    def _publish_confirmed(self, flow_id: str):
-        with patch(
-            "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
-            side_effect=Exception("down"),
-        ):
-            token = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish", {}).json()[
-                "confirm_token"
-            ]
-        res = self.client.post(
-            f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish",
-            {"confirm": True, "confirm_token": token},
-        )
-        assert res.status_code == 200, res.json()
-        return res
 
     def test_activation_keeps_secret_stripped_from_live_actions(self):
         # Activating a draft re-validates its actions (recovering secrets); the live actions blob must
@@ -9542,14 +9544,9 @@ _BINDING_FLAG_PATH = "products.cdp.backend.services.secret_origin_bindings.posth
 _LEARNED_BINDING = {"origins": ["https://learned.example.com"], "learn_version": "hog_flow:learned:1"}
 
 
-class TestHogFlowSecretOriginBindings(APIBaseTest):
-    _flow_payload = TestHogFlowSecretInputs._flow_payload
-    _create = TestHogFlowSecretInputs._create
-    _publish_confirmed = TestHogFlowSecretInputs._publish_confirmed
-
+class TestHogFlowSecretOriginBindings(SecretFlowTestCase):
     def setUp(self):
         super().setUp()
-        sync_template_to_db(_secret_input_template())
         flag = patch(_BINDING_FLAG_PATH, return_value="enforce")
         flag.start()
         self.addCleanup(flag.stop)
@@ -9557,7 +9554,7 @@ class TestHogFlowSecretOriginBindings(APIBaseTest):
     def _fingerprint(self, value: str) -> str:
         return secret_fingerprint(self.team.id, value, settings.CDP_SECRET_FINGERPRINT_KEYS[0])
 
-    def _binding(self, value: str) -> Optional[dict]:
+    def _binding(self, value: str) -> Optional[Mapping[str, object]]:
         return (
             SecretOriginBinding.objects.unscoped()
             .filter(team=self.team, fingerprint=self._fingerprint(value))
