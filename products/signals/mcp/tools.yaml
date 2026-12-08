@@ -557,7 +557,9 @@ tools:
             claim it before you change code for it, and you do not need to ask first. A report with `status`
             `suppressed` is the exception: its claim is rejected until the report is restored. Returns
             `assignee.claim_id` for the work attempt; pass it on later updates. Claims do not expire, so pass
-            release=true when you stop without a fix. For internal task agents, claiming records the task association
+            release=true with your `claim_id` when you stop without a fix. Release only a claim you hold: a 409 on a
+            release means the claim is not yours to release, so leave the report to its holder and do not retry the
+            release. For internal task agents, claiming records the task association
             automatically. Another actor's active claim requires explicit takeover=true, except a claim of your own
             user, directly or through another of their agents, which you resume and may release without takeover. When
             another person holds the claim, directly or through their agent, do not take it over on your own: tell your
