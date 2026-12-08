@@ -3270,12 +3270,12 @@ class FeatureFlagSerializer(
                 "Cannot use group aggregation in any condition set when the flag is linked to an Early Access Feature."
             )
 
+        self._reject_added_non_id_flag_references(merged)
         # Circular dependency checks only apply to person-aggregated conditions
         # since flag-based property filters only work with person aggregation
         # The cycle walk checks target formats through _validate_flag_reference as it
         # resolves each edge. Group-only conditions skip that walk, so check them separately.
         has_person_condition = any(c.get("aggregation_group_type_index") is None for c in well_formed_groups)
-        self._reject_added_non_id_flag_references(merged)
         if has_person_condition:
             self._check_flag_circular_dependencies(merged)
         else:
