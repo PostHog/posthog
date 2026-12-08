@@ -399,13 +399,14 @@ class TestTransactionalPushTemplates(APIBaseTest):
         # Answered like a missing template, so the token can't learn that this ID is a push template.
         assert response.status_code == status.HTTP_404_NOT_FOUND, response.json()
 
-    def test_a_transactional_template_cannot_change_between_email_and_push(self, _flag):
+    @parameterized.expand([("edited", {}), ("deleted in the same request", {"deleted": True})])
+    def test_a_transactional_template_cannot_change_between_email_and_push(self, _flag, _name, extra):
         template = self._template()
         self._make_transactional(template)
 
         response = self.client.patch(
             f"{self.templates_url}{template.id}/",
-            {"type": "email", "content": {"email": {"subject": "Hi", "html": "<p>Hi</p>"}}},
+            {"type": "email", "content": {"email": {"subject": "Hi", "html": "<p>Hi</p>"}}, **extra},
             format="json",
         )
 
