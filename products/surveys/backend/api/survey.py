@@ -98,6 +98,7 @@ from products.feature_flags.backend.facade.api import (
     lock_and_check_flag_activation,
     lock_flags_with_dependencies,
     update_flag,
+    user_can_edit_flag,
 )
 from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -511,6 +512,30 @@ def survey_flags_should_be_active(survey: "Survey") -> bool:
     return bool(survey.start_date) and not survey.end_date and not survey.archived
 
 
+def assert_can_write_flag(flag: FeatureFlag, user: object) -> None:
+    """Refuse a survey write to a flag that the caller cannot edit through the feature flag API.
+
+    The flag facade does no access control, so this check applies the flag's own edit rules to survey writes.
+    Access control applies to a `User`, so any other principal passes, as it does in the experiments check.
+    """
+    if isinstance(user, User) and not user_can_edit_flag(flag, team=flag.team, user=user):
+        raise exceptions.PermissionDenied(
+            "This change writes to a feature flag you don't have editor access to. "
+            "Use a different flag, or ask someone with flag access."
+        )
+
+
+def assert_can_write_targeting_flag(flag: FeatureFlag, user: object) -> None:
+    """Check a write to the flag that a survey already uses as its `targeting_flag`.
+
+    Flags that surveys create for themselves are governed by survey access, so only other flags are checked.
+    Pointing a survey at an existing flag calls `assert_can_write_flag` instead, because a key alone does not
+    show that a survey made the flag.
+    """
+    if not flag.key.startswith(SURVEY_TARGETING_FLAG_PREFIX):
+        assert_can_write_flag(flag, user)
+
+
 def lock_survey_flags(survey: "Survey", user: User) -> None:
     """Lock the survey's flags with their dependencies and dependents in id order, as the flag serializer does.
 
@@ -549,6 +574,9 @@ def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
             # A database constraint keeps an archived flag disabled, and a person archived it on purpose.
             if flag.archived or flag.active == should_be_active:
                 continue
+            # Internal flags are always survey-made, so only `targeting_flag` can name an existing flag.
+            if flag_field == "targeting_flag":
+                assert_can_write_targeting_flag(flag, user)
             if should_be_active:
                 # This write skips the flag serializer, so the dependency runtime check runs here.
                 lock_and_check_flag_activation(flag.id, team=survey.team, user=user)
@@ -1856,7 +1884,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             raise serializers.ValidationError("Schedule must be one of: once, recurring, always")
         return value
 
-    def validate(self, data):
+    def validate(self, data: dict) -> dict:
         linked_flag_id = data.get("linked_flag_id")
         linked_flag = None
         if linked_flag_id:
@@ -1873,6 +1901,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                 raise serializers.ValidationError("Targeting Feature Flag with this ID does not exist")
             # Re-saving a survey with the flag it already owns is not an adoption.
             if self.instance is None or self.instance.targeting_flag_id != targeting_flag_id:
+                assert_can_write_flag(targeting_flag, self.context["request"].user)
                 assert_flag_available_for(targeting_flag, product=FLAG_OWNER_SURVEY)
 
         linked_insight_id = data.get("linked_insight_id")
@@ -2235,6 +2264,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                         team_id=self.context["team_id"],
                         feature_flag_id=instance.targeting_flag_id,
                     )
+                    assert_can_write_targeting_flag(instance.targeting_flag, user)
                     # Manually delete the flag and log the change
                     # The `changes_between` method won't catch this because the flag (and underlying ForeignKey relationship)
                     # will have been deleted by the time the `changes_between` method is called, so we need to log the change manually
@@ -2260,6 +2290,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                 new_filters = validated_data["targeting_flag_filters"]
                 if instance.targeting_flag:
                     existing_targeting_flag = instance.targeting_flag
+                    assert_can_write_targeting_flag(existing_targeting_flag, user)
                     existing_targeting_flag_filters = existing_targeting_flag.filters
                     serialized_data_filters = {
                         **existing_targeting_flag_filters,
@@ -2706,7 +2737,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
                 team_id=self.team_id,
                 feature_flag_id=related_targeting_flag.id,
             )
-        if related_targeting_flag:
+            assert_can_write_targeting_flag(related_targeting_flag, request.user)
             related_targeting_flag.delete()
         if related_internal_targeting_flag:
             related_internal_targeting_flag.delete()
@@ -2801,8 +2832,10 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
 
         previous_end = survey.end_date
         survey.end_date = now
-        survey.save(update_fields=["end_date"])
-        sync_survey_flags_active_state(survey, cast(User, request.user))
+        with transaction.atomic():
+            lock_survey_flags(survey, cast(User, request.user))
+            survey.save(update_fields=["end_date"])
+            sync_survey_flags_active_state(survey, cast(User, request.user))
 
         log_activity(
             organization_id=self.organization.id,

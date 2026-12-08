@@ -1,4 +1,11 @@
+from typing import TYPE_CHECKING
+
 from django.apps import AppConfig
+
+if TYPE_CHECKING:
+    from posthog.api.file_system.deletion import DeletionContext
+
+    from products.surveys.backend.models import Survey
 
 
 class SurveysConfig(AppConfig):
@@ -28,7 +35,11 @@ class SurveysConfig(AppConfig):
             undo_message="Create a new survey using the saved configuration.",
         )
 
-        def _pre_delete(context, survey):
+        def _pre_delete(context: "DeletionContext", survey: "Survey") -> None:
+            from products.surveys.backend.api.survey import assert_can_write_targeting_flag
+
+            if survey.targeting_flag:
+                assert_can_write_targeting_flag(survey.targeting_flag, context.user)
             for attr in ("targeting_flag", "internal_targeting_flag"):
                 flag = getattr(survey, attr, None)
                 if flag:
