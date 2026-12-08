@@ -9,6 +9,7 @@ import { ReliabilityCard } from './cards/ReliabilityCard'
 import { RushHourCard } from './cards/RushHourCard'
 import { ShareCard } from './cards/ShareCard'
 import { SharesCard } from './cards/SharesCard'
+import { ShareSquare } from './cards/ShareSquare'
 import { SpeedCard } from './cards/SpeedCard'
 import { ToolCallsCard } from './cards/ToolCallsCard'
 import { TopToolsCard } from './cards/TopToolsCard'
@@ -83,7 +84,9 @@ const CARDS: MCPWrappedCardsApi = {
 
 function AllCards(): JSX.Element {
     return (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(20rem,1fr))] gap-4 p-4">
+        // Columns as wide as the story player, so every card has the height people see. A narrower card is
+        // shorter, and the poster's hedgehog loses its space.
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(24rem,1fr))] gap-4 p-4">
             <IntroCard card={CARDS.intro} projectName="Weather Co" year={2026} />
             <ToolCallsCard card={CARDS.tool_calls} />
             <TopToolsCard card={CARDS.top_tools} totalCalls={CARDS.tool_calls.total_calls} />
@@ -137,3 +140,11 @@ export default meta
 type Story = StoryObj<typeof AllCards>
 
 export const Cards: Story = {}
+
+export const SquareDownload: Story = {
+    render: () => (
+        <div className="p-4">
+            <ShareSquare cards={CARDS} projectName="Weather Co" year={2026} />
+        </div>
+    ),
+}

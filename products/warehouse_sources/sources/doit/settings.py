@@ -85,6 +85,20 @@ DOIT_ENDPOINTS: dict[str, DoItEndpoint] = {
         primary_keys=["id"],
         params={"maxResults": 100},
     ),
+    "Commitments": DoItEndpoint(
+        path="/analytics/v1/commitment-manager",
+        data_selector="commitments",
+        cursor_path="pageToken",
+        primary_keys=["id"],
+        params={"maxResults": 50, "sortBy": "createTime", "sortOrder": "asc"},
+    ),
+    "Allocations": DoItEndpoint(
+        path="/analytics/v1/allocations",
+        data_selector="allocations",
+        cursor_path="pageToken",
+        primary_keys=["id"],
+        params={"maxResults": 50, "sortBy": "createTime", "sortOrder": "asc"},
+    ),
     "InsightResourceResults": DoItEndpoint(
         path="/insights/v1/results/source/{sourceID}/insight/{insightKey}/resource-results",
         data_selector="resourceResults",

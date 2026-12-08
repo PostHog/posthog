@@ -16,7 +16,7 @@ export function SyncedBanner(): JSX.Element | null {
     if (discoveredInstallations.length > 0) {
         return (
             <LemonBanner type="info">
-                <p className="font-medium">The Stamphog app is installed on several GitHub accounts</p>
+                <p className="font-medium">The Stamphog GitHub app is installed on several GitHub accounts</p>
                 <p>Pick the one to connect to this project:</p>
                 <div className="flex flex-wrap gap-2">
                     {discoveredInstallations.map((installation) => (
@@ -39,9 +39,9 @@ export function SyncedBanner(): JSX.Element | null {
     if (appNotInstalled) {
         return (
             <LemonBanner type="warning">
-                <p className="font-medium">The Stamphog app isn't installed on GitHub yet</p>
+                <p className="font-medium">The Stamphog GitHub app isn't installed yet</p>
                 <p>
-                    Install the Stamphog app on your GitHub organization to connect its repositories.
+                    Install the Stamphog GitHub app on your GitHub organization to connect its repositories.
                     {installUrl && (
                         <>
                             {' '}

@@ -19,9 +19,8 @@ Queries reload when their inputs change or when the user refreshes the dashboard
 
 ## MCP setup recommendations
 
-The `marketing-analytics-setup-plan-mcp` feature flag controls whether the MCP server exposes the read-only `marketing-analytics-setup-plan` tool.
-The same flag also enables the read-only setup plan API independently of the Setup tab, dashboard, and source onboarding rollouts.
-Applying setup operations still requires the Setup or dashboard flag and the existing write permissions.
+The MCP server exposes the read-only `marketing-analytics-setup-plan` tool.
+Applying setup operations still requires the Setup flag and the existing write permissions.
 The tool returns ranked source connection recommendations with evidence and confidence, alongside other setup improvements.
 It supports `refresh=true` for an explicit rescan and does not connect accounts or apply changes.
 Incomplete or truncated scan results must be presented as such.
@@ -90,9 +89,6 @@ For Google Ads landing pages, enable `landing_page_stats` and wait for its first
 ## X Ads
 
 X Ads uses `twitter`, `x`, `twitter_ads`, and `x_ads` as its default source aliases.
-The `marketing-analytics-twitter-ads` flag controls availability in Marketing analytics, independently of the warehouse connector's `dwh-twitter-ads` release flag.
-When the Marketing analytics flag is off, X Ads is excluded from native reporting, connection menus, and health diagnostics, including attribution suggestions.
-Report UTM normalization stays stable across flag changes, as it does for the other native integrations.
 The connector retains its existing OAuth setup requirements.
 The new-source announcement uses the shared dismissal key: adding X Ads does not show it again to users who already opened the announcement.
 

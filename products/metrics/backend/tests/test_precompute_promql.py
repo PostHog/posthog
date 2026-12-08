@@ -30,6 +30,7 @@ from products.metrics.backend.precompute.promql_plan import (
     _is_delta_histogram,
     histogram_quantile,
     parse_promql,
+    step_skips_samples_hint,
 )
 from products.metrics.backend.promql import run_promql_range
 from products.metrics.backend.tests._fake_snuffle import FakeSnuffle, fake_snuffle
@@ -132,6 +133,51 @@ class TestParsePromQL(SimpleTestCase):
     def test_histogram_quantile_matches_prometheus(self, _name, quantile, buckets, expected):
         value = histogram_quantile(quantile, buckets)
         assert (math.isnan(value) and math.isnan(expected)) or value == pytest.approx(expected)
+
+    @parameterized.expand(
+        [
+            (
+                "range_smaller_than_auto_step",
+                "sum(increase(x[15m]))",
+                None,
+                "The step is 30m, wider than the [15m] range in the expression, so the samples between ranges are "
+                "skipped. Set interval to minute_15, or widen the range to [30m] or more.",
+            ),
+            (
+                "smallest_of_several_ranges",
+                "rate(a[1h]) / rate(b[5m])",
+                "minute_30",
+                "The step is 30m, wider than the [5m] range in the expression, so the samples between ranges are "
+                "skipped. Set interval to minute_5, or widen the range to [30m] or more.",
+            ),
+            (
+                "no_interval_fine_enough",
+                "rate(x[10s])",
+                None,
+                "The step is 30m, wider than the [10s] range in the expression, so the samples between ranges are "
+                "skipped. Widen the range to [30m] or more.",
+            ),
+            ("range_equal_to_step", "sum(increase(x[30m]))", None, None),
+            ("range_wider_than_step", "rate(x[1h])", None, None),
+            ("no_range", "sum(up)", None, None),
+            ("grafana_variable", "rate(x[$__rate_interval])", None, None),
+            ("unparseable_range", "rate(x[5])", None, None),
+            ("subquery", "max_over_time(rate(x[5m])[1h:])", None, None),
+            ("nested_brackets", "rate(x[5m]) / y\\[a[1m]]", None, None),
+            ("unmatched_bracket", "rate(x[5m]) / y\\[1", None, None),
+            ("pinned_by_at_after_offset", "rate(x[5m] offset -1h @ 100)", None, None),
+            (
+                "pinned_range_ignored",
+                "rate(x[5m] @ end()) / rate(y[15m])",
+                None,
+                "The step is 30m, wider than the [15m] range in the expression, so the samples between ranges are "
+                "skipped. Set interval to minute_15, or widen the range to [30m] or more.",
+            ),
+        ]
+    )
+    def test_step_skips_samples_hint(self, _name, expr, interval, expected):
+        date_to = dt.datetime(2026, 11, 12, 12, tzinfo=dt.UTC)
+        assert step_skips_samples_hint(expr, date_to - dt.timedelta(hours=25), date_to, interval) == expected
 
 
 def _snuffle() -> FakeSnuffle:
@@ -451,7 +497,13 @@ class TestDeltaHistogramLookup(ClickhouseTestMixin, APIBaseTest):
 
 @override_settings(IN_UNIT_TESTING=True)
 class TestMetricsQueryRunnerPromQLPrecompute(APIBaseTest):
-    def _run(self, snuffle: FakeSnuffle, user: User | SharedLinkUser | None = None, interval: str = "hour"):
+    def _run(
+        self,
+        snuffle: FakeSnuffle,
+        user: User | SharedLinkUser | None = None,
+        interval: str = "hour",
+        execution_mode: ExecutionMode = ExecutionMode.CALCULATE_BLOCKING_ALWAYS,
+    ):
         runner = MetricsQueryRunner(
             query=MetricsQuery(
                 language="promql",
@@ -474,7 +526,7 @@ class TestMetricsQueryRunnerPromQLPrecompute(APIBaseTest):
             patch("products.metrics.backend.facade.api.PRECOMPUTE_SHADOW_CHECK_RATE", 1.0),
             patch("posthog.hogql_queries.query_runner.report_user_or_team_action") as report,
         ):
-            response = runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS, dashboard_id=1)
+            response = runner.run(execution_mode=execution_mode, dashboard_id=1)
         (properties,) = [call.args[1] for call in report.call_args_list if call.args[0] == "query executed"]
         return response, properties
 
@@ -498,6 +550,9 @@ class TestMetricsQueryRunnerPromQLPrecompute(APIBaseTest):
             ):
                 fill_precomputed_metrics(self.team.pk, now=NOW)
             response, properties = self._run(snuffle, interval=interval)
+            _, hit_properties = self._run(
+                snuffle, interval=interval, execution_mode=ExecutionMode.CACHE_ONLY_NEVER_CALCULATE
+            )
 
         assert first.provenance is not None and first.provenance.mode == "raw"
         assert first_properties["precompute_provenance"] == "raw"
@@ -508,6 +563,11 @@ class TestMetricsQueryRunnerPromQLPrecompute(APIBaseTest):
         assert properties["precompute_shadow_checked"] is True
         assert properties["precompute_shadow_max_rel_diff"] == pytest.approx(0.0, abs=EXACT)
         assert properties["precompute_shadow_mismatched_points"] == 0
+        assert hit_properties["cache_hit"] is True
+        assert hit_properties["precompute_provenance"] == event_provenance
+        assert hit_properties["precompute_reasons"] == properties["precompute_reasons"]
+        assert hit_properties["computed_query_duration_ms"] == properties["query_duration_ms"]
+        assert "precompute_shadow_checked" not in hit_properties
 
     def test_a_shared_link_viewer_runs_raw_and_neither_creates_nor_keeps_a_metric_in_use(self):
         viewer = SharedLinkUser(SharingConfiguration(team=self.team, enabled=True))

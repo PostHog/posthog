@@ -26,6 +26,7 @@ describe('miniFiltersLogic', () => {
                     'events-pageview',
                     'events-autocapture',
                     'events-exceptions',
+                    'events-mcp',
                     'console-info',
                     'console-warn',
                     'console-error',
@@ -69,6 +70,7 @@ describe('miniFiltersLogic', () => {
                     'events-pageview',
                     'events-autocapture',
                     'events-exceptions',
+                    'events-mcp',
                     'console-info',
                     'console-warn',
                     'console-error',
@@ -78,6 +80,26 @@ describe('miniFiltersLogic', () => {
                     'logs-error',
                 ],
             })
+        })
+
+        it.each([
+            { posthogEnabled: true, alreadyBackfilled: false, expected: true },
+            { posthogEnabled: false, alreadyBackfilled: false, expected: false },
+            { posthogEnabled: true, alreadyBackfilled: true, expected: false },
+        ])('backfills the MCP filter on mount: %o', ({ posthogEnabled, alreadyBackfilled, expected }) => {
+            logic.actions.setMiniFilter('events-mcp', false)
+            logic.actions.setMiniFilter('events-posthog', posthogEnabled)
+            if (!alreadyBackfilled) {
+                const markerKey = Object.keys(localStorage).find((key) => key.includes('mcpMiniFilterBackfilled'))
+                localStorage.removeItem(markerKey!)
+            }
+            logic.unmount()
+
+            initKeaTests()
+            logic = miniFiltersLogic()
+            logic.mount()
+
+            expect(logic.values.selectedMiniFilters.includes('events-mcp')).toBe(expected)
         })
     })
 })

@@ -3,7 +3,7 @@ import posthog from 'posthog-js'
 
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { projectLogic } from 'scenes/projectLogic'
 import { userLogic } from 'scenes/userLogic'
@@ -58,9 +58,9 @@ function takeSetupIntent(): SetupIntent | null {
 
 const SETUP_STEPS = [
     `Load the ${SETUP_SKILL} skill first and follow its setup flow.`,
-    'Base the metrics on the insights and dashboards this project uses most, and skip any metric the catalog already has.',
+    'Find the measures in the insights, dashboards, notebooks and canvases this project uses most, and skip any that the catalog already has.',
+    'Show me the shortlist and ask which ones to save before you create anything.',
     'Leave everything you add as proposed so my team can review it. Do not approve anything.',
-    'When you finish, list what you proposed and why.',
 ]
 
 /**
@@ -289,7 +289,7 @@ export const catalogSetupLogic = kea<catalogSetupLogicType>([
             // pinned: analytics event name, renaming it breaks the setup funnel
             posthog.capture('data catalog setup with ai started', { source })
             actions.recordSetupStarted()
-            actions.openSidePanel(SidePanelTab.Max, autoRunMaxPrompt(buildPostHogAISetupPrompt()))
+            void openAiPrompt(buildPostHogAISetupPrompt())
         },
         copyAgentSetupPrompt: async ({ source }) => {
             const copied = await copyToClipboard(buildAgentSetupPrompt(values.currentProjectId), 'prompt')

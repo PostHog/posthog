@@ -176,7 +176,14 @@ function DestinationEmailTemplaterForm({
     mode: EmailEditorMode
     fieldsHidden?: boolean
 }): JSX.Element {
-    const { logicProps, mergeTags, activeContentTab } = useValues(emailTemplaterLogic)
+    const {
+        logicProps,
+        mergeTags,
+        activeContentTab,
+        usesDocumentEditor,
+        documentEditorOffered,
+        emailConversionPending,
+    } = useValues(emailTemplaterLogic)
     // The editor rebuilds itself when its options change, so it keeps the tags it started with.
     // Later changes reach it through setMergeTags in the logic.
     const [initialMergeTags] = useState(mergeTags)
@@ -221,8 +228,38 @@ function DestinationEmailTemplaterForm({
                     ))}
                 </div>
 
-                {mode === 'full' ? (
+                {mode === 'full' && usesDocumentEditor ? (
+                    <div className="relative flex flex-col flex-1 min-h-0">
+                        <div
+                            className={clsx(
+                                activeContentTab === 'visual'
+                                    ? 'flex flex-col flex-1 min-h-0'
+                                    : 'absolute inset-0 -z-10 opacity-0 pointer-events-none invisible'
+                            )}
+                        >
+                            <Suspense
+                                fallback={
+                                    <div className="flex justify-center p-8">
+                                        <Spinner className="text-2xl" />
+                                    </div>
+                                }
+                            >
+                                <EmailDocumentEditor />
+                            </Suspense>
+                        </div>
+                        {activeContentTab === 'plaintext' && <PlainTextEditor />}
+                    </div>
+                ) : mode === 'full' && emailConversionPending ? (
+                    <div className="flex justify-center p-8">
+                        <Spinner className="text-2xl" />
+                    </div>
+                ) : mode === 'full' ? (
                     <>
+                        {documentEditorOffered ? (
+                            <Suspense fallback={null}>
+                                <EmailEditorOldBar />
+                            </Suspense>
+                        ) : null}
                         <div className="relative flex flex-col flex-1">
                             <div
                                 className={clsx(
@@ -542,19 +579,17 @@ function NativeEmailTemplaterForm({
     // Unlayer tools panel starts collapsed to give the canvas room.
     const { sceneIntegrationEnabled } = useValues(sceneAgentPanelLogic)
 
-    const emailHeaderEnabled = useFeatureFlag('WORKFLOWS_EMAIL_HEADER')
     const isWorkflowEmail = logicProps.type === 'native_email' || logicProps.type === 'native_email_sandbox'
     const documentEditorActive = usesDocumentEditor && mode === 'full'
     // Each header field gets one short row to keep vertical space for the canvas. A transactional template adds its
     // sender as one summary line above, and a workflow email adds the sender and the recipients. A transactional
     // template in the new editor keeps the full header.
-    const workflowHeader = isWorkflowEmail && emailHeaderEnabled
     const compactHeader =
-        workflowHeader ||
+        isWorkflowEmail ||
         ((logicProps.type === 'native_email_template' || logicProps.type === 'native_email_transactional_template') &&
             mode === 'full' &&
             (!documentEditorActive || logicProps.type === 'native_email_template'))
-    const showSenderRow = workflowHeader || logicProps.type === 'native_email_transactional_template'
+    const showSenderRow = isWorkflowEmail || logicProps.type === 'native_email_transactional_template'
     // A modal shows the visual/plain-text switch in its own header, and a preview has no editor to switch.
     const showContentSwitch = mode === 'full' && logicProps.layout === 'inline' && !switchInHeader
     const preheaderVisible = isHeaderFieldShown(visibleFields, 'preheader')
@@ -573,7 +608,7 @@ function NativeEmailTemplaterForm({
                     ) : compactHeader ? (
                         <>
                             {showSenderRow && <EmailSenderRow />}
-                            {workflowHeader && <EmailRecipientFields />}
+                            {isWorkflowEmail && <EmailRecipientFields />}
                             <EmailHeaderRow
                                 label="Subject"
                                 error={logicProps.fieldErrors?.subject}

@@ -17,8 +17,6 @@ from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.utils import uuid7
-from posthog.session_recordings.models.session_recording import SessionRecording
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
@@ -32,6 +30,7 @@ from products.experiments.backend.session_buckets import MAX_BUCKET_METRICS, MAX
 from products.experiments.backend.session_exposure import MAX_SESSION_DURATION_HOURS
 from products.experiments.backend.test.utils import EXPERIMENT_EXPOSURE_EVENT_CUTOFF, override_exposure_event_cutoff
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.session_replay.backend.facade.testing import create_recording_row, produce_replay_summary
 
 from ee.api.test.base import APILicensedTest
 
@@ -139,7 +138,6 @@ class TestExperimentSessionBuckets(ClickhouseTestMixin, APILicensedTest):
         exposure_criteria: Optional[dict[str, Any]] = None,
         team: Optional[Team] = None,
         created_by: Optional[User] = None,
-        deleted: Optional[bool] = False,
     ) -> Experiment:
         team = team or self.team
         flag = FeatureFlag.objects.create(
@@ -164,7 +162,6 @@ class TestExperimentSessionBuckets(ClickhouseTestMixin, APILicensedTest):
             start_date=start_date,
             exposure_criteria=exposure_criteria or {},
             metrics=metrics or [],
-            deleted=deleted,
         )
 
     def _session(
@@ -261,12 +258,8 @@ class TestExperimentSessionBuckets(ClickhouseTestMixin, APILicensedTest):
         assert data["excluded_metrics"] == []
         assert data["used_exposure_fallback"] is False
 
-    # The column is nullable and the API counts a null as live, so the endpoint must serve that row too.
-    @parameterized.expand([("live", False), ("null_deleted", None)])
-    def test_no_metric_activity_returns_exposed_sessions_without_any_considered_metric(
-        self, _name: str, deleted: Optional[bool]
-    ) -> None:
-        experiment = self._create_experiment(metrics=[PURCHASE_METRIC, SIGNUP_METRIC], deleted=deleted)
+    def test_no_metric_activity_returns_exposed_sessions_without_any_considered_metric(self) -> None:
+        experiment = self._create_experiment(metrics=[PURCHASE_METRIC, SIGNUP_METRIC])
         quiet = self._session()
         self._session(events=[("purchase", datetime(2026, 1, 9, 10, 5, tzinfo=UTC))])
         self._session(events=[("signup", datetime(2026, 1, 9, 10, 5, tzinfo=UTC))])
@@ -963,9 +956,9 @@ class TestExperimentSessionBuckets(ClickhouseTestMixin, APILicensedTest):
             distinct_id="user2", events=[("purchase", datetime(2026, 1, 9, 10, 6, tzinfo=UTC))]
         )
         flush_persons_and_events()
-        blocked = SessionRecording.objects.create(team=self.team, session_id=blocked_session)
+        blocked_id = create_recording_row(team_id=self.team.id, session_id=blocked_session)
         AccessControl.objects.create(
-            team=self.team, resource="session_recording", resource_id=str(blocked.id), access_level="none"
+            team=self.team, resource="session_recording", resource_id=blocked_id, access_level="none"
         )
 
         response = self._post_bucket(experiment, bucket="fired_any", metric_uuids=[PURCHASE_METRIC["uuid"]])
@@ -991,9 +984,9 @@ class TestExperimentSessionBuckets(ClickhouseTestMixin, APILicensedTest):
             events=[("purchase", datetime(2026, 1, 9, 10, 5, tzinfo=UTC))],
         )
         flush_persons_and_events()
-        blocked = SessionRecording.objects.create(team=self.team, session_id=newer_blocked)
+        blocked_id = create_recording_row(team_id=self.team.id, session_id=newer_blocked)
         AccessControl.objects.create(
-            team=self.team, resource="session_recording", resource_id=str(blocked.id), access_level="none"
+            team=self.team, resource="session_recording", resource_id=blocked_id, access_level="none"
         )
 
         response = self._post_bucket(experiment, bucket="fired_any", metric_uuids=[PURCHASE_METRIC["uuid"]], limit=1)

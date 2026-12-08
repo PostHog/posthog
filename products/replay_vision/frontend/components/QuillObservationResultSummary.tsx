@@ -1,5 +1,5 @@
 import type { ReplayObservationApi } from '../generated/api.schemas'
-import { readResult } from './ObservationCard'
+import { readModelOutput } from '../utils/observation'
 import { QuillObservationPrimaryOutput } from './QuillObservationPrimaryOutput'
 
 export function QuillObservationResultSummary({ observation }: { observation: ReplayObservationApi }): JSX.Element {
@@ -7,7 +7,7 @@ export function QuillObservationResultSummary({ observation }: { observation: Re
         observation.status === 'ineligible' ||
         observation.status === 'failed' ||
         !observation.scanner_snapshot ||
-        !readResult(observation)
+        !readModelOutput(observation)
     ) {
         return <span className="text-muted-foreground text-sm">—</span>
     }

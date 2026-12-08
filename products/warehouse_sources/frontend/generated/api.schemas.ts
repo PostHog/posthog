@@ -711,6 +711,11 @@ export interface ExternalDataSchemaApi {
      * @nullable
      */
     readonly row_filter_columns: readonly RowFilterColumnApi[] | null
+    /**
+     * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+     * @nullable
+     */
+    readonly resync_history_limit_days: number | null
     /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
     readonly available_columns: readonly ExternalDataSchemaApiAvailableColumnsItem[]
     /** Whether exact source-side column metadata is available for safe source-query projection. */
@@ -971,6 +976,11 @@ export interface PatchedExternalDataSchemaApi {
      * @nullable
      */
     readonly row_filter_columns?: readonly RowFilterColumnApi[] | null
+    /**
+     * How many days back a resync of this schema re-imports, or `null` when a resync restores all the history the source has. A resync deletes the table first, so rows older than this window are lost.
+     * @nullable
+     */
+    readonly resync_history_limit_days?: number | null
     /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
     readonly available_columns?: readonly PatchedExternalDataSchemaApiAvailableColumnsItem[]
     /** Whether exact source-side column metadata is available for safe source-query projection. */
@@ -1103,12 +1113,16 @@ export interface ExternalDataSourceSerializersApi {
      * * `wizard` - wizard
      * * `self_driving` - self_driving */
     created_via?: ExternalDataSourceCreatedViaEnumApi | null
+    /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
     readonly status: string
     client_secret: string
     account_id: string
     /** The source type (e.g. 'Postgres', 'Stripe'). */
     readonly source_type: string
-    /** @nullable */
+    /**
+     * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+     * @nullable
+     */
     readonly latest_error: string | null
     /**
      * @maxLength 100
@@ -1348,12 +1362,16 @@ export interface PatchedExternalDataSourceSerializersApi {
      * * `wizard` - wizard
      * * `self_driving` - self_driving */
     created_via?: ExternalDataSourceCreatedViaEnumApi | null
+    /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
     readonly status?: string
     client_secret?: string
     account_id?: string
     /** The source type (e.g. 'Postgres', 'Stripe'). */
     readonly source_type?: string
-    /** @nullable */
+    /**
+     * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+     * @nullable
+     */
     readonly latest_error?: string | null
     /**
      * @maxLength 100
@@ -1999,6 +2017,8 @@ export interface SourceConnectLinkApi {
     auth_method: AuthMethodEnumApi
     /** Full URL to share with the user. It opens the source's connection form in PostHog — credentials never pass through the agent or the chat. */
     connect_url: string
+    /** URL of the project's connect page without a source picked. It lists the sources PostHog found in the project's code and lets the user connect several in a row. Share it instead of one connect_url per source when the user has several to connect. */
+    index_url: string
     /** Next steps for the agent to relay to the user. */
     instructions: string
 }
@@ -2563,6 +2583,8 @@ export interface SourceDocumentedTableApi {
     sync_methods: string[]
     incremental_fields: string[]
     primary_keys: string[]
+    /** Days of history a resync of this table imports again, or null when a resync restores all the history the source has. A resync deletes the table first, so older rows are lost. */
+    resync_history_limit_days?: number | null
 }
 
 /**
@@ -3380,10 +3402,21 @@ export type ExternalDataSourcesConnectLinkRetrieveParams = {
      */
     migration_item_id?: string
     /**
+     * Optional. 'index' makes the connect page create the source when the user saves, then return them to index_url. Can't be combined with migration_item_id.
+     */
+    return_to?: ExternalDataSourcesConnectLinkRetrieveReturnTo
+    /**
      * The source type to generate a connect link for (e.g. 'Stripe', 'Postgres', 'Hubspot').
      */
     source_type: string
 }
+
+export type ExternalDataSourcesConnectLinkRetrieveReturnTo =
+    (typeof ExternalDataSourcesConnectLinkRetrieveReturnTo)[keyof typeof ExternalDataSourcesConnectLinkRetrieveReturnTo]
+
+export const ExternalDataSourcesConnectLinkRetrieveReturnTo = {
+    Index: 'index',
+} as const
 
 export type ExternalDataSourcesOauthAccountsRetrieveParams = {
     /**

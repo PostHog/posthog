@@ -147,9 +147,11 @@ CREATE TABLE posthog.email_status_events_data (
   function_id String,
   sending_domain LowCardinality(String),
   scheduled_at Nullable(DateTime64(6, 'UTC')),
+  provider_message_id String,
   _timestamp DateTime,
   _offset UInt64,
-  _partition UInt64
+  _partition UInt64,
+  INDEX provider_message_id_idx provider_message_id TYPE bloom_filter(0.01) GRANULARITY 4
 ) ENGINE = ReplicatedMergeTree('/clickhouse/tables/noshard/posthog.email_status_events_data', '{replica}-{shard}') ORDER BY (team_id, created_at, message_id, status_at) PARTITION BY toYYYYMMDD(created_at) TTL toDate(created_at) + toIntervalDay(31) SETTINGS index_granularity = 1024, ttl_only_drop_parts = 1;
 CREATE TABLE posthog.error_tracking_issue_fingerprint_overrides (
   team_id Int64,
@@ -317,16 +319,6 @@ CREATE TABLE posthog.kafka_app_metrics2 (
   metric_name String,
   count Int64
 ) ENGINE = Kafka(msk_cluster) SETTINGS kafka_format = 'JSONEachRow', kafka_group_name = 'group1', kafka_topic_list = 'clickhouse_app_metrics2';
-CREATE TABLE posthog.kafka_app_metrics2_ws (
-  team_id Int64,
-  timestamp DateTime64(6, 'UTC'),
-  app_source LowCardinality(String),
-  app_source_id String,
-  instance_id String,
-  metric_kind String,
-  metric_name String,
-  count Int64
-) ENGINE = Kafka(warpstream_ingestion) SETTINGS kafka_format = 'JSONEachRow', kafka_group_name = 'clickhouse_app_metrics2_ws', kafka_topic_list = 'clickhouse_app_metrics2';
 CREATE TABLE posthog.kafka_billing_usage_records (
   schema_version UInt8,
   record_id String,
@@ -382,7 +374,8 @@ CREATE TABLE posthog.kafka_email_status_events (
   recipient String,
   function_id String,
   sending_domain LowCardinality(String),
-  scheduled_at Nullable(DateTime64(6, 'UTC'))
+  scheduled_at Nullable(DateTime64(6, 'UTC')),
+  provider_message_id String
 ) ENGINE = Kafka(warpstream_cyclotron) SETTINGS kafka_format = 'JSONEachRow', kafka_group_name = 'clickhouse_email_status_events', kafka_max_block_size = 100000, kafka_num_consumers = 1, kafka_poll_timeout_ms = 10000, kafka_skip_broken_messages = 100, kafka_thread_per_consumer = 1, kafka_topic_list = 'clickhouse_email_status';
 CREATE TABLE posthog.kafka_error_tracking_fingerprint_issue_state (
   team_id Int64,
@@ -636,15 +629,6 @@ CREATE TABLE posthog.kafka_log_entries_v3 (
   level LowCardinality(String),
   message String
 ) ENGINE = Kafka(msk_cluster) SETTINGS kafka_format = 'JSONEachRow', kafka_group_name = 'clickhouse_log_entries', kafka_skip_broken_messages = 100, kafka_topic_list = 'log_entries';
-CREATE TABLE posthog.kafka_log_entries_ws (
-  team_id UInt64,
-  log_source LowCardinality(String),
-  log_source_id String,
-  instance_id String,
-  timestamp DateTime64(6, 'UTC'),
-  level LowCardinality(String),
-  message String
-) ENGINE = Kafka(warpstream_ingestion) SETTINGS kafka_format = 'JSONEachRow', kafka_group_name = 'clickhouse_log_entries_ws', kafka_skip_broken_messages = 100, kafka_topic_list = 'log_entries';
 CREATE TABLE posthog.kafka_logs_avro (
   uuid String,
   trace_id String,
@@ -788,6 +772,7 @@ CREATE TABLE posthog.kafka_person_distinct_id_overrides (
 ) ENGINE = Kafka(msk_cluster) SETTINGS kafka_format = 'JSONEachRow', kafka_group_name = 'clickhouse-person-distinct-id-overrides', kafka_topic_list = 'clickhouse_person_distinct_id';
 CREATE TABLE posthog.kafka_person_group_membership (
   team_id Int64,
+  event String,
   distinct_id String,
   properties String,
   timestamp DateTime64(6, 'UTC'),
@@ -888,17 +873,6 @@ CREATE TABLE posthog.kafka_tophog (
   lane LowCardinality(String),
   labels Map(LowCardinality(String), String)
 ) ENGINE = Kafka(msk_cluster) SETTINGS date_time_input_format = 'best_effort', kafka_format = 'JSONEachRow', kafka_group_name = 'clickhouse_tophog', kafka_skip_broken_messages = 100, kafka_topic_list = 'clickhouse_tophog';
-CREATE TABLE posthog.kafka_tophog_ws (
-  timestamp DateTime64(6, 'UTC'),
-  metric LowCardinality(String),
-  type LowCardinality(String),
-  key Map(LowCardinality(String), String),
-  value Float64,
-  count UInt64,
-  pipeline LowCardinality(String),
-  lane LowCardinality(String),
-  labels Map(LowCardinality(String), String)
-) ENGINE = Kafka(warpstream_ingestion) SETTINGS date_time_input_format = 'best_effort', kafka_format = 'JSONEachRow', kafka_group_name = 'clickhouse_tophog_ws', kafka_skip_broken_messages = 100, kafka_topic_list = 'clickhouse_tophog';
 CREATE TABLE posthog.kafka_trace_spans_avro (
   uuid String,
   trace_id String,
@@ -1096,6 +1070,8 @@ CREATE TABLE posthog.logs34 (
   pattern_version UInt8,
   internal_source LowCardinality(String) DEFAULT '',
   auth_type LowCardinality(String) DEFAULT '',
+  _source_topic String,
+  _source_partition UInt32,
   INDEX idx_severity_text_set severity_text TYPE set(10) GRANULARITY 1,
   INDEX idx_attributes_str_keys mapKeys(attributes_map_str) TYPE bloom_filter(0.01) GRANULARITY 1,
   INDEX idx_attributes_str_values mapValues(attributes_map_str) TYPE bloom_filter(0.001) GRANULARITY 1,
@@ -1166,7 +1142,9 @@ CREATE TABLE posthog.logs_distributed (
   pattern String,
   pattern_version UInt8,
   internal_source LowCardinality(String) DEFAULT '',
-  auth_type LowCardinality(String) DEFAULT ''
+  auth_type LowCardinality(String) DEFAULT '',
+  _source_topic String,
+  _source_partition UInt32
 ) ENGINE = Distributed('posthog_single_shard', 'posthog', 'logs34');
 CREATE TABLE posthog.logs_kafka_metrics (
   _partition UInt32,
@@ -1827,6 +1805,12 @@ CREATE TABLE posthog.raw_error_tracking_issue_tags (
   _partition UInt64,
   INDEX kafka_timestamp_minmax_raw_error_tracking_issue_tags _timestamp TYPE minmax GRANULARITY 3
 ) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/noshard/posthog.raw_error_tracking_issue_tags', '{replica}-{shard}', version) ORDER BY (team_id, key, issue_id) SETTINGS index_granularity = 512;
+CREATE TABLE posthog.replay_metadata_purge_worklist (
+  run_id String,
+  team_id Int64,
+  session_id String,
+  created_at DateTime64(6, 'UTC') DEFAULT now64()
+) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/noshard/posthog.replay_metadata_purge_worklist', '{replica}-{shard}', created_at) ORDER BY (run_id, team_id, session_id) PARTITION BY run_id TTL created_at + toIntervalDay(7) SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
 CREATE TABLE posthog.sharded_ai_events (
   uuid UUID,
   event LowCardinality(String),
@@ -3985,7 +3969,9 @@ CREATE TABLE posthog.writable_logs34 (
   pattern String,
   pattern_version UInt8,
   internal_source LowCardinality(String) DEFAULT '',
-  auth_type LowCardinality(String) DEFAULT ''
+  auth_type LowCardinality(String) DEFAULT '',
+  _source_topic String,
+  _source_partition UInt32
 ) ENGINE = Distributed('posthog_single_shard', 'posthog', 'logs34') SETTINGS background_insert_batch = 1;
 CREATE TABLE posthog.writable_metrics4_attributes (
   team_id Int32,
@@ -4543,19 +4529,6 @@ CREATE MATERIALIZED VIEW posthog.app_metrics2_mv TO posthog.writable_app_metrics
   _offset,
   _partition
 FROM posthog.kafka_app_metrics2;
-CREATE MATERIALIZED VIEW posthog.app_metrics2_ws_mv TO posthog.writable_app_metrics2 (team_id Int64, timestamp DateTime64(6, 'UTC'), app_source LowCardinality(String), app_source_id String, instance_id String, metric_kind String, metric_name String, count Int64, _timestamp Nullable(DateTime), _offset UInt64, _partition UInt64) AS SELECT
-  team_id,
-  timestamp,
-  app_source,
-  app_source_id,
-  instance_id,
-  metric_kind,
-  metric_name,
-  count,
-  _timestamp,
-  _offset,
-  _partition
-FROM posthog.kafka_app_metrics2_ws;
 CREATE MATERIALIZED VIEW posthog.app_metrics_mv TO posthog.writable_app_metrics (team_id Int64, timestamp DateTime64(6, 'UTC'), plugin_config_id Int64, category LowCardinality(String), job_id String, successes Int64, successes_on_retry Int64, failures Int64, error_uuid UUID, error_type String, error_details String, _timestamp Nullable(DateTime), _offset UInt64, _partition UInt64) AS SELECT
   team_id,
   timestamp,
@@ -4613,7 +4586,7 @@ CREATE MATERIALIZED VIEW posthog.duplicate_events_mv TO posthog.writable_duplica
   _offset,
   _partition
 FROM posthog.kafka_duplicate_events;
-CREATE MATERIALIZED VIEW posthog.email_status_events_mv TO posthog.email_status_events_data (team_id Int64, message_id UUID, status LowCardinality(String), version UInt64, created_at DateTime64(6, 'UTC'), status_at DateTime64(6, 'UTC'), reason String, recipient String, function_id String, sending_domain LowCardinality(String), scheduled_at Nullable(DateTime64(6, 'UTC')), _timestamp Nullable(DateTime), _offset UInt64, _partition UInt64) AS SELECT
+CREATE MATERIALIZED VIEW posthog.email_status_events_mv TO posthog.email_status_events_data (team_id Int64, message_id UUID, status LowCardinality(String), version UInt64, created_at DateTime64(6, 'UTC'), status_at DateTime64(6, 'UTC'), reason String, recipient String, function_id String, sending_domain LowCardinality(String), scheduled_at Nullable(DateTime64(6, 'UTC')), provider_message_id String, _timestamp Nullable(DateTime), _offset UInt64, _partition UInt64) AS SELECT
   team_id,
   message_id,
   status,
@@ -4625,6 +4598,7 @@ CREATE MATERIALIZED VIEW posthog.email_status_events_mv TO posthog.email_status_
   function_id,
   sending_domain,
   scheduled_at,
+  provider_message_id,
   _timestamp,
   _offset,
   _partition
@@ -4992,7 +4966,7 @@ CREATE MATERIALIZED VIEW posthog.ingestion_warnings_v2_mv TO posthog.ingestion_w
   _offset,
   _partition
 FROM posthog.kafka_ingestion_warnings_v2;
-CREATE MATERIALIZED VIEW posthog.kafka_logs34_avro_mv TO posthog.writable_logs34 (uuid String, trace_id String, span_id String, trace_flags Int32, timestamp DateTime64(6), observed_timestamp DateTime64(6), body String, severity_text String, severity_number Int32, service_name String, instrumentation_scope String, event_name String, attributes_map_str Map(String, String), resource_attributes Map(String, String), team_id Int32, original_expiry_timestamp DateTime64(6), _partition UInt64, _topic LowCardinality(String), _offset UInt64, _record_count Int64, _bytes_uncompressed Nullable(Int64), _bytes_compressed Nullable(Int64), pattern String, pattern_version UInt8, internal_source LowCardinality(String), auth_type LowCardinality(String)) AS SELECT
+CREATE MATERIALIZED VIEW posthog.kafka_logs34_avro_mv TO posthog.writable_logs34 (uuid String, trace_id String, span_id String, trace_flags Int32, timestamp DateTime64(6), observed_timestamp DateTime64(6), body String, severity_text String, severity_number Int32, service_name String, instrumentation_scope String, event_name String, attributes_map_str Map(String, String), resource_attributes Map(String, String), team_id Int32, original_expiry_timestamp DateTime64(6), _partition UInt64, _topic LowCardinality(String), _offset UInt64, _record_count Int64, _bytes_uncompressed Nullable(Int64), _bytes_compressed Nullable(Int64), pattern String, pattern_version UInt8, internal_source LowCardinality(String), auth_type LowCardinality(String), _source_topic String, _source_partition UInt32) AS SELECT
   uuid,
   trace_id,
   span_id,
@@ -5025,7 +4999,9 @@ CREATE MATERIALIZED VIEW posthog.kafka_logs34_avro_mv TO posthog.writable_logs34
   ifNull(pattern, '') AS pattern,
   toUInt8(ifNull(pattern_version, 0)) AS pattern_version,
   _headers.value[indexOf(_headers.name, 'internal-source')] AS internal_source,
-  _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type
+  _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type,
+  _headers.value[indexOf(_headers.name, 'source_topic')] AS _source_topic,
+  toUInt32OrZero(_headers.value[indexOf(_headers.name, 'source_partition')]) AS _source_partition
 FROM posthog.kafka_logs_avro;
 CREATE MATERIALIZED VIEW posthog.kafka_logs_avro_billing_metrics_mv TO posthog.logs_billing_metrics (team_id Int32, time_bucket DateTime, service_name LowCardinality(String), bytes_uncompressed SimpleAggregateFunction(sum, Float64), bytes_compressed SimpleAggregateFunction(sum, Float64), record_count SimpleAggregateFunction(sum, UInt64)) AS SELECT
   team_id,
@@ -5047,16 +5023,27 @@ FROM
 GROUP BY
   team_id, time_bucket, service_name;
 CREATE MATERIALIZED VIEW posthog.kafka_logs_avro_kafka_metrics_mv TO posthog.logs_kafka_metrics (_partition UInt32, _topic String, max_offset SimpleAggregateFunction(max, UInt64), max_observed_timestamp SimpleAggregateFunction(max, DateTime64(6)), max_timestamp SimpleAggregateFunction(max, DateTime64(6)), max_created_at SimpleAggregateFunction(max, DateTime), max_lag SimpleAggregateFunction(max, Decimal(18, 6))) AS SELECT
-  _partition,
-  _topic,
-  maxSimpleState(_offset) AS max_offset,
+  kafka_partition AS _partition,
+  kafka_topic AS _topic,
+  maxSimpleState(kafka_offset) AS max_offset,
   maxSimpleState(observed_timestamp) AS max_observed_timestamp,
   maxSimpleState(timestamp) AS max_timestamp,
   maxSimpleState(now()) AS max_created_at,
   maxSimpleState(now() - observed_timestamp) AS max_lag
-FROM posthog.logs34
+FROM
+  (
+    SELECT
+      kafka_source.1 AS kafka_topic,
+      kafka_source.2 AS kafka_partition,
+      kafka_source.3 AS kafka_offset,
+      observed_timestamp,
+      timestamp
+    FROM
+      posthog.logs34 ARRAY JOIN [(_topic, _partition, _offset), (_source_topic, _source_partition, 0)] AS kafka_source
+    WHERE kafka_topic != ''
+  )
 GROUP BY
-  _partition, _topic;
+  kafka_partition, kafka_topic;
 CREATE MATERIALIZED VIEW posthog.kafka_metrics_avro4_mv TO posthog.metrics4_input (uuid String, team_id Int32, metric_name String, series_fingerprint UInt64, resource_fingerprint UInt64, timestamp DateTime64(6), observed_timestamp DateTime64(6), original_expiry_timestamp DateTime64(6), service_name String, metric_type String, value Float64, count UInt64, histogram_bounds Array(Float64), histogram_counts Array(UInt64), trace_id String, span_id String, trace_flags Int32, has_labels Bool, unit String, aggregation_temporality String, is_monotonic UInt8, instrumentation_scope String, resource_attributes Map(String, String), attributes Map(String, String), _partition UInt64, _topic LowCardinality(String), _offset UInt64, _source_topic String, _source_partition UInt32) AS SELECT
   uuid,
   toInt32OrZero(_headers.value[indexOf(_headers.name, 'team_id')]) AS team_id,
@@ -5170,18 +5157,6 @@ CREATE MATERIALIZED VIEW posthog.log_entries_v3_mv TO posthog.writable_log_entri
   _timestamp,
   _offset
 FROM posthog.kafka_log_entries_v3
-WHERE toDate(timestamp) <= today();
-CREATE MATERIALIZED VIEW posthog.log_entries_ws_mv TO posthog.writable_log_entries (team_id UInt64, log_source LowCardinality(String), log_source_id String, instance_id String, timestamp DateTime64(6, 'UTC'), level LowCardinality(String), message String, _timestamp Nullable(DateTime), _offset UInt64) AS SELECT
-  team_id,
-  log_source,
-  log_source_id,
-  instance_id,
-  timestamp,
-  level,
-  message,
-  _timestamp,
-  _offset
-FROM posthog.kafka_log_entries_ws
 WHERE toDate(timestamp) <= today();
 CREATE MATERIALIZED VIEW posthog.logs32_to_log_attributes TO posthog.log_attributes (team_id Int32, time_bucket DateTime64(0), original_expiry_time_bucket DateTime64(0), service_name LowCardinality(String), resource_fingerprint UInt64, attribute_key LowCardinality(String), attribute_value String, attribute_type LowCardinality(String), attribute_count SimpleAggregateFunction(sum, UInt64)) AS SELECT
   team_id,
@@ -5652,6 +5627,8 @@ FROM
       dictHas('posthog.person_group_membership_config_dict', tuple(team_id))
     AND
       (person_mode != 'propertyless')
+    AND
+      (event != '$feature_flag_called')
     AND
       (JSONExtractRaw(properties, '$update_person_last_seen_at') != 'false')
   )
@@ -6134,17 +6111,6 @@ CREATE MATERIALIZED VIEW posthog.tophog_mv TO posthog.writable_tophog (timestamp
   lane,
   labels
 FROM posthog.kafka_tophog;
-CREATE MATERIALIZED VIEW posthog.tophog_ws_mv TO posthog.writable_tophog (timestamp DateTime64(6, 'UTC'), metric LowCardinality(String), type LowCardinality(String), key Map(LowCardinality(String), String), value Float64, count UInt64, pipeline LowCardinality(String), lane LowCardinality(String), labels Map(LowCardinality(String), String)) AS SELECT
-  timestamp,
-  metric,
-  type,
-  key,
-  value,
-  count,
-  pipeline,
-  lane,
-  labels
-FROM posthog.kafka_tophog_ws;
 CREATE MATERIALIZED VIEW posthog.trace_span_to_attributes TO posthog.trace_attributes (team_id Int32, original_expiry_time_bucket DateTime64(0), time_bucket DateTime64(0), service_name LowCardinality(String), resource_fingerprint UInt64, attribute_key LowCardinality(String), attribute_value String, attribute_type LowCardinality(String), attribute_count SimpleAggregateFunction(sum, UInt64)) AS SELECT
   team_id,
   original_expiry_time_bucket,
@@ -6747,6 +6713,7 @@ CREATE TABLE posthog.email_status_events (
   function_id String,
   sending_domain LowCardinality(String),
   scheduled_at Nullable(DateTime64(6, 'UTC')),
+  provider_message_id String,
   _timestamp DateTime,
   _offset UInt64,
   _partition UInt64

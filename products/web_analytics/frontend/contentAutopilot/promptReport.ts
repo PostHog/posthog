@@ -2,11 +2,12 @@ import { dayjs } from 'lib/dayjs'
 
 import type {
     AEOPromptDailyEngineStatsApi,
+    AEOPromptEngineStatsApi,
     AEOPromptStatsApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { formatShare, shareDelta } from './shares'
-import { isNoSearchEngine } from './utils'
+import { isNoSearchEngine, sortEngines } from './utils'
 
 export type PromptVisibilityMetric = 'cited' | 'mentioned' | 'position'
 /** The metrics a single answer can only pass or fail, so the prompt page can count yes and no answers. */
@@ -120,6 +121,12 @@ const rateKpi = (
 
 export const POSITION_DESCRIPTION =
     'Where your link sits among the sources of answers that cite you, on average. #1 is first. Lower is better.'
+
+export const MENTION_PLACE_DESCRIPTION =
+    'Where your brand is named among the competitors in your catalog, by first mention, on average over answers that name you. #1 is named first. Lower is better.'
+
+export const MENTION_PLACE_NO_COMPETITORS_DESCRIPTION =
+    'Your catalog has no competitors to compare against. Add competitors in your brands settings to see where your brand is named among them.'
 
 export const positionLabel = (position: number): string => `#${Math.round(position * 10) / 10}`
 
@@ -262,3 +269,28 @@ export const promptSentimentSummary = (stats: AEOPromptStatsApi, engines: string
     )
     return { ...totals, scored: totals.positive + totals.neutral + totals.negative, byEngine }
 }
+
+export type PromptEngineRow = Pick<
+    AEOPromptEngineStatsApi,
+    'engine' | 'checks' | 'failed' | 'mention_rate' | 'citation_rate' | 'avg_position'
+>
+
+/** The API's `engines` cover the prompt's whole history, so these rows sum the window's daily counts, as the tiles do. */
+export const promptEngineRows = (stats: Pick<AEOPromptStatsApi, 'daily'>): PromptEngineRow[] =>
+    sortEngines(stats.daily.map((row) => row.engine)).flatMap((engine) => {
+        const rows = stats.daily.filter((row) => row.engine === engine)
+        const totals = sumDaily(rows)
+        const answered = totals.checks - totals.failed
+        return answered > 0
+            ? [
+                  {
+                      engine,
+                      checks: totals.checks,
+                      failed: totals.failed,
+                      mention_rate: rate(totals.mentioned, answered),
+                      citation_rate: rate(totals.cited, answered),
+                      avg_position: pooledPosition(rows),
+                  },
+              ]
+            : []
+    })

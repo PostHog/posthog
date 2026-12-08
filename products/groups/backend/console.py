@@ -166,7 +166,7 @@ class GroupTypeEditor:
             return None
         before, after = _display_values(previous), _display_values(edit)
         changes = "; ".join(f"{FIELD_LABELS[field]}: {before[field]} to {after[field]}" for field in fields)
-        messages.success(request, f"Saved group type {self.index} for team '{obj.name}'. {changes}.")
+        messages.success(request, f"Saved group type {self.index} for project '{obj.name}'. {changes}.")
         return None
 
 
@@ -219,7 +219,7 @@ class GroupTypesPanel(Panel):
                 "created_at": format_created_at(group_type.created_at),
                 "baseline": api.group_type_fingerprint(group_type),
             },
-            description=f"The team sees the new names in the app. {CREATED_AT_EFFECT}",
+            description=f"The customer sees the new names in the app. {CREATED_AT_EFFECT}",
             undo_hint="To undo, edit the group type again and enter the old values. The message after saving lists them.",
         )
 

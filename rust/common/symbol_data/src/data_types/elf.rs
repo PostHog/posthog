@@ -13,8 +13,8 @@ impl SymbolData for ElfDebugInfo {
         Ok(Self { data })
     }
 
-    fn into_bytes(self) -> Vec<u8> {
-        self.data
+    fn into_bytes(self) -> Result<Vec<u8>, crate::error::Error> {
+        Ok(self.data)
     }
 
     fn data_type() -> SymbolDataType {

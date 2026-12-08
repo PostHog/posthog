@@ -731,6 +731,19 @@ describe('API helper', () => {
             await expect(api.get('api/environments/2/insights')).resolves.toBeNull()
         })
 
+        it('resolves a binary body as a blob only when the caller opts in', async () => {
+            const blob = new Blob(['png-bytes'], { type: 'image/png' })
+            const binaryResponse = (): any => ({
+                ...fakeResponse({ text: bodyOf('png-bytes') }),
+                headers: new Headers({ 'Content-Type': 'image/png' }),
+                blob: () => Promise.resolve(blob),
+            })
+            fakeFetch.mockResolvedValueOnce(binaryResponse()).mockResolvedValueOnce(binaryResponse())
+
+            await expect(api.get('api/environments/2/ai_blob', { blobForBinaryResponse: true })).resolves.toBe(blob)
+            await expect(api.get('api/environments/2/ai_blob')).rejects.toBeInstanceOf(ApiError)
+        })
+
         it('resolves a 204 to null even when reading its empty body rejects', async () => {
             fakeFetch.mockResolvedValue(
                 fakeResponse({ status: 204, text: () => Promise.reject(new TypeError('Load failed')) })

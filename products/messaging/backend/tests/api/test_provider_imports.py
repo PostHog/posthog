@@ -2,17 +2,25 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
 from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
+from posthog.rate_limit import BurstRateThrottle
+from posthog.redis import TEST_clear_clients
+from posthog.token_bucket import Budget, TEST_reset_scripts
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
-from products.messaging.backend.facade.provider_imports import ProviderImportRejected
+from products.messaging.backend.facade.provider_imports import DomainSetupCheckResult
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError
+
+DOMAIN_CHECK = DomainSetupCheckResult(
+    fits=("a.example.com",), wont_fit=(), unverified_slots_left=3, unverified_limit=3, checked_all=True
+)
 
 
 @patch("products.messaging.backend.provider_imports.runs.start_provider_import_workflow")
@@ -51,24 +59,49 @@ class TestProviderImportsAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("without_cohort_write", ["hog_flow:write", "person:read"], ["automations"], 403),
-            ("with_cohort_write", ["hog_flow:write", "person:read", "cohort:write"], ["automations"], 400),
-            ("full_access_key", ["*"], ["automations"], 400),
-            ("other_steps_need_no_cohort_write", ["hog_flow:write", "person:read"], ["templates"], 400),
-            ("contacts_without_person_write", ["hog_flow:write", "person:read", "cohort:write"], ["contacts"], 403),
-            ("new_people_without_cohort_write", ["hog_flow:write", "person:write"], ["new_people"], 403),
-            ("contacts_with_both", ["hog_flow:write", "cohort:write", "person:write"], ["contacts"], 400),
+            ("without_cohort_write", ["hog_flow:write", "person:read"], ["automations"], False, 403),
+            ("with_cohort_write", ["hog_flow:write", "person:read", "cohort:write"], ["automations"], False, 400),
+            ("full_access_key", ["*"], ["automations"], False, 400),
+            ("other_steps_need_no_cohort_write", ["hog_flow:write", "person:read"], ["templates"], False, 400),
+            (
+                "contacts_without_person_write",
+                ["hog_flow:write", "person:read", "cohort:write"],
+                ["contacts"],
+                False,
+                403,
+            ),
+            ("new_people_without_cohort_write", ["hog_flow:write", "person:write"], ["new_people"], False, 403),
+            ("contacts_with_both", ["hog_flow:write", "cohort:write", "person:write"], ["contacts"], False, 400),
+            ("domains_without_integration_write", ["hog_flow:write", "person:read"], ["domain_setup"], True, 403),
+            (
+                "domains_as_a_member",
+                ["hog_flow:write", "person:read", "integration:write"],
+                ["domain_setup"],
+                False,
+                403,
+            ),
+            (
+                "domains_as_an_admin",
+                ["hog_flow:write", "person:read", "integration:write"],
+                ["domain_setup"],
+                True,
+                400,
+            ),
         ]
     )
-    def test_steps_that_write_beyond_workflows_need_those_scopes_on_a_key(
+    def test_steps_that_write_beyond_workflows_need_the_access_for_it(
         self,
         _mock_client_class: MagicMock,
         start_workflow: MagicMock,
         _name: str,
         scopes: list[str],
         steps: list[str],
+        is_admin: bool,
         expected: int,
     ) -> None:
+        if is_admin:
+            self.organization_membership.level = OrganizationMembership.Level.ADMIN
+            self.organization_membership.save()
         key = self.create_personal_api_key_with_scopes(scopes)
         self.client.logout()
 
@@ -104,22 +137,38 @@ class TestProviderImportsAPI(APIBaseTest):
         assert response.status_code == expected, response.json()
         start_workflow.assert_not_called()
 
-    @parameterized.expand([("person_viewer", "viewer", 403), ("person_editor", "editor", 400)])
-    def test_importing_contacts_needs_person_edit_access(
+    @parameterized.expand(
+        [
+            ("person_viewer", "contacts", "person", "viewer", 403),
+            ("person_editor", "contacts", "person", "editor", 400),
+            ("integration_viewer", "domain_setup", "integration", "viewer", 403),
+            ("integration_editor", "domain_setup", "integration", "editor", 400),
+        ]
+    )
+    def test_steps_need_edit_access_to_what_they_write(
         self,
         _mock_client_class: MagicMock,
         start_workflow: MagicMock,
         _name: str,
-        person_access: str,
+        step: str,
+        resource: str,
+        access: str,
         expected: int,
     ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save(update_fields=["available_product_features"])
-        AccessControl.objects.create(team=self.team, resource="person", resource_id=None, access_level=person_access)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            organization_member=self.organization_membership,
+            access_level="admin",
+        )
+        AccessControl.objects.create(team=self.team, resource=resource, resource_id=None, access_level=access)
 
-        response = self.client.post(self._url(), {"provider": "resend", "steps": ["contacts"], "api_key": "re_key"})
+        response = self.client.post(self._url(), {"provider": "resend", "steps": [step], "api_key": "re_key"})
 
         assert response.status_code == expected, response.json()
         start_workflow.assert_not_called()
@@ -136,8 +185,7 @@ class TestProviderImportsAPI(APIBaseTest):
         self.organization_membership.save(update_fields=["level"])
         steps = ["categories", "suppressions", "opt_outs", "contacts"]
 
-        with patch("products.messaging.backend.facade.provider_imports.feature_enabled_or_false", return_value=True):
-            response = self.client.post(self._url(), {"provider": "customerio", "steps": steps})
+        response = self.client.post(self._url(), {"provider": "customerio", "steps": steps})
 
         assert response.status_code == expected, response.json()
 
@@ -176,15 +224,46 @@ class TestProviderImportsAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("unknown_step", ["automations"], None, status.HTTP_400_BAD_REQUEST, "no step named automations"),
+            (
+                "unknown_step",
+                {"steps": ["automations"], "api_key": "app-key"},
+                None,
+                status.HTTP_400_BAD_REQUEST,
+                "no step named automations",
+                None,
+            ),
+            (
+                "no_key",
+                {"steps": ["suppressions"]},
+                None,
+                status.HTTP_400_BAD_REQUEST,
+                "API key",
+                "missing_credentials",
+            ),
             (
                 "rejected_key",
-                ["suppressions"],
+                {"steps": ["suppressions"], "api_key": "app-key"},
                 401,
                 status.HTTP_400_BAD_REQUEST,
                 "Customer.io rejected the App API key",
+                "invalid_credentials",
             ),
-            ("provider_down", ["suppressions"], 503, status.HTTP_503_SERVICE_UNAVAILABLE, "returned HTTP 503"),
+            (
+                "unknown_setting",
+                {"steps": ["suppressions"], "api_key": "app-key", "settings": {"colour": "blue"}},
+                None,
+                status.HTTP_400_BAD_REQUEST,
+                "no setting named colour",
+                "invalid_settings",
+            ),
+            (
+                "provider_down",
+                {"steps": ["suppressions"], "api_key": "app-key"},
+                503,
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "returned HTTP 503",
+                None,
+            ),
         ]
     )
     def test_does_not_start_an_import_that_cannot_run(
@@ -192,20 +271,25 @@ class TestProviderImportsAPI(APIBaseTest):
         mock_client_class: MagicMock,
         start_workflow: MagicMock,
         _name: str,
-        steps: list[str],
+        body: dict,
         topics_status: int | None,
         expected_status: int,
         expected_detail: str,
+        expected_reason: str | None,
     ) -> None:
         if topics_status is not None:
             mock_client_class.return_value.get_subscription_topics.side_effect = CustomerIOAPIError(
                 "Customer.io API error", status_code=topics_status
             )
 
-        response = self.client.post(self._url(), {"provider": "customerio", "steps": steps, "api_key": "app-key"})
+        with patch("products.messaging.backend.presentation.views.provider_imports.report_user_action") as report:
+            response = self.client.post(self._url(), {"provider": "customerio", **body})
 
         assert response.status_code == expected_status, response.json()
         assert expected_detail in response.json()["detail"]
+        assert [call.args[2].get("reason") for call in report.call_args_list] == (
+            [expected_reason] if expected_reason else []
+        )
         start_workflow.assert_not_called()
         assert not Integration.objects.filter(team_id=self.team.id, kind="customerio-app").exists()
 
@@ -232,6 +316,106 @@ class TestProviderImportsAPI(APIBaseTest):
 
         assert response.status_code == expected, response.json()
 
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_BUDGET",
+        Budget(burst=1, per_hour=1),
+    )
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.check_domain_setup",
+        return_value=DOMAIN_CHECK,
+    )
+    def test_checking_domains_for_a_provider_that_cannot_add_them_is_a_bad_request(
+        self, _check: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        TEST_clear_clients()
+        responses = [
+            self.client.post(f"{self._url()}domain_setup_check/", {"provider": "customerio", "api_key": "app-key"})
+            for _ in range(2)
+        ]
+        resend = self.client.post(f"{self._url()}domain_setup_check/", {"provider": "resend", "api_key": "re_key"})
+
+        assert [response.status_code for response in responses] == [status.HTTP_400_BAD_REQUEST] * 2
+        assert "can't add sending domains" in responses[0].json()["detail"]
+        assert resend.status_code == status.HTTP_200_OK, resend.content
+
+    @parameterized.expand([("redis_up", False), ("redis_down", True)])
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_BUDGET",
+        Budget(burst=2, per_hour=1),
+    )
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_FALLBACK_BUDGET",
+        Budget(burst=2, per_hour=1),
+    )
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.check_domain_setup",
+        return_value=DOMAIN_CHECK,
+    )
+    def test_domain_checks_share_a_project_budget_that_is_on_by_default(
+        self,
+        _name: str,
+        redis_down: bool,
+        _check: MagicMock,
+        _mock_client_class: MagicMock,
+        _start_workflow: MagicMock,
+    ) -> None:
+        TEST_clear_clients()
+        TEST_reset_scripts()
+        self.addCleanup(TEST_reset_scripts)
+        if redis_down:
+            broken = MagicMock()
+            broken.register_script.return_value.side_effect = RedisConnectionError("down")
+            self.enterContext(patch("posthog.token_bucket.get_client", return_value=broken))
+        body = {"provider": "resend", "api_key": "re_key"}
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        viewer_only = AccessControl.objects.create(
+            team=self.team, resource="hog_flow", resource_id=None, access_level="viewer"
+        )
+
+        # Calls the check refuses don't spend the project's budget.
+        for _ in range(3):
+            assert self.client.post(f"{self._url()}domain_setup_check/", body).status_code == 403
+        viewer_only.delete()
+        for _ in range(2):
+            assert self.client.post(f"{self._url()}domain_setup_check/", body).status_code == 200
+        throttled = self.client.post(f"{self._url()}domain_setup_check/", body)
+        other_actions = self.client.get(f"{self._url()}providers/")
+
+        assert throttled.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert throttled.json()["detail"].startswith(
+            "This project checked its sending domains too many times. Try again in"
+        )
+        assert throttled.headers["Retry-After"]
+        assert other_actions.status_code == status.HTTP_200_OK
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.DOMAIN_CHECK_BUDGET",
+        Budget(burst=1, per_hour=1),
+    )
+    @patch(
+        "products.messaging.backend.presentation.views.provider_imports.check_domain_setup",
+        return_value=DOMAIN_CHECK,
+    )
+    def test_a_per_key_limit_on_the_domain_check_does_not_spend_the_project_budget(
+        self, _check: MagicMock, _enabled: MagicMock, _mock_client_class: MagicMock, _start_workflow: MagicMock
+    ) -> None:
+        TEST_clear_clients()
+        key = self.create_personal_api_key_with_scopes(["hog_flow:read"])
+        self.client.logout()
+        body = {"provider": "resend", "api_key": "re_key"}
+
+        with patch.object(BurstRateThrottle, "rate", "0/minute"):
+            per_key = self.client.post(f"{self._url()}domain_setup_check/", body, HTTP_AUTHORIZATION=f"Bearer {key}")
+        allowed = self.client.post(f"{self._url()}domain_setup_check/", body, HTTP_AUTHORIZATION=f"Bearer {key}")
+
+        assert per_key.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert per_key.json()["detail"].startswith("Request was throttled.")
+        assert allowed.status_code == status.HTTP_200_OK
+
     def test_starting_an_import_with_a_key_needs_person_read(
         self, _mock_client_class: MagicMock, start_workflow: MagicMock
     ) -> None:
@@ -248,70 +432,23 @@ class TestProviderImportsAPI(APIBaseTest):
         start_workflow.assert_not_called()
 
 
-@patch("products.messaging.backend.facade.provider_imports.feature_enabled_or_false", return_value=False)
-class TestProviderImportFlag(APIBaseTest):
-    @parameterized.expand([("resend",), ("postmark",), ("mailchimp",)])
-    def test_a_flagged_provider_stays_hidden_and_refused_while_its_flag_is_off(
-        self, _flag: MagicMock, provider: str
-    ) -> None:
+class TestProviderImportOptions(APIBaseTest):
+    def test_offers_every_provider_and_its_contact_steps(self) -> None:
         url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
 
-        providers = self.client.get(f"{url}providers/").json()
-        response = self.client.post(url, {"provider": provider, "steps": ["suppressions"], "api_key": "a_key"})
+        providers = {row["key"]: row for row in self.client.get(f"{url}providers/").json()}
 
-        assert [provider["key"] for provider in providers] == ["customerio"]
-        assert response.status_code == 400
-        assert f"Unknown import provider: {provider}" in str(response.json())
+        assert sorted(providers) == ["customerio", "loops", "mailchimp", "mailgun", "postmark", "resend", "sendgrid"]
+        for key in ("customerio", "mailgun", "sendgrid"):
+            assert {"contacts", "new_people"} <= {step["key"] for step in providers[key]["steps"]}, key
 
-    def test_mailgun_needs_its_flag_and_a_region(self, flag: MagicMock) -> None:
+    def test_mailgun_needs_a_region(self) -> None:
         url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
-        body = {"provider": "mailgun", "steps": ["bounces"], "api_key": "key"}
-        flag.return_value = False
-        assert "mailgun" not in [row["key"] for row in self.client.get(f"{url}providers/").json()]
-        assert self.client.post(url, body).status_code == 400
-
-        flag.return_value = True
         mailgun = next(row for row in self.client.get(f"{url}providers/").json() if row["key"] == "mailgun")
-        response = self.client.post(url, body)
 
-        assert [setting["key"] for setting in mailgun["settings"]] == ["region", "template_versions"]
+        response = self.client.post(url, {"provider": "mailgun", "steps": ["bounces"], "api_key": "key"})
+
+        assert [setting["key"] for setting in mailgun["settings"]] == ["region", "template_versions", "mailing_lists"]
         assert any("names on the email preferences page" in step for step in mailgun["next_steps"])
         assert response.status_code == 400
         assert "Mailgun region" in response.json()["detail"]
-
-    def test_mailgun_contacts_need_their_own_flag(self, flag: MagicMock) -> None:
-        flag.side_effect = lambda key, *_args, **_kwargs: key == "workflows-mailgun-import"
-        url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
-
-        [mailgun] = [row for row in self.client.get(f"{url}providers/").json() if row["key"] == "mailgun"]
-        response = self.client.post(
-            url,
-            {
-                "provider": "mailgun",
-                "steps": ["bounces", "complaints", "unsubscribes", "mailing_lists", "contacts"],
-                "settings": {"region": "us"},
-                "api_key": "key",
-            },
-        )
-
-        assert not {"contacts", "new_people"} & {step["key"] for step in mailgun["steps"]}
-        assert response.status_code == 400
-        assert "no step named contacts" in response.json()["detail"]
-
-    @parameterized.expand([("contacts_off", False), ("contacts_on", True)])
-    @patch("products.messaging.backend.presentation.views.provider_imports.start_provider_import")
-    def test_a_flagged_step_stays_hidden_and_refused_while_its_flag_is_off(
-        self, _name: str, contacts_on: bool, start: MagicMock, flag: MagicMock
-    ) -> None:
-        flag.side_effect = lambda key, *_args, **_kwargs: contacts_on or key == "workflows-sendgrid-import"
-        start.side_effect = ProviderImportRejected("started")
-        url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
-
-        sendgrid = next(row for row in self.client.get(f"{url}providers/").json() if row["key"] == "sendgrid")
-        body = {"provider": "sendgrid", "steps": ["suppressions", "contacts"], "api_key": "a_key"}
-        response = self.client.post(url, body)
-
-        assert ("contacts" in [step["key"] for step in sendgrid["steps"]]) == contacts_on
-        assert ("Contacts don't become people" in sendgrid["not_imported"]) != contacts_on
-        assert response.status_code == 400
-        assert response.json()["detail"] == ("started" if contacts_on else "SendGrid has no step named contacts.")

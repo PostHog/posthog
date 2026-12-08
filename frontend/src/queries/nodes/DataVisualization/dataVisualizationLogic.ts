@@ -721,6 +721,7 @@ export interface dataVisualizationLogicValues {
     isPinningEnabled: boolean
     isShowingCachedResults: boolean
     isTableVisualization: boolean
+    isTextWrapped: boolean
     isTransposed: boolean
     needsHogVm: boolean
     numericalColumns: Column[]
@@ -810,6 +811,9 @@ export interface dataVisualizationLogicActions {
     }
     setTableSorted: () => {
         value: true
+    }
+    setTextWrapped: (wrapped: boolean) => {
+        wrapped: boolean
     }
     setTransposeResults: (transpose: boolean) => {
         transpose: boolean
@@ -1104,6 +1108,7 @@ export const dataVisualizationLogic = kea<dataVisualizationLogicType>([
         toggleColumnPin: (columnName: string) => ({ columnName }),
         setTableSorted: true,
         setTransposeResults: (transpose: boolean) => ({ transpose }),
+        setTextWrapped: (wrapped: boolean) => ({ wrapped }),
         _setQuery: (node: VisualizationNode) => ({ node }),
     })),
     reducers(({ props }) => ({
@@ -1400,6 +1405,12 @@ export const dataVisualizationLogic = kea<dataVisualizationLogicType>([
             false,
             {
                 setTableSorted: () => true,
+            },
+        ],
+        isTextWrapped: [
+            false,
+            {
+                setTextWrapped: (_, { wrapped }) => wrapped,
             },
         ],
     })),
@@ -2062,6 +2073,9 @@ export const dataVisualizationLogic = kea<dataVisualizationLogicType>([
                 },
             }))
         },
+        setTextWrapped: ({ wrapped }) => {
+            posthog.capture('sql table text wrapped', { wrapped, query_kind: values.query.kind })
+        },
         toggleChartSettingsPanel: ({ open }) => {
             const shouldOpen = open ?? !values.isChartSettingsPanelOpen
             if (!shouldOpen) {
@@ -2114,6 +2128,7 @@ export const dataVisualizationLogic = kea<dataVisualizationLogicType>([
 
             // When query columns update, clear all internal values and re-setup tabular columns and chart series
 
+            // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
             const oldTabularColumnSettings: (SelectedYAxis | null)[] | null = JSON.parse(
                 JSON.stringify(values.tabularColumnSettings)
             )

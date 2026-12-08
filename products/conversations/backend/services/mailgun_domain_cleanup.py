@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
 
+from django.conf import settings
 from django.contrib.postgres.aggregates import BoolOr
 from django.db.models import Max
 from django.db.models.functions import Lower
@@ -22,7 +23,6 @@ import requests
 import structlog
 
 from posthog.dataclasses import frozen
-from posthog.models.instance_setting import get_instance_setting
 
 from products.conversations.backend.mailgun import delete_domain, get_domain, list_domains
 from products.conversations.backend.models import EmailChannel, EmailChannelKind, MailgunDomainRegistration
@@ -35,8 +35,10 @@ ORPHAN_MIN_AGE = timedelta(hours=1)
 # a Mailgun registration created this close to its first channel, so a later reclaim stays unowned.
 BACKFILL_MATCH_WINDOW = timedelta(minutes=10)
 # Both the newest channel and the Mailgun registration must be this old, so a verify that registers an
-# expired domain again starts a new period.
-ABANDONED_SETUP_AGE = timedelta(days=90)
+# expired domain again starts a new period. Setups that complete verify within days of connecting, and
+# every unverified registration holds one of the account's capped domain slots, so a week is enough.
+# A setup that verifies after this gets new DNS records, because verify registers the domain again.
+ABANDONED_SETUP_AGE = timedelta(days=7)
 MAX_DELETIONS_PER_RUN = 100
 MAX_PRUNE_CHECKS_PER_RUN = 100
 DELETE_PAUSE_SECONDS = 0.1
@@ -123,7 +125,7 @@ def _abandoned_setup_domains(cutoff: datetime, domain: str | None = None) -> set
 
 def _scan_orphans(mailgun_domains: list[dict[str, Any]], now: datetime, adopted: dict[str, str]) -> OrphanScan:
     protected: set[str] = set()
-    inbound_domain = get_instance_setting("CONVERSATIONS_EMAIL_INBOUND_DOMAIN")
+    inbound_domain = settings.CONVERSATIONS_EMAIL_INBOUND_DOMAIN
     if inbound_domain:
         protected.add(inbound_domain.lower())
 

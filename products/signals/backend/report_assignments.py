@@ -631,6 +631,10 @@ def claim_report(
         include_pull_request = bool(details) or actor.task_id is not None
         before = assignment_snapshot(locked_report, assignment, include_pull_request=include_pull_request)
         if claim_id and (assignment is None or str(assignment.claim_id) != claim_id):
+            # Dismissing a report already ends its claim, so the release an agent sends when it walks away
+            # has nothing left to do.
+            if release and assignment is None:
+                return None
             if not release and _repeats_attach_under_ended_claim(locked_report, claim_id, actor, details):
                 return None
             raise ReportClaimConflict("This claim is no longer active.")

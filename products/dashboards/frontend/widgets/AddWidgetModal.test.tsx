@@ -32,6 +32,7 @@ const MOCK_DASHBOARD: DashboardType = {
     tags: [],
     created_at: '2020-01-01T00:00:00Z',
     created_by: {
+        type: 'human',
         id: 1,
         first_name: 'Test',
         last_name: 'User',
@@ -82,20 +83,21 @@ describe('AddWidgetModal', () => {
         expect(screen.queryByText('Notebook widget')).not.toBeInTheDocument()
     })
 
-    it.each([
-        [false, ['Activity', 'Error tracking', 'Experiments', 'Logs', 'Session replay', 'Support', 'Surveys']],
-        [
-            true,
-            ['Activity', 'Error tracking', 'Experiments', 'Logs', 'Metrics', 'Session replay', 'Support', 'Surveys'],
-        ],
-    ])('shows alphabetized product badges when the metrics flag is %s', (metricsEnabled, expectedBadges) => {
-        featureFlagLogic.mount()
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.METRICS]: metricsEnabled })
+    it('shows alphabetized product badges', () => {
         renderAddWidgetModal()
 
         const badges = screen.getByTestId('dashboard-widget-product-badges')
-        expect(Array.from(badges.children).map((badge) => badge.textContent)).toEqual(expectedBadges)
-        expect(!!screen.queryByText('Metrics', { selector: 'h5' })).toEqual(metricsEnabled)
+        expect(Array.from(badges.children).map((badge) => badge.textContent)).toEqual([
+            'Activity',
+            'Error tracking',
+            'Experiments',
+            'Logs',
+            'Metrics',
+            'Session replay',
+            'Support',
+            'Surveys',
+        ])
+        expect(screen.getByText('Metrics', { selector: 'h5' })).toBeInTheDocument()
     })
 
     it('filters widget sections to the selected product badges', async () => {

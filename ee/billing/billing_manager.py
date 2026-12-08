@@ -561,7 +561,7 @@ class BillingManager:
             products = self.get_default_products(organization, timeout=timeout)
             response["products"] = products["products"]
 
-        response["stripe_portal_url"] = f"{settings.SITE_URL}/api/billing/portal"
+        response["stripe_portal_url"] = f"{settings.SITE_URL}/api/organizations/{organization.id}/billing/portal"
 
         usage_summary = response.get("usage_summary") or {}
         if organization.usage:
@@ -1189,6 +1189,10 @@ class BillingManager:
         self, organization: Organization, grants: EffectiveBillingGrants
     ) -> dict[str, Any]:
         return self._organization_get(organization, grants, "usage/status/")
+
+    def get_project_usage_status(self, organization: Organization, grants: EffectiveBillingGrants) -> dict[str, Any]:
+        # A paid product's limit is the organization's spend limit in units, so the project routes never get it.
+        return self._organization_get(organization, grants, "project/usage/status/")
 
     def get_organization_spend(self, organization: Organization, grants: EffectiveBillingGrants) -> dict[str, Any]:
         return self._organization_get(organization, grants, "spend/")

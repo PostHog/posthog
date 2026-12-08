@@ -21,10 +21,16 @@ from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, Sou
 
 
 def _driver(
-    symbols: str | None = "AAPL", access_key: str = "supersecret", cik_codes: str | None = None
+    symbols: str | None = "AAPL",
+    access_key: str = "supersecret",
+    cik_codes: str | None = None,
+    commodity_names: str | None = None,
 ) -> SourceDriver:
     return SourceDriver(
-        MarketstackSource(), MarketstackSourceConfig(access_key=access_key, symbols=symbols, cik_codes=cik_codes)
+        MarketstackSource(),
+        MarketstackSourceConfig(
+            access_key=access_key, symbols=symbols, cik_codes=cik_codes, commodity_names=commodity_names
+        ),
     )
 
 
@@ -93,6 +99,8 @@ class TestRequiresSymbols:
             ("tickerinfo", "[missing_symbols]"),
             ("companyratings", "[missing_symbols]"),
             ("submissions", "[missing_cik_codes]"),
+            ("commodities", "[missing_commodity_names]"),
+            ("commoditieshistory", "[missing_commodity_names]"),
         ]
     )
     def test_endpoints_require_their_lookup_values(self, endpoint: str, expected_code: str) -> None:
@@ -328,10 +336,51 @@ class TestFanOutEndpoints:
                     },
                 ],
             ),
+            (
+                "commodities_keeps_snapshot_row",
+                "commodities",
+                {"data": [{"commodity_name": "gold", "commodity_price": "100.5", "percentage_day": "0.4%"}]},
+                [{"commodity_name": "gold", "commodity_price": "100.5", "percentage_day": "0.4%"}],
+            ),
+            (
+                "commoditieshistory_one_row_per_price",
+                "commoditieshistory",
+                {
+                    "result": {
+                        "basics": {"frequency": "1day"},
+                        "data": [
+                            {
+                                "commodity_unit": "USD/t.oz",
+                                "commodity_prices": [
+                                    {"date": "2026-09-01", "commodity_price": "100.5"},
+                                    {"date": "2026-09-02", "commodity_price": "101.25"},
+                                ],
+                            },
+                            {"commodity_name": "gold", "commodity_prices": None},
+                        ],
+                    }
+                },
+                [
+                    {
+                        "commodity_name": "gold",
+                        "commodity_unit": "USD/t.oz",
+                        "frequency": "1day",
+                        "date": "2026-09-01",
+                        "commodity_price": "100.5",
+                    },
+                    {
+                        "commodity_name": "gold",
+                        "commodity_unit": "USD/t.oz",
+                        "frequency": "1day",
+                        "date": "2026-09-02",
+                        "commodity_price": "101.25",
+                    },
+                ],
+            ),
         ]
     )
     def test_row_shaping(self, _name: str, endpoint: str, body: dict[str, Any], expected: list[dict]) -> None:
-        result = _driver(cik_codes="0000000001").run(endpoint, [ScriptedResponse(json=body)])
+        result = _driver(cik_codes="0000000001", commodity_names="gold").run(endpoint, [ScriptedResponse(json=body)])
 
         assert result.raised is None
         assert result.rows == expected
@@ -374,3 +423,54 @@ class TestFanOutEndpoints:
         assert isinstance(result.raised, ValueError)
         assert "[function_access_restricted]" in str(result.raised)
         assert "supersecret" not in str(result.raised)
+
+    @parameterized.expand(
+        [
+            ("full_refresh", None, None),
+            ("incremental", "2026-09-02", "2026-09-02"),
+        ]
+    )
+    def test_commodity_history_windows_on_the_cursor(
+        self, _name: str, last_value: str | None, expected_date_from: str | None
+    ) -> None:
+        empty = ScriptedResponse(json={"result": {"basics": {}, "data": []}})
+
+        result = _driver(commodity_names="gold").run(
+            "commoditieshistory",
+            [empty],
+            db_incremental_field_last_value=last_value,
+            should_use_incremental_field=last_value is not None,
+        )
+
+        assert result.raised is None
+        assert result.params("commodity_name") == ["gold"]
+        assert result.params("date_from") == ([expected_date_from] if expected_date_from else [None])
+        assert result.response is not None
+        # One series per commodity, so the rows are not one ascending series.
+        assert result.response.sort_mode is None
+        assert result.response.partition_keys == ["date"]
+
+
+class TestBondFanOut:
+    def test_requests_each_listed_country(self) -> None:
+        countries = _page([{"country": "germany"}, {"country": "japan"}, {"country": "germany"}, {}], total=4)
+        bond = ScriptedResponse(json={"data": [{"type": "10Y", "yield": "2.5"}]})
+
+        result = _driver(symbols=None).run("bond", [countries, bond, bond])
+
+        assert result.raised is None
+        assert result.paths == ["/v2/bondlist", "/v2/bond", "/v2/bond"]
+        assert result.params("country") == [None, "germany", "japan"]
+        assert [(row["country"], row["type"]) for row in result.rows] == [("germany", "10Y"), ("japan", "10Y")]
+
+    def test_resumes_from_the_next_country(self) -> None:
+        countries = _page([{"country": "germany"}, {"country": "japan"}], total=2)
+        bond = ScriptedResponse(json={"data": [{"country": "japan", "type": "10Y"}]})
+
+        result = _driver(symbols=None).run(
+            "bond", [countries, bond], resume_state=MarketstackResumeConfig(next_offset=1)
+        )
+
+        assert result.raised is None
+        assert result.params("country") == [None, "japan"]
+        assert result.rows == [{"country": "japan", "type": "10Y"}]

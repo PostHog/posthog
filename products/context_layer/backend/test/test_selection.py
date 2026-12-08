@@ -1,13 +1,15 @@
 import json
 import time
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from threading import BoundedSemaphore, Event
 from typing import Any
 from urllib.parse import quote
 from uuid import uuid4
 
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from django.conf import settings
 from django.test import SimpleTestCase, override_settings
@@ -32,6 +34,8 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.rate_limit import ContextSelectionTaskThrottle
 
+from products.context_layer.backend import posthog_skills as posthog_skills_module
+from products.context_layer.backend.posthog_skills import PostHogSkill, posthog_skills
 from products.context_layer.backend.presentation.selection import ContextSelectionViewSet
 from products.context_layer.backend.selection import (
     MAX_CONTEXT_CHARS,
@@ -44,8 +48,10 @@ from products.context_layer.backend.selection import (
     SelectionInput,
     SelectionUnavailable,
     bounded_request,
+    mentioned_names,
     prepare_context_selection,
     selection_flag,
+    served_posthog_skill_names,
 )
 from products.tasks.backend.models import Task, TaskRun
 
@@ -93,6 +99,15 @@ class TestSelection(SimpleTestCase):
                 return_value=flag_result("treatment"),
             )
         )
+        self.skills_flag = self.enterContext(
+            patch("products.context_layer.backend.selection.posthoganalytics.feature_enabled", return_value=False)
+        )
+        self.all_flags = self.enterContext(
+            patch(
+                "products.context_layer.backend.selection.posthoganalytics.get_all_flags",
+                return_value={"mcp-exec-skills": True},
+            )
+        )
         self.client_factory = self.enterContext(
             patch("products.context_layer.backend.selection.build_system_one_client")
         )
@@ -100,6 +115,7 @@ class TestSelection(SimpleTestCase):
         self.model.decide.side_effect = self.decide
         self.skill: dict[str, object] = {"name": "activation-guide", "description": "Activation definition"}
         self.rows: dict[str, list[dict[str, object]]] = {"llm_skills/search/": [self.skill]}
+        self.skills_by_name: list[dict[str, object]] = [self.skill]
         self.status = 200
         self.states: list[dict[str, Any]] = []
         self.requests: list[httpx.Request] = []
@@ -122,6 +138,9 @@ class TestSelection(SimpleTestCase):
         path = request.url.path.split("/42/")[1]
         status = 200 if path == "llm_skills/search/" else self.status
         rows = self.rows.get(path, [])
+        if path == "llm_skills/by_names/":
+            names = json.loads(request.content)["names"]
+            rows = [skill for skill in self.skills_by_name if skill["name"] in names]
         return httpx.Response(
             status,
             headers={"Location": "https://other.example.com/"} if status == 302 else {},
@@ -215,7 +234,7 @@ class TestSelection(SimpleTestCase):
             if long_source == "certification":
                 self.rows[path][0]["proposed_status"] = "deprecated"
         result = self.selector.prepare(time.monotonic() + 60)
-        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(len(self.requests), 6)
         self.assertEqual(result.context.count('"reference":'), 5)
         self.assertIn(f"skill_name={self.skill['name']}", result.context)
         self.assertNotIn("version=", result.context)
@@ -250,6 +269,9 @@ class TestSelection(SimpleTestCase):
             self.assertEqual(request.headers["Authorization"], "Bearer fake-sandbox-token")
             self.assertTrue(request.url.path.startswith("/api/projects/42/"))
             self.assertEqual(request.url.host, "posthog.example.com")
+            if request.url.path.endswith("/llm_skills/by_names/"):
+                self.assertEqual(json.loads(request.content)["names"], sorted(mentioned_names(prompt)))
+                continue
             parameter = "query" if "search/" in request.url.path else "search"
             query = request.url.params[parameter]
             self.assertLessEqual(len(query), 200)
@@ -284,6 +306,9 @@ class TestSelection(SimpleTestCase):
         )
         self.selector.prepare(time.monotonic() + 60)
         for sent in self.requests:
+            if sent.url.path.endswith("/llm_skills/by_names/"):
+                self.assertEqual("reply" in json.loads(sent.content)["names"], origin != Task.OriginProduct.SLACK)
+                continue
             query = sent.url.params["query" if "search/" in sent.url.path else "search"]
             self.assertEqual("Reply in this thread" in query, origin != Task.OriginProduct.SLACK)
         self.assertEqual(self.states[0]["user_request"], request)
@@ -294,12 +319,15 @@ class TestSelection(SimpleTestCase):
             ("named", "see /phs activation-guide", True, False),
             ("named_in_a_list", "use activation-guide,retention-guide", True, False),
             ("named_and_the_rerank_fails", "see /phs activation-guide", True, True),
+            ("named_outside_the_search_results", "see /phs activation-guide", True, False, False),
             ("not_named", "how is activation defined?", False, False),
         ]
     )
     def test_a_skill_named_in_the_request_is_injected_without_the_rerank(
-        self, name: str, prompt: str, named: bool, rerank_fails: bool
+        self, name: str, prompt: str, named: bool, rerank_fails: bool, searched: bool = True
     ) -> None:
+        if not searched:
+            self.rows["llm_skills/search/"] = []
         if rerank_fails:
             self.rows["llm_skills/search/"] = [self.skill, {**self.skill, "name": "slow-guide"}]
         self.selector = ContextSelector(
@@ -372,7 +400,7 @@ class TestSelection(SimpleTestCase):
         result = self.selector.prepare(time.monotonic() + 60)
         self.assertIn("Activation definition", result.context)
         self.assertEqual(result.reason, "selected")
-        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(len(self.requests), 6)
 
     @parameterized.expand(
         [
@@ -388,8 +416,7 @@ class TestSelection(SimpleTestCase):
     ) -> None:
         self.flag.return_value = flag_result(mode, {"model": "test/decision-model"})
         self.selector.admit = Mock(return_value=admitted)
-        with override_settings(POSTHOG_INTERNAL_ORG_IDS=[str(self.run_record.team.organization_id)]):
-            result = self.selector.prepare(time.monotonic() + 60)
+        result = self.selector.prepare(time.monotonic() + 60)
         selects = mode in ("shadow", "treatment")
         self.assertEqual(result.mode, mode)
         self.assertEqual(bool(result.context), inject)
@@ -409,26 +436,23 @@ class TestSelection(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("object", {"model": "openai/gpt-6-luna"}, True, "shadow", "openai/gpt-6-luna"),
-            ("json_text", '{"model": "openai/gpt-6-luna"}', True, "shadow", "openai/gpt-6-luna"),
-            ("customer_org", {"model": "openai/gpt-6-luna"}, False, "shadow", settings.HOGQL_PROMPT_JEV_MODEL),
-            ("no_payload", None, True, "shadow", settings.HOGQL_PROMPT_JEV_MODEL),
-            ("no_model_key", {"other": 1}, True, "shadow", settings.HOGQL_PROMPT_JEV_MODEL),
-            ("model_not_text", {"model": 5}, True, "shadow", settings.HOGQL_PROMPT_JEV_MODEL),
-            ("not_json", "{", True, "shadow", settings.HOGQL_PROMPT_JEV_MODEL),
-            ("flag_service_down", RuntimeError("down"), True, "disabled", settings.HOGQL_PROMPT_JEV_MODEL),
+            ("object", {"model": "openai/gpt-6-luna"}, "shadow", "openai/gpt-6-luna"),
+            ("json_text", '{"model": "openai/gpt-6-luna"}', "shadow", "openai/gpt-6-luna"),
+            ("no_payload", None, "shadow", settings.HOGQL_PROMPT_JEV_MODEL),
+            ("no_model_key", {"other": 1}, "shadow", settings.HOGQL_PROMPT_JEV_MODEL),
+            ("model_not_text", {"model": 5}, "shadow", settings.HOGQL_PROMPT_JEV_MODEL),
+            ("not_json", "{", "shadow", settings.HOGQL_PROMPT_JEV_MODEL),
+            ("flag_service_down", RuntimeError("down"), "disabled", settings.HOGQL_PROMPT_JEV_MODEL),
         ]
     )
     def test_one_flag_evaluation_gives_the_mode_and_the_decision_model(
-        self, name: str, payload: object, internal: bool, mode: str, model: str
+        self, name: str, payload: object, mode: str, model: str
     ) -> None:
         if isinstance(payload, Exception):
             self.flag.side_effect = payload
         else:
             self.flag.return_value = flag_result("shadow", payload)
-        internal_orgs = [str(self.run_record.team.organization_id)] if internal else []
-        with override_settings(POSTHOG_INTERNAL_ORG_IDS=internal_orgs):
-            decision = selection_flag(self.run_record, self.selector.actor)
+        decision = selection_flag(self.run_record, self.selector.actor)
         self.assertEqual(decision, FlagDecision(mode=mode, model=model))
         self.assertEqual(self.flag.call_count, 1)
 
@@ -542,6 +566,171 @@ class TestSelection(SimpleTestCase):
         if outcome != "empty":
             self.assertEqual(self.client_factory.call_args.kwargs["properties"]["selection_step"], "rerank")
 
+    @parameterized.expand(
+        [
+            ("flag_off", False, None),
+            ("flag_on", True, None),
+            ("one_request_fails", True, "TimeoutError"),
+            ("workers_busy", True, "CapacityError"),
+        ]
+    )
+    def test_posthog_skills_are_ranked_whole_behind_their_own_flag(
+        self, _name: str, enabled: bool, error: str | None
+    ) -> None:
+        fails = error is not None
+        # The catalog below needs three workers: two ranking requests and the flag check.
+        capacity = BoundedSemaphore(2 if error == "CapacityError" else 3)
+        self.skills_flag.return_value = enabled
+        catalog = (
+            *(
+                PostHogSkill(name=f"how-to-{i:02}", description=f"Does job {i}", body=f"BODY-{i:02} steps")
+                for i in range(40)
+            ),
+            PostHogSkill(name="not-served", description="", body="", feature_flag="off-flag"),
+            PostHogSkill(name="slack-only", description="", body="", consumers=("slack",)),
+        )
+        steps: list[str] = []
+
+        def decide(*, state: dict[str, Any], questions: dict[str, Question]) -> SystemOneResult:
+            step = self.client_factory.call_args.kwargs["properties"]["selection_step"]
+            steps.append(step)
+            titles = {key: state["candidates"][key]["title"] for key in questions if key != "useful"}
+            if error == "TimeoutError" and "how-to-39" in titles.values():
+                raise httpx.ReadTimeout("slow")
+            self.states.append(state)
+            wanted = ("how-to-07", "activation-guide", "not-served", "slack-only")
+            return parse_system_one_response(
+                {
+                    "model": "test",
+                    "answers": {
+                        key: {"noul": 0.95 if titles.get(key, "") in wanted or key == "useful" else 0.1}
+                        for key in questions
+                    },
+                },
+                questions,
+            )
+
+        self.model.decide.side_effect = decide
+        with (
+            patch("products.context_layer.backend.selection.posthog_skills", return_value=catalog),
+            patch("products.context_layer.backend.selection.is_privacy_mode_enabled", return_value=True),
+            patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture,
+            patch("products.context_layer.backend.selection._SKILL_CAPACITY", capacity),
+        ):
+            result = self.selector.prepare(time.monotonic() + 60)
+        if error == "CapacityError":
+            self.assertTrue(all(capacity.acquire(blocking=False) for _ in range(2)))
+        properties = capture.call_args.kwargs["properties"]
+        ranked = [
+            c for state in self.states for c in state.get("candidates", {}).values() if c["kind"] == "posthog_skill"
+        ]
+        self.assertIn("skill-get: skill_name=activation-guide", result.context)
+        self.assertEqual("learn posthog:how-to-07" in result.context, enabled and not fails)
+        self.assertNotIn("BODY-07", result.context)
+        self.assertNotIn("not-served", result.context)
+        self.assertEqual(properties["posthog_skill_count"], 41 if enabled else 0)
+        self.assertEqual(properties["source_errors"].get("posthog_skill"), error)
+        self.assertEqual(
+            [c.get("ref") for c in properties["candidates"] if c["kind"] == "posthog_skill"],
+            [None] if enabled and not fails else [],
+        )
+        if enabled and not fails:
+            self.assertEqual(len(ranked), 41)
+            self.assertNotIn("slack-only", [c["title"] for c in ranked])
+            self.assertTrue(any("BODY-07" in c["text"] for c in ranked))
+
+    def test_a_failed_organizational_rerank_keeps_the_posthog_skills(self) -> None:
+        self.skills_flag.return_value = True
+
+        def decide(*, state: dict[str, Any], questions: dict[str, Question]) -> SystemOneResult:
+            kinds = {c["kind"] for c in state.get("candidates", {}).values()}
+            if "useful" not in questions and kinds != {"posthog_skill"}:
+                raise ValueError("refused")
+            return parse_system_one_response(
+                {"model": "test", "answers": {key: {"noul": 0.95} for key in questions}}, questions
+            )
+
+        self.model.decide.side_effect = decide
+        catalog = (PostHogSkill(name="how-to", description="Does a job", body=""),)
+        with (
+            patch("products.context_layer.backend.selection.posthog_skills", return_value=catalog),
+            patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture,
+        ):
+            result = self.selector.prepare(time.monotonic() + 60)
+        self.assertIn("learn posthog:how-to", result.context)
+        self.assertNotIn("activation-guide", result.context)
+        properties = capture.call_args.kwargs["properties"]
+        self.assertEqual((properties["reason"], properties["error_type"]), ("selected", "ValueError"))
+
+    @parameterized.expand(
+        [
+            ("skill_flag_off", {"mcp-exec-skills": True}, {"open"}),
+            ("skill_flag_on", {"mcp-exec-skills": True, "some-flag": True}, {"flagged", "open"}),
+            ("skill_flag_variant", {"mcp-exec-skills": True, "some-flag": "test"}, {"open"}),
+            ("learn_off", {"some-flag": True}, set()),
+            ("no_answer", None, set()),
+        ]
+    )
+    def test_served_skills_are_the_ones_learn_returns_to_the_user(
+        self, _name: str, flags: dict[str, object] | None, expected: set[str]
+    ) -> None:
+        catalog = (
+            PostHogSkill(name="flagged", description="", body="", feature_flag="some-flag"),
+            PostHogSkill(name="open", description="", body=""),
+        )
+        self.all_flags.return_value = flags
+        served = served_posthog_skill_names(catalog, "actor", {"organization": "org", "project": "uuid"})
+        self.assertEqual(served, expected)
+        self.assertEqual(
+            self.all_flags.call_args,
+            call(
+                "actor",
+                groups={"organization": "org", "project": "uuid"},
+                flag_keys_to_evaluate=["mcp-exec-skills", "some-flag"],
+            ),
+        )
+
+    def test_the_posthog_catalog_holds_customer_skills_with_their_limits(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            headers = {
+                "served": "audience: customer",
+                "flagged": "audience: customer\n  feature_flag: some-flag",
+                "bad-flag": "audience: customer\n  feature_flag: false",
+                "one-consumer": "audience: customer\n  consumers: slack, posthog_ai",
+                "internal": "audience: internal",
+            }
+            for name, metadata in headers.items():
+                folder = Path(root) / "product" / "skills" / name
+                folder.mkdir(parents=True)
+                (folder / "SKILL.md").write_text(
+                    f"---\nname: {name}\nmetadata:\n  {metadata}\ndescription: >\n  Does\n  things\n---\n\n# Body\n"
+                )
+            posthog_skills.cache_clear()
+            self.addCleanup(posthog_skills.cache_clear)
+            with patch.object(posthog_skills_module, "_PRODUCTS_DIR", Path(root)):
+                catalog = posthog_skills()
+        self.assertEqual(
+            [(skill.name, skill.feature_flag, skill.consumers) for skill in catalog],
+            [
+                ("bad-flag", "False", ()),
+                ("flagged", "some-flag", ()),
+                ("one-consumer", None, ("slack", "posthog_ai")),
+                ("served", None, ()),
+            ],
+        )
+        self.assertEqual((catalog[3].description, catalog[3].body.strip()), ("Does things", "# Body"))
+
+    def test_the_posthog_catalog_matches_the_skills_learn_serves(self) -> None:
+        served_file = Path(settings.BASE_DIR) / "services" / "mcp" / "src" / "generated" / "served-skills.json"
+        served = {
+            name: (entry.get("feature_flag"), tuple(entry.get("consumers", ())))
+            for name, entry in json.loads(served_file.read_text())["skills"].items()
+        }
+        catalog = {skill.name: (skill.feature_flag, skill.consumers) for skill in posthog_skills()}
+
+        self.assertTrue(served)
+        self.assertEqual(catalog, served)
+
     def test_render_enforces_budget_deduplication_and_untrusted_delimiters(self) -> None:
         record = Candidate(
             id="passage",
@@ -598,6 +787,9 @@ class TestSelection(SimpleTestCase):
         serialized = json.dumps(properties)
         self.assertNotIn("Secret", serialized)
         self.assertEqual(metric_id in serialized, not privacy_mode)
+
+    def test_mentioned_names_skip_words_longer_than_a_skill_name(self) -> None:
+        self.assertEqual(mentioned_names(f"/phs self-driving-dwh {'a' * 65} --"), {"phs", "self-driving-dwh"})
 
 
 class TestSelectionPermissions(SimpleTestCase):

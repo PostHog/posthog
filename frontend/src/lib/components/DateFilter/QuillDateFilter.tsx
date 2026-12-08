@@ -28,7 +28,8 @@ export interface QuillDateFilterProps {
 
 /** The experimental chip-based date filter: the presets panel beside a stock quill DateTimePicker,
  * with the calendar collapsed behind the panel's "Custom range…" row. Composed app-side so the
- * design system stays untouched while this is an experiment. */
+ * design system stays untouched while this is an experiment. Render it in a `PopoverContent`, which
+ * draws the frame: the panel has no border or shadow of its own. */
 export function QuillDateFilter({
     selection,
     onSelectionChange,
@@ -47,10 +48,7 @@ export function QuillDateFilter({
     const now = useMemo(() => dayjs(), [selectionKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
     return (
-        <div
-            className="flex w-max overflow-hidden rounded-lg bg-card text-foreground shadow-md ring-1 ring-foreground/10"
-            data-attr="quill-date-filter"
-        >
+        <div className="flex w-max overflow-hidden bg-card text-foreground" data-attr="quill-date-filter">
             <DateRangePresetsPanel
                 selection={selection}
                 onSelectionChange={onSelectionChange}

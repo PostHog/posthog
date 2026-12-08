@@ -1,13 +1,20 @@
+import threading
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from unittest import mock
 
+from requests import Response
+
 from products.warehouse_sources.sources.medusa._config import MedusaSourceConfig
+from products.warehouse_sources.sources.medusa.medusa import _read_capped
 from products.warehouse_sources.sources.medusa.source import HTTPS_REQUIRED_MESSAGE, INVALID_URL_MESSAGE, MedusaSource
 from products.warehouse_sources.sources.sdk import SourceInputs
+from products.warehouse_sources.sources.sdk.testing import error_message_matches
 
 SOURCE_MODULE = "products.warehouse_sources.sources.medusa.source"
+MEDUSA_MODULE = "products.warehouse_sources.sources.medusa.medusa"
 
 
 def _make_inputs(**overrides: Any) -> SourceInputs:
@@ -96,3 +103,26 @@ class TestMedusaSource:
         manager = mock.MagicMock()
         with pytest.raises(ValueError, match="Unknown Medusa schema"):
             self.source.source_for_pipeline(self.config, manager, _make_inputs(schema_name="Fulfillments"))
+
+    def test_slow_response_body_is_retryable_not_reported(self) -> None:
+        release = threading.Event()
+
+        def stalled_stream(*_args: Any, **_kwargs: Any) -> Iterator[bytes]:
+            release.wait()
+            yield b"{}"
+
+        response = Response()
+        response.status_code = 200
+        response.raw = mock.MagicMock()
+        response.raw.stream.side_effect = stalled_stream
+
+        try:
+            with mock.patch(f"{MEDUSA_MODULE}.READ_DEADLINE_SECONDS", 0.01):
+                with pytest.raises(ValueError) as exc_info:
+                    _read_capped(response)
+        finally:
+            release.set()
+
+        error_msg = str(exc_info.value)
+        assert error_message_matches(error_msg, self.source.get_retryable_errors())
+        assert not error_message_matches(error_msg, self.source.get_non_retryable_errors())

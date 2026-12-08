@@ -5,7 +5,10 @@ the incumbent could read, and it has at least one readable head itself. The incu
 model when it has the candidate's `model_name`. The rule never moves the served pointer. The daily
 serving publish reads the recorded decisions through `auto_promotion_candidate` and moves the
 pointer to the newest passing version of the served recipe, and a person can move it at any time
-with `inbox_ranking_promote_job`. Both rules are pure functions, so they are testable without S3.
+with `inbox_ranking_promote_job`. Before that, the publish can switch to another recipe that the
+`inbox-ranking-auto-promotion` flag lists, when the online gate (`online_gate.py`) recorded a stable
+pass for it (`recipe_switch_refusal`, `recipe_switch_order`). The rules are pure functions, so they
+are testable without S3.
 
 `champion_grades` holds the champion's holdout booster graded on the candidate's holdout, so both
 models are compared on one set of reports; the stored AUCs are the fallback for a head without one.
@@ -23,11 +26,14 @@ it was retired, so no candidate trains it.
 """
 
 import datetime
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
+
+import pandas as pd
 
 from posthog.dataclasses import frozen
 
+from products.signals.dags.inbox_ranking.training.gate_record import GateVerdict
 from products.signals.dags.inbox_ranking.training.heads import HEADS_BY_NAME
 from products.signals.dags.inbox_ranking.training.train import HoldoutGrade
 
@@ -38,6 +44,20 @@ AUC_TOLERANCE = 0.02
 # still promote. The error is in probability units and a decile read on one holdout is noisy by
 # about this much at the readability floor.
 ECE_TOLERANCE = 0.02
+
+# A recipe switch waits this many calendar days after the served recipe started to serve, so that
+# the served recipe cannot alternate between two recipes whose online reads sit near the bar.
+RECIPE_SWITCH_COOLDOWN_DAYS = 7
+# `served.json` records `recipe_since` from the release merged at this moment (#148623). That release
+# filled the field of a pointer written without it from the pointer's `promoted_at`, which is the
+# last promotion within the recipe and not the moment `model_name` changed. Every `model_name` change
+# that the release recorded happened after this moment, so an earlier value is such a copy.
+RECIPE_SINCE_RECORDED_FROM = datetime.datetime(2026, 12, 6, 13, 7, 10, tzinfo=datetime.UTC)
+# The largest share of the newborn reports the served recipe scored that a recipe may leave unscored,
+# over the last `SKIP_RATE_WINDOW_DAYS` days, and still be switched to. A report the served recipe
+# skips gets no score in the inbox.
+MAX_SWITCH_SKIP_RATE = 0.02
+SKIP_RATE_WINDOW_DAYS = 7
 
 
 @frozen
@@ -218,3 +238,144 @@ def auto_promotion_candidate(
     return AutoPromotion(
         model_version=None, reason=f"no version passed the gate against {served_key}: {'; '.join(passed_over)}"
     )
+
+
+@frozen
+class RecipeGatePass:
+    model_name: str
+    # The largest delta among the heads the challenger won on, at the age each was judged at.
+    winning_delta: float
+    consecutive_days_met: int
+
+
+def recipe_start(pointer: Mapping[str, Any]) -> str | None:
+    """The `recipe_since` of `served.json`, or None when the pointer does not know when its recipe
+    started to serve.
+
+    The pointer does not know when it has no `recipe_since`, or when its value is earlier than
+    `RECIPE_SINCE_RECORDED_FROM`. Its recipe then has served since before `served.json` recorded the
+    start. `promoted_at` is never a substitute: every promotion within the recipe moves it.
+    """
+    since = pointer.get("recipe_since")
+    if not since or datetime.datetime.fromisoformat(since) < RECIPE_SINCE_RECORDED_FROM:
+        return None
+    return since
+
+
+def recipe_switch_refusal(
+    pointer: Mapping[str, Any],
+    *,
+    today: datetime.date,
+    interval_days: int,
+    held: bool,
+    served_override: str | None,
+) -> str | None:
+    """Why the daily publish must not switch recipe today, or None when it may.
+
+    The cooldown counts from `recipe_start`, the moment the served recipe started to serve. When the
+    pointer does not know that moment, the recipe has served since before `served.json` recorded it,
+    so no `model_name` change is recent enough to start a cooldown.
+    """
+    if interval_days <= 0:
+        return "auto promotion is off (interval 0)"
+    if held:
+        return "auto promotion is held by the overrides payload"
+    if served_override is not None:
+        return f"a served override names {served_override}; auto promotion waits for it"
+    since = recipe_start(pointer)
+    if since is None:
+        return None
+    elapsed = (today - datetime.datetime.fromisoformat(since).date()).days
+    if elapsed < RECIPE_SWITCH_COOLDOWN_DAYS:
+        return f"{pointer['model_name']} has served for {elapsed}d, cooldown {RECIPE_SWITCH_COOLDOWN_DAYS}d"
+    return None
+
+
+def _winning_delta(challenger: Mapping[str, Any]) -> float:
+    decided = challenger.get("decided_age_days") or {}
+    deltas = [
+        float(read["delta"])
+        for read in challenger.get("reads", [])
+        if read.get("head") in challenger.get("winning_heads", [])
+        and read.get("age_days") == decided.get(read.get("head"))
+        and read.get("delta") is not None
+    ]
+    return max(deltas, default=0.0)
+
+
+def gate_passes(
+    promotable: Sequence[str], gate: Mapping[str, Any] | None, *, served_model_name: str
+) -> tuple[list[RecipeGatePass], dict[str, str]]:
+    """The listed recipes the gate record passed against the served recipe, and why each other listed
+    recipe does not qualify.
+
+    A pass already holds the gate's stability rule. A record against another served recipe says
+    nothing about this one, so it qualifies no recipe.
+    """
+    listed = [name for name in promotable if name != served_model_name]
+    if gate is None:
+        return [], dict.fromkeys(listed, "no online gate record")
+    if gate.get("served_model_name") != served_model_name:
+        return [], dict.fromkeys(
+            listed, f"the dt={gate.get('partition')} gate record grades against {gate.get('served_model_name')}"
+        )
+    challengers = {challenger.get("model_name"): challenger for challenger in gate.get("challengers", [])}
+    passes: list[RecipeGatePass] = []
+    refused: dict[str, str] = {}
+    for name in listed:
+        challenger = challengers.get(name)
+        if challenger is None:
+            refused[name] = f"not in the dt={gate.get('partition')} gate record"
+        elif challenger.get("verdict") != GateVerdict.PASS:
+            reasons = "; ".join(challenger.get("reasons") or ())
+            refused[name] = f"gate verdict {challenger.get('verdict')} on dt={gate.get('partition')}: {reasons}"
+        else:
+            passes.append(
+                RecipeGatePass(
+                    model_name=name,
+                    winning_delta=_winning_delta(challenger),
+                    consecutive_days_met=int(challenger.get("consecutive_days_met") or 0),
+                )
+            )
+    return passes, refused
+
+
+def skip_rates(
+    scores_by_day: Sequence[pd.DataFrame], recipes: Collection[str], *, served_model_name: str
+) -> dict[str, float | None]:
+    """The share of the newborn reports the served recipe scored that each recipe did not score, over
+    the given days of `inbox_ranking_served_scores`. None when the served recipe scored no report.
+
+    The scores hold only scored rows, so a report a recipe skipped, and a day the manifest did not
+    name the recipe, are both missing rows of that recipe.
+    """
+    served_reports = 0
+    covered = dict.fromkeys(recipes, 0)
+    for scores in scores_by_day:
+        served = set(scores.loc[scores["model_name"] == served_model_name, "report_id"])
+        served_reports += len(served)
+        for recipe in recipes:
+            covered[recipe] += len(served & set(scores.loc[scores["model_name"] == recipe, "report_id"]))
+    return {
+        recipe: (served_reports - covered[recipe]) / served_reports if served_reports else None for recipe in recipes
+    }
+
+
+def recipe_switch_order(
+    passes: Sequence[RecipeGatePass], rates: Mapping[str, float | None]
+) -> tuple[list[RecipeGatePass], dict[str, str]]:
+    """The passing recipes within the skip-rate limit, largest winning delta first, and why each
+    other passing recipe does not qualify."""
+    kept: list[RecipeGatePass] = []
+    refused: dict[str, str] = {}
+    for gate_pass in passes:
+        rate = rates.get(gate_pass.model_name)
+        if rate is None:
+            refused[gate_pass.model_name] = f"no served scores in the last {SKIP_RATE_WINDOW_DAYS}d"
+        elif rate > MAX_SWITCH_SKIP_RATE:
+            refused[gate_pass.model_name] = (
+                f"skip rate {rate:.1%} over {SKIP_RATE_WINDOW_DAYS}d, limit {MAX_SWITCH_SKIP_RATE:.0%}"
+            )
+        else:
+            kept.append(gate_pass)
+    return sorted(kept, key=lambda gate_pass: gate_pass.winning_delta, reverse=True), refused

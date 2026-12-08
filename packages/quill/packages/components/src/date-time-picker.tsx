@@ -35,7 +35,8 @@ export interface DateTimeValue {
 }
 
 export interface DateTimePickerProps {
-    value: DateTimeValue
+    /** Left out, the picker opens with nothing selected and Apply waits for a pick. */
+    value?: DateTimeValue
     onApply: (value: DateTimeValue) => void
     onCancel?: () => void
     minDate?: Date
@@ -77,18 +78,41 @@ export function DateTimePicker({
     // a single calendar, so the "can't pick the sibling's month" constraint shouldn't apply.
     const isLargeScreen = useMediaQuery(LG_QUERY)
     const twoCalendars = !compact && isLargeScreen
-    const [start, setStart] = React.useState<Date>(value.start)
-    const [end, setEnd] = React.useState<Date>(value.end)
-    const [range, setRange] = React.useState<DateTimeRange>(value.range)
+    const [initial] = React.useState<DateTimeValue>(
+        () => {
+            if (value) {
+                return value
+            }
+            // Clamp the fallback so editing one edge can't apply a date outside the host's bounds.
+            const end = new Date(Math.min(Date.now(), maxDate.getTime()))
+            const start = new Date(Math.max(startOfDay(end).getTime(), minDate?.getTime() ?? -Infinity))
+            return { start, end, range: CUSTOM_RANGE }
+        }
+    )
+    const [picked, setPicked] = React.useState(value !== undefined)
+    const [start, setStartState] = React.useState<Date>(initial.start)
+    const [end, setEndState] = React.useState<Date>(initial.end)
+    const [range, setRange] = React.useState<DateTimeRange>(initial.range)
     const [lastSet, setLastSet] = React.useState<'start' | 'end' | null>(null)
-    const [rightViewing, setRightViewing] = React.useState<Date>(value.end)
-    const [leftViewing, setLeftViewing] = React.useState<Date>(subMonths(value.end, 1))
+    const [rightViewing, setRightViewing] = React.useState<Date>(initial.end)
+    const [leftViewing, setLeftViewing] = React.useState<Date>(subMonths(initial.end, 1))
+    const setStart = (date: Date): void => {
+        setStartState(date)
+        setPicked(true)
+    }
+    const setEnd = (date: Date): void => {
+        setEndState(date)
+        setPicked(true)
+    }
 
     const handleSelect = (date: Date): void => {
         const newStart = startOfDay(date)
         const newEnd = endOfDay(date)
 
-        if (newStart.getTime() < start.getTime()) {
+        if (!picked) {
+            setStart(newStart)
+            setEnd(newEnd)
+        } else if (newStart.getTime() < start.getTime()) {
             // Before current start — extend start backward, keep end
             setStart(newStart)
             setLastSet('start')
@@ -184,6 +208,12 @@ export function DateTimePicker({
     const dateTimeFormat = showTime ? DATE_TIME_FORMATS[dateFormat] : DATE_FORMATS[dateFormat]
     const presentationalStart = format(start, dateTimeFormat)
     const presentationalEnd = format(end, dateTimeFormat)
+    let readout: React.ReactNode = range.name
+    if (!picked) {
+        readout = 'No range selected'
+    } else if (range.id === CUSTOM_RANGE.id) {
+        readout = <>{presentationalStart} <ArrowRight className="size-3" /> {presentationalEnd}</>
+    }
 
     return (
         <div
@@ -195,8 +225,13 @@ export function DateTimePicker({
         >
             {/* Headers */}
             {!compact && showHeader && (
-                <div className={hasPresets ? 'hidden lg:grid lg:grid-cols-[minmax(0,1fr)_9rem]' : 'hidden lg:grid'}>
-                    <div className="flex items-center gap-2 px-2 py-1 bg-muted/30 border-b border-border rounded-tl-lg">
+                <div className={hasPresets ? 'hidden lg:grid lg:grid-cols-[9rem_minmax(0,1fr)]' : 'hidden lg:grid'}>
+                    {hasPresets && (
+                        <div className="flex justify-start px-2 py-1 bg-muted/30 border-b border-r border-border rounded-tl-lg">
+                            <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Quick ranges</span>
+                        </div>
+                    )}
+                    <div className={cn('flex items-center gap-2 px-2 py-1 bg-muted/30 border-b border-border', hasPresets ? 'rounded-tr-lg' : 'rounded-tl-lg')}>
                         <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Choose date range</span>
                         {(minDate || hasExplicitMaxDate) && (
                             <div className="flex items-center gap-1 ml-auto">
@@ -206,21 +241,52 @@ export function DateTimePicker({
                             </div>
                         )}
                     </div>
-                    {hasPresets && (
-                        <div className="flex justify-start px-2 py-1 bg-muted/30 border-b border-l border-border rounded-tr-lg">
-                            <span className="text-[10px] text-muted-foreground uppercase tracking-wide">Quick ranges</span>
-                        </div>
-                    )}
                 </div>
             )}
 
             {/* Body */}
             <div className={compact || !hasPresets
                 ? 'flex flex-col'
-                : 'flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_9rem]'
+                : 'flex flex-col lg:grid lg:grid-cols-[9rem_minmax(0,1fr)]'
             }>
+                {/* Quick ranges column */}
+                {hasPresets && (
+                <div className={compact
+                    ? 'border-b border-border'
+                    : 'lg:relative lg:border-r lg:border-border border-b border-border lg:border-b-0'
+                }>
+                    <ScrollArea className={compact ? 'w-full' : 'w-full lg:absolute lg:inset-0'}>
+                        <ul className={compact
+                            ? 'flex flex-row p-2 gap-px max-h-[320px]'
+                            : 'flex flex-row lg:flex-col p-2 gap-px max-h-[320px]'
+                        }>
+                            {presetRanges.map((quick) => (
+                                <li key={quick.id} className={compact ? undefined : 'lg:w-full'}>
+                                    <Button
+                                        variant="default"
+                                        size="sm"
+                                        left
+                                        className={compact
+                                            ? 'whitespace-nowrap'
+                                            : 'whitespace-nowrap lg:w-full lg:justify-start'
+                                        }
+                                        aria-selected={picked && range.id === quick.id}
+                                        aria-label={`Choose ${quick.name.toLowerCase()}`}
+                                        title={quick.name}
+                                        onClick={() => handleQuickRange(quick)}
+                                        data-attr={`date-time-picker-quick-range-${quick.name.toLowerCase().replace(/\s+/g, '-')}`}
+                                    >
+                                        {quick.name}
+                                    </Button>
+                                </li>
+                            ))}
+                        </ul>
+                    </ScrollArea>
+                </div>
+                )}
+
                 {/* Calendars column */}
-                <div className={compact ? 'order-1' : 'order-1 lg:order-none'}>
+                <div>
                     {/* Inputs */}
                     {!compact && (
                         <div className="hidden lg:flex justify-center items-center px-3 pt-3 pb-1">
@@ -236,9 +302,13 @@ export function DateTimePicker({
                                         <SettingsIcon />
                                     </Button>
                                 )}
-                                <SegmentedDateInput date={start} maxDate={maxDate} onChange={handleStartChange} dateFormat={dateFormat} showTime={showTime} />
+                                <span className={picked ? undefined : 'opacity-50'}>
+                                    <SegmentedDateInput date={start} maxDate={maxDate} onChange={handleStartChange} dateFormat={dateFormat} showTime={showTime} />
+                                </span>
                                 <span className="text-xs text-muted-foreground">to</span>
-                                <SegmentedDateInput date={end} maxDate={maxDate} onChange={handleEndChange} dateFormat={dateFormat} showTime={showTime} />
+                                <span className={picked ? undefined : 'opacity-50'}>
+                                    <SegmentedDateInput date={end} maxDate={maxDate} onChange={handleEndChange} dateFormat={dateFormat} showTime={showTime} />
+                                </span>
                                 {showTime && (
                                     <Button
                                         variant="link"
@@ -263,8 +333,8 @@ export function DateTimePicker({
                             <div className="p-2 hidden lg:block">
                                 <Calendar
                                     defaultViewing={leftViewing}
-                                    startDate={start}
-                                    endDate={end}
+                                    startDate={picked ? start : undefined}
+                                    endDate={picked ? end : undefined}
                                     minDate={minDate}
                                     maxDate={maxDate}
                                     onSelect={handleSelect}
@@ -277,8 +347,8 @@ export function DateTimePicker({
                         <div className="p-2">
                             <Calendar
                                 defaultViewing={rightViewing}
-                                startDate={start}
-                                endDate={end}
+                                startDate={picked ? start : undefined}
+                                endDate={picked ? end : undefined}
                                 minDate={minDate}
                                 maxDate={maxDate}
                                 onSelect={handleSelect}
@@ -290,41 +360,6 @@ export function DateTimePicker({
                     </div>
                 </div>
 
-                {/* Quick ranges column */}
-                {hasPresets && (
-                <div className={compact
-                    ? 'order-0 border-b border-border'
-                    : 'order-0 lg:order-none lg:relative lg:border-l lg:border-border border-b border-border lg:border-b-0'
-                }>
-                    <ScrollArea className={compact ? 'w-full' : 'w-full lg:absolute lg:inset-0'}>
-                        <ul className={compact
-                            ? 'flex flex-row p-2 gap-px max-h-[320px]'
-                            : 'flex flex-row lg:flex-col p-2 gap-px max-h-[320px]'
-                        }>
-                            {presetRanges.map((quick) => (
-                                <li key={quick.id} className={compact ? undefined : 'lg:w-full'}>
-                                    <Button
-                                        variant="default"
-                                        size="sm"
-                                        left
-                                        className={compact
-                                            ? 'whitespace-nowrap'
-                                            : 'whitespace-nowrap lg:w-full lg:justify-start'
-                                        }
-                                        aria-selected={range.id === quick.id}
-                                        aria-label={`Choose ${quick.name.toLowerCase()}`}
-                                        title={quick.name}
-                                        onClick={() => handleQuickRange(quick)}
-                                        data-attr={`date-time-picker-quick-range-${quick.name.toLowerCase().replace(/\s+/g, '-')}`}
-                                    >
-                                        {quick.name}
-                                    </Button>
-                                </li>
-                            ))}
-                        </ul>
-                    </ScrollArea>
-                </div>
-                )}
             </div>
 
             <Separator />
@@ -332,7 +367,7 @@ export function DateTimePicker({
             {/* Actions */}
             <div className="flex justify-end px-3 py-2 items-center gap-2 bg-muted/30">
                 <span className="text-[10px] text-muted-foreground flex items-center gap-1 tabular-nums mr-auto">
-                    {range.id === CUSTOM_RANGE.id ? <>{presentationalStart} <ArrowRight className="size-3" /> {presentationalEnd}</> : range.name}
+                    {readout}
                 </span>
                 {onCancel ? (
                     <Button variant="outline" size="sm" onClick={onCancel} aria-label="Cancel" data-attr="date-time-picker-cancel">
@@ -344,6 +379,7 @@ export function DateTimePicker({
                     size="sm"
                     aria-label="Apply date range"
                     title="Apply date range"
+                    disabled={!picked}
                     onClick={() => onApply({ start, end, range })}
                     data-attr="date-time-picker-apply-date-range"
                 >

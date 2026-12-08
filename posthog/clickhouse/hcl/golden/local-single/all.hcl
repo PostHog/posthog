@@ -1276,6 +1276,9 @@ database "posthog" {
     column "scheduled_at" {
       type = "Nullable(DateTime64(6, 'UTC'))"
     }
+    column "provider_message_id" {
+      type = "String"
+    }
     column "_timestamp" {
       type = "DateTime"
     }
@@ -1333,6 +1336,9 @@ database "posthog" {
     column "scheduled_at" {
       type = "Nullable(DateTime64(6, 'UTC'))"
     }
+    column "provider_message_id" {
+      type = "String"
+    }
     column "_timestamp" {
       type = "DateTime"
     }
@@ -1341,6 +1347,11 @@ database "posthog" {
     }
     column "_partition" {
       type = "UInt64"
+    }
+    index "provider_message_id_idx" {
+      expr        = "provider_message_id"
+      type        = "bloom_filter(0.01)"
+      granularity = 4
     }
     engine "replicated_merge_tree" {
       zoo_path     = "/clickhouse/tables/noshard/posthog.email_status_events_data"
@@ -2958,39 +2969,6 @@ database "posthog" {
     }
   }
 
-  table "kafka_app_metrics2_ws" {
-    column "team_id" {
-      type = "Int64"
-    }
-    column "timestamp" {
-      type = "DateTime64(6, 'UTC')"
-    }
-    column "app_source" {
-      type = "LowCardinality(String)"
-    }
-    column "app_source_id" {
-      type = "String"
-    }
-    column "instance_id" {
-      type = "String"
-    }
-    column "metric_kind" {
-      type = "String"
-    }
-    column "metric_name" {
-      type = "String"
-    }
-    column "count" {
-      type = "Int64"
-    }
-    engine "kafka" {
-      collection = "warpstream_ingestion"
-      topic_list = "clickhouse_app_metrics2"
-      group_name = "clickhouse_app_metrics2_ws"
-      format     = "JSONEachRow"
-    }
-  }
-
   table "kafka_billing_usage_records" {
     settings = {
       date_time_input_format = "best_effort"
@@ -3180,6 +3158,9 @@ database "posthog" {
     }
     column "scheduled_at" {
       type = "Nullable(DateTime64(6, 'UTC'))"
+    }
+    column "provider_message_id" {
+      type = "String"
     }
     engine "kafka" {
       collection           = "warpstream_cyclotron"
@@ -4043,37 +4024,6 @@ database "posthog" {
     }
   }
 
-  table "kafka_log_entries_ws" {
-    column "team_id" {
-      type = "UInt64"
-    }
-    column "log_source" {
-      type = "LowCardinality(String)"
-    }
-    column "log_source_id" {
-      type = "String"
-    }
-    column "instance_id" {
-      type = "String"
-    }
-    column "timestamp" {
-      type = "DateTime64(6, 'UTC')"
-    }
-    column "level" {
-      type = "LowCardinality(String)"
-    }
-    column "message" {
-      type = "String"
-    }
-    engine "kafka" {
-      collection           = "warpstream_ingestion"
-      topic_list           = "log_entries"
-      group_name           = "clickhouse_log_entries_ws"
-      format               = "JSONEachRow"
-      skip_broken_messages = 100
-    }
-  }
-
   table "kafka_logs_avro" {
     settings = {
       input_format_avro_allow_missing_fields = "1"
@@ -4542,6 +4492,9 @@ database "posthog" {
     column "team_id" {
       type = "Int64"
     }
+    column "event" {
+      type = "String"
+    }
     column "distinct_id" {
       type = "String"
     }
@@ -4891,46 +4844,6 @@ database "posthog" {
       collection           = "msk_cluster"
       topic_list           = "clickhouse_tophog"
       group_name           = "clickhouse_tophog"
-      format               = "JSONEachRow"
-      skip_broken_messages = 100
-    }
-  }
-
-  table "kafka_tophog_ws" {
-    settings = {
-      date_time_input_format = "best_effort"
-    }
-    column "timestamp" {
-      type = "DateTime64(6, 'UTC')"
-    }
-    column "metric" {
-      type = "LowCardinality(String)"
-    }
-    column "type" {
-      type = "LowCardinality(String)"
-    }
-    column "key" {
-      type = "Map(LowCardinality(String), String)"
-    }
-    column "value" {
-      type = "Float64"
-    }
-    column "count" {
-      type = "UInt64"
-    }
-    column "pipeline" {
-      type = "LowCardinality(String)"
-    }
-    column "lane" {
-      type = "LowCardinality(String)"
-    }
-    column "labels" {
-      type = "Map(LowCardinality(String), String)"
-    }
-    engine "kafka" {
-      collection           = "warpstream_ingestion"
-      topic_list           = "clickhouse_tophog"
-      group_name           = "clickhouse_tophog_ws"
       format               = "JSONEachRow"
       skip_broken_messages = 100
     }
@@ -5912,6 +5825,12 @@ SQL
       type    = "LowCardinality(String)"
       default = "''"
     }
+    column "_source_topic" {
+      type = "String"
+    }
+    column "_source_partition" {
+      type = "UInt32"
+    }
     index "idx_severity_text_set" {
       expr        = "severity_text"
       type        = "set(10)"
@@ -6147,6 +6066,12 @@ SQL
     column "auth_type" {
       type    = "LowCardinality(String)"
       default = "''"
+    }
+    column "_source_topic" {
+      type = "String"
+    }
+    column "_source_partition" {
+      type = "UInt32"
     }
     engine "distributed" {
       cluster_name    = "posthog_single_shard"
@@ -10415,6 +10340,34 @@ SQL
       remote_database = "posthog"
       remote_table    = "sharded_raw_sessions_v3"
       sharding_key    = "cityHash64(session_id_v7)"
+    }
+  }
+
+  table "replay_metadata_purge_worklist" {
+    order_by     = ["run_id", "team_id", "session_id"]
+    partition_by = "run_id"
+    ttl          = "created_at + toIntervalDay(7)"
+    settings = {
+      index_granularity   = "8192"
+      ttl_only_drop_parts = "1"
+    }
+    column "run_id" {
+      type = "String"
+    }
+    column "team_id" {
+      type = "Int64"
+    }
+    column "session_id" {
+      type = "String"
+    }
+    column "created_at" {
+      type    = "DateTime64(6, 'UTC')"
+      default = "now64()"
+    }
+    engine "replicated_replacing_merge_tree" {
+      zoo_path       = "/clickhouse/tables/noshard/posthog.replay_metadata_purge_worklist"
+      replica_name   = "{replica}-{shard}"
+      version_column = "created_at"
     }
   }
 
@@ -18197,6 +18150,12 @@ SQL
       type    = "LowCardinality(String)"
       default = "''"
     }
+    column "_source_topic" {
+      type = "String"
+    }
+    column "_source_partition" {
+      type = "UInt32"
+    }
     engine "distributed" {
       cluster_name    = "posthog_single_shard"
       remote_database = "posthog"
@@ -20345,59 +20304,6 @@ SQL
     }
   }
 
-  materialized_view "app_metrics2_ws_mv" {
-    to_table = "posthog.writable_app_metrics2"
-    query    = <<SQL
-SELECT
-  team_id,
-  timestamp,
-  app_source,
-  app_source_id,
-  instance_id,
-  metric_kind,
-  metric_name,
-  count,
-  _timestamp,
-  _offset,
-  _partition
-FROM posthog.kafka_app_metrics2_ws
-SQL
-
-    column "team_id" {
-      type = "Int64"
-    }
-    column "timestamp" {
-      type = "DateTime64(6, 'UTC')"
-    }
-    column "app_source" {
-      type = "LowCardinality(String)"
-    }
-    column "app_source_id" {
-      type = "String"
-    }
-    column "instance_id" {
-      type = "String"
-    }
-    column "metric_kind" {
-      type = "String"
-    }
-    column "metric_name" {
-      type = "String"
-    }
-    column "count" {
-      type = "Int64"
-    }
-    column "_timestamp" {
-      type = "Nullable(DateTime)"
-    }
-    column "_offset" {
-      type = "UInt64"
-    }
-    column "_partition" {
-      type = "UInt64"
-    }
-  }
-
   materialized_view "app_metrics_mv" {
     to_table = "posthog.writable_app_metrics"
     query    = <<SQL
@@ -20648,6 +20554,7 @@ SELECT
   function_id,
   sending_domain,
   scheduled_at,
+  provider_message_id,
   _timestamp,
   _offset,
   _partition
@@ -20686,6 +20593,9 @@ SQL
     }
     column "scheduled_at" {
       type = "Nullable(DateTime64(6, 'UTC'))"
+    }
+    column "provider_message_id" {
+      type = "String"
     }
     column "_timestamp" {
       type = "Nullable(DateTime)"
@@ -22022,7 +21932,9 @@ SELECT
   ifNull(pattern, '') AS pattern,
   toUInt8(ifNull(pattern_version, 0)) AS pattern_version,
   _headers.value[indexOf(_headers.name, 'internal-source')] AS internal_source,
-  _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type
+  _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type,
+  _headers.value[indexOf(_headers.name, 'source_topic')] AS _source_topic,
+  toUInt32OrZero(_headers.value[indexOf(_headers.name, 'source_partition')]) AS _source_partition
 FROM posthog.kafka_logs_avro
 SQL
 
@@ -22104,6 +22016,12 @@ SQL
     column "auth_type" {
       type = "LowCardinality(String)"
     }
+    column "_source_topic" {
+      type = "String"
+    }
+    column "_source_partition" {
+      type = "UInt32"
+    }
   }
 
   materialized_view "kafka_logs_avro_billing_metrics_mv" {
@@ -22154,16 +22072,27 @@ SQL
     to_table = "posthog.logs_kafka_metrics"
     query    = <<SQL
 SELECT
-  _partition,
-  _topic,
-  maxSimpleState(_offset) AS max_offset,
+  kafka_partition AS _partition,
+  kafka_topic AS _topic,
+  maxSimpleState(kafka_offset) AS max_offset,
   maxSimpleState(observed_timestamp) AS max_observed_timestamp,
   maxSimpleState(timestamp) AS max_timestamp,
   maxSimpleState(now()) AS max_created_at,
   maxSimpleState(now() - observed_timestamp) AS max_lag
-FROM posthog.logs34
+FROM
+  (
+    SELECT
+      kafka_source.1 AS kafka_topic,
+      kafka_source.2 AS kafka_partition,
+      kafka_source.3 AS kafka_offset,
+      observed_timestamp,
+      timestamp
+    FROM
+      posthog.logs34 ARRAY JOIN [(_topic, _partition, _offset), (_source_topic, _source_partition, 0)] AS kafka_source
+    WHERE kafka_topic != ''
+  )
 GROUP BY
-  _partition, _topic
+  kafka_partition, kafka_topic
 SQL
 
     column "_partition" {
@@ -22509,52 +22438,6 @@ SELECT
   _timestamp,
   _offset
 FROM posthog.kafka_log_entries_v3
-WHERE toDate(timestamp) <= today()
-SQL
-
-    column "team_id" {
-      type = "UInt64"
-    }
-    column "log_source" {
-      type = "LowCardinality(String)"
-    }
-    column "log_source_id" {
-      type = "String"
-    }
-    column "instance_id" {
-      type = "String"
-    }
-    column "timestamp" {
-      type = "DateTime64(6, 'UTC')"
-    }
-    column "level" {
-      type = "LowCardinality(String)"
-    }
-    column "message" {
-      type = "String"
-    }
-    column "_timestamp" {
-      type = "Nullable(DateTime)"
-    }
-    column "_offset" {
-      type = "UInt64"
-    }
-  }
-
-  materialized_view "log_entries_ws_mv" {
-    to_table = "posthog.writable_log_entries"
-    query    = <<SQL
-SELECT
-  team_id,
-  log_source,
-  log_source_id,
-  instance_id,
-  timestamp,
-  level,
-  message,
-  _timestamp,
-  _offset
-FROM posthog.kafka_log_entries_ws
 WHERE toDate(timestamp) <= today()
 SQL
 
@@ -24329,6 +24212,8 @@ FROM
     AND
       (person_mode != 'propertyless')
     AND
+      (event != '$feature_flag_called')
+    AND
       (JSONExtractRaw(properties, '$update_person_last_seen_at') != 'false')
   )
 WHERE notEmpty(group_key)
@@ -25836,51 +25721,6 @@ SELECT
   lane,
   labels
 FROM posthog.kafka_tophog
-SQL
-
-    column "timestamp" {
-      type = "DateTime64(6, 'UTC')"
-    }
-    column "metric" {
-      type = "LowCardinality(String)"
-    }
-    column "type" {
-      type = "LowCardinality(String)"
-    }
-    column "key" {
-      type = "Map(LowCardinality(String), String)"
-    }
-    column "value" {
-      type = "Float64"
-    }
-    column "count" {
-      type = "UInt64"
-    }
-    column "pipeline" {
-      type = "LowCardinality(String)"
-    }
-    column "lane" {
-      type = "LowCardinality(String)"
-    }
-    column "labels" {
-      type = "Map(LowCardinality(String), String)"
-    }
-  }
-
-  materialized_view "tophog_ws_mv" {
-    to_table = "posthog.writable_tophog"
-    query    = <<SQL
-SELECT
-  timestamp,
-  metric,
-  type,
-  key,
-  value,
-  count,
-  pipeline,
-  lane,
-  labels
-FROM posthog.kafka_tophog_ws
 SQL
 
     column "timestamp" {

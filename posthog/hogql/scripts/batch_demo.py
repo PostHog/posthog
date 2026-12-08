@@ -22,6 +22,7 @@ from posthog.hogql.multi_query import (
     SharingQuery,
     execute_group,
     is_query_sharing_enabled,
+    uses_materialized_cte,
 )
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer.hogql import HogQLPrinter
@@ -155,6 +156,8 @@ class DatabaseClickHouse:
                 max_result_bytes=134_217_728,
                 result_overflow_mode="throw",
             )
+            if uses_materialized_cte(query):
+                settings.update(enable_materialized_cte=1)
             if self.show_sql:
                 print(compiled.sql)  # noqa: T201
             rows, columns = sync_execute(

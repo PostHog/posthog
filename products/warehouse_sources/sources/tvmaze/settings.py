@@ -7,7 +7,7 @@ BASE_URL = "https://api.tvmaze.com"
 
 # TVmaze allows at least 20 requests per 10 seconds per IP; the transport-level
 # retry already honors 429 + Retry-After, so no extra throttling layer is needed.
-TVMazeEndpointKind = Literal["index", "updates", "fanout"]
+TVMazeEndpointKind = Literal["index", "updates", "fanout", "list"]
 
 # The show index returns a fixed 250 rows per page and takes no page-size param.
 INDEX_PAGE_SIZE = 250
@@ -30,7 +30,8 @@ class TVMazeEndpointConfig:
     # "index" endpoints walk ?page=N (0-indexed) and terminate on the API's
     # documented 404 past the last page; "updates" endpoints return a single
     # {id: last_updated_unix_ts} map in one response; "fanout" endpoints request
-    # one unpaginated list per show from the show index.
+    # one unpaginated list per show from the show index; "list" endpoints return
+    # every row in one unpaginated response.
     kind: TVMazeEndpointKind
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     fanout: DependentEndpointConfig | None = None
@@ -82,6 +83,20 @@ ENDPOINT_CONFIGS: dict[str, TVMazeEndpointConfig] = {
         # Cast rows have no id of their own: one row is one person playing one character.
         primary_keys=["show_id", "person_id", "character_id"],
         fanout=_SHOW_FANOUT,
+    ),
+    "crew": TVMazeEndpointConfig(
+        name="crew",
+        path="/shows/{show_id}/crew",
+        kind="fanout",
+        # Crew rows have no id, and one person can hold several roles on a show.
+        primary_keys=["show_id", "person_id", "type"],
+        fanout=_SHOW_FANOUT,
+    ),
+    "schedule": TVMazeEndpointConfig(
+        name="schedule",
+        # Every future episode known to TVmaze, for all countries and web channels.
+        path="/schedule/full",
+        kind="list",
     ),
 }
 

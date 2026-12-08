@@ -52,6 +52,14 @@ ORGANIZATION_REQUIRED_ERROR = (
     "account that has organization admin access."
 )
 
+# Keyed without a host so both the US and EU hosts match.
+RATE_LIMITED_ERROR = "429 Client Error: Too Many Requests"
+RATE_LIMITED_MESSAGE = (
+    "Cal.com is rate limiting requests from this API key, so the sync stopped early. The next "
+    "scheduled sync tries again. If it keeps happening, sync fewer Cal.com tables or sync them "
+    "less often."
+)
+
 
 @frozen
 class CalComResumeConfig:
@@ -327,7 +335,7 @@ def _top_level_items(
                     # Every v2 endpoint wraps its payload as {"status": "success", "data": ...}.
                     # A 200 body without `data` means the response shape changed — fail loud
                     # instead of silently syncing 0 rows.
-                    "data_selector": "data",
+                    "data_selector": config.data_selector,
                     "data_selector_required": True,
                 },
             }
@@ -402,14 +410,17 @@ def _fanout_items(
     # A 200 without the `data` envelope means the shape changed, on either hop.
     parent_endpoint: Endpoint = {
         "paginator": _make_paginator(parent_config),
-        "data_selector": "data",
+        "data_selector": parent_config.data_selector,
         "data_selector_required": True,
     }
     child_endpoint: Endpoint = {
         "paginator": _make_paginator(config),
-        "data_selector": "data",
+        "data_selector": config.data_selector,
         "data_selector_required": True,
     }
+    child_params = _build_sort_params(config, should_use_incremental_field, incremental_field)
+    if config.pagination == "cursor":
+        child_params["limit"] = config.page_size
 
     return cast(
         Iterable[Any],
@@ -429,7 +440,7 @@ def _fanout_items(
             page_size_param=None,
             parent_endpoint_extra=parent_endpoint,
             child_endpoint_extra=child_endpoint,
-            child_params_extra=_build_sort_params(config, should_use_incremental_field, incremental_field) or None,
+            child_params_extra=child_params or None,
             resume_hook=save_checkpoint,
             initial_paginator_state=initial_state,
         ),

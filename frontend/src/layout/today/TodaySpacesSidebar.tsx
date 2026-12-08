@@ -3,8 +3,8 @@ import { Fragment } from 'react'
 
 import { Button, Skeleton, Text, TooltipProvider, cn } from '@posthog/quill'
 
+import { SidebarPinnedList } from '~/layout/today/sidebar/SidebarPinnedList'
 import { sessionPinKey } from '~/layout/today/sidebar/sidebarPinsLogic'
-import { SidebarRowEnter } from '~/layout/today/sidebar/SidebarRowEnter'
 import { SidebarSearchList } from '~/layout/today/sidebar/SidebarSearchList'
 import { SidebarSection, SidebarSectionProps } from '~/layout/today/sidebar/SidebarSection'
 
@@ -52,6 +52,7 @@ export function TodaySpacesSidebar(): JSX.Element {
         setRecentQuery,
         clearRecentSearchAndFilters,
         setPhoneSection,
+        workItemOpened,
     } = useActions(todaySpacesLogic)
     const { phoneLayout } = useValues(todayShellLogic)
     const { selectedSessionIds } = useValues(todaySessionSelectionLogic)
@@ -84,8 +85,10 @@ export function TodaySpacesSidebar(): JSX.Element {
 
     // A session can show in more than one group, so the group keeps its rows apart on the keyboard path.
     const optionValue = (group: string, item: TodayWorkItem): string => `${group}:${item.kind}-${item.id}`
-    const renderItem = (item: TodayWorkItem, group: string, dataAttr: string, inPinnedSection = false): JSX.Element =>
-        item.kind === 'session' ? (
+    const renderItem = (item: TodayWorkItem, group: string, dataAttr: string, inPinnedSection = false): JSX.Element => {
+        const onOpen = (newTab: boolean): void =>
+            workItemOpened(item.kind, inPinnedSection ? 'pinned' : 'recent', newTab)
+        return item.kind === 'session' ? (
             <TodaySessionRow
                 key={`${item.kind}-${item.id}`}
                 optionValue={optionValue(group, item)}
@@ -97,6 +100,7 @@ export function TodaySpacesSidebar(): JSX.Element {
                 unread={unreadSessionIds.has(item.id)}
                 selected={selectedIds.has(item.id)}
                 onSelectClick={(event) => onSelectClick(item.id, event)}
+                onOpen={onOpen}
             />
         ) : (
             <TodayChatRow
@@ -104,8 +108,10 @@ export function TodaySpacesSidebar(): JSX.Element {
                 item={item}
                 dataAttr={dataAttr}
                 optionValue={optionValue(group, item)}
+                onOpen={onOpen}
             />
         )
+    }
 
     const hasPinned = pinnedItems.length > 0
     const layoutSections: { id: TodayWorkSectionId; open: boolean }[] = [
@@ -172,11 +178,16 @@ export function TodaySpacesSidebar(): JSX.Element {
         />
     )
 
-    const pinnedRows = shownPinnedItems.map((item) => (
-        <SidebarRowEnter key={`${item.kind}-${item.id}`} pinKey={sessionPinKey(item.id)}>
-            {renderItem(item, 'pinned', 'today-pinned-session', true)}
-        </SidebarRowEnter>
-    ))
+    // A chat pin keeps no order a drag could change.
+    const pinnedRows = (
+        <SidebarPinnedList
+            pane="spaces"
+            pins={shownPinnedItems.map((item) => ({ key: sessionPinKey(item.id), item }))}
+            searching={recentQuery.trim() !== ''}
+            renderPin={({ item }) => renderItem(item, 'pinned', 'today-pinned-session', true)}
+            reorderable={false}
+        />
+    )
 
     const recentBody =
         recentState === 'loading' ? (

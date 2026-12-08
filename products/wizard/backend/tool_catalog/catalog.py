@@ -100,7 +100,9 @@ def _classifications() -> dict[str, ToolClassification]:
     tools = _catalog_document()["tools"]
     return {
         tool["kind"]: ToolClassification(
-            warehouse_source_type=tool["warehouse_source_type"], alternative_to=tuple(tool["alternative_to"])
+            warehouse_source_type=tool["warehouse_source_type"],
+            alternative_to=tuple(tool["alternative_to"]),
+            superseded_by=tuple(tool["superseded_by"]),
         )
         for tool in tools
     }
@@ -108,3 +110,9 @@ def _classifications() -> dict[str, ToolClassification]:
 
 def classify_tool(kind: str) -> ToolClassification | None:
     return _classifications().get(kind)
+
+
+def kinds_alternative_to(product: str) -> tuple[str, ...]:
+    return tuple(
+        kind for kind, classification in _classifications().items() if product in classification.alternative_to
+    )

@@ -4,9 +4,9 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandParser
 from django.utils import timezone
 
-from products.replay_vision.backend.watch_rank_backfill import teams_with_observations
-from products.replay_vision.backend.watch_semantics import SEMANTIC_RETENTION
-from products.replay_vision.backend.watch_semantics_backfill import backfill_team_semantics
+from products.replay_vision.backend.highlight_rank_backfill import teams_with_observations
+from products.replay_vision.backend.highlight_semantics import SEMANTIC_RETENTION
+from products.replay_vision.backend.highlight_semantics_backfill import backfill_team_semantics
 
 
 class Command(BaseCommand):

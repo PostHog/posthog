@@ -52,7 +52,7 @@ export function sealInvocation(invocation: CyclotronJobInvocation, sealer: State
  * The plaintext of a `sealed` token. Each field is a path from the top of the stored object, such as
  * ['state', 'variables'], so a reader opens fields that a newer writer seals without knowing them in advance.
  */
-type SealedContent = { teamId: number; id: string; fields: [string[], unknown][] }
+export type SealedContent = { teamId: number; id: string; fields: [string[], unknown][] }
 
 type Sealable = { state: Record<string, any> | null; sealed?: string; stateUnreadable?: true }
 

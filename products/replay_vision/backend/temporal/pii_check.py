@@ -25,7 +25,12 @@ from products.ml_inference.backend.facade.contracts import DecisionQuestion, Dec
 from products.ml_inference.backend.facade.enums import DecisionQuestionType
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.error_kinds import FailureKind
-from products.replay_vision.backend.gemini_client import AI_PRODUCT, replay_gemini_client
+from products.replay_vision.backend.gemini_client import (
+    AI_PRODUCT,
+    DECISION_MODEL,
+    REASONING_TEXT_MODEL,
+    replay_gemini_client,
+)
 from products.replay_vision.backend.temporal.errors import ScannerFailureError
 from products.replay_vision.backend.temporal.gemini import is_gateway_refusal
 
@@ -33,14 +38,13 @@ logger = structlog.get_logger(__name__)
 
 _OutputT = TypeVar("_OutputT", bound=BaseModel)
 
-PII_CHECK_MODEL = "posthog/hogference/jeeves-0.1"
+PII_CHECK_MODEL = DECISION_MODEL
 # Calibrated offline in October 2026 on a blind-labelled sample of production answers. Jeeves scores most real names
 # between 0.4 and 0.8, so a higher bar misses most of them. Answers without personal data score near 0.1,
 # which leaves 0.4 well clear of them. Questions that ask for identity separate cleanly at 0.5.
 PII_FLAG_PROBABILITY = 0.4
 ASKS_FOR_IDENTITY_PROBABILITY = 0.5
 _JEV_TIMEOUT_SECONDS = 10.0
-_REWRITE_MODEL = "gemini-3.8-flash"
 _TEXT_FIELDS = ("title", "summary", "reasoning")
 
 _NAME_QUESTION = DecisionQuestion(
@@ -176,7 +180,7 @@ async def rewrite_without_pii(*, team_id: int, question: str, text: dict[str, st
     client = replay_gemini_client(properties=properties)
     try:
         response = await client.models.generate_content(
-            model=_REWRITE_MODEL,
+            model=REASONING_TEXT_MODEL,
             contents=_REWRITE_INSTRUCTIONS.format(
                 question=question, answer=json.dumps(text, ensure_ascii=False, indent=2)
             ),

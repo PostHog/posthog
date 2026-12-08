@@ -109,7 +109,7 @@ class EventDefinitionGenerator(ABC):
             .filter(effective_project_id=project_id)
             .filter(
                 Q(name__in=CORE_EVENTS)  # Core PostHog events from the taxonomy
-                | Q(enterpriseeventdefinition__verified=True)  # Any verified event
+                | Q(metadata__verified=True)  # Any verified event
                 | (
                     ~Q(name__startswith="$") & has_schema  # Custom events with a schema
                 )

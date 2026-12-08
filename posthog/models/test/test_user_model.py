@@ -5,6 +5,9 @@ from posthog.test.base import BaseTest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
+from parameterized import parameterized
+from rest_framework.exceptions import ValidationError
+
 from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 from posthog.models.organization import Organization, OrganizationMembership
@@ -127,6 +130,15 @@ class TestUser(BaseTest):
         # RBAC should pick t2
         self.assertEqual(user.current_team, t2)
 
+    def test_join_refuses_a_level_above_member_for_a_service_account(self):
+        service_account = User.objects.create(email="deploys@example.com", type=UserType.SERVICE_ACCOUNT)
+
+        with self.assertRaises(ValidationError) as raised:
+            service_account.join(organization=self.organization, level=OrganizationMembership.Level.ADMIN)
+
+        self.assertEqual(raised.exception.get_codes(), {"level": "service_account_level"})
+        self.assertFalse(OrganizationMembership.objects.filter(user=service_account).exists())
+
     def test_join_admin_prefers_first_project_even_with_rbac(self):
         # Admins bypass RBAC filtering
         org = Organization.objects.create(name="Admin Org")
@@ -181,6 +193,31 @@ class TestUser(BaseTest):
         stored = User.objects.get(pk=user.pk)
         assert stored.is_staff is True
         assert stored.first_name == "Changed"
+
+    @parameterized.expand(
+        [
+            ("posthog_email_on_cloud", "staff@posthog.com", "US", True),
+            ("mixed_case_posthog_email_on_cloud", "Staff@PostHog.com", "EU", True),
+            ("other_domain_on_cloud", "staff@example.com", "US", False),
+            ("lookalike_domain_on_cloud", "staff@notposthog.com", "US", False),
+            ("other_domain_in_local_dev", "staff@example.com", "LOCAL", False),
+            ("other_domain_on_self_hosted", "staff@example.com", None, True),
+        ]
+    )
+    def test_saving_a_staff_user_requires_a_posthog_email(
+        self, _name: str, email: str, cloud_deployment: str | None, allowed: bool
+    ) -> None:
+        user = User.objects.create(email=email)
+        user.is_staff = True
+
+        with self.settings(CLOUD_DEPLOYMENT=cloud_deployment):
+            if allowed:
+                user.save()
+            else:
+                with self.assertRaises(ValidationError):
+                    user.save()
+
+        assert User.objects.get(pk=user.pk).is_staff is allowed
 
     def test_get_by_natural_key_exact_match(self):
         user = User.objects.create(email="alice@example.com")

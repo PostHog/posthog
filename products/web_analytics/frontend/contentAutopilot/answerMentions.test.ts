@@ -60,6 +60,16 @@ describe('answerMentions', () => {
             ],
             [['punctuated', 3, false]],
         ],
+        [
+            'leaves out citation links, also with parentheses in the URL, and keeps their text',
+            'Example fits ([rival.example.org](https://rival.example.org/wiki/Fit_(tool)?utm_source=openai)).',
+            ['https://rival.example.org/wiki/Fit_(tool)'],
+            [
+                ['Example', 'own'],
+                [' fits ([rival.example.org](https://rival.example.org/wiki/Fit_(tool)?utm_source=openai)).', null],
+            ],
+            [['own', 1, true]],
+        ],
     ] as const)('%s', (_, text, citedUrls, segments, mentions) => {
         const result = answerMentions(text, [OWN, RIVAL, PUNCTUATED], [...citedUrls], true)
 

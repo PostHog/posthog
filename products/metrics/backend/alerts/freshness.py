@@ -30,7 +30,7 @@ from posthog.models import Team
 
 # The shared pool's socket reads never time out, so a stalled connection would outlive the activity.
 # The margin over the query's own limit lets the server's timeout error arrive first.
-_TRANSPORT_MARGIN_SECONDS: Final = 5
+TRANSPORT_MARGIN_SECONDS: Final = 5
 
 # Reads the `service_freshness_by_hour` projection of `metrics4_samples`, one row per service-hour.
 # The sender sets point times, so a service dated ahead is capped at now rather than dropped, which
@@ -48,8 +48,11 @@ _TEAM_FRESHNESS_QUERY: Final = parse_select(
 )
 
 
-# Not scoped to a team, because every team's samples spread over every partition. A floor more than
-# 5 minutes old is a stalled partition or a dead writer, so it gets none.
+# Not scoped to a team, because every team's samples spread over every partition. The checkpoint is kept,
+# however old, because a lagging partition is the case the checkpoint exists for. A partition that stops
+# receiving records holds every check at its last capture time. Over no rows, min returns the epoch and
+# least() returns now() for a NULL, so an empty table would read as fully caught up. HAVING returns no
+# row instead.
 _PARTITION_CHECKPOINT_QUERY: Final = parse_select(
     """
     SELECT least(min(partition_checkpoint), now()) AS checkpoint FROM (
@@ -57,7 +60,7 @@ _PARTITION_CHECKPOINT_QUERY: Final = parse_select(
         FROM posthog.metrics_kafka_metrics
         GROUP BY _topic, _partition
     )
-    HAVING checkpoint >= now() - toIntervalMinute(5)
+    HAVING count() > 0
     """
 )
 
@@ -75,7 +78,7 @@ def fetch_metrics_freshness(team: Team, *, max_execution_time: int) -> dt.dateti
 
 
 def fetch_partition_checkpoint(team: Team, *, max_execution_time: int) -> dt.datetime | None:
-    """The capture time every ingestion partition has passed, or None when it is more than 5 minutes behind."""
+    """The capture time every ingestion partition has passed, or None before any partition has reported."""
     return _fetch_instant(
         team,
         _PARTITION_CHECKPOINT_QUERY,
@@ -106,7 +109,7 @@ def _fetch_instant(
         modifiers=HogQLQueryModifiers(convertToProjectTimezone=False),
         settings=HogQLGlobalSettings(max_execution_time=max_execution_time, timeout_overflow_mode="throw"),
     ).generate_clickhouse_sql()
-    with _bounded_client(workload, max_execution_time + _TRANSPORT_MARGIN_SECONDS) as client:
+    with _bounded_client(workload, max_execution_time + TRANSPORT_MARGIN_SECONDS) as client:
         rows = sync_execute(sql, context.values, workload=workload, team_id=team.id, readonly=True, sync_client=client)
     if not rows or rows[0][0] is None:
         return None

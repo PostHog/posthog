@@ -8,6 +8,7 @@ from rest_framework import status
 from posthog.constants import AvailableFeature
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
+from posthog.storage.object_storage import StoredObjectStream
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.ai_observability.backend.dataset_service import archive_dataset, create_dataset, create_dataset_item
@@ -199,9 +200,15 @@ class TestAIObservabilityAccessControl(APIBaseTest):
         response = self.client.get(f"/api/environments/{self.team.id}/{endpoint}/{obj.id}/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-    @patch("products.ai_observability.backend.api.ai_blob.object_storage.read_object")
-    def test_viewer_can_fetch_ai_blob(self, mock_read):
-        mock_read.return_value = (b"png-bytes", "image/png")
+    @patch("products.ai_observability.backend.api.ai_blob.object_storage.open_object")
+    def test_viewer_can_fetch_ai_blob(self, mock_open):
+        mock_open.return_value = StoredObjectStream(
+            chunks=iter([b"png-bytes"]),
+            close=lambda: None,
+            content_type="image/png",
+            content_length=9,
+            content_range=None,
+        )
         self._set_access_level(self.viewer_user, access_level="viewer")
         self.client.force_login(self.viewer_user)
 
@@ -876,14 +883,14 @@ class TestAIObservabilityAccessControl(APIBaseTest):
         response = self.client.get(f"/api/environments/{self.team.id}/{endpoint}/")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    @patch("products.ai_observability.backend.api.ai_blob.object_storage.read_object")
-    def test_none_access_blocks_ai_blob(self, mock_read):
-        mock_read.return_value = (b"png-bytes", "image/png")
+    @patch("products.ai_observability.backend.api.ai_blob.object_storage.open_object")
+    def test_none_access_blocks_ai_blob(self, mock_open):
         self._set_access_level(self.no_access_user, access_level="none")
         self.client.force_login(self.no_access_user)
 
         response = self.client.get(f"/api/projects/{self.team.id}/ai_blob/v1/sha256/{'a' * 64}")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        mock_open.assert_not_called()
 
     # -- Resource inheritance: setting llm_analytics cascades to child resources --
 

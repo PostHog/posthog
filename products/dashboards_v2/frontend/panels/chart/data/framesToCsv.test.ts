@@ -43,6 +43,11 @@ describe('framesToCsv', () => {
             csv: ['path', `"'=1+1"`, `"'=1+1"`],
         },
         {
+            name: 'stops a cell that starts a formula without an equals sign',
+            frames: [{ fields: [{ name: 'path', type: 'string', values: ['@SUM(1)', '+1', '-1', '\tx'] }] }],
+            csv: ['path', `"'@SUM(1)"`, `"'+1"`, `"'-1"`, `"'\tx"`],
+        },
+        {
             name: 'writes a list cell as JSON, so it cannot run as a formula',
             frames: [{ fields: [{ name: 'paths', type: 'other', values: [['=1+1'], ['=1+1']] }] }],
             csv: ['paths', '"[""=1+1""]"', '"[""=1+1""]"'],
@@ -51,6 +56,11 @@ describe('framesToCsv', () => {
             name: 'stops a formula with a line break in it',
             frames: [{ fields: [{ name: 'path', type: 'string', values: ['=SUM(1,\n1)'] }] }],
             csv: ['path', `"'=SUM(1,\n1)"`],
+        },
+        {
+            name: 'drops a NUL before a formula, in a value and a column name',
+            frames: [{ fields: [{ name: '\0=1+1', type: 'string', values: ['\0=1+1', '\0\0@SUM(1)'] }] }],
+            csv: [`"'=1+1"`, `"'=1+1"`, `"'@SUM(1)"`],
         },
         {
             name: 'flattens a tab or line break in pasted text, so it cannot start a cell of its own',

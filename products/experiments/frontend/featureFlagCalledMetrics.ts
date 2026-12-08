@@ -1,10 +1,11 @@
-import { getDefaultMetricTitle } from 'scenes/experiments/MetricsView/shared/utils'
-import { type ExperimentSavedMetric, sharedMetricEffectiveQuery } from 'scenes/experiments/utils'
 import { FEATURE_FLAG_CALLED_EVENT } from 'scenes/feature-flags/flagEvaluationsTable'
 
 import { type ExperimentMetric, ExperimentMetricType, type NodeKind } from '~/queries/schema/schema-general'
 import { isExperimentMetric } from '~/queries/utils'
 import type { Experiment } from '~/types'
+
+import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
+import { type ExperimentSavedMetric, sharedMetricEffectiveQuery } from 'products/experiments/frontend/utils'
 
 function metricNodes(metric: ExperimentMetric): { kind: NodeKind; event?: string | null }[] {
     switch (metric.metric_type) {

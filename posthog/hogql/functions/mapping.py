@@ -274,6 +274,29 @@ HOGQL_CLICKHOUSE_FUNCTIONS: dict[str, HogQLFunctionMeta] = {
 
 HOGQL_CLICKHOUSE_FUNCTIONS.update(UDFS)
 
+# ClickHouse spellings of HogQL functions that behave the same. The resolver renames each one before anything else
+# reads the name, so dialect printers and transforms only ever see the HogQL name.
+FUNCTION_ALIASES: dict[str, str] = {
+    # Narrower widths stay unsupported because an alias would hide their overflow.
+    "toInt64": "toInt",
+    "toInt64OrNull": "toInt",
+    "toIntOrNull": "toInt",
+    "toInt64OrZero": "toIntOrZero",
+    "toInt64OrDefault": "toIntOrDefault",
+    "toFloat64": "toFloat",
+    "toFloat64OrZero": "toFloatOrZero",
+    "toFloat64OrDefault": "toFloatOrDefault",
+    "parseDateTimeBestEffortOrNull": "parseDateTimeBestEffort",
+    "toDateTimeOrNull": "toDateTime",
+    "toDateOrNull": "toDate",
+    "toTimezone": "toTimeZone",
+    "toStartOfFiveMinute": "toStartOfFiveMinutes",
+    "trimBoth": "trim",
+    "leftUTF8": "left",
+    "rightUTF8": "right",
+}
+HOGQL_CLICKHOUSE_FUNCTIONS.update({alias: HOGQL_CLICKHOUSE_FUNCTIONS[name] for alias, name in FUNCTION_ALIASES.items()})
+
 ALL_EXPOSED_FUNCTION_NAMES = [
     name
     for name in chain(

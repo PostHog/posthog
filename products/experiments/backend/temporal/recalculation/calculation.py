@@ -17,6 +17,7 @@ from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.exceptions_capture import capture_exception
+from posthog.hogql_queries.query_failure_handling import is_query_failure_replay
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models.scoping import team_scope
 from posthog.sync import database_sync_to_async_pool
@@ -141,7 +142,7 @@ def _calculate_experiment_metric_for_recalculation_sync(
 
     with team_scope(state.team_id, canonical=True):
         try:
-            experiment = Experiment.objects.get(id=experiment_id, deleted=False)
+            experiment = Experiment.objects.not_deleted().get(id=experiment_id)
         except Experiment.DoesNotExist:
             return attempt_records._fail(
                 recalculation_id,
@@ -394,7 +395,8 @@ def _calculate_experiment_metric_for_recalculation_sync(
             is_last_attempt = is_final_attempt or attempt >= max_attempts
             # validation_error = the user's metric config is broken (e.g. HogQL referencing a
             # column outside an aggregate) — a stored failure, not a platform error to track.
-            if error_type != "validation_error":
+            is_reportable = error_type != "validation_error" and not is_query_failure_replay(e)
+            if is_reportable:
                 capture_exception(
                     e,
                     additional_properties={
@@ -443,16 +445,15 @@ def _calculate_experiment_metric_for_recalculation_sync(
                     },
                     trigger=state.trigger,
                 )
-            if is_permanent:
-                if error_type == "validation_error":
-                    # The activity interceptor captures any ApplicationError that escapes, which
-                    # would undo the capture skip above. The non-reportable variant keeps the
-                    # stored failure out of error tracking.
-                    raise NonReportableApplicationError(message, type=error_type, non_retryable=True) from e
-                raise ApplicationError(message, type=error_type, non_retryable=True) from e
-            if is_last_attempt and not is_final_attempt:
-                # The error class cap is below MAX_METRIC_ATTEMPTS, so stop the RetryPolicy from retrying further.
-                raise ApplicationError(message, type=error_type, non_retryable=True) from e
+            # The activity interceptor captures any exception that escapes, which would undo the capture skip
+            # above. The non-reportable variant keeps the failure out of error tracking.
+            error_class = ApplicationError if is_reportable else NonReportableApplicationError
+            if is_permanent or (is_last_attempt and not is_final_attempt):
+                # The error class cap is below MAX_METRIC_ATTEMPTS, so a capped error also stops the RetryPolicy here.
+                raise error_class(message, type=error_type, non_retryable=True) from e
+            if not is_reportable:
+                # Temporal records the class name as the type of a bare raise, so the retry stays the same.
+                raise NonReportableApplicationError(message, type=type(e).__name__) from e
             raise
 
 
@@ -468,7 +469,7 @@ def _record_metric_out_of_time_failure_sync(failure: MetricOutOfTimeFailure) -> 
         ).exists():
             return
 
-        experiment = Experiment.objects.filter(id=failure.experiment_id, deleted=False).first()
+        experiment = Experiment.objects.not_deleted().filter(id=failure.experiment_id).first()
         calculation_config = (
             get_metric_calculation_config(experiment, failure.metric_uuid, key_version=failure.calculation_key_version)
             if experiment
@@ -491,7 +492,7 @@ def _record_metric_out_of_time_failure_sync(failure: MetricOutOfTimeFailure) -> 
             # The last attempt can write its result and die before it reports success, which Temporal sees as a
             # timeout. Its thread can also still be running. Take the result store's run-write locks, in its order,
             # so that no result write lands between this check and the two failure writes.
-            Experiment.objects.select_for_update(no_key=True).filter(id=experiment.id, team_id=state.team_id).exists()
+            Experiment.objects.for_team(state.team_id).select_for_update(no_key=True).filter(id=experiment.id).exists()
             ExperimentMetricsRecalculation.objects.select_for_update().filter(id=failure.recalculation_id).exists()
             completed = results.has_completed(calculation_config, window=state.query_to)
             if not completed:

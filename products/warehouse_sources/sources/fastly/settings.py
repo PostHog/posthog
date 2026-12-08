@@ -18,8 +18,10 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # - "plain_list":       GET returns an unpaginated array (e.g. /datacenters).
 # - "json_api_list":    GET a JSON:API collection; rows sit under `data` with their fields split
 #                       across `attributes` and `relationships`, and the next page is a body link.
+# - "events":           a JSON:API collection read as a keyset walk on `created_at`.
+# - "customer_users":   read the token's customer id from /current_user, then list that customer's users.
 # - "stats_list":       GET /stats returns one array of time buckets per service, keyed by service id.
-# - "origin_inspector": fan out over every service, reading its origin metrics timeseries.
+# - "inspector":        fan out over every service, reading an Origin or Domain Inspector timeseries.
 # - "ai_usage_metrics": GET an unpaginated AI Runtime Control usage report; rows sit under `data`.
 # - "platform_metrics": fan out over every service, reading its Metrics v2 platform timeseries.
 FastlyEndpointKind = Literal[
@@ -32,8 +34,10 @@ FastlyEndpointKind = Literal[
     "billing_usage_metrics",
     "plain_list",
     "json_api_list",
+    "events",
+    "customer_users",
     "stats_list",
-    "origin_inspector",
+    "inspector",
     "ai_usage_metrics",
     "platform_metrics",
 ]
@@ -77,6 +81,9 @@ class FastlyEndpointConfig:
     # Empty means the endpoint has no server-side timestamp filter, so it is full refresh only.
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     incremental_lookback_seconds: int | None = None
+    # "inspector" only: the dimension each timeseries is grouped by, and the metrics to request.
+    group_by: str | None = None
+    metrics: tuple[str, ...] = ()
 
 
 # Version-scoped resource paths carry `{service_id}` and `{version}` placeholders that the
@@ -167,7 +174,8 @@ FASTLY_ENDPOINTS: dict[str, FastlyEndpointConfig] = {
     "origin_inspector": FastlyEndpointConfig(
         name="origin_inspector",
         path="/metrics/origins/services/{service_id}",
-        kind="origin_inspector",
+        kind="inspector",
+        group_by="host",
         partition_key="start_time",
         primary_keys=["service_id", "host", "start_time"],
         incremental_fields=_BUCKET_START_INCREMENTAL_FIELDS,
@@ -176,6 +184,33 @@ FASTLY_ENDPOINTS: dict[str, FastlyEndpointConfig] = {
         # service and would sync an empty table.
         should_sync_default=False,
         description="Daily origin latency, status code and byte counts per origin host, for services with Origin Inspector enabled.",
+    ),
+    "domain_inspector": FastlyEndpointConfig(
+        name="domain_inspector",
+        path="/metrics/domains/services/{service_id}",
+        kind="inspector",
+        group_by="domain",
+        # Without `metric`, Domain Inspector returns only `edge_requests`. Ten metrics, the
+        # columns the canonical descriptions cover, keep the request short.
+        metrics=(
+            "requests",
+            "edge_requests",
+            "edge_hit_ratio",
+            "bandwidth",
+            "origin_fetches",
+            "origin_offload",
+            "status_2xx",
+            "status_3xx",
+            "status_4xx",
+            "status_5xx",
+        ),
+        partition_key="start_time",
+        primary_keys=["service_id", "domain", "start_time"],
+        incremental_fields=_BUCKET_START_INCREMENTAL_FIELDS,
+        incremental_lookback_seconds=METRICS_LOOKBACK_SECONDS,
+        # A paid upgrade enabled per service, like Origin Inspector.
+        should_sync_default=False,
+        description="Daily request, status code and byte counts per domain, for services with Domain Inspector enabled.",
     ),
     "ai_usage_metrics": FastlyEndpointConfig(
         name="ai_usage_metrics",
@@ -208,6 +243,35 @@ FASTLY_ENDPOINTS: dict[str, FastlyEndpointConfig] = {
         kind="json_api_list",
         primary_keys=["id"],
         description="Which users can reach which services, and the permission each one holds.",
+    ),
+    "events": FastlyEndpointConfig(
+        name="events",
+        path="/events",
+        kind="events",
+        primary_keys=["id"],
+        incremental_fields=[
+            {
+                "label": "created_at",
+                "type": IncrementalFieldType.DateTime,
+                "field": "created_at",
+                "field_type": IncrementalFieldType.DateTime,
+            },
+        ],
+        description="The account audit log: who changed what, on which service, and when.",
+    ),
+    "customer": FastlyEndpointConfig(
+        name="customer",
+        path="/current_customer",
+        kind="object",
+        primary_keys=["id"],
+        description="The customer account that owns the API token, its users and its services.",
+    ),
+    "users": FastlyEndpointConfig(
+        name="users",
+        path="/customer/{customer_id}/users",
+        kind="customer_users",
+        primary_keys=["id"],
+        description="Every user of the customer account, with their role and 2FA status.",
     ),
     "pops": FastlyEndpointConfig(
         name="pops",

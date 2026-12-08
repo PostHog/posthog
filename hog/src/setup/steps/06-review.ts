@@ -9,7 +9,10 @@ export const review: Step = {
 
     async advance(run) {
         const prompts = run.input.next ? run.ctx.prompts : undefined
-        const reviewed = run.input.reviewed ?? (await prompts?.confirm(QUESTION))
+        // Passed with the install, `--reviewed` would skip reading the rules again, so it counts only on
+        // a run that starts here, after this step asked for it.
+        const early = run.input.reviewed === true && !run.startedOn('review')
+        const reviewed = (early ? undefined : run.input.reviewed) ?? (await prompts?.confirm(QUESTION))
 
         if (reviewed) {
             await run.complete('review')
@@ -22,7 +25,7 @@ export const review: Step = {
                 kind: 'read',
                 read: [readCommand(RULES_READ)],
                 command: `${SETUP_COMMAND} --reviewed`,
-                instructions: `Read the rules again and check your changes against each one. Fix any change that breaks a rule. Then run \`${SETUP_COMMAND} --reviewed\`.`,
+                instructions: `${early ? '`--reviewed` counts only after this step asks for it. ' : ''}Read the rules again and check your changes against each one. Fix any change that breaks a rule. Then run \`${SETUP_COMMAND} --reviewed\`.`,
             },
         }
     },

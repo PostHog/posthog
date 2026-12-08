@@ -37,6 +37,63 @@ const MOCK_EVENT_DEFINITION = {
 
 const MOCK_METRICS = { query_usage_30_day: 12345 }
 
+// 30 days ending on the story's mock date, so the last point is today.
+const MOCK_QUERY_USAGE_DAILY = Array.from({ length: 30 }, (_, index) => ({
+    date: new Date(Date.UTC(2026, 3, 1 + index)).toISOString().slice(0, 10),
+    count: index === 29 ? 180 : 360 + ((index * 41) % 90) + (index % 7 < 5 ? 40 : -120),
+}))
+
+const MOCK_QUERY_USAGE = {
+    total: MOCK_QUERY_USAGE_DAILY.reduce((sum, day) => sum + day.count, 0),
+    previous_total: 9870,
+    daily: MOCK_QUERY_USAGE_DAILY,
+}
+
+type MockHandler = ({ request }: { request: Request }) => [number, Record<string, unknown>]
+
+const MOCK_EVENT_VOLUME_DAYS = MOCK_QUERY_USAGE_DAILY.map((day) => day.date)
+
+/** Answers the events stat's two trends queries: the daily counts, and the compared 30-day totals. */
+async function eventVolumeResponse({ request }: { request: Request }): Promise<[number, Record<string, unknown>]> {
+    const body = await request.json()
+    if (body.query?.kind !== 'TrendsQuery') {
+        return [200, { results: [] }]
+    }
+    if (body.query.trendsFilter?.display === 'BoldNumber') {
+        return [
+            200,
+            {
+                results: [
+                    { order: 0, compare_label: 'current', aggregated_value: 48210 },
+                    { order: 1, compare_label: 'current', aggregated_value: 6120 },
+                    { order: 0, compare_label: 'previous', aggregated_value: 44890 },
+                    { order: 1, compare_label: 'previous', aggregated_value: 6480 },
+                ],
+            },
+        ]
+    }
+    const events = MOCK_EVENT_VOLUME_DAYS.map((_, index) => (index === 29 ? 700 : 1500 + ((index * 67) % 400)))
+    return [
+        200,
+        {
+            results: [{ order: 0, days: MOCK_EVENT_VOLUME_DAYS, data: events }],
+        },
+    ]
+}
+
+/** Answers a definition retrieve, adding query usage when the request asks for it. */
+function definitionResponse(
+    definition: Record<string, unknown>,
+    queryUsage: Record<string, unknown> = MOCK_QUERY_USAGE
+): MockHandler {
+    return ({ request }) => [
+        200,
+        new URL(request.url).searchParams.get('include') === 'query_usage'
+            ? { ...definition, query_usage: queryUsage }
+            : definition,
+    ]
+}
+
 const MOCK_PROPERTY_DEFINITION = {
     id: '0190c3a1-1f2e-7000-8000-000000000001',
     name: 'plan_tier',
@@ -78,12 +135,6 @@ function mockInsight(
     }
 }
 
-const MOCK_INSIGHTS = [
-    mockInsight(1, 'Revenue by plan tier', 'TrendsQuery', [1, 2], '2026-04-29T08:00:00Z'),
-    mockInsight(2, 'Upgrade funnel by plan tier', 'FunnelsQuery', [2], '2026-04-12T15:30:00Z'),
-    { ...mockInsight(3, 'Weekly active users by plan tier', 'TrendsQuery', [], null), created_by: null },
-]
-
 const MOCK_EVENT_INSIGHTS = [
     mockInsight(4, 'Orders placed per day', 'TrendsQuery', [1], '2026-04-28T09:00:00Z'),
     mockInsight(5, 'Checkout to order funnel', 'FunnelsQuery', [1, 3], '2026-04-21T11:15:00Z'),
@@ -94,26 +145,13 @@ function insightsListMock(insights: Record<string, unknown>[]): Record<string, u
     return { count: insights.length, next: null, previous: null, results: insights }
 }
 
-function propertyUsageDecorator(
-    queryUsage: number,
-    insights: Record<string, unknown>[]
-): ReturnType<typeof mswDecorator> {
+function propertyQueryUsageDecorator(queryUsage: Record<string, unknown>): ReturnType<typeof mswDecorator> {
     return mswDecorator({
         get: {
-            '/api/projects/:project_id/property_definitions/:id/': MOCK_PROPERTY_DEFINITION,
-            '/api/projects/:project_id/insights/': insightsListMock(insights),
-        },
-        post: {
-            '/api/projects/:project_id/property_definitions/usage_metrics/': {
-                results: [
-                    {
-                        type: 'event',
-                        name: MOCK_PROPERTY_DEFINITION.name,
-                        group_type_index: null,
-                        query_usage_30_day: queryUsage,
-                    },
-                ],
-            },
+            '/api/projects/:project_id/property_definitions/:id/': definitionResponse(
+                MOCK_PROPERTY_DEFINITION,
+                queryUsage
+            ),
         },
     })
 }
@@ -136,13 +174,16 @@ const meta: Meta = {
     decorators: [
         mswDecorator({
             get: {
-                [EVENT_DEFINITION_PATH]: MOCK_EVENT_DEFINITION,
+                [EVENT_DEFINITION_PATH]: definitionResponse(MOCK_EVENT_DEFINITION),
                 '/api/projects/:project_id/event_definitions/:id/metrics/': MOCK_METRICS,
                 '/api/projects/:project_id/event_definitions/primary_properties/': {
                     primary_properties: {},
                 },
                 '/api/projects/:project_id/object_media_previews/': [],
                 '/api/projects/:project_id/experiments/': { count: 0, next: null, previous: null, results: [] },
+            },
+            post: {
+                '/api/environments/:team_id/query/:kind': eventVolumeResponse,
             },
         }),
     ],
@@ -162,7 +203,9 @@ export const EventDefinitionMetadata: Story = {
 }
 
 const withOwner = mswDecorator({
-    get: { [EVENT_DEFINITION_PATH]: { ...MOCK_EVENT_DEFINITION, owner: MOCK_SECOND_BASIC_USER } },
+    get: {
+        [EVENT_DEFINITION_PATH]: definitionResponse({ ...MOCK_EVENT_DEFINITION, owner: MOCK_SECOND_BASIC_USER }),
+    },
 })
 
 export const EventDefinitionWithOwner: Story = {
@@ -174,18 +217,10 @@ export const EventDefinitionEditWithOwner: Story = {
     decorators: [withOwner],
 }
 
-export const PropertyDefinitionUsage: Story = {
+export const PropertyDefinitionQueries: Story = {
     parameters: {
         pageUrl: urls.propertyDefinition(MOCK_PROPERTY_DEFINITION.id),
         testOptions: { waitForLoadersToDisappear: true },
     },
-    decorators: [propertyUsageDecorator(4821, MOCK_INSIGHTS)],
-}
-
-export const PropertyDefinitionUsageEmpty: Story = {
-    parameters: {
-        pageUrl: urls.propertyDefinition(MOCK_PROPERTY_DEFINITION.id),
-        testOptions: { waitForLoadersToDisappear: true },
-    },
-    decorators: [propertyUsageDecorator(0, [])],
+    decorators: [propertyQueryUsageDecorator(MOCK_QUERY_USAGE)],
 }

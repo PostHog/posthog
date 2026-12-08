@@ -169,7 +169,7 @@ class TestListEnabledAlerts(BaseTest):
 
 
 class TestInsightShortIdsWatchedBy(BaseTest):
-    def test_lists_enabled_alerts_you_created_or_subscribe_to(self) -> None:
+    def test_lists_enabled_alerts_the_insight_stack_owns_that_you_created_or_subscribe_to(self) -> None:
         other = self._user("other@example.com")
         rows = {
             "created": (self.user, True, None),
@@ -189,6 +189,9 @@ class TestInsightShortIdsWatchedBy(BaseTest):
         found = api.insight_short_ids_watched_by(team_id=self.team.id, user_id=self.user.id, limit=10)
 
         assert sorted(found) == ["created", "subscribed"]
+        alerts = {alert.name: alert for alert in AlertConfiguration.objects.filter(team=self.team)}
+        assert api.first_subscriber_id(team_id=self.team.id, alert_id=alerts["subscribed"].id) == self.user.id
+        assert api.first_subscriber_id(team_id=self.team.id, alert_id=alerts["created"].id) is None
 
     def _user(self, email: str) -> User:
         return User.objects.create_and_join(self.organization, email, None)

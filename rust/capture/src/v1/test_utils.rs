@@ -52,6 +52,7 @@ pub fn test_context() -> RequestContext {
         request_id: Uuid::new_v4(),
         client_timestamp: Utc::now(),
         client_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        forwarded_for: String::new(),
         raw_query: None,
         method: Method::POST,
         path: CAPTURE_V1_PATH,
@@ -60,7 +61,6 @@ pub fn test_context() -> RequestContext {
         capture_internal: false,
         historical_migration: false,
         gateway_signature: None,
-        legacy_property_splice: true,
     }
 }
 
@@ -112,6 +112,7 @@ pub fn wrapped_event(event_name: &str, distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -137,6 +138,7 @@ pub fn malformed_wrapped_event() -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -213,6 +215,7 @@ pub fn realistic_pageview(distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -252,6 +255,7 @@ pub fn realistic_identify(distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -291,6 +295,7 @@ pub fn realistic_custom(distinct_id: &str, event_name: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -598,7 +603,6 @@ pub struct TestStateBuilder {
     ingestion_warning_emitter: Option<Arc<dyn common_ingestion_warnings::WarningEmitter>>,
     capture_mode: CaptureMode,
     ai_max_event_bytes: AiEventSizeCaps,
-    legacy_property_splice: bool,
 }
 
 impl Default for TestStateBuilder {
@@ -623,7 +627,6 @@ impl TestStateBuilder {
             ai_gateway_signing_secret: None,
             ingestion_warning_emitter: None,
             capture_mode: CaptureMode::Events,
-            legacy_property_splice: true,
             ai_max_event_bytes: AiEventSizeCaps::from(0),
         }
     }
@@ -732,11 +735,6 @@ impl TestStateBuilder {
         self
     }
 
-    pub fn with_legacy_property_splice(mut self, enabled: bool) -> Self {
-        self.legacy_property_splice = enabled;
-        self
-    }
-
     pub fn build(self) -> TestState {
         let redis: Arc<dyn common_redis::Client + Send + Sync> = if !self.quota_limited.is_empty() {
             let mut mock = MockRedisClient::new();
@@ -839,7 +837,6 @@ impl TestStateBuilder {
             ai_byte_rate_limiter: self.ai_byte_rate_limiter,
             replay_overflow_limiter: None,
             capture_v1_scatter_gather_min_batch: 8,
-            capture_v1_legacy_property_splice: self.legacy_property_splice,
             ai_gateway_signing_secret: self.ai_gateway_signing_secret,
             ingestion_warning_emitter: self.ingestion_warning_emitter,
             capture_mode: self.capture_mode,

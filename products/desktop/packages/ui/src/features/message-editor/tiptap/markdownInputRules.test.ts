@@ -1,18 +1,26 @@
 import { Editor } from "@tiptap/core";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { getEditorExtensions } from "./extensions";
 import { tiptapJsonToEditorContent } from "./markdownDoc";
 
 /** Stands in for a Shift+Enter press inside the typed strings below. */
 const BREAK = "\n";
 
+const editors: Editor[] = [];
+
+afterEach(() => {
+  for (const editor of editors.splice(0)) editor.destroy();
+});
+
 function makeEditor(): Editor {
   const element = document.createElement("div");
   document.body.appendChild(element);
-  return new Editor({
+  const editor = new Editor({
     element,
     extensions: getEditorExtensions({ sessionId: "session-1" }),
   });
+  editors.push(editor);
+  return editor;
 }
 
 /** Types character by character so input rules see the stream a user produces. */

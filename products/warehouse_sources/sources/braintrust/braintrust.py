@@ -16,6 +16,7 @@ from products.warehouse_sources.sources.braintrust.settings import (
 from products.warehouse_sources.sources.sdk import (
     BearerTokenAuth,
     ClientConfig,
+    Endpoint,
     JSONResponseCursorPaginator,
     Resource,
     RESTAPIConfig,
@@ -200,7 +201,7 @@ def _list_resource(
     )
 
 
-def _events_resource(
+def _fanout_resource(
     settings: BraintrustEndpoint,
     client_config: ClientConfig,
     team_id: int,
@@ -214,33 +215,43 @@ def _events_resource(
         if state:
             resumable_source_manager.save_state(BraintrustResumeConfig(fanout=state))
 
-    resource = build_dependent_resource(
-        endpoint_configs=ENDPOINTS,
-        child_endpoint=settings.name,
-        fanout=settings.fanout,
-        client_config=client_config,
-        path_format_values={},
-        team_id=team_id,
-        job_id=job_id,
-        db_incremental_field_last_value=None,
-        parent_endpoint_extra={
-            "data_selector": "objects",
-            "data_selector_required": True,
-            "data_selector_malformed_retryable": True,
-        },
+    if settings.single_object:
+        child_endpoint_extra: Endpoint = {"data_selector": "$", "paginator": SinglePagePaginator()}
+    else:
         # The GET form of fetch takes no cursor, so pages are read through the POST form.
-        child_endpoint_extra={
+        child_endpoint_extra = {
             "method": "POST",
             "data_selector": "events",
             "data_selector_required": True,
             "data_selector_malformed_retryable": True,
             "paginator": FetchCursorPaginator(settings.page_size),
-        },
-        page_size_param=None,
-        resume_hook=save_checkpoint,
-        initial_paginator_state=resume.fanout if resume else None,
+        }
+
+    resource = cast(
+        Resource,
+        build_dependent_resource(
+            endpoint_configs=ENDPOINTS,
+            child_endpoint=settings.name,
+            fanout=settings.fanout,
+            client_config=client_config,
+            path_format_values={},
+            team_id=team_id,
+            job_id=job_id,
+            db_incremental_field_last_value=None,
+            parent_endpoint_extra={
+                "data_selector": "objects",
+                "data_selector_required": True,
+                "data_selector_malformed_retryable": True,
+            },
+            child_endpoint_extra=child_endpoint_extra,
+            page_size_param=None,
+            resume_hook=save_checkpoint,
+            initial_paginator_state=resume.fanout if resume else None,
+        ),
     )
-    return cast(Resource, resource).add_filter(LatestEventVersionFilter(settings.fanout.resolve_param))
+    if settings.single_object:
+        return resource
+    return resource.add_filter(LatestEventVersionFilter(settings.fanout.resolve_param))
 
 
 def braintrust_source(
@@ -253,7 +264,7 @@ def braintrust_source(
     settings = schema_for_resource(ENDPOINTS, endpoint)
     client_config = _client_config(config, team_id)
     if settings.fanout is not None:
-        resource = _events_resource(settings, client_config, team_id, job_id, resumable_source_manager)
+        resource = _fanout_resource(settings, client_config, team_id, job_id, resumable_source_manager)
     else:
         resource = _list_resource(settings, client_config, team_id, job_id, resumable_source_manager)
     return SourceResponse(

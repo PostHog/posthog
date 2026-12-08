@@ -1702,7 +1702,7 @@ def plan_old_events_cleanup(
     period_months = {
         team_id: months
         for team_id in sorted(setting_by_team.keys() | pass_months.keys())
-        if (months := deletion_months(setting_by_team.get(team_id), pass_months.get(team_id))) is not None
+        if (months := deletion_months(team_id, setting_by_team.get(team_id), pass_months.get(team_id))) is not None
     }
     if ignored := sorted(set(config.team_ids) - set(period_months)):
         context.log.info(f"Ignoring teams with neither a period set in settings nor a pass due: {ignored}")

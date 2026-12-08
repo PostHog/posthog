@@ -97,6 +97,7 @@ def _documented_table_from_schema(schema: SourceSchema, canonical: Mapping[str, 
         "sync_methods": sync_methods,
         "incremental_fields": _incremental_field_labels(schema.incremental_fields),
         "primary_keys": schema.detected_primary_keys or [],
+        "resync_history_limit_days": schema.resync_history_limit_days,
     }
 
 
@@ -588,6 +589,11 @@ class _BaseSource(ABC, Generic[ConfigType]):
         return self._config_class.validate_dict(
             nest_flat_select_containers(job_inputs, self.get_source_config.fields, self.flat_stored_selects)
         )
+
+    def validate_sync_config(
+        self, get_config: Callable[[], ConfigType], is_schema_enabled: Callable[[str], bool]
+    ) -> str | None:
+        return None
 
     # Selects that took over fields this source used to declare at the top level.
     flat_stored_selects: frozenset[str] = frozenset()

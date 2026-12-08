@@ -12,6 +12,7 @@ from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponenti
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
+    frozen,
     make_tracked_session,
     retry_with_deadline,
 )
@@ -30,6 +31,13 @@ class TestrailRetryableError(Exception):
     pass
 
 
+CASE_STATUSES_UNAVAILABLE = "TestRail case statuses are not available on this instance"
+
+
+class TestrailCaseStatusesUnavailableError(Exception):
+    pass
+
+
 @dataclasses.dataclass(frozen=False)
 class TestrailResumeConfig:
     # Position of the NEXT page to fetch within the deterministic parent walk. `parent_path`
@@ -41,6 +49,11 @@ class TestrailResumeConfig:
     parent_path: list[int] = dataclasses.field(default_factory=list)
     phase: int = 0
     offset: int = 0
+    # case_history only: `offset` is the id of the next case to read (cases are walked in
+    # ascending id order), `history_offset` its next history page, and `window_end` the end of
+    # the incremental window, so a resumed attempt keeps the window of the first attempt.
+    history_offset: int = 0
+    window_end: int | None = None
 
 
 class _ResumeCursor:
@@ -55,6 +68,12 @@ class _ResumeCursor:
     def __init__(self, resume: TestrailResumeConfig | None) -> None:
         self._position = (tuple(resume.parent_path), resume.phase) if resume is not None else None
         self._offset = resume.offset if resume is not None else 0
+        self._history_offset = resume.history_offset if resume is not None else 0
+
+    def start_history_offset(self, parent_path: tuple[int, ...], case_id: int) -> int:
+        if self._position == (parent_path, 0) and case_id == self._offset:
+            return self._history_offset
+        return 0
 
     def start_offset(self, parent_path: tuple[int, ...], phase: int = 0) -> int | None:
         """Offset to start this parent at, or ``None`` to skip it entirely."""
@@ -136,7 +155,9 @@ def _to_epoch(value: Any) -> int:
     wait=wait_exponential_jitter(initial=2, max=60),
     reraise=True,
 )
-def _fetch(session: requests.Session, url: str, logger: FilteringBoundLogger) -> Any:
+def _fetch(
+    session: requests.Session, url: str, logger: FilteringBoundLogger, expected_statuses: frozenset[int] = frozenset()
+) -> Any:
     response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
 
     # TestRail Cloud rate-limits (~180-300 req/min depending on plan) and answers 429 with a
@@ -145,7 +166,8 @@ def _fetch(session: requests.Session, url: str, logger: FilteringBoundLogger) ->
         raise TestrailRetryableError(f"TestRail API error (retryable): status={response.status_code}, url={url}")
 
     if not response.ok:
-        logger.error(f"TestRail API error: status={response.status_code}, body={response.text}, url={url}")
+        if response.status_code not in expected_statuses:
+            logger.error(f"TestRail API error: status={response.status_code}, body={response.text}, url={url}")
         response.raise_for_status()
 
     return response.json()
@@ -358,6 +380,117 @@ def _runs_rows(
                 yield runs
 
 
+@frozen
+class _HistoryWindow:
+    # Changes in (after, until]. `until` is the run start, so a change made during the walk is
+    # left for the next run, which lists its case because the change bumped `updated_on`.
+    after: int | None
+    until: int | None
+
+    def contains(self, created_on: Any) -> bool:
+        if not isinstance(created_on, int) or isinstance(created_on, bool):
+            return True
+        if self.after is not None and created_on <= self.after:
+            return False
+        return self.until is None or created_on <= self.until
+
+
+def _history_for_case(
+    session: requests.Session,
+    base_url: str,
+    case_id: int,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[TestrailResumeConfig],
+    parent_path: tuple[int, ...],
+    start_offset: int,
+    window: _HistoryWindow,
+) -> Iterator[list[dict[str, Any]]]:
+    def stage(next_case_id: int, history_offset: int) -> None:
+        resumable_source_manager.save_state(
+            TestrailResumeConfig(
+                parent_path=list(parent_path),
+                offset=next_case_id,
+                history_offset=history_offset,
+                window_end=window.until,
+            )
+        )
+
+    offset = start_offset
+    while True:
+        params = {"limit": PAGE_SIZE, "offset": offset}
+        try:
+            data = _fetch(
+                session,
+                _build_url(base_url, "get_history_for_case", case_id, params),
+                logger,
+                expected_statuses=frozenset({400}),
+            )
+        except requests.HTTPError as e:
+            # 400 is TestRail's answer for an unknown case: it was deleted after get_cases listed it.
+            if e.response is None or e.response.status_code != 400:
+                raise
+            logger.warning(f"TestRail: skipping the history of case {case_id}: HTTP 400, body={e.response.text}")
+            stage(case_id + 1, 0)
+            resumable_source_manager.safe_point()
+            return
+        changes, has_more = _extract_items(data, "history")
+        if has_more:
+            stage(case_id, offset + PAGE_SIZE)
+        else:
+            stage(case_id + 1, 0)
+        rows = [{**change, "case_id": case_id} for change in changes if window.contains(change.get("created_on"))]
+        if rows:
+            yield rows
+        else:
+            resumable_source_manager.safe_point()
+        if not has_more:
+            return
+        offset += PAGE_SIZE
+
+
+def _case_history_rows(
+    session: requests.Session,
+    base_url: str,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[TestrailResumeConfig],
+    cursor: _ResumeCursor,
+    cutoff: int | None,
+    window: _HistoryWindow,
+) -> Iterator[list[dict[str, Any]]]:
+    """One get_history_for_case walk per case, over every suite. An incremental sync lists only
+    the cases updated after the watermark and keeps only the changes inside `window`. Each suite's
+    case ids are listed before the long history walk and read in ascending order, so the walk does
+    not page through a listing that changes under it, and a resume continues by case id.
+    """
+    case_params: dict[str, Any] = {"updated_after": cutoff} if cutoff is not None else {}
+    project_ids = _list_project_ids(session, base_url, logger)
+
+    for project_id, suite_id in _list_suite_units(session, base_url, project_ids, logger):
+        parent_path = (project_id, suite_id)
+        first_case_id = cursor.start_offset(parent_path)
+        if first_case_id is None:
+            continue
+        case_ids: list[int] = []
+        for page in _paginate(
+            session, base_url, "get_cases", project_id, {**case_params, "suite_id": suite_id}, "cases", logger
+        ):
+            case_ids.extend(case["id"] for case in page)
+            resumable_source_manager.safe_point()
+        for case_id in sorted(case_ids):
+            if case_id < first_case_id:
+                continue
+            yield from _history_for_case(
+                session,
+                base_url,
+                case_id,
+                logger,
+                resumable_source_manager,
+                parent_path,
+                cursor.start_history_offset(parent_path, case_id),
+                window,
+            )
+
+
 def get_rows(
     subdomain: str,
     username: str,
@@ -390,6 +523,30 @@ def get_rows(
 
     if endpoint == "users":
         yield from _users_rows(session, base_url, logger)
+        return
+
+    if endpoint == "case_history":
+        window = _HistoryWindow(after=None, until=None)
+        if should_use_incremental_field:
+            saved_end = resume.window_end if resume is not None else None
+            window = _HistoryWindow(
+                after=cutoff, until=saved_end if saved_end is not None else int(datetime.now(UTC).timestamp())
+            )
+        yield from _case_history_rows(session, base_url, logger, resumable_source_manager, cursor, cutoff, window)
+        return
+
+    if endpoint == "case_statuses":
+        try:
+            items = _fetch_list(session, base_url, config.method, None, {}, config.response_key, logger)
+        except requests.HTTPError as e:
+            # get_case_statuses needs TestRail Enterprise 7.3 or later. A 403 stays a permission
+            # error, because it also means a disabled API or a missing project permission.
+            if e.response is None or e.response.status_code not in (400, 404):
+                raise
+            detail = _error_message(e.response) or f"HTTP {e.response.status_code}"
+            raise TestrailCaseStatusesUnavailableError(f"{CASE_STATUSES_UNAVAILABLE}: {detail}") from e
+        if items:
+            yield items
         return
 
     extra_params: dict[str, Any] = {}

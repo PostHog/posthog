@@ -133,6 +133,13 @@ For workflow histories with the `tasks-end-run-at-sandbox-limit` patch, a run th
 If the session was saved, the run ends as soon as the agent is idle and no message is queued, so the task can start a new run.
 Directory resume snapshots cover `/tmp/workspace`, including nested Git worktrees
 and agent state. Paths outside that directory are not included.
+Modal deletes a resume snapshot after the task profile's `resume_snapshot_ttl_days`, which defaults to 30 days.
+A resume after that starts from a fresh sandbox and the run-log history, and checks out the run's branch again.
+Work that was not pushed is lost.
+`python manage.py delete_stale_resume_snapshots` lists the snapshots of tasks that no run has touched for longer than the task profile's `resume_snapshot_ttl_days`, and `--live-run` deletes them from Modal and from the run state.
+It keeps a snapshot that has not expired.
+Pass `--team-id` to limit it to one project.
+`--older-than-days` uses that number for every task in place of its profile and ignores snapshot expiry, so `--older-than-days 0` deletes every snapshot of tasks with no live run.
 Cloud launches set `POSTHOG_AGENT_STATE_DIR=/tmp/workspace/.posthog/agent-state`.
 The agent server links Claude's projects, session environment, plans and todos, and
 Codex's sessions and shell snapshots into that directory before starting a session.
@@ -156,6 +163,7 @@ Stream completion is bound to the workflow's stream generation. A resume replace
 that generation atomically with the stream reset, so late cleanup cannot close it.
 Dispatch saves the generation on the run and workflow input before context loading.
 Cancellation can tear down the sandbox without Redis and retains that generation across completion retries.
+Continued workflows retain their sandbox and run IDs before loading context, so a failed history check still invokes sandbox cleanup and credential revocation.
 Sandbox ingest tokens carry the same generation. Django and agent-proxy check it
 atomically when accepting events or completion, rejecting stale senders with HTTP 403
 and `stream_generation_mismatch`. The sender discards its buffer and stops on this code.
@@ -407,7 +415,7 @@ Then fill in the secrets. `POSTHOG_UI_APPS_TOKEN` and `POSTHOG_ANALYTICS_API_KEY
 
 The memory watchdog stops tool process trees before the sandbox reaches its memory limit. A process stop, including SIGKILL escalation, does not mean the task run died.
 
-A run whose whole sandbox stops usually still ends as completed, with `termination_reason` set to `sandbox_gone`. The `error_message` property on `task_run_completed` carries the sandbox exit reason. Exit code 137 there usually means the sandbox ran out of memory.
+A run whose whole sandbox stops usually still ends as completed, with `termination_reason` set to `sandbox_gone`. The `error_message` property on `task_run_completed` carries the sandbox exit reason. The reason names a memory stop only when the sandbox provider reports one, such as an out-of-memory kill or an eviction for memory pressure. A sandbox stopped for any other reason reads as `terminated unexpectedly`, even though its exit code is 137.
 
 Cloud Claude and Codex sessions deliver each watchdog warning separately to subagents and their parent. Codex uses native MCP tool hooks for shell calls, including the final result of an `exec_command` completed through `write_stdin`. Claude shell results with exit codes 137, 143, or 144 wait briefly for the watchdog's delayed record; an exit code alone is not treated as proof of an OOM. Codex hook payloads carry the command output without its exit status, so a Codex command counts as stopped when a kill record lands between its start and shortly after its end. A quick rerun of a long Codex command waits for that record before it starts.
 
