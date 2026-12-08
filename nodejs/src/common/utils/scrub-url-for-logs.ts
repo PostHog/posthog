@@ -77,7 +77,7 @@ const COOKIE_NAME = /^(?:set-)?cookie$/
 // any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
 const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$))*`
 // A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
-const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"|\\"[^"\\;,\r\n]*\\"|\\?"(?=[^\s;,"'\\]))`
+const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|\\?"(?=[^\s;,"'\\]))`
 const COOKIE_VALUE = String.raw`${COOKIE_QUOTED}?${COOKIE_UNQUOTED}`
 const COOKIE_REST = new RegExp(
     String.raw`(?:(?<==)${COOKIE_QUOTED})?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
@@ -183,11 +183,12 @@ const openPairStart = (text: string, valueStart: number, end: number): number | 
     while (separator >= valueStart && text[separator] !== ';') {
         separator--
     }
+    const assigned = separator < valueStart && text[valueStart - 1] === '='
     let nameStart = separator < valueStart ? valueStart : separator + 1
     while (text[nameStart] === ' ' || text[nameStart] === '\t') {
         nameStart++
     }
-    let equals = nameStart
+    let equals = assigned ? valueStart - 1 : nameStart
     while (equals < end && text[equals] !== '=') {
         equals++
     }

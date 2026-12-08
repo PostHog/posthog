@@ -346,9 +346,13 @@ fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> 
     }
     let separator = text[value_start..end].rfind(';').map(|at| value_start + at);
     let pair_start = separator.map_or(value_start, |at| at + 1);
-    let (name, value) = text[pair_start..end]
-        .trim_start_matches([' ', '\t'])
-        .split_once('=')?;
+    let (name, value) = if separator.is_none() && text[..value_start].ends_with('=') {
+        ("", &text[value_start..end])
+    } else {
+        text[pair_start..end]
+            .trim_start_matches([' ', '\t'])
+            .split_once('=')?
+    };
     let name = percent_decode(name).to_ascii_lowercase();
     let cut_short = value.is_empty()
         || value == REDACTED
@@ -456,7 +460,11 @@ fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
             _ => at += 1,
         }
     }
-    bytes[at..].starts_with(close).then_some(at + close.len())
+    let end = at + close.len();
+    let ends_value = bytes.get(end).is_none_or(|&after| {
+        after.is_ascii_whitespace() || matches!(after, b';' | b',' | b'"' | b'\'' | b'\\')
+    });
+    (bytes[at..].starts_with(close) && ends_value).then_some(end)
 }
 
 fn skip_while(text: &str, from: usize, keep: impl Fn(char) -> bool) -> usize {
