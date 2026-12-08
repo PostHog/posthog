@@ -2,9 +2,10 @@ import os
 import json
 import time
 import select
+import threading
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from django.conf import settings
 
@@ -24,19 +25,30 @@ RENDER_TIMEOUT_SECONDS = 15
 # document, and a deep tree breaks Python's own copies of it, so anything far past a real email is refused up front.
 MAX_DOCUMENT_BYTES = 100_000
 MAX_DOCUMENT_DEPTH = 64
+MAX_DOCUMENT_NODES = 20_000
+_END = object()
 # A page style repeats into every block, so a small document can render far larger than itself.
 MAX_RENDERED_BYTES = 5_000_000
 
 
 def document_size_problem(value: Any, *, check_size: bool = True) -> str | None:
     """Why a document, or a node or patch for one, is too big or too deep to take, or None when it isn't."""
-    stack: list[tuple[Any, int]] = [(value, 1)]
+    # One iterator per level, so the walk holds as much as the document is deep, not as wide.
+    stack = [iter([value])]
+    nodes = 0
     while stack:
-        node, depth = stack.pop()
-        if depth > MAX_DOCUMENT_DEPTH:
+        node = next(stack[-1], _END)
+        if node is _END:
+            stack.pop()
+            continue
+        if not isinstance(node, dict | list):
+            continue
+        nodes += 1
+        if nodes > MAX_DOCUMENT_NODES:
+            return f"The email document has more than {MAX_DOCUMENT_NODES} parts."
+        if len(stack) >= MAX_DOCUMENT_DEPTH:
             return f"The email document is nested more than {MAX_DOCUMENT_DEPTH} levels deep."
-        children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
-        stack.extend((child, depth + 1) for child in children if isinstance(child, dict | list))
+        stack.append(iter(node.values() if isinstance(node, dict) else node))
     if check_size and len(json.dumps(value)) > MAX_DOCUMENT_BYTES:
         return f"The email document is larger than {MAX_DOCUMENT_BYTES // 1000} KB."
     return None
@@ -90,11 +102,8 @@ def _run_renderer(payload: bytes) -> bytes:
     chunks: list[bytes] = []
     size = 0
     try:
-        try:
-            process.stdin.write(payload)
-            process.stdin.close()
-        except BrokenPipeError:
-            pass
+        # Written from a thread so a renderer that stops reading can't hold the worker past the deadline.
+        threading.Thread(target=_write_and_close, args=(process.stdin, payload), daemon=True).start()
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -120,3 +129,11 @@ def _run_renderer(payload: bytes) -> bytes:
     if returncode != 0:
         raise EmailDocumentRenderError(f"The email renderer exited with code {returncode}.")
     return b"".join(chunks)
+
+
+def _write_and_close(stream: IO[bytes], payload: bytes) -> None:
+    try:
+        stream.write(payload)
+        stream.close()
+    except (BrokenPipeError, ValueError, OSError):
+        pass
