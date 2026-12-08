@@ -10,7 +10,7 @@ workspace = true
 [dependencies]
 dashmap = { workspace = true }
 futures = { workspace = true }
-k8s-awareness = { path = "../k8s-awareness" }
+k8s-awareness = { path = "../../common/k8s-awareness" }
 kube = { version = "0.98", features = ["client", "runtime"] }
 metrics = { workspace = true }
 rand = { workspace = true }
