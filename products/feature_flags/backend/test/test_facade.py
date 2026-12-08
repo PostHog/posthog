@@ -49,11 +49,14 @@ from products.feature_flags.backend.facade.filters import (
 from products.feature_flags.backend.facade.rules import (
     ExperimentRuleConfig,
     ExperimentRuleError,
+    ExperimentRuleNotFoundError,
+    ExperimentRuleTypeError,
     HoldoutRef,
     experiment_rule_from_filters,
     experiment_rule_from_snapshot,
     experiment_rule_ids,
     experiment_rule_snapshot,
+    same_rule_assignment,
     same_rule_id,
 )
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, build_scheduled_change_serializer_data
@@ -1185,16 +1188,31 @@ class TestExperimentRuleSnapshot:
 
     @parameterized.expand(
         [
-            ("unknown_rule", "00000000-0000-4000-8000-000000000000", "has no rule with the ID"),
-            ("rule_of_another_type", RELEASE_RULE_ID, "is not an experiment rule"),
-            ("not_a_uuid", "checkout", "has no rule with the ID"),
+            ("unknown_rule", "00000000-0000-4000-8000-000000000000", ExperimentRuleNotFoundError),
+            ("rule_of_another_type", RELEASE_RULE_ID, ExperimentRuleTypeError),
+            ("not_a_uuid", "checkout", ExperimentRuleNotFoundError),
         ]
     )
     def test_snapshot_refuses_a_rule_that_is_not_an_experiment_rule_of_the_document(
-        self, _name: str, rule_id: str, message: str
+        self, _name: str, rule_id: str, error: type[ExperimentRuleError]
     ) -> None:
-        with pytest.raises(ExperimentRuleError, match=message):
+        with pytest.raises(error):
             _snapshot(rule_id=rule_id)
+
+    @parameterized.expand(
+        [
+            ("same_rule", {}, True),
+            ("changed_variants_and_rollout", {"rollout_percentage": 20, "variants": [{"key": "a", "weight": 1}]}, True),
+            ("new_seed", {"seed": "a-new-seed"}, False),
+            ("new_holdout_seed", {"holdout": {"seed": "a-new-holdout-seed", "exclusion_percentage": 5}}, False),
+            ("holdout_removed", {"holdout": None}, True),
+        ]
+    )
+    def test_same_rule_assignment(self, _name: str, later: dict[str, Any], expected: bool) -> None:
+        at_launch = {"rule": _v2_document()["rules"][1]}
+        now = {"rule": {**_v2_document()["rules"][1], **later}}
+
+        assert same_rule_assignment(at_launch, now) is expected
 
     @parameterized.expand(
         [

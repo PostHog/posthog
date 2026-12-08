@@ -13,7 +13,9 @@ from rest_framework.exceptions import ValidationError
 from posthog.models.activity_logging.activity_log import ActivityLog
 
 from products.experiments.backend.experiment_service import ExperimentService
-from products.experiments.backend.health.skips import NOT_ON_FLAG_RULE
+from products.experiments.backend.health.checks.rule_changed import rule_changed_since_launch
+from products.experiments.backend.health.context import load_health_context
+from products.experiments.backend.health.skips import NOT_ON_FLAG_RULE, not_checked
 from products.experiments.backend.metric_calculation.config import ExperimentCalculationSettings
 from products.experiments.backend.models.experiment import (
     Experiment,
@@ -464,9 +466,22 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
             ("rule_removed", {"filters": _v2_filters()}, "rule_removed"),
             ("flag_renamed", {"key": "renamed-flag"}, "flag_renamed"),
             ("split_changed", {"filters": _v2_filters(_experiment_rule(RULE_A, weights=(30, 70)))}, "split_changed"),
+            (
+                "rule_type_changed",
+                {"filters": _v2_filters({"id": RULE_A, "rule_type": "targeted_release", "value": True})},
+                "rule_type_changed",
+            ),
+            (
+                "assignment_reset",
+                {"filters": _v2_filters({**_experiment_rule(RULE_A), "seed": "a-new-seed"})},
+                "assignment_reset",
+            ),
+            ("rule_unreadable", {"filters": _v2_filters({**_experiment_rule(RULE_A), "variants": []})}, None),
         ]
     )
-    def test_health_reports_a_rule_changed_since_launch(self, _name: str, change: dict[str, Any], subcode: str) -> None:
+    def test_health_reports_a_rule_changed_since_launch(
+        self, _name: str, change: dict[str, Any], subcode: str | None
+    ) -> None:
         flag = self._flag()
         experiment = self._launched(flag)
         for field, value in change.items():
@@ -480,7 +495,17 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
             finding["subcode"]
             for finding in response.json()["findings"]
             if finding["check"] == "rule_changed_since_launch"
-        ] == [subcode]
+        ] == ([subcode] if subcode else [])
+
+    def test_a_reader_without_the_flag_history_gets_no_comparison_with_the_launch(self) -> None:
+        flag = self._flag()
+        experiment = self._launched(flag)
+        flag.key = "renamed-flag"
+        flag.save()
+
+        outcome = rule_changed_since_launch(load_health_context(experiment, can_read_flag_history=False))
+
+        assert outcome == not_checked("Couldn't check because you can't view the linked feature flag's history")
 
     @patch("products.experiments.backend.experiment_service.report_user_action")
     def test_launch_reports_the_findings_of_the_checks_that_read_no_flag(

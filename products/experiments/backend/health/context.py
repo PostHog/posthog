@@ -86,7 +86,10 @@ from products.feature_flags.backend.facade.flags import get_organization_flag_ev
 from products.feature_flags.backend.facade.rules import (
     ExperimentRuleConfig,
     ExperimentRuleError,
+    ExperimentRuleNotFoundError,
+    ExperimentRuleTypeError,
     experiment_rule_from_snapshot,
+    same_rule_assignment,
 )
 
 # A change of the flag after launch that can move exposed people. A new kind needs its class in the flags facade
@@ -729,15 +732,25 @@ class BillingLimits:
     feature_flags_ends_at: datetime | None
 
 
+# Why the flag holds no experiment rule with the experiment's rule ID now. "unreadable" covers a flag that is no longer
+# config version 2 and a rule that the writer didn't validate.
+RuleGone = Literal["removed", "retyped", "unreadable"]
+
+
 @frozen
 class RuleSinceLaunch:
     """The feature flag rule of a launched rule-linked experiment, as saved at launch and as the flag holds it now."""
 
     at_launch: ExperimentRuleConfig
-    # None when the flag no longer holds an experiment rule with the experiment's rule ID.
+    # None when the flag no longer holds an experiment rule with the experiment's rule ID, for the reason in `gone`.
     now: ExperimentRuleConfig | None
     flag_key: str
     flag_deleted: bool
+    # The rule at launch is part of the flag's history, so a reader who can't read that history gets no comparison.
+    history_readable: bool
+    gone: RuleGone = "removed"
+    # False when the rule now assigns subjects anew, because the writer gave it a new seed.
+    assignment_kept: bool = True
 
 
 @frozen
@@ -1071,7 +1084,7 @@ def _load_flag_state(experiment: Experiment) -> FlagState | None:
     )
 
 
-def _rule_since_launch(experiment: Experiment) -> RuleSinceLaunch | None:
+def _rule_since_launch(experiment: Experiment, *, history_readable: bool) -> RuleSinceLaunch | None:
     if not experiment.is_rule_linked or not experiment.is_launched:
         return None
     try:
@@ -1079,14 +1092,28 @@ def _rule_since_launch(experiment: Experiment) -> RuleSinceLaunch | None:
     except ExperimentRuleError:
         return None
     flag = experiment.feature_flag
+    now: ExperimentRuleConfig | None = None
+    gone: RuleGone = "removed"
+    assignment_kept = True
     try:
-        now: ExperimentRuleConfig | None = experiment_rule_from_snapshot(
-            build_rule_snapshot(flag, experiment.feature_flag_rule_id)
-        )
+        snapshot = build_rule_snapshot(flag, experiment.feature_flag_rule_id)
+    except ExperimentRuleNotFoundError:
+        pass
+    except ExperimentRuleTypeError:
+        gone = "retyped"
     except (ExperimentRuleError, ConfigFormatError):
-        now = None
+        gone = "unreadable"
+    else:
+        now = experiment_rule_from_snapshot(snapshot)
+        assignment_kept = same_rule_assignment(experiment.feature_flag_rule_snapshot, snapshot)
     return RuleSinceLaunch(
-        at_launch=at_launch, now=now, flag_key=flag.key_without_tombstone(), flag_deleted=bool(flag.deleted)
+        at_launch=at_launch,
+        now=now,
+        flag_key=flag.key_without_tombstone(),
+        flag_deleted=bool(flag.deleted),
+        history_readable=history_readable,
+        gone=gone,
+        assignment_kept=assignment_kept,
     )
 
 
@@ -1518,5 +1545,5 @@ def load_health_context(
         latest_calculation=None,
         exposure_filters_without_column=None,
         on_flag_rule=experiment.is_rule_linked,
-        rule_since_launch=_rule_since_launch(experiment),
+        rule_since_launch=_rule_since_launch(experiment, history_readable=can_read_flag_history),
     )

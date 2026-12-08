@@ -251,9 +251,11 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
         key=ExperimentHealthCheckKey.RULE_CHANGED_SINCE_LAUNCH,
         name="Feature flag rule changes since launch",
         description=(
-            "Compares the experiment's feature flag rule with the rule saved at launch. The results count exposures by "
-            "the rule saved at launch, so a removed rule or a renamed flag stops new exposures from counting, and a "
-            "changed variant split biases the results."
+            "Compares the experiment's feature flag rule with the rule saved at launch: whether the rule is still an "
+            "experiment rule, the flag's key, how the rule assigns variants, and the variant split. The results count "
+            "exposures by the rule saved at launch, so a removed rule or a renamed flag stops new exposures from "
+            "counting, and a new assignment or a changed split biases the results. A changed rollout or holdout "
+            "passes."
         ),
         run=rule_changed_since_launch,
         skip_on_flag_rule=None,

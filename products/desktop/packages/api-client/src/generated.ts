@@ -11015,8 +11015,12 @@ export namespace Schemas {
      * * `flag_split` - The feature flag's variants with their rollout percentages, in words
      * * `flag_key` - The feature flag's key
      * * `flag_key_at_launch` - The feature flag's key when the experiment launched
-     * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule
+     * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule as an experiment rule
      * * `rule_split_at_launch` - The variants of the experiment's feature flag rule when the experiment launched, like rule_split
+     * * `rule_rollout_percentage` - The share of the users or groups that the experiment's feature flag rule targets that it enrolls
+     * * `rule_rollout_at_launch_percentage` - rule_rollout_percentage when the experiment launched
+     * * `rule_holdout_percentage` - The share of the enrolled users or groups that the experiment's feature flag rule holds out. Null when the rule has no holdout
+     * * `rule_holdout_at_launch_percentage` - rule_holdout_percentage when the experiment launched
      * * `baseline_variant` - The key of the variant that the analysis compares the others with, or null when the analysis picks one
      * * `other_running_experiment_count` - Other experiments that run on the same feature flag and are not archived
      * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
@@ -11103,6 +11107,10 @@ export namespace Schemas {
         | "flag_key_at_launch"
         | "rule_split"
         | "rule_split_at_launch"
+        | "rule_rollout_percentage"
+        | "rule_rollout_at_launch_percentage"
+        | "rule_holdout_percentage"
+        | "rule_holdout_at_launch_percentage"
         | "baseline_variant"
         | "other_running_experiment_count"
         | "assigned_outside_count"
@@ -11199,8 +11207,12 @@ export namespace Schemas {
          * * `flag_split` - The feature flag's variants with their rollout percentages, in words
          * * `flag_key` - The feature flag's key
          * * `flag_key_at_launch` - The feature flag's key when the experiment launched
-         * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule
+         * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule as an experiment rule
          * * `rule_split_at_launch` - The variants of the experiment's feature flag rule when the experiment launched, like rule_split
+         * * `rule_rollout_percentage` - The share of the users or groups that the experiment's feature flag rule targets that it enrolls
+         * * `rule_rollout_at_launch_percentage` - rule_rollout_percentage when the experiment launched
+         * * `rule_holdout_percentage` - The share of the enrolled users or groups that the experiment's feature flag rule holds out. Null when the rule has no holdout
+         * * `rule_holdout_at_launch_percentage` - rule_holdout_percentage when the experiment launched
          * * `baseline_variant` - The key of the variant that the analysis compares the others with, or null when the analysis picks one
          * * `other_running_experiment_count` - Other experiments that run on the same feature flag and are not archived
          * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
@@ -11294,8 +11306,12 @@ export namespace Schemas {
          * * `flag_split` - The feature flag's variants with their rollout percentages, in words
          * * `flag_key` - The feature flag's key
          * * `flag_key_at_launch` - The feature flag's key when the experiment launched
-         * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule
+         * * `rule_split` - The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the flag no longer has the rule as an experiment rule
          * * `rule_split_at_launch` - The variants of the experiment's feature flag rule when the experiment launched, like rule_split
+         * * `rule_rollout_percentage` - The share of the users or groups that the experiment's feature flag rule targets that it enrolls
+         * * `rule_rollout_at_launch_percentage` - rule_rollout_percentage when the experiment launched
+         * * `rule_holdout_percentage` - The share of the enrolled users or groups that the experiment's feature flag rule holds out. Null when the rule has no holdout
+         * * `rule_holdout_at_launch_percentage` - rule_holdout_percentage when the experiment launched
          * * `baseline_variant` - The key of the variant that the analysis compares the others with, or null when the analysis picks one
          * * `other_running_experiment_count` - Other experiments that run on the same feature flag and are not archived
          * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout

@@ -585,11 +585,28 @@ class ExperimentHealthValueKey(LabeledStrEnum):
     RULE_SPLIT = (
         "rule_split",
         "The variants of the experiment's feature flag rule with their rollout percentages, in words. Null when the "
-        "flag no longer has the rule",
+        "flag no longer has the rule as an experiment rule",
     )
     RULE_SPLIT_AT_LAUNCH = (
         "rule_split_at_launch",
         "The variants of the experiment's feature flag rule when the experiment launched, like rule_split",
+    )
+    RULE_ROLLOUT_PERCENTAGE = (
+        "rule_rollout_percentage",
+        "The share of the users or groups that the experiment's feature flag rule targets that it enrolls",
+    )
+    RULE_ROLLOUT_AT_LAUNCH_PERCENTAGE = (
+        "rule_rollout_at_launch_percentage",
+        "rule_rollout_percentage when the experiment launched",
+    )
+    RULE_HOLDOUT_PERCENTAGE = (
+        "rule_holdout_percentage",
+        "The share of the enrolled users or groups that the experiment's feature flag rule holds out. Null when the "
+        "rule has no holdout",
+    )
+    RULE_HOLDOUT_AT_LAUNCH_PERCENTAGE = (
+        "rule_holdout_at_launch_percentage",
+        "rule_holdout_percentage when the experiment launched",
     )
     BASELINE_VARIANT = (
         "baseline_variant",

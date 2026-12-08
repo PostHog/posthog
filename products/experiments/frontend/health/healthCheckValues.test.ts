@@ -101,18 +101,37 @@ describe('healthCheckValues', () => {
             expected: [{ label: 'Feature flag', text: 'On, serves only "test"' }],
         },
         {
-            name: 'a removed rule reads as removed next to its variants at launch',
+            name: 'a rule that is gone reads as no experiment rule next to the rule at launch',
             values: {
                 flag_key_at_launch: 'checkout',
                 flag_key: 'checkout',
                 rule_split_at_launch: 'control 50% / test 50%',
                 rule_split: null,
+                rule_rollout_at_launch_percentage: 80,
+                rule_holdout_at_launch_percentage: null,
             },
             expected: [
                 { label: 'Feature flag key at launch', text: 'checkout' },
                 { label: 'Feature flag key', text: 'checkout' },
                 { label: 'Rule variants at launch', text: 'control 50% / test 50%' },
-                { label: 'Rule variants', text: 'Rule removed' },
+                { label: 'Rule variants', text: 'No experiment rule' },
+                { label: 'Rule rollout at launch', text: '80%' },
+                { label: 'Rule holdout at launch', text: 'No holdout' },
+            ],
+        },
+        {
+            name: 'a rule without its history shows only the rule now',
+            values: {
+                flag_key: 'checkout',
+                rule_split: 'control 50% / test 50%',
+                rule_rollout_percentage: 20,
+                rule_holdout_percentage: 10,
+            },
+            expected: [
+                { label: 'Feature flag key', text: 'checkout' },
+                { label: 'Rule variants', text: 'control 50% / test 50%' },
+                { label: 'Rule rollout', text: '20%' },
+                { label: 'Rule holdout', text: '10%' },
             ],
         },
         {
