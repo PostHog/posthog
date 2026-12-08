@@ -47,7 +47,12 @@ from posthog.rate_limit import IPThrottle
 from posthog.scopes.ceilings import filter_self_registered_ceiling, filter_to_unprivileged_scopes
 from posthog.scopes.oauth import OIDC_SCOPES
 from posthog.security.pinned_requests import PinnedIPAdapter, canonical_host, select_pinned_ip
-from posthog.security.url_validation import UNRESOLVED_HOST_REASON, is_url_allowed, validate_url_and_pin_ips
+from posthog.security.url_validation import (
+    UNRESOLVED_HOST_REASON,
+    has_ambiguous_authority,
+    is_url_allowed,
+    validate_url_and_pin_ips,
+)
 
 from .client_name import sanitize_client_name, validate_cimd_client_name
 from .logo_uri import usable_logo_uri
@@ -589,6 +594,11 @@ def fetch_cimd_metadata(url: str) -> tuple[CIMDMetadataDocument, int]:
         # whitespace would be interpreted as multiple redirect URIs by the model.
         if re.search(r"\s", uri):
             raise CIMDValidationError("redirect_uri must not contain whitespace")
+
+        # Control characters and ambiguous authorities parse differently here, in the redirect
+        # validator and in browsers, so the host the domain check sees may not be where codes land.
+        if re.search(r"[\x00-\x1f\x7f]", uri) or has_ambiguous_authority(uri):
+            raise CIMDValidationError("redirect_uri must not contain control characters or an ambiguous host")
 
         if not redirect_uri_shares_client_domain(url, uri):
             raise CIMDValidationError(

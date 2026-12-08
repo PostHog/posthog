@@ -391,6 +391,8 @@ class TestFetchCimdMetadata(SimpleTestCase):
             ("other_domain", "https://other.example.net/callback", False),
             ("lookalike_suffix", "https://example.com.other.example.net/callback", False),
             ("http_other_domain", "http://other.example.net/callback", False),
+            ("control_character_prefix", "\x01https://other.example.net/callback", False),
+            ("backslash_authority", "https://other.example.net\\@app.example.com/callback", False),
         ]
     )
     @patch("posthog.api.oauth.cimd.requests.Session.get")
@@ -403,7 +405,7 @@ class TestFetchCimdMetadata(SimpleTestCase):
         else:
             with self.assertRaises(CIMDValidationError) as ctx:
                 fetch_cimd_metadata(VALID_CIMD_URL)
-            self.assertIn("same domain as your client_id (example.com", str(ctx.exception))
+            self.assertRegex(str(ctx.exception), "same domain as your client_id|ambiguous host")
 
     @patch("posthog.api.oauth.cimd.requests.Session.get")
     def test_non_200_response(self, mock_get, _url_mock):
