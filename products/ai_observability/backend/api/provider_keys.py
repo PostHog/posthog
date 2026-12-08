@@ -711,7 +711,7 @@ class LLMProviderKeyViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, v
 
     @llma_track_latency("llma_provider_keys_destroy")
     @monitor(feature=None, endpoint="llma_provider_keys_destroy", method="DELETE")
-    def destroy(self, request, *args, **kwargs):
+    def destroy(self, request: Request, *args, **kwargs) -> Response:
         instance = self.get_object()
         replacement_key_id = request.query_params.get("replacement_key_id")
 
