@@ -2150,7 +2150,7 @@ class FeatureFlagSerializer(
         if teams_gating_replay_on_flag(flag, key=flag.key).exists():
             raise exceptions.ValidationError(REPLAY_GATE_DELETE_ERROR)
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         """Validate feature flag creation/update including evaluation tag requirements."""
         # `filters` is declared with source="get_filters", so its absence means the request
         # omitted filters. A supplied-filters request runs the same check in _validate_filters_inner.
@@ -6196,7 +6196,6 @@ class FeatureFlagViewSet(
         flags_to_delete_normal: list[FeatureFlag] = []
         flags_to_delete_with_rename: list[FeatureFlag] = []
         gated_flags: list[tuple[FeatureFlag, dict]] = []
-        # The gated path saves each flag on its own, so take it only when a policy could apply.
         gate_enabled_flags = has_enabled_flag_write_policy(self.team)
         activity_log_entries: list[LogActivityEntry] = []
 
@@ -6265,7 +6264,7 @@ class FeatureFlagViewSet(
             old_key = flag.key
             entry = {"id": flag_id, "key": old_key, **rollout_info}
 
-            # Deleting an enabled flag turns it off, so a policy can gate it like a disable.
+            # Deleting an enabled flag disables it. The gated path saves one flag at a time, so take it only under a policy.
             if (flag.active and gate_enabled_flags) or detect_config_format(flag.filters).kind == "v2":
                 gated_flags.append((flag, entry))
                 continue
@@ -6357,7 +6356,6 @@ class FeatureFlagViewSet(
                 except exceptions.APIException as exc:
                     errors.append({"id": flag.id, "key": flag.key, "reason": first_error_message(exc.detail)})
                 except (ApprovalRequired, PolicyConflict, ApprovalDetectionFailed) as exc:
-                    # An ApprovalRequired has opened a change request that deletes the flag once approved.
                     errors.append({"id": flag.id, "key": flag.key, "reason": str(exc)})
                 else:
                     deleted.append(entry)
