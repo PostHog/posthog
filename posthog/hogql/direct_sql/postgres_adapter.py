@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 DIRECT_POSTGRES_CONNECT_TIMEOUT_SECONDS = 15
 DIRECT_POSTGRES_DEFAULT_STATEMENT_TIMEOUT_SECONDS = 600
+WRITABLE_SESSION_SETUP_SQL = "SET search_path TO pg_catalog, pg_temp"
 
 
 class PostgresConnectionKwargs(TypedDict, total=False):
@@ -287,10 +288,10 @@ class PostgresAdapter:
                             connection,
                             runtime_connection_metadata,
                         )
-                session_setup_sql = direct_postgres_session_setup_sql(
-                    source_schema,
-                    runtime_connection_metadata,
-                    host,
+                session_setup_sql = (
+                    direct_postgres_session_setup_sql(source_schema, runtime_connection_metadata, host)
+                    if read_only
+                    else WRITABLE_SESSION_SETUP_SQL
                 )
                 if session_setup_sql:
                     with timings.measure("postgres_session_setup"):

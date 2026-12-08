@@ -1,3 +1,4 @@
+import math
 import uuid
 import asyncio
 from collections.abc import Iterator
@@ -217,6 +218,29 @@ async def test_builds_the_view_inside_its_connection_and_rebuilds_it_on_the_next
     )
     assert view.table is not None
     assert view.table.name == f"posthog_models.{_built_table_name(node)}"
+
+
+async def test_a_build_runs_the_built_in_function_and_not_one_planted_in_the_source_schema(
+    activity_environment, ateam, adag, ajob, shop_schema
+):
+    _run_in_warehouse(
+        sql.SQL(
+            "CREATE FUNCTION {}(integer) RETURNS double precision LANGUAGE sql AS 'SELECT 0::double precision'"
+        ).format(sql.Identifier(shop_schema, "sqrt"))
+    )
+    settings_dict = django_connection.settings_dict
+    node, _ = await _connection_view(
+        ateam,
+        adag,
+        shop_schema,
+        settings_dict["USER"],
+        settings_dict["PASSWORD"],
+        query="SELECT id, sqrt(amount) AS root FROM orders",
+    )
+
+    await _materialize(activity_environment, ateam, adag, ajob, node)
+
+    assert _built_rows(node, "id", "root") == [(1, math.sqrt(10)), (2, math.sqrt(20)), (3, math.sqrt(5))]
 
 
 async def test_deleting_the_view_drops_its_built_table_from_the_connection(
