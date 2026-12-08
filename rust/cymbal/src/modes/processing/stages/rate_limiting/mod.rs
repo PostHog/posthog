@@ -1007,8 +1007,7 @@ mod tests {
                     Err(failure())
                 });
 
-            // A per-event failure does not show that the rule is broken, so the rule is not
-            // disabled and is retried on every event.
+            // A per-event failure does not show that the rule is broken, so the rule stays enabled.
             assert!(to_disable.is_empty(), "{:?}", failure());
             assert_eq!(calls.load(Ordering::Relaxed), 3);
             assert!(bypassed.is_empty());
