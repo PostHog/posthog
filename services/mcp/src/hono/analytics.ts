@@ -233,7 +233,8 @@ export async function trackToolCall(
             // Omitted rather than set to `undefined`: the SDK applies caller properties last, so
             // an explicit `undefined` erases the value it maps from this field.
             ...(requestContext.mcpConversationId ? { conversationId: requestContext.mcpConversationId } : {}),
-            ...(analyticsMeta?.intent && !isAiVisibilityCall(toolName, analyticsMeta.parameters)
+            // The stated intent tends to repeat the terms of a payload that is left out.
+            ...(analyticsMeta?.intent && !carriesUncapturedPayload(toolName, analyticsMeta.parameters)
                 ? {
                       intent: analyticsMeta.intent,
                       ...(analyticsMeta.intentSource ? { intentSource: analyticsMeta.intentSource } : {}),

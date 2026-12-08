@@ -49,6 +49,7 @@ export function QuillCreatedBySubMenu({
             onOpen={ensureAllMembersLoaded}
             dataAttr={dataAttr}
             optionDataAttr={optionDataAttr}
+            className="ph-no-capture"
         />
     )
 }

@@ -172,6 +172,7 @@ class BoardListQuerySerializer(serializers.Serializer):
     created_by = serializers.CharField(
         required=False,
         allow_blank=True,
+        max_length=4000,
         help_text="Only boards created by these users: comma-separated user UUIDs.",
     )
     order = serializers.ChoiceField(
