@@ -33,6 +33,7 @@ from posthog.schema import (
 
 from posthog.hogql.query import execute_hogql_query
 
+from posthog.clickhouse.client import sync_execute
 from posthog.hogql_queries.actors_query_runner import ActorsQueryRunner
 from posthog.hogql_queries.insight_actors_query_runner import InsightActorsQueryRunner
 from posthog.models.group.util import create_group
@@ -180,10 +181,17 @@ class TestInsightActorsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             limit=1,
             orderBy=["event_count DESC"],
         )
-        original = ActorsQueryRunner(query=query, team=self.team).calculate()
-        projected = ActorsQueryRunner(
-            query=query.model_copy(update={"includeEventDistinctIds": False}), team=self.team
-        ).calculate()
+        with self.capture_select_queries() as queries:
+            original = ActorsQueryRunner(query=query, team=self.team).calculate()
+            projected = ActorsQueryRunner(
+                query=query.model_copy(update={"includeEventDistinctIds": False}), team=self.team
+            ).calculate()
+
+        original_sql, projected_sql = [sql for sql in queries if "source.event_count" in sql and "last_seen_at" in sql]
+        original_plan = sync_execute(f"EXPLAIN PLAN actions = 1 {original_sql}", team_id=self.team.pk)
+        projected_plan = sync_execute(f"EXPLAIN PLAN actions = 1 {projected_sql}", team_id=self.team.pk)
+        self.assertTrue(any("groupUniqArray(distinct_id)" in line for (line,) in original_plan))
+        self.assertFalse(any("groupUniqArray(distinct_id)" in line for (line,) in projected_plan))
 
         self.assertEqual(original.columns, [*columns, "event_distinct_ids"])
         self.assertEqual(projected.columns, columns)
