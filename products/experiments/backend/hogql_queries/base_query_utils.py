@@ -302,6 +302,14 @@ def analysis_window(
     )
 
 
+class ExperimentRuleUnreadableError(ValidationError):
+    """The feature flag rule of a rule-linked experiment can't be read, for example because it was removed."""
+
+
+class ExperimentRuleCriteriaError(ValidationError):
+    """The exposure criteria of a rule-linked experiment name something that the rule's exposures can't count."""
+
+
 def rule_for_query(experiment: Experiment) -> Optional[ExperimentRuleConfig]:
     """The rule that a query of a rule-linked experiment analyses, or None for a legacy experiment.
 
@@ -314,10 +322,10 @@ def rule_for_query(experiment: Experiment) -> Optional[ExperimentRuleConfig]:
     try:
         rule = get_experiment_rule(experiment)
     except (ExperimentRuleError, ConfigFormatError) as error:
-        raise ValidationError(f"This experiment's feature flag rule can't be read: {error}") from error
+        raise ExperimentRuleUnreadableError(f"This experiment's feature flag rule can't be read: {error}") from error
     criteria_error = rule_exposure_criteria_error(experiment.exposure_criteria)
     if criteria_error is not None:
-        raise ValidationError(criteria_error)
+        raise ExperimentRuleCriteriaError(criteria_error)
     return rule
 
 
