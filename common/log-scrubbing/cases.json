@@ -15,6 +15,11 @@
             "Cookie: sid=fake-session\r\nAuthorization: Basic ZmFrZTpmYWtl",
             "Cookie: [REDACTED]\r\nAuthorization: Basic [REDACTED]"
         ],
+        [
+            "Cookie: sid=fake-session Authorization: Basic\r\n ZmFrZTpmYWtl\r\nHost: example.com",
+            "Cookie: [REDACTED]\r\nHost: example.com"
+        ],
+        ["Cookie: sid=fake-1;\n\tnext=fake-2\rHost: example.com", "Cookie: [REDACTED]\rHost: example.com"],
         ["'Cookie: theme=O'Brien; JSESSIONID=fake-session'", "'Cookie: [REDACTED]"],
         ["\"Cookie: sid=ZmFrZQ==\"|\"Authorization: Basic ZmFrZTpmYWtl\"", "\"Cookie: [REDACTED]"],
         ["https://user@example.com/a", "https://example.com/a"],

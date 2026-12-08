@@ -274,6 +274,24 @@ fn rewrite<'a>(
     Cow::Owned(output)
 }
 
+// A header holds several cookies, and a quote can hide where it ends, so the rest of the header goes too.
+// A line that starts with a space or tab continues the header.
+fn header_end(text: &str, mut from: usize) -> usize {
+    while let Some(offset) = text[from..].find(['\r', '\n']) {
+        let line_end = from + offset;
+        let next = if text[line_end..].starts_with("\r\n") {
+            line_end + 2
+        } else {
+            line_end + 1
+        };
+        if !matches!(text.as_bytes().get(next), Some(b' ' | b'\t')) {
+            return line_end;
+        }
+        from = next;
+    }
+    text.len()
+}
+
 fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     let name = found.name("name").expect("the name group is set");
     let separator = found.name("separator").expect("the separator group is set");
@@ -318,9 +336,7 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     } else if matches!(decoded.as_str(), "cookie" | "set-cookie")
         && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
     {
-        end = text[end..]
-            .find(['\r', '\n'])
-            .map_or(text.len(), |offset| end + offset);
+        end = header_end(text, end);
     }
     let kept = &text[name.start()..kept_end];
     Ok((end, format!("{lead}{kept}{REDACTED}")))
